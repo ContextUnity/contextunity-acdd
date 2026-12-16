@@ -73,12 +73,13 @@ def after_rebind(): return 5
         )
         .expect("MCP tool should succeed");
     assert_eq!(remaining["rows"]["items"][0]["total"], 2);
-    let delta = workspace.open();
-    commitments::verify(&delta).unwrap();
     let cold_path = workspace.path(".acdd/cold.sqlite");
     workspace.build_to(&cold_path);
-    let cold = reader::open(&cold_path, workspace.root()).unwrap();
-    commitments::verify(&cold).unwrap();
+    let (delta, cold) = (
+        workspace.open(),
+        reader::open(&cold_path, workspace.root()).unwrap(),
+    );
+    assert!(commitments::verify(&delta).is_ok() && commitments::verify(&cold).is_ok());
     assert_eq!(
         crate::sqlite_fixture::edge_occurrence_snapshot(&delta, "server.py").unwrap(),
         crate::sqlite_fixture::edge_occurrence_snapshot(&cold, "server.py").unwrap()

@@ -87,15 +87,16 @@ and
    copy a 100-line test to flip one field.
 2. **New contract** — new descriptively named `#[test]` in the owning module;
    drive the real seam through the existing harness.
-3. **Split by domain cohesion, not arbitrary line counts**: Decompose multi-subsystem
-   monoliths (>1,500–2,000 lines mixing unrelated contracts such as
-   `tests/mcp/context.rs` or
-   `tests/mcp/tool_evolution/mcp_boundaries.rs`) or shared
+3. **Split by domain cohesion, keep every test file `< 1,500` lines**: Decompose
+   multi-subsystem monoliths (>= 1,500 lines mixing unrelated contracts such as
+   `tests/mcp/context/` or
+   `tests/mcp/tool_evolution/mcp_boundaries/`) or shared
    infrastructure (`tests/acdd/support.rs`) into focused domain submodules. Do NOT
-   mechanically chop a cohesive single-domain test file (e.g., 800–1,600 lines testing
+   mechanically chop a cohesive single-domain test file (e.g., 800–1,499 lines testing
    one tool or language surface) or hide test assertions in harness helpers just to
-   hit an arbitrary line count. Keep `tests/commitment_integrity/*` under `< 500`
-   lines since its submodules are already organized by domain.
+   hit an arbitrary line count. Keep every test file strictly `< 1,500` lines and
+   `tests/commitment_integrity/*` under `< 500` lines since its submodules are
+   already organized by domain.
 4. **New consumer** — extend the existing harness once the production consumer
    exists; prove the real connection. Do not mock both sides.
 5. **Return a one-caller helper cleanly** — compose shared primitives (`Workspace`,

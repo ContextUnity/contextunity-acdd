@@ -3,6 +3,17 @@ use acdd_core::errors::ErrorCode;
 use acdd_index::pipeline::{build, validate_code_map_target};
 use acdd_state::store::sqlite::SqliteStateBackend;
 
+fn clean_workspace_dir(root: &std::path::Path) {
+    for entry in std::fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+}
+
 #[test]
 fn database_publication_recovery_matrix() {
     let ws = Workspace::new();
@@ -26,14 +37,7 @@ fn database_publication_recovery_matrix() {
         Input::InvalidCache,
     ] {
         // Drop scenario-owned handles before this point; remove links without following them.
-        for entry in std::fs::read_dir(ws.root()).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                std::fs::remove_dir_all(entry.path()).unwrap();
-            } else {
-                std::fs::remove_file(entry.path()).unwrap();
-            }
-        }
+        clean_workspace_dir(ws.root());
         ws.write("src/unit_00.rs", "fn original() {}\n");
         std::fs::write(&db, &before).unwrap();
         std::fs::write(ws.path("index.sqlite.verified.json"), &receipt_bytes).unwrap();
@@ -357,14 +361,7 @@ fn database_target_guard_matrix() {
         Input::CollisionTargets,
     ] {
         // Drop scenario-owned handles before this point; remove links without following them.
-        for entry in std::fs::read_dir(ws.root()).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                std::fs::remove_dir_all(entry.path()).unwrap();
-            } else {
-                std::fs::remove_file(entry.path()).unwrap();
-            }
-        }
+        clean_workspace_dir(ws.root());
         match case {
             Input::ConfinementAndSchemaGuards => {
                 #[cfg(unix)]
@@ -578,14 +575,7 @@ fn database_target_guard_matrix() {
                     (Target::Locked, false, "TASK_DATABASE_COLLISION"),
                     (Target::Fifo, false, "regular file"),
                 ] {
-                    for entry in std::fs::read_dir(ws.root()).unwrap() {
-                        let entry = entry.unwrap();
-                        if entry.file_type().unwrap().is_dir() {
-                            std::fs::remove_dir_all(entry.path()).unwrap();
-                        } else {
-                            std::fs::remove_file(entry.path()).unwrap();
-                        }
-                    }
+                    clean_workspace_dir(ws.root());
                     let mut root = ws.root().to_path_buf();
                     let mut target = ws.path("custom.db");
                     let mut live_connection = None;

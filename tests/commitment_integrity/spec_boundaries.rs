@@ -17,20 +17,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("read_dir({}): {e}", dir.display()))
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            collect_rs_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
-}
+use super::state_boundaries::collect_rs_files;
 
 fn parsed_toml(path: &Path) -> toml::Value {
     let raw =
@@ -169,6 +156,10 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     // 3. `crates/acdd-spec/src/**` source boundary: zero SQLite, index, state, regex, walkdir, or runtimes.
     let mut spec_rs = Vec::new();
     collect_rs_files(&manifest_dir.join("crates/acdd-spec/src"), &mut spec_rs);
+    assert!(
+        !spec_rs.is_empty(),
+        "expected .rs files in crates/acdd-spec/src"
+    );
     assert!(!spec_rs.is_empty());
     let banned_in_spec = [
         "acdd_index",
@@ -207,6 +198,10 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     //    and `crates/acdd-index/src/docs.rs` must not define a duplicate `fn split_frontmatter`.
     let mut index_rs = Vec::new();
     collect_rs_files(&manifest_dir.join("crates/acdd-index/src"), &mut index_rs);
+    assert!(
+        !index_rs.is_empty(),
+        "expected .rs files in crates/acdd-index/src"
+    );
     for file in &index_rs {
         let code = std::fs::read_to_string(file).unwrap();
         let rel = file.strip_prefix(manifest_dir).unwrap_or(file);
@@ -247,6 +242,10 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     collect_rs_files(
         &manifest_dir.join("crates/acdd-state/src/usecases/roadmap"),
         &mut roadmap_rs,
+    );
+    assert!(
+        !roadmap_rs.is_empty(),
+        "expected .rs files in crates/acdd-state/src/usecases/roadmap"
     );
     for rel in std::iter::once(PathBuf::from("crates/acdd-state/src/validate.rs")).chain(
         roadmap_rs

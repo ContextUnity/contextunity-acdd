@@ -10,27 +10,90 @@ fn check(workspace: &Workspace) -> Output {
 }
 
 #[test]
-fn valid_links_and_anchors_resolve() {
+fn docs_check_links_anchors_and_uri_schemes_matrix() {
     let workspace = Workspace::new();
-    workspace.write("README.md", "[guide](docs/guide.md#hello-world-1)\n[local](#readme)\n# Readme\n\n[ref]: docs/guide.md#custom\n");
-    workspace.write("docs/guide.md", "# Hello <em>World</em>!\n# Hello World!\nSetext title\n------------\n## Named {#custom}\n[setext](#setext-title)\n");
+    workspace.write("docs/guide.md", "# Hello <em>World</em>!\n# Hello World!\nSetext title\n------------\n## Named {#custom}\n[setext](#setext-title)\n# Guide\n");
+    workspace.write("skills/example/references/item.txt", "item\n");
+    workspace.write("src/example.rs", "one\ntwo\nthree\n");
+    workspace.write("docs/example.md", "one\ntwo\n");
+    workspace.write("src/lib.rs", "pub fn a() {}\n");
+
+    let valid_readme = "README.md";
+    for (label, content, expected_stdout) in [
+        (
+            "valid_links_and_anchors",
+            "[guide](docs/guide.md#hello-world-1)\n[local](#readme)\n# Readme\n\n[ref]: docs/guide.md#custom\n",
+            Some("All Markdown links and anchors resolve."),
+        ),
+        (
+            "combining_marks",
+            "# Cafe\u{301}\n[heading](#cafe\u{301})\n",
+            None,
+        ),
+        (
+            "source_line_anchors_valid",
+            "[line](src/example.rs#L1)\n[range](src/example.rs#L2-L3)\n[markdown](docs/example.md#L2)\n",
+            None,
+        ),
+    ] {
+        workspace.write(valid_readme, content);
+        let output = check(&workspace);
+        assert!(
+            output.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if let Some(stdout) = expected_stdout {
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), stdout);
+        }
+    }
+
+    workspace.write(
+        valid_readme,
+        &format!(
+            "[directory](docs/)\n[references](skills/example/references/)\n[root](/docs/guide.md#guide)\n<file://{}>\n[localhost](file://localhost{})\n<https://example.com/>\n",
+            workspace.root().join("docs/guide.md").display(),
+            workspace.root().join("docs/guide.md").display()
+        ),
+    );
     let output = check(&workspace);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "All Markdown links and anchors resolve."
-    );
-}
 
-#[test]
-fn missing_files_and_anchors_report_source_lines() {
-    let workspace = Workspace::new();
-    workspace.write("README.md", "# Home\n[missing](docs/no.md)\n[bad](docs/guide.md#absent)\n[local](#missing)\n\n[ref]: docs/no-ref.md\n");
-    workspace.write("docs/guide.md", "# Present\n");
+    for scheme in [
+        "http",
+        "HTTPS",
+        "HtTpS",
+        "MAILTO",
+        "tel",
+        "data",
+        "urn",
+        "custom+v1",
+    ] {
+        workspace.write(valid_readme, &format!("[external]({scheme}:example)\n"));
+        let output = check(&workspace);
+        assert!(
+            output.status.success(),
+            "{scheme}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    workspace.write(
+        valid_readme,
+        &format!(
+            "[local](FiLe://{})\n",
+            workspace.root().join("docs/guide.md").display()
+        ),
+    );
+    assert!(check(&workspace).status.success());
+
+    workspace.write(
+        valid_readme,
+        "# Home\n[missing](docs/no.md)\n[bad](docs/guide.md#absent)\n[local](#missing)\n\n[ref]: docs/no-ref.md\n",
+    );
     let output = check(&workspace);
     assert_eq!(output.status.code(), Some(1));
     let errors = String::from_utf8_lossy(&output.stderr);
@@ -45,82 +108,54 @@ fn missing_files_and_anchors_report_source_lines() {
             "missing {expected:?} in {errors}"
         );
     }
-}
 
-#[test]
-fn directories_root_paths_and_file_autolinks_resolve() {
-    let workspace = Workspace::new();
-    workspace.write("docs/guide.md", "# Guide\n");
-    workspace.write("skills/example/references/item.txt", "item\n");
-    workspace.write("README.md", &format!("[directory](docs/)\n[references](skills/example/references/)\n[root](/docs/guide.md#guide)\n<file://{}>\n[localhost](file://localhost{})\n<https://example.com/>\n", workspace.root().join("docs/guide.md").display(), workspace.root().join("docs/guide.md").display()));
-    let output = check(&workspace);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    workspace.write("README.md", "<file:///definitely-not-a-real-acdd-file>\n");
-    assert!(!check(&workspace).status.success());
-}
-
-#[test]
-fn uri_schemes_are_case_insensitive_and_external_links_are_not_files() {
-    let workspace = Workspace::new();
-    workspace.write("docs/guide.md", "# Guide\n");
-    for scheme in [
-        "http",
-        "HTTPS",
-        "HtTpS",
-        "MAILTO",
-        "tel",
-        "data",
-        "urn",
-        "custom+v1",
-    ] {
-        workspace.write("README.md", &format!("[external]({scheme}:example)\n"));
-        let output = check(&workspace);
-        assert!(
-            output.status.success(),
-            "{scheme}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    workspace.write(
-        "README.md",
-        &format!(
-            "[local](FiLe://{})\n",
-            workspace.root().join("docs/guide.md").display()
+    for (label, content, expected_err_substr, expected_missing_count) in [
+        (
+            "bad_file_autolink",
+            "<file:///definitely-not-a-real-acdd-file>\n",
+            None,
+            None,
         ),
-    );
-    assert!(check(&workspace).status.success());
-    workspace.write(
-        "README.md",
-        "[missing](FILE:///definitely-not-a-real-acdd-file)\n",
-    );
-    assert!(!check(&workspace).status.success());
-    workspace.write("README.md", "[local](docs/a:b.md)\n");
-    assert!(!check(&workspace).status.success());
-}
-
-#[test]
-fn source_line_anchors_check_bounds() {
-    let workspace = Workspace::new();
-    workspace.write("src/example.rs", "one\ntwo\nthree\n");
-    workspace.write("docs/example.md", "one\ntwo\n");
-    workspace.write("README.md", "[line](src/example.rs#L1)\n[range](src/example.rs#L2-L3)\n[markdown](docs/example.md#L2)\n");
-    assert!(check(&workspace).status.success());
-    workspace.write(
-        "README.md",
-        "[out](src/example.rs#L4)\n[range](src/example.rs#L2-L4)\n[zero](src/example.rs#L0)\n",
-    );
-    let output = check(&workspace);
-    assert!(!output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr)
-            .matches("missing")
-            .count(),
-        3
-    );
+        (
+            "bad_file_scheme_case",
+            "[missing](FILE:///definitely-not-a-real-acdd-file)\n",
+            None,
+            None,
+        ),
+        (
+            "colon_in_relative_path",
+            "[local](docs/a:b.md)\n",
+            None,
+            None,
+        ),
+        (
+            "source_line_out_of_bounds",
+            "[out](src/example.rs#L4)\n[range](src/example.rs#L2-L4)\n[zero](src/example.rs#L0)\n",
+            None,
+            Some(3usize),
+        ),
+        (
+            "line_number_overflow",
+            "[overflow](src/lib.rs#L18446744073709551616)\n",
+            Some("invalid line range"),
+            None,
+        ),
+    ] {
+        workspace.write(valid_readme, content);
+        let output = check(&workspace);
+        assert!(!output.status.success(), "{label}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(sub) = expected_err_substr {
+            assert!(stderr.contains(sub), "{label}: {stderr}");
+        }
+        if let Some(count) = expected_missing_count {
+            assert_eq!(
+                stderr.matches("missing").count(),
+                count,
+                "{label}: {stderr}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -155,7 +190,6 @@ fn discovers_workspace_markdown_and_excludes_generated_directories() {
     for path in pruned {
         assert!(!errors.contains(path), "{errors}");
     }
-    // The indexing scanner prunes exactly the same markdown.
     let adapter = acdd_index::scanner::load_adapter(workspace.root(), None).unwrap();
     let scan = acdd_index::scanner::scan_with_adapter(workspace.root(), &adapter).unwrap();
     let mut scanned: Vec<&str> = scan
@@ -168,7 +202,6 @@ fn discovers_workspace_markdown_and_excludes_generated_directories() {
     let mut expected = visible.to_vec();
     expected.sort_unstable();
     assert_eq!(scanned, expected);
-    // Docs check alone prunes top-level and nested `.acdd` directories.
     for path in [".acdd/note.md", "nested/.acdd/internal.md"] {
         workspace.write(path, "[missing](missing.md)\n");
     }
@@ -183,20 +216,20 @@ fn discovers_workspace_markdown_and_excludes_generated_directories() {
 fn json_output_reports_success_and_failure() {
     let workspace = Workspace::new();
     workspace.write("README.md", "# Home\n");
-    let run = || {
+    let run_json = |root: &std::path::Path| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
         crate::common::isolate_acdd_env(&mut cmd)
             .args(["docs", "check", "--format", "json", "--root"])
-            .arg(workspace.root());
+            .arg(root);
         cmd.output().unwrap()
     };
-    let output = run();
+    let output = run_json(workspace.root());
     assert!(output.status.success());
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["status"], "ok");
     assert_eq!(value["files_checked"], 1);
     workspace.write("README.md", "[bad](missing.md)\n");
-    let output = run();
+    let output = run_json(workspace.root());
     assert!(!output.status.success());
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["status"], "error");
@@ -204,49 +237,57 @@ fn json_output_reports_success_and_failure() {
         .as_str()
         .unwrap()
         .contains("missing.md"));
-
-    // Missing root with --format json outputs structured JSON
-    let mut missing_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    let missing_root_output = crate::common::isolate_acdd_env(&mut missing_cmd)
-        .args([
-            "docs",
-            "check",
-            "--format",
-            "json",
-            "--root",
-            "/nonexistent_acdd_test_dir_12345",
-        ])
-        .output()
-        .unwrap();
+    let missing_root_output = run_json(std::path::Path::new("/nonexistent_acdd_test_dir_12345"));
     assert!(!missing_root_output.status.success());
     let value: serde_json::Value = serde_json::from_slice(&missing_root_output.stdout).unwrap();
     assert_eq!(value["status"], "error");
     assert!(!value["errors"].as_array().unwrap().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
-fn line_number_overflow_reports_error() {
-    let workspace = Workspace::new();
-    workspace.write("src/lib.rs", "pub fn a() {}\n");
-    workspace.write(
-        "README.md",
-        "[overflow](src/lib.rs#L18446744073709551616)\n",
-    );
-    let output = check(&workspace);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid line range"));
-}
+fn unreadable_directories_fail_unless_ignored() {
+    use std::os::unix::fs::PermissionsExt;
 
-#[test]
-fn combining_marks_are_preserved_in_heading_slugs() {
     let workspace = Workspace::new();
-    workspace.write("README.md", "# Cafe\u{301}\n[heading](#cafe\u{301})\n");
-    let output = check(&workspace);
+    workspace.write("acdd.yaml", "ignore:\n  - nested/private/**\n");
+    workspace.write("README.md", "# Readme\n");
+    workspace.write("docs/private/note.md", "# Note\n");
+    for rel in ["nested/private/note.md", ".acdd/private/note.md"] {
+        workspace.write(rel, "# Note\n");
+    }
+    let lock = |rel: &str, mode: u32| {
+        std::fs::set_permissions(
+            workspace.root().join(rel),
+            std::fs::Permissions::from_mode(mode),
+        )
+        .unwrap();
+    };
+    for rel in ["nested/private", ".acdd/private"] {
+        lock(rel, 0o000);
+    }
+    let ignored_only = check(&workspace);
+    lock("docs/private", 0o000);
+    let readable = std::fs::read_dir(workspace.root().join("docs/private")).is_ok();
+    let both = check(&workspace);
+    lock("docs/private", 0o755);
+    for rel in ["nested/private", ".acdd/private"] {
+        lock(rel, 0o755);
+    }
+    if readable {
+        return;
+    }
+    let errors = String::from_utf8_lossy(&ignored_only.stderr);
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        ignored_only.status.success(),
+        "ignored directory must be pruned: {errors}"
     );
+    assert!(
+        !both.status.success(),
+        "unreadable docs/private must fail the check"
+    );
+    let errors = String::from_utf8_lossy(&both.stderr);
+    assert!(errors.contains("docs/private"), "{errors}");
 }
 
 #[test]
@@ -344,8 +385,6 @@ fn archive_skips_missing_code_targets_while_active_docs_still_fail() {
     let workspace = Workspace::new();
     workspace.write("outside.md", "# Outside\n");
     workspace.write("repo/README.md", "# Root\n");
-    // Historical archive doc pointing at deleted Rust source and valid README succeeds;
-    // missing doc target inside archive still fails, and missing code target in active doc fails.
     workspace.write(
         "repo/docs/archive/old-milestone.md",
         "[deleted code](../../src/deleted_mod.rs)\n[readme](../../README.md)\n",
@@ -396,58 +435,11 @@ fn archive_skips_missing_code_targets_while_active_docs_still_fail() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn unreadable_directories_fail_unless_ignored() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let workspace = Workspace::new();
-    workspace.write("acdd.yaml", "ignore:\n  - nested/private/**\n");
-    workspace.write("README.md", "# Readme\n");
-    workspace.write("docs/private/note.md", "# Note\n");
-    for rel in ["nested/private/note.md", ".acdd/private/note.md"] {
-        workspace.write(rel, "# Note\n");
-    }
-    let lock = |rel: &str, mode: u32| {
-        std::fs::set_permissions(
-            workspace.root().join(rel),
-            std::fs::Permissions::from_mode(mode),
-        )
-        .unwrap();
-    };
-    for rel in ["nested/private", ".acdd/private"] {
-        lock(rel, 0o000);
-    }
-    let ignored_only = check(&workspace);
-    lock("docs/private", 0o000);
-    let readable = std::fs::read_dir(workspace.root().join("docs/private")).is_ok();
-    let both = check(&workspace);
-    lock("docs/private", 0o755);
-    for rel in ["nested/private", ".acdd/private"] {
-        lock(rel, 0o755);
-    }
-    if readable {
-        return; // permission bits are not enforced (for example when running as root)
-    }
-    let errors = String::from_utf8_lossy(&ignored_only.stderr);
-    assert!(
-        ignored_only.status.success(),
-        "ignored directory must be pruned: {errors}"
-    );
-    assert!(
-        !both.status.success(),
-        "unreadable docs/private must fail the check"
-    );
-    let errors = String::from_utf8_lossy(&both.stderr);
-    assert!(errors.contains("docs/private"), "{errors}");
-}
-
 #[test]
 fn archive_exemption_follows_configured_documentation_roots() {
     let workspace = Workspace::new();
     workspace.write("acdd.yaml", "docs:\n  - handbook\n");
     workspace.write("README.md", "# Root\n");
-    // `src/archive` is a production module directory, not an archived documentation collection.
     workspace.write("src/archive/guide.md", "[code](missing.rs)\n");
     workspace.write("handbook/archive/old.md", "[code](missing.rs)\n");
     let (_, errors) =

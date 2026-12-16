@@ -180,7 +180,7 @@ When a new subsystem emerges (e.g. a new `DomainProvider` or `StateBackend` cons
 - ❌ **NEVER** call `Workspace::build()` repeatedly per test when `>= 2` read-only query, search, or linker tests inspect the same immutable fixture corpus (share one read-only index via `OnceLock`).
 - ❌ **NEVER** spawn Git worktrees and child-process runner harnesses for pure in-memory DAG scheduling, dependency blocking, or SQLite state-transition assertions (use `RunHarness::in_memory()`).
 - ❌ **NEVER** add new top-level `tests/<name>.rs` Cargo test binaries; register new modules inside the owning canonical domain binary.
-- ❌ **NEVER** mechanically chop a cohesive single-domain test file (e.g. 800–1,600 lines testing one tool or language surface) or hide test assertions in `*Harness` helpers to chase an arbitrary line count. Decompose multi-subsystem monoliths (>1,500–2,000 lines mixing unrelated contracts such as `tests/mcp/context.rs` or `tests/mcp/tool_evolution/mcp_boundaries.rs`) by domain cohesion, keeping `tests/commitment_integrity/*` under `< 500` lines since its submodules are already partitioned by domain.
+- ❌ **NEVER** mechanically chop a cohesive single-domain test file (e.g. 800–1,499 lines testing one tool or language surface) or hide test assertions in `*Harness` helpers to chase an arbitrary line count. Decompose multi-subsystem monoliths (>= 1,500 lines mixing unrelated contracts such as `tests/mcp/context/` or `tests/mcp/tool_evolution/mcp_boundaries/`) by domain cohesion, keeping every test file strictly `< 1,500` lines and `tests/commitment_integrity/*` under `< 500` lines since its submodules are already partitioned by domain.
 
 ## Test lanes
 

@@ -782,3 +782,17 @@ pub fn query_with(
     acdd_state::usecases::StateQueryEngine::open_read_only(cfg.clone(), provider.clone())?
         .query(query)
 }
+
+pub fn count_contextunity_temp_dirs() -> usize {
+    let Ok(entries) = std::fs::read_dir(acdd_core::fs::temp_dir_root()) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("contextunity-test-")
+        })
+        .count()
+}

@@ -203,28 +203,6 @@ mod output_failures {
         Stdio::from(OwnedFd::from(writer))
     }
 
-    fn docs_check_cases() -> Vec<(&'static str, Workspace, std::path::PathBuf)> {
-        ["success", "broken-link", "missing-root"]
-            .into_iter()
-            .map(|case| {
-                let docs = Workspace::with_files(&[(
-                    "README.md",
-                    if case == "broken-link" {
-                        "[bad](absent.md)\n"
-                    } else {
-                        "# Valid\n"
-                    },
-                )]);
-                let target = if case == "missing-root" {
-                    docs.path("absent")
-                } else {
-                    docs.root().to_path_buf()
-                };
-                (case, docs, target)
-            })
-            .collect()
-    }
-
     const DOCS_CHECK: [&str; 4] = ["--format", "json", "docs", "check"];
 
     #[test]
@@ -300,6 +278,28 @@ fn explicit_config_selects_the_scan_adapter_while_discovered_config_does_not() {
     }
 }
 
+fn docs_check_cases() -> Vec<(&'static str, Workspace, std::path::PathBuf)> {
+    ["success", "broken-link", "missing-root"]
+        .into_iter()
+        .map(|case| {
+            let docs = Workspace::with_files(&[(
+                "README.md",
+                if case == "broken-link" {
+                    "[bad](absent.md)\n"
+                } else {
+                    "# Valid\n"
+                },
+            )]);
+            let target = if case == "missing-root" {
+                docs.path("absent")
+            } else {
+                docs.root().to_path_buf()
+            };
+            (case, docs, target)
+        })
+        .collect()
+}
+
 #[test]
 fn cli_writer_handles_broken_pipe_and_docs_check_write_failures() {
     use contextunity_acdd::cli::run_argv_with_writer;
@@ -334,20 +334,7 @@ fn cli_writer_handles_broken_pipe_and_docs_check_write_failures() {
         }
     }
 
-    for case in ["success", "broken-link", "missing-root"] {
-        let docs = Workspace::with_files(&[(
-            "README.md",
-            if case == "broken-link" {
-                "[bad](absent.md)\n"
-            } else {
-                "# Valid\n"
-            },
-        )]);
-        let target = if case == "missing-root" {
-            docs.path("absent")
-        } else {
-            docs.root().to_path_buf()
-        };
+    for (case, _docs, target) in docs_check_cases() {
         let argv = [
             "fixture",
             "--root",

@@ -647,7 +647,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         .enable_all()
         .build()
         .unwrap();
-    let call_raw = |id: i64, name: &str, args: Value| -> (bool, String) {
+    let invoke_server = |srv: &Server, id: i64, name: &str, args: Value| -> (bool, String) {
         rt.block_on(async {
             let (_c, tr) = tokio::io::duplex(4096);
             let running = serve_directly(
@@ -661,12 +661,15 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             );
             let req = CallToolRequestParams::new(name.to_owned())
                 .with_arguments(args.as_object().cloned().unwrap_or_default());
-            let CallToolResponse::Complete(res) = server.call_tool(req, ctx).await.unwrap() else {
+            let CallToolResponse::Complete(res) = srv.call_tool(req, ctx).await.unwrap() else {
                 panic!("incomplete");
             };
             let text = res.content[0].as_text().unwrap().text.clone();
             (res.is_error == Some(true), text)
         })
+    };
+    let call_raw = |id: i64, name: &str, args: Value| -> (bool, String) {
+        invoke_server(&server, id, name, args)
     };
     let call_json = |id: i64, name: &str, args: Value| -> Value {
         let (is_err, text) = call_raw(id, name, args.clone());
@@ -949,27 +952,9 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     xray_ws.build();
     let xray_server = Server::new(xray_ws.root().to_path_buf(), xray_ws.db());
     let call_xray = |id: i64, name: &str, args: Value| -> String {
-        rt.block_on(async {
-            let (_c, tr) = tokio::io::duplex(4096);
-            let running = serve_directly(
-                Server::new(Default::default(), Default::default()),
-                tokio::io::split(tr),
-                None,
-            );
-            let ctx = RequestContext::<RoleServer>::new(
-                NumberOrString::Number(id),
-                running.peer().clone(),
-            );
-            let req = CallToolRequestParams::new(name.to_owned())
-                .with_arguments(args.as_object().cloned().unwrap_or_default());
-            let CallToolResponse::Complete(res) = xray_server.call_tool(req, ctx).await.unwrap()
-            else {
-                panic!("incomplete");
-            };
-            let text = res.content[0].as_text().unwrap().text.clone();
-            assert_ne!(res.is_error, Some(true), "{name}({args}) failed: {text}");
-            text
-        })
+        let (is_err, text) = invoke_server(&xray_server, id, name, args.clone());
+        assert!(!is_err, "{name}({args}) failed: {text}");
+        text
     };
     let xray_start: Value = serde_json::from_str(&call_xray(
         201,

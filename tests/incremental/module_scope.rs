@@ -1,31 +1,7 @@
 #![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 
+use super::resolution_identity::{assert_cold_equivalent, rows};
 use crate::common::Workspace;
-use acdd_index::db::{commitments, reader};
-use rusqlite::Connection;
-
-fn assert_cold_equivalent(workspace: &Workspace) {
-    let incremental = workspace.open();
-    commitments::verify(&incremental).unwrap();
-    let cold = workspace.path(".acdd/cold.sqlite");
-    workspace.build_to(&cold);
-    let cold = reader::open(&cold, workspace.root()).unwrap();
-    for query in [
-        "SELECT id||'|'||qualname FROM nodes ORDER BY id",
-        "SELECT (SELECT id FROM nodes WHERE node_hash=src_hash)||'|'||(SELECT id FROM nodes WHERE node_hash=dst_hash)||'|'||kind||'|'||(SELECT path FROM path_dictionary WHERE path_id=edges.path_id)||'|'||line||'|'||occurrence_count FROM edges ORDER BY (SELECT id FROM nodes WHERE node_hash=src_hash),(SELECT id FROM nodes WHERE node_hash=dst_hash),kind",
-        "SELECT (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)||'|'||line||'|'||(SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)||'|'||status||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage ORDER BY (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id),line,(SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id),status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id)",
-    ] {
-        assert_eq!(rows(&incremental, query), rows(&cold, query), "{query}");
-    }
-}
-fn rows(conn: &Connection, sql: &str) -> Vec<String> {
-    conn.prepare(sql)
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
 
 #[test]
 fn stable_module_edit_keeps_relative_consumers_and_docs_without_basename_fanout() {

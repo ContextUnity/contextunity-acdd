@@ -1,14 +1,12 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::common::mcp_client::StdioClient;
 use crate::common::Workspace;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::FromRawFd,
         unix::{
             fs::{symlink, PermissionsExt},
             process::CommandExt,
@@ -24,7 +22,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TARGETS: [(&str, &str, &str); 4] = [
+#[path = "installer/install_and_downloads.rs"]
+mod install_and_downloads;
+#[path = "installer/reload_and_update.rs"]
+mod reload_and_update;
+
+pub(super) const TARGETS: [(&str, &str, &str); 4] = [
     ("Linux", "x86_64", "x86_64-unknown-linux-gnu"),
     ("Linux", "aarch64", "aarch64-unknown-linux-gnu"),
     ("Darwin", "x86_64", "x86_64-apple-darwin"),
@@ -32,7 +35,7 @@ const TARGETS: [(&str, &str, &str); 4] = [
 ];
 
 #[derive(Clone, Copy, Debug)]
-enum ReleaseIntegrity {
+pub(super) enum ReleaseIntegrity {
     Verified,
     Mismatch,
     MissingAssetEntry,
@@ -100,21 +103,18 @@ fn reusable_listener(address: std::net::SocketAddrV4) -> TcpListener {
     }
 }
 
-// An immutable native release is shared across scenarios. Only the external
-// GitHub HTTP origin is replaced; executable, tar, checksums and skill sync are real.
-struct ReleaseFixture {
-    archive: Vec<u8>,
-    binary: Vec<u8>,
-    binary_digest: Vec<u8>,
+pub(super) struct ReleaseFixture {
+    pub(super) archive: Vec<u8>,
+    pub(super) binary: Vec<u8>,
+    pub(super) binary_digest: Vec<u8>,
 }
 
-fn release_fixture() -> &'static ReleaseFixture {
+pub(super) fn release_fixture() -> &'static ReleaseFixture {
     static RELEASE: OnceLock<ReleaseFixture> = OnceLock::new();
     RELEASE.get_or_init(|| {
         let workspace = Workspace::new();
         let binary = workspace.path("acdd");
         fs::copy(env!("CARGO_BIN_EXE_acdd"), &binary).unwrap();
-        // Release assets are stripped too; avoid archiving debug information.
         setup_output(Command::new("strip").arg(&binary));
         let archive = workspace.path("release.tar.gz");
         setup_output(
@@ -149,22 +149,22 @@ fn setup_output(command: &mut Command) -> Output {
     output
 }
 
-struct InstallerHarness {
-    workspace: Workspace,
-    home: PathBuf,
-    project: PathBuf,
-    tools: PathBuf,
-    origin: String,
-    requests: Arc<Mutex<Vec<String>>>,
-    stop: Arc<AtomicBool>,
-    release_stall: Arc<AtomicBool>,
-    archive: Arc<Vec<u8>>,
-    integrity: Arc<Mutex<ReleaseIntegrity>>,
+pub(super) struct InstallerHarness {
+    pub(super) workspace: Workspace,
+    pub(super) home: PathBuf,
+    pub(super) project: PathBuf,
+    pub(super) tools: PathBuf,
+    pub(super) origin: String,
+    pub(super) requests: Arc<Mutex<Vec<String>>>,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) release_stall: Arc<AtomicBool>,
+    pub(super) archive: Arc<Vec<u8>>,
+    pub(super) integrity: Arc<Mutex<ReleaseIntegrity>>,
     server: Option<JoinHandle<()>>,
 }
 
 impl InstallerHarness {
-    fn new(integrity: ReleaseIntegrity) -> Self {
+    pub(super) fn new(integrity: ReleaseIntegrity) -> Self {
         let release = release_fixture();
         let workspace = Workspace::new();
         let home = workspace.path("home with \"quotes\" and space");
@@ -228,8 +228,6 @@ impl InstallerHarness {
         }) {
             symlink(source, tools.join(tool)).unwrap();
         }
-        // Calls to these commands leave durable evidence even if a script ignores
-        // their exit status. The PATH exposes no other language runtime/toolchain.
         for tool in [
             "bash", "cargo", "rustc", "cc", "gcc", "clang", "python", "python3", "node", "nodejs",
             "perl", "ruby", "jq",
@@ -356,8 +354,6 @@ impl InstallerHarness {
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     declared
                 );
-                // The valid archive is one byte short of the advertised response.
-                // This isolates transport failure from checksum and tar failures.
                 let delivered = body;
                 if asset && matches!(integrity, ReleaseIntegrity::Stall) {
                     stream.write_all(header.as_bytes()).unwrap();
@@ -408,7 +404,7 @@ impl InstallerHarness {
         }
     }
 
-    fn run(&self, platform: Option<(&str, &str)>) -> Output {
+    pub(super) fn run(&self, platform: Option<(&str, &str)>) -> Output {
         if let Some((os, arch)) = platform {
             let uname = self.tools.join("uname");
             fs::remove_file(&uname).unwrap();
@@ -419,7 +415,7 @@ impl InstallerHarness {
         self.wait(child)
     }
 
-    fn spawn(&self) -> Child {
+    pub(super) fn spawn(&self) -> Child {
         Command::new("/bin/sh")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))
             .current_dir(&self.project)
@@ -442,7 +438,7 @@ impl InstallerHarness {
             .expect("execute real POSIX installer")
     }
 
-    fn wait(&self, child: Child) -> Output {
+    pub(super) fn wait(&self, child: Child) -> Output {
         self.wait_for(child, Duration::from_secs(30))
             .unwrap_or_else(|output| {
                 panic!(
@@ -452,7 +448,7 @@ impl InstallerHarness {
             })
     }
 
-    fn wait_for(&self, child: Child, timeout: Duration) -> Result<Output, Output> {
+    pub(super) fn wait_for(&self, child: Child, timeout: Duration) -> Result<Output, Output> {
         let mut child = ChildGuard(Some(child));
         let deadline = Instant::now() + timeout;
         loop {
@@ -500,22 +496,22 @@ impl InstallerHarness {
         }
     }
 
-    fn installed_binary(&self) -> PathBuf {
+    pub(super) fn installed_binary(&self) -> PathBuf {
         self.home.join(".local/bin/acdd")
     }
 
-    fn config(&self) -> Value {
+    pub(super) fn config(&self) -> Value {
         serde_json::from_slice(&fs::read(self.project.join(".mcp.json")).unwrap()).unwrap()
     }
 
-    fn seed_binary(&self, bytes: &[u8]) {
+    pub(super) fn seed_binary(&self, bytes: &[u8]) {
         let path = self.installed_binary();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn try_teardown(&mut self) -> Result<(), String> {
+    pub(super) fn try_teardown(&mut self) -> Result<(), String> {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(server) = self.server.take() {
             server.join().map_err(|error| {
@@ -548,7 +544,7 @@ impl Drop for InstallerHarness {
     }
 }
 
-fn request_archive(installer: &InstallerHarness) -> TcpStream {
+pub(super) fn request_archive(installer: &InstallerHarness) -> TcpStream {
     let address = installer.origin.strip_prefix("http://").unwrap();
     let mut stream = TcpStream::connect(address).unwrap();
     stream
@@ -559,7 +555,7 @@ fn request_archive(installer: &InstallerHarness) -> TcpStream {
     stream
 }
 
-fn kill_group(child: &Child) -> std::io::Result<()> {
+pub(super) fn kill_group(child: &Child) -> std::io::Result<()> {
     // SAFETY: spawn creates a process group whose ID is this child's PID.
     let result = unsafe { libc::kill(-crate::common::child_pid(child), libc::SIGKILL) };
     if result != 0 {
@@ -571,113 +567,7 @@ fn kill_group(child: &Child) -> std::io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn http_harness_preserves_bytes_and_reports_disconnect() {
-    let mut installer = InstallerHarness::new(ReleaseIntegrity::Large);
-    assert!(installer.archive.len() >= 4 * 1024 * 1024);
-    let mut response = Vec::new();
-    request_archive(&installer)
-        .read_to_end(&mut response)
-        .unwrap();
-    let header_end = response
-        .windows(4)
-        .position(|bytes| bytes == b"\r\n\r\n")
-        .unwrap()
-        + 4;
-    let header = String::from_utf8_lossy(&response[..header_end]);
-    assert!(header.starts_with("HTTP/1.1 200 OK"), "{header}");
-    let body = &response[header_end..];
-    assert!(
-        header.contains(&format!("Content-Length: {}\r\n", installer.archive.len())),
-        "{header}"
-    );
-    assert_eq!(
-        body.len(),
-        installer.archive.len(),
-        "archive delivery length"
-    );
-    assert_eq!(
-        Sha256::digest(body),
-        Sha256::digest(&*installer.archive),
-        "archive delivery digest"
-    );
-    assert_eq!(body, installer.archive.as_slice());
-    let teardown = installer.try_teardown();
-    assert!(
-        teardown.is_ok(),
-        "release HTTP origin thread failed: {teardown:?}"
-    );
-    let mut installer = InstallerHarness::new(ReleaseIntegrity::Large);
-    let mut stream = request_archive(&installer);
-    let mut header = Vec::new();
-    while !header.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        stream.read_exact(&mut byte).unwrap();
-        header.push(byte[0]);
-        assert!(header.len() <= 4096, "oversized HTTP header");
-    }
-    assert!(header.starts_with(b"HTTP/1.1 200 OK"));
-    let mut first_body_byte = [0];
-    stream.read_exact(&mut first_body_byte).unwrap();
-    // SAFETY: linger is initialized and the descriptor is owned by stream.
-    unsafe {
-        let linger = libc::linger {
-            l_onoff: 1,
-            l_linger: 0,
-        };
-        assert_eq!(
-            libc::setsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_LINGER,
-                (&linger as *const libc::linger).cast(),
-                libc::socklen_t::try_from(std::mem::size_of_val(&linger)).unwrap()
-            ),
-            0
-        );
-    }
-    drop(stream);
-    let failure = installer
-        .try_teardown()
-        .expect_err("200 transfer disconnect must fail server teardown");
-    assert!(
-        failure.contains("200 OK")
-            && failure.contains("/contextunity-acdd-")
-            && failure.contains("declared=")
-            && failure.contains("attempted="),
-        "missing transfer context: {failure}"
-    );
-}
-
-#[test]
-fn http_harness_releases_unused_listener_port() {
-    let mut installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let address: std::net::SocketAddrV4 = installer
-        .origin
-        .strip_prefix("http://")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(installer.requests.lock().unwrap().is_empty());
-    installer.try_teardown().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match TcpListener::bind(address) {
-            Ok(listener) => {
-                drop(listener);
-                break;
-            }
-            Err(error)
-                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!("listener {address} did not become rebindable: {error}"),
-        }
-    }
-}
-
-struct ChildGuard(Option<Child>);
+pub(super) struct ChildGuard(pub(super) Option<Child>);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
@@ -689,6 +579,13 @@ impl Drop for ChildGuard {
                 }
             }
         }
+    }
+}
+
+pub(super) struct CommandCleanup(pub(super) Child);
+impl Drop for CommandCleanup {
+    fn drop(&mut self) {
+        crate::common::kill_and_reap(&mut self.0);
     }
 }
 
@@ -724,143 +621,20 @@ pub(super) fn fixture_stopped(pid: i32) -> bool {
     }
 }
 
-#[test]
-fn installer_early_exit_kills_process_group_descendant() {
-    let workspace = Workspace::new();
-    let pid_file = workspace.path("installer-descendant.pid");
-    let child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg("sleep 30 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exit 0")
-        .arg("fixture")
-        .arg(&pid_file)
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let parent = crate::common::child_pid(&child);
-    let mut child = ChildGuard(Some(child));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = child.0.as_mut().unwrap().try_wait().unwrap() {
-            kill_group(child.0.as_ref().unwrap()).unwrap();
-            child.0.take();
-            break status;
-        }
-        assert!(Instant::now() < deadline, "fixture did not exit");
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert!(status.success());
-    let descendant = wait_for_fixture_pid(&pid_file);
-    assert!(
-        fixture_stopped(parent),
-        "fixture process {parent} survived teardown"
-    );
-    assert!(
-        fixture_stopped(descendant),
-        "fixture process {descendant} survived teardown"
-    );
-}
-
-#[test]
-fn installer_deadline_kills_descendants_holding_output() {
-    let mut installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let curl = installer.tools.join("curl");
-    fs::remove_file(&curl).unwrap();
-    fs::write(
-        &curl,
-        "#!/bin/sh\n(/bin/sleep 1; printf 'survived\\n' >> \"$ACDD_FORBIDDEN_LOG\") &\nprintf '%s\\n' \"$!\" > \"$ACDD_FORBIDDEN_LOG\"\nwait\n",
-    )
-    .unwrap();
-    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut child = ChildGuard(Some(installer.spawn()));
-    let ready = installer.workspace.path("forbidden.log");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready.exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert!(ready.exists(), "download descendant did not start");
-    let descendant = wait_for_fixture_pid(&ready);
-    let start = Instant::now();
-    let output = installer
-        .wait_for(child.0.take().unwrap(), Duration::from_millis(200))
-        .expect_err("stalled child should time out");
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "deadline did not bound collection: {output:?}"
-    );
-    assert!(!output.status.success());
-    assert!(
-        fixture_stopped(descendant),
-        "download descendant survived process-group cleanup"
-    );
-    assert!(
-        !fs::read_to_string(ready).unwrap().contains("survived"),
-        "download descendant survived process-group cleanup"
-    );
-    let teardown = installer.try_teardown();
-    assert!(
-        teardown.is_ok(),
-        "release HTTP origin thread failed: {teardown:?}"
-    );
-}
-
-#[test]
-fn termination_during_download_cleans_up_and_preserves_installation() {
-    let mut installer = InstallerHarness::new(ReleaseIntegrity::Stall);
-    installer.seed_binary(b"existing binary");
-    let skill = installer.home.join(".agents/skills/acdd/SKILL.md");
-    fs::create_dir_all(skill.parent().unwrap()).unwrap();
-    fs::write(&skill, b"existing skill").unwrap();
-    let config = installer.project.join(".mcp.json");
-    fs::write(&config, b"{\"user\":true}\n").unwrap();
-    let mut child = ChildGuard(Some(installer.spawn()));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while installer.requests.lock().unwrap().is_empty() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert!(
-        !installer.requests.lock().unwrap().is_empty(),
-        "installer did not request archive"
-    );
-    // SAFETY: the PID belongs to our live child, which ChildGuard reaps on failure.
-    assert_eq!(
-        unsafe {
-            libc::kill(
-                crate::common::child_pid(child.0.as_ref().unwrap()),
-                libc::SIGTERM,
-            )
-        },
-        0
-    );
-    installer.release_stall.store(true, Ordering::Release);
-    let output = installer.wait(child.0.take().unwrap());
-    let context = format!(
-        "requests={:?}; status={}; stdout={}; stderr={}",
-        installer.requests.lock().unwrap(),
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "expected TERM trap exit: {context}"
-    );
-    assert!(
-        !String::from_utf8_lossy(&output.stderr).contains("curl:"),
-        "download failed rather than being interrupted: {context}"
-    );
-    assert_eq!(
-        installer.requests.lock().unwrap().len(),
-        1,
-        "installer continued after TERM: {context}"
-    );
+pub(super) fn assert_installation_preserved_and_cleaned(
+    installer: &InstallerHarness,
+    skill: &Path,
+    config: &Path,
+    expected_config: &[u8],
+    context: &str,
+) {
     assert_eq!(
         fs::read(installer.installed_binary()).unwrap(),
         b"existing binary",
         "{context}"
     );
     assert_eq!(fs::read(skill).unwrap(), b"existing skill", "{context}");
-    assert_eq!(fs::read(config).unwrap(), b"{\"user\":true}\n", "{context}");
+    assert_eq!(fs::read(config).unwrap(), expected_config, "{context}");
     assert_eq!(
         fs::read_dir(installer.workspace.path("tmp"))
             .unwrap()
@@ -880,1034 +654,54 @@ fn termination_during_download_cleans_up_and_preserves_installation() {
         1,
         "{context}"
     );
-    let teardown = installer.try_teardown();
-    assert!(
-        teardown.is_ok(),
-        "release HTTP origin thread failed: {teardown:?}"
-    );
-}
-
-#[test]
-fn verified_release_installs_real_binary_and_companion_skills_without_runtimes() {
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let sha256sum = installer.tools.join("sha256sum");
-    let shasum = installer.tools.join("shasum");
-    let original_sha256sum = fs::read_link(&sha256sum).ok();
-    let original_shasum = fs::read_link(&shasum).ok();
-    for (fallback, aliased) in [(false, false), (true, false), (false, true)] {
-        for directory in [&installer.home, &installer.project] {
-            fs::remove_dir_all(directory).unwrap();
-            fs::create_dir(directory).unwrap();
-        }
-        if fallback {
-            if let Some(target) = &original_sha256sum {
-                fs::remove_file(&sha256sum).unwrap();
-                if shasum.exists() {
-                    fs::remove_file(&shasum).unwrap();
-                }
-                fs::write(
-                    &shasum,
-                    format!("#!/bin/sh\nshift 2\nexec '{}' \"$@\"\n", target.display()),
-                )
-                .unwrap();
-                fs::set_permissions(&shasum, fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            assert!(!sha256sum.exists());
-            assert!(shasum.exists());
-        }
-        let hub = installer.home.join(".agents/skills");
-        if aliased {
-            assert!(!installer.tools.join("rsync").exists());
-            fs::create_dir_all(hub.join("user-skill")).unwrap();
-            fs::write(hub.join("user-skill/SKILL.md"), b"user skill").unwrap();
-        }
-        for agent in [".claude", ".codex", ".gemini", ".cursor"] {
-            fs::create_dir(installer.home.join(agent)).unwrap();
-        }
-        if aliased {
-            symlink(&hub, installer.home.join(".codex/skills")).unwrap();
-        }
-        let output = installer.run(None);
-        assert!(
-            output.status.success(),
-            "assertion failed: verified release installation failed: {output:?}"
-        );
-        let binary = installer.installed_binary();
-        assert!(
-            fs::read(&binary).unwrap() == release_fixture().binary,
-            "installed binary differs from the verified release executable"
-        );
-        assert_ne!(
-            fs::metadata(&binary).unwrap().permissions().mode() & 0o111,
-            0
-        );
-        let version = Command::new(&binary).arg("--version").output().unwrap();
-        assert!(version.status.success());
-        let mut version_ref_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-        assert_eq!(
-            version.stdout,
-            crate::common::isolate_acdd_env(&mut version_ref_cmd)
-                .arg("--version")
-                .output()
-                .unwrap()
-                .stdout
-        );
-        let expected =
-            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/acdd/SKILL.md")).unwrap();
-        for directory in [
-            ".agents/skills",
-            ".claude/skills",
-            ".codex/skills",
-            ".gemini/config/skills",
-            ".cursor/skills",
-        ] {
-            assert_eq!(
-                fs::read(installer.home.join(directory).join("acdd/SKILL.md")).unwrap(),
-                expected,
-                "real companion sync to {directory}"
-            );
-        }
-        assert!(
-            !installer.workspace.path("forbidden.log").exists(),
-            "installer invoked a forbidden runtime/compiler"
-        );
-        assert_eq!(installer.config()["mcpServers"]["acdd"]["type"], "stdio");
-        assert_eq!(
-            installer.config()["mcpServers"]["acdd"]["command"],
-            binary.to_str().unwrap()
-        );
-        let messages = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            messages.contains("PATH"),
-            "missing bin-directory PATH warning: {messages}"
-        );
-        if aliased {
-            assert_eq!(
-                fs::read(hub.join("user-skill/SKILL.md")).unwrap(),
-                b"user skill"
-            );
-            assert!(installer.home.join(".codex/skills").is_symlink());
-            assert!(!hub.join("acdd/acdd").exists());
-        }
-        if let Some(target) = original_sha256sum.as_ref().filter(|_| fallback) {
-            fs::remove_file(&shasum).unwrap();
-            symlink(target, &sha256sum).unwrap();
-            if let Some(target) = &original_shasum {
-                symlink(target, &shasum).unwrap();
-            }
-        }
-    }
-}
-
-#[test]
-fn platform_detection_selects_each_agreed_release_asset() {
-    assert!(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("install.sh")
-            .is_file(),
-        "installer entrypoint is absent"
-    );
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let cases = TARGETS
-        .into_iter()
-        .map(|(os, arch, target)| (os, arch, Some(target)))
-        .chain([("FreeBSD", "x86_64", None), ("Linux", "ppc64le", None)]);
-    for (os, arch, target) in cases {
-        installer.requests.lock().unwrap().clear();
-        installer.seed_binary(b"existing binary");
-        let output = installer.run(Some((os, arch)));
-        assert_eq!(
-            output.status.success(),
-            target.is_some(),
-            "{os}/{arch}: {output:?}"
-        );
-        if let Some(target) = target {
-            let expected = format!("/contextunity-acdd-{target}.tar.gz");
-            assert!(
-                installer
-                    .requests
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|path| path == &expected),
-                "wrong archive for {os}/{arch}"
-            );
-            assert_eq!(
-                Sha256::digest(fs::read(installer.installed_binary()).unwrap()).to_vec(),
-                release_fixture().binary_digest
-            );
-        } else {
-            assert!(installer.requests.lock().unwrap().is_empty());
-            assert_eq!(
-                fs::read(installer.installed_binary()).unwrap(),
-                b"existing binary"
-            );
-        }
-    }
-}
-
-#[test]
-fn incomplete_and_failed_http_downloads_preserve_installation_and_cleanup() {
-    let mut installer = InstallerHarness::new(ReleaseIntegrity::Mismatch);
-    installer.seed_binary(b"existing binary");
-    let skill = installer.home.join(".agents/skills/acdd/SKILL.md");
-    fs::create_dir_all(skill.parent().unwrap()).unwrap();
-    fs::write(&skill, b"existing skill").unwrap();
-    let custom = installer.home.join(".agents/skills/custom/SKILL.md");
-    fs::create_dir_all(custom.parent().unwrap()).unwrap();
-    fs::write(&custom, b"user skill").unwrap();
-    let config = installer.project.join(".mcp.json");
-    for integrity in [
-        ReleaseIntegrity::Mismatch,
-        ReleaseIntegrity::MissingAssetEntry,
-        ReleaseIntegrity::Truncated,
-        ReleaseIntegrity::HttpFailure,
-    ] {
-        *installer.integrity.lock().unwrap() = integrity;
-        installer.requests.lock().unwrap().clear();
-        let checksum_case = matches!(
-            integrity,
-            ReleaseIntegrity::Mismatch | ReleaseIntegrity::MissingAssetEntry
-        );
-        let before: &[u8] = if checksum_case {
-            b"{\"mcpServers\":{\"user\":{\"command\":\"keep\"}}}\n"
-        } else {
-            b"{\"user\":true}\n"
-        };
-        fs::write(&config, before).unwrap();
-        let output = installer.run(None);
-        let context = format!(
-            "{integrity:?}; requests={:?}; status={}; stdout={}; stderr={}",
-            installer.requests.lock().unwrap(),
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            !output.status.success(),
-            "download unexpectedly succeeded: {context}"
-        );
-        if checksum_case {
-            assert!(!output.status.success(), "corrupt release was accepted");
-            assert!(
-                installer
-                    .requests
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|path| path.ends_with(".tar.gz")),
-                "rejection must follow a real release download: {output:?}"
-            );
-            assert_eq!(fs::read(&custom).unwrap(), b"user skill");
-        }
-        assert_eq!(
-            fs::read(installer.installed_binary()).unwrap(),
-            b"existing binary",
-            "{context}"
-        );
-        assert_eq!(fs::read(&skill).unwrap(), b"existing skill", "{context}");
-        assert_eq!(fs::read(&config).unwrap(), before, "{context}");
-        assert_eq!(
-            fs::read_dir(installer.workspace.path("tmp"))
-                .unwrap()
-                .count(),
-            0,
-            "{context}"
-        );
-        assert_eq!(
-            fs::read_dir(installer.installed_binary().parent().unwrap())
-                .unwrap()
-                .count(),
-            1,
-            "{context}"
-        );
-        assert_eq!(
-            fs::read_dir(&installer.project).unwrap().count(),
-            1,
-            "{context}"
-        );
-    }
-    let teardown = installer.try_teardown();
-    assert!(
-        teardown.is_ok(),
-        "release HTTP origin thread failed: {teardown:?}"
-    );
-}
-
-#[test]
-fn nonfile_binary_destinations_preserve_configuration_and_skills() {
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    for aliased in [false, true] {
-        let binary = installer.installed_binary();
-        fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        let target = if aliased {
-            let target = installer.workspace.path("outside-bin");
-            fs::create_dir(&target).unwrap();
-            symlink(&target, &binary).unwrap();
-            target
-        } else {
-            fs::create_dir(&binary).unwrap();
-            binary.clone()
-        };
-        fs::write(target.join("keep"), b"destination data").unwrap();
-        let skill = installer.home.join(".agents/skills/acdd/SKILL.md");
-        fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        fs::write(&skill, b"old skill").unwrap();
-        let config = installer.project.join(".mcp.json");
-        let before = b"{\"user\":\"preserve\"}\n";
-        fs::write(&config, before).unwrap();
-
-        let output = installer.run(None);
-
-        assert!(
-            !output.status.success(),
-            "nonfile destination accepted: {output:?}"
-        );
-        assert_eq!(fs::read(config).unwrap(), before);
-        assert_eq!(fs::read(skill).unwrap(), b"old skill");
-        assert_eq!(fs::read(target.join("keep")).unwrap(), b"destination data");
-        assert_eq!(
-            fs::read_dir(&target).unwrap().count(),
-            1,
-            "published into destination directory"
-        );
-        assert_eq!(
-            fs::read_dir(binary.parent().unwrap()).unwrap().count(),
-            1,
-            "leaked binary stage"
-        );
-        assert_eq!(
-            fs::symlink_metadata(&binary)
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            aliased
-        );
-        if aliased {
-            fs::remove_file(&binary).unwrap();
-            fs::remove_dir_all(&target).unwrap();
-        } else {
-            fs::remove_dir_all(&binary).unwrap();
-        }
-    }
-}
-
-#[test]
-fn client_setup_preserves_nested_existing_json_and_user_fields() {
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let valid = [
-        json!({"inputs":[{"id":"token", "default":"braces { } and \\\"quoted\\\" values"}], "mcpSe\rvers":"unrelated user field", "unicode":"Привіт 🦀"}).to_string(),
-        json!({"inputs":{"mcpServers":{"nested":"keep"}}, "mcpServers":{
-            "other":{"command":"user-server", "env":{"TOKEN":"a}b\\c\"d"}, "args":["{x}",null,42,true]},
-            "acdd":{"command":"/obsolete/forge", "type":"stdio", "cwd":"/user/project", "env":{"ACDD_CUSTOM":"keep"}, "args":["--root","/user/project"]}
-        }}).to_string(),
-        r#"{"mcp\u0053ervers":{"oth\u0065r":{"command":"keep","env":{"GREETING":"\u041f\u0440\u0438\u0432\u0456\u0442"}}}}"#.to_owned(),
-
-    ];
-    let mut cases: Vec<_> = valid
-        .into_iter()
-        .map(|source| {
-            let expected: Value = serde_json::from_str(&source).unwrap();
-            (source.into_bytes(), Some(expected))
-        })
-        .collect();
-    cases.extend(
-        [
-            "{\"mcpServers\":",
-            "[]",
-            "{\"mcpServers\":[]}",
-            "{\"mcpServers\":null}",
-            "{} trailing",
-        ]
-        .into_iter()
-        .map(|source| (source.as_bytes().to_vec(), None)),
-    );
-    for invalid in [
-        &[0xff][..],
-        &[0xc0, 0xaf],
-        &[0xed, 0xa0, 0x80],
-        &[0xf4, 0x90, 0x80, 0x80],
-        &[0x80],
-        &[0xe2, 0x82],
-        &[0xe2, 0x28, 0xa1],
-        &[0xf5, 0x80, 0x80, 0x80],
-        &[0xf0, 0x80, 0x80, 0x80],
-    ] {
-        let mut source = b"{\"user\":\"".to_vec();
-        source.extend_from_slice(invalid);
-        source.extend_from_slice(b"\"}\n");
-        cases.push((source, None));
-    }
-    let config = installer.project.join(".mcp.json");
-    let skill = installer.home.join(".agents/skills/acdd/SKILL.md");
-    fs::create_dir_all(skill.parent().unwrap()).unwrap();
-    for (source, expected) in cases {
-        installer.seed_binary(b"existing binary");
-        fs::write(&skill, b"old skill").unwrap();
-        fs::write(&config, &source).unwrap();
-        let output = installer.run(None);
-        assert_eq!(
-            output.status.success(),
-            expected.is_some(),
-            "client setup {source:x?}: {output:?}"
-        );
-        if let Some(existing) = expected {
-            let mut actual = installer.config();
-            let server_entry = &mut actual["mcpServers"]["acdd"];
-            assert_eq!(
-                server_entry["command"],
-                installer.installed_binary().to_str().unwrap()
-            );
-            assert_eq!(server_entry["type"], "stdio");
-            if let Some(prior) = existing["mcpServers"].get("acdd") {
-                server_entry["command"] = prior["command"].clone();
-            } else {
-                actual["mcpServers"].as_object_mut().unwrap().remove("acdd");
-                if existing.get("mcpServers").is_none() {
-                    actual.as_object_mut().unwrap().remove("mcpServers");
-                }
-            }
-            assert_eq!(
-                actual, existing,
-                "installer changed user-authored JSON fields"
-            );
-        } else {
-            assert_eq!(fs::read(&config).unwrap(), source);
-            assert_eq!(
-                fs::read(installer.installed_binary()).unwrap(),
-                b"existing binary"
-            );
-            assert_eq!(fs::read(&skill).unwrap(), b"old skill");
-        }
-        assert!(!installer.workspace.path("forbidden.log").exists());
-    }
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn update_reexecutes_default_configured_server_without_signaling_other_commands() {
-    use std::{
-        io::Read,
-        os::{
-            fd::{AsRawFd, OwnedFd},
-            unix::{fs::MetadataExt, net::UnixStream},
-        },
-        process::Child,
-        time::Instant,
-    };
-
-    // A blocked/stopped CLI must be killed and reaped even when the red assertion
-    // unwinds. MCP processes already have the canonical StdioClient cleanup.
-    struct CommandCleanup(Child);
-    impl Drop for CommandCleanup {
-        fn drop(&mut self) {
-            crate::common::kill_and_reap(&mut self.0);
-        }
-    }
-
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let installed = installer.run(None);
-    assert!(
-        installed.status.success(),
-        "initial installation: {installed:?}"
-    );
-    for skill in ["acdd", "user-skill"] {
-        fs::create_dir_all(installer.home.join(".agents/skills").join(skill)).unwrap();
-        fs::write(
-            installer
-                .home
-                .join(".agents/skills")
-                .join(skill)
-                .join("SKILL.md"),
-            "old skill content",
-        )
-        .unwrap();
-    }
-    fs::create_dir_all(installer.project.join("src")).unwrap();
-    fs::write(
-        installer.project.join("acdd.yaml"),
-        "roots: [src]\nignore: [.acdd]\nresponse:\n  page_size: 7\n",
-    )
-    .unwrap();
-    let config_before = fs::read(installer.project.join("acdd.yaml")).unwrap();
-    let config = installer.config();
-    let entry = &config["mcpServers"]["acdd"];
-    let args: Vec<&str> = entry
-        .get("args")
-        .map(|args| {
-            args.as_array()
-                .unwrap()
-                .iter()
-                .map(|arg| arg.as_str().unwrap())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(
-        args.is_empty(),
-        "this seam proves the supported no-subcommand MCP invocation"
-    );
-    let binary = PathBuf::from(entry["command"].as_str().unwrap());
-    for (explicit, retained_image, foreign_name) in [
-        (false, false, "foreign-binary"),
-        (true, false, "foreign-binary"),
-        (false, true, "acdd (deleted)"),
-    ] {
-        let retained = installer.workspace.path("retained-installed-image");
-        let original_inode = fs::metadata(&binary).unwrap().ino();
-        if retained_image {
-            fs::hard_link(&binary, &retained).unwrap();
-            assert_eq!(fs::metadata(&binary).unwrap().nlink(), 2);
-        }
-        let mut default_command = Command::new(&binary);
-        if explicit {
-            default_command
-                .arg("--root")
-                .arg(&installer.project)
-                .arg("serve");
-        }
-        default_command
-            .args(&args)
-            .current_dir(&installer.project)
-            .env_clear()
-            .env("HOME", &installer.home);
-        let mut default_server = StdioClient::with_command(&mut default_command).unwrap();
-        let (_, initialized) = default_server.request("tools/list", json!({})).unwrap();
-        assert!(initialized.get("result").is_some());
-        let server_pid = default_server.child().id();
-        let old_inode = fs::metadata(&binary).unwrap().ino();
-
-        // Keep a genuine non-server command alive in write(2), with a positional
-        // argument exactly equal to "serve". A literal-token selector must not
-        // mistake this read operation for an MCP server.
-        fs::write(
-            installer.project.join("serve"),
-            "bounded reader payload ".repeat(1800),
-        )
-        .unwrap();
-        let (mut command_output, child_output) = UnixStream::pair().unwrap();
-        command_output
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let capacity: libc::c_int = 4096;
-        // SAFETY: child_output is a live socket; capacity is a valid integer socket option.
-        let configured = unsafe {
-            libc::setsockopt(
-                child_output.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_SNDBUF,
-                (&capacity as *const libc::c_int).cast(),
-                libc::socklen_t::try_from(std::mem::size_of_val(&capacity)).unwrap(),
-            )
-        };
-        assert_eq!(configured, 0, "configure bounded CLI stdout socket");
-        let child_output: OwnedFd = child_output.into();
-        let mut nonserver = CommandCleanup(
-            Command::new(&binary)
-                .args([
-                    "--format", "json", "read", "serve", "--mode", "raw", "--detail", "full",
-                ])
-                .current_dir(&installer.project)
-                .env_clear()
-                .env("HOME", &installer.home)
-                .stdout(Stdio::from(child_output))
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let mut first_byte = [0];
-        command_output.read_exact(&mut first_byte).unwrap();
-        assert_eq!(
-            first_byte,
-            [b'{'],
-            "real read command started serializing its result"
-        );
-        assert!(
-            nonserver.0.try_wait().unwrap().is_none(),
-            "read command must remain blocked on stdout"
-        );
-
-        let foreign_binary = if retained_image {
-            binary.with_file_name(foreign_name)
-        } else {
-            installer.workspace.path(foreign_name)
-        };
-        fs::copy(&binary, &foreign_binary).unwrap();
-        assert_ne!(fs::metadata(&foreign_binary).unwrap().ino(), old_inode);
-        let mut foreign_command = Command::new(&foreign_binary);
-        foreign_command
-            .arg("serve")
-            .current_dir(&installer.project)
-            .env_clear()
-            .env("HOME", &installer.home);
-        let mut foreign_server = StdioClient::with_command(&mut foreign_command).unwrap();
-        let excluded_pids = [nonserver.0.id(), foreign_server.child().id()];
-        // Stop only owned children after they have entered their real production
-        // paths. A wrongly delivered SIGHUP then remains observable in /proc, even
-        // if an MCP server could otherwise reexec the same unchanged foreign image.
-        for pid in excluded_pids {
-            // SAFETY: pid belongs to a live child retained by this test's cleanup owner.
-            assert_eq!(
-                unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGSTOP) },
-                0
-            );
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
-                if status
-                    .lines()
-                    .any(|line| line.starts_with("State:") && line.contains("T (stopped)"))
-                {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "owned child {pid} did not stop");
-                thread::sleep(Duration::from_millis(5));
-            }
-        }
-
-        let updated = installer.run(None);
-        assert!(updated.status.success(), "update failed: {updated:?}");
-        let replacement_inode = fs::metadata(&binary).unwrap().ino();
-        if retained_image {
-            assert_eq!(fs::metadata(&retained).unwrap().ino(), original_inode);
-            assert_eq!(fs::metadata(&retained).unwrap().nlink(), 1);
-        }
-        assert_ne!(
-            replacement_inode, old_inode,
-            "installer must replace the running executable atomically"
-        );
-        let running_executable = PathBuf::from(format!("/proc/{server_pid}/exe"));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while fs::metadata(&running_executable).unwrap().ino() != replacement_inode
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(
-        fs::metadata(&running_executable).unwrap().ino(),
-        replacement_inode,
-        "assertion failed: default configured MCP server did not exec the installed replacement"
-    );
-        let (_, listed) = default_server.request("tools/list", json!({})).unwrap();
-        assert!(
-            listed.get("result").is_some(),
-            "default MCP stream did not survive update: {listed}"
-        );
-        assert_eq!(default_server.child().id(), server_pid);
-
-        for pid in excluded_pids {
-            let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
-            let pending = status
-                .lines()
-                .filter_map(|line| {
-                    let (field, value) = line.split_once(':')?;
-                    matches!(field, "SigPnd" | "ShdPnd")
-                        .then(|| u64::from_str_radix(value.trim(), 16).unwrap())
-                })
-                .fold(0, |mask, pending| mask | pending);
-            assert_eq!(
-                pending & (1 << (libc::SIGHUP - 1)),
-                0,
-                "assertion failed: reload signaled excluded child {pid}"
-            );
-            // SAFETY: the owned child is still stopped and will be reaped by its cleanup owner.
-            assert_eq!(
-                unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGCONT) },
-                0
-            );
-        }
-        let mut remaining_output = Vec::new();
-        command_output.read_to_end(&mut remaining_output).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = nonserver.0.try_wait().unwrap() {
-                break status;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "non-server command did not terminate"
-            );
-            thread::sleep(Duration::from_millis(10));
-        };
-        assert!(
-            status.success(),
-            "non-server command did not finish normally"
-        );
-        let (_, foreign_list) = foreign_server.request("tools/list", json!({})).unwrap();
-        assert!(
-            foreign_list.get("result").is_some(),
-            "foreign MCP session was disturbed"
-        );
-        assert_eq!(
-            fs::read(installer.project.join("acdd.yaml")).unwrap(),
-            config_before
-        );
-        assert_eq!(
-            fs::read(installer.home.join(".agents/skills/acdd/SKILL.md")).unwrap(),
-            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/acdd/SKILL.md")).unwrap()
-        );
-        assert_eq!(
-            fs::read_to_string(installer.home.join(".agents/skills/user-skill/SKILL.md")).unwrap(),
-            "old skill content"
-        );
-        assert_eq!(
-            fs::read_link(format!("/proc/{}/exe", foreign_server.child().id())).unwrap(),
-            foreign_binary
-        );
-        drop(default_server);
-        drop(foreign_server);
-        fs::remove_file(&foreign_binary).unwrap();
-        if retained_image {
-            fs::remove_file(&retained).unwrap();
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn reload_excludes_foreign_executable_with_literal_deleted_suffix() {
-    use std::{os::unix::fs::MetadataExt, time::Instant};
-
-    #[derive(Debug)]
-    enum Topology {
-        Linked,
-        Hardlinked,
-        Unlinked,
-    }
-
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    for topology in [Topology::Linked, Topology::Hardlinked, Topology::Unlinked] {
-        installer.seed_binary(&release_fixture().binary);
-        let binary = installer.installed_binary();
-        let foreign = binary.with_file_name("acdd (deleted)");
-        fs::copy(&binary, &foreign).unwrap();
-        let mut command = Command::new(&foreign);
-        command
-            .arg("serve")
-            .current_dir(&installer.project)
-            .env_clear()
-            .env("HOME", &installer.home);
-        let mut server = StdioClient::with_command(&mut command).unwrap();
-        let (_, before) = server.request("tools/list", json!({})).unwrap();
-        assert!(before.get("result").is_some());
-        let pid = server.child().id();
-        let executable = PathBuf::from(format!("/proc/{pid}/exe"));
-        let links = match topology {
-            Topology::Linked => 1,
-            Topology::Hardlinked => {
-                fs::hard_link(&foreign, installer.workspace.path("retained-foreign-image"))
-                    .unwrap();
-                2
-            }
-            Topology::Unlinked => {
-                fs::remove_file(&foreign).unwrap();
-                0
-            }
-        };
-        assert_eq!(fs::metadata(&executable).unwrap().nlink(), links);
-        let expected_path = if matches!(topology, Topology::Unlinked) {
-            binary.with_file_name("acdd (deleted) (deleted)")
-        } else {
-            foreign.clone()
-        };
-        assert_eq!(fs::read_link(&executable).unwrap(), expected_path);
-        // SAFETY: this PID is a live owned StdioClient child; only its own
-        // pending signal mask is observed while stopped, then it is resumed.
-        assert_eq!(
-            unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGSTOP) },
-            0
-        );
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
-            if status
-                .lines()
-                .any(|line| line.starts_with("State:") && line.contains("T (stopped)"))
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "owned foreign server did not stop"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
-
-        let output = Command::new(&binary)
-            .args(["--format", "json", "reload"])
-            .current_dir(&installer.project)
-            .env_clear()
-            .env("HOME", &installer.home)
-            .output()
-            .unwrap();
-
-        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
-        let pending = status
-            .lines()
-            .filter_map(|line| {
-                let (field, value) = line.split_once(':')?;
-                matches!(field, "SigPnd" | "ShdPnd")
-                    .then(|| u64::from_str_radix(value.trim(), 16).unwrap())
-            })
-            .fold(0, |mask, pending| mask | pending);
-        assert_eq!(
-            pending & (1 << (libc::SIGHUP - 1)),
-            0,
-            "reload signaled a foreign {topology:?} literal-suffix executable: {output:?}"
-        );
-        assert!(
-            !output.status.success(),
-            "only foreign servers exist: {output:?}"
-        );
-        assert_eq!(fs::read_link(&executable).unwrap(), expected_path);
-        // SAFETY: the same owned child is still stopped and retained for cleanup.
-        assert_eq!(
-            unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGCONT) },
-            0
-        );
-        let (_, after) = server.request("tools/list", json!({})).unwrap();
-        assert!(after.get("result").is_some());
-        assert_eq!(server.child().id(), pid);
-        drop(server);
-        if foreign.exists() {
-            fs::remove_file(&foreign).unwrap();
-        }
-        let retained = installer.workspace.path("retained-foreign-image");
-        if retained.exists() {
-            fs::remove_file(retained).unwrap();
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_update_executes_default_and_explicit_servers_with_confined_discovery() {
-    use std::{
-        io::Read,
-        os::{
-            fd::{AsRawFd, FromRawFd, OwnedFd},
-            unix::{fs::MetadataExt, net::UnixStream},
-        },
-        process::Child,
-        ptr,
-    };
-
-    struct CommandCleanup(Child);
-    impl Drop for CommandCleanup {
-        fn drop(&mut self) {
-            crate::common::kill_and_reap(&mut self.0);
-        }
-    }
-
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let initial = installer.run(None);
-    assert!(
-        initial.status.success(),
-        "initial installation: {initial:?}"
-    );
-    let config = installer.config();
-    let entry = &config["mcpServers"]["acdd"];
-    let binary = PathBuf::from(entry["command"].as_str().unwrap());
-    let retained = installer.workspace.path("retained-installed-image");
-    let args = entry
-        .get("args")
-        .map(|args| {
-            args.as_array()
-                .unwrap()
-                .iter()
-                .map(|arg| arg.as_str().unwrap())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    assert!(
-        args.is_empty(),
-        "exercise the actual generated default invocation"
-    );
-    let mut default_command = Command::new(&binary);
-    default_command
-        .args(&args)
-        .current_dir(&installer.project)
-        .env_clear()
-        .env("HOME", &installer.home);
-    let mut default_server = StdioClient::with_command(&mut default_command).unwrap();
-    let mut explicit_command = Command::new(&binary);
-    explicit_command
-        .arg("--root")
-        .arg(&installer.project)
-        .arg("serve")
-        .current_dir(&installer.project)
-        .env_clear()
-        .env("HOME", &installer.home);
-    let mut explicit_server = StdioClient::with_command(&mut explicit_command).unwrap();
-    let foreign_binary = binary.with_file_name("acdd (deleted)");
-    fs::copy(&binary, &foreign_binary).unwrap();
-    let mut foreign_command = Command::new(&foreign_binary);
-    foreign_command
-        .arg("serve")
-        .current_dir(&installer.project)
-        .env_clear()
-        .env("HOME", &installer.home);
-    let mut foreign_server = StdioClient::with_command(&mut foreign_command).unwrap();
-
-    // Keep a real non-server invocation alive with an argument named serve.
-    fs::write(
-        installer.project.join("serve"),
-        "bounded reader payload ".repeat(1800),
-    )
-    .unwrap();
-    let (mut command_output, child_output) = UnixStream::pair().unwrap();
-    command_output
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let capacity: libc::c_int = 4096;
-    // SAFETY: child_output is a live socket and capacity is a correctly sized option.
+pub(super) fn stop_and_wait_proc(pid: u32) {
+    // SAFETY: pid belongs to a live child owned by the calling test's cleanup guard.
     assert_eq!(
-        unsafe {
-            libc::setsockopt(
-                child_output.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_SNDBUF,
-                (&capacity as *const libc::c_int).cast(),
-                libc::socklen_t::try_from(std::mem::size_of_val(&capacity)).unwrap(),
-            )
-        },
+        unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGSTOP) },
         0
     );
-    let child_output: OwnedFd = child_output.into();
-    let mut nonserver = CommandCleanup(
-        Command::new(&binary)
-            .args([
-                "--format", "json", "read", "serve", "--mode", "raw", "--detail", "full",
-            ])
-            .current_dir(&installer.project)
-            .env_clear()
-            .env("HOME", &installer.home)
-            .stdout(Stdio::from(child_output))
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let mut first = [0];
-    command_output.read_exact(&mut first).unwrap();
-    assert_eq!(first, [b'{']);
-    assert!(nonserver.0.try_wait().unwrap().is_none());
-
-    let pids = [
-        default_server.child().id(),
-        explicit_server.child().id(),
-        foreign_server.child().id(),
-    ];
-    for retain_old_image in [false, true] {
-        if retain_old_image {
-            fs::hard_link(&binary, &retained).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        if status
+            .lines()
+            .any(|line| line.starts_with("State:") && line.contains("T (stopped)"))
+        {
+            break;
         }
-        let mut observers = Vec::new();
-        for pid in pids {
-            // SAFETY: kqueue takes no pointers and returns a new descriptor on success.
-            let fd = unsafe { libc::kqueue() };
-            assert!(
-                fd >= 0,
-                "create native process observer: {}",
-                std::io::Error::last_os_error()
-            );
-            // SAFETY: fd is newly owned by this test and transferred to OwnedFd once.
-            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            let change = libc::kevent {
-                ident: pid as libc::uintptr_t,
-                filter: libc::EVFILT_PROC,
-                flags: libc::EV_ADD | libc::EV_CLEAR,
-                fflags: libc::NOTE_EXEC | libc::NOTE_EXIT,
-                data: 0,
-                udata: ptr::null_mut(),
-            };
-            // SAFETY: change is a live event; no output array is requested.
-            assert_eq!(
-                unsafe {
-                    libc::kevent(fd.as_raw_fd(), &change, 1, ptr::null_mut(), 0, ptr::null())
-                },
-                0
-            );
-            observers.push(fd);
-        }
-        let original_inode = fs::metadata(&binary).unwrap().ino();
-        let updated = installer.run(None);
-        assert!(updated.status.success(), "macOS update: {updated:?}");
-        assert_ne!(fs::metadata(&binary).unwrap().ino(), original_inode);
-        if retain_old_image {
-            assert_eq!(fs::metadata(&retained).unwrap().ino(), original_inode);
-        }
-        for (index, observer) in observers.iter().take(2).enumerate() {
-            let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
-            let timeout = libc::timespec {
-                tv_sec: 10,
-                tv_nsec: 0,
-            };
-            // SAFETY: event is writable storage for one event and timeout is initialized.
-            assert_eq!(
-                unsafe {
-                    libc::kevent(
-                        observer.as_raw_fd(),
-                        ptr::null(),
-                        0,
-                        event.as_mut_ptr(),
-                        1,
-                        &timeout,
-                    )
-                },
-                1,
-                "native server did not exec replacement"
-            );
-            // SAFETY: kevent reported one initialized event.
-            let event = unsafe { event.assume_init() };
-            let ident = event.ident;
-            let flags = event.fflags;
-            assert_eq!(ident, pids[index] as libc::uintptr_t);
-            assert_ne!(flags & libc::NOTE_EXEC, 0);
-            assert_eq!(
-                flags & libc::NOTE_EXIT,
-                0,
-                "MCP process exited instead of reexec"
-            );
-        }
-        for server in [
-            &mut default_server,
-            &mut explicit_server,
-            &mut foreign_server,
-        ] {
-            let (_, listed) = server.request("tools/list", json!({})).unwrap();
-            assert!(
-                listed.get("result").is_some(),
-                "MCP stream did not survive: {listed}"
-            );
-        }
-        assert_eq!(default_server.child().id(), pids[0]);
-        assert_eq!(explicit_server.child().id(), pids[1]);
-        let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
-        let timeout = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 250_000_000,
-        };
-        // SAFETY: event has space for one event and all passed pointers are live.
-        assert_eq!(
-            unsafe {
-                libc::kevent(
-                    observers[2].as_raw_fd(),
-                    ptr::null(),
-                    0,
-                    event.as_mut_ptr(),
-                    1,
-                    &timeout,
-                )
-            },
-            0,
-            "reload disturbed foreign executable"
-        );
+        assert!(Instant::now() < deadline, "owned child {pid} did not stop");
+        thread::sleep(Duration::from_millis(5));
     }
-    let mut remaining = Vec::new();
-    command_output.read_to_end(&mut remaining).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn assert_no_pending_sighup_and_resume(pid: u32, message: &str) {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let pending = status
+        .lines()
+        .filter_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            matches!(field, "SigPnd" | "ShdPnd")
+                .then(|| u64::from_str_radix(value.trim(), 16).unwrap())
+        })
+        .fold(0, |mask, pending| mask | pending);
+    assert_eq!(pending & (1 << (libc::SIGHUP - 1)), 0, "{message}");
+    // SAFETY: the owned child is still stopped and will be reaped by its cleanup owner.
+    assert_eq!(
+        unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGCONT) },
+        0
+    );
+}
+
+pub(super) fn wait_nonserver_command_exit(
+    nonserver: &mut CommandCleanup,
+    mut command_output: impl Read,
+) {
+    let mut remaining_output = Vec::new();
+    command_output.read_to_end(&mut remaining_output).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
         if let Some(status) = nonserver.0.try_wait().unwrap() {
@@ -1919,51 +713,8 @@ fn macos_update_executes_default_and_explicit_servers_with_confined_discovery() 
         );
         thread::sleep(Duration::from_millis(10));
     };
-    assert!(status.success(), "reload signaled non-server command");
-}
-
-#[test]
-fn installer_flags_support_nightly_latest_and_help_options() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
-
-    // --help prints usage and exits 0
-    let help = Command::new("/bin/sh")
-        .arg(&script)
-        .arg("--help")
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    let help_stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(help_stdout.contains("Usage:"));
-    assert!(help_stdout.contains("--latest"));
-    assert!(help_stdout.contains("--nightly"));
-
-    // Unknown options fail fast with exit code 1
-    let unknown = Command::new("/bin/sh")
-        .arg(&script)
-        .arg("--unknown-flag")
-        .output()
-        .unwrap();
-    assert_eq!(unknown.status.code(), Some(1));
-    let unknown_stderr = String::from_utf8_lossy(&unknown.stderr);
-    assert!(unknown_stderr.contains("Unknown option: --unknown-flag"));
-
-    // --nightly and --latest run successfully when base URL is provided
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let nightly_run = Command::new("/bin/sh")
-        .arg(&script)
-        .arg("--nightly")
-        .current_dir(&installer.project)
-        .env_clear()
-        .env("HOME", &installer.home)
-        .env("TMPDIR", installer.workspace.path("tmp"))
-        .env("PATH", &installer.tools)
-        .env("ACDD_RELEASE_BASE_URL", &installer.origin)
-        .output()
-        .unwrap();
     assert!(
-        nightly_run.status.success(),
-        "install.sh --nightly failed: {}",
-        String::from_utf8_lossy(&nightly_run.stderr)
+        status.success(),
+        "non-server command did not finish normally"
     );
 }

@@ -16,7 +16,7 @@ fn source_registry(files: &[(&str, &str)]) -> Result<DependencyRegistry> {
 }
 
 #[test]
-fn source_inventory_rejects_noncanonical_and_unsupported_paths() {
+fn source_inventory_validation_and_parser_limits_matrix() {
     for path in [
         "",
         "/package.json",
@@ -53,10 +53,7 @@ fn source_inventory_rejects_noncanonical_and_unsupported_paths() {
             "{name:?}"
         );
     }
-}
 
-#[test]
-fn source_inventory_rejects_duplicate_paths_and_pack_identities() {
     let registry = DependencyRegistry::collect(None);
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/languages/manifests");
@@ -82,10 +79,7 @@ fn source_inventory_rejects_duplicate_paths_and_pack_identities() {
     ] {
         assert!(source_registry(&files).is_err(), "{files:?}");
     }
-}
 
-#[test]
-fn source_inventory_enforces_framework_parser_and_byte_limit() {
     for (extension, source) in [
         ("toml", "extend=true\nreplace=true"),
         ("toml", "enabled='false'"),
@@ -107,11 +101,21 @@ fn source_inventory_enforces_framework_parser_and_byte_limit() {
             "{bytes}"
         );
     }
+
+    assert!(filename_matches(
+        "requirements*.txt",
+        "requirements-dev.txt"
+    ));
+    assert!(!filename_matches(
+        "requirements*.txt",
+        "requirements-dev.yaml"
+    ));
+    assert!(filename_matches("Cargo.toml", "Cargo.toml"));
 }
 
 #[cfg(feature = "lang-python")]
 #[test]
-fn source_scopes_and_local_tombstones_preserve_bundle_activation() {
+fn source_framework_packs_scopes_threads_and_digests_matrix() {
     let dependency = ("requirements.txt", "django\n");
     let bundled = source_registry(&[dependency, ("nested/requirements.txt", "")]).unwrap();
     let admits = |registry: &DependencyRegistry, path| {
@@ -144,11 +148,7 @@ fn source_scopes_and_local_tombstones_preserve_bundle_activation() {
         .is_some());
     let deleted = source_registry(&[dependency]).unwrap();
     assert!(admits(&deleted, "app.py"));
-}
 
-#[cfg(feature = "lang-python")]
-#[test]
-fn source_local_rules_merge_and_replace_bundled_rules() {
     let local_rule =
         "[[route_calls]]\ncallee='LocalRoute'\nmethod='GET'\npath_argument=0\nhandler_argument=1\n";
     let registry = |mode: &str| {
@@ -184,11 +184,7 @@ fn source_local_rules_merge_and_replace_bundled_rules() {
         1
     );
     assert_ne!(merged.digest(), replaced.digest());
-}
 
-#[cfg(feature = "lang-python")]
-#[test]
-fn source_registries_remain_independent_across_threads() {
     let mut manifest = "enabled=true".to_owned();
     let retained = source_registry(&[(".acdd/frameworks/django.toml", &manifest)]).unwrap();
     manifest.replace_range(.., "enabled=false");
@@ -217,11 +213,7 @@ fn source_registries_remain_independent_across_threads() {
     assert!(retained
         .effective_framework_manifest("app.py", "django")
         .is_some());
-}
 
-#[cfg(feature = "lang-python")]
-#[test]
-fn source_registry_digests_bind_paths_and_bytes_without_input_order() {
     let first = ("requirements.txt", "django\n");
     let second = ("nested/requirements.txt", "");
     let registry = source_registry(&[first, second]).unwrap();
@@ -235,52 +227,48 @@ fn source_registry_digests_bind_paths_and_bytes_without_input_order() {
     ] {
         assert_ne!(registry.digest(), source_registry(&files).unwrap().digest());
     }
-}
 
-#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
-#[test]
-fn source_registry_validates_named_workspace_scope_before_rule_preparation() {
-    let rule = serde_json::json!({"syntax_rules":[{"id":"named","language":"python","operation":{"kind":"named_binding","domain":"paint","binding":{"kind":"call_reference","callee":{"kind":"imported","module":"tablekit","export":"Column"},"key":{"kind":"keyword","name":"renderer"},"provider_scopes":[{"workspace":"frontend","project":"","package":"runtime"}]}}}]});
-    let source = toml::to_string(&rule).unwrap();
-    let main = [ManifestSource {
-        path: ".acdd/frameworks/local.toml",
-        source: &source,
-    }];
-    let linked = [ManifestSource {
-        path: "package.json",
-        source: "{\"name\":\"runtime\"}",
-    }];
-    let inventory = |name| WorkspaceManifestSources {
-        name,
-        manifests: &linked,
-    };
-    let primary = || WorkspaceManifestSources {
-        name: "",
-        manifests: &main,
-    };
-    assert!(DependencyRegistry::try_collect_from_sources([primary()]).is_err());
-    let registry =
-        DependencyRegistry::try_collect_from_sources([primary(), inventory("frontend")]).unwrap();
-    let provider = super::super::manifests::projections::NamedProviderScope {
-        workspace: "frontend".into(),
-        project: "".into(),
-        package: "runtime".into(),
-    };
-    assert_eq!(registry.named_provider_scope(&provider), Some("[frontend]"));
-    assert_eq!(
-        registry.digest(),
-        DependencyRegistry::try_collect_from_sources([inventory("frontend"), primary()])
-            .unwrap()
-            .digest()
-    );
-    assert!(registry
-        .effective_framework_manifest("[frontend]/app.py", "local")
-        .is_none());
-}
+    #[cfg(feature = "lang-typescript")]
+    {
+        let rule = serde_json::json!({"syntax_rules":[{"id":"named","language":"python","operation":{"kind":"named_binding","domain":"paint","binding":{"kind":"call_reference","callee":{"kind":"imported","module":"tablekit","export":"Column"},"key":{"kind":"keyword","name":"renderer"},"provider_scopes":[{"workspace":"frontend","project":"","package":"runtime"}]}}}]});
+        let source = toml::to_string(&rule).unwrap();
+        let main = [ManifestSource {
+            path: ".acdd/frameworks/local.toml",
+            source: &source,
+        }];
+        let linked = [ManifestSource {
+            path: "package.json",
+            source: "{\"name\":\"runtime\"}",
+        }];
+        let inventory = |name| WorkspaceManifestSources {
+            name,
+            manifests: &linked,
+        };
+        let primary = || WorkspaceManifestSources {
+            name: "",
+            manifests: &main,
+        };
+        assert!(DependencyRegistry::try_collect_from_sources([primary()]).is_err());
+        let registry =
+            DependencyRegistry::try_collect_from_sources([primary(), inventory("frontend")])
+                .unwrap();
+        let provider = super::super::manifests::projections::NamedProviderScope {
+            workspace: "frontend".into(),
+            project: "".into(),
+            package: "runtime".into(),
+        };
+        assert_eq!(registry.named_provider_scope(&provider), Some("[frontend]"));
+        assert_eq!(
+            registry.digest(),
+            DependencyRegistry::try_collect_from_sources([inventory("frontend"), primary()])
+                .unwrap()
+                .digest()
+        );
+        assert!(registry
+            .effective_framework_manifest("[frontend]/app.py", "local")
+            .is_none());
+    }
 
-#[cfg(feature = "lang-python")]
-#[test]
-fn project_framework_packs_merge_replace_and_activate() {
     use super::super::manifests::{syntax::SyntaxOperation, FrameworkManifest};
 
     const INLINE_RULES_TOML: &str = r#"
@@ -776,19 +764,6 @@ di_calls:
         ),
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn requirement_patterns_are_filename_scoped() {
-    assert!(filename_matches(
-        "requirements*.txt",
-        "requirements-dev.txt"
-    ));
-    assert!(!filename_matches(
-        "requirements*.txt",
-        "requirements-dev.yaml"
-    ));
-    assert!(filename_matches("Cargo.toml", "Cargo.toml"));
 }
 
 #[test]

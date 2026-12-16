@@ -618,7 +618,6 @@ impl StateBackend for RunHarness {
 mod tests {
     use super::*;
     use crate::store::sqlite::schema::DOMAIN_TABLES;
-    use crate::store::sqlite::SqliteStateReader;
     use crate::types::{
         ArtifactKind, BlackboardListReq, BlackboardRecord, BlackboardStatus, BlackboardStatusPatch,
         BlackboardTopic, ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch,
@@ -628,9 +627,7 @@ mod tests {
         TraceStatus, TransitionPlan,
     };
     use acdd_core::contracts::ids::{SubtaskRef, WorkerId};
-    use acdd_core::git::git_command;
     use acdd_spec::SubtaskStatus;
-    use std::fs;
 
     fn oid_tree(ch: char) -> TreeOid {
         TreeOid::new(ch.to_string().repeat(40)).unwrap()
@@ -638,20 +635,6 @@ mod tests {
 
     fn oid_commit(ch: char) -> CommitOid {
         CommitOid::new(ch.to_string().repeat(40)).unwrap()
-    }
-
-    fn count_contextunity_temp_dirs() -> usize {
-        let Ok(entries) = fs::read_dir(acdd_core::fs::temp_dir_root()) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with("contextunity-test-")
-            })
-            .count()
     }
 
     #[test]
@@ -795,6 +778,7 @@ mod tests {
 
     #[test]
     fn cas_transitions_pagination_and_worktree_resolution_matrix() {
+        let before_tmp = count_contextunity_temp_dirs();
         let harness = RunHarness::in_memory().unwrap();
         let mut graph = RunHarness::build_sample_graph(
             "run-cas-1",
@@ -1294,210 +1278,20 @@ mod tests {
             harness.max_spec_number("milestones", "AC").unwrap(),
             Some(2)
         );
+        assert_eq!(count_contextunity_temp_dirs(), before_tmp);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn disk_security_read_only_zero_create_and_backup_reconciliation_matrix() {
-        use std::os::unix::fs::symlink;
-
-        let temp_before = count_contextunity_temp_dirs();
-        {
-            let tmp = tempfile::Builder::new()
-                .prefix("acdd-state-disk-matrix-")
-                .tempdir()
-                .unwrap();
-            let root = tmp.path();
-
-            // 1. Read-only zero-create behavior (`modules.state: false` / read-only safety)
-            let missing_db = root.join("never-created/.acdd/state.sqlite");
-            let ro_missing = SqliteStateReader::new(&missing_db);
-            assert!(ro_missing
-                .load_run_graph(&RunId::new("run-1").unwrap())
-                .unwrap()
-                .is_none());
-            assert_eq!(
-                ro_missing
-                    .list_runs(&ListRunsReq::default())
-                    .unwrap()
-                    .total_runs,
-                0
-            );
-            assert_eq!(ro_missing.observability_snapshot().unwrap().active_runs, 0);
-            assert!(!missing_db.exists());
-            assert!(!root.join("never-created").exists());
-
-            // 2. SQLITE_OPEN_NOFOLLOW + symlink guard on file and ancestor dir
-            let real_dir = root.join("real");
-            fs::create_dir_all(&real_dir).unwrap();
-            let real_db = real_dir.join("state.sqlite");
-            let _seeded = SqliteStateBackend::open(&real_db).unwrap();
-
-            let link_file = root.join("alias.sqlite");
-            symlink(&real_db, &link_file).unwrap();
-            assert!(SqliteStateReader::new(&link_file)
-                .observability_snapshot()
-                .is_err());
-            assert!(SqliteStateBackend::open(&link_file).is_err());
-
-            let link_dir = root.join("alias_dir");
-            symlink(&real_dir, &link_dir).unwrap();
-            assert!(SqliteStateReader::new(link_dir.join("state.sqlite"))
-                .observability_snapshot()
-                .is_err());
-            assert!(SqliteStateBackend::open(link_dir.join("state.sqlite")).is_err());
-
-            // 3. Git-backed workspace with backup + archive restore reconciliation
-            let ws = root.join("repo");
-            fs::create_dir_all(ws.join("docs/milestones/archive")).unwrap();
-            assert!(git_command(&ws, &["init"]).unwrap().status.success());
-            assert!(
-                git_command(&ws, &["config", "user.email", "test@example.com"])
-                    .unwrap()
-                    .status
-                    .success()
-            );
-            assert!(git_command(&ws, &["config", "user.name", "Test"])
-                .unwrap()
-                .status
-                .success());
-            let archived_spec = "docs/milestones/archive/AC-010-done.md";
-            fs::write(
-                ws.join(archived_spec),
-                "---\nid: AC-010\ntitle: Done Run\nstatus: completed\n---\n",
-            )
-            .unwrap();
-            assert!(git_command(&ws, &["add", archived_spec])
-                .unwrap()
-                .status
-                .success());
-            assert!(git_command(&ws, &["commit", "-m", "commit archived spec"])
-                .unwrap()
-                .status
-                .success());
-
-            let db_path = ws.join(".acdd/state.sqlite");
-            let backup_dir = ws.join(".git/acdd");
-            let opts = SqliteBackendOptions {
-                db_path: db_path.clone(),
-                backup_dir: Some(backup_dir.clone()),
-                workspace_root: Some(ws.clone()),
-                spec_collection_paths: vec!["docs/milestones".to_owned()],
-                spec_collections: BTreeMap::new(),
-                is_custom_db: false,
-            };
-
-            let backend = SqliteStateBackend::open_with_options(opts.clone()).unwrap();
-            // Verify PRAGMAs on both writer and read-only reader
-            backend
-                .inspect_writer(|conn| {
-                    let fk: i64 = conn
-                        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
-                        .unwrap();
-                    let jm: String = conn
-                        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-                        .unwrap();
-                    let sync: i64 = conn
-                        .query_row("PRAGMA synchronous", [], |r| r.get(0))
-                        .unwrap();
-                    assert_eq!(fk, 1);
-                    assert_eq!(jm.to_ascii_lowercase(), "wal");
-                    assert_eq!(sync, 1); // NORMAL
-                    Ok(())
-                })
-                .unwrap();
-            backend
-                .inspect_read_only(|conn| {
-                    let qo: i64 = conn
-                        .query_row("PRAGMA query_only", [], |r| r.get(0))
-                        .unwrap();
-                    let fk: i64 = conn
-                        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
-                        .unwrap();
-                    assert_eq!(qo, 1);
-                    assert_eq!(fk, 1);
-                    Ok(())
-                })
-                .unwrap();
-
-            let mut g_done = RunHarness::build_sample_graph(
-                "run-010",
-                "AC-010-done",
-                ws.to_str().unwrap(),
-                None,
-                &["T1"],
-            )
-            .unwrap();
-            g_done.run.spec_path = Some("docs/milestones/AC-010-done.md".to_owned());
-
-            let mut g_active = RunHarness::build_sample_graph(
-                "run-011",
-                "AC-011-live",
-                ws.to_str().unwrap(),
-                None,
-                &["T1"],
-            )
-            .unwrap();
-            g_active.run.spec_path = Some("docs/milestones/AC-011-live.md".to_owned());
-
-            backend
-                .exec_tx(|tx| {
-                    tx.insert_run_graph(&g_done)?;
-                    tx.insert_run_graph(&g_active)
-                })
-                .unwrap();
-            backend.after_commit_maintenance().unwrap();
-            assert!(backup_dir.join("state.bak.sqlite").exists());
-            assert!(backup_dir.join("backup.lock").exists());
-            let meta_after_backup = backend.read_meta().unwrap();
-            assert_eq!(meta_after_backup.write_seq, 2);
-            assert_eq!(meta_after_backup.last_backup_seq, 2);
-
-            // Non-significant trace write advances write_seq without forcing backup
-            backend
-                .exec_tx(|tx| {
-                    tx.insert_blackboard(&BlackboardRecord {
-                        id: None,
-                        run_id: RunId::new("run-011").unwrap(),
-                        node_id: None,
-                        recipient_node_id: None,
-                        subtask_ref: None,
-                        gate: None,
-                        author: "tester".to_owned(),
-                        topic: BlackboardTopic::Notes,
-                        status: BlackboardStatus::Open,
-                        payload: "ping".to_owned(),
-                        created_at: "2026-11-17T10:04:00.000Z".to_owned(),
-                        mentions: Vec::new(),
-                        thread_id: None,
-                        seq: 0,
-                    })?;
-                    Ok(())
-                })
-                .unwrap();
-            backend.after_commit_maintenance().unwrap();
-            let meta_after_note = backend.read_meta().unwrap();
-            assert_eq!(meta_after_note.write_seq, 3);
-            assert_eq!(meta_after_note.last_backup_seq, 2);
-            drop(backend);
-
-            // Simulate state.sqlite loss (including WAL/SHM sidecars), reopen -> restore + archive reconciliation
-            fs::remove_file(&db_path).unwrap();
-            #[expect(clippy::let_underscore_must_use, reason = "WAL may be absent")]
-            let _ = fs::remove_file(ws.join(".acdd/state.sqlite-wal"));
-            #[expect(clippy::let_underscore_must_use, reason = "SHM may be absent")]
-            let _ = fs::remove_file(ws.join(".acdd/state.sqlite-shm"));
-
-            let restored = RunHarness::open_sqlite_with_archive_reconciler(opts).unwrap();
-            let done_id = RunId::new("run-010").unwrap();
-            let live_id = RunId::new("run-011").unwrap();
-            assert!(restored.load_run_graph(&done_id).unwrap().is_none());
-            let tomb = restored.load_tombstone(&done_id).unwrap().unwrap();
-            assert_eq!(tomb.terminal_status, TerminalStatus::Completed);
-            assert_eq!(tomb.archive_path.as_deref(), Some(archived_spec));
-            assert!(restored.load_run_graph(&live_id).unwrap().is_some());
-        }
-        let temp_after = count_contextunity_temp_dirs();
-        assert_eq!(temp_before, temp_after);
+    fn count_contextunity_temp_dirs() -> usize {
+        let Ok(entries) = std::fs::read_dir(acdd_core::fs::temp_dir_root()) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("contextunity-test-")
+            })
+            .count()
     }
 }

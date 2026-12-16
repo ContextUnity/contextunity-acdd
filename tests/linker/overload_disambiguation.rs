@@ -57,54 +57,33 @@ if TYPE_CHECKING:
         pass
 "#;
 
-    let facts = ast::extract("service.py", "python", python).unwrap();
-    let runs: Vec<_> = facts.nodes.iter().filter(|n| n.name == "run").collect();
-    assert_eq!(runs.len(), 3);
-
-    // Overloads have is_overload: true and is_stub: true
-    assert_eq!(runs[0].details["is_overload"], true);
-    assert_eq!(runs[0].details["is_stub"], true);
-    assert_eq!(runs[1].details["is_overload"], true);
-    assert_eq!(runs[1].details["is_stub"], true);
-
-    // Runtime implementation does NOT have is_overload or is_stub
-    assert!(runs[2].details.get("is_overload").is_none());
-    assert!(runs[2].details.get("is_stub").is_none());
-
-    // Helper inside TYPE_CHECKING has is_stub: true
-    let helper = facts
-        .nodes
-        .iter()
-        .find(|n| n.name == "type_check_only_helper")
-        .unwrap();
-    assert_eq!(helper.details["is_stub"], true);
-
-    let ts = r#"
-class TsService {
-    compute(x: number): number;
-    compute(x: string): string;
-    compute(x: any): any {
-        return x;
+    for (path, lang, src, sym) in [
+        ("service.py", "python", python, "run"),
+        (
+            "service.ts",
+            "typescript",
+            "class TsService {\n    compute(x: number): number;\n    compute(x: string): string;\n    compute(x: any): any {\n        return x;\n    }\n}\n",
+            "compute",
+        ),
+    ] {
+        let extracted = ast::extract(path, lang, src).unwrap();
+        let overloads: Vec<_> = extracted.nodes.iter().filter(|n| n.name == sym).collect();
+        assert_eq!(overloads.len(), 3, "{path}");
+        for idx in [0, 1] {
+            assert_eq!(overloads[idx].details["is_overload"], true, "{path}[{idx}]");
+            assert_eq!(overloads[idx].details["is_stub"], true, "{path}[{idx}]");
+        }
+        assert!(overloads[2].details.get("is_overload").is_none(), "{path}");
+        assert!(overloads[2].details.get("is_stub").is_none(), "{path}");
+        if path == "service.py" {
+            let helper = extracted
+                .nodes
+                .iter()
+                .find(|n| n.name == "type_check_only_helper")
+                .unwrap();
+            assert_eq!(helper.details["is_stub"], true);
+        }
     }
-}
-"#;
-    let ts_facts = ast::extract("service.ts", "typescript", ts).unwrap();
-    let computes: Vec<_> = ts_facts
-        .nodes
-        .iter()
-        .filter(|n| n.name == "compute")
-        .collect();
-    assert_eq!(computes.len(), 3);
-
-    // Signatures without body have is_overload: true and is_stub: true
-    assert_eq!(computes[0].details["is_overload"], true);
-    assert_eq!(computes[0].details["is_stub"], true);
-    assert_eq!(computes[1].details["is_overload"], true);
-    assert_eq!(computes[1].details["is_stub"], true);
-
-    // Method with body does NOT have is_overload or is_stub
-    assert!(computes[2].details.get("is_overload").is_none());
-    assert!(computes[2].details.get("is_stub").is_none());
 }
 
 #[test]

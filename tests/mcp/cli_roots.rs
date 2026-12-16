@@ -268,6 +268,16 @@ fn delta_uses_global_root_with_named_modified_file() {
     assert!(String::from_utf8_lossy(&inspect.stdout).contains("updated"));
 }
 
+fn assert_corrupt_db_rejected(workspace: &Workspace, expected_bytes: &[u8]) {
+    let rejected = cli(workspace, &["query", "inspect", "sample.py:sample"]);
+    assert!(
+        !rejected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert_eq!(fs::read(workspace.db()).unwrap(), expected_bytes);
+}
+
 #[test]
 fn query_rebuilds_typed_incompatible_indexes_but_preserves_corrupt_files() {
     let reasons = [
@@ -321,33 +331,20 @@ fn query_rebuilds_typed_incompatible_indexes_but_preserves_corrupt_files() {
         assert_eq!(fs::read(workspace.db()).unwrap(), before);
         assert_no_integrity_snapshot_for_current_process();
 
-        let rejected = cli(&workspace, &["query", "inspect", "sample.py:sample"]);
-        assert!(
-            !rejected.status.success(),
-            "{}",
-            String::from_utf8_lossy(&rejected.stderr)
-        );
-        assert_eq!(fs::read(workspace.db()).unwrap(), before);
+        assert_corrupt_db_rejected(&workspace, &before);
     }
 
     let unreadable_workspace = workspace();
     fs::create_dir_all(unreadable_workspace.db().parent().unwrap()).unwrap();
     let corrupt = b"not a sqlite database";
     fs::write(unreadable_workspace.db(), corrupt).unwrap();
-    let rejected = cli(
-        &unreadable_workspace,
-        &["query", "inspect", "sample.py:sample"],
-    );
-    assert!(!rejected.status.success());
-    assert_eq!(fs::read(unreadable_workspace.db()).unwrap(), corrupt);
+    assert_corrupt_db_rejected(&unreadable_workspace, corrupt);
 
     let empty_workspace = workspace();
     fs::create_dir_all(empty_workspace.db().parent().unwrap()).unwrap();
     fs::write(empty_workspace.db(), []).unwrap();
     let before = fs::read(empty_workspace.db()).unwrap();
-    let rejected = cli(&empty_workspace, &["query", "inspect", "sample.py:sample"]);
-    assert!(!rejected.status.success());
-    assert_eq!(fs::read(empty_workspace.db()).unwrap(), before);
+    assert_corrupt_db_rejected(&empty_workspace, &before);
 
     let initialized_workspace = workspace();
     fs::create_dir_all(initialized_workspace.db().parent().unwrap()).unwrap();
