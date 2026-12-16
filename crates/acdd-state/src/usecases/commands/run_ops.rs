@@ -130,6 +130,21 @@ pub(crate) fn handle_sync_dyn(
             unreachable!();
         };
 
+        let rebound_base_commit = if req.rebind_base {
+            let target_base = snapshot.run.target_base.as_deref().ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "cannot rebind target base: run has no target_base branch",
+                )
+            })?;
+            Some(crate::git_ops::integrate::resolve_rebound_target_base(
+                &source,
+                target_base,
+            )?)
+        } else {
+            None
+        };
+
         let added_nodes = sync_plan.added_nodes.len();
         let updated_nodes = sync_plan.transition.node_patches.len();
         let spec_digest = sync_plan.spec_digest.clone();
@@ -140,7 +155,11 @@ pub(crate) fn handle_sync_dyn(
                 .as_ref()
                 .map(|(id, json)| (id.as_str(), json.as_str()));
             tx.apply_sync_plan(&snapshot.run.run_id, &sync_plan, pair)?;
-            tx.update_run_spec_id(&snapshot.run.run_id, Some(doc_id.as_str()))
+            tx.update_run_spec_id(&snapshot.run.run_id, Some(doc_id.as_str()))?;
+            if let Some(ref commit) = rebound_base_commit {
+                tx.update_run_target_base_commit(&snapshot.run.run_id, commit)?;
+            }
+            Ok(())
         })?;
 
         // After the sync plan commits, record the amended spec on the run branch of an
@@ -180,6 +199,8 @@ pub(crate) fn handle_sync_dyn(
             run_id: snapshot.run.run_id,
             spec_digest,
             rebound_workflow: req.rebind_workflow,
+            rebound_base: rebound_base_commit.is_some(),
+            target_base_commit: rebound_base_commit,
             added_nodes,
             updated_nodes,
         })

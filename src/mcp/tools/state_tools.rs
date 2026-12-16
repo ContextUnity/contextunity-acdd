@@ -173,6 +173,7 @@ fn build_state_command_from_input(
         McpStateAction::Sync => Ok(StateCommand::Sync(SyncReq {
             run,
             rebind_workflow: p.rebind_workflow.unwrap_or(false),
+            rebind_base: p.rebind_base.unwrap_or(false),
         })),
         McpStateAction::Subtask => {
             let task_ref = require_present(p.task_ref, "task_ref", "subtask")?;

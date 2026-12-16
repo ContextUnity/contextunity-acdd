@@ -1667,6 +1667,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
         .execute(StateCommand::Sync(acdd_state::usecases::SyncReq {
             run: Some(sync_run_id),
             rebind_workflow: false,
+            rebind_base: false,
         }))
         .unwrap();
     let synced_resp = roadmap_query(
@@ -2510,6 +2511,7 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
         .execute(StateCommand::Sync(acdd_state::usecases::SyncReq {
             run: Some(binding.run.run_id.to_string()),
             rebind_workflow: false,
+            rebind_base: false,
         }))
         .unwrap();
     let StateQueryOutput::Roadmap(binding_after_sync) = fx
@@ -2656,6 +2658,7 @@ fn seam_roadmap_query_waves_late_producer_checkout_sync() {
                 .execute(StateCommand::Sync(acdd_state::usecases::SyncReq {
                     run: Some(late_consumer.run.run_id.to_string()),
                     rebind_workflow: false,
+                    rebind_base: false,
                 }))
                 .unwrap();
             let graph = reader_for(&fx.cfg)

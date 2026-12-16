@@ -111,6 +111,12 @@ pub struct SyncResp {
     pub spec_digest: String,
     /// Whether `rebind_workflow` was applied.
     pub rebound_workflow: bool,
+    /// Whether `rebind_base` was applied.
+    #[serde(default)]
+    pub rebound_base: bool,
+    /// Updated `target_base_commit` when `rebind_base` was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_base_commit: Option<CommitOid>,
     /// Number of newly added nodes.
     pub added_nodes: usize,
     /// Number of updated/affected nodes.

@@ -655,6 +655,7 @@ method: sync-check
         .execute(StateCommand::Sync(SyncReq {
             run: Some(res_run.run.run_id.as_str().to_owned()),
             rebind_workflow: false,
+            rebind_base: false,
         }))
         .expect("StateCommand::Sync must parse custom Spec using owning collection");
 

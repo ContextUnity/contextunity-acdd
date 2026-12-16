@@ -659,9 +659,11 @@ pub(super) fn dispatch(
         Command::Sync {
             run,
             rebind_workflow,
+            rebind_base,
         } => state_ctx.command(StateCommand::Sync(SyncReq {
             run,
             rebind_workflow,
+            rebind_base,
         })),
         Command::Subtask {
             task_ref,
