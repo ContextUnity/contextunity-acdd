@@ -6,6 +6,8 @@ use super::{wait_nonserver_command_exit, CommandCleanup, InstallerHarness, Relea
 use crate::common::mcp_client::StdioClient;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
+#[cfg(target_os = "macos")]
+use std::os::fd::FromRawFd;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
     fs,
@@ -16,9 +18,10 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(target_os = "linux")]
+use std::{thread, time::Instant};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn spawn_serve_client(installer: &InstallerHarness, executable: &Path) -> StdioClient {
