@@ -525,6 +525,7 @@ fn run_worktree_spec_ssot_sync_commit_task_copy_and_digest_guard() {
         .execute(StateCommand::Sync(SyncReq {
             run: Some(rid.clone()),
             rebind_workflow: false,
+            rebind_base: false,
         }))
         .unwrap();
     assert_eq!(
@@ -575,6 +576,7 @@ fn run_worktree_spec_ssot_sync_commit_task_copy_and_digest_guard() {
         .execute(StateCommand::Sync(SyncReq {
             run: Some(rid.clone()),
             rebind_workflow: false,
+            rebind_base: false,
         }))
         .unwrap();
     assert_eq!(

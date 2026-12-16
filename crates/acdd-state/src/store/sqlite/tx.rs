@@ -883,6 +883,29 @@ impl StateTx for SqliteTx<'_> {
         Ok(())
     }
 
+    fn update_run_target_base_commit(
+        &mut self,
+        run_id: &RunId,
+        commit: &acdd_core::contracts::ids::CommitOid,
+    ) -> Result<(), AcddError> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE runs SET target_base_commit = ?1 WHERE run_id = ?2",
+                params![commit.as_str(), run_id.as_str()],
+            )
+            .map_err(|err| map_write_err(err, "update runs.target_base_commit"))?;
+        if changed != 1 {
+            return Err(AcddError::new(
+                ErrorCode::BackendConflict,
+                format!("update_run_target_base_commit run '{run_id}' missing"),
+            ));
+        }
+        self.significant_dirty = true;
+        bump_write_seq(self.conn)?;
+        Ok(())
+    }
+
     fn insert_blackboard(
         &mut self,
         item: &BlackboardRecord,

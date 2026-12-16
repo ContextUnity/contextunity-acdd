@@ -205,6 +205,13 @@ pub trait StateTx {
         spec_id: Option<&str>,
     ) -> Result<(), AcddError>;
 
+    /// Persist `runs.target_base_commit` for `run_id` inside the active transaction.
+    fn update_run_target_base_commit(
+        &mut self,
+        run_id: &RunId,
+        commit: &acdd_core::contracts::ids::CommitOid,
+    ) -> Result<(), AcddError>;
+
     /// Insert a new blackboard entry and return the stored record with assigned `id`.
     fn insert_blackboard(&mut self, item: &BlackboardRecord)
         -> Result<BlackboardRecord, AcddError>;

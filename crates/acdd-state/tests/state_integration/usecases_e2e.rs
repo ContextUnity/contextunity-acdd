@@ -2025,6 +2025,7 @@ gates:
         .execute(StateCommand::Sync(acdd_state::usecases::dto::SyncReq {
             run: Some(loc_rid.to_string()),
             rebind_workflow: false,
+            rebind_base: false,
         }))
         .unwrap();
     let StateQueryOutput::Status(status) = loc_query
@@ -2458,6 +2459,7 @@ gates:
         .execute(StateCommand::Sync(acdd_state::usecases::dto::SyncReq {
             run: Some(yip_s.run.run_id.to_string()),
             rebind_workflow: true,
+            rebind_base: false,
         }))
         .unwrap();
     let rebound_run = reader_for(&audit_cfg)

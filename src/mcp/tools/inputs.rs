@@ -847,6 +847,8 @@ pub struct StateInput {
     pub cascade: Option<bool>,
     /// Rebind non-completed gates against the latest resolved workflow (`sync`).
     pub rebind_workflow: Option<bool>,
+    /// Rebind `target_base_commit` to the current commit of `target_base` after rebasing the run branch (`sync`).
+    pub rebind_base: Option<bool>,
     /// Target task reference (`subtask`, `snapshot`).
     pub task_ref: Option<TaskRef>,
     /// Target subtask reference (`subtask`).

@@ -1878,3 +1878,32 @@ fn repack_by_task_folds_untagged_commits_matrix() {
     );
     assert_eq!(subjects, "feat: a1\nfeat: b1\nacdd(polish): final");
 }
+
+#[test]
+fn resolve_rebound_target_base_requires_ancestor_and_succeeds_after_rebase() {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = dir.path();
+    let base_branch = "dev";
+    init_git_repo(repo, base_branch);
+
+    git_ok(repo, &["checkout", "-b", "run/rebind-test"]);
+    fs::write(repo.join("run.txt"), "run").expect("write");
+    git_ok(repo, &["add", "run.txt"]);
+    git_ok(repo, &["commit", "-m", "run commit"]);
+
+    git_ok(repo, &["checkout", base_branch]);
+    fs::write(repo.join("base.txt"), "base").expect("write");
+    git_ok(repo, &["add", "base.txt"]);
+    git_ok(repo, &["commit", "-m", "advance base"]);
+    let advanced_base = git_ok(repo, &["rev-parse", "HEAD"]);
+
+    git_ok(repo, &["checkout", "run/rebind-test"]);
+    let err = acdd_state::git_ops::integrate::resolve_rebound_target_base(repo, base_branch)
+        .expect_err("unrebased run branch must fail closed");
+    assert_eq!(err.code, ErrorCode::ExternalGitDrift);
+
+    git_ok(repo, &["rebase", base_branch]);
+    let rebound = acdd_state::git_ops::integrate::resolve_rebound_target_base(repo, base_branch)
+        .expect("rebased run branch rebinds cleanly");
+    assert_eq!(rebound.as_str(), advanced_base);
+}

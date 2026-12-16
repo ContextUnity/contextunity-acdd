@@ -5241,6 +5241,7 @@ gates:
         StateCommand::Sync(SyncReq {
             run: Some(run4.clone()),
             rebind_workflow: true,
+            rebind_base: false,
         }),
     )
     .unwrap();

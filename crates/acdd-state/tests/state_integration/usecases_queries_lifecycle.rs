@@ -2243,6 +2243,7 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
             StateCommand::Sync(SyncReq {
                 run: Some(run.to_string()),
                 rebind_workflow: true,
+                rebind_base: false,
             })
         };
 
@@ -2717,6 +2718,7 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
             StateCommand::Sync(SyncReq {
                 run: Some("run-life-001".to_owned()),
                 rebind_workflow: false,
+                rebind_base: false,
             }),
         )
         .unwrap()

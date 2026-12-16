@@ -122,9 +122,7 @@ impl<'a> NodeSemanticDto<'a> {
     }
 
     fn has_any(&self) -> bool {
-        self.bindings.is_some()
-            || self.rebindings.is_some()
-            || self.param_types.is_some()
+        self.bindings.is_some() || self.rebindings.is_some() || self.param_types.is_some()
     }
 
     pub fn filtered_for_base(

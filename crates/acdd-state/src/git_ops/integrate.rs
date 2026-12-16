@@ -965,3 +965,36 @@ fn commit_tree_with_parent(
     }
     Ok(CommitOid::new(String::from_utf8_lossy(&out.stdout).trim())?)
 }
+
+/// Resolve `target_base` to its current commit OID and verify fail-closed that it is an ancestor
+/// of `run_worktree` `HEAD` (used by `acdd sync --rebind-base` after rebasing a run branch).
+pub fn resolve_rebound_target_base(
+    run_worktree: &Path,
+    target_base: &str,
+) -> Result<CommitOid, AcddError> {
+    let ref_spec = format!("{target_base}^{{commit}}");
+    let resolved = run_git_checked(
+        run_worktree,
+        &["rev-parse", "--verify", &ref_spec],
+        None,
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    let commit = CommitOid::new(String::from_utf8_lossy(&resolved.stdout).trim())?;
+    let ancestor = run_git_raw(
+        run_worktree,
+        &["merge-base", "--is-ancestor", commit.as_str(), "HEAD"],
+        None,
+        &[],
+        None,
+    )?;
+    if !ancestor.status.success() {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "cannot rebind target_base '{target_base}' ({commit}): not an ancestor of run worktree HEAD; rebase the run branch onto '{target_base}' first"
+            ),
+        ));
+    }
+    Ok(commit)
+}

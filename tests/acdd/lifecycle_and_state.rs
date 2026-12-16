@@ -877,6 +877,7 @@ fn in_memory_run_lifecycle_claims_subtasks_scope_reopen_sync_and_clear_matrix() 
             StateCommand::Sync(SyncReq {
                 run: Some(rid.clone()),
                 rebind_workflow: false,
+                rebind_base: false,
             }),
         )
         .unwrap_err();

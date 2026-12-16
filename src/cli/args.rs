@@ -406,7 +406,7 @@ pub enum Command {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Synchronize spec edits (and optional `--rebind-workflow`) into an active `Run`.
+    /// Synchronize spec edits (and optional `--rebind-workflow` / `--rebind-base`) into an active `Run`.
     Sync {
         /// Optional run ID or name selector.
         #[arg(long, env = "ACDD_RUN")]
@@ -414,6 +414,9 @@ pub enum Command {
         /// Rebind non-completed gates against the latest resolved workflow.
         #[arg(long)]
         rebind_workflow: bool,
+        /// Rebind `target_base_commit` to the current commit of `target_base` after rebasing the run branch.
+        #[arg(long)]
+        rebind_base: bool,
     },
     /// Update a task's subtask status and mandatory terminal evidence.
     Subtask {

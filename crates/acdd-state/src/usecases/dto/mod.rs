@@ -216,6 +216,9 @@ pub struct SyncReq {
     /// Rebind non-completed gates against the latest resolved workflow (`--rebind-workflow`).
     #[serde(default)]
     pub rebind_workflow: bool,
+    /// Rebind `runs.target_base_commit` to the current commit of `runs.target_base` after rebasing the run branch (`--rebind-base`).
+    #[serde(default)]
+    pub rebind_base: bool,
 }
 
 /// Request payload for updating a subtask status and mandatory terminal evidence.
