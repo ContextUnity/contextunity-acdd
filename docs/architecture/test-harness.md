@@ -26,14 +26,14 @@ Placement rules live in `tests/AGENTS.md`. This page states only durable boundar
 > - INV-TEST-HARNESS-BOUNDARY: Keep shared Git, SQLite, workspace, transport, and default evidence construction in harness or `tests/common` code (`>= 2` callers) while the `#[test]` states preconditions, triggers, and assertions. [`execute_on`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-TEST-IN-MEMORY-FIRST: Drive pure DAG scheduling, dependency readiness, gate transitions, AST extraction, and blackboard routing in-memory (`RunHarness::in_memory()`, `ExtractorHarness`) without tempdirs, Git worktrees, or child processes unless physical isolation is under test. [`execute_snapshot_readonly`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-TEST-BINARY-BUDGET: Register test suites inside the canonical domain binaries (`tests/{acdd,core,languages,linker,mcp,query_context,commitment_integrity}.rs`) or `crates/acdd-state/tests/state_integration.rs` without adding new top-level `tests/<name>.rs` binaries. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
-> - INV-TEST-ZERO-LEAK-TEARDOWN: Clean up temporary test workspaces and `.acdd/cold-*` artifacts (`BEFORE == AFTER` for `/tmp/contextunity-test-*`), and never store `Workspace` or `TempDir` in `OnceLock`/`LazyLock` statics. [`count_contextunity_temp_dirs`](../../crates/acdd-state/src/harness.rs)
+> - INV-TEST-ZERO-LEAK-TEARDOWN: Clean up temporary test workspaces and `.acdd/cold-*` artifacts (`!tmp_path.exists()` in parallel unit/integration tests and `BEFORE == AFTER` for `/tmp/contextunity-test-*` at run level; [`count_contextunity_temp_dirs`](../../crates/acdd-state/src/harness.rs) is a global `/tmp` count), and never store `Workspace` or `TempDir` in `OnceLock`/`LazyLock` statics.
 > - INV-TEST-PROFILE-DRIVEN-LIFECYCLE: Drive task lifecycle tests dynamically from the active `ResolvedWorkflow` rather than hardcoding private gate lists, and enforce `TASK_REVIEW_NOT_INDEPENDENT` across independent review gates. [`validate_tasks_against_profile`](../../crates/acdd-state/src/validate.rs)
 
 ## Layers
 
 | Layer | Owns | Must not own |
 | --- | --- | --- |
-| Shared substrate (`tests/common`) | `Workspace` (tempdir + Git + build/delta helpers), `sqlite` query primitives, in-process `McpTestHarness` transport, shared in-process CLI runner | Domain assertions, one-off scenario mutations, suite-specific business logic |
+| Shared substrate (`tests/common`) | `Workspace` (tempdir + Git + build/delta helpers), `sqlite` query primitives, in-process `McpTestHarness` transport, shared in-process CLI runner (`tests/common/cli.rs` via `run_argv_with_writer`, falling back to `CARGO_BIN_EXE_acdd` only when ambient env vars are set) | Domain assertions, one-off scenario mutations, suite-specific business logic |
 | Domain harness (`*Harness`, local support) | Stateful domain verbs used by ≥2 tests in that suite (`claim_gate`, `advance_to`, `complete_task`, `handoff`, `seal`) | `assert!` on the contract under test; single-caller helpers; static functions unrelated to the harness state |
 | Scenario (`#[test]`) | Case table or single mutation, direct composition of harness verbs, every assertion | Repeated low-level Git/SQL/tempdir plumbing, 100-line IIFE blocks returning one-off `*Observation` structs |
 
@@ -91,7 +91,7 @@ Placement rules live in `tests/AGENTS.md`. This page states only durable boundar
     struct/enum echoes, or brittle `Cargo.toml`/CI YAML substring assertions.
 12. **Split by domain cohesion, not arbitrary line counts.** Decompose multi-subsystem
     monoliths (>1,500–2,000 lines mixing unrelated contracts) into focused domain submodules
-    such as `tests/acdd/{lifecycle_and_state,verification_and_git,profiles_and_inheritance,blackboard,runner_and_waves,fixtures_matrix}.rs`. Never
+    such as `tests/acdd/{lifecycle_and_state,profiles_and_inheritance,runner_and_waves,fixtures_matrix}.rs`, `tests/acdd/{swarm,verification_and_git}/`, `tests/core/arch_lint/`, `tests/commitment_integrity/state_boundaries/`, `tests/linker/method_semantics/`, `tests/mcp/{installer,test_read,tool_evolution/mcp_boundaries/sql_and_analyze}/`, and `tests/query_context/{diagnostics_and_source,live_edit_pulse,ranking_and_coverage}/`. Never
     mechanically split a single cohesive domain file (e.g., 800–1,600 lines testing
     one tool or language surface) or hide test assertions in harness helpers just to
     hit an arbitrary 500/800-line ceiling.
@@ -123,7 +123,7 @@ cross-mount another suite's private files via `#[path = "../..."]`.
 | `RunHarness` | `#[cfg(any(test, feature = "test-support"))]`-gated `crates/acdd-state/src/harness.rs` + `crates/acdd-state/tests/state_integration.rs` + `tests/acdd/` | Unified in-memory (`:memory:`) and disk-backed `StateEngine` / `StateQueryEngine` lifecycle, git ops, waves, and blackboard testing |
 | `McpTestHarness` | `tests/common/mcp_harness.rs` + `tests/mcp` | In-process MCP requests/tools (transport + session only) |
 | `CommitmentHarness` | `tests/commitment_integrity` | In-memory/disk commitment sealing, verification, and savepoint tamper probes |
-| Language / framework support | `tests/languages`, `tests/framework_manifests` | In-memory extract/index helpers and shared-cache cold parity checks |
+| Language / framework support | `tests/languages`, `tests/framework_manifests` | In-memory extract/index helpers (`VirtualWorkspace::index_in_memory`) and shared-cache cold parity checks |
 | SQLite probes | `#[cfg(any(test, feature = "test-support"))]` `CodeMapReader::{attach_table_read_counter, count_executed_statements, set_busy_timeout_ms, busy_timeout_ms}`, `db::cache::idle_reader_registration_count`, `SymbolCatalog::references`, and `Server::reader_registration_count` (the `test-support` feature of `acdd-index` and the root crate is enabled only by the root dev-dependency) + `tests/mcp`, `tests/query_context` | Statement-count, table-read and reader-registration assertions on the production connection; the probes are absent from production builds |
 
 Filesystem seams for tests that need real directories live in canonical `tests/` binaries through narrow `#[cfg(any(test, feature = "test-support"))]` probes: `acdd_core::fs::test_support`, `acdd_core::platform::sys::available_memory_from_sources_probe` (the `test-support` feature of `acdd-core`, enabled by the root crate's `test-support` feature), `PipelineTestHooks` delta fault injection with `pipeline::delta_with_test_hooks`, `acdd_state::store::sqlite::write_exclusive_registration`, `Server::with_extra_domain_providers`, `cli::reload::test_support`, `cli::run_argv_with_writer`, and `DependencyRegistry::{collect_from_source_inventories, framework_scope_projection}`. Inline crate tests never construct `ScopedTempDir`.
