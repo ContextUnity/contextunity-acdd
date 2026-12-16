@@ -66,6 +66,22 @@ pub(super) fn build_tombstone_cleanup_manifest(
     build_tombstone_cleanup_manifest_with_policy(input, primary, true, None)
 }
 
+fn push_unique_cleanup(
+    entries: &mut Vec<ArchiveCleanupEntry>,
+    seen: &mut BTreeSet<String>,
+    kind: &str,
+    path_or_ref: &str,
+) {
+    if seen.insert(path_or_ref.to_owned()) {
+        entries.push(ArchiveCleanupEntry {
+            kind: kind.to_owned(),
+            path_or_ref: path_or_ref.to_owned(),
+            workspace: None,
+            force: false,
+        });
+    }
+}
+
 pub(super) fn build_tombstone_cleanup_manifest_with_policy(
     input: &CleanupManifestInput<'_>,
     primary: &Path,
@@ -73,62 +89,40 @@ pub(super) fn build_tombstone_cleanup_manifest_with_policy(
     run_name: Option<&str>,
 ) -> Vec<ArchiveCleanupEntry> {
     let mut entries = Vec::new();
-
-    if let Some(sp) = input.spec_path {
-        if checked_child(primary, Path::new(sp)).is_ok_and(|p| p.exists()) {
-            entries.push(ArchiveCleanupEntry {
-                kind: "spec_file".to_owned(),
-                path_or_ref: sp.to_owned(),
-                workspace: None,
-                force: false,
-            });
-        }
+    if let Some(sp) = input
+        .spec_path
+        .filter(|sp| checked_child(primary, Path::new(sp)).is_ok_and(|p| p.exists()))
+    {
+        entries.push(ArchiveCleanupEntry {
+            kind: "spec_file".to_owned(),
+            path_or_ref: sp.to_owned(),
+            workspace: None,
+            force: false,
+        });
+    }
+    if !worktrees_managed {
+        return entries;
     }
 
     let mut seen_wt = BTreeSet::new();
     let mut seen_br = BTreeSet::new();
-
-    if worktrees_managed {
-        for &(wt_opt, br_opt) in input.task_worktrees_and_branches {
-            if let Some(wt) = wt_opt {
-                if is_managed_worktree_entry(primary, wt, run_name, false)
-                    && seen_wt.insert(wt.to_owned())
-                {
-                    entries.push(ArchiveCleanupEntry {
-                        kind: "worktree".to_owned(),
-                        path_or_ref: wt.to_owned(),
-                        workspace: None,
-                        force: false,
-                    });
-                }
-            }
-            if let Some(br) = br_opt {
-                if is_managed_task_branch_entry(br, input.run_branch, run_name)
-                    && seen_br.insert(br.to_owned())
-                {
-                    entries.push(ArchiveCleanupEntry {
-                        kind: "branch".to_owned(),
-                        path_or_ref: br.to_owned(),
-                        workspace: None,
-                        force: false,
-                    });
-                }
-            }
+    for &(wt_opt, br_opt) in input.task_worktrees_and_branches {
+        if let Some(wt) =
+            wt_opt.filter(|wt| is_managed_worktree_entry(primary, wt, run_name, false))
+        {
+            push_unique_cleanup(&mut entries, &mut seen_wt, "worktree", wt);
         }
-
-        if let Some(run_wt) = input.run_worktree {
-            if is_managed_worktree_entry(primary, run_wt, run_name, true)
-                && seen_wt.insert(run_wt.to_owned())
-            {
-                entries.push(ArchiveCleanupEntry {
-                    kind: "worktree".to_owned(),
-                    path_or_ref: run_wt.to_owned(),
-                    workspace: None,
-                    force: false,
-                });
-            }
+        if let Some(br) =
+            br_opt.filter(|br| is_managed_task_branch_entry(br, input.run_branch, run_name))
+        {
+            push_unique_cleanup(&mut entries, &mut seen_br, "branch", br);
         }
     }
-
+    if let Some(run_wt) = input
+        .run_worktree
+        .filter(|wt| is_managed_worktree_entry(primary, wt, run_name, true))
+    {
+        push_unique_cleanup(&mut entries, &mut seen_wt, "worktree", run_wt);
+    }
     entries
 }

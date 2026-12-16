@@ -117,73 +117,94 @@ pub struct BuildReport {
 
 pub use acdd_core::config::resolve_file_path;
 
+type DirEntryCache = BTreeMap<PathBuf, BTreeMap<std::ffi::OsString, fs::FileType>>;
+
+fn ensure_dir_cached(
+    directories: &mut DirEntryCache,
+    current: &Path,
+    max_files: usize,
+    count: &mut usize,
+    path: &str,
+) -> std::io::Result<()> {
+    if directories.contains_key(current) {
+        return Ok(());
+    }
+    let context =
+        |err: std::io::Error| std::io::Error::new(err.kind(), format!("inspect {path}: {err}"));
+    let mut entries = BTreeMap::new();
+    for entry in fs::read_dir(current).map_err(context)? {
+        let entry = entry.map_err(context)?;
+        *count += 1;
+        if *count > max_files {
+            return Err(error(format!(
+                "inspect {path}: exact directory cache exceeds max_files {max_files}"
+            )));
+        }
+        entries.insert(entry.file_name(), entry.file_type().map_err(context)?);
+    }
+    directories.insert(current.to_path_buf(), entries);
+    Ok(())
+}
+
+fn exact_path_exists(
+    root: &Path,
+    adapter: &Adapter,
+    path: &str,
+    directories: &mut DirEntryCache,
+    count: &mut usize,
+) -> std::io::Result<bool> {
+    let context =
+        |err: std::io::Error| std::io::Error::new(err.kind(), format!("inspect {path}: {err}"));
+    let resolved = resolve_file_path(root, adapter, path).map_err(context)?;
+    let base = path
+        .split_once("]/")
+        .and_then(|(prefix, _)| {
+            adapter
+                .linked_workspaces
+                .iter()
+                .find(|workspace| prefix.strip_prefix('[') == Some(workspace.name.as_str()))
+                .map(|workspace| workspace.path.as_path())
+        })
+        .unwrap_or(root);
+    let relative = resolved
+        .strip_prefix(base)
+        .map_err(|_| error(format!("inspect {path}: path outside workspace")))?;
+    let mut current = base.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(error(format!("inspect {path}: invalid path")));
+        };
+        ensure_dir_cached(directories, &current, adapter.limits.max_files, count, path)?;
+        let Some(kind) = directories
+            .get(&current)
+            .and_then(|entries| entries.get(name))
+        else {
+            return Ok(false);
+        };
+        if kind.is_symlink() {
+            return Err(error(format!(
+                "inspect {path}: path must not traverse a symlink"
+            )));
+        }
+        current.push(name);
+        if !kind.is_dir() && current != resolved {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Classify a batch of keys using one bounded cache of directory entries.
 pub fn exact_paths_exist<'a>(
     root: &Path,
     adapter: &Adapter,
     paths: impl IntoIterator<Item = &'a str>,
 ) -> std::io::Result<BTreeSet<String>> {
-    let mut directories: BTreeMap<PathBuf, BTreeMap<std::ffi::OsString, fs::FileType>> =
-        BTreeMap::new();
+    let mut directories = DirEntryCache::new();
     let mut count = 0usize;
     let mut existing = BTreeSet::new();
     for path in paths {
-        let context =
-            |err: std::io::Error| std::io::Error::new(err.kind(), format!("inspect {path}: {err}"));
-        let resolved = resolve_file_path(root, adapter, path).map_err(context)?;
-        let base = if let Some((prefix, _)) = path.split_once("]/") {
-            adapter
-                .linked_workspaces
-                .iter()
-                .find(|workspace| prefix.strip_prefix('[') == Some(workspace.name.as_str()))
-                .map(|workspace| workspace.path.as_path())
-                .unwrap_or(root)
-        } else {
-            root
-        };
-        let relative = resolved
-            .strip_prefix(base)
-            .map_err(|_| error(format!("inspect {path}: path outside workspace")))?;
-        let mut current = base.to_path_buf();
-        let mut found = true;
-        for component in relative.components() {
-            let std::path::Component::Normal(name) = component else {
-                return Err(error(format!("inspect {path}: invalid path")));
-            };
-            if !directories.contains_key(&current) {
-                let mut entries = BTreeMap::new();
-                for entry in fs::read_dir(&current).map_err(context)? {
-                    let entry = entry.map_err(context)?;
-                    count += 1;
-                    if count > adapter.limits.max_files {
-                        return Err(error(format!(
-                            "inspect {path}: exact directory cache exceeds max_files {}",
-                            adapter.limits.max_files
-                        )));
-                    }
-                    entries.insert(entry.file_name(), entry.file_type().map_err(context)?);
-                }
-                directories.insert(current.clone(), entries);
-            }
-            let Some(kind) = directories
-                .get(&current)
-                .and_then(|entries| entries.get(name))
-            else {
-                found = false;
-                break;
-            };
-            if kind.is_symlink() {
-                return Err(error(format!(
-                    "inspect {path}: path must not traverse a symlink"
-                )));
-            }
-            current.push(name);
-            if !kind.is_dir() && current != resolved {
-                found = false;
-                break;
-            }
-        }
-        if found {
+        if exact_path_exists(root, adapter, path, &mut directories, &mut count)? {
             existing.insert(path.to_owned());
         }
     }

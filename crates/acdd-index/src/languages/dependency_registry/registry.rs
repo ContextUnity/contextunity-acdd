@@ -135,68 +135,44 @@ impl DependencyRegistry {
     /// Returns candidate workspace-relative entrypoint paths discovered from manifests.
     pub fn workspace_entrypoint_candidates(&self) -> Vec<String> {
         let mut out = BTreeSet::new();
-        let join_scope = |scope: &str, rel: &str| {
-            if scope.is_empty() {
-                normalize_rel_path(rel)
-            } else {
-                normalize_rel_path(&format!("{scope}/{rel}"))
-            }
-        };
-
         for entry in &self.manifest_entrypoints {
-            if entry.scope.starts_with('[') {
-                continue;
-            }
-            if entry.python {
-                let mod_path = entry
-                    .target
-                    .split(':')
-                    .next()
-                    .unwrap_or(&entry.target)
-                    .trim()
-                    .replace('.', "/");
-                if !mod_path.is_empty() {
-                    out.extend(join_scope(&entry.scope, &format!("{mod_path}.py")));
-                    out.extend(join_scope(&entry.scope, &format!("{mod_path}/__init__.py")));
-                }
-            } else if !entry.target.trim().is_empty() {
-                let target = entry.target.trim();
-                out.extend(join_scope(&entry.scope, target));
-                for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs"] {
-                    out.extend(join_scope(&entry.scope, &format!("{target}.{ext}")));
-                    out.extend(join_scope(&entry.scope, &format!("{target}/index.{ext}")));
-                }
+            if !entry.scope.starts_with('[') {
+                collect_manifest_entrypoint_candidates(entry, &mut out);
             }
         }
+        self.collect_family_entrypoint_candidates(&mut out);
+        out.into_iter().collect()
+    }
 
+    fn collect_family_entrypoint_candidates(&self, out: &mut BTreeSet<String>) {
         if let Some(scopes) = self.scoped_packages.get(&LanguageFamily("rust")) {
             for scope in scopes.keys().filter(|s| !s.starts_with('[')) {
-                out.extend(join_scope(scope, "src/lib.rs"));
-                out.extend(join_scope(scope, "src/main.rs"));
+                out.extend(join_entrypoint_scope(scope, "src/lib.rs"));
+                out.extend(join_entrypoint_scope(scope, "src/main.rs"));
             }
         }
         if let Some(scopes) = self.scoped_packages.get(&LanguageFamily("javascript")) {
             for scope in scopes.keys().filter(|s| !s.starts_with('[')) {
                 for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"] {
-                    out.extend(join_scope(scope, &format!("index.{ext}")));
-                    out.extend(join_scope(scope, &format!("src/index.{ext}")));
+                    out.extend(join_entrypoint_scope(scope, &format!("index.{ext}")));
+                    out.extend(join_entrypoint_scope(scope, &format!("src/index.{ext}")));
                 }
             }
         }
         if let Some(scopes) = self.scoped_packages.get(&LanguageFamily("python")) {
             for scope in scopes.keys().filter(|s| !s.starts_with('[')) {
-                out.extend(join_scope(scope, "__init__.py"));
-                out.extend(join_scope(scope, "src/__init__.py"));
-                if let Some(names) = self.own_packages.get(scope) {
-                    for name in names {
-                        let pkg = name.replace('-', "_");
-                        out.extend(join_scope(scope, &format!("{pkg}/__init__.py")));
-                        out.extend(join_scope(scope, &format!("src/{pkg}/__init__.py")));
-                    }
+                out.extend(join_entrypoint_scope(scope, "__init__.py"));
+                out.extend(join_entrypoint_scope(scope, "src/__init__.py"));
+                for name in self.own_packages.get(scope).into_iter().flatten() {
+                    let pkg = name.replace('-', "_");
+                    out.extend(join_entrypoint_scope(scope, &format!("{pkg}/__init__.py")));
+                    out.extend(join_entrypoint_scope(
+                        scope,
+                        &format!("src/{pkg}/__init__.py"),
+                    ));
                 }
             }
         }
-        out.into_iter().collect()
     }
 
     /// Returns the deterministic SHA-256 digest of collected dependency and framework manifests.
@@ -925,4 +901,50 @@ pub(crate) fn named_binding_project<'a>(
         .filter_map(|family| dependencies.nearest_manifest_scope_for_path(family, path))
         .max_by_key(|scope| scope.len())
         .unwrap_or(workspace_path(path).0)
+}
+
+fn join_entrypoint_scope(scope: &str, rel: &str) -> Option<String> {
+    if scope.is_empty() {
+        normalize_rel_path(rel)
+    } else {
+        normalize_rel_path(&format!("{scope}/{rel}"))
+    }
+}
+
+fn collect_manifest_entrypoint_candidates(entry: &ManifestEntrypoint, out: &mut BTreeSet<String>) {
+    if entry.python {
+        let mod_path = entry
+            .target
+            .split(':')
+            .next()
+            .unwrap_or(&entry.target)
+            .trim()
+            .replace('.', "/");
+        if !mod_path.is_empty() {
+            out.extend(join_entrypoint_scope(
+                &entry.scope,
+                &format!("{mod_path}.py"),
+            ));
+            out.extend(join_entrypoint_scope(
+                &entry.scope,
+                &format!("{mod_path}/__init__.py"),
+            ));
+        }
+        return;
+    }
+    let target = entry.target.trim();
+    if target.is_empty() {
+        return;
+    }
+    out.extend(join_entrypoint_scope(&entry.scope, target));
+    for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs"] {
+        out.extend(join_entrypoint_scope(
+            &entry.scope,
+            &format!("{target}.{ext}"),
+        ));
+        out.extend(join_entrypoint_scope(
+            &entry.scope,
+            &format!("{target}/index.{ext}"),
+        ));
+    }
 }

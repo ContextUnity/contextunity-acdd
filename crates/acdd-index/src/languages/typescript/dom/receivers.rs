@@ -299,6 +299,33 @@ fn element_from_declarator<'a>(
     dom_query_all_element(init, source, file)
 }
 
+fn element_from_block_declarations<'a>(
+    block: Syntax<'_>,
+    call_start_byte: usize,
+    receiver_name: &str,
+    arrow: Syntax<'_>,
+    file: &FileContext,
+    source: &'a str,
+) -> Option<&'a str> {
+    let mut cursor = block.walk();
+    for child in block.named_children(&mut cursor) {
+        if child.start_byte() >= call_start_byte {
+            break;
+        }
+        if !matches!(child.kind(), "lexical_declaration" | "variable_declaration") {
+            continue;
+        }
+        let mut decl_cursor = child.walk();
+        if let Some(el) = child
+            .named_children(&mut decl_cursor)
+            .find_map(|decl| element_from_declarator(decl, receiver_name, arrow, file, source))
+        {
+            return Some(el);
+        };
+    }
+    None
+}
+
 fn element_from_local_declaration<'a>(
     call: Syntax<'_>,
     receiver_name: &str,
@@ -309,22 +336,15 @@ fn element_from_local_declaration<'a>(
     let mut current_scope = call.parent();
     while let Some(node) = current_scope {
         if matches!(node.kind(), "statement_block" | "program" | "source_file") {
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                if child.start_byte() >= call.start_byte() {
-                    break;
-                }
-                if !matches!(child.kind(), "lexical_declaration" | "variable_declaration") {
-                    continue;
-                }
-                let mut decl_cursor = child.walk();
-                for declarator in child.named_children(&mut decl_cursor) {
-                    if let Some(el) =
-                        element_from_declarator(declarator, receiver_name, arrow, file, source)
-                    {
-                        return Some(el);
-                    }
-                }
+            if let Some(el) = element_from_block_declarations(
+                node,
+                call.start_byte(),
+                receiver_name,
+                arrow,
+                file,
+                source,
+            ) {
+                return Some(el);
             }
         }
         if matches!(
@@ -470,6 +490,73 @@ pub(super) fn dom_indexed_const<'a>(
     None
 }
 
+fn produces_dom_element(owner: &str, method: &str) -> bool {
+    match owner {
+        "Document" => matches!(method, "getElementById" | "createElement" | "querySelector"),
+        "Element" => matches!(method, "querySelector" | "closest"),
+        _ => false,
+    }
+}
+
+fn dom_receiver_from_indexed_identifier(
+    name: &str,
+    position: usize,
+    file: &FileContext,
+    scopes: &[usize],
+    depth: usize,
+) -> Option<&'static str> {
+    if matches!(name, "document" | "window") && !dom_global_shadowed_in_scopes(scopes, file, name) {
+        return Some(if name == "document" {
+            "Document"
+        } else {
+            "Window"
+        });
+    }
+    let ts_state = file.state.typescript()?;
+    match dom_indexed_const(file, name, position, scopes)? {
+        Ok(declaration) => dom_receiver_from_indexed_expression(
+            declaration.initializer.as_ref()?,
+            file,
+            &declaration.scope_chain,
+            depth + 1,
+        ),
+        Err(scope) => {
+            if ts_state
+                .rebound_function_parameters
+                .get(&scope)
+                .is_some_and(|names| names.contains(name))
+            {
+                return None;
+            }
+            let ty = ts_state.dom_listener_receivers.get(&scope)?.get(name)?;
+            typed_dom_receiver(ty).filter(|_| !dom_global_shadowed_in_scopes(scopes, file, ty))
+        }
+    }
+}
+
+fn dom_receiver_from_indexed_member_call(
+    receiver: &DomListenerReceiverExpression,
+    method: &str,
+    type_arguments: &[String],
+    has_arguments: bool,
+    file: &FileContext,
+    scopes: &[usize],
+    depth: usize,
+) -> Option<&'static str> {
+    if !has_arguments {
+        return None;
+    }
+    if !type_arguments.is_empty()
+        && (type_arguments.len() != 1
+            || typed_dom_receiver(&type_arguments[0]) != Some("Element")
+            || dom_global_shadowed_in_scopes(scopes, file, &type_arguments[0]))
+    {
+        return None;
+    }
+    let owner = dom_receiver_from_indexed_expression(receiver, file, scopes, depth + 1)?;
+    produces_dom_element(owner, method).then_some("Element")
+}
+
 pub(super) fn dom_receiver_from_indexed_expression(
     expression: &DomListenerReceiverExpression,
     file: &FileContext,
@@ -482,35 +569,7 @@ pub(super) fn dom_receiver_from_indexed_expression(
     let ts_state = file.state.typescript()?;
     match expression {
         DomListenerReceiverExpression::Identifier { name, position } => {
-            if matches!(name.as_str(), "document" | "window")
-                && !dom_global_shadowed_in_scopes(scopes, file, name)
-            {
-                return Some(if name == "document" {
-                    "Document"
-                } else {
-                    "Window"
-                });
-            }
-            match dom_indexed_const(file, name, *position, scopes)? {
-                Ok(declaration) => dom_receiver_from_indexed_expression(
-                    declaration.initializer.as_ref()?,
-                    file,
-                    &declaration.scope_chain,
-                    depth + 1,
-                ),
-                Err(scope) => {
-                    let rebound = ts_state
-                        .rebound_function_parameters
-                        .get(&scope)
-                        .is_some_and(|names| names.contains(name));
-                    if rebound {
-                        return None;
-                    }
-                    let ty = ts_state.dom_listener_receivers.get(&scope)?.get(name)?;
-                    typed_dom_receiver(ty)
-                        .filter(|_| !dom_global_shadowed_in_scopes(scopes, file, ty))
-                }
-            }
+            dom_receiver_from_indexed_identifier(name, *position, file, scopes, depth)
         }
         DomListenerReceiverExpression::ThisField {
             name,
@@ -532,30 +591,15 @@ pub(super) fn dom_receiver_from_indexed_expression(
             method,
             type_arguments,
             has_arguments,
-        } => {
-            if !has_arguments {
-                return None;
-            }
-            if !type_arguments.is_empty()
-                && (type_arguments.len() != 1
-                    || typed_dom_receiver(&type_arguments[0]) != Some("Element")
-                    || dom_global_shadowed_in_scopes(scopes, file, &type_arguments[0]))
-            {
-                return None;
-            }
-            let owner = dom_receiver_from_indexed_expression(receiver, file, scopes, depth + 1)?;
-            let produces_element = match owner {
-                "Document" => {
-                    matches!(
-                        method.as_str(),
-                        "getElementById" | "createElement" | "querySelector"
-                    )
-                }
-                "Element" => matches!(method.as_str(), "querySelector" | "closest"),
-                _ => false,
-            };
-            produces_element.then_some("Element")
-        }
+        } => dom_receiver_from_indexed_member_call(
+            receiver,
+            method,
+            type_arguments,
+            *has_arguments,
+            file,
+            scopes,
+            depth,
+        ),
         DomListenerReceiverExpression::Parenthesized(inner) => {
             dom_receiver_from_indexed_expression(inner, file, scopes, depth + 1)
         }
@@ -610,6 +654,127 @@ pub(super) fn dom_const_initializer<'tree>(
     None
 }
 
+fn dom_receiver_from_ast_identifier(
+    receiver: Syntax<'_>,
+    source: &str,
+    file: &FileContext,
+    depth: usize,
+) -> Option<&'static str> {
+    let name = text(receiver, source);
+    if matches!(name, "document" | "window") {
+        return (!dom_global_shadowed(receiver, file, name)).then_some(if name == "document" {
+            "Document"
+        } else {
+            "Window"
+        });
+    }
+    let ts_state = file.state.typescript()?;
+    match dom_const_initializer(receiver, file, name)? {
+        Ok(scope) => {
+            let declaration = ts_state
+                .dom_listener_local_declarations
+                .get(&scope.id())?
+                .get(name)?;
+            dom_receiver_from_indexed_expression(
+                declaration.initializer.as_ref()?,
+                file,
+                &declaration.scope_chain,
+                depth + 1,
+            )
+        }
+        Err(scope)
+            if matches!(
+                scope.kind(),
+                "function_declaration"
+                    | "function_expression"
+                    | "method_definition"
+                    | "arrow_function"
+            ) =>
+        {
+            if ts_state
+                .rebound_function_parameters
+                .get(&scope.id())
+                .is_some_and(|names| names.contains(name))
+            {
+                return None;
+            }
+            let ty = ts_state
+                .dom_listener_receivers
+                .get(&scope.id())?
+                .get(name)?;
+            typed_dom_receiver(ty).filter(|_| !dom_global_shadowed(receiver, file, ty))
+        }
+        Err(_) => None,
+    }
+}
+
+fn dom_receiver_from_ast_member(
+    receiver: Syntax<'_>,
+    source: &str,
+    file: &FileContext,
+) -> Option<&'static str> {
+    let object = receiver.child_by_field_name("object")?;
+    let property = receiver
+        .child_by_field_name("property")
+        .filter(|property| property.kind() == "property_identifier")?;
+    if object.kind() != "this" {
+        return None;
+    }
+    let (method, class) = lexical_this_method(receiver)?;
+    let is_static = (0..method.child_count()).any(|index| {
+        method
+            .child(index)
+            .is_some_and(|child| child.kind() == "static")
+    });
+    if is_static {
+        return None;
+    }
+    let ty = file
+        .state
+        .typescript()?
+        .dom_listener_class_fields
+        .get(&class.id())?
+        .get(text(property, source))?
+        .as_deref()?;
+    typed_dom_receiver(ty).filter(|_| !dom_global_shadowed(receiver, file, ty))
+}
+
+fn dom_receiver_from_ast_call(
+    receiver: Syntax<'_>,
+    source: &str,
+    file: &FileContext,
+    depth: usize,
+) -> Option<&'static str> {
+    let callee = receiver
+        .child_by_field_name("function")
+        .filter(|callee| callee.kind() == "member_expression")?;
+    let object = callee.child_by_field_name("object")?;
+    let method = callee
+        .child_by_field_name("property")
+        .filter(|property| property.kind() == "property_identifier")?;
+    if receiver
+        .child_by_field_name("arguments")?
+        .named_child_count()
+        == 0
+    {
+        return None;
+    }
+    if let Some(type_arguments) = receiver.child_by_field_name("type_arguments") {
+        let ty = type_arguments
+            .named_child(0)
+            .filter(|_| type_arguments.named_child_count() == 1)?;
+        let name = text(ty, source);
+        if ty.kind() != "type_identifier"
+            || typed_dom_receiver(name) != Some("Element")
+            || dom_global_shadowed(receiver, file, name)
+        {
+            return None;
+        }
+    }
+    let owner = dom_receiver_from_ast(object, source, file, depth + 1)?;
+    produces_dom_element(owner, text(method, source)).then_some("Element")
+}
+
 pub(super) fn dom_receiver_from_ast(
     receiver: Syntax<'_>,
     source: &str,
@@ -620,117 +785,9 @@ pub(super) fn dom_receiver_from_ast(
         return None;
     }
     match receiver.kind() {
-        "identifier" => {
-            let name = text(receiver, source);
-            if matches!(name, "document" | "window") {
-                return (!dom_global_shadowed(receiver, file, name)).then_some(
-                    if name == "document" {
-                        "Document"
-                    } else {
-                        "Window"
-                    },
-                );
-            }
-            match dom_const_initializer(receiver, file, name)? {
-                Ok(scope) => {
-                    let ts_state = file.state.typescript()?;
-                    let declaration = ts_state
-                        .dom_listener_local_declarations
-                        .get(&scope.id())?
-                        .get(name)?;
-                    dom_receiver_from_indexed_expression(
-                        declaration.initializer.as_ref()?,
-                        file,
-                        &declaration.scope_chain,
-                        depth + 1,
-                    )
-                }
-                Err(scope)
-                    if matches!(
-                        scope.kind(),
-                        "function_declaration"
-                            | "function_expression"
-                            | "method_definition"
-                            | "arrow_function"
-                    ) =>
-                {
-                    let ts_state = file.state.typescript()?;
-                    if ts_state
-                        .rebound_function_parameters
-                        .get(&scope.id())
-                        .is_some_and(|names| names.contains(name))
-                    {
-                        return None;
-                    }
-                    let ty = ts_state
-                        .dom_listener_receivers
-                        .get(&scope.id())?
-                        .get(name)?;
-                    typed_dom_receiver(ty).filter(|_| !dom_global_shadowed(receiver, file, ty))
-                }
-                Err(_) => None,
-            }
-        }
-        "member_expression" => {
-            let object = receiver.child_by_field_name("object")?;
-            let property = receiver
-                .child_by_field_name("property")
-                .filter(|property| property.kind() == "property_identifier")?;
-            if object.kind() == "this" {
-                let (method, class) = lexical_this_method(receiver)?;
-                if (0..method.child_count()).any(|index| {
-                    method
-                        .child(index)
-                        .is_some_and(|child| child.kind() == "static")
-                }) {
-                    return None;
-                }
-                let ty = file
-                    .state
-                    .typescript()?
-                    .dom_listener_class_fields
-                    .get(&class.id())?
-                    .get(text(property, source))?
-                    .as_deref()?;
-                return typed_dom_receiver(ty).filter(|_| !dom_global_shadowed(receiver, file, ty));
-            }
-            None
-        }
-        "call_expression" => {
-            let callee = receiver
-                .child_by_field_name("function")
-                .filter(|callee| callee.kind() == "member_expression")?;
-            let object = callee.child_by_field_name("object")?;
-            let method = callee
-                .child_by_field_name("property")
-                .filter(|property| property.kind() == "property_identifier")?;
-            let arguments = receiver.child_by_field_name("arguments")?;
-            if arguments.named_child_count() == 0 {
-                return None;
-            }
-            if let Some(type_arguments) = receiver.child_by_field_name("type_arguments") {
-                let ty = type_arguments
-                    .named_child(0)
-                    .filter(|_| type_arguments.named_child_count() == 1)?;
-                let name = text(ty, source);
-                if ty.kind() != "type_identifier"
-                    || typed_dom_receiver(name) != Some("Element")
-                    || dom_global_shadowed(receiver, file, name)
-                {
-                    return None;
-                }
-            }
-            let owner = dom_receiver_from_ast(object, source, file, depth + 1)?;
-            let method = text(method, source);
-            let produces_element = match owner {
-                "Document" => {
-                    matches!(method, "getElementById" | "createElement" | "querySelector")
-                }
-                "Element" => matches!(method, "querySelector" | "closest"),
-                _ => false,
-            };
-            produces_element.then_some("Element")
-        }
+        "identifier" => dom_receiver_from_ast_identifier(receiver, source, file, depth),
+        "member_expression" => dom_receiver_from_ast_member(receiver, source, file),
+        "call_expression" => dom_receiver_from_ast_call(receiver, source, file, depth),
         "parenthesized_expression" => receiver
             .named_child(0)
             .and_then(|inner| dom_receiver_from_ast(inner, source, file, depth + 1)),
@@ -738,75 +795,104 @@ pub(super) fn dom_receiver_from_ast(
     }
 }
 
+fn is_verified_dom_event_receiver(receiver: Syntax<'_>, source: &str, file: &FileContext) -> bool {
+    matches!(
+        dom_receiver_from_ast(receiver, source, file, 0),
+        Some("Element" | "Document" | "Window" | "EventTarget")
+    )
+}
+
+fn is_add_event_listener_callback(
+    callback: Syntax<'_>,
+    args: Syntax<'_>,
+    source: &str,
+    file: &FileContext,
+) -> bool {
+    if args.named_child(1) != Some(callback) || args.named_child_count() > 3 {
+        return false;
+    }
+    let Some(event) = args.named_child(0).filter(|event| event.kind() == "string") else {
+        return false;
+    };
+    let literal = text(event, source);
+    let Some(&last_byte) = literal.as_bytes().last() else {
+        return false;
+    };
+    if literal.len() < 2
+        || literal.contains('\\')
+        || !matches!(literal.as_bytes()[0], b'\'' | b'"')
+        || literal.as_bytes()[0] != last_byte
+    {
+        return false;
+    }
+    let Some(callee) = args
+        .parent()
+        .filter(|parent| parent.kind() == "call_expression")
+        .and_then(|call| call.child_by_field_name("function"))
+        .filter(|callee| callee.kind() == "member_expression")
+    else {
+        return false;
+    };
+    let Some(member) = callee.child_by_field_name("property") else {
+        return false;
+    };
+    if member.kind() != "property_identifier" || text(member, source) != "addEventListener" {
+        return false;
+    }
+    let Some(receiver) = callee.child_by_field_name("object") else {
+        return false;
+    };
+    is_verified_dom_event_receiver(receiver, source, file)
+        && !dom_global_shadowed(callback, file, "Event")
+        && !dom_global_shadowed(callback, file, "EventTarget")
+}
+
+fn is_on_event_assignment_callback(callback: Syntax<'_>, source: &str, file: &FileContext) -> bool {
+    let Some(assignment) = callback
+        .parent()
+        .filter(|p| p.kind() == "assignment_expression")
+    else {
+        return false;
+    };
+    if assignment.child_by_field_name("right") != Some(callback) {
+        return false;
+    }
+    let Some(left) = assignment
+        .child_by_field_name("left")
+        .filter(|left| left.kind() == "member_expression")
+    else {
+        return false;
+    };
+    let Some(property) = left.child_by_field_name("property") else {
+        return false;
+    };
+    let prop_name = text(property, source);
+    if !prop_name.starts_with("on") || prop_name.len() <= 2 {
+        return false;
+    }
+    let Some(receiver) = left.child_by_field_name("object") else {
+        return false;
+    };
+    is_verified_dom_event_receiver(receiver, source, file)
+        && !dom_global_shadowed(callback, file, "Event")
+}
+
 pub(in super::super) fn dom_event_callback_parameter<'a>(
     callback: Syntax<'_>,
     source: &'a str,
     file: &FileContext,
 ) -> Option<&'a str> {
-    if let Some(args) = callback
+    let is_dom_callback = if let Some(args) = callback
         .parent()
         .filter(|parent| parent.kind() == "arguments")
     {
-        if args.named_child(1) != Some(callback) || args.named_child_count() > 3 {
-            return None;
-        }
-        let event = args
-            .named_child(0)
-            .filter(|event| event.kind() == "string")?;
-        let literal = text(event, source);
-        if literal.len() < 2
-            || literal.contains('\\')
-            || !matches!(literal.as_bytes()[0], b'\'' | b'"')
-            || literal.as_bytes()[0] != *literal.as_bytes().last()?
-        {
-            return None;
-        }
-        let call = args
-            .parent()
-            .filter(|parent| parent.kind() == "call_expression")?;
-        let callee = call
-            .child_by_field_name("function")
-            .filter(|callee| callee.kind() == "member_expression")?;
-        let member = callee.child_by_field_name("property")?;
-        if member.kind() != "property_identifier" || text(member, source) != "addEventListener" {
-            return None;
-        }
-        let receiver = callee.child_by_field_name("object")?;
-        let verified_receiver = matches!(
-            dom_receiver_from_ast(receiver, source, file, 0),
-            Some("Element" | "Document" | "Window" | "EventTarget")
-        );
-        if !verified_receiver
-            || dom_global_shadowed(callback, file, "Event")
-            || dom_global_shadowed(callback, file, "EventTarget")
-        {
-            return None;
-        }
+        is_add_event_listener_callback(callback, args, source, file)
     } else {
-        let assignment = callback
-            .parent()
-            .filter(|p| p.kind() == "assignment_expression")?;
-        if assignment.child_by_field_name("right") != Some(callback) {
-            return None;
-        }
-        let left = assignment
-            .child_by_field_name("left")
-            .filter(|left| left.kind() == "member_expression")?;
-        let property = left.child_by_field_name("property")?;
-        let prop_name = text(property, source);
-        if !prop_name.starts_with("on") || prop_name.len() <= 2 {
-            return None;
-        }
-        let receiver = left.child_by_field_name("object")?;
-        let verified_receiver = matches!(
-            dom_receiver_from_ast(receiver, source, file, 0),
-            Some("Element" | "Document" | "Window" | "EventTarget")
-        );
-        if !verified_receiver || dom_global_shadowed(callback, file, "Event") {
-            return None;
-        }
-    }
-    first_callback_parameter(callback).map(|parameter| text(parameter, source))
+        is_on_event_assignment_callback(callback, source, file)
+    };
+    is_dom_callback
+        .then(|| first_callback_parameter(callback).map(|parameter| text(parameter, source)))
+        .flatten()
 }
 
 pub(in crate::languages) fn first_callback_parameter<'tree>(

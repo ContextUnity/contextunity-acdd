@@ -151,45 +151,12 @@ impl CodeDomainProvider {
 
         // Pure-deletion tasks (all scoped code files deleted on disk).
         if state.scoped_code_files.is_empty() {
-            if let Some(raw_target) = req
-                .test_target
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if state.test_starts.is_empty() {
-                    return Ok(DomainCheckOutcome::Failed {
-                        summary: format!(
-                            "code.seam could not resolve live test symbol(s) for test target '{raw_target}'"
-                        ),
-                        diagnostics: vec![format!("admitted_scope: {:?}", req.admitted_scope)],
-                    });
-                }
-            }
-            let has_deleted_scoped_code = req.changed_paths.iter().any(|rel| {
-                normalize_rel_path(rel).is_some_and(|norm| {
-                    languages::for_path(Path::new(&norm)).is_some()
-                        && (req.admitted_scope.is_empty()
-                            || policy.is_scope_admitted(&norm, &req.admitted_scope))
-                        && checked_child(&req.worktree, Path::new(&norm))
-                            .is_ok_and(|abs| !abs.exists())
-                })
-            });
-            if has_deleted_scoped_code {
-                return Ok(DomainCheckOutcome::Passed {
-                    summary: "code.seam: all scoped code files deleted on disk".to_owned(),
-                    diagnostics: Vec::new(),
-                    execution_digest_salt: Some(salt),
-                });
-            }
-            return Ok(DomainCheckOutcome::Failed {
-                summary: "code.seam found no live or deleted scoped code files in admitted_scope"
-                    .to_owned(),
-                diagnostics: vec![
-                    format!("admitted_scope: {:?}", req.admitted_scope),
-                    format!("changed_paths: {:?}", req.changed_paths),
-                ],
-            });
+            return Ok(check_deleted_only_seam(
+                req,
+                policy,
+                &state.test_starts,
+                salt,
+            ));
         }
 
         let PreparedSeamState {
@@ -320,6 +287,53 @@ impl CodeDomainProvider {
             target_symbol: target_symbol.as_deref(),
         })?;
         Ok(seam_check_outcome(outcome, req, salt, &index_gen))
+    }
+}
+
+fn check_deleted_only_seam(
+    req: &DomainCheckReq,
+    policy: &WorkspacePathPolicy,
+    test_starts: &[Node],
+    salt: String,
+) -> DomainCheckOutcome {
+    if let Some(raw_target) = req
+        .test_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if test_starts.is_empty() {
+            return DomainCheckOutcome::Failed {
+                summary: format!(
+                    "code.seam could not resolve live test symbol(s) for test target '{raw_target}'"
+                ),
+                diagnostics: vec![format!("admitted_scope: {:?}", req.admitted_scope)],
+            };
+        }
+    }
+    let has_deleted_scoped_code = req.changed_paths.iter().any(|rel| {
+        normalize_rel_path(rel).is_some_and(|norm| {
+            languages::for_path(Path::new(&norm)).is_some()
+                && (req.admitted_scope.is_empty()
+                    || policy.is_scope_admitted(&norm, &req.admitted_scope))
+                && checked_child(&req.worktree, Path::new(&norm)).is_ok_and(|abs| !abs.exists())
+        })
+    });
+    if has_deleted_scoped_code {
+        DomainCheckOutcome::Passed {
+            summary: "code.seam: all scoped code files deleted on disk".to_owned(),
+            diagnostics: Vec::new(),
+            execution_digest_salt: Some(salt),
+        }
+    } else {
+        DomainCheckOutcome::Failed {
+            summary: "code.seam found no live or deleted scoped code files in admitted_scope"
+                .to_owned(),
+            diagnostics: vec![
+                format!("admitted_scope: {:?}", req.admitted_scope),
+                format!("changed_paths: {:?}", req.changed_paths),
+            ],
+        }
     }
 }
 
@@ -542,14 +556,7 @@ fn resolve_test_start_nodes(
     let selector = SymbolSelector::new(target_sym);
     let mut matched = Vec::new();
     for facts in overlay.facts().values() {
-        for n in &facts.nodes {
-            if n.is_test
-                && is_callable_kind(n.kind.as_str())
-                && selector.matches(&n.name, &n.qualname)
-            {
-                matched.push(n.clone());
-            }
-        }
+        collect_matching_test_nodes(facts, &selector, &mut matched);
     }
     if !matched.is_empty() {
         return Ok(matched);
@@ -558,19 +565,21 @@ fn resolve_test_start_nodes(
     if let Some(conn) = conn {
         for p in conn.test_paths_for_symbol(target_sym)? {
             if let Some(facts) = overlay.load(&p) {
-                for n in &facts.nodes {
-                    if n.is_test
-                        && is_callable_kind(n.kind.as_str())
-                        && selector.matches(&n.name, &n.qualname)
-                    {
-                        matched.push(n.clone());
-                    }
-                }
+                collect_matching_test_nodes(facts, &selector, &mut matched);
             }
         }
     }
 
     Ok(matched)
+}
+
+fn collect_matching_test_nodes(facts: &Facts, selector: &SymbolSelector, matched: &mut Vec<Node>) {
+    for n in &facts.nodes {
+        if n.is_test && is_callable_kind(n.kind.as_str()) && selector.matches(&n.name, &n.qualname)
+        {
+            matched.push(n.clone());
+        }
+    }
 }
 
 fn append_db_test_starts_for_file(
@@ -637,19 +646,38 @@ fn test_starts_reference_scoped_files(
     scoped_code_files: &[String],
     live_facts: &BTreeMap<String, Facts>,
 ) -> bool {
-    let mut scoped_tokens: BTreeSet<String> = BTreeSet::new();
+    let scoped_tokens = collect_scoped_reference_tokens(scoped_code_files, live_facts);
+    if scoped_tokens.is_empty() {
+        return false;
+    }
+    test_starts
+        .iter()
+        .filter_map(|start| live_facts.get(&start.path))
+        .flat_map(|facts| facts.references.iter())
+        .any(|r| {
+            scoped_tokens
+                .iter()
+                .any(|tok| contains_identifier(&r.expression, tok))
+        })
+}
+
+fn collect_scoped_reference_tokens(
+    scoped_code_files: &[String],
+    live_facts: &BTreeMap<String, Facts>,
+) -> BTreeSet<String> {
+    let mut scoped_tokens = BTreeSet::new();
     for rel in scoped_code_files {
         if let Some(stem) = Path::new(rel).file_stem().and_then(|s| s.to_str()) {
-            if matches!(stem, "mod" | "lib" | "main" | "index" | "__init__") {
-                if let Some(parent) = Path::new(rel)
+            let token = if matches!(stem, "mod" | "lib" | "main" | "index" | "__init__") {
+                Path::new(rel)
                     .parent()
                     .and_then(|p| p.file_name())
                     .and_then(|s| s.to_str())
-                {
-                    scoped_tokens.insert(parent.to_owned());
-                }
             } else {
-                scoped_tokens.insert(stem.to_owned());
+                Some(stem)
+            };
+            if let Some(tok) = token {
+                scoped_tokens.insert(tok.to_owned());
             }
         }
         if let Some(facts) = live_facts.get(rel) {
@@ -660,20 +688,5 @@ fn test_starts_reference_scoped_files(
             }
         }
     }
-    if scoped_tokens.is_empty() {
-        return false;
-    }
-    for start in test_starts {
-        if let Some(facts) = live_facts.get(&start.path) {
-            for r in &facts.references {
-                if scoped_tokens
-                    .iter()
-                    .any(|tok| contains_identifier(&r.expression, tok))
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    scoped_tokens
 }

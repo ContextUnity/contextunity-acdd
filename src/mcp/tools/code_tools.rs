@@ -334,8 +334,8 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
             discovery: Some(DiscoveryKind::Search),
         },
         move |server, adapter, policy| {
-            let pattern = p.pattern()?;
-            let path = p.path()?;
+            let _ = p.pattern()?;
+            let _ = p.path()?;
             let scope = p.resolve_scope()?;
             let code_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
             let docs_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
@@ -344,87 +344,102 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                 let default_detail =
                     (p.page.limit.unwrap_or(policy.page_size) > 10).then_some(Detail::Compact);
                 let page = p.page.resolve(policy, default_detail)?;
-                let doc_sections = || -> anyhow::Result<Value> {
-                    let docs = c.search_docs_with_options(
-                        pattern,
-                        &reader::DocSearchOptions {
-                            doc_type: p.doc_type.as_deref(),
-                            component: path.filter(|s| !s.is_empty()),
-                            include_excerpt: p.include_excerpt,
-                            page: &page,
-                        },
-                    )?;
-                    Ok(docs.get("sections").cloned().unwrap_or_default())
-                };
-                let search_opts = symbols::SearchOptions {
-                    kind: p.kind.as_deref(),
-                    classification: p.classification,
-                    path: path.filter(|path| !path.is_empty()),
-                    include_docs: p.include_docs,
-                    exact: p.exact,
-                    page: &page,
-                };
-                let federated = |scope| {
-                    c.search_federated(
-                        &server.root,
-                        pattern,
-                        scope,
-                        &search_opts,
-                        p.include_preview,
-                        p.include_pulse.unwrap_or(true),
-                    )
-                };
-                let mut res = if scope == symbols::SearchScope::Docs
-                    || (scope == symbols::SearchScope::All && !code_ok && docs_ok)
-                {
-                    let sections = doc_sections()?;
-                    serde_json::json!({
-                        "pattern": pattern,
-                        "scope": scope.as_str(),
-                        "docs": sections,
-                        "sections": sections,
-                    })
-                } else if scope == symbols::SearchScope::All
-                    && code_ok
-                    && (!docs_ok || p.doc_type.is_some() || p.include_excerpt)
-                {
-                    let mut combined = federated(symbols::SearchScope::Code)?;
-                    for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
-                        let key = extra.as_str();
-                        if let Some(bucket) = federated(extra)?.get(key).cloned() {
-                            combined[key] = bucket;
-                        }
-                    }
-                    if docs_ok {
-                        let sections = doc_sections()?;
-                        combined["docs"] = sections.clone();
-                        combined["sections"] = sections;
-                    }
-                    combined["scope"] = serde_json::json!("all");
-                    combined
-                } else {
-                    federated(scope)?
-                };
-                if p.group_by_file {
-                    group_search_nodes_by_file(&mut res);
-                }
-                if format == OutputFormat::Markdown {
-                    res["request_scope"] = serde_json::json!({
-                        "workspace_root": server.root.display().to_string(),
-                        "pattern": pattern,
-                        "scope": scope.as_str(),
-                        "kind": p.kind,
-                        "classification": p.classification.map(acdd_core::response::SymbolClassification::as_str),
-                        "path": path,
-                        "exact": p.exact,
-                        "include_docs": p.include_docs,
-                    });
-                }
-                Ok(res)
+                execute_acdd_search_read(&server.root, c, &p, &page, code_ok, docs_ok, format)
             })
         },
     )
     .await
+}
+
+fn execute_acdd_search_read(
+    root: &std::path::Path,
+    c: &acdd_index::db::CodeMapReader,
+    p: &SearchSymbols,
+    page: &acdd_core::response::QueryOptions,
+    code_ok: bool,
+    docs_ok: bool,
+    format: OutputFormat,
+) -> anyhow::Result<Value> {
+    let pattern = p.pattern()?;
+    let path = p.path()?;
+    let scope = p.resolve_scope()?;
+    let doc_sections = || -> anyhow::Result<Value> {
+        let docs = c.search_docs_with_options(
+            pattern,
+            &reader::DocSearchOptions {
+                doc_type: p.doc_type.as_deref(),
+                component: path.filter(|s| !s.is_empty()),
+                include_excerpt: p.include_excerpt,
+                page,
+            },
+        )?;
+        Ok(docs.get("sections").cloned().unwrap_or_default())
+    };
+    let search_opts = symbols::SearchOptions {
+        kind: p.kind.as_deref(),
+        classification: p.classification,
+        path: path.filter(|path| !path.is_empty()),
+        include_docs: p.include_docs,
+        exact: p.exact,
+        page,
+    };
+    let federated = |scope| {
+        c.search_federated(
+            root,
+            pattern,
+            scope,
+            &search_opts,
+            p.include_preview,
+            p.include_pulse.unwrap_or(true),
+        )
+    };
+    let mut res = if scope == symbols::SearchScope::Docs
+        || (scope == symbols::SearchScope::All && !code_ok && docs_ok)
+    {
+        let sections = doc_sections()?;
+        serde_json::json!({
+            "pattern": pattern,
+            "scope": scope.as_str(),
+            "docs": sections,
+            "sections": sections,
+        })
+    } else if scope == symbols::SearchScope::All
+        && code_ok
+        && (!docs_ok || p.doc_type.is_some() || p.include_excerpt)
+    {
+        let mut combined = federated(symbols::SearchScope::Code)?;
+        for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
+            let key = extra.as_str();
+            if let Some(bucket) = federated(extra)?.get(key).cloned() {
+                combined[key] = bucket;
+            }
+        }
+        if docs_ok {
+            let sections = doc_sections()?;
+            combined["docs"] = sections.clone();
+            combined["sections"] = sections;
+        }
+        combined["scope"] = serde_json::json!("all");
+        combined
+    } else {
+        federated(scope)?
+    };
+    if p.group_by_file {
+        group_search_nodes_by_file(&mut res);
+    }
+    if format == OutputFormat::Markdown {
+        res["request_scope"] = serde_json::json!({
+            "workspace_root": root.display().to_string(),
+            "pattern": pattern,
+            "scope": scope.as_str(),
+            "kind": p.kind,
+            "classification": p.classification.map(acdd_core::response::SymbolClassification::as_str),
+            "path": path,
+            "exact": p.exact,
+            "include_docs": p.include_docs,
+        });
+    }
+    Ok(res)
 }
 
 fn ensure_search_scope_enabled(

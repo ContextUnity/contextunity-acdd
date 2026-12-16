@@ -5,14 +5,18 @@ use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::machine::graph::is_post_task_root_node;
 use crate::machine::verify::detect_scope_violations;
-use crate::machine::MachineProfileInput;
-use crate::types::{NodeKind, NodeStatus, SaveAction, ValidatedObservations};
+use crate::machine::{MachineGateDef, MachineProfileInput};
+use crate::types::{
+    GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, SaveAction, ValidatedObservations,
+};
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::SubmitReq;
 use crate::usecases::lifecycle::collect_integration_inputs;
 use crate::workflow::schema::{HandoffScopeMode, SavePolicy};
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::path_policy::WorkspacePathPolicy;
+use std::path::Path;
 
 pub(super) fn workflow_uses_diff(gates: &[crate::machine::MachineGateDef]) -> bool {
     gates.iter().any(|g| {
@@ -25,6 +29,96 @@ pub(super) fn workflow_uses_diff(gates: &[crate::machine::MachineGateDef]) -> bo
                 .as_ref()
                 .is_some_and(|sw| workflow_uses_diff(&sw.gates))
     })
+}
+
+fn validate_submit_claim_ownership(
+    node: &GateNodeRecord,
+    req: &SubmitReq,
+) -> Result<(), AcddError> {
+    if node.status != NodeStatus::InProgress || node.claim_revision == 0 {
+        return Err(AcddError::new(
+            ErrorCode::StaleClaimRevision,
+            format!(
+                "node '{}' must be in_progress with an active claim before submit (status: {}, claim_revision: {})",
+                node.node_id, node.status, node.claim_revision
+            ),
+        ));
+    }
+    if node.worker_id.as_ref() != Some(&req.worker_id) {
+        return Err(AcddError::new(
+            ErrorCode::TaskAlreadyClaimed,
+            format!("node '{}' is claimed by another worker", node.node_id),
+        ));
+    }
+    if req
+        .claim_revision
+        .is_some_and(|expected| expected != node.claim_revision)
+    {
+        return Err(AcddError::new(
+            ErrorCode::StaleClaimRevision,
+            format!(
+                "submit claim_revision does not match active claim_revision {} on '{}'",
+                node.claim_revision, node.node_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_lock_free_diff_paths(
+    target_worktree: &Path,
+    node: &GateNodeRecord,
+    policy: &WorkspacePathPolicy,
+    has_real_claim_tree: bool,
+) -> Result<Vec<String>, AcddError> {
+    if has_real_claim_tree {
+        return diff_scope_changed_paths(
+            target_worktree,
+            node.isolation,
+            node.baseline_commit.as_ref(),
+            node.claim_tree.as_ref(),
+            policy,
+        );
+    }
+    if let Some(ref base) = node.baseline_commit {
+        return diff_scope_changed_paths(
+            target_worktree,
+            crate::types::IsolationMode::Worktree,
+            Some(base),
+            None,
+            policy,
+        );
+    }
+    if let Ok(head_oid) = crate::git_ops::commit::current_head_commit(target_worktree) {
+        return diff_scope_changed_paths(
+            target_worktree,
+            crate::types::IsolationMode::Worktree,
+            Some(&head_oid),
+            None,
+            policy,
+        );
+    }
+    Ok(Vec::new())
+}
+
+fn needs_predecessor_live_tree(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    machine_gate: &MachineGateDef,
+    current_tree: &TreeOid,
+) -> bool {
+    current_tree.as_str().bytes().all(|b| b == b'0')
+        && machine_gate.need.iter().any(|sel| {
+            crate::machine::submit::resolve_need_targets(snapshot, node, sel).is_ok_and(|preds| {
+                preds.iter().any(|pred| {
+                    pred.status == NodeStatus::Completed
+                        && pred
+                            .accepted_tree
+                            .as_ref()
+                            .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'))
+                })
+            })
+        })
 }
 
 pub(super) fn prepare_submit_observations<'m>(
@@ -111,64 +205,12 @@ pub(super) fn prepare_submit_observations<'m>(
         ));
     }
 
-    if node.status != NodeStatus::InProgress || node.claim_revision == 0 {
-        return Err(AcddError::new(
-            ErrorCode::StaleClaimRevision,
-            format!(
-                "node '{}' must be in_progress with an active claim before submit (status: {}, claim_revision: {})",
-                node.node_id, node.status, node.claim_revision
-            ),
-        ));
-    }
-    if node.worker_id.as_ref() != Some(&req.worker_id) {
-        return Err(AcddError::new(
-            ErrorCode::TaskAlreadyClaimed,
-            format!("node '{}' is claimed by another worker", node.node_id),
-        ));
-    }
-    if req
-        .claim_revision
-        .is_some_and(|expected| expected != node.claim_revision)
-    {
-        return Err(AcddError::new(
-            ErrorCode::StaleClaimRevision,
-            format!(
-                "submit claim_revision does not match active claim_revision {} on '{}'",
-                node.claim_revision, node.node_id
-            ),
-        ));
-    }
+    validate_submit_claim_ownership(node, req)?;
 
     let expected_digest = ensure_fresh_trace(pf, req, &scope_changed_paths, verified_hint)?;
 
     let changed_paths = if lock_free && workflow_uses_diff(&machine_profile.gates) {
-        if has_real_claim_tree {
-            diff_scope_changed_paths(
-                target_worktree,
-                node.isolation,
-                node.baseline_commit.as_ref(),
-                node.claim_tree.as_ref(),
-                policy,
-            )?
-        } else if let Some(ref base) = node.baseline_commit {
-            diff_scope_changed_paths(
-                target_worktree,
-                crate::types::IsolationMode::Worktree,
-                Some(base),
-                None,
-                policy,
-            )?
-        } else if let Ok(head_oid) = crate::git_ops::commit::current_head_commit(target_worktree) {
-            diff_scope_changed_paths(
-                target_worktree,
-                crate::types::IsolationMode::Worktree,
-                Some(&head_oid),
-                None,
-                policy,
-            )?
-        } else {
-            Vec::new()
-        }
+        resolve_lock_free_diff_paths(target_worktree, node, policy, has_real_claim_tree)?
     } else {
         scope_changed_paths
     };
@@ -201,23 +243,12 @@ pub(super) fn prepare_submit_observations<'m>(
             policy,
         )?)
     };
-    let needs_pred_live_tree = current_tree.as_str().bytes().all(|b| b == b'0')
-        && machine_gate.need.iter().any(|sel| {
-            crate::machine::submit::resolve_need_targets(snapshot, node, sel).is_ok_and(|preds| {
-                preds.iter().any(|pred| {
-                    pred.status == NodeStatus::Completed
-                        && pred
-                            .accepted_tree
-                            .as_ref()
-                            .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'))
-                })
-            })
-        });
-    let predecessor_live_tree = if needs_pred_live_tree {
-        Some(current_scope_tree(target_worktree, None, policy)?)
-    } else {
-        None
-    };
+    let predecessor_live_tree =
+        if needs_predecessor_live_tree(snapshot, node, machine_gate, current_tree) {
+            Some(current_scope_tree(target_worktree, None, policy)?)
+        } else {
+            None
+        };
     let obs = ValidatedObservations {
         current_tree: Some(current_tree.clone()),
         predecessor_live_tree,

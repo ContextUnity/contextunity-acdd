@@ -97,6 +97,113 @@ fn reset_container_children<'a>(
     }
 }
 
+fn push_reopen_patch_once(
+    snapshot: &RunGraphSnapshot,
+    now_utc: &str,
+    transition: &mut TransitionPlan,
+    node: &GateNodeRecord,
+    status: NodeStatus,
+    close: bool,
+) {
+    if transition
+        .node_patches
+        .iter()
+        .any(|p| p.node_id == node.node_id)
+    {
+        return;
+    }
+    if close {
+        close_active_claim_at(snapshot, now_utc, &node.node_id, transition);
+    }
+    let mut p = NodeStatusPatch::status_only(&node.node_id, status);
+    if close {
+        p.accepted_tree = Some(None);
+    }
+    transition.push_node_patch(p);
+}
+
+fn reopen_dependent_task_subtree<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    now_utc: &str,
+    task_ref: &TaskRef,
+    dep_task: &'a GateNodeRecord,
+    cascade: bool,
+    watch_ids: &mut BTreeSet<&'a str>,
+    transition: &mut TransitionPlan,
+) -> Result<(), AcddError> {
+    let Some(ref dep_ref) = dep_task.task_ref else {
+        return Ok(());
+    };
+    let descendants = collect_descendant_nodes(snapshot, &dep_task.node_id);
+    let is_active = |s: NodeStatus| matches!(s, NodeStatus::InProgress | NodeStatus::Completed);
+    let has_active_or_done = is_active(dep_task.status)
+        || descendants
+            .iter()
+            .any(|c| is_active(c.status) && !is_precompleted_skip(snapshot, &[], c));
+
+    if has_active_or_done && !cascade {
+        return Err(AcddError::new(
+            ErrorCode::DependentTaskCompleted,
+            format!(
+                "cannot reopen completed task '{task_ref}' without --cascade because dependent task '{dep_ref}' is '{}'",
+                dep_task.status
+            ),
+        )
+        .with_hint("re-run reopen with --cascade to mark dependent tasks stale"));
+    }
+
+    watch_ids.insert(dep_task.node_id.as_str());
+    if has_active_or_done {
+        if dep_task.status == NodeStatus::Completed {
+            transition.set_dependency_satisfied(dep_ref, false);
+        }
+        push_reopen_patch_once(
+            snapshot,
+            now_utc,
+            transition,
+            dep_task,
+            NodeStatus::Stale,
+            true,
+        );
+        for child in descendants {
+            if is_precompleted_skip(snapshot, &[], child) {
+                continue;
+            }
+            watch_ids.insert(child.node_id.as_str());
+            let st = if is_active(child.status) {
+                NodeStatus::Stale
+            } else {
+                NodeStatus::Pending
+            };
+            push_reopen_patch_once(snapshot, now_utc, transition, child, st, true);
+        }
+    } else if dep_task.status == NodeStatus::Ready {
+        push_reopen_patch_once(
+            snapshot,
+            now_utc,
+            transition,
+            dep_task,
+            NodeStatus::Pending,
+            false,
+        );
+        for child in descendants
+            .into_iter()
+            .filter(|c| c.status == NodeStatus::Ready)
+        {
+            watch_ids.insert(child.node_id.as_str());
+            push_reopen_patch_once(
+                snapshot,
+                now_utc,
+                transition,
+                child,
+                NodeStatus::Pending,
+                false,
+            );
+        }
+    }
+    Ok(())
+}
+
 fn reopen_completed_task_dependents<'a>(
     snapshot: &'a RunGraphSnapshot,
     now_utc: &str,
@@ -113,26 +220,6 @@ fn reopen_completed_task_dependents<'a>(
     };
     transition.set_dependency_satisfied(task_ref, false);
 
-    let mark_patch = |transition: &mut TransitionPlan,
-                      node: &GateNodeRecord,
-                      status: NodeStatus,
-                      close: bool| {
-        if !transition
-            .node_patches
-            .iter()
-            .any(|p| p.node_id == node.node_id)
-        {
-            if close {
-                close_active_claim_at(snapshot, now_utc, &node.node_id, transition);
-            }
-            let mut p = NodeStatusPatch::status_only(&node.node_id, status);
-            if close {
-                p.accepted_tree = Some(None);
-            }
-            transition.push_node_patch(p);
-        }
-    };
-
     for dep_ref in collect_transitive_dependents(snapshot, task_ref) {
         let Some(dep_task) = snapshot
             .nodes
@@ -141,55 +228,80 @@ fn reopen_completed_task_dependents<'a>(
         else {
             continue;
         };
-
-        let descendants = collect_descendant_nodes(snapshot, &dep_task.node_id);
-        let is_active = |s: NodeStatus| matches!(s, NodeStatus::InProgress | NodeStatus::Completed);
-        let has_active_or_done = is_active(dep_task.status)
-            || descendants
-                .iter()
-                .any(|c| is_active(c.status) && !is_precompleted_skip(snapshot, &[], c));
-
-        if has_active_or_done && !cascade {
-            return Err(AcddError::new(
-                ErrorCode::DependentTaskCompleted,
-                format!(
-                    "cannot reopen completed task '{task_ref}' without --cascade because dependent task '{dep_ref}' is '{}'",
-                    dep_task.status
-                ),
-            )
-            .with_hint("re-run reopen with --cascade to mark dependent tasks stale"));
-        }
-
-        watch_ids.insert(dep_task.node_id.as_str());
-        if has_active_or_done {
-            if dep_task.status == NodeStatus::Completed {
-                transition.set_dependency_satisfied(&dep_ref, false);
-            }
-            mark_patch(transition, dep_task, NodeStatus::Stale, true);
-            for child in descendants {
-                if is_precompleted_skip(snapshot, &[], child) {
-                    continue;
-                }
-                watch_ids.insert(child.node_id.as_str());
-                let st = if is_active(child.status) {
-                    NodeStatus::Stale
-                } else {
-                    NodeStatus::Pending
-                };
-                mark_patch(transition, child, st, true);
-            }
-        } else if dep_task.status == NodeStatus::Ready {
-            mark_patch(transition, dep_task, NodeStatus::Pending, false);
-            for child in descendants
-                .into_iter()
-                .filter(|c| c.status == NodeStatus::Ready)
-            {
-                watch_ids.insert(child.node_id.as_str());
-                mark_patch(transition, child, NodeStatus::Pending, false);
-            }
-        }
+        reopen_dependent_task_subtree(
+            snapshot, now_utc, task_ref, dep_task, cascade, watch_ids, transition,
+        )?;
     }
     Ok(())
+}
+
+fn reset_following_sequential_siblings<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &crate::machine::inputs::MachineProfileInput,
+    now_utc: &str,
+    cur: &GateNodeRecord,
+    watch_ids: &mut BTreeSet<&'a str>,
+    transition: &mut TransitionPlan,
+) {
+    for sib in &snapshot.nodes {
+        let same_phase = cur.parent_id.is_some()
+            || is_pre_task_root_node(snapshot, cur) == is_pre_task_root_node(snapshot, sib);
+        if sib.parent_id != cur.parent_id
+            || sib.seq_order <= cur.seq_order
+            || is_swarm_container_node(snapshot, sib)
+            || is_precompleted_skip(snapshot, &[], sib)
+            || !same_phase
+        {
+            continue;
+        }
+        watch_ids.insert(sib.node_id.as_str());
+        close_active_claim_at(snapshot, now_utc, &sib.node_id, transition);
+        transition.push_node_patch(make_reset_patch(sib, NodeStatus::Pending, false));
+        if sib.kind == NodeKind::Container {
+            reset_container_children(
+                snapshot,
+                profile,
+                now_utc,
+                &sib.node_id,
+                true,
+                watch_ids,
+                transition,
+            );
+        }
+    }
+}
+
+fn reopen_parent_container_node<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    parent: &'a GateNodeRecord,
+    cur: &GateNodeRecord,
+    watch_ids: &mut BTreeSet<&'a str>,
+    transition: &mut TransitionPlan,
+) {
+    let target_status = if parent.is_shard_root() {
+        if matches!(parent.status, NodeStatus::InProgress | NodeStatus::Ready) {
+            return;
+        }
+        let has_prior_completed = snapshot.nodes.iter().any(|sib| {
+            sib.parent_id.as_deref() == Some(parent.node_id.as_str())
+                && sib.seq_order < cur.seq_order
+                && sib.status == NodeStatus::Completed
+        });
+        if has_prior_completed {
+            NodeStatus::InProgress
+        } else {
+            NodeStatus::Ready
+        }
+    } else if parent.status != NodeStatus::Ready {
+        NodeStatus::Ready
+    } else {
+        return;
+    };
+
+    watch_ids.insert(parent.node_id.as_str());
+    let mut p = NodeStatusPatch::status_only(&parent.node_id, target_status);
+    p.accepted_tree = Some(None);
+    transition.push_node_patch(p);
 }
 
 fn reopen_ancestors<'a>(
@@ -206,55 +318,11 @@ fn reopen_ancestors<'a>(
         let parent_is_swarm = is_swarm_container_node(snapshot, parent);
         let parent_is_parallel = resolve_parallel_parent(snapshot, profile, cur).is_some();
         if !parent_is_parallel && !parent_is_swarm {
-            for sib in &snapshot.nodes {
-                if sib.parent_id == cur.parent_id
-                    && sib.seq_order > cur.seq_order
-                    && !is_swarm_container_node(snapshot, sib)
-                    && !is_precompleted_skip(snapshot, &[], sib)
-                    && (cur.parent_id.is_some()
-                        || is_pre_task_root_node(snapshot, cur)
-                            == is_pre_task_root_node(snapshot, sib))
-                {
-                    watch_ids.insert(sib.node_id.as_str());
-                    close_active_claim_at(snapshot, now_utc, &sib.node_id, transition);
-                    transition.push_node_patch(make_reset_patch(sib, NodeStatus::Pending, false));
-                    if sib.kind == NodeKind::Container {
-                        reset_container_children(
-                            snapshot,
-                            profile,
-                            now_utc,
-                            &sib.node_id,
-                            true,
-                            watch_ids,
-                            transition,
-                        );
-                    }
-                }
-            }
+            reset_following_sequential_siblings(
+                snapshot, profile, now_utc, cur, watch_ids, transition,
+            );
         }
-        if parent.is_shard_root() {
-            if !matches!(parent.status, NodeStatus::InProgress | NodeStatus::Ready) {
-                watch_ids.insert(parent.node_id.as_str());
-                let has_prior_completed = snapshot.nodes.iter().any(|sib| {
-                    sib.parent_id.as_deref() == Some(parent_id.as_str())
-                        && sib.seq_order < cur.seq_order
-                        && sib.status == NodeStatus::Completed
-                });
-                let parent_status = if has_prior_completed {
-                    NodeStatus::InProgress
-                } else {
-                    NodeStatus::Ready
-                };
-                let mut p = NodeStatusPatch::status_only(&parent.node_id, parent_status);
-                p.accepted_tree = Some(None);
-                transition.push_node_patch(p);
-            }
-        } else if parent.status != NodeStatus::Ready {
-            watch_ids.insert(parent.node_id.as_str());
-            let mut p = NodeStatusPatch::status_only(&parent.node_id, NodeStatus::Ready);
-            p.accepted_tree = Some(None);
-            transition.push_node_patch(p);
-        }
+        reopen_parent_container_node(snapshot, parent, cur, watch_ids, transition);
         cur = parent;
     }
     Ok(())

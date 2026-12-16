@@ -70,9 +70,10 @@ fn is_in_type_annotation(value: Syntax<'_>) -> bool {
     false
 }
 
-/// Sparse eligibility for finite logging factory contracts. Nested same-named
-/// shadows conservatively block inference when their namespace escapes.
-pub(super) fn collect(root: Syntax<'_>, source: &str, offset: usize) -> serde_json::Value {
+fn collect_logging_imports<'a>(
+    root: Syntax<'_>,
+    source: &'a str,
+) -> (Vec<(&'a str, tree_sitter::Point, bool)>, Vec<&'a str>) {
     let mut imports = Vec::new();
     let mut setters = Vec::new();
     let mut cursor = root.walk();
@@ -87,29 +88,35 @@ pub(super) fn collect(root: Syntax<'_>, source: &str, offset: usize) -> serde_js
         if from && field(statement, source, "module_name") != Some("logging") {
             continue;
         }
+        let expected = if from { "getLogger" } else { "logging" };
         let mut names = statement.walk();
         for child in statement.children_by_field_name("name", &mut names) {
             let name = field(child, source, "name").unwrap_or_else(|| text(child, source));
             if from && name == "setLoggerClass" {
                 setters.push(field(child, source, "alias").unwrap_or(name));
             }
-            if name != if from { "getLogger" } else { "logging" } {
-                continue;
+            if name == expected {
+                let alias = field(child, source, "alias").unwrap_or(name);
+                imports.push((alias, statement.start_position(), true));
             }
-            let alias = field(child, source, "alias").unwrap_or(name);
-            imports.push((alias, statement.start_position(), true));
         }
     }
-    if imports.is_empty() {
-        return serde_json::Value::Null;
-    }
+    (imports, setters)
+}
+
+fn invalidate_unsafe_logging_imports(
+    root: Syntax<'_>,
+    source: &str,
+    imports: &mut [(&str, tree_sitter::Point, bool)],
+    setters: &[&str],
+) {
     let mut cursor = root.walk();
     let mut visited = 0usize;
     loop {
         let node = cursor.node();
         visited += 1;
         if visited > 65_536 {
-            for (_, _, safe) in &mut imports {
+            for (_, _, safe) in imports.iter_mut() {
                 *safe = false;
             }
             break;
@@ -117,9 +124,9 @@ pub(super) fn collect(root: Syntax<'_>, source: &str, offset: usize) -> serde_js
         if node.kind() == "identifier" {
             let name = text(node, source);
             if (imports.iter().any(|(alias, _, _)| *alias == name) || setters.contains(&name))
-                && !is_safe_logging_identifier(node, source, &setters, name)
+                && !is_safe_logging_identifier(node, source, setters, name)
             {
-                for (_, _, safe) in &mut imports {
+                for (_, _, safe) in imports.iter_mut() {
                     *safe = false;
                 }
             }
@@ -128,6 +135,16 @@ pub(super) fn collect(root: Syntax<'_>, source: &str, offset: usize) -> serde_js
             break;
         }
     }
+}
+
+/// Sparse eligibility for finite logging factory contracts. Nested same-named
+/// shadows conservatively block inference when their namespace escapes.
+pub(super) fn collect(root: Syntax<'_>, source: &str, offset: usize) -> serde_json::Value {
+    let (mut imports, setters) = collect_logging_imports(root, source);
+    if imports.is_empty() {
+        return serde_json::Value::Null;
+    }
+    invalidate_unsafe_logging_imports(root, source, &mut imports, &setters);
     serde_json::json!(imports
         .into_iter()
         .map(|(alias, position, safe)| {

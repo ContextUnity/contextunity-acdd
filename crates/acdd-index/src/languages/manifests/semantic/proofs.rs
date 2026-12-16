@@ -76,6 +76,104 @@ pub(crate) fn unique_initializer<'a>(
     (declaration.position < initializer.position).then_some((declaration, initializer))
 }
 
+fn global_member_proven(
+    receiver: &str,
+    member: &str,
+    callee: &str,
+    scopes: &[&Node],
+    position: SourcePosition,
+    facts: &Facts,
+    flows: &FlowStore,
+) -> bool {
+    let Some(actual) = callee
+        .strip_suffix(member)
+        .and_then(|head| head.strip_suffix('.'))
+    else {
+        return false;
+    };
+    let root = receiver.split('.').next().expect("validated receiver");
+    if !unshadowed(scopes, root, facts) {
+        return false;
+    }
+    if actual == receiver {
+        return true;
+    }
+    if actual.contains('.') {
+        return false;
+    }
+    let Some(scope) = scopes
+        .iter()
+        .find(|scope| has_name(scope, "bindings", actual))
+    else {
+        return false;
+    };
+    let Some(flow) = flows.get(scope) else {
+        return false;
+    };
+    let Some((_, binding)) = unique_initializer(flow, actual) else {
+        return false;
+    };
+    if binding.position >= position {
+        return false;
+    }
+    match &binding.value {
+        ValueExpr::Alias { name } => name == receiver,
+        ValueExpr::Field {
+            receiver: base,
+            member,
+        } => {
+            receiver
+                .strip_prefix(base.as_str())
+                .and_then(|tail| tail.strip_prefix('.'))
+                == Some(member.as_str())
+        }
+        _ => false,
+    }
+}
+
+fn imported_api_proven(
+    module: &str,
+    export: &str,
+    callee: &str,
+    scopes: &[&Node],
+    facts: &Facts,
+    file_import_mask: u64,
+) -> bool {
+    let required_mask = crate::interner::LinkerInterner::package_mask(module);
+    if file_import_mask & required_mask != required_mask {
+        return false;
+    }
+    let (alias, member) = callee
+        .split_once('.')
+        .map_or((callee, None), |(alias, member)| (alias, Some(member)));
+    let Some(scope) = scopes.iter().find(|scope| {
+        has_name(scope, "bindings", alias)
+            || facts
+                .references
+                .iter()
+                .any(|reference| import_binds(reference, scope, alias))
+    }) else {
+        return false;
+    };
+    if has_name(scope, "rebindings", alias) {
+        return false;
+    }
+    let mut imports = facts
+        .references
+        .iter()
+        .filter(|reference| import_binds(reference, scope, alias));
+    let Some(import) = imports.next() else {
+        return false;
+    };
+    imports.next().is_none()
+        && import.module.as_deref() == Some(module)
+        && !matches!(import.receiver_hint, Some(ReceiverHint::TypeOnlyImport))
+        && match member {
+            None => import.expression == export,
+            Some(member) => import.expression == "*" && member == export,
+        }
+}
+
 pub(crate) fn api_proven(
     api: &Api,
     callee: &str,
@@ -89,85 +187,10 @@ pub(crate) fn api_proven(
     match api {
         Api::Global { name } => callee == name && unshadowed(&scopes, name, facts),
         Api::GlobalMember { receiver, member } => {
-            let Some(actual) = callee
-                .strip_suffix(member.as_str())
-                .and_then(|head| head.strip_suffix('.'))
-            else {
-                return false;
-            };
-            let root = receiver.split('.').next().expect("validated receiver");
-            if !unshadowed(&scopes, root, facts) {
-                return false;
-            }
-            if actual == receiver {
-                return true;
-            }
-            if actual.contains('.') {
-                return false;
-            }
-            let Some(scope) = scopes
-                .iter()
-                .find(|scope| has_name(scope, "bindings", actual))
-            else {
-                return false;
-            };
-            let Some(flow) = flows.get(scope) else {
-                return false;
-            };
-            let Some((_, binding)) = unique_initializer(flow, actual) else {
-                return false;
-            };
-            if binding.position >= position {
-                return false;
-            }
-            match &binding.value {
-                ValueExpr::Alias { name } => name == receiver,
-                ValueExpr::Field {
-                    receiver: base,
-                    member,
-                } => {
-                    receiver
-                        .strip_prefix(base.as_str())
-                        .and_then(|tail| tail.strip_prefix('.'))
-                        == Some(member.as_str())
-                }
-                _ => false,
-            }
+            global_member_proven(receiver, member, callee, &scopes, position, facts, flows)
         }
         Api::Imported { module, export } => {
-            let required_mask = crate::interner::LinkerInterner::package_mask(module);
-            if file_import_mask & required_mask != required_mask {
-                return false;
-            }
-            let (alias, member) = callee
-                .split_once('.')
-                .map_or((callee, None), |(alias, member)| (alias, Some(member)));
-            let Some(scope) = scopes.iter().find(|scope| {
-                has_name(scope, "bindings", alias)
-                    || facts
-                        .references
-                        .iter()
-                        .any(|reference| import_binds(reference, scope, alias))
-            }) else {
-                return false;
-            };
-            if has_name(scope, "rebindings", alias) {
-                return false;
-            }
-            let mut imports = facts
-                .references
-                .iter()
-                .filter(|reference| import_binds(reference, scope, alias));
-            let Some(import) = imports.next() else {
-                return false;
-            };
-            imports.next().is_none()
-                && import.module.as_deref() == Some(module)
-                && !matches!(import.receiver_hint, Some(ReceiverHint::TypeOnlyImport))
-                && match member {
-                    None => import.expression == *export,
-                    Some(member) => import.expression == "*" && member == export,
-                }
+            imported_api_proven(module, export, callee, &scopes, facts, file_import_mask)
         }
         Api::ConstructedMember { .. } => false,
     }

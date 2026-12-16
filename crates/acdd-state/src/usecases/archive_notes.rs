@@ -117,6 +117,33 @@ fn latest_task_receipt(
         .map(|(_, rec)| rec)
 }
 
+fn push_unique_items(target: &mut Vec<String>, items: &[String]) {
+    for item in items {
+        if !target.contains(item) {
+            target.push(item.clone());
+        }
+    }
+}
+
+fn collect_blackboard_notes(
+    items: &[BlackboardRecord],
+    decisions: &mut Vec<String>,
+    deferred_findings: &mut Vec<String>,
+) {
+    for item in items {
+        if item.topic == BlackboardTopic::Decisions {
+            push_unique_string(decisions, &item.payload);
+        } else if item.topic == BlackboardTopic::Deferred
+            && matches!(
+                item.status,
+                BlackboardStatus::Open | BlackboardStatus::CarriedOver
+            )
+        {
+            push_unique_string(deferred_findings, &item.payload);
+        }
+    }
+}
+
 pub(super) fn build_archive_render_input(
     snapshot: &RunGraphSnapshot,
     closing_receipt: Option<&Receipt>,
@@ -145,16 +172,8 @@ pub(super) fn build_archive_render_input(
             NodeStatus::InProgress => SpecStatus::Active,
             _ => SpecStatus::Planned,
         };
-        for inv in &node.invariants.applicable {
-            if !all_applicable.contains(inv) {
-                all_applicable.push(inv.clone());
-            }
-        }
-        for inv in &node.invariants.verified {
-            if !all_verified.contains(inv) {
-                all_verified.push(inv.clone());
-            }
-        }
+        push_unique_items(&mut all_applicable, &node.invariants.applicable);
+        push_unique_items(&mut all_verified, &node.invariants.verified);
         let subtasks: Vec<Subtask> = snapshot
             .subtasks
             .iter()
@@ -192,18 +211,7 @@ pub(super) fn build_archive_render_input(
         );
     }
 
-    for item in blackboard_items {
-        if item.topic == BlackboardTopic::Decisions {
-            push_unique_string(&mut decisions, &item.payload);
-        } else if item.topic == BlackboardTopic::Deferred
-            && matches!(
-                item.status,
-                BlackboardStatus::Open | BlackboardStatus::CarriedOver
-            )
-        {
-            push_unique_string(&mut deferred_findings, &item.payload);
-        }
-    }
+    collect_blackboard_notes(blackboard_items, &mut decisions, &mut deferred_findings);
 
     let tasks_total = tasks.len();
     let tasks_completed = tasks

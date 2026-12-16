@@ -286,6 +286,44 @@ fn load_staged_catalog_chunk(
     Ok((loaded, restore_payload_ms))
 }
 
+fn reset_existing_tables(tx: &Connection) -> Result<()> {
+    cached(
+        tx,
+        "INSERT INTO node_search(node_search) VALUES('delete-all')",
+        [],
+    )?;
+    cached(
+        tx,
+        "INSERT INTO doc_search(doc_search) VALUES('delete-all')",
+        [],
+    )
+    .ok();
+    cached(tx, "DELETE FROM shared_keys", [])?;
+    for table in commitments::DOMAINS {
+        cached(tx, &format!("DELETE FROM {table}"), [])?;
+    }
+    cached(tx, "DELETE FROM path_dictionary", [])?;
+    cached(tx, "DELETE FROM domain_commitments", [])?;
+    cached(tx, "DELETE FROM coverage_evidence", [])?;
+    cached(tx, "DELETE FROM coverage_expressions", [])?;
+    Ok(())
+}
+
+fn prune_staged_facts(
+    facts: &mut BTreeMap<String, TypedFacts>,
+    staged_payloads: &BTreeMap<String, StagedFilePayload>,
+) {
+    for (path, file_facts) in facts {
+        if staged_payloads
+            .get(path)
+            .is_some_and(|staged| staged.storage_rows.is_none())
+        {
+            continue;
+        }
+        prune_facts_for_stage(file_facts, true);
+    }
+}
+
 /// Populates an index with staged payloads.
 pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) -> Result<Value> {
     let PopulateOwnedParams {
@@ -328,25 +366,7 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
         let writing = Instant::now();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !build_inputs.schema_ready {
-            cached(
-                &tx,
-                "INSERT INTO node_search(node_search) VALUES('delete-all')",
-                [],
-            )?;
-            cached(
-                &tx,
-                "INSERT INTO doc_search(doc_search) VALUES('delete-all')",
-                [],
-            )
-            .ok();
-            cached(&tx, "DELETE FROM shared_keys", [])?;
-            for table in commitments::DOMAINS {
-                cached(&tx, &format!("DELETE FROM {table}"), [])?;
-            }
-            cached(&tx, "DELETE FROM path_dictionary", [])?;
-            cached(&tx, "DELETE FROM domain_commitments", [])?;
-            cached(&tx, "DELETE FROM coverage_evidence", [])?;
-            cached(&tx, "DELETE FROM coverage_expressions", [])?;
+            reset_existing_tables(&tx)?;
         }
         use commitments::MetadataKey;
         for (k, v) in [
@@ -418,15 +438,7 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
         };
         let graph_ranks = entrypoints::cold_ranks(graph, &facts);
         if streamed_payloads {
-            for (path, file_facts) in &mut facts {
-                if staged_payloads
-                    .get(path)
-                    .is_some_and(|staged| staged.storage_rows.is_none())
-                {
-                    continue;
-                }
-                prune_facts_for_stage(file_facts, true);
-            }
+            prune_staged_facts(&mut facts, staged_payloads);
         }
         let file_timings = if streamed_payloads {
             persist_catalog_files(

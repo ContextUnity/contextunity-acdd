@@ -85,48 +85,57 @@ pub fn run_with_adapter_mode(
         topic_value(&root, topic, adapter)?
     };
     if let Some(fields) = value.as_object_mut() {
-        if topic == "query" {
-            fields.insert(
-                "topics".into(),
-                json!(TOPICS
-                    .iter()
-                    .filter(|(_, module)| enabled(*module))
-                    .map(|(topic, _)| *topic)
-                    .collect::<Vec<_>>()),
-            );
-            if !adapter.modules.is_enabled("code") {
-                for key in [
-                    "start",
-                    "sql_schema",
-                    "symbols",
-                    "snippets",
-                    "tests",
-                    "queries",
-                    "diagnostics",
-                    "recovery",
-                ] {
-                    fields.remove(key);
-                }
-            }
-            if !adapter.modules.is_enabled("docs") {
-                fields.remove("documents");
-            }
-            if !adapter.modules.is_enabled("code") && !adapter.modules.is_enabled("docs") {
-                fields.remove("pages");
-            }
-        }
-        if !adapter.modules.is_enabled("blackboard") {
+        filter_guide_fields_for_modules(topic, adapter, fields);
+    }
+    Ok(value)
+}
+
+fn filter_guide_fields_for_modules(
+    topic: &str,
+    adapter: &scanner::Adapter,
+    fields: &mut serde_json::Map<String, Value>,
+) {
+    let enabled = |module: Option<&str>| module.is_none_or(|m| adapter.modules.is_enabled(m));
+    if topic == "query" {
+        fields.insert(
+            "topics".into(),
+            json!(TOPICS
+                .iter()
+                .filter(|(_, module)| enabled(*module))
+                .map(|(topic, _)| *topic)
+                .collect::<Vec<_>>()),
+        );
+        if !adapter.modules.is_enabled("code") {
             for key in [
-                "blackboard_topics",
-                "blackboard_gate_targeting",
-                "blackboard_schema_version",
-                "blackboard",
+                "start",
+                "sql_schema",
+                "symbols",
+                "snippets",
+                "tests",
+                "queries",
+                "diagnostics",
+                "recovery",
             ] {
                 fields.remove(key);
             }
         }
+        if !adapter.modules.is_enabled("docs") {
+            fields.remove("documents");
+        }
+        if !adapter.modules.is_enabled("code") && !adapter.modules.is_enabled("docs") {
+            fields.remove("pages");
+        }
     }
-    Ok(value)
+    if !adapter.modules.is_enabled("blackboard") {
+        for key in [
+            "blackboard_topics",
+            "blackboard_gate_targeting",
+            "blackboard_schema_version",
+            "blackboard",
+        ] {
+            fields.remove(key);
+        }
+    }
 }
 
 /// Canonical `acdd query analyze` / `code_map_analyze` mode list derived from [`AnalyzeMode::ALL`].

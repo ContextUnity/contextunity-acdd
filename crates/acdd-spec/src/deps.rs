@@ -918,40 +918,7 @@ fn has_cross_spec_cycle(
                 .map(|spec_doc| (entry.linked_workspaces.clone(), spec_doc))
         });
         if let Some((ws_linked, spec_doc)) = loaded {
-            let repos = resolve_spec_repositories(&node.ws_root, &spec_doc);
-            let mut neighbors: Vec<DepGraphNode> = Vec::new();
-            for raw in &spec_doc.depends_on {
-                if let Some(target) =
-                    parse_dep_node(&node.ws_root, &ws_linked, &repos, &spec_doc, raw, false)
-                {
-                    neighbors.push(target);
-                }
-            }
-            let matching_deps: Vec<&[String]> = match &node.task_ref {
-                Some(t_ref) => spec_doc.item_depends_on(t_ref).into_iter().collect(),
-                None => spec_doc
-                    .tasks
-                    .iter()
-                    .map(|t| t.depends_on.as_slice())
-                    .chain(
-                        spec_doc
-                            .items
-                            .values()
-                            .flatten()
-                            .map(|item| item.depends_on.as_slice()),
-                    )
-                    .collect(),
-            };
-            for deps in matching_deps {
-                for raw in deps {
-                    if let Some(target) =
-                        parse_dep_node(&node.ws_root, &ws_linked, &repos, &spec_doc, raw, true)
-                    {
-                        neighbors.push(target);
-                    }
-                }
-            }
-            for next in neighbors {
+            for next in collect_dep_graph_neighbors(&node, &ws_linked, &spec_doc) {
                 if dfs(next, ws_cache, color, stack) {
                     return true;
                 }
@@ -961,6 +928,44 @@ fn has_cross_spec_cycle(
         stack.pop();
         color.insert(node, DfsColor::Visited);
         false
+    }
+
+    fn collect_dep_graph_neighbors(
+        node: &DepGraphNode,
+        ws_linked: &BTreeMap<String, PathBuf>,
+        spec_doc: &SpecDocument,
+    ) -> Vec<DepGraphNode> {
+        let repos = resolve_spec_repositories(&node.ws_root, spec_doc);
+        let mut neighbors: Vec<DepGraphNode> = spec_doc
+            .depends_on
+            .iter()
+            .filter_map(|raw| {
+                parse_dep_node(&node.ws_root, ws_linked, &repos, spec_doc, raw, false)
+            })
+            .collect();
+        let matching_deps: Vec<&[String]> = match &node.task_ref {
+            Some(t_ref) => spec_doc.item_depends_on(t_ref).into_iter().collect(),
+            None => spec_doc
+                .tasks
+                .iter()
+                .map(|t| t.depends_on.as_slice())
+                .chain(
+                    spec_doc
+                        .items
+                        .values()
+                        .flatten()
+                        .map(|item| item.depends_on.as_slice()),
+                )
+                .collect(),
+        };
+        for raw in matching_deps.into_iter().flatten() {
+            if let Some(target) =
+                parse_dep_node(&node.ws_root, ws_linked, &repos, spec_doc, raw, true)
+            {
+                neighbors.push(target);
+            }
+        }
+        neighbors
     }
 
     let mut seeds = vec![DepGraphNode {

@@ -511,6 +511,47 @@ fn member_candidates(source: &str) -> MemberCandidates {
     candidates
 }
 
+fn record_member_scope_needs(
+    node: Syntax<'_>,
+    source: &str,
+    candidates: &MemberCandidates,
+    needs: &mut ScopeFactNeeds,
+) {
+    let Some(property) = node
+        .child_by_field_name("property")
+        .filter(|property| property.kind() == "property_identifier")
+    else {
+        return;
+    };
+    let name = text(property, source).as_bytes();
+    needs.dom_scope_facts |= (candidates.dom_event_property && is_dom_event_property(name))
+        || (candidates.add_event_listener && name == b"addEventListener");
+    needs.array_callback_scope_facts |=
+        candidates.array_callback && is_array_callback_property(name);
+    needs.dom_array_receiver_facts |=
+        candidates.dom_array_receiver && is_dom_array_receiver_property(name);
+}
+
+fn is_scope_fact_dispatch_complete(
+    needs: &ScopeFactNeeds,
+    candidates: &MemberCandidates,
+    javascript: bool,
+) -> bool {
+    // TypeScript's full collector subsumes all partial facts. JavaScript also
+    // needs the partial collector for DOM callbacks, so require DOM evidence
+    // (or its absence from the candidate set) before stopping on CommonJS.
+    if javascript {
+        needs.dom_scope_facts
+            || (needs.commonjs_scope_facts
+                && !candidates.dom_event_property
+                && !candidates.add_event_listener)
+    } else {
+        needs.dom_scope_facts
+            || needs.commonjs_scope_facts
+            || (needs.array_callback_scope_facts && needs.dom_array_receiver_facts)
+    }
+}
+
 pub(super) fn classify_scope_fact_needs(
     root: Syntax<'_>,
     source: &str,
@@ -539,35 +580,9 @@ pub(super) fn classify_scope_fact_needs(
             needs.commonjs_scope_facts = true;
         }
         if node.kind() == "member_expression" {
-            if let Some(property) = node
-                .child_by_field_name("property")
-                .filter(|property| property.kind() == "property_identifier")
-            {
-                let name = text(property, source).as_bytes();
-                needs.dom_scope_facts |= (candidates.dom_event_property
-                    && is_dom_event_property(name))
-                    || (candidates.add_event_listener && name == b"addEventListener");
-                needs.array_callback_scope_facts |=
-                    candidates.array_callback && is_array_callback_property(name);
-                needs.dom_array_receiver_facts |=
-                    candidates.dom_array_receiver && is_dom_array_receiver_property(name);
-            }
+            record_member_scope_needs(node, source, &candidates, &mut needs);
         }
-
-        // TypeScript's full collector subsumes all partial facts. JavaScript also
-        // needs the partial collector for DOM callbacks, so require DOM evidence
-        // (or its absence from the candidate set) before stopping on CommonJS.
-        let dispatch_complete = if javascript {
-            needs.dom_scope_facts
-                || (needs.commonjs_scope_facts
-                    && !candidates.dom_event_property
-                    && !candidates.add_event_listener)
-        } else {
-            needs.dom_scope_facts
-                || needs.commonjs_scope_facts
-                || (needs.array_callback_scope_facts && needs.dom_array_receiver_facts)
-        };
-        if dispatch_complete {
+        if is_scope_fact_dispatch_complete(&needs, &candidates, javascript) {
             break;
         }
         let mut cursor = node.walk();

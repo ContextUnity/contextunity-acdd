@@ -108,7 +108,6 @@ fn fallback_receiver_value(
     expression: &str,
     at: crate::semantic::SourcePosition,
 ) -> Option<crate::semantic::ValueExpr> {
-    use crate::semantic::{CallSiteEvidence, TypeExpr, ValueExpr};
     if expression.len() > 512
         || (!expression.contains('.') && !expression.contains("::") && expression.ends_with("()"))
     {
@@ -119,80 +118,87 @@ fn fallback_receiver_value(
         if index > 6 {
             return None;
         }
-        let mut unary_ops = [0u8; 4];
-        let (segment, unary_len) = if index == 0 {
-            strip_unary_ops(raw_segment, &mut unary_ops)
-        } else {
-            (raw_segment, 0)
-        };
-        let (segment, try_result) = segment
-            .strip_suffix('?')
-            .map_or((segment, false), |s| (s, true));
-        let (name, called) = segment
-            .strip_suffix("()")
-            .map_or((segment, false), |s| (s, true));
-        let is_str_literal = index == 0 && segment.starts_with('"') && segment.ends_with('"');
-        if !is_str_literal
-            && (name.is_empty()
-                || !name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || (index == 0 && c == ':')))
-        {
-            return None;
-        }
-        let mut next = match value {
-            None if is_str_literal => ValueExpr::Annotated {
-                type_expr: TypeExpr::Named {
-                    name: "str".to_owned(),
-                },
-            },
-            None if called => ValueExpr::Call {
-                callee: name.to_owned(),
-                site: None,
-            },
-            None => ValueExpr::Alias {
-                name: name.to_owned(),
-            },
-            Some(inner) if called && super::value_flow::is_adapter(name) => ValueExpr::Project {
-                value: Box::new(inner),
-                member: name.to_owned(),
-            },
-            Some(inner) if called => ValueExpr::Call {
-                callee: name.to_owned(),
-                site: Some(CallSiteEvidence {
-                    position: at,
-                    receiver: Some(Box::new(inner)),
-                    arguments: Vec::new(),
-                }),
-            },
-            Some(inner) => ValueExpr::RustField {
-                value: Box::new(inner),
-                member: name.to_string(),
-            },
-        };
-        for &op in unary_ops[..unary_len].iter().rev() {
-            next = if op == b'*' {
-                ValueExpr::RustProject {
-                    value: Box::new(next),
-                    operation: crate::semantic::types::RustProjection::Dereference,
-                }
-            } else {
-                ValueExpr::RustProject {
-                    value: Box::new(next),
-                    operation: crate::semantic::types::RustProjection::Reference {
-                        mutable: op == b'm',
-                    },
-                }
-            };
-        }
-        value = Some(if try_result {
-            ValueExpr::Project {
-                value: Box::new(next),
-                member: "?".to_owned(),
-            }
-        } else {
-            next
-        });
+        value = Some(parse_fallback_segment(index, raw_segment, value, at)?);
     }
     value
+}
+
+fn parse_fallback_segment(
+    index: usize,
+    raw_segment: &str,
+    value: Option<crate::semantic::ValueExpr>,
+    at: crate::semantic::SourcePosition,
+) -> Option<crate::semantic::ValueExpr> {
+    use crate::semantic::{CallSiteEvidence, TypeExpr, ValueExpr};
+    let mut unary_ops = [0u8; 4];
+    let (segment, unary_len) = if index == 0 {
+        strip_unary_ops(raw_segment, &mut unary_ops)
+    } else {
+        (raw_segment, 0)
+    };
+    let (segment, try_result) = segment
+        .strip_suffix('?')
+        .map_or((segment, false), |s| (s, true));
+    let (name, called) = segment
+        .strip_suffix("()")
+        .map_or((segment, false), |s| (s, true));
+    let is_str_literal = index == 0 && segment.starts_with('"') && segment.ends_with('"');
+    if !is_str_literal
+        && (name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || (index == 0 && c == ':')))
+    {
+        return None;
+    }
+    let mut next = match value {
+        None if is_str_literal => ValueExpr::Annotated {
+            type_expr: TypeExpr::Named {
+                name: "str".to_owned(),
+            },
+        },
+        None if called => ValueExpr::Call {
+            callee: name.to_owned(),
+            site: None,
+        },
+        None => ValueExpr::Alias {
+            name: name.to_owned(),
+        },
+        Some(inner) if called && super::value_flow::is_adapter(name) => ValueExpr::Project {
+            value: Box::new(inner),
+            member: name.to_owned(),
+        },
+        Some(inner) if called => ValueExpr::Call {
+            callee: name.to_owned(),
+            site: Some(CallSiteEvidence {
+                position: at,
+                receiver: Some(Box::new(inner)),
+                arguments: Vec::new(),
+            }),
+        },
+        Some(inner) => ValueExpr::RustField {
+            value: Box::new(inner),
+            member: name.to_string(),
+        },
+    };
+    for &op in unary_ops[..unary_len].iter().rev() {
+        next = ValueExpr::RustProject {
+            value: Box::new(next),
+            operation: if op == b'*' {
+                crate::semantic::types::RustProjection::Dereference
+            } else {
+                crate::semantic::types::RustProjection::Reference {
+                    mutable: op == b'm',
+                }
+            },
+        };
+    }
+    Some(if try_result {
+        ValueExpr::Project {
+            value: Box::new(next),
+            member: "?".to_owned(),
+        }
+    } else {
+        next
+    })
 }

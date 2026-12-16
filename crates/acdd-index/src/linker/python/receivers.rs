@@ -255,29 +255,7 @@ impl<'a> PythonReceivers<'a> {
             .flat_map(|class| (class.binding_names()).map(move |name| (class.id.as_str(), name)));
         assigned_members.extend(declared);
         for facts in all.values_facts() {
-            let assigned_fields: HashSet<&str> = facts
-                .edges
-                .iter()
-                .filter(|edge| edge.kind == "mutates")
-                .map(|edge| edge.dst.as_str())
-                .collect();
-            for node in &facts.nodes {
-                let Some(class) = node.qualname.rsplit_once('.').and_then(|(parent, _)| {
-                    find_enclosing_python_class(&class_names, &node.path, parent, node)
-                }) else {
-                    continue;
-                };
-                // PythonReceiverMember reads create synthetic field nodes; they do not override methods.
-                let synthetic_read = node.kind == crate::models::tags::NodeKind::Field
-                    && !assigned_fields.contains(node.id.as_str())
-                    && !assigned_members.contains(&(class.id.as_str(), node.name.as_str()));
-                if !synthetic_read {
-                    insert_python_class_node_member(
-                        own.entry(class.id.as_str()).or_default(),
-                        node,
-                    );
-                }
-            }
+            Self::collect_file_class_members(facts, &class_names, &assigned_members, &mut own);
             for reference in &facts.references {
                 match (
                     reference.kind.as_str(),
@@ -324,6 +302,34 @@ impl<'a> PythonReceivers<'a> {
         .finish(&classes, &class_ids, &orders, &mut framework_receiver)
     }
 
+    fn collect_file_class_members(
+        facts: &'a crate::models::Facts,
+        class_names: &HashMap<(&'a str, &'a str), Vec<&'a Node>>,
+        assigned_members: &HashSet<(&'a str, &'a str)>,
+        own: &mut HashMap<&'a str, HashMap<&'a str, PythonReceiverMember<'a>>>,
+    ) {
+        let assigned_fields: HashSet<&str> = facts
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == "mutates")
+            .map(|edge| edge.dst.as_str())
+            .collect();
+        for node in &facts.nodes {
+            let Some(class) = node.qualname.rsplit_once('.').and_then(|(parent, _)| {
+                find_enclosing_python_class(class_names, &node.path, parent, node)
+            }) else {
+                continue;
+            };
+            // PythonReceiverMember reads create synthetic field nodes; they do not override methods.
+            let synthetic_read = node.kind == crate::models::tags::NodeKind::Field
+                && !assigned_fields.contains(node.id.as_str())
+                && !assigned_members.contains(&(class.id.as_str(), node.name.as_str()));
+            if !synthetic_read {
+                insert_python_class_node_member(own.entry(class.id.as_str()).or_default(), node);
+            }
+        }
+    }
+
     fn inherit_members_for_order(
         order: &[Base<'a>],
         class_path: &str,
@@ -350,22 +356,14 @@ impl<'a> PythonReceivers<'a> {
                 }
                 Base::External(key, origin, line) => {
                     if let Some((provider, pack, rule)) = framework_receiver(class_path, key) {
-                        for name in &rule.members {
-                            if name
-                                .split_once('.')
-                                .is_some_and(|(head, _)| inherited.contains_key(head))
-                            {
-                                continue;
-                            }
-                            inherited.entry(name.as_str()).or_insert(
-                                PythonReceiverMember::External(
-                                    origin,
-                                    *line,
-                                    Some(provider),
-                                    Some((pack, rule)),
-                                ),
-                            );
-                        }
+                        Self::insert_framework_receiver_members(
+                            &mut inherited,
+                            origin,
+                            *line,
+                            provider,
+                            pack,
+                            rule,
+                        );
                     }
                     // An unindexed base can override any later base's members.
                     break;
@@ -374,6 +372,32 @@ impl<'a> PythonReceivers<'a> {
             }
         }
         inherited
+    }
+
+    fn insert_framework_receiver_members(
+        inherited: &mut HashMap<&'a str, PythonReceiverMember<'a>>,
+        origin: &'a str,
+        line: usize,
+        provider: &'a str,
+        pack: &'a str,
+        rule: &'a crate::languages::manifests::ClassHierarchyReceiverRule,
+    ) {
+        for name in &rule.members {
+            if name
+                .split_once('.')
+                .is_some_and(|(head, _)| inherited.contains_key(head))
+            {
+                continue;
+            }
+            inherited
+                .entry(name.as_str())
+                .or_insert(PythonReceiverMember::External(
+                    origin,
+                    line,
+                    Some(provider),
+                    Some((pack, rule)),
+                ));
+        }
     }
 
     fn finish(

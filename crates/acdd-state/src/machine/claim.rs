@@ -259,6 +259,119 @@ fn check_parallel_branch_scope_isolation(
     }
 }
 
+fn check_parallel_claim_constraints(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    input: &ClaimInput,
+    node: &GateNodeRecord,
+) -> Result<(), AcddError> {
+    let mut ancestors = Vec::new();
+    let mut cur = node;
+    while let Some(ref pid) = cur.parent_id {
+        let Ok(parent_node) = find_node(snapshot, pid) else {
+            break;
+        };
+        let parallel_gate =
+            crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
+                .ok()
+                .filter(|g| g.mode == acdd_core::GateMode::Parallel || g.swarm.is_some());
+        if let Some(parent_gate) = parallel_gate {
+            ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
+        }
+        cur = parent_node;
+    }
+
+    for &(branch_id, parent_node, parent_gate) in &ancestors {
+        let Some(limit) = parent_gate
+            .max_concurrency
+            .or_else(|| parent_gate.swarm.as_ref().and_then(|s| s.max_concurrency))
+        else {
+            continue;
+        };
+        if active_sibling_branches(snapshot, &parent_node.node_id, branch_id).count()
+            >= limit.max(1)
+        {
+            return Err(AcddError::new(
+                ErrorCode::TaskAlreadyClaimed,
+                format!(
+                    "parallel container '{}' reached max_concurrency ({limit})",
+                    parent_node.node_id
+                ),
+            ));
+        }
+    }
+
+    check_parallel_branch_scope_isolation(snapshot, profile, input, node, &ancestors)
+}
+
+fn prepare_task_claim_patch<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    input: &ClaimInput,
+    node: &'a GateNodeRecord,
+) -> Result<(&'a str, Option<NodeStatusPatch>), AcddError> {
+    let parent_task = crate::machine::graph::find_shard_root(snapshot, node).ok_or_else(|| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "shard gate '{}' has no shard-root task container",
+                node.node_id
+            ),
+        )
+    })?;
+    let task_ref = parent_task.task_ref.as_ref().ok_or_else(|| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("parent node '{}' missing task_ref", parent_task.node_id),
+        )
+    })?;
+
+    if !task_dependencies_satisfied(snapshot, task_ref, obs) {
+        return Err(AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!("task '{task_ref}' still has unsatisfied dependencies"),
+        ));
+    }
+
+    let gate_def = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
+    if gate_def.save != crate::workflow::SavePolicy::None {
+        let my_scope = container_scope(snapshot, node);
+        check_task_scope_overlap(
+            snapshot,
+            Some(profile),
+            &parent_task.node_id,
+            Some(input.worktree.as_str()),
+            &my_scope,
+            &format!("task '{task_ref}' scope overlaps"),
+            ScopeContention::ClaimedUnfinished,
+        )?;
+    }
+
+    let bind_mutating_worktree =
+        gate_def.save != crate::workflow::SavePolicy::None && parent_task.worktree.is_none();
+    if parent_task.status != NodeStatus::Ready && !bind_mutating_worktree {
+        return Ok((parent_task.node_id.as_str(), None));
+    }
+
+    let mut parent_patch =
+        NodeStatusPatch::status_only(&parent_task.node_id, NodeStatus::InProgress);
+    if parent_task.status == NodeStatus::Ready {
+        parent_patch.claim_revision = Some(parent_task.claim_revision.max(1));
+    }
+    if bind_mutating_worktree {
+        parent_patch.worktree = Some(Some(input.worktree.clone()));
+        parent_patch.branch = Some(input.branch.clone());
+        if parent_task.baseline_commit.is_none() {
+            parent_patch.baseline_commit = Some(input.baseline_commit.clone());
+        }
+        if parent_task.claim_tree.is_none() {
+            parent_patch.claim_tree = Some(Some(input.claim_tree.clone()));
+        }
+    }
+    Ok((parent_task.node_id.as_str(), Some(parent_patch)))
+}
+
 /// Evaluate a claim or re-claim request purely against `snapshot` and `obs`.
 pub fn admit_claim(
     snapshot: &RunGraphSnapshot,
@@ -282,9 +395,10 @@ pub fn admit_claim(
     }
 
     if node.status != NodeStatus::Ready {
-        let code = match node.status {
-            NodeStatus::Stale => ErrorCode::TaskCandidateMismatch,
-            _ => ErrorCode::GateVerificationFailed,
+        let code = if node.status == NodeStatus::Stale {
+            ErrorCode::TaskCandidateMismatch
+        } else {
+            ErrorCode::GateVerificationFailed
         };
         return Err(AcddError::new(
             code,
@@ -295,52 +409,12 @@ pub fn admit_claim(
         ));
     }
 
-    // Post-task root gate integration barrier check.
     if is_post_task_root_node(snapshot, node) {
         check_post_task_integration_barrier(snapshot, obs)?;
     }
 
-    let parallel_ancestors = {
-        let mut ancestors = Vec::new();
-        let mut cur = node;
-        while let Some(ref pid) = cur.parent_id {
-            let Ok(parent_node) = find_node(snapshot, pid) else {
-                break;
-            };
-            let parallel_gate =
-                crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
-                    .ok()
-                    .filter(|g| g.mode == acdd_core::GateMode::Parallel || g.swarm.is_some());
-            if let Some(parent_gate) = parallel_gate {
-                ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
-            }
-            cur = parent_node;
-        }
-        ancestors
-    };
+    check_parallel_claim_constraints(snapshot, profile, input, node)?;
 
-    for &(branch_id, parent_node, parent_gate) in &parallel_ancestors {
-        let Some(limit) = parent_gate
-            .max_concurrency
-            .or_else(|| parent_gate.swarm.as_ref().and_then(|s| s.max_concurrency))
-        else {
-            continue;
-        };
-        if active_sibling_branches(snapshot, &parent_node.node_id, branch_id).count()
-            >= limit.max(1)
-        {
-            return Err(AcddError::new(
-                ErrorCode::TaskAlreadyClaimed,
-                format!(
-                    "parallel container '{}' reached max_concurrency ({limit})",
-                    parent_node.node_id
-                ),
-            ));
-        }
-    }
-
-    // In-place single-active constraint: at most one task/gate may be in_progress
-    // unless siblings are admitted under the same `mode: parallel` container.
     if let Some(other) =
         crate::machine::schedule::find_in_place_blocking_node(snapshot, Some(profile), node)
     {
@@ -353,70 +427,15 @@ pub fn admit_claim(
         ));
     }
 
-    check_parallel_branch_scope_isolation(snapshot, profile, input, node, &parallel_ancestors)?;
-
     let mut node_patches = Vec::new();
     let mut watch_ids = vec![node.node_id.as_str()];
 
     if node.task_ref.is_some() {
-        let parent_task =
-            crate::machine::graph::find_shard_root(snapshot, node).ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("shard gate '{node_id}' has no shard-root task container"),
-                )
-            })?;
-        watch_ids.push(parent_task.node_id.as_str());
-
-        let task_ref = parent_task.task_ref.as_ref().ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("parent node '{}' missing task_ref", parent_task.node_id),
-            )
-        })?;
-
-        if !task_dependencies_satisfied(snapshot, task_ref, obs) {
-            return Err(AcddError::new(
-                ErrorCode::GateVerificationFailed,
-                format!("task '{task_ref}' still has unsatisfied dependencies"),
-            ));
-        }
-
-        // Non-overlapping scope check against already-claimed unfinished mutating tasks.
-        let gate_def =
-            crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
-        if gate_def.save != crate::workflow::SavePolicy::None {
-            let my_scope = container_scope(snapshot, node);
-            check_task_scope_overlap(
-                snapshot,
-                Some(profile),
-                &parent_task.node_id,
-                Some(input.worktree.as_str()),
-                &my_scope,
-                &format!("task '{task_ref}' scope overlaps"),
-                ScopeContention::ClaimedUnfinished,
-            )?;
-        }
-
-        let bind_mutating_worktree =
-            gate_def.save != crate::workflow::SavePolicy::None && parent_task.worktree.is_none();
-        if parent_task.status == NodeStatus::Ready || bind_mutating_worktree {
-            let mut parent_patch =
-                NodeStatusPatch::status_only(&parent_task.node_id, NodeStatus::InProgress);
-            if parent_task.status == NodeStatus::Ready {
-                parent_patch.claim_revision = Some(parent_task.claim_revision.max(1));
-            }
-            if bind_mutating_worktree {
-                parent_patch.worktree = Some(Some(input.worktree.clone()));
-                parent_patch.branch = Some(input.branch.clone());
-                if parent_task.baseline_commit.is_none() {
-                    parent_patch.baseline_commit = Some(input.baseline_commit.clone());
-                }
-                if parent_task.claim_tree.is_none() {
-                    parent_patch.claim_tree = Some(Some(input.claim_tree.clone()));
-                }
-            }
-            node_patches.push(parent_patch);
+        let (parent_id, parent_patch) =
+            prepare_task_claim_patch(snapshot, profile, obs, input, node)?;
+        watch_ids.push(parent_id);
+        if let Some(patch) = parent_patch {
+            node_patches.push(patch);
         }
     }
 

@@ -248,59 +248,15 @@ impl CodeDomainProvider {
                 all_candidates.push((not_target, rank_in_file, not_exported, file_idx, val));
             }
         }
-        let mut seen_qualnames: BTreeSet<String> = BTreeSet::new();
-        for (_, _, _, _, val) in &all_candidates {
-            if let Some(qn) = val.get("qualname").and_then(Value::as_str) {
-                seen_qualnames.insert(qn.to_owned());
-            }
-        }
-        let orientation_query = build_orientation_query(req);
-        let mut rrf_items: Vec<(u64, Value)> = Vec::new();
-        if !orientation_query.is_empty() {
-            if let Some(reader) =
-                open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
-            {
-                let page = QueryOptions::resolve(
-                    &ResponsePolicy::default(),
-                    Some(12),
-                    0,
-                    Some(acdd_core::response::Detail::Compact),
-                    None,
-                )?;
-                let search_opts = symbols::SearchOptions {
-                    kind: None,
-                    classification: Some(acdd_core::response::SymbolClassification::Production),
-                    path: None,
-                    include_docs: false,
-                    exact: false,
-                    page: &page,
-                };
-                let hits: Vec<SearchSignatureHit> = reader
-                    .search_signature_hits(
-                        &orientation_query,
-                        &search_opts,
-                        CODE_SYMBOLS_MAX_SIG_CHARS,
-                    )
-                    .unwrap_or_default();
-                for (idx, hit) in hits.into_iter().enumerate() {
-                    if !seen_qualnames.insert(hit.qualname.clone()) {
-                        continue;
-                    }
-                    let score = 4_000u64.saturating_sub(idx as u64);
-                    rrf_items.push((
-                        score,
-                        json!({
-                            "qualname": hit.qualname,
-                            "path": hit.path,
-                            "line": hit.line,
-                            "end_line": hit.end_line,
-                            "signature": truncate_single_line(&hit.signature, CODE_SYMBOLS_MAX_SIG_CHARS),
-                            "discovery": "repo_rrf",
-                        }),
-                    ));
-                }
-            }
-        }
+        let mut seen_qualnames: BTreeSet<String> = all_candidates
+            .iter()
+            .filter_map(|(_, _, _, _, val)| {
+                val.get("qualname")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        let rrf_items = self.collect_rrf_orientation_symbols(req, &mut seen_qualnames)?;
 
         all_candidates.sort_by_key(|a| (a.0, a.1, a.2, a.3));
         all_candidates.truncate(CODE_SYMBOLS_MAX_ITEMS);
@@ -324,6 +280,59 @@ impl CodeDomainProvider {
             req.max_bytes,
         )
         .0)
+    }
+
+    fn collect_rrf_orientation_symbols(
+        &self,
+        req: &DomainContextReq,
+        seen_qualnames: &mut BTreeSet<String>,
+    ) -> Result<Vec<(u64, Value)>> {
+        let orientation_query = build_orientation_query(req);
+        if orientation_query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(reader) =
+            open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
+        else {
+            return Ok(Vec::new());
+        };
+        let page = QueryOptions::resolve(
+            &ResponsePolicy::default(),
+            Some(12),
+            0,
+            Some(acdd_core::response::Detail::Compact),
+            None,
+        )?;
+        let search_opts = symbols::SearchOptions {
+            kind: None,
+            classification: Some(acdd_core::response::SymbolClassification::Production),
+            path: None,
+            include_docs: false,
+            exact: false,
+            page: &page,
+        };
+        let hits: Vec<SearchSignatureHit> = reader
+            .search_signature_hits(&orientation_query, &search_opts, CODE_SYMBOLS_MAX_SIG_CHARS)
+            .unwrap_or_default();
+        let mut rrf_items = Vec::new();
+        for (idx, hit) in hits.into_iter().enumerate() {
+            if !seen_qualnames.insert(hit.qualname.clone()) {
+                continue;
+            }
+            let score = 4_000u64.saturating_sub(idx as u64);
+            rrf_items.push((
+                score,
+                json!({
+                    "qualname": hit.qualname,
+                    "path": hit.path,
+                    "line": hit.line,
+                    "end_line": hit.end_line,
+                    "signature": truncate_single_line(&hit.signature, CODE_SYMBOLS_MAX_SIG_CHARS),
+                    "discovery": "repo_rrf",
+                }),
+            ));
+        }
+        Ok(rrf_items)
     }
 
     pub(super) fn provide_tests(&self, req: &DomainContextReq) -> Result<Value> {
@@ -374,60 +383,12 @@ impl CodeDomainProvider {
             policy,
             baseline,
         ));
-        let mut candidates: Vec<(Node, bool, bool)> = Vec::new();
-        for rel in &scoped_set {
-            let Some(lang) = languages::for_path(Path::new(rel)) else {
-                continue;
-            };
-            let head_nodes: Vec<Node> = read_git_blob_utf8(&req.worktree, baseline, rel)
-                .ok()
-                .flatten()
-                .and_then(|head_src| {
-                    snapshot
-                        .overlay
-                        .extract_typed(rel, lang.id(), &head_src)
-                        .ok()
-                })
-                .map(|typed| external_caller_target_nodes(&typed.into_public(), lang.id()))
-                .unwrap_or_default();
-            let head_sigs: BTreeMap<(String, String), String> = head_nodes
-                .iter()
-                .map(|n| {
-                    (
-                        (n.kind.as_str().to_owned(), n.qualname.clone()),
-                        normalize_sig(n.details["signature"].as_str().unwrap_or_default()),
-                    )
-                })
-                .collect();
-
-            let mut cur_keys: BTreeSet<(String, String)> = BTreeSet::new();
-            if let Some(facts) = snapshot.overlay.facts().get(rel) {
-                for node in external_caller_target_nodes(facts, lang.id()) {
-                    let key = (node.kind.as_str().to_owned(), node.qualname.clone());
-                    if !cur_keys.insert(key.clone()) {
-                        continue;
-                    }
-                    let cur_sig =
-                        normalize_sig(node.details["signature"].as_str().unwrap_or_default());
-                    let signature_changed = head_sigs
-                        .get(&key)
-                        .is_some_and(|head_sig| head_sig != &cur_sig);
-                    candidates.push((node, signature_changed, false));
-                }
-            }
-
-            let mut deleted_keys: BTreeSet<(String, String)> = BTreeSet::new();
-            for head_node in head_nodes {
-                let key = (
-                    head_node.kind.as_str().to_owned(),
-                    head_node.qualname.clone(),
-                );
-                if cur_keys.contains(&key) || !deleted_keys.insert(key) {
-                    continue;
-                }
-                candidates.push((head_node, true, true));
-            }
-        }
+        let candidates = Self::collect_external_caller_candidates(
+            &req.worktree,
+            baseline,
+            &scoped_set,
+            &snapshot.overlay,
+        );
 
         let target_refs: Vec<&Node> = candidates.iter().map(|(node, _, _)| node).collect();
         let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
@@ -480,6 +441,64 @@ impl CodeDomainProvider {
             envelope.insert("truncated".to_owned(), json!(true));
         }
         Ok(pack_json_lens(envelope, items.into_iter(), req.max_bytes).0)
+    }
+
+    fn collect_external_caller_candidates(
+        worktree: &Path,
+        baseline: &str,
+        scoped_set: &BTreeSet<String>,
+        overlay: &LiveSourceOverlay,
+    ) -> Vec<(Node, bool, bool)> {
+        let mut candidates = Vec::new();
+        for rel in scoped_set {
+            let Some(lang) = languages::for_path(Path::new(rel)) else {
+                continue;
+            };
+            let head_nodes: Vec<Node> = read_git_blob_utf8(worktree, baseline, rel)
+                .ok()
+                .flatten()
+                .and_then(|head_src| overlay.extract_typed(rel, lang.id(), &head_src).ok())
+                .map(|typed| external_caller_target_nodes(&typed.into_public(), lang.id()))
+                .unwrap_or_default();
+            let head_sigs: BTreeMap<(String, String), String> = head_nodes
+                .iter()
+                .map(|n| {
+                    (
+                        (n.kind.as_str().to_owned(), n.qualname.clone()),
+                        normalize_sig(n.details["signature"].as_str().unwrap_or_default()),
+                    )
+                })
+                .collect();
+
+            let mut cur_keys: BTreeSet<(String, String)> = BTreeSet::new();
+            if let Some(facts) = overlay.facts().get(rel) {
+                for node in external_caller_target_nodes(facts, lang.id()) {
+                    let key = (node.kind.as_str().to_owned(), node.qualname.clone());
+                    if !cur_keys.insert(key.clone()) {
+                        continue;
+                    }
+                    let cur_sig =
+                        normalize_sig(node.details["signature"].as_str().unwrap_or_default());
+                    let signature_changed = head_sigs
+                        .get(&key)
+                        .is_some_and(|head_sig| head_sig != &cur_sig);
+                    candidates.push((node, signature_changed, false));
+                }
+            }
+
+            let mut deleted_keys: BTreeSet<(String, String)> = BTreeSet::new();
+            for head_node in head_nodes {
+                let key = (
+                    head_node.kind.as_str().to_owned(),
+                    head_node.qualname.clone(),
+                );
+                if cur_keys.contains(&key) || !deleted_keys.insert(key) {
+                    continue;
+                }
+                candidates.push((head_node, true, true));
+            }
+        }
+        candidates
     }
 
     pub(super) fn provide_edit_pulse(&self, req: &DomainContextReq) -> Result<Value> {

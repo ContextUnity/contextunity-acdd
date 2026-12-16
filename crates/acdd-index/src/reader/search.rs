@@ -191,6 +191,39 @@ struct WalkScope<'a> {
     linked_prefix: Option<String>,
 }
 
+fn resolve_glob_walk_dir(
+    base_root: &Path,
+    adapter: &Adapter,
+    rel_spec: &str,
+    raw_path: &str,
+    linked_prefix: Option<&str>,
+    base_ci: bool,
+) -> Result<Option<(PathBuf, Option<PathPatterns>)>> {
+    let mut prefix_parts = Vec::new();
+    for segment in rel_spec.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        if has_glob_meta(segment) {
+            break;
+        }
+        prefix_parts.push(segment);
+    }
+    let walk_dir = if prefix_parts.is_empty() {
+        base_root.to_path_buf()
+    } else {
+        let prefix_rel = prefix_parts.join("/");
+        check_scope_sensitive(adapter, &prefix_rel, linked_prefix, base_ci)?;
+        let dir = acdd_core::fs::checked_child(base_root, Path::new(&prefix_rel))?;
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        dir
+    };
+    let matcher = acdd_core::path_policy::normalize_rel_path(rel_spec)
+        .context("search glob pattern must name a workspace-relative path")
+        .and_then(|pattern| PathPatterns::glob(&pattern))
+        .with_context(|| format!("invalid search glob pattern '{raw_path}'"))?;
+    Ok(Some((walk_dir, Some(matcher))))
+}
+
 fn resolve_search_scope<'a>(
     root: &'a Path,
     adapter: &'a Adapter,
@@ -208,31 +241,19 @@ fn resolve_search_scope<'a>(
                 .any(|c| matches!(c, std::path::Component::ParentDir)),
         "path must be a relative plain path without parent traversal"
     );
-    let is_glob = has_glob_meta(rel_spec);
-    let (walk_dir, glob_matcher) = if is_glob {
-        let mut prefix_parts = Vec::new();
-        for segment in rel_spec.split('/').filter(|s| !s.is_empty() && *s != ".") {
-            if has_glob_meta(segment) {
-                break;
-            }
-            prefix_parts.push(segment);
-        }
-        let walk_dir = if prefix_parts.is_empty() {
-            base_root.to_path_buf()
-        } else {
-            let prefix_rel = prefix_parts.join("/");
-            check_scope_sensitive(adapter, &prefix_rel, linked_prefix.as_deref(), base_ci)?;
-            let dir = acdd_core::fs::checked_child(base_root, Path::new(&prefix_rel))?;
-            if !dir.is_dir() {
-                return Ok(None);
-            }
-            dir
+    let (walk_dir, glob_matcher) = if has_glob_meta(rel_spec) {
+        let Some(resolved) = resolve_glob_walk_dir(
+            base_root,
+            adapter,
+            rel_spec,
+            raw_path,
+            linked_prefix.as_deref(),
+            base_ci,
+        )?
+        else {
+            return Ok(None);
         };
-        let matcher = acdd_core::path_policy::normalize_rel_path(rel_spec)
-            .context("search glob pattern must name a workspace-relative path")
-            .and_then(|pattern| PathPatterns::glob(&pattern))
-            .with_context(|| format!("invalid search glob pattern '{raw_path}'"))?;
-        (walk_dir, Some(matcher))
+        resolved
     } else {
         if rel_spec != "." && !rel_spec.is_empty() {
             check_scope_sensitive(adapter, rel_spec, linked_prefix.as_deref(), base_ci)?;
@@ -485,6 +506,50 @@ impl SearchSink {
     }
 }
 
+fn read_bounded_utf8_line(
+    reader: &mut impl BufRead,
+    raw_line: &mut Vec<u8>,
+) -> Result<Option<String>> {
+    raw_line.clear();
+    let bytes = reader
+        .by_ref()
+        .take(1024 * 1024 + 1)
+        .read_until(b'\n', raw_line)?;
+    if bytes == 0 {
+        return Ok(None);
+    }
+    ensure!(bytes <= 1024 * 1024, "line exceeds reader byte limit");
+    Ok(Some(std::str::from_utf8(raw_line)?.to_owned()))
+}
+
+fn emit_search_hit_line(
+    sink: &mut SearchSink,
+    path_prefix: Option<&str>,
+    state: (&mut bool, &mut usize),
+    prior: &VecDeque<(usize, String)>,
+    limits: (usize, usize),
+    hit: (usize, &str, bool),
+) -> bool {
+    let (wrote_header, last) = state;
+    let (count, max_bytes) = limits;
+    let (number, line, matched) = hit;
+    if matched {
+        sink.flush_prior_context(prior, last, limits, path_prefix, wrote_header);
+    }
+    let header_cost = if !*wrote_header {
+        path_prefix.map_or(0, |p| p.len() + 5)
+    } else {
+        0
+    };
+    if sink.kept >= count || sink.approx_bytes + header_cost + line.len() + 32 > max_bytes {
+        return true;
+    }
+    sink.push_match_hit(path_prefix, wrote_header, number, line);
+    sink.kept += 1;
+    *last = number;
+    false
+}
+
 pub(super) fn scan_matching_lines(
     mut reader: impl BufRead,
     scan: &SearchScan<'_>,
@@ -507,32 +572,16 @@ pub(super) fn scan_matching_lines(
     let mut number = 0;
     let saved = (sink.hits.len(), sink.approx_bytes, sink.kept);
     loop {
-        raw_line.clear();
-        let bytes = reader
-            .by_ref()
-            .take(1024 * 1024 + 1)
-            .read_until(b'\n', &mut raw_line)?;
-        if bytes == 0 {
-            return Ok(false);
-        }
-        let line_result = if bytes > 1024 * 1024 {
-            Err(anyhow::anyhow!("line exceeds reader byte limit"))
-        } else {
-            std::str::from_utf8(&raw_line)
-                .map(str::to_owned)
-                .map_err(anyhow::Error::from)
-        };
-        let line = match line_result {
-            Ok(s) => s,
-            Err(err) => {
-                if path_prefix.is_some() {
-                    sink.hits.truncate(saved.0);
-                    sink.approx_bytes = saved.1;
-                    sink.kept = saved.2;
-                    return Ok(false);
-                }
-                return Err(err);
+        let line = match read_bounded_utf8_line(&mut reader, &mut raw_line) {
+            Ok(Some(s)) => s,
+            Ok(None) => return Ok(false),
+            Err(_) if path_prefix.is_some() => {
+                sink.hits.truncate(saved.0);
+                sink.approx_bytes = saved.1;
+                sink.kept = saved.2;
+                return Ok(false);
             }
+            Err(err) => return Err(err),
         };
         number += 1;
         if number < start {
@@ -542,27 +591,17 @@ pub(super) fn scan_matching_lines(
         if matched {
             after = context + 1;
         }
-        if after > 0 {
-            if matched {
-                sink.flush_prior_context(
-                    &prior,
-                    &mut last,
-                    (count, max_bytes),
-                    path_prefix,
-                    &mut wrote_header,
-                );
-            }
-            let header_cost = if !wrote_header {
-                path_prefix.map_or(0, |p| p.len() + 5)
-            } else {
-                0
-            };
-            if sink.kept >= count || sink.approx_bytes + header_cost + line.len() + 32 > max_bytes {
-                return Ok(true);
-            }
-            sink.push_match_hit(path_prefix, &mut wrote_header, number, &line);
-            sink.kept += 1;
-            last = number;
+        if after > 0
+            && emit_search_hit_line(
+                sink,
+                path_prefix,
+                (&mut wrote_header, &mut last),
+                &prior,
+                (count, max_bytes),
+                (number, &line, matched),
+            )
+        {
+            return Ok(true);
         }
         after = after.saturating_sub(1);
         prior.push_back((number, line));

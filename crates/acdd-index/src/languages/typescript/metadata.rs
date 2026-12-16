@@ -17,6 +17,101 @@ use crate::languages::manifests;
 use crate::languages::types::SymbolMetadata;
 use std::collections::BTreeMap;
 
+fn extract_parameter_type(parameter: Syntax<'_>, source: &str) -> Option<String> {
+    let type_node = parameter.child_by_field_name("type")?;
+    let mut cursor = type_node.walk();
+    let inner = (type_node.kind() == "union_type")
+        .then_some(type_node)
+        .or_else(|| {
+            type_node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "union_type")
+        })
+        .and_then(|union_node| {
+            value_flow::type_annotations::single_non_null_union_member(union_node, source)
+        })
+        .unwrap_or(type_node);
+    Some(
+        text(inner, source)
+            .trim()
+            .trim_start_matches(':')
+            .trim()
+            .to_owned(),
+    )
+}
+
+fn collect_declared_parameters(
+    node: Syntax<'_>,
+    source: &str,
+    documented: &BTreeMap<String, String>,
+    param_types: &mut BTreeMap<String, String>,
+    params: &mut Vec<String>,
+) {
+    if let Some(parameters) = node.child_by_field_name("parameters") {
+        let mut cursor = parameters.walk();
+        for parameter in parameters.named_children(&mut cursor) {
+            let name = params::identifier_name(parameter, source);
+            params.extend(params::slot(parameter, name.as_ref(), source));
+            let ty = extract_parameter_type(parameter, source)
+                .or_else(|| name.as_ref().and_then(|name| documented.get(name).cloned()));
+            if let (Some(name), Some(ty)) = (name, ty) {
+                if !name.is_empty() && !ty.is_empty() {
+                    param_types.insert(name, ty);
+                }
+            }
+        }
+    }
+    if let Some(bare) = node.child_by_field_name("parameter") {
+        params.push(text(bare, source).trim().to_owned());
+    }
+}
+
+fn first_callback_identifier<'tree>(node: Syntax<'tree>) -> Option<Syntax<'tree>> {
+    let param = node
+        .child_by_field_name("parameter")
+        .or_else(|| node.child_by_field_name("parameters")?.named_child(0))?;
+    if param.kind() == "identifier" {
+        Some(param)
+    } else {
+        param
+            .child_by_field_name("name")
+            .or_else(|| param.child_by_field_name("pattern"))
+            .filter(|n| n.kind() == "identifier")
+    }
+}
+
+fn collect_callback_param_types(
+    javascript: bool,
+    node: Syntax<'_>,
+    source: &str,
+    file: &FileContext,
+    param_types: &mut BTreeMap<String, String>,
+) {
+    if !matches!(node.kind(), "arrow_function" | "function_expression") {
+        return;
+    }
+    if !javascript {
+        if let (Some(parameter), Some(element)) = (
+            first_callback_identifier(node),
+            array_callback_element(node, source, file),
+        ) {
+            param_types.insert(text(parameter, source).to_owned(), element.to_owned());
+        }
+    }
+    if let Some(event) = dom_event_callback_parameter(node, source, file) {
+        param_types
+            .entry(event.to_owned())
+            .or_insert_with(|| "Event".to_owned());
+        return;
+    }
+    for rule in &file.rules.syntax_rules {
+        let manifests::syntax::SyntaxOperation::ReceiverType { receiver } = &rule.operation else {
+            continue;
+        };
+        collect_configured_callback_parameters(node, source, receiver, param_types);
+    }
+}
+
 fn extract_param_types_with_documented(
     javascript: bool,
     node: Syntax<'_>,
@@ -25,75 +120,8 @@ fn extract_param_types_with_documented(
     documented: &BTreeMap<String, String>,
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let (mut param_types, mut params) = (BTreeMap::new(), Vec::new());
-    if let Some(parameters) = node.child_by_field_name("parameters") {
-        let mut cursor = parameters.walk();
-        for parameter in parameters.named_children(&mut cursor) {
-            let name = params::identifier_name(parameter, source);
-            params.extend(params::slot(parameter, name.as_ref(), source));
-            let ty = parameter.child_by_field_name("type").map(|node| {
-                let mut cursor = node.walk();
-                let inner = (node.kind() == "union_type")
-                    .then_some(node)
-                    .or_else(|| {
-                        node.named_children(&mut cursor)
-                            .find(|c| c.kind() == "union_type")
-                    })
-                    .and_then(|union_node| {
-                        value_flow::type_annotations::single_non_null_union_member(
-                            union_node, source,
-                        )
-                    })
-                    .unwrap_or(node);
-                text(inner, source)
-                    .trim()
-                    .trim_start_matches(':')
-                    .trim()
-                    .to_owned()
-            });
-            let ty = ty.or_else(|| name.as_ref().and_then(|name| documented.get(name).cloned()));
-            if let (Some(name), Some(ty)) = (name, ty) {
-                if !name.is_empty() && !ty.is_empty() {
-                    param_types.insert(name, ty);
-                }
-            }
-        }
-    }
-    let bare = node.child_by_field_name("parameter");
-    params.extend(bare.map(|p| text(p, source).trim().to_owned()));
-    if !javascript && matches!(node.kind(), "arrow_function" | "function_expression") {
-        let parameter = node
-            .child_by_field_name("parameter")
-            .or_else(|| node.child_by_field_name("parameters")?.named_child(0))
-            .and_then(|p| {
-                if p.kind() == "identifier" {
-                    Some(p)
-                } else {
-                    p.child_by_field_name("name")
-                        .or_else(|| p.child_by_field_name("pattern"))
-                        .filter(|n| n.kind() == "identifier")
-                }
-            });
-        if let (Some(parameter), Some(element)) =
-            (parameter, array_callback_element(node, source, file))
-        {
-            param_types.insert(text(parameter, source).to_owned(), element.to_owned());
-        }
-    }
-    if matches!(node.kind(), "arrow_function" | "function_expression") {
-        if let Some(event) = dom_event_callback_parameter(node, source, file) {
-            param_types
-                .entry(event.to_owned())
-                .or_insert_with(|| "Event".to_owned());
-        } else {
-            for rule in &file.rules.syntax_rules {
-                let manifests::syntax::SyntaxOperation::ReceiverType { receiver } = &rule.operation
-                else {
-                    continue;
-                };
-                collect_configured_callback_parameters(node, source, receiver, &mut param_types);
-            }
-        }
-    }
+    collect_declared_parameters(node, source, documented, &mut param_types, &mut params);
+    collect_callback_param_types(javascript, node, source, file, &mut param_types);
     (param_types, params)
 }
 
@@ -139,6 +167,106 @@ fn resolve_local_object<'a>(
     }
 }
 
+fn resolve_receiver_and_static(
+    node: Syntax<'_>,
+    source: &str,
+    is_method_node: bool,
+    prototype_method: Option<(&str, &str)>,
+    lexical_this: Option<(Syntax<'_>, Syntax<'_>)>,
+    lexical_prototype: Option<&str>,
+) -> (Option<String>, Option<bool>, Option<bool>) {
+    if is_method_node {
+        let receiver_type = method_owner(node)
+            .and_then(|o| o.child_by_field_name("name"))
+            .map(|n| text(n, source).trim().to_owned());
+        let is_static = has_static_child(node)
+            || (0..node.child_count()).any(|i| {
+                node.child(i)
+                    .is_some_and(|c| text(c, source).trim() == "static")
+            });
+        return (receiver_type, Some(true), Some(is_static));
+    }
+    if let Some((owner, _)) = prototype_method {
+        return (Some(owner.to_owned()), Some(true), Some(false));
+    }
+    if let Some((method, class)) = lexical_this {
+        let receiver_type = class
+            .child_by_field_name("name")
+            .map(|name| text(name, source).trim().to_owned());
+        return (receiver_type, None, Some(has_static_child(method)));
+    }
+    if let Some(owner) = lexical_prototype {
+        return (Some(owner.to_owned()), None, Some(false));
+    }
+    if node.kind() == "enum_assignment"
+        || (node.kind() == "property_identifier"
+            && node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "enum_body"))
+    {
+        return (None, None, Some(true));
+    }
+    if node.kind() == "field_definition" {
+        return (None, None, Some(has_static_child(node)));
+    }
+    (None, None, None)
+}
+
+fn resolve_member_visibility(
+    javascript: bool,
+    node: Syntax<'_>,
+    source: &str,
+    is_method_node: bool,
+) -> Option<bool> {
+    if javascript || (!is_method_node && node.kind() != "field_definition") {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let is_private_or_protected = node.named_children(&mut cursor).any(|child| {
+        child.kind() == "accessibility_modifier"
+            && matches!(text(child, source).trim(), "private" | "protected")
+    });
+    let is_hash_private = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("property"))
+        .is_some_and(|name| text(name, source).trim_start().starts_with('#'));
+    Some(!is_private_or_protected && !is_hash_private)
+}
+
+fn is_default_exported(
+    node: &mut Syntax<'_>,
+    source: &str,
+    name: &str,
+    file: &FileContext,
+) -> bool {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "export_statement"
+            && text(parent, source)
+                .trim_start()
+                .starts_with("export default")
+        {
+            return true;
+        }
+        if matches!(parent.kind(), "program" | "module") {
+            return file
+                .state
+                .typescript()
+                .is_some_and(|state| state.default_exports.contains(name));
+        }
+        if !matches!(
+            parent.kind(),
+            "variable_declarator"
+                | "lexical_declaration"
+                | "variable_declaration"
+                | "export_statement"
+        ) {
+            break;
+        }
+        *node = parent;
+    }
+    false
+}
+
 pub(super) fn metadata_with_documented(
     javascript: bool,
     mut node: Syntax<'_>,
@@ -161,88 +289,22 @@ pub(super) fn metadata_with_documented(
     let lexical_prototype = (javascript && node.kind() == "arrow_function")
         .then(|| lexical_prototype_owner(node, source))
         .flatten();
-    let (receiver_type, is_method, is_static) = if is_method_node {
-        let owner = method_owner(node);
-        let receiver_type = owner
-            .and_then(|o| o.child_by_field_name("name"))
-            .map(|n| text(n, source).trim().to_owned());
-        let is_static = has_static_child(node)
-            || (0..node.child_count()).any(|i| {
-                node.child(i)
-                    .is_some_and(|c| text(c, source).trim() == "static")
-            });
-        (receiver_type, Some(true), Some(is_static))
-    } else if let Some((owner, _)) = prototype_method {
-        (Some(owner.to_owned()), Some(true), Some(false))
-    } else if let Some((method, class)) = lexical_this {
-        let receiver_type = class
-            .child_by_field_name("name")
-            .map(|name| text(name, source).trim().to_owned());
-        (receiver_type, None, Some(has_static_child(method)))
-    } else if let Some(owner) = lexical_prototype {
-        (Some(owner.to_owned()), None, Some(false))
-    } else if node.kind() == "enum_assignment"
-        || (node.kind() == "property_identifier"
-            && node
-                .parent()
-                .is_some_and(|parent| parent.kind() == "enum_body"))
-    {
-        (None, None, Some(true))
-    } else if node.kind() == "field_definition" {
-        (None, None, Some(has_static_child(node)))
-    } else {
-        (None, None, None)
-    };
+    let (receiver_type, is_method, is_static) = resolve_receiver_and_static(
+        node,
+        source,
+        is_method_node,
+        prototype_method,
+        lexical_this,
+        lexical_prototype,
+    );
     let is_ts_without_body = matches!(
         node.kind(),
         "function_declaration" | "method_definition" | "method_signature"
     ) && node.child_by_field_name("body").is_none();
     let is_overload = is_ts_without_body;
     let is_stub = is_ts_without_body;
-    let member_is_public = if javascript {
-        None
-    } else if is_method_node || node.kind() == "field_definition" {
-        let mut cursor = node.walk();
-        let is_private_or_protected = node.named_children(&mut cursor).any(|child| {
-            child.kind() == "accessibility_modifier"
-                && matches!(text(child, source).trim(), "private" | "protected")
-        });
-        let is_hash_private = node
-            .child_by_field_name("name")
-            .or_else(|| node.child_by_field_name("property"))
-            .is_some_and(|name| text(name, source).trim_start().starts_with('#'));
-        Some(!is_private_or_protected && !is_hash_private)
-    } else {
-        None
-    };
-    let mut default_export = false;
-    while let Some(parent) = node.parent() {
-        if parent.kind() == "export_statement"
-            && text(parent, source)
-                .trim_start()
-                .starts_with("export default")
-        {
-            default_export = true;
-            break;
-        }
-        if matches!(parent.kind(), "program" | "module") {
-            default_export = file
-                .state
-                .typescript()
-                .is_some_and(|state| state.default_exports.contains(name));
-            break;
-        }
-        if !matches!(
-            parent.kind(),
-            "variable_declarator"
-                | "lexical_declaration"
-                | "variable_declaration"
-                | "export_statement"
-        ) {
-            break;
-        }
-        node = parent;
-    }
+    let member_is_public = resolve_member_visibility(javascript, node, source, is_method_node);
+    let default_export = is_default_exported(&mut node, source, name, file);
     SymbolMetadata {
         params,
         param_types,

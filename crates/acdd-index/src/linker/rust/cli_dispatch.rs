@@ -48,10 +48,10 @@ pub(in crate::linker) fn compose_file_relations<'a>(
                 )
                 && rules.is_syntax_rule_active(rule, path, &facts.activation_signals)
         });
-        if !active_rule {
-            continue;
-        }
-        let Some(owner_fn) = interner.lookup_node(by_id, &dispatch.owner_id) else {
+        let Some(owner_fn) = active_rule
+            .then(|| interner.lookup_node(by_id, &dispatch.owner_id))
+            .flatten()
+        else {
             continue;
         };
         let pos = SourcePosition {
@@ -80,22 +80,12 @@ pub(in crate::linker) fn compose_file_relations<'a>(
         else {
             continue;
         };
-        let overridden = semantic_context
-            .member_state("rust")
-            .is_some_and(|members| {
-                match members.lookup_member(parser_struct, &dispatch.parse_method, true, owner_fn) {
-                    LanguageMemberResult::Local(method) => {
-                        method.detail_entry(NodeDetailKey::SYNTHESIZED) != true
-                    }
-                    LanguageMemberResult::Candidates(methods) => methods
-                        .iter()
-                        .any(|method| method.detail_entry(NodeDetailKey::SYNTHESIZED) != true),
-                    LanguageMemberResult::DynamicDispatch(_, _)
-                    | LanguageMemberResult::Ambiguous => true,
-                    LanguageMemberResult::External { .. } | LanguageMemberResult::Unknown => false,
-                }
-            });
-        if overridden {
+        if is_parse_method_overridden(
+            semantic_context,
+            parser_struct,
+            &dispatch.parse_method,
+            owner_fn,
+        ) {
             continue;
         }
         let parser_pos = SourcePosition {
@@ -158,5 +148,26 @@ pub(in crate::linker) fn compose_file_relations<'a>(
                 dispatch.enum_type, dispatch.variant, dispatch.handler
             ),
         );
+    }
+}
+
+fn is_parse_method_overridden<'a>(
+    semantic_context: &semantic_context::Context<'a>,
+    parser_struct: &'a Node,
+    parse_method: &str,
+    owner_fn: &'a Node,
+) -> bool {
+    let Some(members) = semantic_context.member_state("rust") else {
+        return false;
+    };
+    match members.lookup_member(parser_struct, parse_method, true, owner_fn) {
+        LanguageMemberResult::Local(method) => {
+            method.detail_entry(NodeDetailKey::SYNTHESIZED) != true
+        }
+        LanguageMemberResult::Candidates(methods) => methods
+            .iter()
+            .any(|method| method.detail_entry(NodeDetailKey::SYNTHESIZED) != true),
+        LanguageMemberResult::DynamicDispatch(_, _) | LanguageMemberResult::Ambiguous => true,
+        LanguageMemberResult::External { .. } | LanguageMemberResult::Unknown => false,
     }
 }

@@ -272,6 +272,64 @@ pub(super) fn with_source(
     Ok(serde_json::to_value(dto)?)
 }
 
+fn collect_leading_preview(
+    lines: &[&str],
+    leading_start: usize,
+    start_idx: usize,
+    source_bytes: usize,
+) -> (String, usize) {
+    let mut leading = String::new();
+    let mut leading_cost = 0usize;
+    let mut leading_count = 0;
+    for line in lines[leading_start..start_idx].iter().rev() {
+        let line_cost: usize = line.chars().map(escaped_char_cost).sum();
+        if line_cost + leading_cost > source_bytes / 4 {
+            break;
+        }
+        leading.insert_str(0, line);
+        leading_cost += line_cost;
+        leading_count += 1;
+    }
+    (leading, leading_count)
+}
+
+fn emit_preview_body(
+    body: &[&str],
+    options: &SourceOptions,
+    source_bytes: usize,
+    path: &str,
+    start: usize,
+    output: &mut String,
+    leading_count: &mut usize,
+) -> Result<usize> {
+    let mut cost: usize = output.chars().map(escaped_char_cost).sum();
+    let mut emitted = 0;
+    for line in body
+        .iter()
+        .skip(options.offset)
+        .take(options.max_body_lines)
+    {
+        let line_cost: usize = line.chars().map(escaped_char_cost).sum();
+        if emitted == 0 && cost.saturating_add(line_cost) > source_bytes.saturating_sub(2) {
+            output.clear();
+            *leading_count = 0;
+            cost = 0;
+        }
+        if cost.saturating_add(line_cost) > source_bytes.saturating_sub(2) {
+            anyhow::ensure!(
+                emitted > 0,
+                "snippet line exceeds source preview byte budget at {path}:{}; use a larger response budget or read the local file",
+                start.checked_add(options.offset).context("source line overflow")?
+            );
+            break;
+        }
+        output.push_str(line);
+        cost += line_cost;
+        emitted += 1;
+    }
+    Ok(emitted)
+}
+
 pub(super) fn source_preview(
     conn: &Connection,
     node: &Value,
@@ -299,7 +357,7 @@ pub(super) fn source_preview(
         "source boundary differs from indexed symbol"
     );
     let starts_on_clean_line = text[line_start..range.start].trim().is_empty();
-    if text[line_start..range.start].trim().is_empty() {
+    if starts_on_clean_line {
         range.start = line_start;
     }
     if text[range.end..line_end].trim().is_empty() {
@@ -322,62 +380,35 @@ pub(super) fn source_preview(
     let leading_start = (start - 1)
         .saturating_sub(options.leading_lines)
         .max(previous);
-    let available_leading = if options.offset == 0 && starts_on_clean_line {
+    let include_leading = options.offset == 0 && starts_on_clean_line;
+    let available_leading = if include_leading {
         start - 1 - leading_start
     } else {
         0
     };
-    let escaped_cost = |text: &str| -> usize { text.chars().map(escaped_char_cost).sum() };
-    let mut leading = String::new();
-    let mut leading_count = 0;
-    if options.offset == 0 && starts_on_clean_line {
-        for line in lines[leading_start..start - 1].iter().rev() {
-            if escaped_cost(line) + escaped_cost(&leading) > source_bytes / 4 {
-                break;
-            }
-            leading.insert_str(0, line);
-            leading_count += 1;
-        }
-    }
-    let mut output = leading;
-    let mut cost = escaped_cost(&output);
-    let mut emitted = 0;
-    for line in body
-        .iter()
-        .skip(options.offset)
-        .take(options.max_body_lines)
-    {
-        let line_cost = escaped_cost(line);
-        if emitted == 0 && cost.saturating_add(line_cost) > source_bytes.saturating_sub(2) {
-            output.clear();
-            leading_count = 0;
-            cost = 0;
-        }
-        if cost.saturating_add(line_cost) > source_bytes.saturating_sub(2) {
-            anyhow::ensure!(
-                emitted > 0,
-                "snippet line exceeds source preview byte budget at {path}:{}; use a larger response budget or read the local file",
-                start.checked_add(options.offset).context("source line overflow")?
-            );
-            break;
-        }
-        output.push_str(line);
-        cost += line_cost;
-        emitted += 1;
-    }
+    let (mut output, mut leading_count) = if include_leading {
+        collect_leading_preview(&lines, leading_start, start - 1, source_bytes)
+    } else {
+        (String::new(), 0)
+    };
+    let emitted = emit_preview_body(
+        &body,
+        options,
+        source_bytes,
+        path,
+        start,
+        &mut output,
+        &mut leading_count,
+    )?;
     let next = options
         .offset
         .checked_add(emitted)
         .context("source continuation offset overflow")?;
     let has_more = next < body.len();
-    let hint = if has_more {
-        Some(
-            "Continue with show_source=true, source_offset=next_source_offset, and generation."
-                .to_owned(),
-        )
-    } else {
-        None
-    };
+    let hint = has_more.then(|| {
+        "Continue with show_source=true, source_offset=next_source_offset, and generation."
+            .to_owned()
+    });
     let symbol_line = start
         .checked_add(options.offset)
         .context("source start line overflow")?;

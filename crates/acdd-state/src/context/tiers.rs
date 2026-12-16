@@ -339,15 +339,16 @@ fn blackboard_dedup_key(item: &BlackboardRecord) -> (String, String) {
     (item.topic.to_string(), trimmed.to_owned())
 }
 
-pub(super) fn apply_tier5_blackboard(
-    resp: &mut ClaimResp,
-    running_bytes: &mut usize,
-    req: &ClaimContextRequest,
-    target_cap: usize,
-    hard_cap: usize,
-) -> Result<usize, AcddError> {
-    let mut priority: Vec<&BlackboardRecord> = Vec::new();
-    let mut notes: Vec<&BlackboardRecord> = Vec::new();
+fn is_priority_blackboard_topic(topic: BlackboardTopic) -> bool {
+    matches!(
+        topic,
+        BlackboardTopic::Decisions | BlackboardTopic::Blockers
+    )
+}
+
+fn select_blackboard_items(req: &ClaimContextRequest) -> (Vec<&BlackboardRecord>, usize) {
+    let mut priority = Vec::new();
+    let mut notes = Vec::new();
     for item in &req.blackboard_items {
         if item.status != BlackboardStatus::Open
             || matches!(
@@ -358,52 +359,50 @@ pub(super) fn apply_tier5_blackboard(
         {
             continue;
         }
-        if matches!(
-            item.topic,
-            BlackboardTopic::Decisions | BlackboardTopic::Blockers
-        ) {
+        if is_priority_blackboard_topic(item.topic) {
             priority.push(item);
         } else {
             notes.push(item);
         }
     }
     if priority.is_empty() && notes.is_empty() {
-        return Ok(0);
+        return (Vec::new(), 0);
     }
-
-    let mut deduped: Vec<&BlackboardRecord> = Vec::new();
-    let mut seen_keys: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut deduped = Vec::new();
+    let mut seen_keys = BTreeSet::new();
     for item in priority.iter().chain(notes.iter()).rev() {
         if seen_keys.insert(blackboard_dedup_key(item)) {
-            deduped.push(item);
+            deduped.push(*item);
         }
     }
     deduped.reverse();
-
-    let mut priority_dedup: Vec<&BlackboardRecord> = Vec::new();
-    let mut notes_dedup: Vec<&BlackboardRecord> = Vec::new();
-    for item in deduped {
-        if matches!(
-            item.topic,
-            BlackboardTopic::Decisions | BlackboardTopic::Blockers
-        ) {
-            priority_dedup.push(item);
-        } else {
-            notes_dedup.push(item);
-        }
-    }
-
-    let relevant_total = priority_dedup.len() + notes_dedup.len();
-    let selected: Vec<&BlackboardRecord> = if priority_dedup.len() >= MAX_BLACKBOARD_ITEMS {
+    let relevant_total = deduped.len();
+    let (mut priority_dedup, notes_dedup): (Vec<_>, Vec<_>) = deduped
+        .into_iter()
+        .partition(|item| is_priority_blackboard_topic(item.topic));
+    let selected = if priority_dedup.len() >= MAX_BLACKBOARD_ITEMS {
         let start = priority_dedup.len().saturating_sub(MAX_BLACKBOARD_ITEMS);
-        priority_dedup[start..].to_vec()
+        priority_dedup.drain(start..).collect()
     } else {
-        let mut combined = priority_dedup;
-        let remaining_slots = MAX_BLACKBOARD_ITEMS - combined.len();
+        let remaining_slots = MAX_BLACKBOARD_ITEMS - priority_dedup.len();
         let notes_start = notes_dedup.len().saturating_sub(remaining_slots);
-        combined.extend(&notes_dedup[notes_start..]);
-        combined
+        priority_dedup.extend(&notes_dedup[notes_start..]);
+        priority_dedup
     };
+    (selected, relevant_total)
+}
+
+pub(super) fn apply_tier5_blackboard(
+    resp: &mut ClaimResp,
+    running_bytes: &mut usize,
+    req: &ClaimContextRequest,
+    target_cap: usize,
+    hard_cap: usize,
+) -> Result<usize, AcddError> {
+    let (selected, relevant_total) = select_blackboard_items(req);
+    if relevant_total == 0 {
+        return Ok(0);
+    }
     let optional_target_cap = req.optional_target_cap();
     for item in selected {
         let truncated_payload: String = item.payload.chars().take(MAX_BLACKBOARD_CHARS).collect();
@@ -426,8 +425,7 @@ pub(super) fn apply_tier5_blackboard(
             break;
         }
     }
-    let shown = resp.blackboard.len();
-    if shown < relevant_total {
+    if resp.blackboard.len() < relevant_total {
         record_omitted_section(
             resp,
             running_bytes,
@@ -527,6 +525,97 @@ fn omit_context_lens(
     )
 }
 
+fn resolve_lens_baseline_ref(req: &ClaimContextRequest) -> Option<String> {
+    if req.node.kind == NodeKind::Gate
+        && req.node.task_ref.is_none()
+        && !is_pre_task_root_in_profile(&req.profile, &req.node)
+    {
+        req.run
+            .target_base_commit
+            .as_ref()
+            .map(ToString::to_string)
+            .or_else(|| req.run.target_base.clone())
+            .or_else(|| req.shard_baseline_ref.clone())
+            .or_else(|| baseline_ref_from_node_record(&req.node))
+    } else {
+        req.shard_baseline_ref
+            .clone()
+            .or_else(|| baseline_ref_from_node_record(&req.node))
+            .or_else(|| req.run.target_base_commit.as_ref().map(ToString::to_string))
+            .or_else(|| req.run.target_base.clone())
+    }
+}
+
+struct LensRunContext {
+    gate_id: GateId,
+    node_cursor: NodeCursor,
+    admitted_scope: Vec<String>,
+    target: Option<String>,
+    citation_text: Option<String>,
+    baseline_ref: Option<String>,
+    candidate_tree: Option<acdd_core::contracts::ids::TreeOid>,
+}
+
+fn fetch_context_lens_value(
+    req: &ClaimContextRequest,
+    provider: &CompositeDomainProvider,
+    shared: &LensRunContext,
+    qualified_lens: &str,
+    params: &Value,
+    lens_budget: usize,
+) -> Result<Value, AcddError> {
+    let ctx_ref = ContextRef::parse(qualified_lens)?;
+    let cap = provider.context_capability(&ctx_ref)?;
+    let scope_mode = cap.map(|c| c.scope_mode).unwrap_or_default();
+    let lens_scope = if scope_mode == ContextScopeMode::NodeOnly && !req.node.scope.is_empty() {
+        req.node.scope.clone()
+    } else {
+        shared.admitted_scope.clone()
+    };
+    let lens_globs = match &ctx_ref {
+        ContextRef::Paths(path_name) => req
+            .profile
+            .paths
+            .get(path_name)
+            .cloned()
+            .unwrap_or_default(),
+        _ => cap
+            .and_then(|c| c.default_paths_key.as_deref())
+            .and_then(|key| req.profile.paths.get(key))
+            .cloned()
+            .unwrap_or_default(),
+    };
+    let ctx_req = DomainContextReq {
+        run_id: req.run.run_id.clone(),
+        node_cursor: shared.node_cursor.clone(),
+        gate_id: shared.gate_id.clone(),
+        workspace_root: PathBuf::from(&req.run.workspace),
+        worktree: req.worktree.clone(),
+        admitted_scope: lens_scope,
+        target: shared.target.clone(),
+        max_bytes: lens_budget,
+        path_policy: req.path_policy.clone(),
+        baseline_ref: shared.baseline_ref.clone(),
+        candidate_tree: shared.candidate_tree.clone(),
+        candidate_object_dir: req.candidate_object_dir.clone(),
+        rejected_claim_trees: req.rejected_claim_trees.clone(),
+        reserved_task_scopes: req.reserved_task_scopes.clone(),
+        lens_globs,
+        citation_text: shared.citation_text.clone(),
+        params: params.clone(),
+    };
+    provider
+        .provide_context(qualified_lens, &ctx_req)
+        .map_err(|err| {
+            AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
+                AcddError::new(
+                    ErrorCode::DomainCapabilityUnavailable,
+                    format!("context lens '{qualified_lens}' failed: {err}"),
+                )
+            })
+        })
+}
+
 pub(super) fn apply_tier6_context_lenses(
     resp: &mut ClaimResp,
     running_bytes: &mut usize,
@@ -540,150 +629,65 @@ pub(super) fn apply_tier6_context_lenses(
     if req.gate.context.is_empty() {
         return Ok(());
     }
-    let gate_id = GateId::new(&req.gate.id)?;
-    let admitted_scope = admitted_scope_for_request(req);
     let target = req.node.task_ref.as_ref().and_then(|tref| {
         req.spec
             .as_ref()
             .and_then(|spec| spec.tasks.iter().find(|t| &t.task_ref == tref))
             .and_then(|t| t.target.clone())
     });
-    let citation_text = build_citation_text(req, target.as_deref());
-    let baseline_ref = if req.node.kind == NodeKind::Gate
-        && req.node.task_ref.is_none()
-        && !is_pre_task_root_in_profile(&req.profile, &req.node)
-    {
-        req.run
-            .target_base_commit
-            .as_ref()
-            .map(|c| c.to_string())
-            .or_else(|| req.run.target_base.clone())
-            .or_else(|| req.shard_baseline_ref.clone())
-            .or_else(|| baseline_ref_from_node_record(&req.node))
-    } else {
-        req.shard_baseline_ref
-            .clone()
-            .or_else(|| baseline_ref_from_node_record(&req.node))
-            .or_else(|| req.run.target_base_commit.as_ref().map(|c| c.to_string()))
-            .or_else(|| req.run.target_base.clone())
-    };
     let is_zero_tree = req.candidate_tree.as_str().bytes().all(|b| b == b'0');
-    let candidate_tree = (!is_zero_tree).then(|| req.candidate_tree.clone());
+    let shared = LensRunContext {
+        gate_id: GateId::new(&req.gate.id)?,
+        node_cursor: node_cursor.clone(),
+        admitted_scope: admitted_scope_for_request(req),
+        citation_text: build_citation_text(req, target.as_deref()),
+        target,
+        baseline_ref: resolve_lens_baseline_ref(req),
+        candidate_tree: (!is_zero_tree).then(|| req.candidate_tree.clone()),
+    };
 
     let optional_target_cap = req.optional_target_cap();
+    let omit = |resp: &mut ClaimResp, running_bytes: &mut usize, lens: &str| {
+        omit_context_lens(
+            resp,
+            running_bytes,
+            lens,
+            target_cap,
+            hard_cap,
+            bb_relevant_total,
+        )
+    };
     let mut budget_exhausted = false;
     for (idx, entry) in req.gate.context.iter().enumerate() {
         let qualified_lens = entry.as_str();
         if budget_exhausted {
-            omit_context_lens(
-                resp,
-                running_bytes,
-                qualified_lens,
-                target_cap,
-                hard_cap,
-                bb_relevant_total,
-            )?;
+            omit(resp, running_bytes, qualified_lens)?;
             continue;
         }
-        let key_bytes = estimate_json_bytes(qualified_lens) + 1;
-        let effective_base = resp.context_lenses.get(qualified_lens).map_or_else(
-            || {
-                let sep = if resp.context_lenses.is_empty() {
-                    CONTEXT_LENSES_OVERHEAD
-                } else {
-                    1
-                };
-                *running_bytes + key_bytes + sep
-            },
-            |old_val| *running_bytes - estimate_json_bytes(old_val),
-        );
+        let effective_base = lens_effective_base(resp, *running_bytes, qualified_lens);
         let remaining = optional_target_cap.saturating_sub(effective_base);
         if remaining == 0 {
-            if omit_context_lens(
-                resp,
-                running_bytes,
-                qualified_lens,
-                target_cap,
-                hard_cap,
-                bb_relevant_total,
-            )? {
-                budget_exhausted = true;
-            }
+            budget_exhausted = omit(resp, running_bytes, qualified_lens)?;
             continue;
         }
-
         let remaining_lenses = req.gate.context.len().saturating_sub(idx).max(1);
         let lens_budget =
             (remaining / remaining_lenses).max(remaining.min(MIN_LENS_BUDGET_BYTES / 8));
-        let ctx_ref = ContextRef::parse(qualified_lens)?;
-        let cap = provider.context_capability(&ctx_ref)?;
-        let scope_mode = cap.map(|c| c.scope_mode).unwrap_or_default();
-        let lens_scope = if scope_mode == ContextScopeMode::NodeOnly && !req.node.scope.is_empty() {
-            req.node.scope.clone()
-        } else {
-            admitted_scope.clone()
-        };
-        let lens_globs = match &ctx_ref {
-            ContextRef::Paths(path_name) => req
-                .profile
-                .paths
-                .get(path_name)
-                .cloned()
-                .unwrap_or_default(),
-            _ => cap
-                .and_then(|c| c.default_paths_key.as_deref())
-                .and_then(|key| req.profile.paths.get(key))
-                .cloned()
-                .unwrap_or_default(),
-        };
-        let ctx_req = DomainContextReq {
-            run_id: req.run.run_id.clone(),
-            node_cursor: node_cursor.clone(),
-            gate_id: gate_id.clone(),
-            workspace_root: PathBuf::from(&req.run.workspace),
-            worktree: req.worktree.clone(),
-            admitted_scope: lens_scope,
-            target: target.clone(),
-            max_bytes: lens_budget,
-            path_policy: req.path_policy.clone(),
-            baseline_ref: baseline_ref.clone(),
-            candidate_tree: candidate_tree.clone(),
-            candidate_object_dir: req.candidate_object_dir.clone(),
-            rejected_claim_trees: req.rejected_claim_trees.clone(),
-            reserved_task_scopes: req.reserved_task_scopes.clone(),
-            lens_globs,
-            citation_text: citation_text.clone(),
-            params: entry.with.clone(),
-        };
-
-        let val = provider
-            .provide_context(qualified_lens, &ctx_req)
-            .map_err(|err| {
-                AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
-                    AcddError::new(
-                        ErrorCode::DomainCapabilityUnavailable,
-                        format!("context lens '{qualified_lens}' failed: {err}"),
-                    )
-                })
-            })?;
-
+        let val = fetch_context_lens_value(
+            req,
+            provider,
+            &shared,
+            qualified_lens,
+            &entry.with,
+            lens_budget,
+        )?;
         if is_empty_items_lens(&val) && !resp.context_lenses.contains_key(qualified_lens) {
             continue;
         }
         if is_exhausted_items_lens(&val) {
-            if omit_context_lens(
-                resp,
-                running_bytes,
-                qualified_lens,
-                target_cap,
-                hard_cap,
-                bb_relevant_total,
-            )? {
-                budget_exhausted = true;
-            }
+            budget_exhausted = omit(resp, running_bytes, qualified_lens)?;
             continue;
         }
-
         let new_val_bytes = estimate_json_bytes(&val);
         let accepted = if new_val_bytes <= remaining {
             Some((val, new_val_bytes))
@@ -693,48 +697,52 @@ pub(super) fn apply_tier6_context_lenses(
         if let Some((accepted_val, accepted_bytes)) = accepted {
             resp.insert_context_lens(qualified_lens.to_owned(), accepted_val);
             *running_bytes = effective_base + accepted_bytes;
-        } else if omit_context_lens(
-            resp,
-            running_bytes,
-            qualified_lens,
-            target_cap,
-            hard_cap,
-            bb_relevant_total,
-        )? {
-            budget_exhausted = true;
+        } else {
+            budget_exhausted = omit(resp, running_bytes, qualified_lens)?;
         }
     }
-
     Ok(())
 }
+
+fn lens_effective_base(resp: &ClaimResp, running_bytes: usize, qualified_lens: &str) -> usize {
+    resp.context_lenses.get(qualified_lens).map_or_else(
+        || {
+            let sep = if resp.context_lenses.is_empty() {
+                CONTEXT_LENSES_OVERHEAD
+            } else {
+                1
+            };
+            running_bytes + estimate_json_bytes(qualified_lens) + 1 + sep
+        },
+        |old_val| running_bytes - estimate_json_bytes(old_val),
+    )
+}
+
+const CITATION_KEYS: &[&str] = &["cited_symbols", "canonical_owners", "exported_interfaces"];
 
 fn collect_slice_citations(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
-            for key in ["cited_symbols", "canonical_owners", "exported_interfaces"] {
-                if let Some(items) = map.get(key).and_then(Value::as_array) {
-                    for item in items.iter().filter_map(Value::as_str) {
-                        let trimmed = item.trim();
-                        if !trimmed.is_empty() {
-                            out.push(trimmed.to_owned());
-                        }
-                    }
-                }
+            for key in CITATION_KEYS {
+                let Some(items) = map.get(*key).and_then(Value::as_array) else {
+                    continue;
+                };
+                out.extend(
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                );
             }
             for (key, child) in map {
-                if !matches!(
-                    key.as_str(),
-                    "cited_symbols" | "canonical_owners" | "exported_interfaces"
-                ) {
+                if !CITATION_KEYS.contains(&key.as_str()) {
                     collect_slice_citations(child, out);
                 }
             }
         }
-        Value::Array(arr) => {
-            for child in arr {
-                collect_slice_citations(child, out);
-            }
-        }
+        Value::Array(arr) => arr.iter().for_each(|c| collect_slice_citations(c, out)),
         _ => {}
     }
 }
@@ -744,33 +752,34 @@ fn build_citation_text(req: &ClaimContextRequest, target: Option<&str>) -> Optio
     if let Some(slice) = req.pre_task_slice.as_ref() {
         collect_slice_citations(slice, &mut parts);
     }
-    if let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) {
-        parts.push(t.to_owned());
-    }
-    if let Some(tref) = req.node.task_ref.as_ref() {
-        parts.push(tref.as_str().to_owned());
-    }
+    parts.extend(
+        target
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    );
+    parts.extend(req.node.task_ref.as_ref().map(|t| t.as_str().to_owned()));
     if let Some(spec) = req.spec.as_ref() {
         parts.push(spec.id.clone());
-        if !spec.title.trim().is_empty() {
-            parts.push(spec.title.clone());
-        }
-        if let Some(goal) = spec.goal.as_deref().filter(|s| !s.trim().is_empty()) {
-            parts.push(goal.to_owned());
-        }
-        if !spec.acceptance_criteria.is_empty() {
-            parts.push(spec.acceptance_criteria.join("\n"));
-        }
-        if let Some(tref) = req.node.task_ref.as_ref() {
-            if let Some(task) = spec.tasks.iter().find(|t| &t.task_ref == tref) {
-                if !task.acceptance_criteria.is_empty() {
-                    parts.push(task.acceptance_criteria.join("\n"));
-                }
-            }
-        }
-        if !spec.body.trim().is_empty() {
-            parts.push(spec.body.clone());
-        }
+        parts.extend((!spec.title.trim().is_empty()).then(|| spec.title.clone()));
+        parts.extend(
+            spec.goal
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+        );
+        parts.extend(
+            (!spec.acceptance_criteria.is_empty()).then(|| spec.acceptance_criteria.join("\n")),
+        );
+        parts.extend(
+            req.node
+                .task_ref
+                .as_ref()
+                .and_then(|tref| spec.tasks.iter().find(|t| &t.task_ref == tref))
+                .filter(|task| !task.acceptance_criteria.is_empty())
+                .map(|task| task.acceptance_criteria.join("\n")),
+        );
+        parts.extend((!spec.body.trim().is_empty()).then(|| spec.body.clone()));
     }
     (!parts.is_empty()).then(|| parts.join("\n"))
 }

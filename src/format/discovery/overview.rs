@@ -203,36 +203,40 @@ fn render_overview_discovery(out: &mut String, container: &Value, scope: Option<
         }
     }
     if let Some(runs) = container.get("active_runs").filter(|v| !v.is_null()) {
-        out.push_str("\n## Discovery active runs\n\n");
-        if text_field(runs, "availability") == Some("unavailable") {
-            out.push_str(&format!(
-                "Active run inventory unavailable: {}\n",
-                text_field(runs, "cause").unwrap_or("state inventory unavailable")
-            ));
-        } else if page_items(runs).unwrap_or(&[]).is_empty() {
-            out.push_str("No active runs.\n");
-        } else {
-            for item in page_items(runs).unwrap_or(&[]) {
-                let rid = text_field(item, "run_id").unwrap_or("run");
-                let rname = text_field(item, "run_name").unwrap_or(rid);
-                let meta = format!(
-                    "`{}`; status=`{}`; workflow=`{}`; isolation=`{}`",
-                    escape_text(rid),
-                    escape_text(text_field(item, "status").unwrap_or("active")),
-                    escape_text(text_field(item, "profile_id").unwrap_or("default")),
-                    escape_text(text_field(item, "isolation").unwrap_or("worktree"))
-                );
-                match (text_field(item, "spec_path"), text_field(item, "uri")) {
-                    (Some(_), Some(u)) => {
-                        out.push_str(&format!("- [{}]({u}) ({meta})\n", escape_text(rname)))
-                    }
-                    (Some(s), None) => out.push_str(&format!(
-                        "- **{}** ({meta}; spec=`{}`)\n",
-                        escape_text(rname),
-                        escape_text(s)
-                    )),
-                    (None, _) => out.push_str(&format!("- **{}** ({meta})\n", escape_text(rname))),
+        render_discovery_active_runs(out, runs);
+    }
+}
+
+fn render_discovery_active_runs(out: &mut String, runs: &Value) {
+    out.push_str("\n## Discovery active runs\n\n");
+    if text_field(runs, "availability") == Some("unavailable") {
+        out.push_str(&format!(
+            "Active run inventory unavailable: {}\n",
+            text_field(runs, "cause").unwrap_or("state inventory unavailable")
+        ));
+    } else if page_items(runs).unwrap_or(&[]).is_empty() {
+        out.push_str("No active runs.\n");
+    } else {
+        for item in page_items(runs).unwrap_or(&[]) {
+            let rid = text_field(item, "run_id").unwrap_or("run");
+            let rname = text_field(item, "run_name").unwrap_or(rid);
+            let meta = format!(
+                "`{}`; status=`{}`; workflow=`{}`; isolation=`{}`",
+                escape_text(rid),
+                escape_text(text_field(item, "status").unwrap_or("active")),
+                escape_text(text_field(item, "profile_id").unwrap_or("default")),
+                escape_text(text_field(item, "isolation").unwrap_or("worktree"))
+            );
+            match (text_field(item, "spec_path"), text_field(item, "uri")) {
+                (Some(_), Some(u)) => {
+                    out.push_str(&format!("- [{}]({u}) ({meta})\n", escape_text(rname)))
                 }
+                (Some(s), None) => out.push_str(&format!(
+                    "- **{}** ({meta}; spec=`{}`)\n",
+                    escape_text(rname),
+                    escape_text(s)
+                )),
+                (None, _) => out.push_str(&format!("- **{}** ({meta})\n", escape_text(rname))),
             }
         }
     }
@@ -312,6 +316,10 @@ pub(super) fn render_overview(out: &mut String, value: &Value) {
         render_json_section(out, "Module topology", t);
     }
     crate::format::core::render_overview_lint_zones(out, value);
+    render_overview_metadata(out, value);
+}
+
+fn render_overview_metadata(out: &mut String, value: &Value) {
     match value.get("metadata") {
         Some(Value::Array(entries)) if entries.is_empty() => {}
         Some(Value::Array(entries)) => {
@@ -443,6 +451,14 @@ fn render_resolution_health(out: &mut String, scope: &Value) {
         ));
         return;
     };
+    render_diagnostic_reason_counts(out, counts, sep);
+}
+
+fn render_diagnostic_reason_counts(
+    out: &mut String,
+    counts: &serde_json::Map<String, Value>,
+    sep: &str,
+) {
     let reason_label = |r: &str| match r {
         "dynamic_callback" => "Dynamic callbacks",
         "unresolved_receiver_type" => "Unresolved receiver type",
@@ -466,13 +482,12 @@ fn render_resolution_health(out: &mut String, scope: &Value) {
             .sum();
         if total > 0 {
             non_ext_lines.push(format!("- {} ({reason}): {total}\n", reason_label(reason)));
-            for (status, count) in statuses {
-                let Some(n) = count.as_u64().filter(|&n| n > 0) else {
-                    continue;
-                };
-                if status != "external" {
-                    non_ext_lines.push(format!("  - Reason ({reason}, status={status}): {n}\n"));
-                }
+            for (status, n) in statuses
+                .iter()
+                .filter(|(s, _)| s.as_str() != "external")
+                .filter_map(|(s, c)| c.as_u64().filter(|&n| n > 0).map(|n| (s, n)))
+            {
+                non_ext_lines.push(format!("  - Reason ({reason}, status={status}): {n}\n"));
             }
         }
         if let Some(n) = statuses
@@ -521,50 +536,7 @@ fn render_manifest_components(out: &mut String, page: &Value, scope: Option<&str
         );
     }
     for c in items {
-        let unit = text_field(c, "unit").unwrap_or("package");
-        let name = text_field(c, "name").unwrap_or(if unit == "workspace" {
-            "workspace"
-        } else {
-            "unnamed component"
-        });
-        out.push_str(&format!(
-            "- **{}** (`{}`, {unit})",
-            escape_text(name),
-            text_field(c, "ecosystem").unwrap_or("unknown ecosystem")
-        ));
-        if let Some(ws) = text_field(c, "workspace").filter(|w| *w != "primary") {
-            out.push_str(&format!(" · workspace `{}`", escape_text(ws)));
-        }
-        if let Some(d) = text_field(c, "description") {
-            out.push_str(&format!(": {}", escape_text(d)));
-        }
-        if let Some(r) = text_field(c, "root").filter(|r| !r.is_empty()) {
-            match text_field(c, "root_uri") {
-                Some(u) => out.push_str(&format!(" — [root `{}`]({u})", escape_text(r))),
-                None => out.push_str(&format!(" — root `{}`", escape_text(r))),
-            }
-        }
-        if let (Some(p), Some(u)) = (
-            text_field(c, "manifest_path"),
-            text_field(c, "manifest_uri"),
-        ) {
-            out.push_str(&format!(" · [manifest `{}`]({u})", escape_text(p)));
-        }
-        let members: Vec<String> = c
-            .get("workspace_members")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(escape_text)
-            .collect();
-        if !members.is_empty() {
-            out.push_str(&format!(
-                " · declared workspace members: {}",
-                members.join(", ")
-            ));
-        }
-        out.push('\n');
+        render_manifest_component_item(out, c);
     }
     for d in strings(&page["diagnostics"]) {
         out.push_str(&format!("- Manifest diagnostic: {}\n", escape_text(&d)));
@@ -612,4 +584,51 @@ fn render_manifest_components(out: &mut String, page: &Value, scope: Option<&str
         ));
     }
     render_page_continuation(out, page, "manifest components", scope);
+}
+
+fn render_manifest_component_item(out: &mut String, c: &Value) {
+    let unit = text_field(c, "unit").unwrap_or("package");
+    let name = text_field(c, "name").unwrap_or(if unit == "workspace" {
+        "workspace"
+    } else {
+        "unnamed component"
+    });
+    out.push_str(&format!(
+        "- **{}** (`{}`, {unit})",
+        escape_text(name),
+        text_field(c, "ecosystem").unwrap_or("unknown ecosystem")
+    ));
+    if let Some(ws) = text_field(c, "workspace").filter(|w| *w != "primary") {
+        out.push_str(&format!(" · workspace `{}`", escape_text(ws)));
+    }
+    if let Some(d) = text_field(c, "description") {
+        out.push_str(&format!(": {}", escape_text(d)));
+    }
+    if let Some(r) = text_field(c, "root").filter(|r| !r.is_empty()) {
+        match text_field(c, "root_uri") {
+            Some(u) => out.push_str(&format!(" — [root `{}`]({u})", escape_text(r))),
+            None => out.push_str(&format!(" — root `{}`", escape_text(r))),
+        }
+    }
+    if let (Some(p), Some(u)) = (
+        text_field(c, "manifest_path"),
+        text_field(c, "manifest_uri"),
+    ) {
+        out.push_str(&format!(" · [manifest `{}`]({u})", escape_text(p)));
+    }
+    let members: Vec<String> = c
+        .get("workspace_members")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(escape_text)
+        .collect();
+    if !members.is_empty() {
+        out.push_str(&format!(
+            " · declared workspace members: {}",
+            members.join(", ")
+        ));
+    }
+    out.push('\n');
 }

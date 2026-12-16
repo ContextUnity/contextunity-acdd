@@ -304,6 +304,55 @@ impl TemplateDocument<'_, '_> {
             .then(|| (component.to_owned(), slot.to_owned()))
     }
 
+    fn record_component_tag_reference(&mut self, tag: &str, start: Syntax<'_>, owner: &str) {
+        if !tag.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) && !tag.contains('-') {
+            return;
+        }
+        let tag_node = start.named_child(0).unwrap();
+        let point = tag_node.start_position();
+        let imported_or_registered = self.components.contains_key(tag);
+        let component = self
+            .components
+            .get(tag)
+            .map_or(tag, String::as_str)
+            .to_owned();
+        self.facts.push_reference(Reference {
+            source: owner.to_owned(),
+            expression: component,
+            kind: "references".into(),
+            line: point.row + 1,
+            column: point.column,
+            alias: None,
+            module: None,
+            dynamic: false,
+            receiver_hint: self
+                .component_origins
+                .get(tag)
+                .map(|origin| ReceiverHint::ConfiguredReference {
+                    origin: origin.clone(),
+                })
+                .or_else(|| (!imported_or_registered).then_some(ReceiverHint::VueComponentTag)),
+        });
+    }
+
+    fn visit_directive_attributes(&mut self, attrs: &[(Syntax<'_>, Syntax<'_>)], owner: &str) {
+        let source = self.source;
+        for (name, value) in attrs {
+            let name = text(*name, source);
+            if name == "v-for"
+                || name == "v-slot"
+                || name.starts_with("v-slot:")
+                || name.starts_with('#')
+            {
+                continue;
+            }
+            let event = name.starts_with('@') || name.starts_with("v-on:");
+            if event || name.starts_with(':') || name.starts_with("v-") {
+                self.expression_facts(text(*value, source), value.start_byte(), owner, event);
+            }
+        }
+    }
+
     fn visit_element(&mut self, node: Syntax<'_>, parent: &str, parent_component: Option<&str>) {
         let source = self.source;
         let Some(start) = (if node.kind() == "self_closing_tag" {
@@ -358,50 +407,9 @@ impl TemplateDocument<'_, '_> {
         };
         let child_component = tag.and_then(|tag| self.components.get(tag)).cloned();
         if let Some(tag) = tag {
-            let tag_node = start.named_child(0).unwrap();
-            if tag.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) || tag.contains('-') {
-                let point = tag_node.start_position();
-                let imported_or_registered = self.components.contains_key(tag);
-                let component = self
-                    .components
-                    .get(tag)
-                    .map_or(tag, String::as_str)
-                    .to_owned();
-                self.facts.push_reference(Reference {
-                    source: owner.clone(),
-                    expression: component,
-                    kind: "references".into(),
-                    line: point.row + 1,
-                    column: point.column,
-                    alias: None,
-                    module: None,
-                    dynamic: false,
-                    receiver_hint: self
-                        .component_origins
-                        .get(tag)
-                        .map(|origin| ReceiverHint::ConfiguredReference {
-                            origin: origin.clone(),
-                        })
-                        .or_else(|| {
-                            (!imported_or_registered).then_some(ReceiverHint::VueComponentTag)
-                        }),
-                });
-            }
+            self.record_component_tag_reference(tag, start, &owner);
         }
-        for (name, value) in attrs {
-            let name = text(name, source);
-            if name == "v-for"
-                || name == "v-slot"
-                || name.starts_with("v-slot:")
-                || name.starts_with('#')
-            {
-                continue;
-            }
-            let event = name.starts_with('@') || name.starts_with("v-on:");
-            if event || name.starts_with(':') || name.starts_with("v-") {
-                self.expression_facts(text(value, source), value.start_byte(), &owner, event);
-            }
-        }
+        self.visit_directive_attributes(&attrs, &owner);
         let mut content_offset = start.end_byte();
         for child in node.named_children(&mut node.walk()) {
             if child == start {
@@ -446,6 +454,37 @@ impl TemplateDocument<'_, '_> {
                 false,
             );
             offset = begin + close + 2;
+        }
+    }
+
+    fn visit_expression_node(&mut self, node: Syntax<'_>, child_owner: &str, bare_handler: bool) {
+        let source = self.source;
+        let ctx = SyntaxContext::new(node, source, child_owner, 0, &LanguageFileState::None);
+        typescript::JAVASCRIPT.extract_calls(&ctx, self.facts);
+        let is_callee = node.parent().is_some_and(|p| {
+            p.kind() == "call_expression" && p.child_by_field_name("function") == Some(node)
+        });
+        let kind = if bare_handler { "calls" } else { "references" };
+        if node.kind() == "member_expression" {
+            if !is_callee {
+                reference(node, source, child_owner, kind, self.facts);
+            }
+            return;
+        }
+        if !matches!(node.kind(), "identifier" | "shorthand_property_identifier") {
+            return;
+        }
+        let handler_member = bare_handler
+            && node
+                .parent()
+                .is_some_and(|p| p.kind() == "member_expression");
+        let parameter = node.parent().is_some_and(|p| {
+            matches!(p.kind(), "formal_parameters" | "arrow_function")
+                && (p.child_by_field_name("parameter") == Some(node)
+                    || p.kind() == "formal_parameters")
+        });
+        if !is_callee && !handler_member && !parameter && text(node, source) != "$event" {
+            reference(node, source, child_owner, kind, self.facts);
         }
     }
 
@@ -497,46 +536,26 @@ impl TemplateDocument<'_, '_> {
                 scope_owners.push(new_owner);
             }
             let child_owner = scope_owners[owner_idx].as_str();
-            let ctx = SyntaxContext::new(node, source, child_owner, 0, &LanguageFileState::None);
-            typescript::JAVASCRIPT.extract_calls(&ctx, self.facts);
-            if node.kind() == "member_expression"
-                && !node.parent().is_some_and(|p| {
-                    p.kind() == "call_expression" && p.child_by_field_name("function") == Some(node)
-                })
-            {
-                reference(
-                    node,
-                    source,
-                    child_owner,
-                    if bare_handler { "calls" } else { "references" },
-                    self.facts,
-                );
-            } else if matches!(node.kind(), "identifier" | "shorthand_property_identifier") {
-                let callee = node.parent().is_some_and(|p| {
-                    p.kind() == "call_expression" && p.child_by_field_name("function") == Some(node)
-                });
-                let handler_member = bare_handler
-                    && node
-                        .parent()
-                        .is_some_and(|p| p.kind() == "member_expression");
-                let parameter = node.parent().is_some_and(|p| {
-                    matches!(p.kind(), "formal_parameters" | "arrow_function")
-                        && (p.child_by_field_name("parameter") == Some(node)
-                            || p.kind() == "formal_parameters")
-                });
-                if !callee && !handler_member && !parameter && text(node, source) != "$event" {
-                    reference(
-                        node,
-                        source,
-                        child_owner,
-                        if bare_handler { "calls" } else { "references" },
-                        self.facts,
-                    );
-                }
-            }
+            self.visit_expression_node(node, child_owner, bare_handler);
             owner_stack.push(owner_idx);
         });
     }
+}
+
+fn match_v_for_separator(bytes: &[u8], idx: usize) -> Option<usize> {
+    let mut kw_start = idx;
+    while kw_start < bytes.len() && bytes[kw_start].is_ascii_whitespace() {
+        kw_start += 1;
+    }
+    for kw in [b"in", b"of"] {
+        let kw_end = kw_start + kw.len();
+        if bytes.get(kw_start..kw_end) == Some(kw)
+            && bytes.get(kw_end).is_some_and(u8::is_ascii_whitespace)
+        {
+            return Some(kw_end);
+        }
+    }
+    None
 }
 
 fn split_v_for(expression: &str) -> Option<(&str, &str)> {
@@ -568,19 +587,8 @@ fn split_v_for(expression: &str) -> Option<(&str, &str)> {
             b'[' => bracket += 1,
             b']' => bracket = bracket.saturating_sub(1),
             _ if paren == 0 && brace == 0 && bracket == 0 && byte.is_ascii_whitespace() => {
-                let mut kw_start = idx;
-                while kw_start < bytes.len() && bytes[kw_start].is_ascii_whitespace() {
-                    kw_start += 1;
-                }
-                for kw in [b"in", b"of"] {
-                    let kw_end = kw_start + kw.len();
-                    if bytes.get(kw_start..kw_end) == Some(kw)
-                        && bytes.get(kw_end).is_some_and(u8::is_ascii_whitespace)
-                    {
-                        let left = &expression[..idx];
-                        let right = &expression[kw_end..];
-                        return Some((left, right));
-                    }
+                if let Some(kw_end) = match_v_for_separator(bytes, idx) {
+                    return Some((&expression[..idx], &expression[kw_end..]));
                 }
             }
             _ => {}

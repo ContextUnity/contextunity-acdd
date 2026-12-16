@@ -16,87 +16,12 @@ pub(super) fn validate_linked_workspace_target(
         return Err(format!("linked workspace '{lw_name}' has an empty path"));
     }
     let raw_path = Path::new(raw_path_str);
-    let mut abs_target = if raw_path.is_absolute() {
-        crate::fs::normalize_path(raw_path)
+    let abs_target = if raw_path.is_relative() && safe_relative(raw_path) {
+        resolve_safe_relative_target(canonical_root, lw_name, raw_path_str, raw_path)?
     } else {
-        crate::fs::normalize_path(&canonical_root.join(raw_path))
+        resolve_external_target(canonical_root, lw_name, raw_path_str, raw_path)?
     };
-
-    if raw_path.is_relative() && safe_relative(raw_path) {
-        let mut cursor = canonical_root.to_path_buf();
-        for comp in raw_path.components() {
-            let name = match comp {
-                std::path::Component::CurDir => continue,
-                std::path::Component::Normal(n) => n,
-                _ => {
-                    return Err(format!(
-                        "linked workspace '{lw_name}' path '{raw_path_str}' is invalid"
-                    ));
-                }
-            };
-            cursor.push(name);
-            match fs::symlink_metadata(&cursor) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(format!(
-                        "linked workspace '{lw_name}' path '{raw_path_str}' traverses or targets a symlink"
-                    ));
-                }
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(format!(
-                        "linked workspace '{lw_name}' path '{raw_path_str}' does not exist"
-                    ));
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
-                    ));
-                }
-            }
-        }
-        abs_target = cursor;
-    } else {
-        if !abs_target.is_absolute() {
-            if let Ok(cwd) = std::env::current_dir() {
-                abs_target = crate::fs::normalize_path(&cwd.join(abs_target));
-            }
-        }
-        if let Err(err) = crate::fs::check_ancestors_no_symlinks_abs(&abs_target) {
-            return Err(format!(
-                "linked workspace '{lw_name}' path '{raw_path_str}' traverses a symlink: {err}"
-            ));
-        }
-    }
-
-    let target_meta = if raw_path.is_absolute() {
-        fs::metadata(&abs_target)
-    } else {
-        fs::symlink_metadata(&abs_target)
-    };
-    match target_meta {
-        Ok(meta) => {
-            if raw_path.is_relative() && meta.file_type().is_symlink() {
-                return Err(format!(
-                    "linked workspace '{lw_name}' path '{raw_path_str}' must not be a symlink"
-                ));
-            }
-            if !meta.is_dir() {
-                return Err(format!(
-                    "linked workspace '{lw_name}' path '{raw_path_str}' is not a directory"
-                ));
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!(
-                "linked workspace '{lw_name}' path '{raw_path_str}' does not exist"
-            ));
-        }
-        Err(err) => {
-            return Err(format!(
-                "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
-            ));
-        }
-    }
+    verify_linked_workspace_dir(&abs_target, raw_path.is_absolute(), lw_name, raw_path_str)?;
 
     let canonical_ws = abs_target.canonicalize().map_err(|err| {
         format!("failed to canonicalize linked workspace '{lw_name}' path '{raw_path_str}': {err}")
@@ -110,6 +35,96 @@ pub(super) fn validate_linked_workspace_target(
         ));
     }
     Ok(canonical_ws)
+}
+
+fn resolve_safe_relative_target(
+    canonical_root: &Path,
+    lw_name: &str,
+    raw_path_str: &str,
+    raw_path: &Path,
+) -> std::result::Result<PathBuf, String> {
+    let mut cursor = canonical_root.to_path_buf();
+    for comp in raw_path.components() {
+        let name = match comp {
+            std::path::Component::CurDir => continue,
+            std::path::Component::Normal(n) => n,
+            _ => {
+                return Err(format!(
+                    "linked workspace '{lw_name}' path '{raw_path_str}' is invalid"
+                ));
+            }
+        };
+        cursor.push(name);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "linked workspace '{lw_name}' path '{raw_path_str}' traverses or targets a symlink"
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "linked workspace '{lw_name}' path '{raw_path_str}' does not exist"
+                ));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
+                ));
+            }
+        }
+    }
+    Ok(cursor)
+}
+
+fn resolve_external_target(
+    canonical_root: &Path,
+    lw_name: &str,
+    raw_path_str: &str,
+    raw_path: &Path,
+) -> std::result::Result<PathBuf, String> {
+    let mut abs_target = if raw_path.is_absolute() {
+        crate::fs::normalize_path(raw_path)
+    } else {
+        crate::fs::normalize_path(&canonical_root.join(raw_path))
+    };
+    if !abs_target.is_absolute() {
+        if let Ok(cwd) = std::env::current_dir() {
+            abs_target = crate::fs::normalize_path(&cwd.join(abs_target));
+        }
+    }
+    crate::fs::check_ancestors_no_symlinks_abs(&abs_target).map_err(|err| {
+        format!("linked workspace '{lw_name}' path '{raw_path_str}' traverses a symlink: {err}")
+    })?;
+    Ok(abs_target)
+}
+
+fn verify_linked_workspace_dir(
+    abs_target: &Path,
+    is_absolute: bool,
+    lw_name: &str,
+    raw_path_str: &str,
+) -> std::result::Result<(), String> {
+    let target_meta = if is_absolute {
+        fs::metadata(abs_target)
+    } else {
+        fs::symlink_metadata(abs_target)
+    };
+    match target_meta {
+        Ok(meta) if !is_absolute && meta.file_type().is_symlink() => Err(format!(
+            "linked workspace '{lw_name}' path '{raw_path_str}' must not be a symlink"
+        )),
+        Ok(meta) if !meta.is_dir() => Err(format!(
+            "linked workspace '{lw_name}' path '{raw_path_str}' is not a directory"
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "linked workspace '{lw_name}' path '{raw_path_str}' does not exist"
+        )),
+        Err(err) => Err(format!(
+            "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
+        )),
+    }
 }
 
 /// Collect canonicalized, root-confined directories for a linked workspace's `roots` and `docs`.

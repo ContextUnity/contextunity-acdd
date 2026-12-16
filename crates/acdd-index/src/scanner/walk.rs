@@ -132,6 +132,62 @@ impl<F> CandidateWalker<'_, F>
 where
     F: FnMut(PathBuf, String) -> std::io::Result<()>,
 {
+    fn process_root_entry(
+        &mut self,
+        item: ignore::DirEntry,
+        ignored_names: &BTreeSet<String>,
+        base: &Path,
+        rel_prefix: &str,
+        configuration_paths: Option<&BTreeSet<PathBuf>>,
+        enabled: (bool, bool),
+    ) -> std::io::Result<()> {
+        let (code_enabled, docs_enabled) = enabled;
+        if item.path_is_symlink()
+            || ignored_names.contains(&item.file_name().to_string_lossy().to_string())
+            || !item.file_type().is_some_and(|kind| kind.is_file())
+        {
+            return Ok(());
+        }
+        let full = item.into_path();
+        if configuration_paths.is_some_and(|paths| paths.contains(&full)) {
+            return Ok(());
+        }
+        let filename = full
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let is_manifest = code_enabled
+            && crate::languages::dependency_registry::is_dependency_manifest_filename(filename);
+        let file_language = self.include_sources.then(|| language(&full)).flatten();
+        let is_doc = file_language.is_some_and(|(_, is_doc)| is_doc);
+        let is_source =
+            file_language.is_some() && ((is_doc && docs_enabled) || (!is_doc && code_enabled));
+        if !is_manifest && !is_source {
+            return Ok(());
+        }
+        let Ok(relative) = full.strip_prefix(base) else {
+            return Ok(());
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if !is_doc && is_spec_collection_path(&relative, self.adapter) {
+            return Ok(());
+        }
+        if is_manifest {
+            self.dependency_manifests.insert(full.clone());
+        }
+        if is_source {
+            visit_candidate(
+                &mut self.candidate_count,
+                &mut self.seen_rel_paths,
+                full,
+                format!("{rel_prefix}{relative}"),
+                self.adapter.limits.max_files,
+                &mut self.visit,
+            )?;
+        }
+        Ok(())
+    }
+
     fn walk_roots(
         &mut self,
         roots: &[PathBuf],
@@ -140,8 +196,10 @@ where
         rel_prefix: &str,
         configuration_paths: Option<&BTreeSet<PathBuf>>,
     ) -> std::io::Result<()> {
-        let code_enabled = self.adapter.modules.is_enabled("code");
-        let docs_enabled = self.adapter.modules.is_enabled("docs");
+        let enabled = (
+            self.adapter.modules.is_enabled("code"),
+            self.adapter.modules.is_enabled("docs"),
+        );
         for source_root in roots {
             if !source_root.exists() {
                 continue;
@@ -150,51 +208,14 @@ where
                 walk_non_symlinked(source_root, ignored_names, self.watch, base, rel_prefix)
             {
                 let item = result.map_err(|e| error(e.to_string()))?;
-                if item.path_is_symlink()
-                    || ignored_names.contains(&item.file_name().to_string_lossy().to_string())
-                    || !item.file_type().is_some_and(|kind| kind.is_file())
-                {
-                    continue;
-                }
-                let full = item.into_path();
-                if configuration_paths.is_some_and(|paths| paths.contains(&full)) {
-                    continue;
-                }
-                let filename = full
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default();
-                let is_manifest = code_enabled
-                    && crate::languages::dependency_registry::is_dependency_manifest_filename(
-                        filename,
-                    );
-                let file_language = self.include_sources.then(|| language(&full)).flatten();
-                let is_doc = file_language.is_some_and(|(_, is_doc)| is_doc);
-                let is_source = file_language.is_some()
-                    && ((is_doc && docs_enabled) || (!is_doc && code_enabled));
-                if !is_manifest && !is_source {
-                    continue;
-                }
-                let Ok(relative) = full.strip_prefix(base) else {
-                    continue;
-                };
-                let relative = relative.to_string_lossy().replace('\\', "/");
-                if !is_doc && is_spec_collection_path(&relative, self.adapter) {
-                    continue;
-                }
-                if is_manifest {
-                    self.dependency_manifests.insert(full.clone());
-                }
-                if is_source {
-                    visit_candidate(
-                        &mut self.candidate_count,
-                        &mut self.seen_rel_paths,
-                        full,
-                        format!("{rel_prefix}{relative}"),
-                        self.adapter.limits.max_files,
-                        &mut self.visit,
-                    )?;
-                }
+                self.process_root_entry(
+                    item,
+                    ignored_names,
+                    base,
+                    rel_prefix,
+                    configuration_paths,
+                    enabled,
+                )?;
             }
         }
         Ok(())
@@ -369,12 +390,11 @@ fn visit_candidate(
     Ok(())
 }
 
-fn collect_source_root_manifests(
+fn collect_ancestor_directories(
     workspace_root: &Path,
     source_roots: &[PathBuf],
     ignored_names: &BTreeSet<String>,
-    output: &mut BTreeSet<PathBuf>,
-) -> std::io::Result<()> {
+) -> std::io::Result<BTreeSet<PathBuf>> {
     let mut directories = BTreeSet::new();
     for source_root in source_roots {
         let mut directory = source_root.parent();
@@ -397,6 +417,16 @@ fn collect_source_root_manifests(
             directory = path.parent();
         }
     }
+    Ok(directories)
+}
+
+fn collect_source_root_manifests(
+    workspace_root: &Path,
+    source_roots: &[PathBuf],
+    ignored_names: &BTreeSet<String>,
+    output: &mut BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    let directories = collect_ancestor_directories(workspace_root, source_roots, ignored_names)?;
     for directory in directories {
         let Ok(entries) = fs::read_dir(&directory) else {
             continue;
@@ -427,6 +457,45 @@ fn collect_source_root_manifests(
     Ok(())
 }
 
+fn try_push_gitignore(
+    matchers: &mut Vec<(PathBuf, ignore::gitignore::Gitignore)>,
+    canonical_root: &Path,
+    rel_gi: &Path,
+    prefix: PathBuf,
+) {
+    let Ok(content) = acdd_core::fs::read_confined_regular_utf8(canonical_root, rel_gi) else {
+        return;
+    };
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(canonical_root.join(&prefix));
+    for line in content.lines() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "git skips malformed ignore patterns; the walker matches that behavior"
+        )]
+        let _ = builder.add_line(None, line);
+    }
+    if let Ok(gi) = builder.build() {
+        matchers.push((prefix, gi));
+    }
+}
+
+fn eval_gitignore_matchers(
+    matchers: &[(PathBuf, ignore::gitignore::Gitignore)],
+    target: &Path,
+    is_dir: bool,
+) -> bool {
+    let mut state = false;
+    for (prefix, gi) in matchers {
+        let match_rel = target.strip_prefix(prefix).unwrap_or(target);
+        match gi.matched_path_or_any_parents(match_rel, is_dir) {
+            ignore::Match::Ignore(_) => state = true,
+            ignore::Match::Whitelist(_) => state = false,
+            ignore::Match::None => {}
+        }
+    }
+    state
+}
+
 /// Returns `true` when `rel_path` is excluded by workspace ignore policy:
 /// `ignored_names` (defaulting to `DEFAULT_IGNORED_NAMES`), confined ancestor
 /// `.gitignore` / `.git/info/exclude` rules, or `is_spec_collection_path` for code files.
@@ -444,50 +513,25 @@ pub fn is_rel_path_ignored(
         }
     };
     let rel = Path::new(rel_path);
-    for component in rel.components() {
-        if let std::path::Component::Normal(os) = component {
-            let s = os.to_string_lossy();
-            if active.ignored_names.contains(s.as_ref()) {
-                return true;
-            }
-        }
+    if rel.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(os) if active.ignored_names.contains(os.to_string_lossy().as_ref())
+        )
+    }) {
+        return true;
     }
     let is_doc = matches!(rel.extension().and_then(|e| e.to_str()), Some("md" | "mdx"));
     if !is_doc && is_spec_collection_path(rel_path, active) {
         return true;
     }
-    let mut matchers: Vec<(PathBuf, ignore::gitignore::Gitignore)> = Vec::new();
-    let load_gi = |dir_abs: &Path, content: &str| {
-        let mut builder = ignore::gitignore::GitignoreBuilder::new(dir_abs);
-        for line in content.lines() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "git skips malformed ignore patterns; the walker matches that behavior"
-            )]
-            let _ = builder.add_line(None, line);
-        }
-        builder.build().ok()
-    };
-    let eval_matchers =
-        |ms: &[(PathBuf, ignore::gitignore::Gitignore)], target: &Path, is_dir: bool| {
-            let mut state = false;
-            for (prefix, gi) in ms {
-                let match_rel = target.strip_prefix(prefix).unwrap_or(target);
-                match gi.matched_path_or_any_parents(match_rel, is_dir) {
-                    ignore::Match::Ignore(_) => state = true,
-                    ignore::Match::Whitelist(_) => state = false,
-                    ignore::Match::None => {}
-                }
-            }
-            state
-        };
-    if let Ok(content) =
-        acdd_core::fs::read_confined_regular_utf8(canonical_root, Path::new(".git/info/exclude"))
-    {
-        if let Some(gi) = load_gi(canonical_root, &content) {
-            matchers.push((PathBuf::new(), gi));
-        }
-    }
+    let mut matchers = Vec::new();
+    try_push_gitignore(
+        &mut matchers,
+        canonical_root,
+        Path::new(".git/info/exclude"),
+        PathBuf::new(),
+    );
     let mut ancestor = PathBuf::new();
     let parent_components: Vec<_> = rel
         .parent()
@@ -496,7 +540,7 @@ pub fn is_rel_path_ignored(
     for depth in 0..=parent_components.len() {
         if depth > 0 {
             ancestor.push(parent_components[depth - 1].as_os_str());
-            if eval_matchers(&matchers, &ancestor, true) {
+            if eval_gitignore_matchers(&matchers, &ancestor, true) {
                 return true;
             }
         }
@@ -505,12 +549,7 @@ pub fn is_rel_path_ignored(
         } else {
             ancestor.join(".gitignore")
         };
-        if let Ok(content) = acdd_core::fs::read_confined_regular_utf8(canonical_root, &gi_rel) {
-            let dir_abs = canonical_root.join(&ancestor);
-            if let Some(gi) = load_gi(&dir_abs, &content) {
-                matchers.push((ancestor.clone(), gi));
-            }
-        }
+        try_push_gitignore(&mut matchers, canonical_root, &gi_rel, ancestor.clone());
     }
-    eval_matchers(&matchers, rel, false)
+    eval_gitignore_matchers(&matchers, rel, false)
 }

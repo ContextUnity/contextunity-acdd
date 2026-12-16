@@ -296,27 +296,16 @@ impl RouteContext {
         let is_call = matches!(node.kind(), "call" | "call_expression");
         let is_class = matches!(node.kind(), "class_definition" | "class_declaration");
         for (rule, bindings) in &mut self.providers {
-            if let Some((name, value, binding)) = &assignment {
-                let track_writes = track_bare_writes || name.contains('.');
-                let prefix = match rule {
-                    RoutePrefixRule::Constructor { callee, keyword } => {
-                        router_prefix(*value, source, callee, keyword)
-                    }
-                    _ => None,
-                };
-                if let Some(binding) = (track_writes || prefix.is_some())
-                    .then(|| binding.get_or_init(|| receiver_binding(&self.lexical, node, name)))
-                    .and_then(Option::as_ref)
-                {
-                    if track_writes {
-                        *bindings.writes.entry(binding.clone()).or_default() += 1;
-                    }
-                    if let Some(prefix) = prefix {
-                        bindings
-                            .routers
-                            .insert(binding.clone(), prefix.map(str::to_owned));
-                    }
-                }
+            if let Some(assignment) = &assignment {
+                Self::observe_assignment(
+                    &self.lexical,
+                    rule,
+                    bindings,
+                    node,
+                    source,
+                    assignment,
+                    track_bare_writes,
+                );
             }
             match rule {
                 RoutePrefixRule::Attachment {
@@ -351,6 +340,43 @@ impl RouteContext {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn observe_assignment(
+        lexical: &LexicalBindings,
+        rule: &RoutePrefixRule,
+        bindings: &mut PrefixBindings,
+        node: Syntax<'_>,
+        source: &str,
+        assignment: &(
+            &str,
+            Syntax<'_>,
+            std::cell::OnceCell<Option<ReceiverBinding>>,
+        ),
+        track_bare_writes: bool,
+    ) {
+        let (name, value, binding) = assignment;
+        let track_writes = track_bare_writes || name.contains('.');
+        let prefix = match rule {
+            RoutePrefixRule::Constructor { callee, keyword } => {
+                router_prefix(*value, source, callee, keyword)
+            }
+            _ => None,
+        };
+        let Some(binding) = (track_writes || prefix.is_some())
+            .then(|| binding.get_or_init(|| receiver_binding(lexical, node, name)))
+            .and_then(Option::as_ref)
+        else {
+            return;
+        };
+        if track_writes {
+            *bindings.writes.entry(binding.clone()).or_default() += 1;
+        }
+        if let Some(prefix) = prefix {
+            bindings
+                .routers
+                .insert(binding.clone(), prefix.map(str::to_owned));
         }
     }
 

@@ -728,6 +728,42 @@ fn read_non_snippet_value(
     Ok((val, !single_file))
 }
 
+fn attach_codemap_and_scope(
+    env: &ReadEnv<'_>,
+    mode: ReadMode,
+    path: &str,
+    value: &mut Value,
+) -> Result<()> {
+    let preloaded_gov = env.preloaded.and_then(|p| p.gov.as_ref());
+    if let Some(conn) = env
+        .conn
+        .filter(|_| env.adapter.modules.is_enabled("codemap"))
+    {
+        let pulse =
+            shields::graph_signals(conn, path, value.get("node"), env.adapter, env.preloaded)?;
+        if pulse.as_object().is_some_and(|map| !map.is_empty()) {
+            value["graph_pulse"] = pulse;
+        }
+        let outline_gov = preloaded_gov.filter(|_| mode == ReadMode::Outline);
+        if let Some(summary) = outline_gov.and_then(|gov| gov.cached_summary(path)) {
+            value["governance"] = serde_json::to_value(summary)?;
+        }
+    }
+    if let Some(ctx) = env.node_ctx {
+        let root_unscoped = [String::from("**")];
+        let scope = if ctx.admitted_scope.is_empty() && ctx.is_root_gate {
+            &root_unscoped[..]
+        } else {
+            &ctx.admitted_scope[..]
+        };
+        let allowed = ctx
+            .path_policy
+            .is_agent_writable(path, scope, &ctx.protected_paths);
+        value["in_write_scope"] = json!(if allowed { "ALLOWED" } else { "OUT_OF_SCOPE" });
+    }
+    Ok(())
+}
+
 fn acdd_read_single(
     env: &ReadEnv<'_>,
     request: &ReadRequest,
@@ -770,28 +806,7 @@ fn acdd_read_single(
         .unwrap_or("")
         .to_owned();
     let preloaded_gov = preloaded.and_then(|p| p.gov.as_ref());
-    if let Some(conn) = conn.filter(|_| adapter.modules.is_enabled("codemap")) {
-        let pulse = shields::graph_signals(conn, &path, value.get("node"), adapter, preloaded)?;
-        if pulse.as_object().is_some_and(|map| !map.is_empty()) {
-            value["graph_pulse"] = pulse;
-        }
-        let outline_gov = preloaded_gov.filter(|_| mode == ReadMode::Outline);
-        if let Some(summary) = outline_gov.and_then(|gov| gov.cached_summary(&path)) {
-            value["governance"] = serde_json::to_value(summary)?;
-        }
-    }
-    if let Some(ctx) = node_ctx {
-        let root_unscoped = [String::from("**")];
-        let scope = if ctx.admitted_scope.is_empty() && ctx.is_root_gate {
-            &root_unscoped[..]
-        } else {
-            &ctx.admitted_scope[..]
-        };
-        let allowed = ctx
-            .path_policy
-            .is_agent_writable(&path, scope, &ctx.protected_paths);
-        value["in_write_scope"] = json!(if allowed { "ALLOWED" } else { "OUT_OF_SCOPE" });
-    }
+    attach_codemap_and_scope(env, mode, &path, &mut value)?;
     let footer_hint = match (mode, conn, request.start_line) {
         (ReadMode::Lines, Some(conn), Some(start_line)) => {
             enclosing_symbol_footer(conn, preloaded, &path, start_line, request.line_count)?
@@ -963,6 +978,85 @@ fn compute_file_delta(
     Ok(diff)
 }
 
+fn collect_codemap_hints(path: &str, value: &Value, calls: &mut Vec<(&str, String)>) {
+    let sel = json!(value["node"]["id"].as_str().unwrap_or(path));
+    let signals = &value["graph_pulse"];
+    if signals["edges"].as_u64().unwrap_or(0) > 0 {
+        calls.push((
+            "code_map_explain",
+            format!("code_map_explain(selector: {sel})"),
+        ));
+        calls.push((
+            "code_map_impact",
+            format!("code_map_impact(selector: {sel})"),
+        ));
+    }
+    if signals["covering_tests"].as_u64().unwrap_or(0) > 0 {
+        calls.push((
+            "code_map_query",
+            format!("code_map_query(operation: \"tests\", selector: {sel})"),
+        ));
+    }
+    if value["node"]["id"].is_string() && signals["implementations"].as_u64().unwrap_or(0) > 0 {
+        calls.push((
+            "code_map_query",
+            format!("code_map_query(operation: \"implementations\", selector: {sel})"),
+        ));
+    }
+}
+
+fn collect_doc_hints(
+    conn: &CodeMapReader,
+    preloaded: Option<&shields::PreloadedReadData>,
+    path: &str,
+    value: &Value,
+    calls: &mut Vec<(&str, String)>,
+) -> Result<()> {
+    let id = value["node"]["id"].as_str().unwrap_or("");
+    let section = match preloaded {
+        Some(pre) if !id.is_empty() => pre.id_doc_hints.get(id).cloned().flatten(),
+        Some(pre) => pre.doc_hints.get(path).cloned().flatten(),
+        None => doc_hint_for_path_or_id(conn, path, id)?,
+    };
+    if let Some((doc_path, section)) = section {
+        let (dp, sec) = (json!(doc_path), json!(section));
+        calls.push(("get_doc", format!("get_doc(path: {dp}, section: {sec})")));
+        calls.push((
+            "acdd_search",
+            format!("acdd_search(query: {sec}, path: {dp}, scope: \"docs\")"),
+        ));
+    }
+    Ok(())
+}
+
+fn collect_node_context_hints(
+    ctx: &ActiveNodeContext,
+    path: &str,
+    out_of_scope: bool,
+    calls: &mut Vec<(&str, String)>,
+) {
+    let (run, node) = (json!(ctx.run_id.as_str()), json!(ctx.node_cursor));
+    if out_of_scope {
+        calls.push((
+            "acdd_state",
+            format!(
+                "acdd_state(action: \"extend_scope\", run: {run}, node: {node}, paths: [{}])",
+                json!(path)
+            ),
+        ));
+    }
+    if ctx.has_command {
+        calls.push((
+            "acdd_verify",
+            format!("acdd_verify(run: {run}, node: {node})"),
+        ));
+    }
+    calls.push((
+        "acdd_blackboard",
+        format!("acdd_blackboard(action: \"read\", run: {run}, node: {node})"),
+    ));
+}
+
 /// Produce at most three lines of copy-ready calls, only for confirmed signals.
 fn render_read_hints(
     env: &ReadEnv<'_>,
@@ -970,116 +1064,23 @@ fn render_read_hints(
     value: &Value,
     out_of_scope: bool,
 ) -> Result<String> {
-    let ReadEnv {
-        root,
-        adapter,
-        conn,
-        node_ctx,
-        preloaded,
-        ..
-    } = *env;
     let mut calls: Vec<(&str, String)> = Vec::new();
-    if let Some(conn) = conn {
-        if adapter.modules.is_enabled("codemap") {
-            let selector = value["node"]["id"].as_str().unwrap_or(path);
-            let signals = &value["graph_pulse"];
-            if signals["edges"].as_u64().unwrap_or(0) > 0 {
-                calls.push((
-                    "code_map_explain",
-                    format!("code_map_explain(selector: {})", json!(selector)),
-                ));
-                calls.push((
-                    "code_map_impact",
-                    format!("code_map_impact(selector: {})", json!(selector)),
-                ));
-            }
-            if signals["covering_tests"].as_u64().unwrap_or(0) > 0 {
-                calls.push((
-                    "code_map_query",
-                    format!(
-                        "code_map_query(operation: \"tests\", selector: {})",
-                        json!(selector)
-                    ),
-                ));
-            }
-            if value["node"]["id"].is_string()
-                && signals["implementations"].as_u64().unwrap_or(0) > 0
-            {
-                calls.push((
-                    "code_map_query",
-                    format!(
-                        "code_map_query(operation: \"implementations\", selector: {})",
-                        json!(selector)
-                    ),
-                ));
-            }
+    if let Some(conn) = env.conn {
+        if env.adapter.modules.is_enabled("codemap") {
+            collect_codemap_hints(path, value, &mut calls);
         }
-        if adapter.modules.is_enabled("docs") {
-            let id = value["node"]["id"].as_str().unwrap_or("");
-            let section: Option<(String, String)> = if let Some(pre) = preloaded {
-                if !id.is_empty() {
-                    pre.id_doc_hints.get(id).cloned().flatten()
-                } else {
-                    pre.doc_hints.get(path).cloned().flatten()
-                }
-            } else {
-                doc_hint_for_path_or_id(conn, path, id)?
-            };
-            if let Some((doc_path, section)) = section {
-                calls.push((
-                    "get_doc",
-                    format!(
-                        "get_doc(path: {}, section: {})",
-                        json!(doc_path),
-                        json!(section)
-                    ),
-                ));
-                calls.push((
-                    "acdd_search",
-                    format!(
-                        "acdd_search(query: {}, path: {}, scope: \"docs\")",
-                        json!(section),
-                        json!(doc_path)
-                    ),
-                ));
-            }
+        if env.adapter.modules.is_enabled("docs") {
+            collect_doc_hints(conn, env.preloaded, path, value, &mut calls)?;
         }
     }
-    if let Some(ctx) = node_ctx {
-        if out_of_scope {
-            calls.push((
-                "acdd_state",
-                format!(
-                    "acdd_state(action: \"extend_scope\", run: {}, node: {}, paths: [{}])",
-                    json!(ctx.run_id.as_str()),
-                    json!(ctx.node_cursor),
-                    json!(path)
-                ),
-            ));
-        }
-        if ctx.has_command {
-            calls.push((
-                "acdd_verify",
-                format!(
-                    "acdd_verify(run: {}, node: {})",
-                    json!(ctx.run_id.as_str()),
-                    json!(ctx.node_cursor)
-                ),
-            ));
-        }
-        calls.push((
-            "acdd_blackboard",
-            format!(
-                "acdd_blackboard(action: \"read\", run: {}, node: {})",
-                json!(ctx.run_id.as_str()),
-                json!(ctx.node_cursor)
-            ),
-        ));
+    if let Some(ctx) = env.node_ctx {
+        collect_node_context_hints(ctx, path, out_of_scope, &mut calls);
     }
     let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+    let wt = json!(env.root.to_string_lossy());
     for (tool, call) in calls
         .into_iter()
-        .filter(|(tool, _)| !filter_subsystem_tools([*tool], &adapter.modules).is_empty())
+        .filter(|(tool, _)| !filter_subsystem_tools([*tool], &env.adapter.modules).is_empty())
     {
         let group = if tool.starts_with("code_map_") {
             0
@@ -1088,12 +1089,7 @@ fn render_read_hints(
         } else {
             2
         };
-        let call = format!(
-            "{}, worktree: {})",
-            call.trim_end_matches(')'),
-            json!(root.to_string_lossy())
-        );
-        groups[group].push(call);
+        groups[group].push(format!("{}, worktree: {wt})", call.trim_end_matches(')')));
     }
     Ok(groups
         .into_iter()

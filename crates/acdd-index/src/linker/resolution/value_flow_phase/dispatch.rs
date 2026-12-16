@@ -33,45 +33,13 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         .lookup_node(ctx.input.by_id, r.source.as_str());
     let active_profile = ctx.reference_profile(r);
     let builtin_origin = active_profile.and_then(|profile| profile.linker().builtin_origin());
-    let module_target = {
-        let mut phase = ctx.reference_phase(graph, r, owner, active_profile);
-        if active_profile.is_some_and(|profile| profile.linker().property_reference(&mut phase))
-            || !configured_hint_is_effective(ctx, phase.graph, r)
-            || active_profile.is_some_and(|profile| profile.linker().special_reference(&mut phase))
-            || ctx.profile.is_some_and(|profile| {
-                active_profile.is_none_or(|active| active.id() != profile.id())
-                    && profile.linker().special_reference(&mut phase)
-            })
-        {
-            return;
-        }
-        if members::resolve_computed_call(
-            ctx.input,
-            ctx.path,
-            r,
-            active_profile,
-            builtin_origin,
-            phase.graph,
-        ) || resolve_configured_template_reference(ctx, phase.graph, r, owner)
-        {
-            return;
-        }
-        ctx.profile
-            .and_then(|profile| profile.linker().explicit_module_target(profile, &phase))
-    };
+    let module_target =
+        match run_pre_resolution_hooks(ctx, graph, r, owner, active_profile, builtin_origin) {
+            Some(target) => target,
+            None => return,
+        };
 
-    let expression = if r.expression.contains("::") {
-        let normalized = r.expression.replace("::", ".");
-        Cow::Owned(normalized.trim_start_matches('.').to_owned())
-    } else if ctx
-        .profile
-        .is_some_and(|profile| profile.linker().script_receiver_syntax())
-        && r.expression.contains("?.")
-    {
-        Cow::Owned(r.expression.replace("?.", "."))
-    } else {
-        Cow::Borrowed(r.expression.as_str())
-    };
+    let expression = normalize_reference_expression(ctx, r);
     let keyword_explicit = ctx
         .profile
         .is_some_and(|profile| profile.linker().explicit_module_prefix(&r.expression));
@@ -125,27 +93,7 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         return;
     }
 
-    let type_only_reason = if matches!(
-        r.kind.as_str(),
-        k if k == EdgeKind::Calls.as_str()
-            || k == EdgeKind::Mutates.as_str()
-            || k == EdgeKind::Handles.as_str()
-    ) {
-        Some("type-only import cannot be used as a runtime callable")
-    } else if !tail.is_empty() {
-        Some("type-only import member cannot be referenced at runtime")
-    } else {
-        None
-    };
-    if let Some(reason) =
-        type_only_reason.filter(|_| ctx.is_type_only(first, owner, definition_scope))
-    {
-        graph.reference_coverage(
-            ctx.path,
-            r,
-            CoverageStatus::Unresolved.as_str(),
-            reason.into(),
-        );
+    if reject_type_only_import(ctx, graph, r, first, tail, owner, definition_scope) {
         return;
     }
     if r.kind == EdgeKind::Calls.as_str() {
@@ -205,32 +153,8 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
             lookup: lookup_key,
         },
     );
-    if state.shadowed
-        && !state.known_receiver
-        && !state
-            .typed_receiver
-            .is_some_and(|receiver| !matches!(receiver, ReceiverType::Unknown))
-    {
-        if r.kind == EdgeKind::Mutates.as_str() {
-            // Mutating a local binding or untyped parameter is not a shadowed callable;
-            // allow language-specific dynamic hooks, otherwise skip unresolved callee coverage.
-            let _ = resolve_language_reference(ctx, graph, r, owner, true);
-            return;
-        }
-        if r.kind == EdgeKind::Calls.as_str() || r.kind == EdgeKind::Handles.as_str() {
-            if !resolve_language_reference(ctx, graph, r, owner, true)
-                && !matches!(r.receiver_hint, Some(ReceiverHint::CallableArg))
-            {
-                graph.reference_coverage(
-                    ctx.path,
-                    r,
-                    CoverageStatus::Unresolved.as_str(),
-                    "callee is shadowed by a parameter or local binding of unknown callable identity"
-                        .into(),
-                );
-            }
-            return;
-        }
+    if handle_shadowed_reference(ctx, graph, r, owner, &state) {
+        return;
     }
 
     if inferred::resolve_lexical_or_imported_candidates(
@@ -599,41 +523,12 @@ where
                 scope = scope.rsplit_once('.').map_or("", |(p, _)| p);
                 continue;
             }
-            if ctx.profile.is_none_or(|p| p.value_binding_applies(q.r)) {
-                let mut binding_owners = scope_nodes.iter().filter(|node| {
-                    let node_flow =
-                        ctx.input.interner.lookup_symbol(&node.id).and_then(|id| {
-                            ctx.input.flows.and_then(|flows| flows.get(&id)).copied()
-                        });
-                    node.path == *ctx.path
-                        && ctx.input.interner.has_node_binding(
-                            ctx.input.node_bindings,
-                            node.id.as_str(),
-                            q.first,
-                        )
-                        && ctx
-                            .language_linker
-                            .lexical_binding_active(q.r, node, node_flow, q.first)
-                        && !q.owner.is_some_and(|owner| {
-                            ctx.input.semantic_context.admits_commonjs_binding(
-                                node,
-                                q.first,
-                                owner,
-                                q.r.position(),
-                            )
-                        })
-                });
-                if let Some(binding_owner) = binding_owners.next() {
-                    shadowed = true;
-                    if !q.tail.is_empty() && binding_owners.next().is_none() {
-                        typed_receiver = typed_parameters.get(
-                            binding_owner.id.as_str(),
-                            q.first,
-                            q.r.kind == EdgeKind::Mutates.as_str(),
-                        );
-                    }
-                    break;
-                }
+            if let Some(receiver) =
+                match_active_binding_shadow(ctx, typed_parameters, q, scope_nodes)
+            {
+                shadowed = true;
+                typed_receiver = receiver;
+                break;
             }
         }
         if ctx
@@ -643,24 +538,16 @@ where
         {
             break;
         }
-        if q.tail.is_empty() {
-            candidates.extend(
-                ctx.lookup(qualified(lookup_key, scope, q.expression))
-                    .iter()
-                    .copied()
-                    .filter(|n| {
-                        n.path == *ctx.path && ctx.language_linker.admits_lexical_candidate(n)
-                    }),
-            );
-            lexical_head_declared |= !candidates.is_empty();
-            if !candidates.is_empty() {
-                break;
-            }
-        } else if builtin_member_candidate {
-            lexical_head_declared |= ctx
-                .lookup(qualified(lookup_key, scope, q.first))
-                .iter()
-                .any(|n| n.path == *ctx.path && ctx.language_linker.admits_lexical_candidate(n));
+        if collect_scope_lexical_candidates(
+            ctx,
+            q,
+            scope,
+            builtin_member_candidate,
+            candidates,
+            lookup_key,
+            &mut lexical_head_declared,
+        ) {
+            break;
         }
         scope = scope.rsplit_once('.').map_or("", |(p, _)| p);
     }
@@ -668,32 +555,10 @@ where
         .owner
         .zip(ctx.profile)
         .is_some_and(|(n, p)| ctx.language_linker.resolve_receiver(p, q.first, n));
-    let known_receiver = !q.tail.is_empty()
-        && receiver_name
-        && q.owner.is_some_and(|n| {
-            if ctx.input.interner.has_node_binding(
-                ctx.input.node_rebindings,
-                n.id.as_str(),
-                q.first,
-            ) {
-                return false;
-            }
-            n.qualname.rsplit_once('.').is_some_and(|(scope, _)| {
-                ctx.input.by_qual.get(scope).is_some_and(|nodes| {
-                    nodes.iter().any(|n| {
-                        n.path == *ctx.path
-                            && matches!(
-                                n.kind.as_str(),
-                                k if k == NodeKind::Class.as_str()
-                                    || k == NodeKind::Impl.as_str()
-                            )
-                    })
-                })
-            })
-        });
+    let known_receiver = !q.tail.is_empty() && receiver_name && has_known_receiver_owner(ctx, q);
     ReferenceState {
         shadowed,
-        typed_receiver: typed_receiver.copied(),
+        typed_receiver,
         lexical_head_declared,
         known_receiver,
         receiver_name,
@@ -703,6 +568,271 @@ where
         explicit_address: false,
         scope,
     }
+}
+
+fn run_pre_resolution_hooks<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    graph: &mut Graph,
+    r: &Reference,
+    owner: Option<&'res Node>,
+    active_profile: Option<&dyn crate::languages::LanguageProfile>,
+    builtin_origin: Option<&'static str>,
+) -> Option<Option<crate::linker::traits::ExplicitModuleTarget>>
+where
+    'a: 'file,
+    'file: 'res,
+{
+    let mut phase = ctx.reference_phase(graph, r, owner, active_profile);
+    if active_profile.is_some_and(|profile| profile.linker().property_reference(&mut phase))
+        || !configured_hint_is_effective(ctx, phase.graph, r)
+        || active_profile.is_some_and(|profile| profile.linker().special_reference(&mut phase))
+        || ctx.profile.is_some_and(|profile| {
+            active_profile.is_none_or(|active| active.id() != profile.id())
+                && profile.linker().special_reference(&mut phase)
+        })
+    {
+        return None;
+    }
+    if members::resolve_computed_call(
+        ctx.input,
+        ctx.path,
+        r,
+        active_profile,
+        builtin_origin,
+        phase.graph,
+    ) || resolve_configured_template_reference(ctx, phase.graph, r, owner)
+    {
+        return None;
+    }
+    Some(
+        ctx.profile
+            .and_then(|profile| profile.linker().explicit_module_target(profile, &phase)),
+    )
+}
+
+fn match_active_binding_shadow<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    typed_parameters: &TypedParameters<'a, 'res>,
+    q: &RefQuery<'a, '_>,
+    scope_nodes: &[&'res Node],
+) -> Option<Option<ReceiverType<'res>>>
+where
+    'a: 'file,
+    'file: 'res,
+{
+    if !ctx.profile.is_none_or(|p| p.value_binding_applies(q.r)) {
+        return None;
+    }
+    let (binding_owner, unique) = find_active_binding_owner(ctx, q, scope_nodes)?;
+    let receiver = (!q.tail.is_empty() && unique)
+        .then(|| {
+            typed_parameters
+                .get(
+                    binding_owner.id.as_str(),
+                    q.first,
+                    q.r.kind == EdgeKind::Mutates.as_str(),
+                )
+                .copied()
+        })
+        .flatten();
+    Some(receiver)
+}
+
+fn collect_scope_lexical_candidates<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    scope: &str,
+    builtin_member_candidate: bool,
+    candidates: &mut Vec<&'res Node>,
+    lookup_key: &mut String,
+    lexical_head_declared: &mut bool,
+) -> bool
+where
+    'a: 'file,
+    'file: 'res,
+{
+    if q.tail.is_empty() {
+        candidates.extend(
+            ctx.lookup(qualified(lookup_key, scope, q.expression))
+                .iter()
+                .copied()
+                .filter(|n| n.path == *ctx.path && ctx.language_linker.admits_lexical_candidate(n)),
+        );
+        *lexical_head_declared |= !candidates.is_empty();
+        return !candidates.is_empty();
+    }
+    if builtin_member_candidate {
+        *lexical_head_declared |= ctx
+            .lookup(qualified(lookup_key, scope, q.first))
+            .iter()
+            .any(|n| n.path == *ctx.path && ctx.language_linker.admits_lexical_candidate(n));
+    }
+    false
+}
+
+fn normalize_reference_expression<'a>(
+    ctx: &PhaseContext<'_, '_, '_>,
+    r: &'a Reference,
+) -> Cow<'a, str> {
+    if r.expression.contains("::") {
+        let normalized = r.expression.replace("::", ".");
+        Cow::Owned(normalized.trim_start_matches('.').to_owned())
+    } else if ctx
+        .profile
+        .is_some_and(|profile| profile.linker().script_receiver_syntax())
+        && r.expression.contains("?.")
+    {
+        Cow::Owned(r.expression.replace("?.", "."))
+    } else {
+        Cow::Borrowed(r.expression.as_str())
+    }
+}
+
+fn reject_type_only_import<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    graph: &mut Graph,
+    r: &Reference,
+    first: &str,
+    tail: &str,
+    owner: Option<&'a Node>,
+    definition_scope: bool,
+) -> bool
+where
+    'a: 'file,
+    'file: 'res,
+{
+    let reason = if matches!(
+        r.kind.as_str(),
+        k if k == EdgeKind::Calls.as_str()
+            || k == EdgeKind::Mutates.as_str()
+            || k == EdgeKind::Handles.as_str()
+    ) {
+        Some("type-only import cannot be used as a runtime callable")
+    } else if !tail.is_empty() {
+        Some("type-only import member cannot be referenced at runtime")
+    } else {
+        None
+    };
+    let Some(reason) = reason.filter(|_| ctx.is_type_only(first, owner, definition_scope)) else {
+        return false;
+    };
+    graph.reference_coverage(
+        ctx.path,
+        r,
+        CoverageStatus::Unresolved.as_str(),
+        reason.into(),
+    );
+    true
+}
+
+fn handle_shadowed_reference<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    graph: &mut Graph,
+    r: &Reference,
+    owner: Option<&'a Node>,
+    state: &ReferenceState<'res>,
+) -> bool
+where
+    'a: 'file,
+    'file: 'res,
+{
+    if !state.shadowed
+        || state.known_receiver
+        || state
+            .typed_receiver
+            .is_some_and(|receiver| !matches!(receiver, ReceiverType::Unknown))
+    {
+        return false;
+    }
+    if r.kind == EdgeKind::Mutates.as_str() {
+        // Mutating a local binding or untyped parameter is not a shadowed callable;
+        // allow language-specific dynamic hooks, otherwise skip unresolved callee coverage.
+        let _ = resolve_language_reference(ctx, graph, r, owner, true);
+        return true;
+    }
+    if r.kind == EdgeKind::Calls.as_str() || r.kind == EdgeKind::Handles.as_str() {
+        if !resolve_language_reference(ctx, graph, r, owner, true)
+            && !matches!(r.receiver_hint, Some(ReceiverHint::CallableArg))
+        {
+            graph.reference_coverage(
+                ctx.path,
+                r,
+                CoverageStatus::Unresolved.as_str(),
+                "callee is shadowed by a parameter or local binding of unknown callable identity"
+                    .into(),
+            );
+        }
+        return true;
+    }
+    false
+}
+
+fn find_active_binding_owner<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    scope_nodes: &'res [&'a Node],
+) -> Option<(&'a Node, bool)>
+where
+    'a: 'file,
+    'file: 'res,
+{
+    let mut binding_owners = scope_nodes.iter().copied().filter(|node| {
+        let node_flow = ctx
+            .input
+            .interner
+            .lookup_symbol(&node.id)
+            .and_then(|id| ctx.input.flows.and_then(|flows| flows.get(&id)).copied());
+        node.path == *ctx.path
+            && ctx.input.interner.has_node_binding(
+                ctx.input.node_bindings,
+                node.id.as_str(),
+                q.first,
+            )
+            && ctx
+                .language_linker
+                .lexical_binding_active(q.r, node, node_flow, q.first)
+            && !q.owner.is_some_and(|owner| {
+                ctx.input.semantic_context.admits_commonjs_binding(
+                    node,
+                    q.first,
+                    owner,
+                    q.r.position(),
+                )
+            })
+    });
+    let binding_owner = binding_owners.next()?;
+    Some((binding_owner, binding_owners.next().is_none()))
+}
+
+fn has_known_receiver_owner<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+) -> bool
+where
+    'a: 'file,
+    'file: 'res,
+{
+    let Some(owner) = q.owner else {
+        return false;
+    };
+    if ctx
+        .input
+        .interner
+        .has_node_binding(ctx.input.node_rebindings, owner.id.as_str(), q.first)
+    {
+        return false;
+    }
+    owner.qualname.rsplit_once('.').is_some_and(|(scope, _)| {
+        ctx.input.by_qual.get(scope).is_some_and(|nodes| {
+            nodes.iter().any(|n| {
+                n.path == *ctx.path
+                    && matches!(
+                        n.kind.as_str(),
+                        k if k == NodeKind::Class.as_str() || k == NodeKind::Impl.as_str()
+                    )
+            })
+        })
+    })
 }
 
 fn check_implicit_receiver_external<'a, 'file, 'res>(

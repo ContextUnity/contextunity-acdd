@@ -60,34 +60,45 @@ fn apply_wildcard_import<'a, 'file>(
                 }
             }
         }
-        if let Some(target_facts) = input.all.get_facts(&target_module.path) {
-            for import_ref in target_facts.references.iter().filter(|import| {
-                import.kind == EdgeKind::Imports.as_str() && import.source == target_module.id
-            }) {
-                let Some(name) = import_ref.alias.as_deref().filter(|alias| *alias != "*") else {
-                    continue;
-                };
-                let locally_declared = resolver.declares_locally(item.scope, name);
-                let already_bound = locally_declared
-                    || resolver
-                        .aliases
-                        .get(item.scope)
-                        .is_some_and(|entries| entries.contains_key(name))
-                    || resolver.references.iter().any(|reference| {
-                        reference.kind == EdgeKind::Imports.as_str()
-                            && reference.source == item.r.source
-                            && reference.alias.as_deref() == Some(name)
-                    });
-                if already_bound {
-                    continue;
-                }
-                if let Some(target_ext) =
-                    external_origin_at(input, target_module, name, item.scope, item.r.line, true)
-                {
-                    resolver.record_aliases(item.scope, name, []);
-                    resolver.record_external_alias(item.scope, name, Some(target_ext));
-                }
-            }
+        inherit_wildcard_external_aliases(resolver, target_module, item);
+    }
+}
+
+fn inherit_wildcard_external_aliases<'a, 'file>(
+    resolver: &mut FileResolver<'a, 'file>,
+    target_module: &'a Node,
+    item: &ImportItem<'a, 'file, '_>,
+) where
+    'a: 'file,
+{
+    let input = resolver.input;
+    let Some(target_facts) = input.all.get_facts(&target_module.path) else {
+        return;
+    };
+    for import_ref in target_facts.references.iter().filter(|import| {
+        import.kind == EdgeKind::Imports.as_str() && import.source == target_module.id
+    }) {
+        let Some(name) = import_ref.alias.as_deref().filter(|alias| *alias != "*") else {
+            continue;
+        };
+        let already_bound = resolver.declares_locally(item.scope, name)
+            || resolver
+                .aliases
+                .get(item.scope)
+                .is_some_and(|entries| entries.contains_key(name))
+            || resolver.references.iter().any(|reference| {
+                reference.kind == EdgeKind::Imports.as_str()
+                    && reference.source == item.r.source
+                    && reference.alias.as_deref() == Some(name)
+            });
+        if already_bound {
+            continue;
+        }
+        if let Some(target_ext) =
+            external_origin_at(input, target_module, name, item.scope, item.r.line, true)
+        {
+            resolver.record_aliases(item.scope, name, []);
+            resolver.record_external_alias(item.scope, name, Some(target_ext));
         }
     }
 }
@@ -131,7 +142,6 @@ fn apply_aliased_import<'a, 'file>(
 ) where
     'a: 'file,
 {
-    let input = resolver.input;
     let local_declaration = resolver.declares_locally(item.scope, alias);
     let mut targets = if local_declaration {
         Vec::new()
@@ -140,48 +150,7 @@ fn apply_aliased_import<'a, 'file>(
     };
     let symbol_name = item.symbol.rsplit('.').next().unwrap_or(&item.symbol);
     if targets.is_empty() && !local_declaration {
-        let mut inherited_ext = None;
-        for target_module in &item.modules {
-            let target_scope = target_module.qualname.as_str();
-            if let Some(target_alias) = resolver
-                .aliases
-                .get(target_scope)
-                .and_then(|entries| entries.get(symbol_name))
-            {
-                targets.extend(target_alias.iter().copied());
-            }
-            if inherited_ext.is_none() {
-                inherited_ext = resolver
-                    .external_aliases
-                    .get(target_scope)
-                    .and_then(|entries| entries.get(symbol_name))
-                    .and_then(Option::as_ref)
-                    .cloned()
-                    .or_else(|| {
-                        external_origin_at(
-                            input,
-                            target_module,
-                            symbol_name,
-                            item.scope,
-                            item.r.line,
-                            true,
-                        )
-                    });
-            }
-        }
-        if targets.is_empty() && inherited_ext.is_none() {
-            inherited_ext = input
-                .interner
-                .lookup_node(input.by_id, item.r.source.as_str())
-                .and_then(|owner| {
-                    external_origin_at(input, owner, alias, item.scope, item.r.line, false)
-                });
-        }
-        if targets.is_empty() {
-            if let Some(target_ext) = inherited_ext {
-                resolver.record_external_alias(item.scope, alias, Some(target_ext));
-            }
-        }
+        inherit_aliased_targets_and_external(resolver, item, symbol_name, alias, &mut targets);
     }
     if targets.is_empty() && !local_declaration {
         let mut state = resolver.import_scope_state();
@@ -214,6 +183,60 @@ fn apply_aliased_import<'a, 'file>(
     if !item.unproven_guard {
         resolver.record_aliases(item.scope, alias, targets.iter().copied());
         item.imported_targets = targets;
+    }
+}
+
+fn inherit_aliased_targets_and_external<'a, 'file>(
+    resolver: &mut FileResolver<'a, 'file>,
+    item: &ImportItem<'a, 'file, '_>,
+    symbol_name: &str,
+    alias: &'a str,
+    targets: &mut Vec<&'a Node>,
+) where
+    'a: 'file,
+{
+    let input = resolver.input;
+    let mut inherited_ext = None;
+    for target_module in &item.modules {
+        let target_scope = target_module.qualname.as_str();
+        if let Some(target_alias) = resolver
+            .aliases
+            .get(target_scope)
+            .and_then(|entries| entries.get(symbol_name))
+        {
+            targets.extend(target_alias.iter().copied());
+        }
+        if inherited_ext.is_none() {
+            inherited_ext = resolver
+                .external_aliases
+                .get(target_scope)
+                .and_then(|entries| entries.get(symbol_name))
+                .and_then(Option::as_ref)
+                .cloned()
+                .or_else(|| {
+                    external_origin_at(
+                        input,
+                        target_module,
+                        symbol_name,
+                        item.scope,
+                        item.r.line,
+                        true,
+                    )
+                });
+        }
+    }
+    if targets.is_empty() && inherited_ext.is_none() {
+        inherited_ext = input
+            .interner
+            .lookup_node(input.by_id, item.r.source.as_str())
+            .and_then(|owner| {
+                external_origin_at(input, owner, alias, item.scope, item.r.line, false)
+            });
+    }
+    if targets.is_empty() {
+        if let Some(target_ext) = inherited_ext {
+            resolver.record_external_alias(item.scope, alias, Some(target_ext));
+        }
     }
 }
 
@@ -262,7 +285,13 @@ where
     } else {
         CoverageStatus::Unresolved.as_str()
     };
-    let evidence: Cow<'static, str> = if item.unproven_guard {
+    let evidence = import_coverage_evidence(item, resolved);
+    resolver.graph.reference_coverage(path, r, status, evidence);
+    resolved
+}
+
+fn import_coverage_evidence(item: &ImportItem<'_, '_, '_>, resolved: bool) -> Cow<'static, str> {
+    if item.unproven_guard {
         "type guard condition is unproven or shadowed".into()
     } else if item.is_wildcard && resolved {
         format!(
@@ -294,9 +323,7 @@ where
             item.candidates.len()
         )
         .into()
-    };
-    resolver.graph.reference_coverage(path, r, status, evidence);
-    resolved
+    }
 }
 
 fn emit_import_edges<'a, 'file>(
@@ -361,51 +388,64 @@ fn emit_import_edges<'a, 'file>(
         }
     }
     if item.modules.len() == 1 || (multi_file_allowed && resolved) {
-        if item.child_module {
+        emit_secondary_import_edges(resolver, language_linker, import_owner, item);
+    }
+}
+
+fn emit_secondary_import_edges<'a, 'file>(
+    resolver: &mut FileResolver<'a, 'file>,
+    language_linker: &dyn LanguageLinker,
+    import_owner: &str,
+    item: &ImportItem<'a, 'file, '_>,
+) where
+    'a: 'file,
+{
+    let path = resolver.path;
+    let r = item.r;
+    if item.child_module {
+        resolver.graph.push_edge(
+            path,
+            import_owner,
+            &item.candidates[0].id,
+            EdgeKind::Imports,
+            r.line,
+            r.expression.as_str(),
+        );
+    }
+    if item.stub_symbol {
+        if let Some(stub) = item.paired_stub {
             resolver.graph.push_edge(
                 path,
                 import_owner,
-                &item.candidates[0].id,
-                crate::models::tags::EdgeKind::Imports,
-                r.line,
-                r.expression.as_str(),
-            );
-        }
-        if item.stub_symbol {
-            if let Some(stub) = item.paired_stub {
-                resolver.graph.push_edge(
-                    path,
-                    import_owner,
-                    &stub.id,
-                    crate::models::tags::EdgeKind::Imports,
-                    r.line,
-                    r.expression.as_str(),
-                );
-            }
-        }
-        if item.reexport_symbol {
-            resolver.graph.push_edge(
-                path,
-                import_owner,
-                &item.candidates[0].id,
+                &stub.id,
                 EdgeKind::Imports,
                 r.line,
                 r.expression.as_str(),
             );
-        } else if language_linker.emits_single_imported_target_edge()
-            && !item.child_module
-            && !item.stub_symbol
-            && item.imported_targets.len() == 1
-        {
-            resolver.graph.push_edge(
-                path,
-                import_owner,
-                &item.imported_targets[0].id,
-                crate::models::tags::EdgeKind::Imports,
-                r.line,
-                r.expression.as_str(),
-            );
         }
+    }
+    if item.reexport_symbol {
+        resolver.graph.push_edge(
+            path,
+            import_owner,
+            &item.candidates[0].id,
+            EdgeKind::Imports,
+            r.line,
+            r.expression.as_str(),
+        );
+    } else if language_linker.emits_single_imported_target_edge()
+        && !item.child_module
+        && !item.stub_symbol
+        && item.imported_targets.len() == 1
+    {
+        resolver.graph.push_edge(
+            path,
+            import_owner,
+            &item.imported_targets[0].id,
+            EdgeKind::Imports,
+            r.line,
+            r.expression.as_str(),
+        );
     }
 }
 

@@ -160,44 +160,7 @@ impl SchemaDef {
 
     /// Validate that this `SchemaDef` itself is structurally sound.
     pub fn validate_schema(&self, path: &str) -> Result<(), AcddError> {
-        if self.enum_values.as_ref().is_some_and(Vec::is_empty) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{path}.enum must not be empty"),
-            ));
-        }
-        if self.min_length.is_some() && self.schema_type != "string" {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{path}.minLength is only valid when type is 'string'"),
-            ));
-        }
-        if let Some(min) = self.minimum {
-            if self.schema_type != "integer" && self.schema_type != "number" {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("{path}.minimum is only valid when type is 'integer' or 'number'"),
-                ));
-            }
-            if !min.is_finite() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("{path}.minimum must be finite"),
-                ));
-            }
-        }
-        if self.min_properties.is_some() && self.schema_type != "object" {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{path}.minProperties is only valid when type is 'object'"),
-            ));
-        }
-        if self.min_items.is_some() && self.schema_type != "array" {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{path}.minItems is only valid when type is 'array'"),
-            ));
-        }
+        self.validate_schema_constraints(path)?;
 
         match self.schema_type.as_str() {
             "object" => {
@@ -263,6 +226,48 @@ impl SchemaDef {
         Ok(())
     }
 
+    fn validate_schema_constraints(&self, path: &str) -> Result<(), AcddError> {
+        if self.enum_values.as_ref().is_some_and(Vec::is_empty) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.enum must not be empty"),
+            ));
+        }
+        if self.min_length.is_some() && self.schema_type != "string" {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.minLength is only valid when type is 'string'"),
+            ));
+        }
+        if let Some(min) = self.minimum {
+            if self.schema_type != "integer" && self.schema_type != "number" {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{path}.minimum is only valid when type is 'integer' or 'number'"),
+                ));
+            }
+            if !min.is_finite() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{path}.minimum must be finite"),
+                ));
+            }
+        }
+        if self.min_properties.is_some() && self.schema_type != "object" {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.minProperties is only valid when type is 'object'"),
+            ));
+        }
+        if self.min_items.is_some() && self.schema_type != "array" {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.minItems is only valid when type is 'array'"),
+            ));
+        }
+        Ok(())
+    }
+
     /// Validate a JSON value against this schema, failing closed with `ACDD_WORKFLOW_SCHEMA_INVALID`.
     pub fn validate_value(&self, value: &Value, path: &str) -> Result<(), AcddError> {
         self.validate_value_with_code(value, path, ErrorCode::WorkflowSchemaInvalid)
@@ -293,6 +298,44 @@ impl SchemaDef {
             ));
         }
 
+        self.validate_scalar_constraints(value, path, code)?;
+
+        if let Some(object) = value.as_object() {
+            self.validate_object_map(
+                object.iter().map(|(k, v)| (k.as_str(), v)),
+                object.len(),
+                path,
+                code,
+                &[],
+                false,
+            )?;
+        }
+
+        if let Some(array) = value.as_array() {
+            if let Some(min_items) = self.min_items {
+                if array.len() < min_items {
+                    return Err(AcddError::new(
+                        code,
+                        format!("{path} must have at least {min_items} items"),
+                    ));
+                }
+            }
+            if let Some(item_schema) = &self.items {
+                for (idx, item) in array.iter().enumerate() {
+                    item_schema.validate_value_with_code(item, &format!("{path}[{idx}]"), code)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn validate_scalar_constraints(
+        &self,
+        value: &Value,
+        path: &str,
+        code: ErrorCode,
+    ) -> Result<(), AcddError> {
         if let Some(allowed) = &self.enum_values {
             if !allowed.contains(value) {
                 return Err(AcddError::new(
@@ -322,34 +365,6 @@ impl SchemaDef {
                 return Err(AcddError::new(code, format!("{path} must be >= {min}")));
             }
         }
-
-        if let Some(object) = value.as_object() {
-            self.validate_object_map(
-                object.iter().map(|(k, v)| (k.as_str(), v)),
-                object.len(),
-                path,
-                code,
-                &[],
-                false,
-            )?;
-        }
-
-        if let Some(array) = value.as_array() {
-            if let Some(min_items) = self.min_items {
-                if array.len() < min_items {
-                    return Err(AcddError::new(
-                        code,
-                        format!("{path} must have at least {min_items} items"),
-                    ));
-                }
-            }
-            if let Some(item_schema) = &self.items {
-                for (idx, item) in array.iter().enumerate() {
-                    item_schema.validate_value_with_code(item, &format!("{path}[{idx}]"), code)?;
-                }
-            }
-        }
-
         Ok(())
     }
 

@@ -85,6 +85,23 @@ pub(crate) fn type_references_with_value_queries(
     type_references_impl(facts, owner, type_node, source, line_offset, Some(line));
 }
 
+fn push_type_reference(
+    facts: &mut Facts,
+    owner: &str,
+    name: &str,
+    line: usize,
+    column: Option<usize>,
+) {
+    reference(facts, owner, name, "references", line);
+    if let Some(column) = column {
+        facts
+            .references
+            .last_mut()
+            .expect("reference was pushed")
+            .set_column(column);
+    }
+}
+
 fn type_references_impl(
     facts: &mut Facts,
     owner: &str,
@@ -97,22 +114,13 @@ fn type_references_impl(
     while let Some((n, value_query)) = stack.pop() {
         let position = n.start_position();
         let exact_position = legacy_line.is_none() || value_query;
-        let line = if exact_position {
-            position.row + line_offset + 1
-        } else {
-            legacy_line.unwrap_or(line_offset)
-        };
+        let line = legacy_line
+            .filter(|_| !value_query)
+            .unwrap_or(position.row + line_offset + 1);
+        let column = exact_position.then_some(position.column);
         match n.kind() {
             "scoped_type_identifier" | "attribute" => {
-                let name = text(n, source);
-                reference(facts, owner, name, "references", line);
-                if exact_position {
-                    facts
-                        .references
-                        .last_mut()
-                        .expect("reference was pushed")
-                        .set_column(position.column);
-                }
+                push_type_reference(facts, owner, text(n, source), line, column);
             }
             "type_identifier" | "identifier" => {
                 let name = text(n, source);
@@ -131,14 +139,7 @@ fn type_references_impl(
                     )
                     && !is_declaring_type_parameter(n, source, name)
                 {
-                    reference(facts, owner, name, "references", line);
-                    if exact_position {
-                        facts
-                            .references
-                            .last_mut()
-                            .expect("reference was pushed")
-                            .set_column(position.column);
-                    }
+                    push_type_reference(facts, owner, name, line, column);
                 }
             }
             _ => {
@@ -153,34 +154,35 @@ fn type_references_impl(
     }
 }
 
+fn ancestor_declares_type_param(ancestor: Syntax<'_>, source: &str, name: &str) -> bool {
+    if let Some(params) = ancestor.child_by_field_name("type_parameters") {
+        let mut cursor = params.walk();
+        let matched = params
+            .named_children(&mut cursor)
+            .filter(|param| param.kind() == "type_parameter")
+            .any(|param| {
+                param
+                    .child_by_field_name("name")
+                    .map(|n| text(n, source))
+                    .or_else(|| text(param, source).split_whitespace().next())
+                    == Some(name)
+            });
+        if matched {
+            return true;
+        }
+    }
+    ancestor.kind() == "infer_type"
+        && ancestor
+            .child_by_field_name("type_parameter")
+            .or_else(|| ancestor.named_child(0))
+            .is_some_and(|param| text(param, source) == name)
+}
+
 fn is_declaring_type_parameter(node: Syntax<'_>, source: &str, name: &str) -> bool {
     let mut current = node.parent();
     while let Some(ancestor) = current {
-        if let Some(params) = ancestor.child_by_field_name("type_parameters") {
-            let mut cursor = params.walk();
-            for param in params.named_children(&mut cursor) {
-                if param.kind() == "type_parameter" {
-                    if let Some(param_name) =
-                        param.child_by_field_name("name").map(|n| text(n, source))
-                    {
-                        if param_name == name {
-                            return true;
-                        }
-                    } else if text(param, source).split_whitespace().next() == Some(name) {
-                        return true;
-                    }
-                }
-            }
-        }
-        if ancestor.kind() == "infer_type" {
-            if let Some(param) = ancestor
-                .child_by_field_name("type_parameter")
-                .or_else(|| ancestor.named_child(0))
-            {
-                if text(param, source) == name {
-                    return true;
-                }
-            }
+        if ancestor_declares_type_param(ancestor, source, name) {
+            return true;
         }
         current = ancestor.parent();
     }

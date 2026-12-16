@@ -426,6 +426,58 @@ fn exact_json_str_bytes(text: &str) -> usize {
     }
 }
 
+fn serialize_query_row(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    key_colon_bytes: &[usize],
+    start_col: usize,
+    mode: RowMode,
+    avail: usize,
+) -> Result<(Value, usize)> {
+    let (mut value, mut row_bytes, mut prop_count) = (Map::new(), 2usize, 0usize);
+    for i in start_col..names.len() {
+        let name = &names[i];
+        if mode == RowMode::Structural
+            && matches!(
+                name.as_str(),
+                "node_hash" | "path_hash" | "path_id" | "owner_path_id"
+            )
+        {
+            continue;
+        }
+        if names[i + 1..].iter().any(|later| later == name) {
+            value.entry(name.clone()).or_insert(Value::Null);
+            continue;
+        }
+        let raw = row.get_ref(i)?;
+        let json_col = mode == RowMode::Structural
+            && matches!(
+                name.as_str(),
+                "details" | "invariants" | "referenced_symbols"
+            );
+        let min_val = match raw {
+            ValueRef::Null => 4,
+            ValueRef::Integer(n) => i64_decimal_len(n),
+            ValueRef::Real(_) => 1,
+            ValueRef::Text(_) if json_col => 1,
+            ValueRef::Text(b) => b.len().saturating_add(2),
+            ValueRef::Blob(b) => b.len().saturating_mul(2).saturating_add(2),
+        };
+        let overhead = usize::from(prop_count > 0).saturating_add(key_colon_bytes[i]);
+        if row_bytes.saturating_add(overhead).saturating_add(min_val) > avail {
+            return Err(IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into());
+        }
+        let (cell, val_bytes) = sqlite_cell_json(raw, json_col);
+        row_bytes = row_bytes.saturating_add(overhead).saturating_add(val_bytes);
+        prop_count += 1;
+        if row_bytes > avail {
+            return Err(IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into());
+        }
+        value.insert(name.clone(), cell);
+    }
+    Ok((Value::Object(value), row_bytes))
+}
+
 fn collect_rows(
     conn: &Connection,
     sql: &str,
@@ -463,60 +515,16 @@ fn collect_rows(
         if strip_leading_total && window_total.is_none() {
             window_total = Some(usize::try_from(row.get_ref(0)?.as_i64()?)?);
         }
-        let (mut value, mut row_bytes, mut prop_count) = (Map::new(), 2usize, 0usize);
         let row_sep = usize::from(!result.is_empty());
         let avail = MAX_QUERY_RESULT_BYTES
             .saturating_sub(total_bytes)
             .saturating_sub(row_sep);
-
-        for i in start_col..names.len() {
-            let name = &names[i];
-            if mode == RowMode::Structural
-                && matches!(
-                    name.as_str(),
-                    "node_hash" | "path_hash" | "path_id" | "owner_path_id"
-                )
-            {
-                continue;
-            }
-            if names[i + 1..].iter().any(|later| later == name) {
-                value.entry(name.clone()).or_insert(Value::Null);
-                continue;
-            }
-            let raw = row.get_ref(i)?;
-            let json_col = mode == RowMode::Structural
-                && matches!(
-                    name.as_str(),
-                    "details" | "invariants" | "referenced_symbols"
-                );
-            let min_val = match raw {
-                ValueRef::Null => 4,
-                ValueRef::Integer(n) => i64_decimal_len(n),
-                ValueRef::Real(_) => 1,
-                ValueRef::Text(_) if json_col => 1,
-                ValueRef::Text(b) => b.len().saturating_add(2),
-                ValueRef::Blob(b) => b.len().saturating_mul(2).saturating_add(2),
-            };
-            let overhead = usize::from(prop_count > 0).saturating_add(key_colon_bytes[i]);
-            if row_bytes.saturating_add(overhead).saturating_add(min_val) > avail {
-                return Err(
-                    IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into(),
-                );
-            }
-            let (cell, val_bytes) = sqlite_cell_json(raw, json_col);
-            row_bytes = row_bytes.saturating_add(overhead).saturating_add(val_bytes);
-            prop_count += 1;
-            if row_bytes > avail {
-                return Err(
-                    IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into(),
-                );
-            }
-            value.insert(name.clone(), cell);
-        }
+        let (row_obj, row_bytes) =
+            serialize_query_row(row, &names, &key_colon_bytes, start_col, mode, avail)?;
         total_bytes = total_bytes
             .saturating_add(row_sep)
             .saturating_add(row_bytes);
-        result.push(Value::Object(value));
+        result.push(row_obj);
         if result.len() >= limit {
             break;
         }

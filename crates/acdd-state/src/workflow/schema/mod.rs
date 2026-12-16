@@ -338,31 +338,39 @@ impl ResolvedWorkflow {
     }
 }
 
+fn normalize_legacy_roles(roles: &mut serde_json::Value) {
+    let Some(roles_map) = roles.as_object_mut() else {
+        return;
+    };
+    for role_obj in roles_map
+        .values_mut()
+        .filter_map(serde_json::Value::as_object_mut)
+    {
+        let Some(reuse_on_reject) = role_obj.remove("reuse_on_reject") else {
+            continue;
+        };
+        if role_obj.contains_key("reuse") {
+            continue;
+        }
+        let policy = if reuse_on_reject.as_bool() == Some(true) {
+            "on_reject"
+        } else {
+            "never"
+        };
+        role_obj.insert(
+            "reuse".to_owned(),
+            serde_json::Value::String(policy.to_owned()),
+        );
+    }
+}
+
 fn normalize_legacy_persisted_workflow(value: &mut serde_json::Value) -> bool {
     let Some(obj) = value.as_object_mut() else {
         return false;
     };
     let mut changed = false;
     if let Some(mut roles) = obj.remove("roles") {
-        if let Some(roles_map) = roles.as_object_mut() {
-            for role in roles_map.values_mut() {
-                if let Some(role_obj) = role.as_object_mut() {
-                    if let Some(reuse_on_reject) = role_obj.remove("reuse_on_reject") {
-                        if !role_obj.contains_key("reuse") {
-                            let policy = if reuse_on_reject.as_bool() == Some(true) {
-                                "on_reject"
-                            } else {
-                                "never"
-                            };
-                            role_obj.insert(
-                                "reuse".to_owned(),
-                                serde_json::Value::String(policy.to_owned()),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        normalize_legacy_roles(&mut roles);
         let agents_empty = obj
             .get("agents")
             .and_then(serde_json::Value::as_object)
@@ -459,6 +467,35 @@ fn normalize_legacy_save_policy(save: &mut serde_json::Value) -> bool {
     true
 }
 
+fn normalize_legacy_tasks_field(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    tasks: serde_json::Value,
+) {
+    use serde_json::Value;
+    if obj
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        obj.insert("id".to_owned(), Value::String("tasks".to_owned()));
+    }
+    let swarm_unset = obj.get("swarm").is_none_or(Value::is_null);
+    let Some(tasks_obj) = tasks.as_object().filter(|_| swarm_unset) else {
+        return;
+    };
+    let mut swarm = serde_json::Map::new();
+    swarm.insert("over".to_owned(), Value::String("spec.tasks".to_owned()));
+    for key in ["gates", "max_concurrency"] {
+        if let Some(value) = tasks_obj.get(key) {
+            swarm.insert(key.to_owned(), value.clone());
+        }
+    }
+    obj.insert("swarm".to_owned(), Value::Object(swarm));
+    if let Some(when) = tasks_obj.get("when").filter(|v| !v.is_null()) {
+        obj.entry("when").or_insert_with(|| when.clone());
+    }
+}
+
 fn normalize_legacy_gate_value(gate: &mut serde_json::Value) -> bool {
     use serde_json::Value;
     let Some(obj) = gate.as_object_mut() else {
@@ -475,27 +512,7 @@ fn normalize_legacy_gate_value(gate: &mut serde_json::Value) -> bool {
         changed |= normalize_legacy_save_policy(save);
     }
     if let Some(tasks) = obj.remove("tasks") {
-        if obj
-            .get("id")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-        {
-            obj.insert("id".to_owned(), Value::String("tasks".to_owned()));
-        }
-        let swarm_unset = obj.get("swarm").is_none_or(Value::is_null);
-        if let Some(tasks_obj) = tasks.as_object().filter(|_| swarm_unset) {
-            let mut swarm = serde_json::Map::new();
-            swarm.insert("over".to_owned(), Value::String("spec.tasks".to_owned()));
-            for key in ["gates", "max_concurrency"] {
-                if let Some(value) = tasks_obj.get(key) {
-                    swarm.insert(key.to_owned(), value.clone());
-                }
-            }
-            obj.insert("swarm".to_owned(), Value::Object(swarm));
-            if let Some(when) = tasks_obj.get("when").filter(|v| !v.is_null()) {
-                obj.entry("when").or_insert_with(|| when.clone());
-            }
-        }
+        normalize_legacy_tasks_field(obj, tasks);
         changed = true;
     }
     let children = obj.get_mut("gates").and_then(Value::as_array_mut);

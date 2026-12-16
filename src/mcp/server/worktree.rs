@@ -88,48 +88,58 @@ fn collect_worktree_candidates(
         }
     }
 
-    let worktrees_dir = repository.join(".worktrees");
-    match std::fs::symlink_metadata(&worktrees_dir) {
-        Ok(meta) if meta.file_type().is_symlink() => {}
-        Ok(meta) if meta.is_dir() => match std::fs::read_dir(&worktrees_dir) {
-            Ok(entries) => {
-                let mut paths = Vec::new();
-                for entry in entries {
-                    let entry = entry?;
-                    let path = entry.path();
-                    if std::fs::symlink_metadata(&path)
-                        .is_ok_and(|entry_meta| entry_meta.file_type().is_symlink())
-                    {
-                        continue;
-                    }
-                    paths.push(path);
-                }
-                paths.sort();
-                for path in paths {
-                    if let Some(rcd) = repo_common_dir {
-                        let Ok(cand_common) = acdd_core::git::git_common_dir(&path) else {
-                            continue;
-                        };
-                        if canonicalize_macos_var(&cand_common) != rcd {
-                            continue;
-                        }
-                    }
-                    insert_worktree_candidate(&path, &mut candidates)?;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        },
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    collect_dot_worktrees_candidates(
+        &repository.join(".worktrees"),
+        repo_common_dir,
+        &mut candidates,
+    )?;
 
     for (_, lw_path) in linked_workspaces {
         insert_worktree_candidate(lw_path, &mut candidates)?;
     }
 
     Ok(candidates)
+}
+
+fn collect_dot_worktrees_candidates(
+    worktrees_dir: &std::path::Path,
+    repo_common_dir: Option<&std::path::Path>,
+    candidates: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    let meta = match std::fs::symlink_metadata(worktrees_dir) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => meta,
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let _ = meta;
+    let entries = match std::fs::read_dir(worktrees_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if !std::fs::symlink_metadata(&path)
+            .is_ok_and(|entry_meta| entry_meta.file_type().is_symlink())
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    for path in paths {
+        if let Some(rcd) = repo_common_dir {
+            let Ok(cand_common) = acdd_core::git::git_common_dir(&path) else {
+                continue;
+            };
+            if canonicalize_macos_var(&cand_common) != rcd {
+                continue;
+            }
+        }
+        insert_worktree_candidate(&path, candidates)?;
+    }
+    Ok(())
 }
 
 fn is_owned_worktree_path(
@@ -185,36 +195,13 @@ fn resolve_explicit_worktree_with_linked(
 
     let requested_path = std::path::Path::new(requested);
     if requested_path.is_absolute() || requested.contains('/') || requested.contains('\\') {
-        let path = if requested_path.is_absolute() {
-            requested_path.to_path_buf()
-        } else {
-            root.join(requested_path)
-        };
-        match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => {
-                let canon = canonicalize_macos_var(&path.canonicalize()?);
-                if !is_owned_worktree_path(
-                    &canon,
-                    &root,
-                    repo_common_dir.as_deref(),
-                    linked_workspaces,
-                ) {
-                    anyhow::bail!(
-                        "WORKTREE_NOT_FOUND: explicit worktree path '{}' is outside this repository's git_common_dir and linked_workspaces",
-                        path.display()
-                    );
-                }
-                return Ok(canon);
-            }
-            Ok(_) => anyhow::bail!(
-                "WORKTREE_NOT_FOUND: explicit worktree path '{}' is not a directory",
-                path.display()
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                anyhow::bail!("WORKTREE_NOT_FOUND: explicit worktree path '{requested}' not found")
-            }
-            Err(error) => return Err(error.into()),
-        }
+        return resolve_explicit_path_worktree(
+            &root,
+            requested,
+            requested_path,
+            repo_common_dir.as_deref(),
+            linked_workspaces,
+        );
     }
 
     let candidates =
@@ -266,6 +253,40 @@ fn resolve_explicit_worktree_with_linked(
     anyhow::bail!(
         "WORKTREE_NOT_FOUND: no worktree matching '{requested}'. Do: pass a path or unique worktree name."
     )
+}
+
+fn resolve_explicit_path_worktree(
+    root: &std::path::Path,
+    requested: &str,
+    requested_path: &std::path::Path,
+    repo_common_dir: Option<&std::path::Path>,
+    linked_workspaces: &[(String, PathBuf)],
+) -> Result<PathBuf> {
+    let path = if requested_path.is_absolute() {
+        requested_path.to_path_buf()
+    } else {
+        root.join(requested_path)
+    };
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_dir() => {
+            let canon = canonicalize_macos_var(&path.canonicalize()?);
+            if !is_owned_worktree_path(&canon, root, repo_common_dir, linked_workspaces) {
+                anyhow::bail!(
+                    "WORKTREE_NOT_FOUND: explicit worktree path '{}' is outside this repository's git_common_dir and linked_workspaces",
+                    path.display()
+                );
+            }
+            Ok(canon)
+        }
+        Ok(_) => anyhow::bail!(
+            "WORKTREE_NOT_FOUND: explicit worktree path '{}' is not a directory",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("WORKTREE_NOT_FOUND: explicit worktree path '{requested}' not found")
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn insert_worktree_candidate(

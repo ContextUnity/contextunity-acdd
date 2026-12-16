@@ -61,9 +61,13 @@ fn enumerate_worktree_roots(
         }
     }
 
+    disambiguate_worktree_labels(roots, &pri_canon)
+}
+
+fn disambiguate_worktree_labels(roots: Vec<PathBuf>, pri_canon: &Path) -> Vec<(String, PathBuf)> {
     let provisional: Vec<String> = roots
         .iter()
-        .map(|wt| worktree_label(wt, &pri_canon))
+        .map(|wt| worktree_label(wt, pri_canon))
         .collect();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for lbl in &provisional {
@@ -75,21 +79,22 @@ fn enumerate_worktree_roots(
         .zip(provisional)
         .map(|(wt, lbl)| {
             let mut final_lbl = if counts.get(lbl.as_str()).copied().unwrap_or(0) > 1 {
-                if let Ok(rel) = wt.strip_prefix(&pri_canon) {
-                    let rel_s = rel.to_string_lossy().replace('\\', "/");
-                    if rel_s.is_empty() {
-                        lbl
-                    } else {
-                        rel_s
-                    }
-                } else {
-                    wt.display().to_string()
-                }
+                wt.strip_prefix(pri_canon)
+                    .ok()
+                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        if wt == pri_canon {
+                            lbl
+                        } else {
+                            wt.display().to_string()
+                        }
+                    })
             } else {
                 lbl
             };
             if !used_labels.insert(final_lbl.clone()) {
-                let base = final_lbl.clone();
+                let base = final_lbl;
                 let mut n = 2usize;
                 while !used_labels.insert(format!("{base}#{n}")) {
                     n += 1;
@@ -296,34 +301,14 @@ fn resolve_spec_copies_and_divergence(
         let divergence = if all_identical {
             Vec::new()
         } else {
-            let canonical_wt = &copies[best_idx].wt_path;
-            let mut seen_wt = BTreeSet::new();
-            let mut parts = Vec::new();
-            let mut div = Vec::new();
-            for c in &copies {
-                if !seen_wt.insert(c.wt_path.clone()) {
-                    continue;
-                }
-                let st = copy_status_label(c, active_runs_by_spec, worktree_branches);
-                parts.push(format!("{}: {st}", c.wt_label));
-                div.push(RoadmapWorktreeCopy {
-                    worktree: c.wt_label.clone(),
-                    status: st,
-                    canonical: &c.wt_path == canonical_wt,
-                });
-            }
-            if div.len() > 1 {
-                divergence_warnings.push((
-                    spec_id.clone(),
-                    format!(
-                        "spec '{spec_id}' diverges across worktrees: {}",
-                        parts.join(", ")
-                    ),
-                ));
-                div
-            } else {
-                Vec::new()
-            }
+            build_copy_divergence(
+                &spec_id,
+                &copies,
+                &copies[best_idx].wt_path,
+                active_runs_by_spec,
+                worktree_branches,
+                divergence_warnings,
+            )
         };
         let to_info = |chosen: DiscoveredCopy, source_worktree| SpecInfo {
             spec_id: spec_id.clone(),
@@ -367,6 +352,43 @@ fn resolve_spec_copies_and_divergence(
         }
     }
     (specs_by_id, archived_by_id, specs_by_run)
+}
+
+fn build_copy_divergence(
+    spec_id: &str,
+    copies: &[DiscoveredCopy],
+    canonical_wt: &Path,
+    active_runs_by_spec: &ActiveRunMap,
+    worktree_branches: &BTreeMap<PathBuf, Option<String>>,
+    divergence_warnings: &mut Vec<(String, String)>,
+) -> Vec<RoadmapWorktreeCopy> {
+    let mut seen_wt = BTreeSet::new();
+    let mut parts = Vec::new();
+    let mut div = Vec::new();
+    for c in copies {
+        if !seen_wt.insert(c.wt_path.clone()) {
+            continue;
+        }
+        let st = copy_status_label(c, active_runs_by_spec, worktree_branches);
+        parts.push(format!("{}: {st}", c.wt_label));
+        div.push(RoadmapWorktreeCopy {
+            worktree: c.wt_label.clone(),
+            status: st,
+            canonical: c.wt_path.as_path() == canonical_wt,
+        });
+    }
+    if div.len() > 1 {
+        divergence_warnings.push((
+            spec_id.to_owned(),
+            format!(
+                "spec '{spec_id}' diverges across worktrees: {}",
+                parts.join(", ")
+            ),
+        ));
+        div
+    } else {
+        Vec::new()
+    }
 }
 
 /// Collects each checkout's disk and committed archives, reusing committed scans across

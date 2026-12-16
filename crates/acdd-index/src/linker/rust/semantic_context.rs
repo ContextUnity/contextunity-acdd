@@ -216,7 +216,6 @@ impl<'a> Context<'a> {
         member: &str,
         role: crate::linker::value_flow::SymbolRole,
     ) -> Symbol<'a> {
-        use crate::languages::profile::ProfileLinker;
         use crate::linker::value_flow::SymbolRole;
         let mut current = targets.to_vec();
         let segment_count = member.split('.').count();
@@ -225,29 +224,12 @@ impl<'a> Context<'a> {
                 return Symbol::Unknown;
             }
             let mut next = Vec::new();
+            let last_callable = segment_count == index + 1 && matches!(role, SymbolRole::Callable);
             for target in &current {
                 if super::forwarding::is_module_scope(target) {
                     self.step_rust_module_member(owner, target, segment, &mut next);
-                } else if segment_count == index + 1 && matches!(role, SymbolRole::Callable) {
-                    if target.kind == crate::models::tags::NodeKind::Constant {
-                        if let Some(method) =
-                            languages::by_id(owner.language.as_str()).and_then(|profile| {
-                                profile
-                                    .linker()
-                                    .explicit_constant_member(target, segment, owner, self)
-                            })
-                        {
-                            next.push(method);
-                        }
-                    } else if let Symbol::Callable(method) =
-                        self.member(target, segment, true, owner)
-                    {
-                        next.push(method);
-                    } else if let Symbol::Callable(method) =
-                        self.member(target, segment, false, owner)
-                    {
-                        next.push(method);
-                    }
+                } else if last_callable {
+                    self.step_rust_callable_member(owner, target, segment, &mut next);
                 }
             }
             next.sort_by_key(|node| node.id.as_str());
@@ -255,6 +237,29 @@ impl<'a> Context<'a> {
             current = next;
         }
         Self::classify(current.into_iter(), role)
+    }
+
+    fn step_rust_callable_member(
+        &self,
+        owner: &'a Node,
+        target: &'a Node,
+        segment: &str,
+        next: &mut Vec<&'a Node>,
+    ) {
+        use crate::languages::profile::ProfileLinker;
+        if target.kind == crate::models::tags::NodeKind::Constant {
+            if let Some(method) = languages::by_id(owner.language.as_str()).and_then(|profile| {
+                profile
+                    .linker()
+                    .explicit_constant_member(target, segment, owner, self)
+            }) {
+                next.push(method);
+            }
+        } else if let Symbol::Callable(method) = self.member(target, segment, true, owner) {
+            next.push(method);
+        } else if let Symbol::Callable(method) = self.member(target, segment, false, owner) {
+            next.push(method);
+        }
     }
 }
 
@@ -373,7 +378,7 @@ pub(in crate::linker) fn special_member_lookup<'s, 'a>(
     caller: &'a Node,
     associated: bool,
 ) -> Option<crate::linker::semantic_context::Member<'s>> {
-    use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
+    use crate::languages::profile::LanguageMemberResult;
     use crate::linker::semantic_context::Member;
     use crate::linker::value_flow::RustWrapperKind;
 
@@ -409,22 +414,9 @@ pub(in crate::linker) fn special_member_lookup<'s, 'a>(
         TypeTarget::RustDeref {
             wrapper, target, ..
         } => {
-            if associated {
-                return Some(Member::Unknown);
-            }
-            if context
-                .rayon_extension_base(receiver, member, caller)
-                .is_some()
-            {
-                return Some(Member::External("rayon", 0, None));
-            }
-            let linker = languages::by_id(caller.language.as_str()).map(|profile| profile.linker());
-            if linker.is_some_and(|linker| linker.wrapper_value_member(wrapper, member))
-                || matches!(target.as_ref(), TypeTarget::External { module, .. } if linker.is_some_and(|linker| linker.standard_external_member(module, member)))
-            {
-                return Some(Member::Builtin);
-            }
-            return Some(context.lookup_member_mode(target, member, caller, associated));
+            return Some(lookup_rust_deref_member(
+                context, receiver, wrapper, target, member, caller, associated,
+            ));
         }
         TypeTarget::Builtin(name) => (name.as_str(), true),
         _ => return None,
@@ -451,6 +443,36 @@ pub(in crate::linker) fn special_member_lookup<'s, 'a>(
             _ => Member::Unknown,
         }
     })
+}
+
+#[cfg(feature = "lang-rust")]
+fn lookup_rust_deref_member<'s, 'a>(
+    context: &'s Context<'a>,
+    receiver: &'s TypeTarget<'a>,
+    wrapper: &str,
+    target: &'s TypeTarget<'a>,
+    member: &str,
+    caller: &'a Node,
+    associated: bool,
+) -> crate::linker::semantic_context::Member<'s> {
+    use crate::languages::profile::ProfileLinker;
+    use crate::linker::semantic_context::Member;
+    if associated {
+        return Member::Unknown;
+    }
+    if context
+        .rayon_extension_base(receiver, member, caller)
+        .is_some()
+    {
+        return Member::External("rayon", 0, None);
+    }
+    let linker = languages::by_id(caller.language.as_str()).map(|profile| profile.linker());
+    if linker.is_some_and(|linker| linker.wrapper_value_member(wrapper, member))
+        || matches!(target, TypeTarget::External { module, .. } if linker.is_some_and(|linker| linker.standard_external_member(module, member)))
+    {
+        return Member::Builtin;
+    }
+    context.lookup_member_mode(target, member, caller, associated)
 }
 
 pub(in crate::linker) fn receiver_symbol<'a>(

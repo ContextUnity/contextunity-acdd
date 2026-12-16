@@ -102,6 +102,116 @@ struct ChangedSignature<'a> {
     line: usize,
 }
 
+type SignatureTargetMap<'a> = BTreeMap<(&'a str, &'a str), Vec<String>>;
+
+fn load_signature_impact_maps<'a>(
+    conn: &Connection,
+    changed: &[ChangedSignature<'a>],
+) -> Result<(SignatureTargetMap<'a>, SignatureTargetMap<'a>)> {
+    let mut callers_by_target: SignatureTargetMap<'a> = BTreeMap::new();
+    let mut tests_by_target: SignatureTargetMap<'a> = BTreeMap::new();
+    let req_json = serde_json::to_string(
+        &changed
+            .iter()
+            .map(|c| (c.path, c.qualname))
+            .collect::<Vec<_>>(),
+    )?;
+    let mut stmt = conn.prepare(&format!(
+        "WITH RECURSIVE
+         req_targets AS (
+             SELECT DISTINCT
+                 json_extract(r.value, '$[0]') AS target_path,
+                 json_extract(r.value, '$[1]') AS target_qualname,
+                 target.node_hash AS target_hash,
+                 target.path_id AS target_path_id
+             FROM json_each(?1) r
+             JOIN path_dictionary tp ON tp.path = json_extract(r.value, '$[0]')
+             JOIN nodes target ON target.path_id = tp.path_id
+               AND target.qualname = json_extract(r.value, '$[1]')
+               AND target.kind IN ('function', 'method')
+         ),
+         direct_ext_callers AS (
+             SELECT DISTINCT
+                 rt.target_path,
+                 rt.target_qualname,
+                 cp.path || ':' || caller.qualname AS item_label,
+                 0 AS sort_depth
+             FROM req_targets rt
+             JOIN edges e ON e.dst_hash = rt.target_hash
+               AND e.kind IN ({direct})
+             JOIN nodes caller ON caller.node_hash = e.src_hash AND caller.is_test = 0
+             JOIN path_dictionary cp ON cp.path_id = caller.path_id
+             WHERE caller.path_id != rt.target_path_id
+         ),
+         inbound_walk(target_path, target_qualname, node_hash, depth) AS (
+             SELECT rt.target_path, rt.target_qualname, rt.target_hash, 0
+             FROM req_targets rt
+             UNION
+             SELECT w.target_path, w.target_qualname, e.src_hash, w.depth + 1
+             FROM inbound_walk w
+             JOIN edges e ON e.dst_hash = w.node_hash AND e.kind IN ({walk})
+             WHERE w.depth < 6
+         ),
+         covering AS (
+             SELECT
+                 w.target_path,
+                 w.target_qualname,
+                 tp.path || ':' || tc.name AS item_label,
+                 MIN(w.depth) AS sort_depth
+             FROM inbound_walk w
+             JOIN nodes tc ON tc.node_hash = w.node_hash
+             JOIN path_dictionary tp ON tp.path_id = tc.path_id
+             WHERE w.depth > 0
+               AND tc.is_test = 1
+               AND json_extract(tc.details, '$.test_role') = '{test_case}'
+             GROUP BY w.target_path, w.target_qualname, item_label
+         )
+         SELECT 'caller' AS kind, target_path, target_qualname, item_label, sort_depth FROM direct_ext_callers
+         UNION ALL
+         SELECT 'test' AS kind, target_path, target_qualname, item_label, sort_depth FROM covering
+        ORDER BY target_path, target_qualname, kind, sort_depth, item_label",
+        test_case = TestRole::TestCase,
+        direct = [
+            EdgeKind::Calls,
+            EdgeKind::PossibleCalls,
+            EdgeKind::Imports,
+            EdgeKind::Implements,
+            EdgeKind::Overrides,
+        ]
+        .map(|k| format!("'{k}'"))
+        .join(", "),
+        walk = [EdgeKind::Calls, EdgeKind::PossibleCalls]
+            .map(|k| format!("'{k}'"))
+            .join(", "),
+    ))?;
+    let rows = stmt.query_map([&req_json], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (kind, target_path, target_qualname, label) = row?;
+        let (map, limit) = if kind == "caller" {
+            (&mut callers_by_target, MAX_EXTERNAL_CALLERS)
+        } else {
+            (&mut tests_by_target, MAX_COVERING_TESTS)
+        };
+        for c in changed {
+            if c.path != target_path || c.qualname != target_qualname {
+                continue;
+            }
+            let list = map.entry((c.path, c.qualname)).or_default();
+            if list.len() < limit && !list.contains(&label) {
+                list.push(label.clone());
+            }
+        }
+    }
+    Ok((callers_by_target, tests_by_target))
+}
+
 pub(super) fn evaluate_signature_changes(
     conn: Option<&Connection>,
     pairs: &[(&LiveCodeFile, &TypedFacts)],
@@ -123,101 +233,10 @@ pub(super) fn evaluate_signature_changes(
         return Ok(());
     }
 
-    let mut callers_by_target: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
-    let mut tests_by_target: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
-    if let Some(conn) = conn {
-        let req_json = serde_json::to_string(
-            &changed
-                .iter()
-                .map(|c| (c.path, c.qualname))
-                .collect::<Vec<_>>(),
-        )?;
-        let mut stmt = conn.prepare(&format!(
-            "WITH RECURSIVE
-             req_targets AS (
-                 SELECT DISTINCT
-                     json_extract(r.value, '$[0]') AS target_path,
-                     json_extract(r.value, '$[1]') AS target_qualname,
-                     target.node_hash AS target_hash,
-                     target.path_id AS target_path_id
-                 FROM json_each(?1) r
-                 JOIN path_dictionary tp ON tp.path = json_extract(r.value, '$[0]')
-                 JOIN nodes target ON target.path_id = tp.path_id
-                   AND target.qualname = json_extract(r.value, '$[1]')
-                   AND target.kind IN ('function', 'method')
-             ),
-             direct_ext_callers AS (
-                 SELECT DISTINCT
-                     rt.target_path,
-                     rt.target_qualname,
-                     cp.path || ':' || caller.qualname AS item_label,
-                     0 AS sort_depth
-                 FROM req_targets rt
-                 JOIN edges e ON e.dst_hash = rt.target_hash
-                   AND e.kind IN ({direct})
-                 JOIN nodes caller ON caller.node_hash = e.src_hash AND caller.is_test = 0
-                 JOIN path_dictionary cp ON cp.path_id = caller.path_id
-                 WHERE caller.path_id != rt.target_path_id
-             ),
-             inbound_walk(target_path, target_qualname, node_hash, depth) AS (
-                 SELECT rt.target_path, rt.target_qualname, rt.target_hash, 0
-                 FROM req_targets rt
-                 UNION
-                 SELECT w.target_path, w.target_qualname, e.src_hash, w.depth + 1
-                 FROM inbound_walk w
-                 JOIN edges e ON e.dst_hash = w.node_hash AND e.kind IN ({walk})
-                 WHERE w.depth < 6
-             ),
-             covering AS (
-                 SELECT
-                     w.target_path,
-                     w.target_qualname,
-                     tp.path || ':' || tc.name AS item_label,
-                     MIN(w.depth) AS sort_depth
-                 FROM inbound_walk w
-                 JOIN nodes tc ON tc.node_hash = w.node_hash
-                 JOIN path_dictionary tp ON tp.path_id = tc.path_id
-                 WHERE w.depth > 0
-                   AND tc.is_test = 1
-                   AND json_extract(tc.details, '$.test_role') = '{test_case}'
-                 GROUP BY w.target_path, w.target_qualname, item_label
-             )
-             SELECT 'caller' AS kind, target_path, target_qualname, item_label, sort_depth FROM direct_ext_callers
-             UNION ALL
-             SELECT 'test' AS kind, target_path, target_qualname, item_label, sort_depth FROM covering
-            ORDER BY target_path, target_qualname, kind, sort_depth, item_label",
-            test_case = TestRole::TestCase,
-            direct = [EdgeKind::Calls, EdgeKind::PossibleCalls, EdgeKind::Imports, EdgeKind::Implements, EdgeKind::Overrides].map(|k| format!("'{k}'")).join(", "),
-            walk = [EdgeKind::Calls, EdgeKind::PossibleCalls].map(|k| format!("'{k}'")).join(", "),
-        ))?;
-        let rows = stmt.query_map([&req_json], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-        for row in rows {
-            let (kind, target_path, target_qualname, label) = row?;
-            for c in &changed {
-                if c.path == target_path && c.qualname == target_qualname {
-                    let key = (c.path, c.qualname);
-                    if kind == "caller" {
-                        let list = callers_by_target.entry(key).or_default();
-                        if list.len() < MAX_EXTERNAL_CALLERS && !list.contains(&label) {
-                            list.push(label.clone());
-                        }
-                    } else {
-                        let list = tests_by_target.entry(key).or_default();
-                        if list.len() < MAX_COVERING_TESTS && !list.contains(&label) {
-                            list.push(label.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let (callers_by_target, tests_by_target) = match conn {
+        Some(conn) => load_signature_impact_maps(conn, &changed)?,
+        None => (BTreeMap::new(), BTreeMap::new()),
+    };
 
     for item in changed {
         let key = (item.path, item.qualname);

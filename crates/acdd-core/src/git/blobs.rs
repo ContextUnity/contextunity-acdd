@@ -154,22 +154,17 @@ fn read_git_blob_specs_batch(
     if oids.is_empty() {
         return Ok(Vec::new());
     }
+    let (delim, delim_slice, args): (u8, &[u8], &[&str]) = if nul {
+        (0, b"\0", &["cat-file", "--batch", "-Z"])
+    } else {
+        (b'\n', b"\n", &["cat-file", "--batch"])
+    };
     let mut stdin_bytes = Vec::new();
     for oid in oids {
         stdin_bytes.extend_from_slice(oid.as_bytes());
-        stdin_bytes.push(if nul { 0 } else { b'\n' });
+        stdin_bytes.push(delim);
     }
-    let output = run_git_raw(
-        worktree,
-        if nul {
-            &["cat-file", "--batch", "-Z"]
-        } else {
-            &["cat-file", "--batch"]
-        },
-        None,
-        env,
-        Some(&stdin_bytes),
-    )?;
+    let output = run_git_raw(worktree, args, None, env, Some(&stdin_bytes))?;
     if !output.status.success() {
         bail!(
             "git cat-file --batch failed: stderr: {}; stdout: {}",
@@ -182,7 +177,7 @@ fn read_git_blob_specs_batch(
     for _ in oids {
         let header_end = remaining
             .iter()
-            .position(|&b| b == if nul { 0 } else { b'\n' })
+            .position(|&b| b == delim)
             .context("missing git batch header newline")?;
         let header =
             std::str::from_utf8(&remaining[..header_end]).context("invalid git batch header")?;
@@ -209,7 +204,7 @@ fn read_git_blob_specs_batch(
         });
         remaining = remaining
             .get(size..)
-            .and_then(|rest| rest.strip_prefix(if nul { b"\0" } else { b"\n" }))
+            .and_then(|rest| rest.strip_prefix(delim_slice))
             .context("missing git batch object terminator")?;
     }
     Ok(results)

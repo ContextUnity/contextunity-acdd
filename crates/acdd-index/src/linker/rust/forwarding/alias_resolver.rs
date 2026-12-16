@@ -150,36 +150,12 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             || (step.module.qualname != target_module.qualname
                 && !is_descendant_module(&step.module.qualname, target_module));
         if glob {
-            if !matches!(tail, "" | "*") {
-                return false;
-            }
-            if !step.public_only
-                && is_descendant_module(&step.module.qualname, target_module)
-                && self
-                    .visiting
-                    .iter()
-                    .any(|(id, alias, _)| *id == target_module.id && alias == step.name)
-            {
-                return true;
-            }
-            match self.resolve(target_module, step.name, require_public, step.depth + 1) {
-                Some(targets) => {
-                    let export_scope = step
-                        .restricted
-                        .iter()
-                        .find(|export| export.module.as_deref() == Some(raw))
-                        .map(|export| export.scope.as_str());
-                    merge_restricted_targets(
-                        targets,
-                        &step.module.qualname,
-                        export_scope,
-                        scope,
-                        candidates,
-                    );
-                    true
-                }
-                None => false,
-            }
+            self.resolve_glob_module_alias(
+                step,
+                (raw, target_module, tail, require_public),
+                scope,
+                candidates,
+            )
         } else if tail.is_empty() {
             candidates.push(target_module);
             let mut targets = AliasTargets {
@@ -264,65 +240,104 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         }
         let mut ok = false;
         for mid in mid_candidates {
-            if is_module_scope(mid) {
-                let mid_public = step.public_only
-                    || (step.module.qualname != mid.qualname
-                        && !is_descendant_module(&step.module.qualname, mid));
-                if rest.contains('.') {
-                    if extend_visible_members(
-                        self.all,
-                        mid,
-                        rest,
-                        step.module,
-                        mid_public,
-                        candidates,
-                    ) {
-                        ok = true;
-                    } else {
-                        let next_step = ResolvedImportStep {
-                            module: step.module,
-                            name: step.name,
-                            public_only: step.public_only,
-                            named_scope: step.named_scope,
-                            depth: step.depth + 1,
-                            restricted: step.restricted,
-                        };
-                        ok |= self.resolve_nested_member_alias(
-                            &next_step,
-                            mid,
-                            rest,
-                            mid_public,
-                            &mut mid_scope,
-                            candidates,
-                        );
-                    }
-                } else if let Some(resolved) = self.resolve(mid, rest, mid_public, step.depth + 1) {
-                    if !resolved.nodes.is_empty() {
-                        merge_restricted_targets(
-                            resolved,
-                            &step.module.qualname,
-                            step.named_scope,
-                            &mut mid_scope,
-                            candidates,
-                        );
-                        ok = true;
-                    }
-                }
-            } else {
-                let mut direct = direct_members(self.all, mid, rest);
-                if step.public_only {
-                    direct.retain(|node| is_crate_visible(node, &step.module.qualname));
-                }
-                if !direct.is_empty() {
-                    candidates.extend(direct);
-                    ok = true;
-                }
-            }
+            ok |= self.resolve_nested_mid_candidate(step, mid, rest, &mut mid_scope, candidates);
         }
         if ok {
             *scope = mid_scope;
         }
         ok
+    }
+
+    fn resolve_glob_module_alias(
+        &mut self,
+        step: &ResolvedImportStep<'a, '_>,
+        (raw, target_module, tail, require_public): (&str, &'a Node, &str, bool),
+        scope: &mut Option<String>,
+        candidates: &mut Vec<&'a Node>,
+    ) -> bool {
+        if !matches!(tail, "" | "*") {
+            return false;
+        }
+        if !step.public_only
+            && is_descendant_module(&step.module.qualname, target_module)
+            && self
+                .visiting
+                .iter()
+                .any(|(id, alias, _)| *id == target_module.id && alias == step.name)
+        {
+            return true;
+        }
+        let Some(targets) = self.resolve(target_module, step.name, require_public, step.depth + 1)
+        else {
+            return false;
+        };
+        let export_scope = step
+            .restricted
+            .iter()
+            .find(|export| export.module.as_deref() == Some(raw))
+            .map(|export| export.scope.as_str());
+        merge_restricted_targets(
+            targets,
+            &step.module.qualname,
+            export_scope,
+            scope,
+            candidates,
+        );
+        true
+    }
+
+    fn resolve_nested_mid_candidate(
+        &mut self,
+        step: &ResolvedImportStep<'a, '_>,
+        mid: &'a Node,
+        rest: &str,
+        mid_scope: &mut Option<String>,
+        candidates: &mut Vec<&'a Node>,
+    ) -> bool {
+        if !is_module_scope(mid) {
+            let mut direct = direct_members(self.all, mid, rest);
+            if step.public_only {
+                direct.retain(|node| is_crate_visible(node, &step.module.qualname));
+            }
+            if direct.is_empty() {
+                return false;
+            }
+            candidates.extend(direct);
+            return true;
+        }
+        let mid_public = step.public_only
+            || (step.module.qualname != mid.qualname
+                && !is_descendant_module(&step.module.qualname, mid));
+        if rest.contains('.') {
+            if extend_visible_members(self.all, mid, rest, step.module, mid_public, candidates) {
+                return true;
+            }
+            let next_step = ResolvedImportStep {
+                module: step.module,
+                name: step.name,
+                public_only: step.public_only,
+                named_scope: step.named_scope,
+                depth: step.depth + 1,
+                restricted: step.restricted,
+            };
+            return self.resolve_nested_member_alias(
+                &next_step, mid, rest, mid_public, mid_scope, candidates,
+            );
+        }
+        let Some(resolved) = self.resolve(mid, rest, mid_public, step.depth + 1) else {
+            return false;
+        };
+        if resolved.nodes.is_empty() {
+            return false;
+        }
+        merge_restricted_targets(
+            resolved,
+            &step.module.qualname,
+            step.named_scope,
+            mid_scope,
+            candidates,
+        );
+        true
     }
 
     pub(super) fn resolve(
@@ -340,25 +355,9 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             return Some(result);
         }
         let facts = self.all.get_facts(module.path.as_str())?;
-        let is_private_mod_decl = |reference: &crate::models::Reference| -> bool {
-            let Some(alias) = reference.alias.as_deref() else {
-                return false;
-            };
-            facts.nodes.iter().any(|node| {
-                node.kind == crate::models::tags::NodeKind::ModuleDeclaration
-                    && node.line == reference.line
-                    && node.name == alias
-                    && node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) != true
-                    && declared_restricted_scope(node, &module.qualname).is_none()
-            })
-        };
-        let imports_alias = |reference: &crate::models::Reference, alias: &str| {
-            reference.kind == "imports"
-                && reference.source == module.id
-                && reference.alias.as_deref() == Some(alias)
-        };
         let named = facts.references.iter().any(|reference| {
-            imports_alias(reference, name) && (!public_only || !is_private_mod_decl(reference))
+            reference_imports_alias(reference, &module.id, name)
+                && (!public_only || !is_private_mod_decl(facts, module, reference))
         });
         if module_declaration && !named {
             return None;
@@ -384,7 +383,6 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         }
         let mut candidates = Vec::new();
         let mut scope: Option<String> = None;
-        let mut complete = true;
         let step = ResolvedImportStep {
             module,
             name,
@@ -393,21 +391,58 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             depth,
             restricted: &restricted,
         };
-        let workspace = types::workspace_path(&module.path).0;
-        let exported = |reference: &crate::models::Reference| {
-            !is_private_mod_decl(reference)
-                && (named
-                    || is_public_glob(
-                        module,
-                        reference.module.as_deref().unwrap_or(&reference.expression),
-                    )
-                    || restricted
-                        .iter()
-                        .any(|export| export.module.as_deref() == reference.module.as_deref()))
+        let complete =
+            self.resolve_import_references(facts, &step, named, &mut scope, &mut candidates);
+        self.visiting.remove(&key);
+        if !complete {
+            return None;
+        }
+        candidates.sort_by(|left, right| left.id.cmp(&right.id));
+        candidates.dedup_by_key(|node| node.id.as_str());
+        if public_only
+            && !candidates.is_empty()
+            && !self.public_view_matches_local(module, name, depth, module_declaration, &candidates)
+        {
+            return None;
+        }
+        let mut result = AliasTargets {
+            nodes: candidates,
+            scope,
         };
+        if named && !is_public_export(module, name) {
+            result.restrict(Some(
+                named_scope.unwrap_or_else(|| module_namespace(&module.qualname)),
+            ));
+        }
+        self.memo.insert((key, depth), result.clone());
+        Some(result)
+    }
+
+    fn resolve_import_references(
+        &mut self,
+        facts: &crate::models::Facts,
+        step: &ResolvedImportStep<'a, '_>,
+        named: bool,
+        scope: &mut Option<String>,
+        candidates: &mut Vec<&'a Node>,
+    ) -> bool {
+        let module = step.module;
+        let workspace = types::workspace_path(&module.path).0;
+        let target_alias = if named { step.name } else { "*" };
+        let mut complete = true;
         for reference in facts.references.iter().filter(|reference| {
-            imports_alias(reference, if named { name } else { "*" })
-                && (!public_only || exported(reference))
+            reference_imports_alias(reference, &module.id, target_alias)
+                && (!step.public_only
+                    || (!is_private_mod_decl(facts, module, reference)
+                        && (named
+                            || is_public_glob(
+                                module,
+                                reference.module.as_deref().unwrap_or(&reference.expression),
+                            )
+                            || step
+                                .restricted
+                                .iter()
+                                .any(|e| e.module.as_deref() == reference.module.as_deref()))))
         }) {
             let glob = reference.alias.as_deref() == Some("*");
             let raw = reference.module.as_deref().unwrap_or(&reference.expression);
@@ -432,38 +467,16 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             }
             for (target_module, tail) in modules {
                 complete &= self.resolve_target_module_alias(
-                    &step,
+                    step,
                     reference,
                     target_module,
                     &tail,
-                    &mut scope,
-                    &mut candidates,
+                    scope,
+                    candidates,
                 );
             }
         }
-        self.visiting.remove(&key);
-        if !complete {
-            return None;
-        }
-        candidates.sort_by(|left, right| left.id.cmp(&right.id));
-        candidates.dedup_by_key(|node| node.id.as_str());
-        if public_only
-            && !candidates.is_empty()
-            && !self.public_view_matches_local(module, name, depth, module_declaration, &candidates)
-        {
-            return None;
-        }
-        let mut result = AliasTargets {
-            nodes: candidates,
-            scope,
-        };
-        if named && !is_public_export(module, name) {
-            result.restrict(Some(
-                named_scope.unwrap_or_else(|| module_namespace(&module.qualname)),
-            ));
-        }
-        self.memo.insert((key, depth), result.clone());
-        Some(result)
+        complete
     }
 
     fn public_view_matches_local(
@@ -492,4 +505,31 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                 .iter()
                 .all(|candidate| local.nodes.iter().any(|node| node.id == candidate.id))
     }
+}
+
+fn reference_imports_alias(
+    reference: &crate::models::Reference,
+    source: &str,
+    alias: &str,
+) -> bool {
+    reference.kind == "imports"
+        && reference.source == source
+        && reference.alias.as_deref() == Some(alias)
+}
+
+fn is_private_mod_decl(
+    facts: &crate::models::Facts,
+    module: &Node,
+    reference: &crate::models::Reference,
+) -> bool {
+    let Some(alias) = reference.alias.as_deref() else {
+        return false;
+    };
+    facts.nodes.iter().any(|node| {
+        node.kind == crate::models::tags::NodeKind::ModuleDeclaration
+            && node.line == reference.line
+            && node.name == alias
+            && node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) != true
+            && declared_restricted_scope(node, &module.qualname).is_none()
+    })
 }

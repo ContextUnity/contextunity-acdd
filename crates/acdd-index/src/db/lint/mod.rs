@@ -156,9 +156,28 @@ pub fn run_lint_with_diff(
     registry::run(&mut cx, ids, &mut violations)?;
     let diff_reuse_hints = std::mem::take(&mut cx.reuse_hints);
 
-    violations.retain(|v| !index.scope.is_excluded_linked_workspace(&v.path));
+    filter_and_sort_violations(&mut violations, &index.scope, request, minimum_severity);
+    let suppressed = apply_allow_file(request, diff, &mut violations)?;
+    build_lint_response(
+        request,
+        &categories,
+        active_rules.len(),
+        &violations,
+        suppressed,
+        diff_reuse_hints,
+        &generation,
+    )
+}
+
+fn filter_and_sort_violations(
+    violations: &mut Vec<LintViolation>,
+    scope: &LintScope,
+    request: &LintRequest<'_>,
+    minimum_severity: LintSeverity,
+) {
+    violations.retain(|v| !scope.is_excluded_linked_workspace(&v.path));
     if request.paths.is_some() {
-        violations.retain(|v| index.scope.in_scope(&v.path));
+        violations.retain(|v| scope.in_scope(&v.path));
     }
     if let Some(rule_ids) = request.rule_ids.filter(|ids| !ids.is_empty()) {
         violations.retain(|v| rule_ids.iter().any(|id| id == &v.rule_id));
@@ -176,28 +195,43 @@ pub fn run_lint_with_diff(
             .then_with(|| a.category.cmp(&b.category))
     });
     violations.dedup();
+}
 
-    let bypass_allow = diff.is_some_and(|d| d.bypass_allow);
+fn apply_allow_file(
+    request: &LintRequest<'_>,
+    diff: Option<&LintDiffContext<'_>>,
+    violations: &mut Vec<LintViolation>,
+) -> Result<usize> {
+    if diff.is_some_and(|d| d.bypass_allow) {
+        return Ok(0);
+    }
     let custom_allow_path = diff.and_then(|d| d.custom_allow_path);
-    let suppressed = if bypass_allow {
-        0
-    } else {
-        request
-            .workspace_root
-            .and_then(|r| allow::load_allow_file(r, custom_allow_path).transpose())
-            .transpose()?
-            .map_or(0, |allow_file| {
-                allow::filter_violations(&mut violations, &allow_file)
-            })
-    };
+    Ok(request
+        .workspace_root
+        .and_then(|r| allow::load_allow_file(r, custom_allow_path).transpose())
+        .transpose()?
+        .map_or(0, |allow_file| {
+            allow::filter_violations(violations, &allow_file)
+        }))
+}
 
+fn build_lint_response(
+    request: &LintRequest<'_>,
+    categories: &[LintCategory],
+    rules_evaluated: usize,
+    violations: &[LintViolation],
+    suppressed: usize,
+    diff_reuse_hints: Vec<String>,
+    generation: &str,
+) -> Result<Value> {
+    let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
     let mut errors = 0usize;
     let mut warnings = 0usize;
     let mut by_category = Map::new();
-    for cat in &categories {
+    for cat in categories {
         by_category.insert(cat.as_str().to_owned(), json!(0));
     }
-    for v in &violations {
+    for v in violations {
         match v.severity {
             LintSeverity::Error => errors += 1,
             LintSeverity::Warn => warnings += 1,
@@ -214,7 +248,7 @@ pub fn run_lint_with_diff(
         .iter()
         .map(serde_json::to_value)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let page = paging::value(paged_items, total, request.page, &generation);
+    let page = paging::value(paged_items, total, request.page, generation);
 
     let mut response = json!({
         "mode": "lint",
@@ -225,7 +259,7 @@ pub fn run_lint_with_diff(
             "total": total,
             "errors": errors,
             "warnings": warnings,
-            "rules_evaluated": active_rules.len(),
+            "rules_evaluated": rules_evaluated,
             "by_category": Value::Object(by_category),
         },
         "items": page["items"],

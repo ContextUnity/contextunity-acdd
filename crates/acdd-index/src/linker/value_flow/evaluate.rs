@@ -666,27 +666,6 @@ impl<'a> ValueFlowIndex<'a> {
         if depth >= self.limits.alias_depth.min(8) {
             return TypeTarget::Unknown;
         }
-        let flow = |node: &'a Node| {
-            if self
-                .scopes
-                .get(node.id.as_str())
-                .is_none_or(|scope| scope.invalid)
-            {
-                return None;
-            }
-            if let Some(facts) = resolver.value_flow(node) {
-                Some(Cow::Borrowed(facts))
-            } else if !resolver.has_typed_flows() {
-                ValueFlowFacts::deserialize_for_scope(
-                    node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW),
-                    false,
-                )
-                .ok()
-                .map(Cow::Owned)
-            } else {
-                None
-            }
-        };
         match value {
             ValueExpr::Annotated { type_expr } => resolver.resolve_payload(owner, type_expr, at),
             ValueExpr::Call { callee, .. } => {
@@ -716,7 +695,7 @@ impl<'a> ValueFlowIndex<'a> {
                         .cloned()
                         .unwrap_or(TypeTarget::Unknown);
                 }
-                flow(callable)
+                self.valid_node_flow(callable, resolver)
                     .and_then(|facts| {
                         facts.return_type.as_ref().map(|ty| {
                             resolver.resolve_payload(callable, ty, node_position(callable))
@@ -725,49 +704,7 @@ impl<'a> ValueFlowIndex<'a> {
                     .unwrap_or(TypeTarget::Unknown)
             }
             ValueExpr::Alias { name } => {
-                // Reaching-value uncertainty still fences projection; a write cannot revive an old annotation.
-                let reaching_wrapper = self.lookup(owner, name, at, trace).is_some_and(|target| {
-                    crate::languages::by_id(owner.language.as_str())
-                        .map_or(matches!(target, TypeTarget::Promise(_)), |profile| {
-                            profile.linker().reaching_payload_wrapper(target)
-                        })
-                });
-                if !reaching_wrapper {
-                    return TypeTarget::Unknown;
-                }
-                let Some(scope) = self.scopes.get(owner.id.as_str()) else {
-                    return TypeTarget::Unknown;
-                };
-                for id in std::iter::once(owner.id.as_str()).chain(scope.parents.iter().copied()) {
-                    let Some(TypeTarget::Local(declaration)) = self.local_types.get(id) else {
-                        continue;
-                    };
-                    let Some(facts) = flow(declaration) else {
-                        return TypeTarget::Unknown;
-                    };
-                    if let Some(binding) = facts
-                        .bindings
-                        .iter()
-                        .filter(|binding| binding.name == *name && binding.position < at)
-                        .max_by_key(|binding| binding.position)
-                    {
-                        if binding.conditional {
-                            return TypeTarget::Unknown;
-                        }
-                        return self.explicit_payload(
-                            declaration,
-                            &binding.value,
-                            binding.position,
-                            resolver,
-                            trace,
-                            depth + 1,
-                        );
-                    }
-                    if self.scopes[id].bindings.contains_key(name.as_str()) {
-                        return TypeTarget::Unknown;
-                    }
-                }
-                TypeTarget::Unknown
+                self.explicit_alias_payload(owner, name, at, resolver, trace, depth)
             }
             ValueExpr::Project { value, member }
                 if crate::languages::by_id(owner.language.as_str())
@@ -788,6 +725,89 @@ impl<'a> ValueFlowIndex<'a> {
             }
             _ => TypeTarget::Unknown,
         }
+    }
+
+    fn valid_node_flow<'b>(
+        &self,
+        node: &'a Node,
+        resolver: &'b impl SemanticResolver<'a>,
+    ) -> Option<Cow<'b, ValueFlowFacts>>
+    where
+        'a: 'b,
+    {
+        if self
+            .scopes
+            .get(node.id.as_str())
+            .is_none_or(|scope| scope.invalid)
+        {
+            return None;
+        }
+        if let Some(facts) = resolver.value_flow(node) {
+            Some(Cow::Borrowed(facts))
+        } else if !resolver.has_typed_flows() {
+            ValueFlowFacts::deserialize_for_scope(
+                node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW),
+                false,
+            )
+            .ok()
+            .map(Cow::Owned)
+        } else {
+            None
+        }
+    }
+
+    fn explicit_alias_payload(
+        &self,
+        owner: &'a Node,
+        name: &str,
+        at: SourcePosition,
+        resolver: &impl SemanticResolver<'a>,
+        trace: Option<&ReadTrace<'a, '_>>,
+        depth: usize,
+    ) -> TypeTarget<'a> {
+        // Reaching-value uncertainty still fences projection; a write cannot revive an old annotation.
+        let reaching_wrapper = self.lookup(owner, name, at, trace).is_some_and(|target| {
+            crate::languages::by_id(owner.language.as_str())
+                .map_or(matches!(target, TypeTarget::Promise(_)), |profile| {
+                    profile.linker().reaching_payload_wrapper(target)
+                })
+        });
+        if !reaching_wrapper {
+            return TypeTarget::Unknown;
+        }
+        let Some(scope) = self.scopes.get(owner.id.as_str()) else {
+            return TypeTarget::Unknown;
+        };
+        for id in std::iter::once(owner.id.as_str()).chain(scope.parents.iter().copied()) {
+            let Some(TypeTarget::Local(declaration)) = self.local_types.get(id) else {
+                continue;
+            };
+            let Some(facts) = self.valid_node_flow(declaration, resolver) else {
+                return TypeTarget::Unknown;
+            };
+            if let Some(binding) = facts
+                .bindings
+                .iter()
+                .filter(|binding| binding.name == name && binding.position < at)
+                .max_by_key(|binding| binding.position)
+            {
+                if binding.conditional {
+                    return TypeTarget::Unknown;
+                }
+                return self.explicit_payload(
+                    declaration,
+                    &binding.value,
+                    binding.position,
+                    resolver,
+                    trace,
+                    depth + 1,
+                );
+            }
+            if self.scopes[id].bindings.contains_key(name) {
+                return TypeTarget::Unknown;
+            }
+        }
+        TypeTarget::Unknown
     }
 }
 

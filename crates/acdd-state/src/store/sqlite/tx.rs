@@ -576,63 +576,7 @@ impl StateTx for SqliteTx<'_> {
             &patched_nodes,
         )?;
 
-        // Check (and optionally update/bump) runs.generation atomically.
-        let needs_run_update = plan.bump_run_generation
-            || plan.new_run_status.is_some()
-            || plan.new_root_cycle_count.is_some()
-            || plan.completed_at.is_some();
-
-        if needs_run_update {
-            let expected_gen =
-                i64::try_from(plan.preconditions.expected_run_generation).map_err(|_| {
-                    AcddError::new(
-                        ErrorCode::BackendConflict,
-                        format!(
-                            "expected_run_generation overflow: {}",
-                            plan.preconditions.expected_run_generation
-                        ),
-                    )
-                })?;
-            let mut sets: Vec<&'static str> = Vec::new();
-            let mut values: Vec<rusqlite::types::Value> = Vec::new();
-            if plan.bump_run_generation {
-                sets.push("generation = generation + 1");
-            }
-            if let Some(status) = plan.new_run_status {
-                sets.push("status = ?");
-                values.push(status.as_str().to_owned().into());
-            }
-            if let Some(cycle_count) = plan.new_root_cycle_count {
-                sets.push("root_cycle_count = ?");
-                values.push(i64::from(cycle_count).into());
-            }
-            if let Some(ref completed_at) = plan.completed_at {
-                sets.push("completed_at = ?");
-                values.push(completed_at.clone().into());
-            }
-            let sql = format!(
-                "UPDATE runs SET {} WHERE run_id = ? AND generation = ?",
-                sets.join(", ")
-            );
-            values.push(run_id.as_str().to_owned().into());
-            values.push(expected_gen.into());
-            let changed = self
-                .conn
-                .execute(&sql, rusqlite::params_from_iter(values.iter()))
-                .map_err(|err| map_write_err(err, "apply_transition_plan update runs"))?;
-            if changed != 1 {
-                return Err(AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!("apply_transition_plan CAS conflict on runs.generation for '{run_id}'"),
-                ));
-            }
-        } else {
-            check_run_generation(
-                self.conn,
-                run_id,
-                plan.preconditions.expected_run_generation,
-            )?;
-        }
+        apply_run_transition_update(self.conn, run_id, plan)?;
 
         for patch in &plan.node_patches {
             apply_node_patch(
@@ -643,63 +587,7 @@ impl StateTx for SqliteTx<'_> {
             )?;
         }
 
-        for dep in &plan.dependency_patches {
-            if let Some(ref dependent) = dep.dependent_task_ref {
-                self.conn
-                    .execute(
-                        "UPDATE task_dependencies
-                         SET satisfied = ?1
-                         WHERE run_id = ?2 AND task_ref = ?3 AND depends_on_run_id = ?2 AND depends_on_ref = ?4",
-                        params![
-                            i64::from(dep.satisfied),
-                            run_id.as_str(),
-                            dependent.as_str(),
-                            dep.depends_on_ref.as_str(),
-                        ],
-                    )
-                    .map_err(|err| map_write_err(err, "apply_transition_plan dependency_patch"))?;
-            } else {
-                self.conn
-                    .execute(
-                        "UPDATE task_dependencies
-                         SET satisfied = ?1
-                         WHERE run_id = ?2 AND depends_on_run_id = ?2 AND depends_on_ref = ?3",
-                        params![
-                            i64::from(dep.satisfied),
-                            run_id.as_str(),
-                            dep.depends_on_ref.as_str(),
-                        ],
-                    )
-                    .map_err(|err| map_write_err(err, "apply_transition_plan dependency_patch"))?;
-            }
-        }
-
-        for cp in &plan.claim_patches {
-            let changed = self
-                .conn
-                .execute(
-                    "UPDATE gate_claims
-                     SET outcome = ?1, ended_at = ?2
-                     WHERE run_id = ?3 AND node_id = ?4 AND claim_revision = ?5",
-                    params![
-                        cp.outcome.as_str(),
-                        cp.ended_at,
-                        run_id.as_str(),
-                        cp.node_id,
-                        i64::from(cp.claim_revision),
-                    ],
-                )
-                .map_err(|err| map_write_err(err, "apply_transition_plan claim_patch"))?;
-            if changed != 1 {
-                return Err(AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!(
-                        "claim_patch target missing for '{}/{}/rev-{}'",
-                        run_id, cp.node_id, cp.claim_revision
-                    ),
-                ));
-            }
-        }
+        apply_dependency_and_claim_patches(self.conn, run_id, plan)?;
 
         for art in &plan.new_artifacts {
             insert_artifact(self.conn, art)?;
@@ -1133,4 +1021,121 @@ impl StateTx for SqliteTx<'_> {
         bump_write_seq(self.conn)?;
         Ok(())
     }
+}
+
+fn apply_run_transition_update(
+    conn: &Transaction<'_>,
+    run_id: &RunId,
+    plan: &TransitionPlan,
+) -> Result<(), AcddError> {
+    let needs_run_update = plan.bump_run_generation
+        || plan.new_run_status.is_some()
+        || plan.new_root_cycle_count.is_some()
+        || plan.completed_at.is_some();
+    if !needs_run_update {
+        return check_run_generation(conn, run_id, plan.preconditions.expected_run_generation);
+    }
+    let expected_gen = i64::try_from(plan.preconditions.expected_run_generation).map_err(|_| {
+        AcddError::new(
+            ErrorCode::BackendConflict,
+            format!(
+                "expected_run_generation overflow: {}",
+                plan.preconditions.expected_run_generation
+            ),
+        )
+    })?;
+    let mut sets: Vec<&'static str> = Vec::new();
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if plan.bump_run_generation {
+        sets.push("generation = generation + 1");
+    }
+    if let Some(status) = plan.new_run_status {
+        sets.push("status = ?");
+        values.push(status.as_str().to_owned().into());
+    }
+    if let Some(cycle_count) = plan.new_root_cycle_count {
+        sets.push("root_cycle_count = ?");
+        values.push(i64::from(cycle_count).into());
+    }
+    if let Some(ref completed_at) = plan.completed_at {
+        sets.push("completed_at = ?");
+        values.push(completed_at.clone().into());
+    }
+    let sql = format!(
+        "UPDATE runs SET {} WHERE run_id = ? AND generation = ?",
+        sets.join(", ")
+    );
+    values.push(run_id.as_str().to_owned().into());
+    values.push(expected_gen.into());
+    let changed = conn
+        .execute(&sql, rusqlite::params_from_iter(values.iter()))
+        .map_err(|err| map_write_err(err, "apply_transition_plan update runs"))?;
+    if changed != 1 {
+        return Err(AcddError::new(
+            ErrorCode::BackendConflict,
+            format!("apply_transition_plan CAS conflict on runs.generation for '{run_id}'"),
+        ));
+    }
+    Ok(())
+}
+
+fn apply_dependency_and_claim_patches(
+    conn: &Transaction<'_>,
+    run_id: &RunId,
+    plan: &TransitionPlan,
+) -> Result<(), AcddError> {
+    for dep in &plan.dependency_patches {
+        if let Some(ref dependent) = dep.dependent_task_ref {
+            conn.execute(
+                "UPDATE task_dependencies
+                 SET satisfied = ?1
+                 WHERE run_id = ?2 AND task_ref = ?3 AND depends_on_run_id = ?2 AND depends_on_ref = ?4",
+                params![
+                    i64::from(dep.satisfied),
+                    run_id.as_str(),
+                    dependent.as_str(),
+                    dep.depends_on_ref.as_str(),
+                ],
+            )
+            .map_err(|err| map_write_err(err, "apply_transition_plan dependency_patch"))?;
+        } else {
+            conn.execute(
+                "UPDATE task_dependencies
+                 SET satisfied = ?1
+                 WHERE run_id = ?2 AND depends_on_run_id = ?2 AND depends_on_ref = ?3",
+                params![
+                    i64::from(dep.satisfied),
+                    run_id.as_str(),
+                    dep.depends_on_ref.as_str(),
+                ],
+            )
+            .map_err(|err| map_write_err(err, "apply_transition_plan dependency_patch"))?;
+        }
+    }
+    for cp in &plan.claim_patches {
+        let changed = conn
+            .execute(
+                "UPDATE gate_claims
+                 SET outcome = ?1, ended_at = ?2
+                 WHERE run_id = ?3 AND node_id = ?4 AND claim_revision = ?5",
+                params![
+                    cp.outcome.as_str(),
+                    cp.ended_at,
+                    run_id.as_str(),
+                    cp.node_id,
+                    i64::from(cp.claim_revision),
+                ],
+            )
+            .map_err(|err| map_write_err(err, "apply_transition_plan claim_patch"))?;
+        if changed != 1 {
+            return Err(AcddError::new(
+                ErrorCode::BackendConflict,
+                format!(
+                    "claim_patch target missing for '{}/{}/rev-{}'",
+                    run_id, cp.node_id, cp.claim_revision
+                ),
+            ));
+        }
+    }
+    Ok(())
 }

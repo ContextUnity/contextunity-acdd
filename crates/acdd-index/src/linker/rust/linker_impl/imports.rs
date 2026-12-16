@@ -28,6 +28,34 @@ fn relative_import(namespace: String) -> ImportPath {
     }
 }
 
+fn normalize_inline_child_module(
+    path: &str,
+    first: &str,
+    tail: &str,
+    facts: &Facts,
+) -> Option<ImportPath> {
+    let root_mod = facts
+        .nodes
+        .iter()
+        .find(|n| n.kind == crate::models::tags::NodeKind::Module)?;
+    let expected = format!("{}.{}", root_mod.qualname, first);
+    if !facts
+        .nodes
+        .iter()
+        .any(|n| is_inline_module_declaration(n) && n.qualname == expected)
+    {
+        return None;
+    }
+    let mut namespace = RUST.module_name(languages::workspace_path(path).1);
+    namespace.push('.');
+    namespace.push_str(first);
+    if !tail.is_empty() && tail != "*" {
+        namespace.push('.');
+        namespace.push_str(&tail.replace("::", "."));
+    }
+    Some(relative_import(namespace))
+}
+
 fn normalize_declared_child_module(
     path: &str,
     module: &str,
@@ -36,26 +64,8 @@ fn normalize_declared_child_module(
 ) -> Option<ImportPath> {
     let local_import = module.strip_prefix("self::").unwrap_or(module);
     let (first, tail) = local_import.split_once("::").unwrap_or((local_import, ""));
-    if let Some(root_mod) = facts
-        .nodes
-        .iter()
-        .find(|n| n.kind == crate::models::tags::NodeKind::Module)
-    {
-        let expected = format!("{}.{}", root_mod.qualname, first);
-        if facts
-            .nodes
-            .iter()
-            .any(|n| is_inline_module_declaration(n) && n.qualname == expected)
-        {
-            let mut namespace = RUST.module_name(languages::workspace_path(path).1);
-            namespace.push('.');
-            namespace.push_str(first);
-            if !tail.is_empty() && tail != "*" {
-                namespace.push('.');
-                namespace.push_str(&tail.replace("::", "."));
-            }
-            return Some(relative_import(namespace));
-        }
+    if let Some(inline) = normalize_inline_child_module(path, first, tail, facts) {
+        return Some(inline);
     }
     let declared = facts.references.iter().any(|reference| {
         reference.kind == EdgeKind::Imports.as_str()

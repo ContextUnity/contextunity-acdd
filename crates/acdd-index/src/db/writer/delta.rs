@@ -194,6 +194,113 @@ pub struct DeltaPersistResult {
     pub rewritten_files: usize,
 }
 
+fn purge_affected_delta_rows(
+    tx: &Connection,
+    path_cache: &mut PathDictionaryCache,
+    affected: &BTreeSet<String>,
+    replace_files: &BTreeSet<String>,
+    dirty_fts: &commitments::FtsDirtySet,
+) -> Result<()> {
+    for column in ["evidence_id", "confidence_id"] {
+        tx.execute(&format!("INSERT OR IGNORE INTO candidate_orphan_evidence SELECT {column} FROM edges WHERE {column} IS NOT NULL AND (src_hash,dst_hash,kind) IN (SELECT src_hash,dst_hash,kind FROM changed_edge_keys)"), [])?;
+    }
+    tx.execute("DELETE FROM edges WHERE (src_hash,dst_hash,kind)IN(SELECT src_hash,dst_hash,kind FROM changed_edge_keys)", [])?;
+    for path in affected {
+        let owner_id = path_cache.get_or_insert(tx, path)?;
+        for (table, owner, column) in [
+            ("edge_occurrences", "owner_id", "evidence_id"),
+            ("edge_occurrences", "owner_id", "confidence_id"),
+            ("resolution_coverage", "path_id", "evidence_id"),
+        ] {
+            cached(tx, &format!("INSERT OR IGNORE INTO candidate_orphan_evidence SELECT {column} FROM {table} WHERE {owner}=?1 AND {column} IS NOT NULL"), [owner_id])?;
+        }
+        for (table, column) in [
+            ("edge_occurrences", "owner_id"),
+            ("dependencies", "owner_id"),
+            ("resolution_coverage", "path_id"),
+            ("coverage_owner_language", "path_id"),
+            ("coverage_language_counts", "path_id"),
+        ] {
+            cached(
+                tx,
+                &format!("DELETE FROM {table} WHERE {column}=?1"),
+                [owner_id],
+            )?;
+        }
+    }
+    for path in replace_files {
+        delete_file(tx, path_cache, path, dirty_fts)?;
+    }
+    Ok(())
+}
+
+fn reaggregate_delta_edges(
+    tx: &Connection,
+    path_cache: &mut PathDictionaryCache,
+    affected: &BTreeSet<String>,
+    replace_files: &BTreeSet<String>,
+    orphan_table: super::temp_table::TempTableGuard<'_>,
+    commitment_owners: &mut BTreeSet<String>,
+) -> Result<()> {
+    let dangling: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM replaced_nodes r WHERE NOT EXISTS(SELECT 1 FROM nodes n WHERE n.id=r.id AND n.node_hash=r.node_hash) AND EXISTS(SELECT 1 FROM edges e WHERE e.src_hash=r.node_hash OR e.dst_hash=r.node_hash))", [], |r| r.get(0))?;
+    if dangling {
+        bail!("delta leaves an edge with a missing endpoint; rebuild index");
+    }
+    tx.execute(
+        "WITH ranked AS (
+            SELECT e.*,e.owner_id AS path_id,p.path AS owner_path,
+                   row_number() OVER edge_group AS representative,
+                   count(*) OVER edge_group AS occurrences
+            FROM changed_edge_keys k JOIN edge_occurrences e
+              ON k.src_hash=e.src_hash AND k.dst_hash=e.dst_hash AND k.kind=e.kind
+            JOIN path_dictionary p ON p.path_id=e.owner_id
+            WINDOW edge_group AS (
+                PARTITION BY e.src_hash,e.dst_hash,e.kind ORDER BY p.path,e.ordinal
+                ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+            )
+        )
+        INSERT INTO edges(src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrence_count)
+        SELECT src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrences
+        FROM ranked WHERE representative=1",
+        [],
+    )?;
+    for path in affected {
+        let owner_id = path_cache.get_or_insert(tx, path)?;
+        cached(tx, "DELETE FROM candidate_orphan_evidence WHERE evidence_id IN (SELECT evidence_id FROM resolution_coverage WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT confidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edge_occurrences WHERE owner_id=?1 UNION ALL SELECT confidence_id FROM edge_occurrences WHERE owner_id=?1)", [owner_id])?;
+    }
+    let candidates: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM candidate_orphan_evidence)",
+        [],
+        |r| r.get(0),
+    )?;
+    if candidates {
+        tx.execute_batch("DELETE FROM candidate_orphan_evidence WHERE EXISTS (SELECT 1 FROM resolution_coverage r WHERE r.evidence_id=candidate_orphan_evidence.evidence_id) OR EXISTS (SELECT 1 FROM edges e WHERE e.evidence_id=candidate_orphan_evidence.evidence_id OR e.confidence_id=candidate_orphan_evidence.evidence_id) OR EXISTS (SELECT 1 FROM edge_occurrences o WHERE o.evidence_id=candidate_orphan_evidence.evidence_id OR o.confidence_id=candidate_orphan_evidence.evidence_id); DELETE FROM coverage_evidence WHERE evidence_id IN (SELECT evidence_id FROM candidate_orphan_evidence);")?;
+    }
+    drop(orphan_table);
+    let dangling_changed: bool = tx.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM changed_edge_keys k
+             JOIN edges e ON e.src_hash=k.src_hash AND e.kind=k.kind AND e.dst_hash=k.dst_hash
+             LEFT JOIN nodes s ON s.node_hash=e.src_hash
+             LEFT JOIN nodes t ON t.node_hash=e.dst_hash
+             WHERE s.node_hash IS NULL OR t.node_hash IS NULL
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    if dangling_changed {
+        bail!("delta leaves an edge with a missing endpoint; rebuild index");
+    }
+    super::entrypoints::add_delta_candidates(tx, replace_files)?;
+    commitment_owners.extend(super::entrypoints::project(tx)?);
+    commitment_owners.extend(
+        tx.prepare_cached("SELECT DISTINCT p.path FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE (e.src_hash,e.dst_hash,e.kind)IN(SELECT src_hash,dst_hash,kind FROM changed_edge_keys)")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+    );
+    Ok(())
+}
+
 /// Persists incremental delta changes into SQLite database.
 pub fn persist_delta(
     inputs: DeltaPersistenceInputs<'_>,
@@ -300,40 +407,7 @@ pub fn persist_delta(
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?,
     );
-    for column in ["evidence_id", "confidence_id"] {
-        tx.execute(&format!("INSERT OR IGNORE INTO candidate_orphan_evidence SELECT {column} FROM edges WHERE {column} IS NOT NULL AND (src_hash,dst_hash,kind) IN (SELECT src_hash,dst_hash,kind FROM changed_edge_keys)"), [])?;
-    }
-    tx.execute("DELETE FROM edges WHERE (src_hash,dst_hash,kind)IN(SELECT src_hash,dst_hash,kind FROM changed_edge_keys)", [])?;
-    for path in affected {
-        let owner_id = path_cache.get_or_insert(&tx, path)?;
-        for (table, owner) in [
-            ("edge_occurrences", "owner_id"),
-            ("resolution_coverage", "path_id"),
-        ] {
-            for column in ["evidence_id", "confidence_id"] {
-                if table == "resolution_coverage" && column == "confidence_id" {
-                    continue;
-                }
-                cached(&tx, &format!("INSERT OR IGNORE INTO candidate_orphan_evidence SELECT {column} FROM {table} WHERE {owner}=?1 AND {column} IS NOT NULL"), [owner_id])?;
-            }
-        }
-        for (table, column) in [
-            ("edge_occurrences", "owner_id"),
-            ("dependencies", "owner_id"),
-            ("resolution_coverage", "path_id"),
-            ("coverage_owner_language", "path_id"),
-            ("coverage_language_counts", "path_id"),
-        ] {
-            cached(
-                &tx,
-                &format!("DELETE FROM {table} WHERE {column}=?1"),
-                [owner_id],
-            )?;
-        }
-    }
-    for path in replace_files {
-        delete_file(&tx, &mut path_cache, path, &dirty_fts)?;
-    }
+    purge_affected_delta_rows(&tx, &mut path_cache, affected, replace_files, &dirty_fts)?;
     let delete_ms = deleting.elapsed().as_secs_f64() * 1000.;
     let changed_entries: Vec<_> = entries
         .iter()
@@ -383,62 +457,14 @@ pub fn persist_delta(
     graph_result?;
     let graph_ms = graph_writing.elapsed().as_secs_f64() * 1000.;
     let aggregating = Instant::now();
-    let dangling: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM replaced_nodes r WHERE NOT EXISTS(SELECT 1 FROM nodes n WHERE n.id=r.id AND n.node_hash=r.node_hash) AND EXISTS(SELECT 1 FROM edges e WHERE e.src_hash=r.node_hash OR e.dst_hash=r.node_hash))", [], |r| r.get(0))?;
-    if dangling {
-        bail!("delta leaves an edge with a missing endpoint; rebuild index");
-    }
-    tx.execute(
-        "WITH ranked AS (
-            SELECT e.*,e.owner_id AS path_id,p.path AS owner_path,
-                   row_number() OVER edge_group AS representative,
-                   count(*) OVER edge_group AS occurrences
-            FROM changed_edge_keys k JOIN edge_occurrences e
-              ON k.src_hash=e.src_hash AND k.dst_hash=e.dst_hash AND k.kind=e.kind
-            JOIN path_dictionary p ON p.path_id=e.owner_id
-            WINDOW edge_group AS (
-                PARTITION BY e.src_hash,e.dst_hash,e.kind ORDER BY p.path,e.ordinal
-                ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-            )
-        )
-        INSERT INTO edges(src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrence_count)
-        SELECT src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrences
-        FROM ranked WHERE representative=1",
-        [],
+    reaggregate_delta_edges(
+        &tx,
+        &mut path_cache,
+        affected,
+        replace_files,
+        orphan_table,
+        &mut commitment_owners,
     )?;
-    for path in affected {
-        let owner_id = path_cache.get_or_insert(&tx, path)?;
-        cached(&tx, "DELETE FROM candidate_orphan_evidence WHERE evidence_id IN (SELECT evidence_id FROM resolution_coverage WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT confidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edge_occurrences WHERE owner_id=?1 UNION ALL SELECT confidence_id FROM edge_occurrences WHERE owner_id=?1)", [owner_id])?;
-    }
-    let candidates: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM candidate_orphan_evidence)",
-        [],
-        |r| r.get(0),
-    )?;
-    if candidates {
-        tx.execute_batch("DELETE FROM candidate_orphan_evidence WHERE EXISTS (SELECT 1 FROM resolution_coverage r WHERE r.evidence_id=candidate_orphan_evidence.evidence_id) OR EXISTS (SELECT 1 FROM edges e WHERE e.evidence_id=candidate_orphan_evidence.evidence_id OR e.confidence_id=candidate_orphan_evidence.evidence_id) OR EXISTS (SELECT 1 FROM edge_occurrences o WHERE o.evidence_id=candidate_orphan_evidence.evidence_id OR o.confidence_id=candidate_orphan_evidence.evidence_id); DELETE FROM coverage_evidence WHERE evidence_id IN (SELECT evidence_id FROM candidate_orphan_evidence);")?;
-    }
-    drop(orphan_table);
-    let dangling_changed: bool = tx.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM changed_edge_keys k
-             JOIN edges e ON e.src_hash=k.src_hash AND e.kind=k.kind AND e.dst_hash=k.dst_hash
-             LEFT JOIN nodes s ON s.node_hash=e.src_hash
-             LEFT JOIN nodes t ON t.node_hash=e.dst_hash
-             WHERE s.node_hash IS NULL OR t.node_hash IS NULL
-         )",
-        [],
-        |row| row.get(0),
-    )?;
-    if dangling_changed {
-        bail!("delta leaves an edge with a missing endpoint; rebuild index");
-    }
-    super::entrypoints::add_delta_candidates(&tx, replace_files)?;
-    commitment_owners.extend(super::entrypoints::project(&tx)?);
-    commitment_owners.extend(
-        tx.prepare_cached("SELECT DISTINCT p.path FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE (e.src_hash,e.dst_hash,e.kind)IN(SELECT src_hash,dst_hash,kind FROM changed_edge_keys)")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-    );
     let aggregate_ms = aggregating.elapsed().as_secs_f64() * 1000.;
     commitments::write_metadata(
         &tx,

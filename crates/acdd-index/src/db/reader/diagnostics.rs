@@ -99,6 +99,69 @@ pub(crate) fn sql_paged(conn: &Connection, sql: &str, options: &QueryOptions) ->
     )
 }
 
+fn load_resolution_languages(
+    conn: &Connection,
+    path: &str,
+    params: &[&dyn ToSql],
+) -> Result<Value> {
+    let resolved = CoverageStatus::Resolved.as_str();
+    let ambiguous = CoverageStatus::Ambiguous.as_str();
+    let unresolved = CoverageStatus::Unresolved.as_str();
+    let external = CoverageStatus::External.as_str();
+    let status_sums = format!(
+        "sum(CASE WHEN c.status='{resolved}' THEN c.records ELSE 0 END) resolved,sum(CASE WHEN c.status='{ambiguous}' THEN c.records ELSE 0 END) ambiguous,sum(CASE WHEN c.status='{unresolved}' THEN c.records ELSE 0 END) unresolved,sum(CASE WHEN c.status='{external}' THEN c.records ELSE 0 END) external_imports"
+    );
+    let (language_sql, language_params): (String, &[&dyn ToSql]) = if path.is_empty() {
+        (format!("SELECT c.language,{status_sums} FROM coverage_language_counts c GROUP BY c.language ORDER BY c.language LIMIT 100"), &[])
+    } else {
+        (format!("SELECT c.language,{status_sums} FROM (SELECT path_id FROM path_dictionary WHERE path=?1 OR (path>=?2 AND path<?3)) p JOIN coverage_language_counts c ON c.path_id=p.path_id GROUP BY c.language ORDER BY c.language LIMIT 100"), params)
+    };
+    let mut resolution_languages = BTreeMap::new();
+    for row in rows(conn, &language_sql, language_params, 100)? {
+        if let Some(language) = row["language"].as_str() {
+            resolution_languages.insert(language.to_owned(), json!({resolved:row[resolved],ambiguous:row[ambiguous],unresolved:row[unresolved],"external_imports":row["external_imports"]}));
+        }
+    }
+    Ok(serde_json::to_value(resolution_languages)?)
+}
+
+fn populate_exact_file_diagnostics(
+    conn: &Connection,
+    path: &str,
+    options: &QueryOptions,
+    result: &mut Value,
+) -> Result<()> {
+    let unresolved = CoverageStatus::Unresolved.as_str();
+    let ambiguous = CoverageStatus::Ambiguous.as_str();
+    let external = CoverageStatus::External.as_str();
+    let error_columns = if options.detail == Detail::Full {
+        "*"
+    } else {
+        "path,line,substr(message,1,512) message,length(message)>512 message_truncated"
+    };
+    result["errors"] = paging::query(
+        conn,
+        &format!("SELECT {error_columns} FROM errors WHERE path=?1 ORDER BY line,message,rowid"),
+        &[&path],
+        options,
+    )?;
+    let resolution_sql = if options.detail == Detail::Full {
+        format!("SELECT {},{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", paging::coverage("c", Detail::Full), resolution_cause_sql())
+    } else {
+        format!("SELECT c.line,(SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) AS expression,c.status,{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", resolution_cause_sql())
+    };
+    let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
+    let external_sql = format!("SELECT {},e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status='{external}' AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.evidence_id", paging::coverage("c", options.detail));
+    let mut external_imports = paging::query(conn, &external_sql, &[&path], options)?;
+    let workspace_root = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
+    let source = source::verified_source(conn, Path::new(&workspace_root), path)?;
+    annotate_diagnostic_page(&mut resolution, &source);
+    annotate_diagnostic_page(&mut external_imports, &source);
+    result["resolution"] = resolution;
+    result["external_imports"] = external_imports;
+    Ok(())
+}
+
 /// Runs a bounded path or workspace diagnostic summary with generation-aware pagination; never SQL.
 ///
 /// # Errors
@@ -130,7 +193,6 @@ pub(crate) fn analyze_summary_paged(
     let coverage_scope = "(?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3))";
     let unresolved = CoverageStatus::Unresolved.as_str();
     let ambiguous = CoverageStatus::Ambiguous.as_str();
-    let resolved = CoverageStatus::Resolved.as_str();
     let external = CoverageStatus::External.as_str();
     let total_errors = paging::count(
         conn,
@@ -160,49 +222,9 @@ pub(crate) fn analyze_summary_paged(
         crate::db::schema::not_archived_sql("p.path"),
     );
     result["untested_public_surface"] = paging::query(conn, &public_surface_sql, params, options)?;
-    let status_sums = format!(
-        "sum(CASE WHEN c.status='{resolved}' THEN c.records ELSE 0 END) resolved,sum(CASE WHEN c.status='{ambiguous}' THEN c.records ELSE 0 END) ambiguous,sum(CASE WHEN c.status='{unresolved}' THEN c.records ELSE 0 END) unresolved,sum(CASE WHEN c.status='{external}' THEN c.records ELSE 0 END) external_imports"
-    );
-    let (language_sql, language_params): (String, &[&dyn ToSql]) = if path.is_empty() {
-        (format!("SELECT c.language,{status_sums} FROM coverage_language_counts c GROUP BY c.language ORDER BY c.language LIMIT 100"), &[])
-    } else {
-        (format!("SELECT c.language,{status_sums} FROM (SELECT path_id FROM path_dictionary WHERE path=?1 OR (path>=?2 AND path<?3)) p JOIN coverage_language_counts c ON c.path_id=p.path_id GROUP BY c.language ORDER BY c.language LIMIT 100"), params)
-    };
-    let mut resolution_languages = BTreeMap::new();
-    for row in rows(conn, &language_sql, language_params, 100)? {
-        if let Some(language) = row["language"].as_str() {
-            resolution_languages.insert(language.to_owned(), json!({resolved:row[resolved],ambiguous:row[ambiguous],unresolved:row[unresolved],"external_imports":row["external_imports"]}));
-        }
-    }
-    result["resolution_languages"] = serde_json::to_value(resolution_languages)?;
+    result["resolution_languages"] = load_resolution_languages(conn, path, params)?;
     if exact_file {
-        let error_columns = if options.detail == Detail::Full {
-            "*"
-        } else {
-            "path,line,substr(message,1,512) message,length(message)>512 message_truncated"
-        };
-        result["errors"] = paging::query(
-            conn,
-            &format!(
-                "SELECT {error_columns} FROM errors WHERE path=?1 ORDER BY line,message,rowid"
-            ),
-            &[&path],
-            options,
-        )?;
-        let resolution_sql = if options.detail == Detail::Full {
-            format!("SELECT {},{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", paging::coverage("c", Detail::Full), resolution_cause_sql())
-        } else {
-            format!("SELECT c.line,(SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) AS expression,c.status,{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", resolution_cause_sql())
-        };
-        let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
-        let external_sql = format!("SELECT {},e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status='{external}' AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.evidence_id", paging::coverage("c", options.detail));
-        let mut external_imports = paging::query(conn, &external_sql, &[&path], options)?;
-        let workspace_root = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
-        let source = source::verified_source(conn, Path::new(&workspace_root), path)?;
-        annotate_diagnostic_page(&mut resolution, &source);
-        annotate_diagnostic_page(&mut external_imports, &source);
-        result["resolution"] = resolution;
-        result["external_imports"] = external_imports;
+        populate_exact_file_diagnostics(conn, path, options, &mut result)?;
     } else {
         result["top_files"] = json!(rows(conn, &format!("SELECT path,sum(parse_errors) parse_errors,sum(unresolved) unresolved FROM (SELECT path,count(*) parse_errors,0 unresolved FROM errors WHERE {scope} GROUP BY path UNION ALL SELECT p.path,0 parse_errors,count(*) unresolved FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope} GROUP BY p.path) GROUP BY path ORDER BY sum(parse_errors)+sum(unresolved) DESC,path LIMIT 5"), params, 5)?);
         result["resolution_statuses"] = json!(rows(conn, &format!("SELECT c.status,count(*) total FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE {coverage_scope} GROUP BY c.status ORDER BY c.status LIMIT 20"), params, 20)?);
@@ -219,7 +241,7 @@ pub(crate) fn analyze_summary_paged(
     }
     let compute_cycles = include_cycles.unwrap_or(false);
     result["cycles"] = if compute_cycles {
-        cycles::summary(conn, if path.is_empty() { None } else { Some(path) })?
+        cycles::summary(conn, (!path.is_empty()).then_some(path))?
     } else {
         json!({"omitted": true, "hint": "Pass include_cycles=true to compute cyclic dependencies."})
     };

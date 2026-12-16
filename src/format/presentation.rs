@@ -299,34 +299,7 @@ fn render_acdd_read(value: &Value) -> String {
         meta.push(format!("next_path_index={next_path}"));
     }
     if let Some(p) = obj.get("source_preview").and_then(Value::as_object) {
-        if let (Some(s), Some(e)) = (
-            p.get("start_line").and_then(Value::as_u64),
-            p.get("end_line").and_then(Value::as_u64),
-        ) {
-            meta.push(format!("lines={s}-{e}"));
-        }
-        if let Some(bo) = p
-            .get("body_offset")
-            .and_then(Value::as_u64)
-            .filter(|&n| n > 0)
-        {
-            meta.push(format!("**body_offset**: `{bo}`"));
-        }
-        if p.get("has_more") == Some(&Value::Bool(true)) {
-            let bl = p.get("body_lines").and_then(Value::as_u64).unwrap_or(0);
-            let tbl = p
-                .get("total_body_lines")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let next = p
-                .get("next_source_offset")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let gen = text_field(value, "generation")
-                .map(|g| if is_hex_hash(g) { shorten_hash(g) } else { g })
-                .unwrap_or("unavailable");
-            meta.push(format!("**body_lines**: `{bl}` | **total_body_lines**: `{tbl}` | **next_source_offset**: `{next}` | **generation**: `\"{gen}\"`"));
-        }
+        push_source_preview_meta(value, p, &mut meta);
     }
     if !meta.is_empty() {
         out.push_str(&format!("{}\n", meta.join(" | ")));
@@ -363,6 +336,41 @@ fn render_acdd_read(value: &Value) -> String {
         out.push_str(&format!("{footer}\n"));
     }
     out
+}
+
+fn push_source_preview_meta(
+    value: &Value,
+    p: &serde_json::Map<String, Value>,
+    meta: &mut Vec<String>,
+) {
+    if let (Some(s), Some(e)) = (
+        p.get("start_line").and_then(Value::as_u64),
+        p.get("end_line").and_then(Value::as_u64),
+    ) {
+        meta.push(format!("lines={s}-{e}"));
+    }
+    if let Some(bo) = p
+        .get("body_offset")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+    {
+        meta.push(format!("**body_offset**: `{bo}`"));
+    }
+    if p.get("has_more") == Some(&Value::Bool(true)) {
+        let bl = p.get("body_lines").and_then(Value::as_u64).unwrap_or(0);
+        let tbl = p
+            .get("total_body_lines")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let next = p
+            .get("next_source_offset")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let gen = text_field(value, "generation")
+            .map(|g| if is_hex_hash(g) { shorten_hash(g) } else { g })
+            .unwrap_or("unavailable");
+        meta.push(format!("**body_lines**: `{bl}` | **total_body_lines**: `{tbl}` | **next_source_offset**: `{next}` | **generation**: `\"{gen}\"`"));
+    }
 }
 
 fn infer_read_language(object: &Map<String, Value>) -> &str {
@@ -419,9 +427,12 @@ fn compact_navigation_page(page: &mut NavigationPageDto) {
             }
         }
     }
-    if !page.is_paging_envelope() {
-        return;
+    if page.is_paging_envelope() {
+        compact_paging_metadata(page);
     }
+}
+
+fn compact_paging_metadata(page: &mut NavigationPageDto) {
     if page.has_continuation() {
         if let Some(Value::String(gen)) = &mut page.generation {
             if is_hex_hash(gen) {

@@ -56,47 +56,7 @@ pub(in crate::linker) fn manifest_entrypoint_edges(
         else {
             continue;
         };
-        let targets: Vec<&Node> = if let Some(callable) = registration
-            .detail_entry(crate::models::details::NodeDetailKey::CALLABLE)
-            .as_str()
-        {
-            if registration.detail_entry(crate::models::details::NodeDetailKey::DIRECT_MODULE)
-                != true
-            {
-                continue;
-            }
-            let qualified = format!("{}.{}", module.qualname, callable);
-            if module.rebinding_names().any(|name| name == callable)
-                || file.nodes.iter().any(|node| {
-                    node.kind != crate::models::tags::NodeKind::Function
-                        && node.qualname == qualified
-                })
-                || file.references.iter().any(|reference| {
-                    reference.source == module.id
-                        && reference.kind == "imports"
-                        && reference.alias.as_deref() == Some(callable)
-                })
-            {
-                continue;
-            }
-            file.nodes
-                .iter()
-                .filter(|node| {
-                    node.kind == crate::models::tags::NodeKind::Function
-                        && node.qualname == qualified
-                })
-                .collect()
-        } else {
-            file.nodes
-                .iter()
-                .filter(|node| {
-                    node.kind == crate::models::tags::NodeKind::Function
-                        && exact_calls
-                            .get(module.id.as_str())
-                            .is_some_and(|calls| calls.contains(node.id.as_str()))
-                })
-                .collect()
-        };
+        let targets = resolve_registration_targets(registration, file, module, &exact_calls);
         if targets.len() != 1 {
             continue;
         }
@@ -117,4 +77,49 @@ pub(in crate::linker) fn manifest_entrypoint_edges(
             "manifest entrypoint",
         );
     }
+}
+
+fn resolve_registration_targets<'a>(
+    registration: &Node,
+    file: &'a crate::models::Facts,
+    module: &Node,
+    exact_calls: &HashMap<&str, HashSet<&str>>,
+) -> Vec<&'a Node> {
+    let Some(callable) = registration
+        .detail_entry(crate::models::details::NodeDetailKey::CALLABLE)
+        .as_str()
+    else {
+        return file
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.kind == crate::models::tags::NodeKind::Function
+                    && exact_calls
+                        .get(module.id.as_str())
+                        .is_some_and(|calls| calls.contains(node.id.as_str()))
+            })
+            .collect();
+    };
+    if registration.detail_entry(crate::models::details::NodeDetailKey::DIRECT_MODULE) != true {
+        return Vec::new();
+    }
+    let qualified = format!("{}.{}", module.qualname, callable);
+    if module.rebinding_names().any(|name| name == callable)
+        || file.nodes.iter().any(|node| {
+            node.kind != crate::models::tags::NodeKind::Function && node.qualname == qualified
+        })
+        || file.references.iter().any(|reference| {
+            reference.source == module.id
+                && reference.kind == "imports"
+                && reference.alias.as_deref() == Some(callable)
+        })
+    {
+        return Vec::new();
+    }
+    file.nodes
+        .iter()
+        .filter(|node| {
+            node.kind == crate::models::tags::NodeKind::Function && node.qualname == qualified
+        })
+        .collect()
 }

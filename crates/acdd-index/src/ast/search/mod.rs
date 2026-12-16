@@ -1,7 +1,8 @@
-use super::syntax::{
-    is_language_keyword, is_literal_container_kind, supports_unicode_identifier_escapes, text,
-};
+mod anchors;
+
+use super::syntax::text;
 use crate::languages::{self, AstSearchCapabilities, LanguageProfile};
+use anchors::{extract_required_anchors, source_satisfies_anchors};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::json;
@@ -212,6 +213,48 @@ fn structural_match(
     if options.declaration_prefix_end.is_some() {
         t.truncate(p.len());
     }
+    fn match_wildcard_sequence(
+        name: &str,
+        slices: (&[Syntax<'_>], &[Syntax<'_>]),
+        sources: (&str, &str),
+        caps: &mut serde_json::Map<String, serde_json::Value>,
+        budget: &mut SearchBudget,
+        capabilities: &AstSearchCapabilities,
+    ) -> bool {
+        let (p_rest, t) = slices;
+        let (ps, ts) = sources;
+        for count in 0..=t.len() {
+            if !budget.step() {
+                return false;
+            }
+            let mut branch = caps.clone();
+            if !name.is_empty() {
+                let value = if count == 0 {
+                    ""
+                } else {
+                    &ts[t[0].start_byte()..t[count - 1].end_byte()]
+                };
+                if branch.get(name).is_some_and(|v| v != value) {
+                    continue;
+                }
+                branch.insert(name.into(), json!(value));
+            }
+            if sequence(
+                p_rest,
+                &t[count..],
+                ps,
+                ts,
+                &mut branch,
+                budget,
+                capabilities,
+            ) {
+                *caps = branch;
+                return true;
+            }
+        }
+        false
+    }
+
     fn sequence(
         p: &[Syntax<'_>],
         t: &[Syntax<'_>],
@@ -227,39 +270,15 @@ fn structural_match(
         if p.is_empty() {
             return t.is_empty();
         }
-        let token = text(p[0], ps);
-        if token.starts_with("__ACDD_MANY_") {
-            let name = token.trim_start_matches("__ACDD_MANY_");
-            for count in 0..=t.len() {
-                if !budget.step() {
-                    return false;
-                }
-                let mut branch = caps.clone();
-                if !name.is_empty() {
-                    let value = if count == 0 {
-                        ""
-                    } else {
-                        &ts[t[0].start_byte()..t[count - 1].end_byte()]
-                    };
-                    if branch.get(name).is_some_and(|v| v != value) {
-                        continue;
-                    }
-                    branch.insert(name.into(), json!(value));
-                }
-                if sequence(
-                    &p[1..],
-                    &t[count..],
-                    ps,
-                    ts,
-                    &mut branch,
-                    budget,
-                    capabilities,
-                ) {
-                    *caps = branch;
-                    return true;
-                }
-            }
-            return false;
+        if let Some(name) = text(p[0], ps).strip_prefix("__ACDD_MANY_") {
+            return match_wildcard_sequence(
+                name,
+                (&p[1..], t),
+                (ps, ts),
+                caps,
+                budget,
+                capabilities,
+            );
         }
         if t.is_empty()
             || !structural_match(
@@ -559,6 +578,98 @@ fn parse_declaration_completion(
     complete_declaration_candidate(parser, profile, &normalized.source, &suffixes, true, budget)
 }
 
+fn prepare_valid_pattern_tree(
+    parser: &mut Parser,
+    profile: &dyn LanguageProfile,
+    capabilities: &AstSearchCapabilities,
+    normalized_source: String,
+    tree: Tree,
+    budget: &mut SearchBudget,
+) -> PreparedPattern {
+    let root = unwrap_pattern_node(tree.root_node(), profile);
+    let is_bodyless_decl = root.is_some_and(|node| {
+        capabilities.declaration_kinds.contains(&node.kind())
+            && !node
+                .named_children(&mut node.walk())
+                .any(|child| capabilities.declaration_body_kinds.contains(&child.kind()))
+    });
+    if is_bodyless_decl {
+        if let Some(completed) = complete_declaration_candidate(
+            parser,
+            profile,
+            &normalized_source,
+            capabilities.declaration_completions,
+            false,
+            budget,
+        ) {
+            return completed;
+        }
+    }
+    let mode = root.map_or(PatternMode::Complete, |node| {
+        if capabilities.attribute_kinds.contains(&node.kind()) {
+            PatternMode::Attribute
+        } else if capabilities.declaration_kinds.contains(&node.kind()) {
+            PatternMode::Declaration
+        } else {
+            PatternMode::Complete
+        }
+    });
+    PreparedPattern {
+        source: normalized_source,
+        tree,
+        mode,
+        fragment_range: None,
+        declaration_prefix_end: None,
+    }
+}
+
+fn probe_fragment_pattern(
+    parser: &mut Parser,
+    prefix: &str,
+    suffix: &str,
+    pattern: &str,
+    normalized_source: &str,
+    budget: &mut SearchBudget,
+) -> Option<Option<PreparedPattern>> {
+    for complete_semicolon in [false, true] {
+        if complete_semicolon && pattern.trim_end().ends_with(';') {
+            break;
+        }
+        let fragment = if complete_semicolon {
+            format!("{};\n", normalized_source.trim_end())
+        } else {
+            normalized_source.to_owned()
+        };
+        let mut candidate_source =
+            String::with_capacity(prefix.len() + fragment.len() + suffix.len());
+        candidate_source.push_str(prefix);
+        let fragment_start = candidate_source.len() + fragment.len() - fragment.trim_start().len();
+        candidate_source.push_str(&fragment);
+        let fragment_end = candidate_source.len() - (fragment.len() - fragment.trim_end().len());
+        candidate_source.push_str(suffix);
+        let Some(candidate_tree) = parse_pattern_candidate(parser, &candidate_source, budget)
+        else {
+            return Some(None);
+        };
+        if candidate_tree.root_node().has_error() {
+            continue;
+        }
+        let range = fragment_start..fragment_end;
+        if exact_fragment_node(&candidate_tree, &range)
+            .is_some_and(|node| !node.has_error() && !node.is_missing())
+        {
+            return Some(Some(PreparedPattern {
+                source: candidate_source,
+                tree: candidate_tree,
+                mode: PatternMode::Fragment,
+                fragment_range: Some(range),
+                declaration_prefix_end: None,
+            }));
+        }
+    }
+    None
+}
+
 fn prepare_search_pattern(
     parser: &mut Parser,
     profile: &dyn LanguageProfile,
@@ -571,43 +682,14 @@ fn prepare_search_pattern(
     };
     let capabilities = profile.ast_search_capabilities();
     if !tree.root_node().has_error() {
-        let root = unwrap_pattern_node(tree.root_node(), profile);
-        if root
-            .filter(|node| {
-                capabilities.declaration_kinds.contains(&node.kind())
-                    && !node
-                        .named_children(&mut node.walk())
-                        .any(|child| capabilities.declaration_body_kinds.contains(&child.kind()))
-            })
-            .is_some()
-        {
-            if let Some(completed) = complete_declaration_candidate(
-                parser,
-                profile,
-                &normalized.source,
-                capabilities.declaration_completions,
-                false,
-                budget,
-            ) {
-                return Ok(Some(completed));
-            }
-        }
-        let mode = root.map_or(PatternMode::Complete, |node| {
-            if capabilities.attribute_kinds.contains(&node.kind()) {
-                PatternMode::Attribute
-            } else if capabilities.declaration_kinds.contains(&node.kind()) {
-                PatternMode::Declaration
-            } else {
-                PatternMode::Complete
-            }
-        });
-        return Ok(Some(PreparedPattern {
-            source: normalized.source,
+        return Ok(Some(prepare_valid_pattern_tree(
+            parser,
+            profile,
+            &capabilities,
+            normalized.source,
             tree,
-            mode,
-            fragment_range: None,
-            declaration_prefix_end: None,
-        }));
+            budget,
+        )));
     }
 
     if let Some(prepared) = parse_declaration_completion(parser, profile, &normalized, budget) {
@@ -623,42 +705,15 @@ fn prepare_search_pattern(
     }
 
     if let Some(probe) = capabilities.fragment_probe {
-        for complete_semicolon in [false, true] {
-            if complete_semicolon && pattern.trim_end().ends_with(';') {
-                break;
-            }
-            let fragment = if complete_semicolon {
-                format!("{};\n", normalized.source.trim_end())
-            } else {
-                normalized.source.clone()
-            };
-            let mut candidate_source =
-                String::with_capacity(probe.prefix.len() + fragment.len() + probe.suffix.len());
-            candidate_source.push_str(probe.prefix);
-            let fragment_start =
-                candidate_source.len() + fragment.len() - fragment.trim_start().len();
-            candidate_source.push_str(&fragment);
-            let fragment_end =
-                candidate_source.len() - (fragment.len() - fragment.trim_end().len());
-            candidate_source.push_str(probe.suffix);
-            let Some(candidate_tree) = parse_pattern_candidate(parser, &candidate_source, budget)
-            else {
-                return Ok(None);
-            };
-            if !candidate_tree.root_node().has_error() {
-                let range = fragment_start..fragment_end;
-                if exact_fragment_node(&candidate_tree, &range)
-                    .is_some_and(|node| !node.has_error() && !node.is_missing())
-                {
-                    return Ok(Some(PreparedPattern {
-                        source: candidate_source,
-                        tree: candidate_tree,
-                        mode: PatternMode::Fragment,
-                        fragment_range: Some(range),
-                        declaration_prefix_end: None,
-                    }));
-                }
-            }
+        if let Some(outcome) = probe_fragment_pattern(
+            parser,
+            probe.prefix,
+            probe.suffix,
+            pattern,
+            &normalized.source,
+            budget,
+        ) {
+            return Ok(outcome);
         }
     }
 
@@ -748,11 +803,33 @@ pub struct AstBatchMatch {
     pub page: SearchPage,
 }
 
+#[derive(Clone, Copy)]
 struct TreeMatchTarget<'a> {
     source: &'a str,
     path: &'a str,
     offset: usize,
     limit: usize,
+}
+
+fn record_tree_match(
+    node: Syntax<'_>,
+    target: &TreeMatchTarget<'_>,
+    captures: serde_json::Map<String, serde_json::Value>,
+    bounded: bool,
+    matched_count: &mut usize,
+    matches: &mut Vec<serde_json::Value>,
+    spans: &mut Vec<Range<usize>>,
+) -> bool {
+    *matched_count += 1;
+    if *matched_count <= target.offset {
+        return false;
+    }
+    if matches.len() == target.limit {
+        return true;
+    }
+    matches.push(json!({"path":target.path,"line":node.start_position().row+1,"end_line":node.end_position().row+1,"text":text(node,target.source),"captures":captures}));
+    spans.push(node.byte_range());
+    !bounded && matches.len() >= target.limit
 }
 
 fn match_prepared_tree(
@@ -762,12 +839,6 @@ fn match_prepared_tree(
     target: TreeMatchTarget<'_>,
     budget: &mut SearchBudget,
 ) -> Result<SearchPage> {
-    let TreeMatchTarget {
-        source,
-        path,
-        offset,
-        limit,
-    } = target;
     let bounded = budget.deadline.is_some();
     let pn = variant
         .prepared
@@ -789,7 +860,7 @@ fn match_prepared_tree(
             pn,
             n,
             &variant.prepared.source,
-            source,
+            target.source,
             &mut captures,
             budget,
             StructuralMatchOptions {
@@ -801,24 +872,65 @@ fn match_prepared_tree(
         if budget.exhausted {
             return Ok(SearchPage::new(matches, spans, matched_count, false, true));
         }
-        if matched {
-            matched_count += 1;
-            if matched_count > offset {
-                if matches.len() == limit {
-                    return Ok(SearchPage::new(matches, spans, matched_count, false, false));
-                }
-                matches.push(json!({"path":path,"line":n.start_position().row+1,"end_line":n.end_position().row+1,"text":text(n,source),"captures":captures}));
-                spans.push(n.byte_range());
-                if !bounded && matches.len() >= limit {
-                    return Ok(SearchPage::new(matches, spans, matched_count, false, false));
-                }
-            }
+        if matched
+            && record_tree_match(
+                n,
+                &target,
+                captures,
+                bounded,
+                &mut matched_count,
+                &mut matches,
+                &mut spans,
+            )
+        {
+            return Ok(SearchPage::new(matches, spans, matched_count, false, false));
         }
         let mut c = n.walk();
         let children: Vec<_> = n.named_children(&mut c).collect();
         stack.extend(children.into_iter().rev());
     }
     Ok(SearchPage::new(matches, spans, matched_count, true, false))
+}
+
+fn evaluate_active_matchers(
+    matchers: &mut [&mut PreparedAstMatcher],
+    active_indices: &[usize],
+    grammar: &tree_sitter::Language,
+    target: TreeMatchTarget<'_>,
+    deadline: std::time::Instant,
+    pages: &mut [Option<SearchPage>],
+) -> Result<()> {
+    let mut parse_budget = SearchBudget::bounded(deadline);
+    let first_idx = active_indices[0];
+    let parsed = if parse_budget.prepare_parser(&mut matchers[first_idx].parser) {
+        matchers[first_idx].parser.parse(target.source, None)
+    } else {
+        None
+    };
+    let Some(tree) = parsed else {
+        for &idx in active_indices {
+            pages[idx] = Some(SearchPage::limited());
+        }
+        return Ok(());
+    };
+    for &idx in active_indices {
+        let matcher = &matchers[idx];
+        let variant = &matcher
+            .prepared_by_grammar
+            .iter()
+            .find(|(cached, _)| cached == grammar)
+            .expect("variant prepared above")
+            .1;
+        let mut match_budget = SearchBudget::bounded(deadline);
+        pages[idx] = Some(match_prepared_tree(
+            matcher.profile,
+            variant,
+            &tree,
+            TreeMatchTarget { ..target },
+            &mut match_budget,
+        )?);
+    }
+    Ok(())
 }
 
 /// Evaluates multiple same-language `PreparedAstMatcher`s against `source`, parsing at most once.
@@ -854,59 +966,34 @@ pub fn search_matchers_in_source(
             continue;
         }
         let grammar = matcher.profile.grammar(path);
-        if active_grammar.is_none() {
-            active_grammar = Some(grammar.clone());
-        }
+        let active = active_grammar.get_or_insert_with(|| grammar.clone());
         let variant = &matcher
             .prepared_by_grammar
             .iter()
-            .find(|(cached, _)| *cached == grammar)
+            .find(|(cached, _)| *cached == *active)
             .expect("variant prepared above")
             .1;
-        if !source_satisfies_anchors(matcher.profile.id(), &variant.required_anchors, source) {
-            pages[idx] = Some(SearchPage::empty());
-        } else {
+        if source_satisfies_anchors(matcher.profile.id(), &variant.required_anchors, source) {
             active_indices.push(idx);
+        } else {
+            pages[idx] = Some(SearchPage::empty());
         }
     }
 
-    if !active_indices.is_empty() {
-        let mut parse_budget = SearchBudget::bounded(deadline);
-        let first_idx = active_indices[0];
-        let parsed = if parse_budget.prepare_parser(&mut matchers[first_idx].parser) {
-            matchers[first_idx].parser.parse(source, None)
-        } else {
-            None
-        };
-        if let Some(tree) = parsed {
-            let grammar = active_grammar.expect("active grammar set");
-            for idx in active_indices {
-                let matcher = &matchers[idx];
-                let variant = &matcher
-                    .prepared_by_grammar
-                    .iter()
-                    .find(|(cached, _)| *cached == grammar)
-                    .expect("variant prepared above")
-                    .1;
-                let mut match_budget = SearchBudget::bounded(deadline);
-                pages[idx] = Some(match_prepared_tree(
-                    matcher.profile,
-                    variant,
-                    &tree,
-                    TreeMatchTarget {
-                        source,
-                        path,
-                        offset: 0,
-                        limit,
-                    },
-                    &mut match_budget,
-                )?);
-            }
-        } else {
-            for idx in active_indices {
-                pages[idx] = Some(SearchPage::limited());
-            }
-        }
+    if let Some(grammar) = active_grammar.filter(|_| !active_indices.is_empty()) {
+        evaluate_active_matchers(
+            matchers,
+            &active_indices,
+            &grammar,
+            TreeMatchTarget {
+                source,
+                path,
+                offset: 0,
+                limit,
+            },
+            deadline,
+            &mut pages,
+        )?;
     }
 
     Ok(pages
@@ -983,7 +1070,13 @@ impl PreparedAstMatcher {
         else {
             return Ok(None);
         };
-        let required_anchors = extract_required_anchors(&prepared, self.profile);
+        let required_anchors = extract_required_anchors(
+            prepared.node(self.profile),
+            &prepared.source,
+            prepared.mode == PatternMode::Declaration,
+            prepared.declaration_prefix_end,
+            self.profile,
+        );
         self.prepared_by_grammar.push((
             grammar,
             PreparedVariant {
@@ -1043,115 +1136,6 @@ impl PreparedAstMatcher {
             &mut budget,
         )
     }
-}
-
-fn source_satisfies_anchors(language_id: &str, anchors: &[String], source: &str) -> bool {
-    if anchors.is_empty() {
-        return true;
-    }
-    if supports_unicode_identifier_escapes(language_id) && source.contains("\\u") {
-        return true;
-    }
-    anchors
-        .iter()
-        .all(|anchor| source.contains(anchor.as_str()))
-}
-
-fn is_valid_literal_anchor(language_id: &str, token: &str) -> bool {
-    !token.is_empty()
-        && !token.starts_with("__ACDD_")
-        && !token.starts_with("__acdd_")
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && token.bytes().any(|b| b.is_ascii_alphabetic() || b == b'_')
-        && !is_language_keyword(language_id, token)
-}
-
-fn extract_required_anchors(
-    prepared: &PreparedPattern,
-    profile: &dyn LanguageProfile,
-) -> Vec<String> {
-    let Some(root) = prepared.node(profile) else {
-        return Vec::new();
-    };
-    let capabilities = profile.ast_search_capabilities();
-    let mut anchors = Vec::new();
-
-    struct AnchorWalkContext<'a> {
-        source: &'a str,
-        language_id: &'a str,
-        capabilities: &'a AstSearchCapabilities,
-    }
-
-    fn walk(
-        ctx: &AnchorWalkContext<'_>,
-        node: Syntax<'_>,
-        declaration_root: bool,
-        declaration_prefix_end: Option<usize>,
-        out: &mut Vec<String>,
-    ) {
-        if declaration_prefix_end.is_some_and(|end| node.start_byte() >= end) {
-            return;
-        }
-        let kind = node.kind();
-        if kind.contains("comment") || is_literal_container_kind(kind) {
-            return;
-        }
-        let token = text(node, ctx.source);
-        if token.starts_with("__ACDD_META_") || token.starts_with("__ACDD_MANY_") {
-            return;
-        }
-        if node.child_count() == 0 {
-            if is_valid_literal_anchor(ctx.language_id, token)
-                && !out.iter().any(|existing| existing == token)
-            {
-                out.push(token.to_owned());
-            }
-            return;
-        }
-        let omit_declaration_body = ctx.capabilities.declaration_kinds.contains(&kind)
-            && (declaration_root
-                || node.named_children(&mut node.walk()).any(|child| {
-                    ctx.capabilities
-                        .declaration_body_kinds
-                        .contains(&child.kind())
-                        && child
-                            .named_children(&mut child.walk())
-                            .all(|nested| nested.kind().contains("comment"))
-                }));
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if declaration_prefix_end.is_some_and(|end| child.start_byte() >= end) {
-                break;
-            }
-            if child.kind().contains("comment")
-                || (omit_declaration_body
-                    && ctx
-                        .capabilities
-                        .declaration_body_kinds
-                        .contains(&child.kind()))
-            {
-                continue;
-            }
-            walk(ctx, child, false, None, out);
-        }
-    }
-
-    let walk_ctx = AnchorWalkContext {
-        source: &prepared.source,
-        language_id: profile.id(),
-        capabilities: &capabilities,
-    };
-    walk(
-        &walk_ctx,
-        root,
-        prepared.mode == PatternMode::Declaration,
-        prepared.declaration_prefix_end,
-        &mut anchors,
-    );
-    anchors.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
-    anchors
 }
 
 #[cfg(test)]

@@ -110,6 +110,55 @@ pub(crate) type ExternalDepCache = BTreeMap<
     ),
 >;
 
+fn is_dep_externally_satisfied_cached(
+    config: &StateEngineConfig,
+    primary: &Path,
+    owned: &[PathBuf],
+    run_id: &RunId,
+    dep: &crate::types::TaskDependencyRecord,
+    contexts: &mut ExternalDepCache,
+) -> Result<bool, AcddError> {
+    let requested = Path::new(&dep.depends_on_workspace);
+    let scoped = requested != Path::new(".") && owned.iter().any(|checkout| checkout == requested);
+    if dep.satisfied && !scoped {
+        return Ok(true);
+    }
+    if dep.depends_on_run_id == *run_id {
+        return Ok(false);
+    }
+    let key = (
+        if dep.depends_on_workspace == "." {
+            config.worktree.clone()
+        } else {
+            PathBuf::new()
+        },
+        dep.depends_on_workspace.clone(),
+    );
+    if !contexts.contains_key(&key) {
+        let ws_path = if dep.depends_on_workspace == "." {
+            config.worktree.as_path()
+        } else {
+            Path::new(&dep.depends_on_workspace)
+        };
+        let (checkout, db_path, collections) =
+            resolve_observation_context(ws_path, primary, config, Some(owned))?;
+        let reader = SqliteStateReader::new(db_path);
+        let (snapshot, _) = load_dep_snapshot(&checkout, &collections, &reader)?;
+        contexts.insert(key.clone(), (checkout, reader, collections, snapshot));
+    }
+    let (checkout, reader, collections, snapshot) = &contexts[&key];
+    let preloaded = snapshot.context();
+    is_external_task_satisfied(
+        reader,
+        checkout,
+        collections,
+        &dep.depends_on_run_id,
+        &dep.depends_on_ref,
+        scoped.then_some(Path::new(checkout)),
+        &preloaded,
+    )
+}
+
 pub(crate) fn collect_external_satisfied_deps_cached(
     config: &StateEngineConfig,
     graph: &RunGraphSnapshot,
@@ -134,50 +183,15 @@ pub(crate) fn collect_external_satisfied_deps_cached(
     };
     let config = effective_active_run_config(config, &graph.run, &primary, Some(owned))?;
     let mut satisfied = Vec::new();
-
     for dep in &graph.dependencies {
-        let requested = Path::new(&dep.depends_on_workspace);
-        let scoped =
-            requested != Path::new(".") && owned.iter().any(|checkout| checkout == requested);
-        let is_satisfied = if dep.satisfied && !scoped {
-            true
-        } else if dep.depends_on_run_id == graph.run.run_id {
-            false
-        } else {
-            let key = (
-                if dep.depends_on_workspace == "." {
-                    config.worktree.clone()
-                } else {
-                    PathBuf::new()
-                },
-                dep.depends_on_workspace.clone(),
-            );
-            if !contexts.contains_key(&key) {
-                let ws_path = if dep.depends_on_workspace == "." {
-                    config.worktree.as_path()
-                } else {
-                    Path::new(&dep.depends_on_workspace)
-                };
-                let (checkout, db_path, collections) =
-                    resolve_observation_context(ws_path, &primary, &config, Some(owned))?;
-                let reader = SqliteStateReader::new(db_path);
-                let (snapshot, _) = load_dep_snapshot(&checkout, &collections, &reader)?;
-                contexts.insert(key.clone(), (checkout, reader, collections, snapshot));
-            }
-            let (checkout, reader, collections, snapshot) = &contexts[&key];
-            let preloaded = snapshot.context();
-
-            is_external_task_satisfied(
-                reader,
-                checkout,
-                collections,
-                &dep.depends_on_run_id,
-                &dep.depends_on_ref,
-                scoped.then_some(checkout.as_path()),
-                &preloaded,
-            )?
-        };
-        if is_satisfied {
+        if is_dep_externally_satisfied_cached(
+            &config,
+            &primary,
+            owned,
+            &graph.run.run_id,
+            dep,
+            contexts,
+        )? {
             satisfied.push((
                 dep.depends_on_workspace.clone(),
                 dep.depends_on_run_id.clone(),
@@ -185,7 +199,6 @@ pub(crate) fn collect_external_satisfied_deps_cached(
             ));
         }
     }
-
     Ok(satisfied)
 }
 
@@ -430,6 +443,166 @@ fn is_external_task_satisfied(
     }
 }
 
+type DepWorkspaceTarget = (
+    PathBuf,
+    BTreeMap<String, SpecConfig>,
+    Option<SqliteStateReader>,
+);
+
+fn resolve_dep_workspace_target(
+    config: &StateEngineConfig,
+    primary: &Path,
+    source: &Path,
+    spec_repos: &BTreeMap<String, PathBuf>,
+    ws_alias_opt: Option<&str>,
+    trimmed: &str,
+) -> Result<DepWorkspaceTarget, AcddError> {
+    let Some(ws_alias) = ws_alias_opt else {
+        return Ok((
+            config.worktree.clone(),
+            acdd_spec::effective_spec_collections(&config.spec_collections),
+            None,
+        ));
+    };
+    let canon =
+        resolve_linked_workspace_root(ws_alias, trimmed, &config.linked_workspaces, spec_repos)?;
+    if same_repository(primary, &canon) {
+        let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
+            acdd_spec::effective_spec_collections(&config.spec_collections)
+        } else {
+            load_ws_adapter(&canon)?.specs
+        };
+        return Ok((canon, collections, None));
+    }
+    let (checkout, db_path, collections) =
+        resolve_observation_context(&canon, primary, config, None)?;
+    Ok((checkout, collections, Some(SqliteStateReader::new(db_path))))
+}
+
+fn validate_dep_target_resolution(
+    trimmed: &str,
+    task_sel: Option<&str>,
+    resolution: DepTargetResolution,
+) -> Result<(), AcddError> {
+    match resolution {
+        DepTargetResolution::Tombstone {
+            cleared: false,
+            task_outcome,
+        } => task_outcome,
+        DepTargetResolution::Tombstone { cleared: true, .. } => Err(AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!(
+                "spec dependency '{trimmed}' was cleared (terminal_status='cleared') and cannot satisfy depends_on"
+            ),
+        )),
+        DepTargetResolution::ArchivedSpec {
+            rel_path,
+            completed_doc,
+            task_exists,
+            task_completed,
+        } => {
+            if !completed_doc {
+                return Err(AcddError::new(
+                    ErrorCode::GateVerificationFailed,
+                    format!(
+                        "spec dependency '{trimmed}' targets non-completed archive '{rel_path}'"
+                    ),
+                ));
+            }
+            if let Some(t_ref) = task_sel {
+                if !task_exists {
+                    return Err(AcddError::new(
+                        ErrorCode::GateVerificationFailed,
+                        format!(
+                            "spec dependency '{trimmed}' does not contain task '{t_ref}' in '{rel_path}'"
+                        ),
+                    ));
+                }
+                if !task_completed {
+                    return Err(AcddError::new(
+                        ErrorCode::GateVerificationFailed,
+                        format!("spec dependency '{trimmed}' task '{t_ref}' is not completed"),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        DepTargetResolution::ActiveSpec { .. }
+        | DepTargetResolution::ActiveRun { .. }
+        | DepTargetResolution::NotFound => Err(AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!("spec dependency '{trimmed}' is not completed"),
+        )),
+    }
+}
+
+fn verify_single_run_level_dep(
+    config: &StateEngineConfig,
+    local_reader: &dyn StateReader,
+    primary: &Path,
+    source: &Path,
+    spec_repos: &BTreeMap<String, PathBuf>,
+    dep_raw: &str,
+) -> Result<(), AcddError> {
+    let trimmed = dep_raw.trim();
+    if trimmed.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "spec depends_on entry cannot be empty",
+        ));
+    }
+    let (ws_alias_opt, run_sel, task_sel) = match parse_dep_syntax(trimmed, &BTreeSet::new())? {
+        ParsedDepSyntax::LocalSpec {
+            spec_id,
+            task_ref,
+            item_ref,
+        } => (None, spec_id, task_ref.or(item_ref)),
+        ParsedDepSyntax::LinkedSpec {
+            ws_alias,
+            spec_id,
+            task_ref,
+            item_ref,
+        } => (Some(ws_alias), spec_id, task_ref.or(item_ref)),
+        ParsedDepSyntax::LocalTask(task_ref) => {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("unexpected local task dependency '{task_ref}' in '{trimmed}'"),
+            ));
+        }
+    };
+    let (ws_path, ws_collections, reader_owned) = resolve_dep_workspace_target(
+        config,
+        primary,
+        source,
+        spec_repos,
+        ws_alias_opt.as_deref(),
+        trimmed,
+    )?;
+    let reader: &dyn StateReader = reader_owned
+        .as_ref()
+        .map_or(local_reader, |r| r as &dyn StateReader);
+    let overlay = ReaderRuntimeOverlay {
+        reader,
+        preloaded: None,
+    };
+    let resolution = resolve_dep_target(
+        DepScope {
+            ws_path: &ws_path,
+            collections: &ws_collections,
+            active_specs: None,
+            archived_specs: None,
+        },
+        &overlay,
+        &run_sel,
+        task_sel.as_deref(),
+        trimmed,
+        (trimmed.contains('/')
+            && acdd_core::git::primary_worktree_root(&ws_path).as_deref() == Some(primary))
+        .then_some(ws_path.as_path()),
+    )?;
+    validate_dep_target_resolution(trimmed, task_sel.as_deref(), resolution)
+}
+
 /// Verify run-level `SpecDocument.depends_on` entries are satisfied by completed tombstones or committed archives.
 pub fn verify_run_level_depends_on(
     config: &StateEngineConfig,
@@ -442,145 +615,9 @@ pub fn verify_run_level_depends_on(
     let primary = primary_workspace_root(config);
     let source = &config.worktree;
     let spec_repos = resolve_spec_repositories(source, doc);
-
     for dep_raw in &doc.depends_on {
-        let trimmed = dep_raw.trim();
-        if trimmed.is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "spec depends_on entry cannot be empty",
-            ));
-        }
-        let (ws_alias_opt, run_sel, task_sel) = match parse_dep_syntax(trimmed, &BTreeSet::new())? {
-            ParsedDepSyntax::LocalSpec {
-                spec_id,
-                task_ref,
-                item_ref,
-            } => (None, spec_id, task_ref.or(item_ref)),
-            ParsedDepSyntax::LinkedSpec {
-                ws_alias,
-                spec_id,
-                task_ref,
-                item_ref,
-            } => (Some(ws_alias), spec_id, task_ref.or(item_ref)),
-            ParsedDepSyntax::LocalTask(task_ref) => {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("unexpected local task dependency '{task_ref}' in '{trimmed}'"),
-                ));
-            }
-        };
-        let (ws_path, ws_collections, reader_owned): (
-            PathBuf,
-            BTreeMap<String, SpecConfig>,
-            Option<SqliteStateReader>,
-        ) = if let Some(ref ws_alias) = ws_alias_opt {
-            let canon = resolve_linked_workspace_root(
-                ws_alias,
-                trimmed,
-                &config.linked_workspaces,
-                &spec_repos,
-            )?;
-            if same_repository(&primary, &canon) {
-                let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
-                    acdd_spec::effective_spec_collections(&config.spec_collections)
-                } else {
-                    load_ws_adapter(&canon)?.specs
-                };
-                (canon, collections, None)
-            } else {
-                let (checkout, db_path, collections) =
-                    resolve_observation_context(&canon, &primary, config, None)?;
-                (checkout, collections, Some(SqliteStateReader::new(db_path)))
-            }
-        } else {
-            (
-                config.worktree.clone(),
-                acdd_spec::effective_spec_collections(&config.spec_collections),
-                None,
-            )
-        };
-
-        let reader: &dyn StateReader = match reader_owned {
-            Some(ref r) => r,
-            None => local_reader,
-        };
-
-        let overlay = ReaderRuntimeOverlay {
-            reader,
-            preloaded: None,
-        };
-        match resolve_dep_target(
-            DepScope {
-                ws_path: &ws_path,
-                collections: &ws_collections,
-                active_specs: None,
-                archived_specs: None,
-            },
-            &overlay,
-            &run_sel,
-            task_sel.as_deref(),
-            trimmed,
-            (trimmed.contains('/')
-                && acdd_core::git::primary_worktree_root(&ws_path).as_deref() == Some(&primary))
-            .then_some(ws_path.as_path()),
-        )? {
-            DepTargetResolution::Tombstone {
-                cleared: false,
-                task_outcome,
-            } => {
-                task_outcome?;
-            }
-            DepTargetResolution::Tombstone { cleared: true, .. } => {
-                return Err(AcddError::new(
-                    ErrorCode::GateVerificationFailed,
-                    format!(
-                        "spec dependency '{trimmed}' was cleared (terminal_status='cleared') and cannot satisfy depends_on"
-                    ),
-                ));
-            }
-            DepTargetResolution::ArchivedSpec {
-                rel_path,
-                completed_doc,
-                task_exists,
-                task_completed,
-            } => {
-                if !completed_doc {
-                    return Err(AcddError::new(
-                        ErrorCode::GateVerificationFailed,
-                        format!(
-                            "spec dependency '{trimmed}' targets non-completed archive '{rel_path}'"
-                        ),
-                    ));
-                }
-                if let Some(t_ref) = task_sel {
-                    if !task_exists {
-                        return Err(AcddError::new(
-                            ErrorCode::GateVerificationFailed,
-                            format!(
-                                "spec dependency '{trimmed}' does not contain task '{t_ref}' in '{rel_path}'"
-                            ),
-                        ));
-                    }
-                    if !task_completed {
-                        return Err(AcddError::new(
-                            ErrorCode::GateVerificationFailed,
-                            format!("spec dependency '{trimmed}' task '{t_ref}' is not completed"),
-                        ));
-                    }
-                }
-            }
-            DepTargetResolution::ActiveSpec { .. }
-            | DepTargetResolution::ActiveRun { .. }
-            | DepTargetResolution::NotFound => {
-                return Err(AcddError::new(
-                    ErrorCode::GateVerificationFailed,
-                    format!("spec dependency '{trimmed}' is not completed"),
-                ));
-            }
-        }
+        verify_single_run_level_dep(config, local_reader, &primary, source, &spec_repos, dep_raw)?;
     }
-
     Ok(())
 }
 

@@ -581,38 +581,49 @@ fn stdlib_cross_pack_return<'a>(receiver: &TypeTarget<'a>, member: &str) -> Opti
             &["std::path::Path", "Path", "std::path::PathBuf", "PathBuf"],
         )
     {
-        return match member {
-            "to_str" => Some(opt_wrap(reference(&builtin("str"), false))),
-            "to_string_lossy" => Some(TypeTarget::RustDeref {
-                wrapper: "Cow",
-                target: Box::new(builtin("str")),
-            }),
-            "as_os_str" => Some(ext("std::ffi::OsStr")),
-            "cmp" => Some(ext("std::cmp::Ordering")),
-            _ if is_os => None,
-            "as_path" => Some(ext("std::path::Path")),
-            "parent" => Some(opt_wrap(ext("std::path::Path"))),
-            "file_name" | "file_stem" | "extension" => Some(opt_wrap(ext("std::ffi::OsStr"))),
-            "join" | "to_path_buf" | "with_extension" | "with_file_name" => {
-                Some(builtin("PathBuf"))
-            }
-            "canonicalize" | "read_link" => Some(io_result(builtin("PathBuf"))),
-            "ancestors" => Some(TypeTarget::RustIterator {
-                item: Box::new(ext("std::path::Path")),
-            }),
-            "components" => Some(TypeTarget::RustIterator {
-                item: Box::new(TypeTarget::Unknown),
-            }),
-            "strip_prefix" => Some(TypeTarget::RustWrapper {
-                wrapper: RustWrapperKind::Result,
-                ok: Box::new(ext("std::path::Path")),
-                err: None,
-            }),
-            "metadata" | "symlink_metadata" => Some(io_result(ext("std::fs::Metadata"))),
-            "read_dir" => Some(io_result(ext("std::fs::ReadDir"))),
-            _ => None,
-        };
+        return stdlib_path_or_os_return(member, is_os);
     }
+    stdlib_structured_data_return(receiver, member)
+}
+
+fn stdlib_path_or_os_return<'a>(member: &str, is_os: bool) -> Option<TypeTarget<'a>> {
+    let builtin = |name: &str| TypeTarget::Builtin(name.to_owned());
+    match member {
+        "to_str" => Some(opt_wrap(reference(&builtin("str"), false))),
+        "to_string_lossy" => Some(TypeTarget::RustDeref {
+            wrapper: "Cow",
+            target: Box::new(builtin("str")),
+        }),
+        "as_os_str" => Some(ext("std::ffi::OsStr")),
+        "cmp" => Some(ext("std::cmp::Ordering")),
+        _ if is_os => None,
+        "as_path" => Some(ext("std::path::Path")),
+        "parent" => Some(opt_wrap(ext("std::path::Path"))),
+        "file_name" | "file_stem" | "extension" => Some(opt_wrap(ext("std::ffi::OsStr"))),
+        "join" | "to_path_buf" | "with_extension" | "with_file_name" => Some(builtin("PathBuf")),
+        "canonicalize" | "read_link" => Some(io_result(builtin("PathBuf"))),
+        "ancestors" => Some(TypeTarget::RustIterator {
+            item: Box::new(ext("std::path::Path")),
+        }),
+        "components" => Some(TypeTarget::RustIterator {
+            item: Box::new(TypeTarget::Unknown),
+        }),
+        "strip_prefix" => Some(TypeTarget::RustWrapper {
+            wrapper: RustWrapperKind::Result,
+            ok: Box::new(ext("std::path::Path")),
+            err: None,
+        }),
+        "metadata" | "symlink_metadata" => Some(io_result(ext("std::fs::Metadata"))),
+        "read_dir" => Some(io_result(ext("std::fs::ReadDir"))),
+        _ => None,
+    }
+}
+
+fn stdlib_structured_data_return<'a>(
+    receiver: &TypeTarget<'a>,
+    member: &str,
+) -> Option<TypeTarget<'a>> {
+    let builtin = |name: &str| TypeTarget::Builtin(name.to_owned());
     if receiver_matches(receiver, &["toml::Value"]) {
         return match member {
             "as_str" => Some(opt_wrap(builtin("str"))),

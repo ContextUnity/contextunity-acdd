@@ -136,6 +136,50 @@ pub(super) struct RustLocalFactsData {
     pub(super) mixed_prod_refs: HashMap<String, HashSet<String>>,
 }
 
+fn record_rust_file_references(
+    path: &str,
+    references: Vec<crate::models::Reference>,
+    need_lines: bool,
+    is_mixed: bool,
+    nodes_by_id: &HashMap<&str, &DeadTailsNode>,
+    ref_lines: &mut HashMap<(String, String, Option<String>), usize>,
+    data: &mut RustLocalFactsData,
+) {
+    for r in references {
+        let is_prod_source = nodes_by_id
+            .get(r.source.as_str())
+            .is_none_or(|n| !n.is_test_ctx);
+        let import_module = r
+            .module
+            .as_ref()
+            .filter(|_| r.kind == EdgeKind::Imports.as_str());
+        if let Some(module) = import_module {
+            let renamed = r
+                .alias
+                .as_ref()
+                .filter(|alias| is_prod_source && *alias != "*" && *alias != evidence_tail(module));
+            if let Some(alias) = renamed {
+                data.module_import_aliases
+                    .entry((path.to_owned(), module.clone()))
+                    .or_default()
+                    .push(alias.clone());
+            }
+            if need_lines {
+                ref_lines
+                    .entry((path.to_owned(), module.clone(), r.alias.clone()))
+                    .or_insert(r.line);
+            }
+        }
+        if is_mixed && is_prod_source {
+            let entry = data.mixed_prod_refs.entry(path.to_owned()).or_default();
+            entry.insert(r.expression);
+            if let Some(m) = r.module {
+                entry.insert(m);
+            }
+        }
+    }
+}
+
 pub(super) fn load_rust_local_facts(
     conn: &Connection,
     paths_needing_lines: &HashSet<String>,
@@ -144,11 +188,13 @@ pub(super) fn load_rust_local_facts(
     exports: &mut [ModuleExport],
 ) -> Result<RustLocalFactsData> {
     let mut ref_lines: HashMap<(String, String, Option<String>), usize> = HashMap::new();
-    let mut module_import_aliases: HashMap<(String, String), Vec<String>> = HashMap::new();
-    let mut mixed_prod_refs: HashMap<String, HashSet<String>> = mixed_files
-        .iter()
-        .map(|&p| (p.to_owned(), HashSet::new()))
-        .collect();
+    let mut data = RustLocalFactsData {
+        module_import_aliases: HashMap::new(),
+        mixed_prod_refs: mixed_files
+            .iter()
+            .map(|&p| (p.to_owned(), HashSet::new()))
+            .collect(),
+    };
     let mut stmt =
         conn.prepare("SELECT path, facts_blob FROM local_facts WHERE language = 'rust'")?;
     let mut rows = stmt.query([])?;
@@ -160,38 +206,15 @@ pub(super) fn load_rust_local_facts(
         let Ok(typed) = decode_facts(&blob) else {
             continue;
         };
-        for r in typed.facts.references {
-            let is_prod_source = nodes_by_id
-                .get(r.source.as_str())
-                .is_none_or(|n| !n.is_test_ctx);
-            let import_module = r
-                .module
-                .as_ref()
-                .filter(|_| r.kind == EdgeKind::Imports.as_str());
-            if let Some(module) = import_module {
-                let renamed = r.alias.as_ref().filter(|alias| {
-                    is_prod_source && *alias != "*" && *alias != evidence_tail(module)
-                });
-                if let Some(alias) = renamed {
-                    module_import_aliases
-                        .entry((path.clone(), module.clone()))
-                        .or_default()
-                        .push(alias.clone());
-                }
-                if need_lines {
-                    ref_lines
-                        .entry((path.clone(), module.clone(), r.alias.clone()))
-                        .or_insert(r.line);
-                }
-            }
-            if is_mixed && is_prod_source {
-                let entry = mixed_prod_refs.entry(path.clone()).or_default();
-                entry.insert(r.expression);
-                if let Some(m) = r.module {
-                    entry.insert(m);
-                }
-            }
-        }
+        record_rust_file_references(
+            &path,
+            typed.facts.references,
+            need_lines,
+            is_mixed,
+            nodes_by_id,
+            &mut ref_lines,
+            &mut data,
+        );
     }
     for exp in exports {
         let alias = Some(if exp.star { "*" } else { exp.name.as_str() }.to_owned());
@@ -200,10 +223,7 @@ pub(super) fn load_rust_local_facts(
             exp.line = line.max(1);
         }
     }
-    Ok(RustLocalFactsData {
-        module_import_aliases,
-        mixed_prod_refs,
-    })
+    Ok(data)
 }
 
 pub(super) fn load_module_exports(
@@ -298,6 +318,78 @@ pub(super) fn collect_build_script_files(
     Ok(build_files)
 }
 
+struct EdgeEvidenceLookup<'a> {
+    nodes: &'a HashMap<i64, DeadTailsNode>,
+    qual_to_hashes: &'a HashMap<&'a str, Vec<i64>>,
+    export_lookup: &'a HashMap<(i64, &'a str), Vec<usize>>,
+    module_import_aliases: &'a HashMap<(String, String), Vec<String>>,
+}
+
+fn record_import_edge(
+    lookup: &EdgeEvidenceLookup<'_>,
+    src: &DeadTailsNode,
+    dst: &DeadTailsNode,
+    evidence: &str,
+    ev: &mut EdgeEvidence,
+) -> bool {
+    let dst_is_module = dst.kind == NodeKind::Module.as_str();
+    let tail = evidence_tail(evidence);
+    if dst_is_module {
+        ev.consumer_imported_names
+            .entry((src.path.clone(), dst.hash))
+            .or_default()
+            .insert(tail.to_owned());
+    }
+    let direct_targets: Vec<(i64, &DeadTailsNode)> = if dst_is_module && tail != "*" {
+        module_members(lookup.nodes, lookup.qual_to_hashes, dst.hash, tail)
+            .iter()
+            .filter_map(|&th| Some((th, lookup.nodes.get(&th)?)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if let Some(exp_idxs) = lookup.export_lookup.get(&(src.hash, evidence)) {
+        for &export_idx in exp_idxs {
+            ev.reexport_edges.push(ReexportEdge {
+                export_idx,
+                dst_hash: dst.hash,
+                dst_path: dst.path.clone(),
+                dst_is_module,
+            });
+            ev.reexport_edges
+                .extend(direct_targets.iter().map(|(th, tn)| ReexportEdge {
+                    export_idx,
+                    dst_hash: *th,
+                    dst_path: tn.path.clone(),
+                    dst_is_module: false,
+                }));
+        }
+        return true;
+    }
+    if !dst_is_module {
+        return false;
+    }
+    if let Some(aliases) = lookup
+        .module_import_aliases
+        .get(&(src.path.clone(), evidence.to_owned()))
+    {
+        ev.consumer_module_aliases
+            .entry((src.path.clone(), dst.hash))
+            .or_default()
+            .extend(aliases.iter().cloned());
+    }
+    for (th, tn) in direct_targets.iter().filter(|(_, tn)| tn.path != src.path) {
+        ev.live_nodes.insert(*th);
+        ev.consumer_imported_paths
+            .entry((src.path.clone(), evidence.to_owned()))
+            .or_default()
+            .insert(tn.path.clone());
+    }
+    ev.consumer_module_imports
+        .push((dst.hash, src.path.clone(), evidence.to_owned()));
+    true
+}
+
 pub(super) fn collect_edge_evidence(
     conn: &Connection,
     nodes: &HashMap<i64, DeadTailsNode>,
@@ -305,6 +397,12 @@ pub(super) fn collect_edge_evidence(
     export_lookup: &HashMap<(i64, &str), Vec<usize>>,
     module_import_aliases: &HashMap<(String, String), Vec<String>>,
 ) -> Result<EdgeEvidence> {
+    let lookup = EdgeEvidenceLookup {
+        nodes,
+        qual_to_hashes,
+        export_lookup,
+        module_import_aliases,
+    };
     let mut ev = EdgeEvidence::default();
     let mut stmt = conn.prepare(&format!(
         "SELECT o.src_hash, o.kind, o.dst_hash, ev.evidence
@@ -336,64 +434,13 @@ pub(super) fn collect_edge_evidence(
             }
             continue;
         }
-        let dst_is_module = dst.kind == NodeKind::Module.as_str();
-        if kind_str == EdgeKind::Imports.as_str() {
-            let tail = evidence_tail(&evidence);
-            if dst_is_module {
-                ev.consumer_imported_names
-                    .entry((src.path.clone(), dst_hash))
-                    .or_default()
-                    .insert(tail.to_owned());
-            }
-            let direct_targets: Vec<(i64, &DeadTailsNode)> = if dst_is_module && tail != "*" {
-                module_members(nodes, qual_to_hashes, dst_hash, tail)
-                    .iter()
-                    .filter_map(|&th| Some((th, nodes.get(&th)?)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            if let Some(exp_idxs) = export_lookup.get(&(src_hash, evidence.as_str())) {
-                for &export_idx in exp_idxs {
-                    ev.reexport_edges.push(ReexportEdge {
-                        export_idx,
-                        dst_hash,
-                        dst_path: dst.path.clone(),
-                        dst_is_module,
-                    });
-                    ev.reexport_edges
-                        .extend(direct_targets.iter().map(|(th, tn)| ReexportEdge {
-                            export_idx,
-                            dst_hash: *th,
-                            dst_path: tn.path.clone(),
-                            dst_is_module: false,
-                        }));
-                }
-                continue;
-            }
-            if dst_is_module {
-                if let Some(aliases) =
-                    module_import_aliases.get(&(src.path.clone(), evidence.clone()))
-                {
-                    ev.consumer_module_aliases
-                        .entry((src.path.clone(), dst_hash))
-                        .or_default()
-                        .extend(aliases.iter().cloned());
-                }
-                for (th, tn) in direct_targets.iter().filter(|(_, tn)| tn.path != src.path) {
-                    ev.live_nodes.insert(*th);
-                    ev.consumer_imported_paths
-                        .entry((src.path.clone(), evidence.clone()))
-                        .or_default()
-                        .insert(tn.path.clone());
-                }
-                ev.consumer_module_imports
-                    .push((dst_hash, src.path.clone(), evidence));
-                continue;
-            }
+        if kind_str == EdgeKind::Imports.as_str()
+            && record_import_edge(&lookup, src, dst, &evidence, &mut ev)
+        {
+            continue;
         }
         ev.live_nodes.insert(dst_hash);
-        if !dst_is_module {
+        if dst.kind != NodeKind::Module.as_str() {
             ev.consumer_direct_refs
                 .push((src.path.clone(), dst_hash, evidence.clone()));
         }
@@ -403,6 +450,61 @@ pub(super) fn collect_edge_evidence(
             .insert(dst.path.clone());
     }
     Ok(ev)
+}
+
+fn expand_module_reexport_edge(
+    edge: &ReexportEdge,
+    exports_by_module: &HashMap<i64, Vec<usize>>,
+    nodes: &HashMap<i64, DeadTailsNode>,
+    qual_to_hashes: &HashMap<&str, Vec<i64>>,
+    star_modules: &HashMap<usize, Vec<i64>>,
+    exports: &mut [ModuleExport],
+) -> bool {
+    let node_path = |th: &i64| nodes.get(th).map(|n| n.path.clone());
+    let parent = &exports[edge.export_idx];
+    let tail = evidence_tail(&parent.target_expr);
+    let direct = if parent.star {
+        &[][..]
+    } else {
+        module_members(nodes, qual_to_hashes, edge.dst_hash, tail)
+    };
+    let mut hashes: Vec<i64> = direct.to_vec();
+    let mut paths: Vec<String> = direct.iter().filter_map(node_path).collect();
+    let child_exps = exports_by_module
+        .get(&edge.dst_hash)
+        .map_or(&[][..], Vec::as_slice);
+    let is_named = |c: &ModuleExport| !c.star && c.name == tail;
+    let via_star_child =
+        !parent.star && direct.is_empty() && !child_exps.iter().any(|&c| is_named(&exports[c]));
+    for &child_idx in child_exps {
+        let child = &exports[child_idx];
+        if parent.star || is_named(child) {
+            hashes.extend(&child.target_hashes);
+            paths.extend(child.target_paths.iter().cloned());
+        } else if child.star && via_star_child {
+            let by_name = child
+                .target_hashes
+                .iter()
+                .filter(|th| nodes.get(th).is_some_and(|n| n.name == tail));
+            hashes.extend(by_name.clone());
+            paths.extend(by_name.filter_map(node_path));
+            for &mod_hash in star_modules.get(&child_idx).into_iter().flatten() {
+                let members = module_members(nodes, qual_to_hashes, mod_hash, tail);
+                hashes.extend(members);
+                if !members.is_empty() {
+                    paths.extend(node_path(&mod_hash));
+                }
+            }
+        }
+    }
+    let parent = &mut exports[edge.export_idx];
+    let hashes_changed = hashes
+        .into_iter()
+        .fold(false, |c, h| c | parent.target_hashes.insert(h));
+    let paths_changed = paths
+        .into_iter()
+        .fold(false, |c, p| c | parent.target_paths.insert(p));
+    hashes_changed || paths_changed
 }
 
 pub(super) fn expand_reexport_targets(
@@ -425,54 +527,17 @@ pub(super) fn expand_reexport_targets(
                 .push(edge.dst_hash);
         }
     }
-    let node_path = |th: &i64| nodes.get(th).map(|n| n.path.clone());
     loop {
         let mut changed = false;
         for edge in reexport_edges.iter().filter(|e| e.dst_is_module) {
-            let parent = &exports[edge.export_idx];
-            let tail = evidence_tail(&parent.target_expr);
-            let direct = if parent.star {
-                &[][..]
-            } else {
-                module_members(nodes, qual_to_hashes, edge.dst_hash, tail)
-            };
-            let mut hashes: Vec<i64> = direct.to_vec();
-            let mut paths: Vec<String> = direct.iter().filter_map(node_path).collect();
-            let child_exps = exports_by_module
-                .get(&edge.dst_hash)
-                .map_or(&[][..], Vec::as_slice);
-            let is_named = |c: &ModuleExport| !c.star && c.name == tail;
-            let via_star_child = !parent.star
-                && direct.is_empty()
-                && !child_exps.iter().any(|&c| is_named(&exports[c]));
-            for &child_idx in child_exps {
-                let child = &exports[child_idx];
-                if parent.star || is_named(child) {
-                    hashes.extend(&child.target_hashes);
-                    paths.extend(child.target_paths.iter().cloned());
-                } else if child.star && via_star_child {
-                    let by_name = child
-                        .target_hashes
-                        .iter()
-                        .filter(|th| nodes.get(th).is_some_and(|n| n.name == tail));
-                    hashes.extend(by_name.clone());
-                    paths.extend(by_name.filter_map(node_path));
-                    for &mod_hash in star_modules.get(&child_idx).into_iter().flatten() {
-                        let members = module_members(nodes, qual_to_hashes, mod_hash, tail);
-                        hashes.extend(members);
-                        if !members.is_empty() {
-                            paths.extend(node_path(&mod_hash));
-                        }
-                    }
-                }
-            }
-            let parent = &mut exports[edge.export_idx];
-            changed |= hashes
-                .into_iter()
-                .fold(false, |c, h| c | parent.target_hashes.insert(h));
-            changed |= paths
-                .into_iter()
-                .fold(false, |c, p| c | parent.target_paths.insert(p));
+            changed |= expand_module_reexport_edge(
+                edge,
+                exports_by_module,
+                nodes,
+                qual_to_hashes,
+                &star_modules,
+                exports,
+            );
         }
         if !changed {
             break;

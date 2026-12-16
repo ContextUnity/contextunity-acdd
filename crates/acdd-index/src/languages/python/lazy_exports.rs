@@ -112,56 +112,70 @@ fn export_names<'a>(
     }
 }
 
+fn import_from_bindings(
+    statement: Node<'_>,
+    source: &str,
+    bindings: &mut HashMap<String, (String, Option<String>)>,
+) -> bool {
+    let Some(module) = field(statement, source, "module_name") else {
+        return false;
+    };
+    let mut cursor = statement.walk();
+    for item in statement.children_by_field_name("name", &mut cursor) {
+        let name = field(item, source, "name").unwrap_or_else(|| text(item, source));
+        if name == "*" {
+            return false;
+        }
+        let alias = field(item, source, "alias").unwrap_or(name);
+        let (module, member) = if module.chars().all(|ch| ch == '.') {
+            (format!("{module}{name}"), None)
+        } else {
+            (module.to_owned(), Some(name.to_owned()))
+        };
+        if bindings
+            .insert(alias.to_owned(), (module, member))
+            .is_some()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn import_statement_bindings(
+    statement: Node<'_>,
+    source: &str,
+    bindings: &mut HashMap<String, (String, Option<String>)>,
+) -> bool {
+    let mut cursor = statement.walk();
+    for item in statement.children_by_field_name("name", &mut cursor) {
+        let module = field(item, source, "name").unwrap_or_else(|| text(item, source));
+        let explicit_alias = field(item, source, "alias");
+        let alias = explicit_alias.unwrap_or_else(|| module.split('.').next().unwrap_or(module));
+        let actual = if explicit_alias.is_some() {
+            module
+        } else {
+            alias
+        };
+        if bindings
+            .insert(alias.to_owned(), (actual.to_owned(), None))
+            .is_some()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn imported_binding(
     statement: Node<'_>,
     source: &str,
     bindings: &mut HashMap<String, (String, Option<String>)>,
 ) -> bool {
-    if statement.kind() == "import_from_statement" {
-        let Some(module) = field(statement, source, "module_name") else {
-            return false;
-        };
-        let mut cursor = statement.walk();
-        for item in statement.children_by_field_name("name", &mut cursor) {
-            let name = field(item, source, "name").unwrap_or_else(|| text(item, source));
-            if name == "*" {
-                return false;
-            }
-            let alias = field(item, source, "alias").unwrap_or(name);
-            let (module, member) = if module.chars().all(|ch| ch == '.') {
-                (format!("{module}{name}"), None)
-            } else {
-                (module.to_owned(), Some(name.to_owned()))
-            };
-            if bindings
-                .insert(alias.to_owned(), (module, member))
-                .is_some()
-            {
-                return false;
-            }
-        }
-        true
-    } else if statement.kind() == "import_statement" {
-        let mut cursor = statement.walk();
-        for item in statement.children_by_field_name("name", &mut cursor) {
-            let module = field(item, source, "name").unwrap_or_else(|| text(item, source));
-            let alias = field(item, source, "alias")
-                .unwrap_or_else(|| module.split('.').next().unwrap_or(module));
-            let actual = if field(item, source, "alias").is_some() {
-                module
-            } else {
-                alias
-            };
-            if bindings
-                .insert(alias.to_owned(), (actual.to_owned(), None))
-                .is_some()
-            {
-                return false;
-            }
-        }
-        true
-    } else {
-        false
+    match statement.kind() {
+        "import_from_statement" => import_from_bindings(statement, source, bindings),
+        "import_statement" => import_statement_bindings(statement, source, bindings),
+        _ => false,
     }
 }
 
@@ -226,14 +240,66 @@ fn import_module_target(
     Some(module)
 }
 
+fn resolve_return_export(
+    value: Node<'_>,
+    name: &str,
+    source: &str,
+    bindings: &HashMap<String, (String, Option<String>)>,
+    state: &LazyModuleState<'_, '_>,
+) -> Option<LazyExport> {
+    let (target, relative_to_module) = if value.kind() == "identifier" {
+        let bound = bindings
+            .get(text(value, source))
+            .or_else(|| state.module_bindings.get(text(value, source)))
+            .cloned();
+        (bound, false)
+    } else if value.kind() == "call"
+        && field(value, source, "function") == Some("getattr")
+        && !state.getattr_bound
+        && !bindings.contains_key("getattr")
+    {
+        let args = value.child_by_field_name("arguments")?;
+        if args.named_child_count() != 2 || text(args.named_child(1)?, source) != state.parameter {
+            return None;
+        }
+        let (module, member) = bindings
+            .get(text(args.named_child(0)?, source))
+            .or_else(|| {
+                state
+                    .module_bindings
+                    .get(text(args.named_child(0)?, source))
+            })?;
+        if member.is_some() {
+            return None;
+        }
+        (Some((module.clone(), Some(name.to_owned()))), false)
+    } else {
+        let module = import_module_target(
+            value,
+            name,
+            state.parameter,
+            source,
+            state.importlib_bound && !bindings.contains_key("importlib"),
+        );
+        let relative = module
+            .as_ref()
+            .is_some_and(|module| module.starts_with('.'));
+        (module.map(|module| (module, None)), relative)
+    };
+    let target = target?;
+    Some(LazyExport {
+        name: name.to_owned(),
+        module: target.0,
+        member: target.1,
+        relative_to_module,
+    })
+}
+
 fn branch_exports(
     branch: Node<'_>,
     names: &[&str],
-    parameter: &str,
     source: &str,
-    module_bindings: &HashMap<String, (String, Option<String>)>,
-    importlib_bound: bool,
-    getattr_bound: bool,
+    state: &LazyModuleState<'_, '_>,
 ) -> Option<Vec<LazyExport>> {
     let block = branch.child_by_field_name("consequence")?;
     let mut bindings: HashMap<String, (String, Option<String>)> = HashMap::new();
@@ -247,54 +313,7 @@ fn branch_exports(
             let value = statement.named_child(0)?;
             let exports = names
                 .iter()
-                .map(|name| {
-                    let (target, relative_to_module) = if value.kind() == "identifier" {
-                        (
-                            bindings
-                                .get(text(value, source))
-                                .or_else(|| module_bindings.get(text(value, source)))
-                                .cloned(),
-                            false,
-                        )
-                    } else if value.kind() == "call"
-                        && field(value, source, "function") == Some("getattr")
-                        && !getattr_bound
-                        && !bindings.contains_key("getattr")
-                    {
-                        let args = value.child_by_field_name("arguments")?;
-                        if args.named_child_count() != 2
-                            || text(args.named_child(1)?, source) != parameter
-                        {
-                            return None;
-                        }
-                        let (module, member) = bindings
-                            .get(text(args.named_child(0)?, source))
-                            .or_else(|| module_bindings.get(text(args.named_child(0)?, source)))?;
-                        if member.is_some() {
-                            return None;
-                        }
-                        (Some((module.clone(), Some((*name).to_owned()))), false)
-                    } else {
-                        let module = import_module_target(
-                            value,
-                            name,
-                            parameter,
-                            source,
-                            importlib_bound && !bindings.contains_key("importlib"),
-                        );
-                        let relative = module
-                            .as_ref()
-                            .is_some_and(|module| module.starts_with('.'));
-                        (module.map(|module| (module, None)), relative)
-                    };
-                    let target = target?;
-                    Some(LazyExport {
-                        name: (*name).to_owned(),
-                        module: target.0,
-                        member: target.1,
-                        relative_to_module,
-                    })
-                })
+                .map(|name| resolve_return_export(value, name, source, &bindings, state))
                 .collect::<Option<Vec<_>>>()?;
             result = Some(exports);
         } else if result.is_some() || !imported_binding(statement, source, &mut bindings) {
@@ -364,6 +383,76 @@ fn find_valid_module_getter<'a, 'tree>(
     Some((getter, parameter))
 }
 
+#[derive(Default)]
+struct LazyModuleFlags {
+    importlib_bound: bool,
+    getattr_bound: bool,
+    invalid: bool,
+}
+
+impl LazyModuleFlags {
+    fn shadow_name(&mut self, name: &str, rebinds_getter: bool) {
+        match name {
+            "importlib" => self.importlib_bound = false,
+            "getattr" => self.getattr_bound = true,
+            "frozenset" => self.invalid = true,
+            "__getattr__" if rebinds_getter => self.invalid = true,
+            _ => {}
+        }
+    }
+
+    fn record_import(
+        &mut self,
+        statement: Node<'_>,
+        source: &str,
+        module_bindings: &mut HashMap<String, (String, Option<String>)>,
+    ) -> bool {
+        let mut names = HashMap::new();
+        if !imported_binding(statement, source, &mut names)
+            || !imported_binding(statement, source, module_bindings)
+        {
+            return false;
+        }
+        if let Some((module, member)) = names.get("importlib") {
+            self.importlib_bound = module == "importlib" && member.is_none();
+        }
+        self.getattr_bound |= names.contains_key("getattr");
+        self.invalid |= names.contains_key("frozenset") || names.contains_key("__getattr__");
+        true
+    }
+}
+
+fn record_module_assignment<'a>(
+    statement: Node<'_>,
+    source: &'a str,
+    sets: &mut HashMap<&'a str, Option<Vec<&'a str>>>,
+    set_originals: &mut HashMap<&'a str, usize>,
+    flags: &mut LazyModuleFlags,
+) {
+    let Some(assignment) = statement
+        .named_child(0)
+        .filter(|node| node.kind() == "assignment")
+    else {
+        return;
+    };
+    let Some(left) = assignment
+        .child_by_field_name("left")
+        .filter(|node| node.kind() == "identifier")
+    else {
+        return;
+    };
+    let name = text(left, source);
+    let value = assignment
+        .child_by_field_name("right")
+        .filter(|right| matches!(right.kind(), "call" | "tuple" | "list" | "set"))
+        .and_then(|right| literal_set(right, source));
+    if value.is_some() {
+        set_originals.insert(name, assignment.id());
+    }
+    sets.insert(name, if sets.contains_key(name) { None } else { value });
+    flags.shadow_name(name, true);
+}
+
 fn collect_lazy_module_state<'a, 'tree>(
     root: Node<'tree>,
     getter: Node<'tree>,
@@ -374,67 +463,24 @@ fn collect_lazy_module_state<'a, 'tree>(
 ) -> Option<LazyModuleState<'a, 'tree>> {
     let mut sets = HashMap::new();
     let mut set_originals = HashMap::new();
-    let mut importlib_bound = false;
     let mut module_bindings = HashMap::new();
-    let mut getattr_bound = false;
-    let mut frozenset_shadowed = false;
-    let mut getter_rebound = false;
+    let mut flags = LazyModuleFlags::default();
     let mut cursor = root.walk();
     for statement in root.named_children(&mut cursor) {
-        if matches!(
-            statement.kind(),
-            "import_statement" | "import_from_statement"
-        ) {
-            let mut names = HashMap::new();
-            if !imported_binding(statement, source, &mut names)
-                || !imported_binding(statement, source, &mut module_bindings)
-            {
-                return None;
-            }
-            if let Some((module, member)) = names.get("importlib") {
-                importlib_bound = module == "importlib" && member.is_none();
-            }
-            getattr_bound |= names.contains_key("getattr");
-            frozenset_shadowed |= names.contains_key("frozenset");
-            getter_rebound |= names.contains_key("__getattr__");
-        }
-        if let Some(assignment) = statement
-            .named_child(0)
-            .filter(|node| node.kind() == "assignment")
-        {
-            if let Some(left) = assignment
-                .child_by_field_name("left")
-                .filter(|node| node.kind() == "identifier")
-            {
-                let name = text(left, source);
-                let value = assignment
-                    .child_by_field_name("right")
-                    .filter(|right| matches!(right.kind(), "call" | "tuple" | "list" | "set"))
-                    .and_then(|right| literal_set(right, source));
-                if value.is_some() {
-                    set_originals.insert(name, assignment.id());
-                }
-                sets.insert(name, if sets.contains_key(name) { None } else { value });
-                match name {
-                    "importlib" => importlib_bound = false,
-                    "getattr" => getattr_bound = true,
-                    "frozenset" => frozenset_shadowed = true,
-                    "__getattr__" => getter_rebound = true,
-                    _ => {}
+        match statement.kind() {
+            "import_statement" | "import_from_statement" => {
+                if !flags.record_import(statement, source, &mut module_bindings) {
+                    return None;
                 }
             }
-        }
-        if matches!(statement.kind(), "function_definition" | "class_definition") {
-            match field(statement, source, "name") {
-                Some("importlib") => importlib_bound = false,
-                Some("getattr") => getattr_bound = true,
-                Some("frozenset") => frozenset_shadowed = true,
-                Some("__getattr__") if statement.kind() == "class_definition" => {
-                    getter_rebound = true;
+            "function_definition" | "class_definition" => {
+                if let Some(name) = field(statement, source, "name") {
+                    flags.shadow_name(name, statement.kind() == "class_definition");
                 }
-                _ => {}
             }
+            _ => {}
         }
+        record_module_assignment(statement, source, &mut sets, &mut set_originals, &mut flags);
     }
     for &event in rebound_events {
         invalidate_rebound_event(event, source, &set_originals, &mut sets);
@@ -442,18 +488,52 @@ fn collect_lazy_module_state<'a, 'tree>(
     for name in module_rebindings {
         module_bindings.remove(name);
     }
-    getattr_bound |= module_rebindings.iter().any(|name| name == "getattr");
+    flags.getattr_bound |= module_rebindings.iter().any(|name| name == "getattr");
     if module_rebindings.iter().any(|name| name == "importlib") {
-        importlib_bound = false;
+        flags.importlib_bound = false;
     }
-    (!frozenset_shadowed && !getter_rebound).then_some(LazyModuleState {
+    (!flags.invalid).then_some(LazyModuleState {
         getter,
         parameter,
         sets,
         module_bindings,
-        importlib_bound,
-        getattr_bound,
+        importlib_bound: flags.importlib_bound,
+        getattr_bound: flags.getattr_bound,
     })
+}
+
+fn collect_if_exports(
+    branch: Node<'_>,
+    state: &LazyModuleState<'_, '_>,
+    source: &str,
+    exported_names: &mut std::collections::HashSet<String>,
+    result: &mut Vec<LazyExport>,
+) -> bool {
+    let mut clauses = vec![branch];
+    let mut alternatives = branch.walk();
+    clauses.extend(
+        branch
+            .children_by_field_name("alternative", &mut alternatives)
+            .filter(|node| node.kind() == "elif_clause"),
+    );
+    for clause in clauses {
+        let Some(names) = clause
+            .child_by_field_name("condition")
+            .and_then(|condition| export_names(condition, state.parameter, source, &state.sets))
+        else {
+            return false;
+        };
+        let Some(exports) = branch_exports(clause, &names, source, state) else {
+            return false;
+        };
+        for export in exports {
+            if !exported_names.insert(export.name.clone()) {
+                return false;
+            }
+            result.push(export);
+        }
+    }
+    true
 }
 
 pub(super) fn extract<'tree>(
@@ -501,42 +581,10 @@ pub(super) fn extract<'tree>(
         {
             continue;
         }
-        if branch.kind() != "if_statement" {
+        if branch.kind() != "if_statement"
+            || !collect_if_exports(branch, &state, source, &mut exported_names, &mut result)
+        {
             return Vec::new();
-        }
-        let mut clauses = vec![branch];
-        let mut alternatives = branch.walk();
-        clauses.extend(
-            branch
-                .children_by_field_name("alternative", &mut alternatives)
-                .filter(|node| node.kind() == "elif_clause"),
-        );
-        for clause in clauses {
-            let Some(names) = clause
-                .child_by_field_name("condition")
-                .and_then(|condition| {
-                    export_names(condition, state.parameter, source, &state.sets)
-                })
-            else {
-                return Vec::new();
-            };
-            let Some(exports) = branch_exports(
-                clause,
-                &names,
-                state.parameter,
-                source,
-                &state.module_bindings,
-                state.importlib_bound,
-                state.getattr_bound,
-            ) else {
-                return Vec::new();
-            };
-            for export in exports {
-                if !exported_names.insert(export.name.clone()) {
-                    return Vec::new();
-                }
-                result.push(export);
-            }
         }
     }
     result

@@ -121,45 +121,46 @@ pub(in crate::linker) fn external_factory_result<'a>(
     let mut scope = owner.qualname.as_str();
     loop {
         for node in context.nodes_in_path(scope, &owner.path) {
-            if let Some(import) = context.imported_alias(node, head) {
-                let Imported::External(imported_module, position, reference, safe) = import else {
-                    return None;
-                };
-                if *position > at {
-                    return None;
-                }
-                let stdlib_safe = imported_module == "pathlib"
-                    || (*safe && matches!(imported_module.as_str(), "logging" | "sqlite3"));
-                if stdlib_safe {
-                    return external_stdlib_factory(
-                        context,
-                        owner,
-                        callee,
-                        at,
-                        (
-                            imported_module,
-                            position.line,
-                            &reference.expression,
-                            member,
-                        ),
-                    );
-                }
-                let exported = if reference.expression == *imported_module {
-                    member
-                } else if member.is_empty() {
-                    reference.expression.as_str()
-                } else {
-                    return None;
-                };
-                return external_configured_factory(
+            let Some(import) = context.imported_alias(node, head) else {
+                continue;
+            };
+            let Imported::External(imported_module, position, reference, safe) = import else {
+                return None;
+            };
+            if *position > at {
+                return None;
+            }
+            let stdlib_safe = imported_module == "pathlib"
+                || (*safe && matches!(imported_module.as_str(), "logging" | "sqlite3"));
+            if stdlib_safe {
+                return external_stdlib_factory(
                     context,
                     owner,
                     callee,
-                    imported_module,
-                    position.line,
-                    exported,
+                    at,
+                    (
+                        imported_module,
+                        position.line,
+                        &reference.expression,
+                        member,
+                    ),
                 );
             }
+            let exported = if reference.expression == *imported_module {
+                member
+            } else if member.is_empty() {
+                reference.expression.as_str()
+            } else {
+                return None;
+            };
+            return external_configured_factory(
+                context,
+                owner,
+                callee,
+                imported_module,
+                position.line,
+                exported,
+            );
         }
         scope = scope.rsplit_once('.')?.0;
     }
@@ -263,7 +264,22 @@ pub(in crate::linker) fn external_import_type<'a>(
         )));
     }
 
-    let external_module = match module {
+    resolve_external_stdlib_module(module, reference, head, member, role).map(|module| {
+        Symbol::Type(TypeTarget::External {
+            module,
+            import_line,
+        })
+    })
+}
+
+fn resolve_external_stdlib_module(
+    module: &str,
+    reference: &Reference,
+    head: &str,
+    member: &str,
+    role: SymbolRole,
+) -> Option<String> {
+    match module {
         "logging" => {
             if matches!(member, "Logger" | "LoggerAdapter") {
                 Some(format!("logging.{member}"))
@@ -302,15 +318,7 @@ pub(in crate::linker) fn external_import_type<'a>(
             Some(format!("sqlite3.{class}"))
         }
         _ => None,
-    };
-    if let Some(module) = external_module {
-        return Some(Symbol::Type(TypeTarget::External {
-            module,
-            import_line,
-        }));
     }
-
-    None
 }
 
 pub(in crate::linker) fn collect_union_members<'a>(
@@ -350,43 +358,9 @@ pub(in crate::linker) fn resolve_applied<'a>(
     }
     let clean_base = base.rsplit_once('.').map_or(base, |(_, name)| name);
     if is_nullable_generic(owner, clean_base, nominal) {
-        if owner.kind == crate::models::tags::NodeKind::Type {
-            return Some(TypeTarget::Unknown);
-        }
-        if clean_base == "Optional" && args.len() != 1 {
-            return Some(TypeTarget::Unknown);
-        }
-        let mut members = Vec::new();
-        for arg in args {
-            collect_union_members(arg, &mut members, 0);
-        }
-        return Some(match members.as_slice() {
-            [] => TypeTarget::Unknown,
-            [single] => resolve_type(owner, single, at, context, SemanticLimits::default()),
-            many => {
-                match TypeTarget::join(many.iter().map(|member| {
-                    resolve_type(owner, member, at, context, SemanticLimits::default())
-                })) {
-                    TypeTarget::Candidates {
-                        exhausted: true, ..
-                    } => TypeTarget::Candidates {
-                        targets: Vec::new(),
-                        complete: false,
-                        exhausted: true,
-                    },
-                    TypeTarget::Candidates {
-                        targets,
-                        complete: true,
-                        exhausted: false,
-                    } if targets.len() >= 2 => TypeTarget::Candidates {
-                        targets,
-                        complete: true,
-                        exhausted: false,
-                    },
-                    _ => TypeTarget::Unknown,
-                }
-            }
-        });
+        return Some(resolve_nullable_applied(
+            context, owner, clean_base, args, at,
+        ));
     }
     let typing_symbol = matches!(
         nominal,
@@ -396,17 +370,50 @@ pub(in crate::linker) fn resolve_applied<'a>(
         Symbol::Type(TypeTarget::External { module, .. })
             if matches!(module.as_str(), "typing" | "typing_extensions" | "collections.abc")
     );
+    if let Some(special) =
+        resolve_python_typing_applied(context, owner, clean_base, args, nominal, typing_symbol, at)
+    {
+        return Some(special);
+    }
+    if let Symbol::Type(TypeTarget::Local(node)) = nominal {
+        let is_generic = node.kind == crate::models::tags::NodeKind::Class
+            && node
+                .detail_entry(crate::models::details::NodeDetailKey::BASES)
+                .as_str()
+                .is_some_and(|bases| {
+                    bases.contains("Generic") || bases.contains("Protocol") || bases.contains('[')
+                });
+        return Some(if is_generic {
+            TypeTarget::Local(node)
+        } else {
+            TypeTarget::Unknown
+        });
+    }
+    None
+}
+
+fn resolve_python_typing_applied<'a>(
+    context: &Context<'a>,
+    owner: &'a Node,
+    clean_base: &str,
+    args: &[TypeExpr],
+    nominal: &Symbol<'a>,
+    typing_symbol: bool,
+    at: SourcePosition,
+) -> Option<TypeTarget<'a>> {
     if clean_base == "Callable" && typing_symbol {
-        if let [_, ret] = args {
-            let ret_target = resolve_type(owner, ret, at, context, SemanticLimits::default());
-            let inner = if matches!(ret_target, TypeTarget::Ambiguous) {
-                TypeTarget::Unknown
-            } else {
-                ret_target
-            };
-            return Some(TypeTarget::CallableReturn(Box::new(inner)));
-        }
-        return Some(TypeTarget::Unknown);
+        return Some(match args {
+            [_, ret] => {
+                let ret_target = resolve_type(owner, ret, at, context, SemanticLimits::default());
+                let inner = if matches!(ret_target, TypeTarget::Ambiguous) {
+                    TypeTarget::Unknown
+                } else {
+                    ret_target
+                };
+                TypeTarget::CallableReturn(Box::new(inner))
+            }
+            _ => TypeTarget::Unknown,
+        });
     }
     if matches!(clean_base, "type" | "Type")
         && (typing_symbol || (clean_base == "type" && matches!(nominal, Symbol::Unknown)))
@@ -419,20 +426,51 @@ pub(in crate::linker) fn resolve_applied<'a>(
         }
         return Some(TypeTarget::Unknown);
     }
-    if let Symbol::Type(TypeTarget::Local(node)) = nominal {
-        let is_generic = node.kind == crate::models::tags::NodeKind::Class
-            && node
-                .detail_entry(crate::models::details::NodeDetailKey::BASES)
-                .as_str()
-                .is_some_and(|bases| {
-                    bases.contains("Generic") || bases.contains("Protocol") || bases.contains('[')
-                });
-        if is_generic {
-            return Some(TypeTarget::Local(node));
-        }
-        return Some(TypeTarget::Unknown);
-    }
     None
+}
+
+fn resolve_nullable_applied<'a>(
+    context: &Context<'a>,
+    owner: &'a Node,
+    clean_base: &str,
+    args: &[TypeExpr],
+    at: SourcePosition,
+) -> TypeTarget<'a> {
+    if owner.kind == crate::models::tags::NodeKind::Type
+        || (clean_base == "Optional" && args.len() != 1)
+    {
+        return TypeTarget::Unknown;
+    }
+    let mut members = Vec::new();
+    for arg in args {
+        collect_union_members(arg, &mut members, 0);
+    }
+    match members.as_slice() {
+        [] => TypeTarget::Unknown,
+        [single] => resolve_type(owner, single, at, context, SemanticLimits::default()),
+        many => match TypeTarget::join(
+            many.iter()
+                .map(|member| resolve_type(owner, member, at, context, SemanticLimits::default())),
+        ) {
+            TypeTarget::Candidates {
+                exhausted: true, ..
+            } => TypeTarget::Candidates {
+                targets: Vec::new(),
+                complete: false,
+                exhausted: true,
+            },
+            TypeTarget::Candidates {
+                targets,
+                complete: true,
+                exhausted: false,
+            } if targets.len() >= 2 => TypeTarget::Candidates {
+                targets,
+                complete: true,
+                exhausted: false,
+            },
+            _ => TypeTarget::Unknown,
+        },
+    }
 }
 
 pub(in crate::linker) fn has_proven_type_checking(

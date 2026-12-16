@@ -69,34 +69,18 @@ where
     if globs.is_empty() {
         return Vec::new();
     }
-    let mut walk_roots: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut direct_files: BTreeSet<String> = BTreeSet::new();
-    for pattern in globs {
-        for_each_glob_literal_prefix(pattern, |literal_segs, has_wildcard| {
-            if has_wildcard && literal_segs.is_empty() {
-                walk_roots.insert(worktree.to_path_buf());
-            } else if !literal_segs.is_empty() {
-                let prefix = literal_segs.join("/");
-                if let Ok(abs) = checked_child(worktree, Path::new(&prefix)) {
-                    if abs.is_dir() {
-                        walk_roots.insert(abs);
-                    } else if !has_wildcard && abs.is_file() {
-                        direct_files.insert(prefix);
-                    }
-                }
-            }
-        });
-    }
+    let (walk_roots, direct_files) = partition_glob_walk_targets(worktree, globs);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
     for rel in direct_files {
-        if accept(&rel) && seen.insert(rel.clone()) {
-            if let Ok(abs) = checked_child(worktree, Path::new(&rel)) {
-                if fs::symlink_metadata(&abs)
-                    .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
-                {
-                    out.push((abs, rel));
-                }
+        if !accept(&rel) || !seen.insert(rel.clone()) {
+            continue;
+        }
+        if let Ok(abs) = checked_child(worktree, Path::new(&rel)) {
+            if fs::symlink_metadata(&abs)
+                .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+            {
+                out.push((abs, rel));
             }
         }
     }
@@ -111,6 +95,34 @@ where
     }
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
+}
+
+fn partition_glob_walk_targets(
+    worktree: &Path,
+    globs: &[String],
+) -> (BTreeSet<PathBuf>, BTreeSet<String>) {
+    let mut walk_roots = BTreeSet::new();
+    let mut direct_files = BTreeSet::new();
+    for pattern in globs {
+        for_each_glob_literal_prefix(pattern, |literal_segs, has_wildcard| {
+            if has_wildcard && literal_segs.is_empty() {
+                walk_roots.insert(worktree.to_path_buf());
+                return;
+            }
+            if literal_segs.is_empty() {
+                return;
+            }
+            let prefix = literal_segs.join("/");
+            if let Ok(abs) = checked_child(worktree, Path::new(&prefix)) {
+                if abs.is_dir() {
+                    walk_roots.insert(abs);
+                } else if !has_wildcard && abs.is_file() {
+                    direct_files.insert(prefix);
+                }
+            }
+        });
+    }
+    (walk_roots, direct_files)
 }
 
 pub(super) fn collect_matching_worktree_files_where<F>(

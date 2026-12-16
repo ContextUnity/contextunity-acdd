@@ -176,69 +176,82 @@ pub fn verify_spec_deltas<S: DeltaSpecView>(
                 matched_source = true;
             }
             report.deltas_checked += 1;
-            let prefix = format!(
-                "{} spec_deltas[{idx}] ({}.{})",
+            verify_single_spec_delta(
                 src.delta_spec_id(),
-                delta.target,
-                delta.field
+                idx,
+                delta,
+                &specs_by_id,
+                &mut report.diagnostics,
             );
-            let Some(candidates) = specs_by_id.get(delta.target.as_str()) else {
-                report.diagnostics.push(format!(
-                    "{prefix}: target spec '{}' not found",
-                    delta.target
-                ));
-                continue;
-            };
-            if candidates.len() > 1 {
-                report.diagnostics.push(format!(
-                    "{prefix}: target spec '{}' is ambiguous ({} active specs share this id)",
-                    delta.target,
-                    candidates.len()
-                ));
-                continue;
-            }
-            let target_doc = candidates[0];
-            let entries = match extract_target_entries(target_doc, &delta.field, &prefix) {
-                Ok(entries) => entries,
-                Err(diag) => {
-                    report.diagnostics.push(diag);
-                    continue;
-                }
-            };
-            for id in &delta.added {
-                if !entries.contains_key(id.as_str()) {
-                    report.diagnostics.push(format!(
-                        "{prefix}: added entry '{id}' is missing from '{}.{}'",
-                        delta.target, delta.field
-                    ));
-                }
-            }
-            for id in &delta.removed {
-                if entries.contains_key(id.as_str()) {
-                    report.diagnostics.push(format!(
-                        "{prefix}: removed entry '{id}' is still present in '{}.{}'",
-                        delta.target, delta.field
-                    ));
-                }
-            }
-            for (id, mod_spec) in &delta.modified {
-                match entries.get(id.as_str()) {
-                    None => report.diagnostics.push(format!(
-                        "{prefix}: modified entry '{id}' is missing from '{}.{}'",
-                        delta.target, delta.field
-                    )),
-                    Some(vals) if !vals.iter().any(|v| value_carries_now(v, &mod_spec.now)) => {
-                        report.diagnostics.push(format!(
-                            "{prefix}: modified entry '{id}' in '{}.{}' does not carry expected now text '{}'",
-                            delta.target, delta.field, mod_spec.now
-                        ));
-                    }
-                    Some(_) => {}
-                }
-            }
         }
     }
     report
+}
+
+fn verify_single_spec_delta<S: DeltaSpecView>(
+    src_id: &str,
+    idx: usize,
+    delta: &SpecDelta,
+    specs_by_id: &BTreeMap<&str, Vec<&S>>,
+    diagnostics: &mut Vec<String>,
+) {
+    let prefix = format!(
+        "{src_id} spec_deltas[{idx}] ({}.{})",
+        delta.target, delta.field
+    );
+    let Some(candidates) = specs_by_id.get(delta.target.as_str()) else {
+        diagnostics.push(format!(
+            "{prefix}: target spec '{}' not found",
+            delta.target
+        ));
+        return;
+    };
+    if candidates.len() > 1 {
+        diagnostics.push(format!(
+            "{prefix}: target spec '{}' is ambiguous ({} active specs share this id)",
+            delta.target,
+            candidates.len()
+        ));
+        return;
+    }
+    let entries = match extract_target_entries(candidates[0], &delta.field, &prefix) {
+        Ok(entries) => entries,
+        Err(diag) => {
+            diagnostics.push(diag);
+            return;
+        }
+    };
+    for id in &delta.added {
+        if !entries.contains_key(id.as_str()) {
+            diagnostics.push(format!(
+                "{prefix}: added entry '{id}' is missing from '{}.{}'",
+                delta.target, delta.field
+            ));
+        }
+    }
+    for id in &delta.removed {
+        if entries.contains_key(id.as_str()) {
+            diagnostics.push(format!(
+                "{prefix}: removed entry '{id}' is still present in '{}.{}'",
+                delta.target, delta.field
+            ));
+        }
+    }
+    for (id, mod_spec) in &delta.modified {
+        match entries.get(id.as_str()) {
+            None => diagnostics.push(format!(
+                "{prefix}: modified entry '{id}' is missing from '{}.{}'",
+                delta.target, delta.field
+            )),
+            Some(vals) if !vals.iter().any(|v| value_carries_now(v, &mod_spec.now)) => {
+                diagnostics.push(format!(
+                    "{prefix}: modified entry '{id}' in '{}.{}' does not carry expected now text '{}'",
+                    delta.target, delta.field, mod_spec.now
+                ));
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 fn extract_target_entries<S: DeltaSpecView>(

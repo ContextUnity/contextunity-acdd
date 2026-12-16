@@ -446,6 +446,151 @@ pub(super) fn load_symbol_claim_targets_for_paths(
     })
 }
 
+fn symbol_claim_json(c: &SymbolClaimRef) -> Value {
+    json!({"name": c.name, "target_path": c.target_path, "start_line": c.start_line, "end_line": c.end_line})
+}
+
+fn push_symbol_claim_finding(
+    findings: &mut Vec<DocIntegrityFinding>,
+    kind: &'static str,
+    rule_id: BuiltinRuleId,
+    sev: LintSeverity,
+    claim: &SymbolClaimRef,
+    msg: String,
+    raw: Value,
+) {
+    let mut f =
+        DocIntegrityFinding::new(kind, rule_id, sev, claim.doc_path.clone(), claim.line, msg);
+    f.symbol = Some(claim.name.clone());
+    f.target = Some(claim.target_path.clone());
+    f.raw_diagnostic = Some(raw);
+    findings.push(f);
+}
+
+fn record_missing_symbol_claim(
+    claim: &SymbolClaimRef,
+    suggestion: Option<&TargetCandidateNode>,
+    indexed_code_paths: &HashSet<String>,
+    resolved_root: Option<&Path>,
+    findings: &mut Vec<DocIntegrityFinding>,
+) {
+    // Existing files outside indexed `roots` (e.g. `tests/`, scripts, YAML) have no symbol
+    // nodes in `code-map.sqlite`; skip them while still failing closed on missing targets.
+    if !indexed_code_paths.contains(&claim.target_path)
+        && !claim.target_path.starts_with('[')
+        && resolved_root.is_some_and(|root| {
+            acdd_core::fs::checked_child(root, Path::new(&claim.target_path))
+                .is_ok_and(|path| path.is_file())
+        })
+    {
+        return;
+    }
+    let mut raw = json!({
+        "kind": "dead_doc_symbol",
+        "path": claim.doc_path,
+        "line": claim.line,
+        "claim": symbol_claim_json(claim),
+    });
+    if let Some(sug) = suggestion {
+        raw["suggested_symbol"] =
+            json!({"name": sug.name, "path": claim.target_path, "line": sug.line});
+    }
+    let msg = format!(
+        "broken symbol claim '{}' against '{}'",
+        claim.name, claim.target_path
+    );
+    push_symbol_claim_finding(
+        findings,
+        "dead_doc_symbol",
+        BuiltinRuleId::DocsBrokenSymbolClaim,
+        LintSeverity::Error,
+        claim,
+        msg,
+        raw,
+    );
+}
+
+struct SymbolRangeCheckCtx<'a> {
+    conn: &'a Connection,
+    resolved_root: Option<&'a Path>,
+    is_lint_mode: bool,
+    generation: Option<&'a str>,
+    source_loader: source::VerifiedSourceCache,
+    line_count_cache: HashMap<String, Option<usize>>,
+}
+
+fn check_matched_symbol_claim_range(
+    ctx: &mut SymbolRangeCheckCtx<'_>,
+    claim: &SymbolClaimRef,
+    matched: &[&TargetCandidateNode],
+    findings: &mut Vec<DocIntegrityFinding>,
+) {
+    if (!ctx.is_lint_mode && matched.len() > 1)
+        || claim.start_line.is_none()
+        || claim.end_line.is_none()
+    {
+        return;
+    }
+    let source_lines = ctx.resolved_root.and_then(|root| {
+        *ctx.line_count_cache
+            .entry(claim.target_path.clone())
+            .or_insert_with(|| {
+                ctx.source_loader
+                    .read(ctx.conn, root, &claim.target_path)
+                    .ok()
+                    .map(|src| src.lines().count().max(1))
+            })
+    });
+    if !ctx.is_lint_mode {
+        let Some(source_lines) = source_lines else {
+            return;
+        };
+        if claim.end_line.is_some_and(|end| end > source_lines) {
+            return;
+        }
+    }
+    let Some((start, end, out_of_bounds)) =
+        claim.line_range_mismatch(matched, source_lines, ctx.is_lint_mode)
+    else {
+        return;
+    };
+    let target = matched[0];
+    let raw = json!({
+        "kind": "stale_doc_sections",
+        "reason": "documented_symbol_range_mismatch",
+        "path": claim.doc_path,
+        "line": claim.line,
+        "claim": symbol_claim_json(claim),
+        "target": {"id": target.id, "path": claim.target_path, "line": target.line, "end_line": target.end_line},
+        "generation": ctx.generation.unwrap_or(""),
+    });
+    let msg = if let Some(lines) = source_lines.filter(|_| out_of_bounds) {
+        format!(
+            "out-of-bounds symbol line range #L{start}-L{end} for '{}' in '{}' (file has {lines} lines; indexed at L{}-L{})",
+            claim.name, claim.target_path, target.line, target.end_line
+        )
+    } else if matched.len() > 1 {
+        format!(
+            "stale symbol line range #L{start}-L{end} for '{}' in '{}' (disjoint from all {} matching declarations)",
+            claim.name, claim.target_path, matched.len()
+        )
+    } else {
+        format!(
+            "stale symbol line range #L{start}-L{end} for '{}' in '{}' (indexed at L{}-L{})",
+            claim.name, claim.target_path, target.line, target.end_line
+        )
+    };
+    push_symbol_claim_finding(
+        findings,
+        "stale_doc_sections",
+        BuiltinRuleId::DocsStaleSymbolRange,
+        LintSeverity::Warn,
+        claim,
+        msg,
+        raw,
+    );
+}
+
 fn check_symbol_claims(
     conn: &Connection,
     scope: Option<&LintScope>,
@@ -470,22 +615,13 @@ fn check_symbol_claims(
             .flatten()
             .map(PathBuf::from)
     });
-    let resolved_root = resolved_root.as_deref();
-    let mut source_loader = source::VerifiedSourceCache::new();
-    let mut line_count_cache: HashMap<String, Option<usize>> = HashMap::new();
-    let claim_json = |c: &SymbolClaimRef| json!({"name": c.name, "target_path": c.target_path, "start_line": c.start_line, "end_line": c.end_line});
-    let push_claim = |findings: &mut Vec<DocIntegrityFinding>,
-                      kind: &'static str,
-                      rule_id: BuiltinRuleId,
-                      sev: LintSeverity,
-                      c: &SymbolClaimRef,
-                      msg: String,
-                      raw: Value| {
-        let mut f = DocIntegrityFinding::new(kind, rule_id, sev, c.doc_path.clone(), c.line, msg);
-        f.symbol = Some(c.name.clone());
-        f.target = Some(c.target_path.clone());
-        f.raw_diagnostic = Some(raw);
-        findings.push(f);
+    let mut range_ctx = SymbolRangeCheckCtx {
+        conn,
+        resolved_root: resolved_root.as_deref(),
+        is_lint_mode,
+        generation,
+        source_loader: source::VerifiedSourceCache::new(),
+        line_count_cache: HashMap::new(),
     };
 
     for claim in symbol_claims {
@@ -498,105 +634,16 @@ fn check_symbol_claims(
             .unwrap_or(&[]);
         let (matched, suggestion) = match_symbol_claim(path_cands, &claim.name);
         if matched.is_empty() {
-            // Existing files outside indexed `roots` (e.g. `tests/`, scripts, YAML) have no symbol
-            // nodes in `code-map.sqlite`; skip them while still failing closed on missing targets.
-            if !indexed_code_paths.contains(&claim.target_path)
-                && !claim.target_path.starts_with('[')
-                && resolved_root.is_some_and(|root| {
-                    acdd_core::fs::checked_child(root, Path::new(&claim.target_path))
-                        .is_ok_and(|path| path.is_file())
-                })
-            {
-                continue;
-            }
-            let mut raw = json!({
-                "kind": "dead_doc_symbol",
-                "path": claim.doc_path,
-                "line": claim.line,
-                "claim": claim_json(claim),
-            });
-            if let Some(sug) = suggestion {
-                raw["suggested_symbol"] =
-                    json!({"name": sug.name, "path": claim.target_path, "line": sug.line});
-            }
-            let msg = format!(
-                "broken symbol claim '{}' against '{}'",
-                claim.name, claim.target_path
-            );
-            push_claim(
-                findings,
-                "dead_doc_symbol",
-                BuiltinRuleId::DocsBrokenSymbolClaim,
-                LintSeverity::Error,
+            record_missing_symbol_claim(
                 claim,
-                msg,
-                raw,
-            );
-            continue;
-        }
-        if !is_lint_mode && matched.len() > 1 {
-            continue;
-        }
-        if claim.start_line.is_none() || claim.end_line.is_none() {
-            continue;
-        }
-        let source_lines = resolved_root.and_then(|root| {
-            *line_count_cache
-                .entry(claim.target_path.clone())
-                .or_insert_with(|| {
-                    source_loader
-                        .read(conn, root, &claim.target_path)
-                        .ok()
-                        .map(|src| src.lines().count().max(1))
-                })
-        });
-        if !is_lint_mode {
-            let Some(source_lines) = source_lines else {
-                continue;
-            };
-            if claim.end_line.is_some_and(|end| end > source_lines) {
-                continue;
-            }
-        }
-        let target = matched[0];
-        if let Some((start, end, out_of_bounds)) =
-            claim.line_range_mismatch(&matched, source_lines, is_lint_mode)
-        {
-            let raw = json!({
-                "kind": "stale_doc_sections",
-                "reason": "documented_symbol_range_mismatch",
-                "path": claim.doc_path,
-                "line": claim.line,
-                "claim": claim_json(claim),
-                "target": {"id": target.id, "path": claim.target_path, "line": target.line, "end_line": target.end_line},
-                "generation": generation.unwrap_or(""),
-            });
-            let msg = if let Some(lines) = source_lines.filter(|_| out_of_bounds) {
-                format!(
-                    "out-of-bounds symbol line range #L{start}-L{end} for '{}' in '{}' (file has {lines} lines; indexed at L{}-L{})",
-                    claim.name, claim.target_path, target.line, target.end_line
-                )
-            } else if matched.len() > 1 {
-                format!(
-                    "stale symbol line range #L{start}-L{end} for '{}' in '{}' (disjoint from all {} matching declarations)",
-                    claim.name, claim.target_path, matched.len()
-                )
-            } else {
-                format!(
-                    "stale symbol line range #L{start}-L{end} for '{}' in '{}' (indexed at L{}-L{})",
-                    claim.name, claim.target_path, target.line, target.end_line
-                )
-            };
-            push_claim(
+                suggestion,
+                &indexed_code_paths,
+                range_ctx.resolved_root,
                 findings,
-                "stale_doc_sections",
-                BuiltinRuleId::DocsStaleSymbolRange,
-                LintSeverity::Warn,
-                claim,
-                msg,
-                raw,
             );
+            continue;
         }
+        check_matched_symbol_claim_range(&mut range_ctx, claim, &matched, findings);
     }
     Ok(())
 }

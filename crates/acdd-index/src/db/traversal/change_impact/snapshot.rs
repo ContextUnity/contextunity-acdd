@@ -256,6 +256,60 @@ fn worktree_postimage(root: &Path, adapter: &config::Adapter, path: &str) -> Res
     )
 }
 
+fn load_change_postimage(
+    root: &Path,
+    adapter: &config::Adapter,
+    mode: &str,
+    base_oid: Option<&str>,
+    status: &str,
+    path: &str,
+) -> Result<Option<Vec<u8>>> {
+    if status.starts_with('D') {
+        Ok(None)
+    } else if base_oid.is_none() && mode == "staged" {
+        let output = git::git_command(root, &["show", &format!(":0:{path}")])?;
+        Ok(output.status.success().then_some(output.stdout))
+    } else {
+        Ok(worktree_postimage(root, adapter, path).ok())
+    }
+}
+
+fn map_changed_file_ranges(
+    conn: &Connection,
+    file: &ChangedFile,
+    patch: &[u8],
+    hunks: &[ParsedHunk],
+    postimage: Option<&[u8]>,
+    ranges: &mut Vec<ChangedRange>,
+    unmapped: &mut Vec<Value>,
+) -> Result<()> {
+    let indexed_digest = indexed_file_digest(conn, &file.path)?;
+    if let Some(reason) = unmapped_reason(&file.status, patch, hunks, postimage, indexed_digest) {
+        unmapped.push(unmapped_change(
+            &file.path,
+            reason,
+            file.old_path.as_deref(),
+        ));
+        return Ok(());
+    }
+    let deleted = hunks.iter().filter(|hunk| hunk.deleted_only).count();
+    unmapped.extend(
+        (0..deleted)
+            .map(|_| unmapped_change(&file.path, "deleted_range", file.old_path.as_deref())),
+    );
+    for range in &file.ranges {
+        if range_has_indexed_symbol(conn, &range.path, range.start, range.end)? {
+            ranges.push(range.clone());
+            continue;
+        }
+        let mut item = unmapped_change(&file.path, "no_indexed_symbol", file.old_path.as_deref());
+        item["start"] = json!(range.start);
+        item["end"] = json!(range.end);
+        unmapped.push(item);
+    }
+    Ok(())
+}
+
 pub(super) fn collect_change_snapshot(
     conn: &Connection,
     root: &Path,
@@ -358,14 +412,8 @@ pub(super) fn collect_change_snapshot(
             "Git change diff exceeds the 8 MiB work budget"
         );
         let hunks = parse_hunk_ranges(&patch);
-        let postimage = if status.starts_with('D') {
-            None
-        } else if base_oid.is_none() && mode == "staged" {
-            let output = git::git_command(root, &["show", &format!(":0:{path}")])?;
-            output.status.success().then_some(output.stdout)
-        } else {
-            worktree_postimage(root, &adapter, &path).ok()
-        };
+        let postimage =
+            load_change_postimage(root, &adapter, mode, base_oid.as_deref(), &status, &path)?;
         for field in [status.as_bytes(), path.as_bytes()] {
             append_fingerprint(&mut fingerprint, field);
         }
@@ -390,37 +438,15 @@ pub(super) fn collect_change_snapshot(
             path,
             old_path,
         };
-        let indexed_digest = indexed_file_digest(conn, &file.path)?;
-        match unmapped_reason(
-            &file.status,
+        map_changed_file_ranges(
+            conn,
+            &file,
             &patch,
             &hunks,
             postimage.as_deref(),
-            indexed_digest,
-        ) {
-            Some(reason) => unmapped.push(unmapped_change(
-                &file.path,
-                reason,
-                file.old_path.as_deref(),
-            )),
-            None => {
-                let deleted = hunks.iter().filter(|hunk| hunk.deleted_only).count();
-                unmapped.extend((0..deleted).map(|_| {
-                    unmapped_change(&file.path, "deleted_range", file.old_path.as_deref())
-                }));
-                for range in &file.ranges {
-                    if range_has_indexed_symbol(conn, &range.path, range.start, range.end)? {
-                        ranges.push(range.clone());
-                        continue;
-                    }
-                    let mut item =
-                        unmapped_change(&file.path, "no_indexed_symbol", file.old_path.as_deref());
-                    item["start"] = json!(range.start);
-                    item["end"] = json!(range.end);
-                    unmapped.push(item);
-                }
-            }
-        }
+            &mut ranges,
+            &mut unmapped,
+        )?;
         files.push(file);
     }
     Ok(ChangeSnapshot {

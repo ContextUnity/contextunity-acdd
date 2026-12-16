@@ -481,11 +481,6 @@ where
     };
     let owner_id = input.interner.lookup_symbol(reference.source.as_str());
     let owner = owner_id.and_then(|id| input.by_id.get(&id).copied());
-    let by_qual = input.by_qual;
-    let node_rebindings = input.node_rebindings;
-    let aliases = context.aliases;
-    let member_lookup = context.member_lookup;
-
     let mut computed: receivers::PythonReceiverMember<'result> =
         receivers::PythonReceiverMember::Unknown;
     let mut literal_builtin = false;
@@ -494,29 +489,7 @@ where
             literal_builtin = profile.builtin_member("str", member);
         }
         Some(ReceiverHint::Super { member }) => {
-            if !is_super_shadowed(input, path, owner, aliases) {
-                if let Some((_, owner)) = owner_id.zip(owner).filter(|&(owner_id, owner)| {
-                    owner
-                        .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
-                        .as_str()
-                        .is_some_and(|name| {
-                            matches!(name, "self" | "cls")
-                                && !input.interner.lookup_symbol(name).is_some_and(|name_id| {
-                                    has_indexed_symbol_id(node_rebindings, owner_id, name_id)
-                                })
-                        })
-                }) {
-                    if let Some((scope, _)) = owner.qualname.rsplit_once('.') {
-                        if let Some([class]) = by_qual.get(scope).map(Vec::as_slice) {
-                            if class.kind == crate::models::tags::NodeKind::Class
-                                && class.path == path
-                            {
-                                computed = python_member(member_lookup, class, member, true);
-                            }
-                        }
-                    }
-                }
-            }
+            computed = resolve_super_receiver_member(context, owner_id, owner, member);
         }
         _ => {
             computed = resolve_python_call_result_member(
@@ -532,6 +505,44 @@ where
     }
 
     (computed, literal_builtin)
+}
+
+fn resolve_super_receiver_member<'a>(
+    context: &PythonResolutionView<'_, 'a, '_>,
+    owner_id: Option<crate::interner::SymbolId>,
+    owner: Option<&'a Node>,
+    member: &str,
+) -> receivers::PythonReceiverMember<'a> {
+    let input = context.input;
+    if is_super_shadowed(input, context.path, owner, context.aliases) {
+        return receivers::PythonReceiverMember::Unknown;
+    }
+    let Some((owner_id, owner)) = owner_id.zip(owner) else {
+        return receivers::PythonReceiverMember::Unknown;
+    };
+    let receiver_ok = owner
+        .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
+        .as_str()
+        .is_some_and(|name| {
+            matches!(name, "self" | "cls")
+                && !input.interner.lookup_symbol(name).is_some_and(|name_id| {
+                    has_indexed_symbol_id(input.node_rebindings, owner_id, name_id)
+                })
+        });
+    if !receiver_ok {
+        return receivers::PythonReceiverMember::Unknown;
+    }
+    let Some((scope, _)) = owner.qualname.rsplit_once('.') else {
+        return receivers::PythonReceiverMember::Unknown;
+    };
+    let Some([class]) = input.by_qual.get(scope).map(Vec::as_slice) else {
+        return receivers::PythonReceiverMember::Unknown;
+    };
+    if class.kind == crate::models::tags::NodeKind::Class && class.path == context.path {
+        python_member(context.member_lookup, class, member, true)
+    } else {
+        receivers::PythonReceiverMember::Unknown
+    }
 }
 
 /// Returns whether the first visible Python import is available at this reference position.

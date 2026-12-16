@@ -47,6 +47,21 @@ pub(crate) fn visit_toml_pairs(source: &str, visitor: &mut impl FnMut(&str, Node
             .join(".")
     }
 
+    fn table_header(node: Node<'_>, source: &str, table: &str) -> String {
+        let mut cursor = node.walk();
+        let header = node
+            .named_children(&mut cursor)
+            .take_while(|child| child.kind() != "pair")
+            .find(|child| matches!(child.kind(), "bare_key" | "quoted_key" | "dotted_key"))
+            .map(|child| key_path(&source[child.byte_range()]))
+            .unwrap_or_default();
+        if table.is_empty() || header.is_empty() {
+            header
+        } else {
+            format!("{table}.{header}")
+        }
+    }
+
     fn visit<'tree>(
         node: Node<'tree>,
         source: &str,
@@ -56,42 +71,31 @@ pub(crate) fn visit_toml_pairs(source: &str, visitor: &mut impl FnMut(&str, Node
         if node.kind() == "pair" {
             let mut cursor = node.walk();
             let children: Vec<_> = node.named_children(&mut cursor).collect();
-            if children.len() >= 2 {
-                let key = key_path(&source[children[0].byte_range()]);
-                if !key.is_empty() {
-                    let full_key = if table.is_empty() {
-                        key
-                    } else {
-                        format!("{table}.{key}")
-                    };
-                    visitor(&full_key, *children.last().unwrap());
-                }
+            if children.len() < 2 {
+                return;
+            }
+            let key = key_path(&source[children[0].byte_range()]);
+            if !key.is_empty() {
+                let full_key = if table.is_empty() {
+                    key
+                } else {
+                    format!("{table}.{key}")
+                };
+                visitor(&full_key, *children.last().unwrap());
             }
             return;
         }
 
-        let current_table = if matches!(node.kind(), "table" | "table_array_element") {
-            let mut cursor = node.walk();
-            let header = node
-                .named_children(&mut cursor)
-                .take_while(|child| child.kind() != "pair")
-                .find(|child| matches!(child.kind(), "bare_key" | "quoted_key" | "dotted_key"))
-                .map(|child| key_path(&source[child.byte_range()]))
-                .unwrap_or_default();
-            if table.is_empty() || header.is_empty() {
-                header
-            } else {
-                format!("{table}.{header}")
-            }
+        let is_table = matches!(node.kind(), "table" | "table_array_element");
+        let current_table = if is_table {
+            table_header(node, source, table)
         } else {
             table.to_owned()
         };
 
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            if matches!(child.kind(), "bare_key" | "quoted_key" | "dotted_key")
-                && matches!(node.kind(), "table" | "table_array_element")
-            {
+            if is_table && matches!(child.kind(), "bare_key" | "quoted_key" | "dotted_key") {
                 continue;
             }
             visit(child, source, &current_table, visitor);
@@ -113,30 +117,7 @@ pub(crate) fn toml_string(node: Node<'_>, source: &str) -> Option<String> {
     ) {
         return None;
     }
-    let quote = raw.chars().next()?;
-    let multiline = raw.starts_with("'''") || raw.starts_with("\"\"\"");
-    let delimiter_len = if multiline { 3 } else { 1 };
-    if !raw.ends_with(if multiline {
-        if quote == '\'' {
-            "'''"
-        } else {
-            "\"\"\""
-        }
-    } else if quote == '\'' {
-        "'"
-    } else {
-        "\""
-    }) {
-        return None;
-    }
-    let end = raw.len().checked_sub(delimiter_len)?;
-    let mut body = raw.get(delimiter_len..end)?;
-    if multiline {
-        body = body
-            .strip_prefix("\r\n")
-            .or_else(|| body.strip_prefix('\n'))
-            .unwrap_or(body);
-    }
+    let (quote, multiline, body) = strip_toml_delimiters(raw)?;
     if quote == '\'' {
         return Some(body.to_owned());
     }
@@ -147,43 +128,68 @@ pub(crate) fn toml_string(node: Node<'_>, source: &str) -> Option<String> {
             output.push(character);
             continue;
         }
-        let escape = characters.next()?;
-        match escape {
-            'b' => output.push('\u{0008}'),
-            't' => output.push('\t'),
-            'n' => output.push('\n'),
-            'f' => output.push('\u{000c}'),
-            'r' => output.push('\r'),
-            'e' => output.push('\u{001b}'),
-            '"' => output.push('"'),
-            '\\' => output.push('\\'),
-            '\n' if multiline => {
-                while matches!(characters.peek(), Some(' ' | '\t' | '\r' | '\n')) {
-                    characters.next();
-                }
-            }
-            '\r' if multiline && characters.peek() == Some(&'\n') => {
-                characters.next();
-                while matches!(characters.peek(), Some(' ' | '\t' | '\r' | '\n')) {
-                    characters.next();
-                }
-            }
-            'x' | 'u' | 'U' => {
-                let digits = match escape {
-                    'x' => 2,
-                    'u' => 4,
-                    _ => 8,
-                };
-                let value = (0..digits).try_fold(0u32, |value, _| {
-                    characters
-                        .next()?
-                        .to_digit(16)
-                        .map(|digit| (value << 4) | digit)
-                })?;
-                output.push(char::from_u32(value)?);
-            }
-            _ => return None,
-        }
+        decode_toml_escape(&mut characters, multiline, &mut output)?;
     }
     Some(output)
+}
+
+fn strip_toml_delimiters(raw: &str) -> Option<(char, bool, &str)> {
+    let delimiter = ["'''", "\"\"\"", "'", "\""]
+        .into_iter()
+        .find(|delim| raw.starts_with(delim))?;
+    let body = raw.strip_prefix(delimiter)?.strip_suffix(delimiter)?;
+    let multiline = delimiter.len() == 3;
+    let body = if multiline {
+        body.strip_prefix("\r\n")
+            .or_else(|| body.strip_prefix('\n'))
+            .unwrap_or(body)
+    } else {
+        body
+    };
+    Some((delimiter.chars().next()?, multiline, body))
+}
+
+fn decode_toml_escape(
+    characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    multiline: bool,
+    output: &mut String,
+) -> Option<()> {
+    let escape = characters.next()?;
+    match escape {
+        'b' => output.push('\u{0008}'),
+        't' => output.push('\t'),
+        'n' => output.push('\n'),
+        'f' => output.push('\u{000c}'),
+        'r' => output.push('\r'),
+        'e' => output.push('\u{001b}'),
+        '"' => output.push('"'),
+        '\\' => output.push('\\'),
+        '\n' if multiline => skip_toml_whitespace(characters),
+        '\r' if multiline && characters.peek() == Some(&'\n') => {
+            characters.next();
+            skip_toml_whitespace(characters);
+        }
+        'x' | 'u' | 'U' => {
+            let digits = match escape {
+                'x' => 2,
+                'u' => 4,
+                _ => 8,
+            };
+            let value = (0..digits).try_fold(0u32, |value, _| {
+                characters
+                    .next()?
+                    .to_digit(16)
+                    .map(|digit| (value << 4) | digit)
+            })?;
+            output.push(char::from_u32(value)?);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn skip_toml_whitespace(characters: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while matches!(characters.peek(), Some(' ' | '\t' | '\r' | '\n')) {
+        characters.next();
+    }
 }

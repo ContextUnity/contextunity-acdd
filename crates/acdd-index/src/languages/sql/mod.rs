@@ -55,50 +55,29 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
             continue;
         }
         if bytes[i..].starts_with(b"--") {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+            i = skip_line_comment(bytes, i);
             continue;
         }
         if bytes[i..].starts_with(b"/*") {
-            i += 2;
-            while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
-                line += usize::from(bytes[i] == b'\n');
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
+            let (next_i, newlines) = skip_block_comment(bytes, i + 2);
+            line += newlines;
+            i = next_i;
             continue;
         }
-        let start = i;
-        let token_line = line;
-        if bytes[i] == b'$'
-            && source[i + 1..].find('$').is_some_and(|end| {
-                source[i + 1..i + 1 + end]
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-        {
-            let end = source[i + 1..].find('$').expect("checked tag") + i + 1;
-            let delimiter = &source[i..=end];
-            i = end + 1;
-            if let Some(close) = source[i..].find(delimiter) {
-                let next = i + close + delimiter.len();
-                line += source[i..next].bytes().filter(|b| *b == b'\n').count();
-                i = next;
+        let (start, token_line) = (i, line);
+        if bytes[i] == b'$' {
+            if let Some((next_i, newlines)) = scan_dollar_quoted(source, i) {
+                line += newlines;
+                i = next_i;
             } else {
-                i = bytes.len();
+                i = scan_identifier(bytes, i);
             }
         } else if matches!(bytes[i], b'\'' | b'"' | b'`' | b'[') {
             let (next_i, newlines) = scan_quoted_literal(bytes, i);
             line += newlines;
             i = next_i;
-        } else if bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') {
-            i += 1;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$'))
-            {
-                i += 1;
-            }
+        } else if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+            i = scan_identifier(bytes, i);
         } else {
             i += source[i..].chars().next().map_or(1, char::len_utf8);
         }
@@ -108,6 +87,65 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
         });
     }
     output
+}
+
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], mut i: usize) -> (usize, usize) {
+    let mut newlines = 0;
+    while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
+        newlines += usize::from(bytes[i] == b'\n');
+        i += 1;
+    }
+    ((i + 2).min(bytes.len()), newlines)
+}
+
+fn scan_dollar_quoted(source: &str, i: usize) -> Option<(usize, usize)> {
+    let tag_end = source[i + 1..].find('$')?;
+    if !source[i + 1..i + 1 + tag_end]
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    let delimiter = &source[i..=i + 1 + tag_end];
+    let body_start = i + 2 + tag_end;
+    let Some(close) = source[body_start..].find(delimiter) else {
+        return Some((source.len(), 0));
+    };
+    let next = body_start + close + delimiter.len();
+    let newlines = source[body_start..next]
+        .bytes()
+        .filter(|b| *b == b'\n')
+        .count();
+    Some((next, newlines))
+}
+
+fn scan_identifier(bytes: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$')) {
+        i += 1;
+    }
+    i
+}
+
+fn is_sql_statement_starter(word: &[u8]) -> bool {
+    [
+        b"SELECT".as_slice(),
+        b"WITH",
+        b"INSERT",
+        b"UPDATE",
+        b"DELETE",
+        b"CREATE",
+        b"ALTER",
+    ]
+    .iter()
+    .any(|keyword| word.eq_ignore_ascii_case(keyword))
 }
 
 fn scan_quoted_literal(bytes: &[u8], mut i: usize) -> (usize, usize) {
@@ -482,35 +520,33 @@ fn extract_embedded_sql_tables(literal: &str) -> Vec<(String, &'static str)> {
     let mut output: Vec<_> = statements
         .clone()
         .filter(|statement| {
-            statement.first().is_some_and(|token| {
-                [
-                    "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER",
-                ]
-                .iter()
-                .any(|word| token.text.eq_ignore_ascii_case(word))
-            })
+            statement
+                .first()
+                .is_some_and(|token| is_sql_statement_starter(token.text.as_bytes()))
         })
         .flat_map(table_uses)
         .map(|(name, kind, _)| (name, kind))
         .collect();
     for statement in statements {
-        if keyword(statement.first(), "CREATE") {
-            let mut j = 1;
-            if keyword(statement.get(j), "TEMP") || keyword(statement.get(j), "TEMPORARY") {
-                j += 1;
-            }
-            if keyword(statement.get(j), "TABLE") {
-                j += 1;
-                if keyword(statement.get(j), "IF")
-                    && keyword(statement.get(j + 1), "NOT")
-                    && keyword(statement.get(j + 2), "EXISTS")
-                {
-                    j += 3;
-                }
-                if let Some((name, _)) = name_at(statement, j) {
-                    output.push((name.to_owned(), "defines_table"));
-                }
-            }
+        if !keyword(statement.first(), "CREATE") {
+            continue;
+        }
+        let mut j = 1;
+        if keyword(statement.get(j), "TEMP") || keyword(statement.get(j), "TEMPORARY") {
+            j += 1;
+        }
+        if !keyword(statement.get(j), "TABLE") {
+            continue;
+        }
+        j += 1;
+        if keyword(statement.get(j), "IF")
+            && keyword(statement.get(j + 1), "NOT")
+            && keyword(statement.get(j + 2), "EXISTS")
+        {
+            j += 3;
+        }
+        if let Some((name, _)) = name_at(statement, j) {
+            output.push((name.to_owned(), "defines_table"));
         }
     }
     output
@@ -547,46 +583,22 @@ fn has_sql_statement(source: &str) -> bool {
         if bytes[i].is_ascii_whitespace() {
             i += 1;
         } else if bytes[i..].starts_with(b"--") {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+            i = skip_line_comment(bytes, i);
         } else if bytes[i..].starts_with(b"/*") {
-            i += 2;
-            while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
+            i = skip_block_comment(bytes, i + 2).0;
         } else if bytes[i] == b';' {
             first = true;
             i += 1;
         } else if matches!(bytes[i], b'\'' | b'"' | b'`' | b'[') {
-            let (next_i, _) = scan_quoted_literal(bytes, i);
-            i = next_i;
+            i = scan_quoted_literal(bytes, i).0;
             first = false;
         } else if bytes[i] == b'$' {
             i = skip_dollar_or_ident(bytes, i);
             first = false;
         } else if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
             let start = i;
-            i += 1;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$'))
-            {
-                i += 1;
-            }
-            if first
-                && [
-                    b"SELECT".as_slice(),
-                    b"WITH",
-                    b"INSERT",
-                    b"UPDATE",
-                    b"DELETE",
-                    b"CREATE",
-                    b"ALTER",
-                ]
-                .iter()
-                .any(|word| bytes[start..i].eq_ignore_ascii_case(word))
-            {
+            i = scan_identifier(bytes, i);
+            if first && is_sql_statement_starter(&bytes[start..i]) {
                 return true;
             }
             first = false;
@@ -749,37 +761,19 @@ fn extract_create_table_columns(
         let value = token.text;
         if value == "(" {
             depth += 1;
+            continue;
         }
         if value == ")" && depth > 0 {
             depth -= 1;
             continue;
         }
-        if (value == "," && depth == 0) || (value == ")" && depth == 0) {
-            let chunk = &statement[start..end];
-            if keyword(chunk.first(), "PRIMARY") && keyword(chunk.get(1), "KEY") {
-                primary.extend(chunk.iter().skip(2).filter_map(|token| {
-                    let name = token.text.trim_matches(['"', '`', '[', ']']);
-                    name.as_bytes()
-                        .first()
-                        .filter(|b| b.is_ascii_alphabetic() || **b == b'_')
-                        .map(|_| name.to_owned())
-                }));
-            }
-            if let Some((column, _)) = name_at(chunk, 0) {
-                if !["PRIMARY", "FOREIGN", "CONSTRAINT", "UNIQUE", "CHECK"]
-                    .iter()
-                    .any(|word| column.eq_ignore_ascii_case(word))
-                {
-                    columns.push(column.to_owned());
-                    column_lines.push(chunk[0].line);
-                    if chunk
-                        .windows(2)
-                        .any(|pair| keyword(pair.first(), "PRIMARY") && keyword(pair.get(1), "KEY"))
-                    {
-                        primary.push(column.to_owned());
-                    }
-                }
-            }
+        if depth == 0 && matches!(value, "," | ")") {
+            record_create_table_chunk(
+                &statement[start..end],
+                &mut columns,
+                &mut column_lines,
+                &mut primary,
+            );
             start = end + 1;
             if value == ")" {
                 break;
@@ -787,6 +781,40 @@ fn extract_create_table_columns(
         }
     }
     (columns, column_lines, primary)
+}
+
+fn record_create_table_chunk(
+    chunk: &[Token<'_>],
+    columns: &mut Vec<String>,
+    column_lines: &mut Vec<usize>,
+    primary: &mut Vec<String>,
+) {
+    if keyword(chunk.first(), "PRIMARY") && keyword(chunk.get(1), "KEY") {
+        primary.extend(chunk.iter().skip(2).filter_map(|token| {
+            let name = token.text.trim_matches(['"', '`', '[', ']']);
+            name.as_bytes()
+                .first()
+                .filter(|b| b.is_ascii_alphabetic() || **b == b'_')
+                .map(|_| name.to_owned())
+        }));
+    }
+    let Some((column, _)) = name_at(chunk, 0) else {
+        return;
+    };
+    if ["PRIMARY", "FOREIGN", "CONSTRAINT", "UNIQUE", "CHECK"]
+        .iter()
+        .any(|word| column.eq_ignore_ascii_case(word))
+    {
+        return;
+    }
+    columns.push(column.to_owned());
+    column_lines.push(chunk[0].line);
+    if chunk
+        .windows(2)
+        .any(|pair| keyword(pair.first(), "PRIMARY") && keyword(pair.get(1), "KEY"))
+    {
+        primary.push(column.to_owned());
+    }
 }
 
 fn extract_create_statement(

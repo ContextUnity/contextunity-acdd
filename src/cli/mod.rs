@@ -262,26 +262,7 @@ impl Cli {
                     .then(|| non_empty_env_path("ACDD_WORKTREE"))
                     .flatten()
             });
-        if let Some(Command::Delta {
-            workspace_root,
-            modified_files,
-            ..
-        }) = &mut self.command
-        {
-            if let (Some(root_arg), Some(first)) =
-                (effective_root.as_deref(), workspace_root.as_ref())
-            {
-                let is_explicit_dir = first == Path::new(".")
-                    || first == Path::new("..")
-                    || first.is_dir()
-                    || root_arg.join(first).is_dir();
-                if first.is_relative() && !is_explicit_dir {
-                    if let Some(file) = workspace_root.take() {
-                        modified_files.insert(0, file);
-                    }
-                }
-            }
-        }
+        adjust_delta_positional_arg(effective_root.as_deref(), self.command.as_mut());
         if let Some(Command::Exec {
             ref run,
             ref worker,
@@ -523,42 +504,7 @@ impl Cli {
             ..
         } = settings;
 
-        let span_worktree = match &command {
-            Command::Claim { worktree, .. }
-            | Command::Swarm {
-                command: SwarmCommand::Claim { worktree, .. },
-            }
-            | Command::Verify { worktree, .. }
-            | Command::Submit { worktree, .. }
-            | Command::Tool { worktree, .. } => worktree.as_deref().unwrap_or(&root),
-            _ => &root,
-        };
-        let span_ctx = if adapter.modules.is_subsystem_enabled(SubsystemId::State) {
-            crate::state_bridge::resolve_worktree_span_context(
-                &root,
-                span_worktree,
-                state_db.as_deref(),
-                &adapter,
-            )
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
-        let mut span = crate::telemetry::SpanGuard::from_worktree_context(
-            &root,
-            span_ctx.as_ref(),
-            title,
-            adapter.retain_traces,
-        );
-        if span_ctx.is_some() {
-            if let Ok(db) = acdd_state::usecases::deps::try_resolve_effective_state_db(
-                &root,
-                state_db.as_deref(),
-            ) {
-                span = span.with_state_db(db);
-            }
-        }
+        let mut span = build_cli_span_guard(&root, &command, state_db.as_deref(), &adapter, title);
         let checkout_root = effective_root.map(std::path::absolute).transpose()?;
         let adapter_arc = std::sync::Arc::new(adapter);
         let adapter = adapter_arc.as_ref();
@@ -689,47 +635,125 @@ impl Cli {
             .then(|| result.pointer("/summary/errors").and_then(Value::as_u64))
             .flatten()
             .filter(|&e| e > 0);
-        let formatted = if title == "acdd_read" {
-            let debug_snapshot = adapter.debug.then(|| result.clone());
-            let budget = adapter
-                .response
-                .max_output_bytes
-                .clamp(1024, acdd_core::response::MAX_OUTPUT_BYTES)
-                .saturating_sub(256);
-            let text = match format::present_value_bounded(
-                result,
-                budget,
-                format::PresentationOptions {
-                    output_format,
-                    operation,
-                    title,
-                    explain,
-                    discovery,
-                },
-                &str::len,
-            ) {
-                format::BoundedPresentation::Ok(text) => text,
-                format::BoundedPresentation::AstDiagnostic(err)
-                | format::BoundedPresentation::Oversized(err) => bail!("{err}"),
-            };
-            if let Some(debug_result) = debug_snapshot {
-                crate::telemetry::log_cli(&root, &cli_command_line(), None, &debug_result);
-            }
-            text
-        } else {
-            format::compact(&mut result, operation, explain);
-            let formatted =
-                format::render_for_operation(&result, output_format, title, discovery, operation);
-            if adapter.debug {
-                crate::telemetry::log_cli(&root, &cli_command_line(), None, &result);
-            }
-            formatted
+        let opts = format::PresentationOptions {
+            output_format,
+            operation,
+            title,
+            explain,
+            discovery,
         };
+        let formatted = format_cli_result(&root, adapter, result, opts)?;
         write_output(output, &formatted)?;
         if let Some(errors) = lint_errors {
             bail!("lint found {errors} error(s)");
         }
         Ok(())
+    }
+}
+
+fn build_cli_span_guard(
+    root: &Path,
+    command: &Command,
+    state_db: Option<&Path>,
+    adapter: &acdd_core::config::Adapter,
+    title: &str,
+) -> crate::telemetry::SpanGuard {
+    let span_worktree = match command {
+        Command::Claim { worktree, .. }
+        | Command::Swarm {
+            command: SwarmCommand::Claim { worktree, .. },
+        }
+        | Command::Verify { worktree, .. }
+        | Command::Submit { worktree, .. }
+        | Command::Tool { worktree, .. } => worktree.as_deref().unwrap_or(root),
+        _ => root,
+    };
+    let span_ctx = adapter
+        .modules
+        .is_subsystem_enabled(SubsystemId::State)
+        .then(|| {
+            crate::state_bridge::resolve_worktree_span_context(
+                root,
+                span_worktree,
+                state_db,
+                adapter,
+            )
+            .ok()
+            .flatten()
+        })
+        .flatten();
+    let mut span = crate::telemetry::SpanGuard::from_worktree_context(
+        root,
+        span_ctx.as_ref(),
+        title,
+        adapter.retain_traces,
+    );
+    if span_ctx.is_some() {
+        if let Ok(db) = acdd_state::usecases::deps::try_resolve_effective_state_db(root, state_db) {
+            span = span.with_state_db(db);
+        }
+    }
+    span
+}
+
+fn adjust_delta_positional_arg(effective_root: Option<&Path>, command: Option<&mut Command>) {
+    let Some(Command::Delta {
+        workspace_root,
+        modified_files,
+        ..
+    }) = command
+    else {
+        return;
+    };
+    let (Some(root_arg), Some(first)) = (effective_root, workspace_root.as_ref()) else {
+        return;
+    };
+    let is_explicit_dir = first == Path::new(".")
+        || first == Path::new("..")
+        || first.is_dir()
+        || root_arg.join(first).is_dir();
+    if first.is_relative() && !is_explicit_dir {
+        if let Some(file) = workspace_root.take() {
+            modified_files.insert(0, file);
+        }
+    }
+}
+
+fn format_cli_result(
+    root: &Path,
+    adapter: &acdd_core::config::Adapter,
+    mut result: Value,
+    opts: format::PresentationOptions<'_>,
+) -> Result<String> {
+    if opts.title == "acdd_read" {
+        let debug_snapshot = adapter.debug.then(|| result.clone());
+        let budget = adapter
+            .response
+            .max_output_bytes
+            .clamp(1024, acdd_core::response::MAX_OUTPUT_BYTES)
+            .saturating_sub(256);
+        let text = match format::present_value_bounded(result, budget, opts, &str::len) {
+            format::BoundedPresentation::Ok(text) => text,
+            format::BoundedPresentation::AstDiagnostic(err)
+            | format::BoundedPresentation::Oversized(err) => bail!("{err}"),
+        };
+        if let Some(debug_result) = debug_snapshot {
+            crate::telemetry::log_cli(root, &cli_command_line(), None, &debug_result);
+        }
+        Ok(text)
+    } else {
+        format::compact(&mut result, opts.operation, opts.explain);
+        let formatted = format::render_for_operation(
+            &result,
+            opts.output_format,
+            opts.title,
+            opts.discovery,
+            opts.operation,
+        );
+        if adapter.debug {
+            crate::telemetry::log_cli(root, &cli_command_line(), None, &result);
+        }
+        Ok(formatted)
     }
 }
 

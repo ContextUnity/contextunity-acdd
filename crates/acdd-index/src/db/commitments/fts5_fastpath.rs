@@ -38,6 +38,30 @@ fn next_varint<T: TryFrom<u64>>(bytes: &[u8], at: &mut usize) -> Option<T> {
     T::try_from(val).ok()
 }
 
+fn decode_fts5_segment_entry(s: &[u8], i: &mut usize, v2: bool) -> Option<Option<(i64, i64, i64)>> {
+    let segid = next_varint::<u32>(s, i)?;
+    let pgno_first = next_varint::<u32>(s, i)?;
+    let pgno_last = next_varint::<u32>(s, i)?;
+    if v2 {
+        next_varint::<u64>(s, i)?;
+        next_varint::<u64>(s, i)?;
+        let n_pg_tomb = next_varint::<u32>(s, i)?;
+        let n_entry_tomb = next_varint::<u64>(s, i)?;
+        next_varint::<u64>(s, i)?;
+        if n_pg_tomb > 0 || n_entry_tomb > 0 {
+            return None;
+        }
+    }
+    if segid == 0 || segid > 65535 || pgno_last < pgno_first || pgno_last >= (1 << 31) {
+        return None;
+    }
+    Some((pgno_first > 0).then_some((
+        i64::from(segid),
+        i64::from(pgno_first),
+        i64::from(pgno_last),
+    )))
+}
+
 fn decode_fts5_structure_segments(s: &[u8]) -> Option<Vec<(i64, i64, i64)>> {
     if s.len() < 4 {
         return None;
@@ -63,28 +87,8 @@ fn decode_fts5_structure_segments(s: &[u8]) -> Option<Vec<(i64, i64, i64)>> {
         n_segment -= n_total;
         let level_start = segments.len();
         for _ in 0..n_total {
-            let segid = next_varint::<u32>(s, &mut i)?;
-            let pgno_first = next_varint::<u32>(s, &mut i)?;
-            let pgno_last = next_varint::<u32>(s, &mut i)?;
-            if v2 {
-                next_varint::<u64>(s, &mut i)?;
-                next_varint::<u64>(s, &mut i)?;
-                let n_pg_tomb = next_varint::<u32>(s, &mut i)?;
-                let n_entry_tomb = next_varint::<u64>(s, &mut i)?;
-                next_varint::<u64>(s, &mut i)?;
-                if n_pg_tomb > 0 || n_entry_tomb > 0 {
-                    return None;
-                }
-            }
-            if segid == 0 || segid > 65535 || pgno_last < pgno_first || pgno_last >= (1 << 31) {
-                return None;
-            }
-            if pgno_first > 0 {
-                segments.push((
-                    i64::from(segid),
-                    i64::from(pgno_first),
-                    i64::from(pgno_last),
-                ));
+            if let Some(segment) = decode_fts5_segment_entry(s, &mut i, v2)? {
+                segments.push(segment);
             }
         }
         // Within each level (0 = newest level), later segments are newer (`fts5MultiIterNew`).
@@ -380,6 +384,54 @@ fn decode_fts5_segment_pages(pages: &[Vec<u8>], state: &mut Fts5DecodeState<'_>)
     Some(())
 }
 
+fn verify_fts5_fastpath_config(conn: &Connection, index: &str) -> Result<bool> {
+    let mut config = conn.prepare(&format!(
+        "SELECT k,v FROM {index}_config WHERE k IN ('version','detail')"
+    ))?;
+    let mut rows = config.query([])?;
+    let mut version_ok = false;
+    while let Some(row) = rows.next()? {
+        match (row.get::<_, String>(0)?.as_str(), row.get_ref(1)?) {
+            ("version", ValueRef::Integer(4) | ValueRef::Text(b"4")) => version_ok = true,
+            ("detail", ValueRef::Text(b"full")) => (),
+            _ => return Ok(false),
+        }
+    }
+    Ok(version_ok)
+}
+
+fn load_fts5_segment_pages(
+    page_stmt: &mut rusqlite::Statement<'_>,
+    segid: i64,
+    pgno_first: i64,
+    pgno_last: i64,
+) -> Result<Option<Vec<Vec<u8>>>> {
+    let (Some(first_id), Some(last_id)) = (
+        fts5_segment_rowid(segid, pgno_first),
+        fts5_segment_rowid(segid, pgno_last),
+    ) else {
+        return Ok(None);
+    };
+    let Ok(expected_count) = usize::try_from(pgno_last - pgno_first + 1) else {
+        return Ok(None);
+    };
+    let mut rows = page_stmt.query(params![first_id, last_id])?;
+    let mut pages = Vec::with_capacity(expected_count.min(1024));
+    let mut expected_id = first_id;
+    while let Some(row) = rows.next()? {
+        let row_id: i64 = row.get(0)?;
+        let ValueRef::Blob(blob) = row.get_ref(1)? else {
+            return Ok(None);
+        };
+        if row_id != expected_id {
+            return Ok(None);
+        }
+        pages.push(blob.to_vec());
+        expected_id += 1;
+    }
+    Ok((pages.len() == expected_count).then_some(pages))
+}
+
 /// Computes the canonical FTS digest directly from SQLite FTS5 `*_data` / `*_idx` shadow tables.
 /// Returns `Ok(None)` when the index requires `fts_digest_vocab` fallback.
 pub(crate) fn fts_digest_fastpath(conn: &Connection, table: &str) -> Result<Option<String>> {
@@ -408,23 +460,9 @@ pub(crate) fn fts_digest_fastpath(conn: &Connection, table: &str) -> Result<Opti
         return Ok(None);
     };
     let spec = fts_commitment_spec(commitment_table);
-    let mut config = conn.prepare(&format!(
-        "SELECT k,v FROM {index}_config WHERE k IN ('version','detail')"
-    ))?;
-    let mut rows = config.query([])?;
-    let mut version_ok = false;
-    while let Some(row) = rows.next()? {
-        match (row.get::<_, String>(0)?.as_str(), row.get_ref(1)?) {
-            ("version", ValueRef::Integer(4) | ValueRef::Text(b"4")) => version_ok = true,
-            ("detail", ValueRef::Text(b"full")) => (),
-            _ => return Ok(None),
-        }
-    }
-    if !version_ok {
+    if !verify_fts5_fastpath_config(conn, index)? {
         return Ok(None);
     }
-    drop(rows);
-    drop(config);
     let _: Option<i64> = conn
         .query_row(
             &format!("SELECT segid FROM {index}_idx LIMIT 1"),
@@ -474,33 +512,10 @@ pub(crate) fn fts_digest_fastpath(conn: &Connection, table: &str) -> Result<Opti
         "SELECT id, block FROM {index}_data WHERE id >= ?1 AND id <= ?2 ORDER BY id ASC"
     ))?;
     for (segid, pgno_first, pgno_last) in segments {
-        let (Some(first_id), Some(last_id)) = (
-            fts5_segment_rowid(segid, pgno_first),
-            fts5_segment_rowid(segid, pgno_last),
-        ) else {
+        let Some(pages) = load_fts5_segment_pages(&mut page_stmt, segid, pgno_first, pgno_last)?
+        else {
             return Ok(None);
         };
-        let expected_count = match usize::try_from(pgno_last - pgno_first + 1) {
-            Ok(c) => c,
-            Err(_) => return Ok(None),
-        };
-        let mut rows = page_stmt.query(params![first_id, last_id])?;
-        let mut pages = Vec::with_capacity(expected_count.min(1024));
-        let mut expected_id = first_id;
-        while let Some(row) = rows.next()? {
-            let row_id: i64 = row.get(0)?;
-            let ValueRef::Blob(blob) = row.get_ref(1)? else {
-                return Ok(None);
-            };
-            if row_id != expected_id {
-                return Ok(None);
-            }
-            pages.push(blob.to_vec());
-            expected_id += 1;
-        }
-        if pages.len() != expected_count {
-            return Ok(None);
-        }
         if decode_fts5_segment_pages(&pages, &mut state).is_none() {
             return Ok(None);
         }

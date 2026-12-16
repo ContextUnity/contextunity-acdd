@@ -38,6 +38,227 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+type SessionCache = Mutex<BTreeMap<(RunId, String, String), String>>;
+
+fn build_dry_run_report(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    run_id: RunId,
+    jobs: usize,
+) -> Result<RunResp, AcddError> {
+    let snapshot = backend
+        .load_run_graph(&run_id)?
+        .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
+    let obs = build_schedule_observations(config, &snapshot)?;
+    let schedule = compute_schedule(&snapshot, &obs)?;
+    Ok(RunResp {
+        run_id,
+        report: WaveExecutionReport {
+            waves_executed: 0,
+            gates_completed: 0,
+            tasks_integrated: Vec::new(),
+            halted_reason: Some(format!(
+                "dry_run: {} ready root gate(s), {} planned task wave(s) (jobs={})",
+                schedule.ready_root_nodes.len(),
+                schedule.waves.len(),
+                jobs
+            )),
+        },
+    })
+}
+
+fn execute_ready_wave_tasks(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    run_id: &RunId,
+    wave_tasks: &[TaskRef],
+    (jobs, allow_main): (usize, bool),
+    session_cache: &SessionCache,
+) -> Result<Vec<StepOutcome>, AcddError> {
+    let execute_task = |task_ref: &TaskRef| {
+        drive_task_gates(
+            config,
+            backend,
+            provider,
+            run_id,
+            task_ref,
+            allow_main,
+            session_cache,
+        )
+    };
+    if jobs > 1 && wave_tasks.len() > 1 {
+        return std::thread::scope(|scope| {
+            let handles: Vec<_> = wave_tasks
+                .iter()
+                .map(|task_ref| scope.spawn(|| execute_task(task_ref)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().map_err(|_| {
+                        AcddError::new(
+                            ErrorCode::BackendConflict,
+                            "wave worker thread panicked during acdd run",
+                        )
+                    })?
+                })
+                .collect()
+        });
+    }
+    wave_tasks.iter().map(execute_task).collect()
+}
+
+fn execute_first_ready_root(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    snapshot: &RunGraphSnapshot,
+    root_id: &str,
+    allow_main: bool,
+    session_cache: &SessionCache,
+) -> Result<StepOutcome, AcddError> {
+    let node = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.node_id == root_id)
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("node `{root_id}` not found in run graph"),
+            )
+        })?;
+    execute_gate_node(
+        config,
+        backend,
+        provider,
+        snapshot,
+        node,
+        allow_main,
+        session_cache,
+    )
+}
+
+struct RunLoopState {
+    waves_executed: u32,
+    gates_completed: u32,
+    tasks_integrated: Vec<TaskRef>,
+    integrated_set: BTreeSet<TaskRef>,
+    halted_reason: Option<String>,
+}
+
+fn step_run_iteration(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    run_id: &RunId,
+    (jobs, allow_main): (usize, bool),
+    session_cache: &SessionCache,
+    state: &mut RunLoopState,
+) -> Result<bool, AcddError> {
+    let Some(snapshot) = backend.load_run_graph(run_id)? else {
+        return Ok(false);
+    };
+    match snapshot.run.status {
+        RunStatus::Active => {}
+        RunStatus::Completed => return Ok(false),
+        RunStatus::Cancelled => {
+            state.halted_reason = Some("run cancelled".to_owned());
+            return Ok(false);
+        }
+    }
+
+    let obs = build_schedule_observations(config, &snapshot)?;
+    let schedule = compute_schedule(&snapshot, &obs)?;
+
+    if let Some(root_id) = schedule.ready_root_nodes.first() {
+        let outcome = execute_first_ready_root(
+            config,
+            backend,
+            provider,
+            &snapshot,
+            root_id,
+            allow_main,
+            session_cache,
+        )?;
+        state.waves_executed += 1;
+        state.gates_completed += outcome.gates_completed;
+        if let Some(halt) = outcome.halted_reason {
+            state.halted_reason = Some(halt);
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+
+    let wave_tasks: Vec<TaskRef> = schedule
+        .waves
+        .first()
+        .into_iter()
+        .flatten()
+        .filter(|tref| schedule.ready_tasks.contains(tref))
+        .take(jobs)
+        .cloned()
+        .collect();
+    if !wave_tasks.is_empty() {
+        let task_outcomes = execute_ready_wave_tasks(
+            config,
+            backend,
+            provider,
+            &snapshot.run.run_id,
+            &wave_tasks,
+            (jobs, allow_main),
+            session_cache,
+        )?;
+        state.waves_executed += 1;
+        state.gates_completed += task_outcomes
+            .iter()
+            .map(|out| out.gates_completed)
+            .sum::<u32>();
+        state.halted_reason = task_outcomes.into_iter().find_map(|out| out.halted_reason);
+        if snapshot.run.isolation == IsolationMode::Worktree {
+            let landed = land_completed_task_branches(
+                config,
+                backend,
+                run_id,
+                allow_main,
+                &mut state.integrated_set,
+            )?;
+            state.tasks_integrated.extend(landed);
+        }
+        return Ok(state.halted_reason.is_none());
+    }
+
+    if schedule.all_tasks_completed
+        && schedule.post_task_blocked_reason == Some(ErrorCode::TaskNotIntegrated)
+    {
+        let landed = land_completed_task_branches(
+            config,
+            backend,
+            run_id,
+            allow_main,
+            &mut state.integrated_set,
+        )?;
+        if !landed.is_empty() {
+            state.tasks_integrated.extend(landed);
+            return Ok(true);
+        }
+        state.halted_reason =
+            Some("all tasks completed; unintegrated task deltas remain in run worktree".to_owned());
+        return Ok(false);
+    }
+
+    let any_escalated = snapshot
+        .nodes
+        .iter()
+        .any(|n| n.status == NodeStatus::Escalated);
+    state.halted_reason = Some(if any_escalated {
+        "one or more nodes escalated".to_owned()
+    } else {
+        "no ready nodes remaining in run graph".to_owned()
+    });
+    Ok(false)
+}
+
 pub(crate) fn handle_run_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
@@ -46,195 +267,45 @@ pub(crate) fn handle_run_dyn(
 ) -> Result<RunResp, AcddError> {
     ensure_state_enabled(config)?;
     let run = resolve_active_run(config, backend, req.run.as_deref(), None)?;
-
     let jobs = if run.isolation == IsolationMode::InPlace {
         1
     } else {
         req.jobs.unwrap_or(1).max(1)
     };
-
     if req.dry_run {
-        let snapshot = backend
-            .load_run_graph(&run.run_id)?
-            .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
-        let obs = build_schedule_observations(config, &snapshot)?;
-        let schedule = compute_schedule(&snapshot, &obs)?;
-        return Ok(RunResp {
-            run_id: run.run_id,
-            report: WaveExecutionReport {
-                waves_executed: 0,
-                gates_completed: 0,
-                tasks_integrated: Vec::new(),
-                halted_reason: Some(format!(
-                    "dry_run: {} ready root gate(s), {} planned task wave(s) (jobs={})",
-                    schedule.ready_root_nodes.len(),
-                    schedule.waves.len(),
-                    jobs
-                )),
-            },
-        });
+        return build_dry_run_report(config, backend, run.run_id, jobs);
     }
 
-    let session_cache: Mutex<BTreeMap<(RunId, String, String), String>> =
-        Mutex::new(BTreeMap::new());
-    let execute_ready_wave_tasks = |snapshot: &RunGraphSnapshot,
-                                    wave_tasks: &[TaskRef],
-                                    jobs: usize|
-     -> Result<Vec<StepOutcome>, AcddError> {
-        let execute_task = |task_ref: &TaskRef| {
-            drive_task_gates(
-                config,
-                backend,
-                provider,
-                &snapshot.run.run_id,
-                task_ref,
-                req.allow_main,
-                &session_cache,
-            )
-        };
-
-        if jobs > 1 && wave_tasks.len() > 1 {
-            return std::thread::scope(|scope| {
-                let handles: Vec<_> = wave_tasks
-                    .iter()
-                    .map(|task_ref| scope.spawn(|| execute_task(task_ref)))
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle.join().map_err(|_| {
-                            AcddError::new(
-                                ErrorCode::BackendConflict,
-                                "wave worker thread panicked during acdd run",
-                            )
-                        })?
-                    })
-                    .collect()
-            });
-        }
-        wave_tasks.iter().map(execute_task).collect()
+    let session_cache: SessionCache = Mutex::new(BTreeMap::new());
+    let mut state = RunLoopState {
+        waves_executed: 0,
+        gates_completed: 0,
+        tasks_integrated: Vec::new(),
+        integrated_set: BTreeSet::new(),
+        halted_reason: None,
     };
-    let mut waves_executed = 0u32;
-    let mut gates_completed = 0u32;
-    let mut tasks_integrated: Vec<TaskRef> = Vec::new();
-    let mut integrated_set: BTreeSet<TaskRef> = BTreeSet::new();
-    let mut halted_reason: Option<String> = None;
 
-    // Guard against pathological infinite loops on state backends that refuse forward progress.
-    let max_iterations = 1024usize;
-    for _ in 0..max_iterations {
-        let Some(snapshot) = backend.load_run_graph(&run.run_id)? else {
-            break;
-        };
-        match snapshot.run.status {
-            RunStatus::Active => {}
-            RunStatus::Completed => break,
-            RunStatus::Cancelled => {
-                halted_reason = Some("run cancelled".to_owned());
-                break;
-            }
-        }
-
-        let obs = build_schedule_observations(config, &snapshot)?;
-        let schedule = compute_schedule(&snapshot, &obs)?;
-
-        if !schedule.ready_root_nodes.is_empty() {
-            let root_id = schedule.ready_root_nodes[0].clone();
-            let node = snapshot
-                .nodes
-                .iter()
-                .find(|node| node.node_id == root_id)
-                .ok_or_else(|| {
-                    AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("node `{root_id}` not found in run graph"),
-                    )
-                })?;
-            let outcome = execute_gate_node(
-                config,
-                backend,
-                provider,
-                &snapshot,
-                node,
-                req.allow_main,
-                &session_cache,
-            )?;
-            waves_executed += 1;
-            gates_completed += outcome.gates_completed;
-            if let Some(halt) = outcome.halted_reason {
-                halted_reason = Some(halt);
-                break;
-            }
-            continue;
-        }
-
-        if let Some(first_wave) = schedule.waves.first() {
-            let wave_tasks: Vec<TaskRef> = first_wave
-                .iter()
-                .filter(|tref| schedule.ready_tasks.contains(tref))
-                .take(jobs)
-                .cloned()
-                .collect();
-
-            if !wave_tasks.is_empty() {
-                let task_outcomes = execute_ready_wave_tasks(&snapshot, &wave_tasks, jobs)?;
-
-                waves_executed += 1;
-                gates_completed += task_outcomes
-                    .iter()
-                    .map(|out| out.gates_completed)
-                    .sum::<u32>();
-                halted_reason = task_outcomes.into_iter().find_map(|out| out.halted_reason);
-
-                if snapshot.run.isolation == IsolationMode::Worktree {
-                    let landed = land_completed_task_branches(
-                        config,
-                        backend,
-                        &run.run_id,
-                        req.allow_main,
-                        &mut integrated_set,
-                    )?;
-                    tasks_integrated.extend(landed);
-                }
-
-                if halted_reason.is_some() {
-                    break;
-                }
-                continue;
-            }
-        }
-
-        if schedule.all_tasks_completed
-            && schedule.post_task_blocked_reason == Some(ErrorCode::TaskNotIntegrated)
-        {
-            let landed = land_completed_task_branches(
-                config,
-                backend,
-                &run.run_id,
-                req.allow_main,
-                &mut integrated_set,
-            )?;
-            if !landed.is_empty() {
-                tasks_integrated.extend(landed);
-                continue;
-            }
-            halted_reason = Some(
-                "all tasks completed; unintegrated task deltas remain in run worktree".to_owned(),
-            );
+    for _ in 0..1024usize {
+        if !step_run_iteration(
+            config,
+            backend,
+            provider,
+            &run.run_id,
+            (jobs, req.allow_main),
+            &session_cache,
+            &mut state,
+        )? {
             break;
         }
-
-        let any_escalated = snapshot
-            .nodes
-            .iter()
-            .any(|n| n.status == NodeStatus::Escalated);
-        if any_escalated {
-            halted_reason = Some("one or more nodes escalated".to_owned());
-        } else {
-            halted_reason = Some("no ready nodes remaining in run graph".to_owned());
-        }
-        break;
     }
+
+    let RunLoopState {
+        waves_executed,
+        gates_completed,
+        tasks_integrated,
+        halted_reason,
+        ..
+    } = state;
 
     Ok(RunResp {
         run_id: run.run_id,
@@ -664,119 +735,136 @@ fn land_completed_task_branches(
     already_integrated: &mut BTreeSet<TaskRef>,
 ) -> Result<Vec<TaskRef>, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |primary, _layout| {
-        let snapshot = backend
-            .load_run_graph(run_id)?
-            .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
-        let run_worktree = snapshot
-            .run
-            .worktree
-            .as_deref()
-            .map(|p| canonicalize_macos_var(Path::new(p)))
-            .unwrap_or_else(|| primary.to_path_buf());
-        abort_in_progress_git_ops(&run_worktree)?;
+        land_completed_task_branches_locked(
+            backend,
+            primary,
+            run_id,
+            allow_main,
+            already_integrated,
+        )
+    })
+}
 
-        let run_branch = current_branch_name(&run_worktree)?;
-        if is_protected_main_branch(run_branch.as_deref()) && !allow_main {
-            return Err(AcddError::new(
-                ErrorCode::MainBranchProtected,
-                format!(
-                    "refusing wave integration onto protected branch '{}' without --allow-main",
-                    run_branch.as_deref().unwrap_or("main")
-                ),
-            ));
+fn land_completed_task_branches_locked(
+    backend: &dyn StateBackend,
+    primary: &Path,
+    run_id: &RunId,
+    allow_main: bool,
+    already_integrated: &mut BTreeSet<TaskRef>,
+) -> Result<Vec<TaskRef>, AcddError> {
+    let snapshot = backend
+        .load_run_graph(run_id)?
+        .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
+    let run_worktree = snapshot
+        .run
+        .worktree
+        .as_deref()
+        .map(|p| canonicalize_macos_var(Path::new(p)))
+        .unwrap_or_else(|| primary.to_path_buf());
+    abort_in_progress_git_ops(&run_worktree)?;
+
+    let run_branch = current_branch_name(&run_worktree)?;
+    if is_protected_main_branch(run_branch.as_deref()) && !allow_main {
+        return Err(AcddError::new(
+            ErrorCode::MainBranchProtected,
+            format!(
+                "refusing wave integration onto protected branch '{}' without --allow-main",
+                run_branch.as_deref().unwrap_or("main")
+            ),
+        ));
+    }
+
+    let mut completed_tasks: Vec<&GateNodeRecord> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.is_shard_root() && n.status == NodeStatus::Completed)
+        .collect();
+    completed_tasks.sort_by_key(|n| n.seq_order);
+
+    let mut landed = Vec::new();
+    for task_node in completed_tasks {
+        let Some(ref tref) = task_node.task_ref else {
+            continue;
+        };
+        if already_integrated.contains(tref) {
+            continue;
+        }
+        let Some(accepted_tree) = task_node
+            .accepted_tree
+            .as_ref()
+            .filter(|t| !t.as_str().bytes().all(|b| b == b'0'))
+        else {
+            continue;
+        };
+        let Some(ref source_branch) = task_node.branch else {
+            continue;
+        };
+        if run_branch.as_deref() == Some(source_branch.as_str()) {
+            continue;
+        }
+        let source_wt = task_node.worktree.as_deref().map(PathBuf::from);
+        if let Some(swt) = source_wt.as_ref().filter(|p| p.exists()) {
+            abort_in_progress_git_ops(swt)?;
         }
 
-        let mut completed_tasks: Vec<&GateNodeRecord> = snapshot
-            .nodes
-            .iter()
-            .filter(|n| n.is_shard_root() && n.status == NodeStatus::Completed)
-            .collect();
-        completed_tasks.sort_by_key(|n| n.seq_order);
-
-        let mut landed = Vec::new();
-        for task_node in completed_tasks {
-            let Some(ref tref) = task_node.task_ref else {
-                continue;
-            };
-            if already_integrated.contains(tref) {
-                continue;
-            }
-            let Some(accepted_tree) = task_node
-                .accepted_tree
-                .as_ref()
-                .filter(|t| !t.as_str().bytes().all(|b| b == b'0'))
-            else {
-                continue;
-            };
-            let Some(ref source_branch) = task_node.branch else {
-                continue;
-            };
-            if run_branch.as_deref() == Some(source_branch.as_str()) {
-                continue;
-            }
-            let source_wt = task_node.worktree.as_deref().map(PathBuf::from);
-            if let Some(ref swt) = source_wt {
-                if swt.exists() {
-                    abort_in_progress_git_ops(swt)?;
-                }
-            }
-
-            let resp = integrate_task_branch(&IntegrateTaskReq {
-                target_worktree: run_worktree.clone(),
-                source_worktree: source_wt,
-                source_branch: source_branch.clone(),
-                run_id: snapshot.run.run_id.clone(),
-                task_ref: tref.clone(),
-                accepted_tree: accepted_tree.clone(),
-                allow_main,
-            })?;
-            if resp.integrated_commit.is_some() {
-                already_integrated.insert(tref.clone());
-                landed.push(tref.clone());
-            }
+        let resp = integrate_task_branch(&IntegrateTaskReq {
+            target_worktree: run_worktree.clone(),
+            source_worktree: source_wt,
+            source_branch: source_branch.clone(),
+            run_id: snapshot.run.run_id.clone(),
+            task_ref: tref.clone(),
+            accepted_tree: accepted_tree.clone(),
+            allow_main,
+        })?;
+        if resp.integrated_commit.is_some() {
+            already_integrated.insert(tref.clone());
+            landed.push(tref.clone());
         }
+    }
 
-        if all_non_cancelled_tasks_completed(&snapshot) {
-            let inputs = collect_integration_inputs(&snapshot);
-            let missing = verify_tasks_integrated(&snapshot.run.run_id, &run_worktree, &inputs)?;
-            if missing.is_empty() {
-                if let Some(first_post) = snapshot
-                    .nodes
-                    .iter()
-                    .filter(|n| is_post_task_root_node(&snapshot, n))
-                    .min_by_key(|n| n.seq_order)
-                {
-                    if first_post.status == NodeStatus::Pending {
-                        let plan = TransitionPlan {
-                            preconditions: build_preconditions(
-                                &snapshot,
-                                &[&first_post.node_id],
-                                None,
-                            ),
-                            bump_run_generation: true,
-                            new_run_status: None,
-                            new_root_cycle_count: None,
-                            completed_at: None,
-                            node_patches: vec![NodeStatusPatch::status_only(
-                                &first_post.node_id,
-                                NodeStatus::Ready,
-                            )],
-                            dependency_patches: Vec::new(),
-                            claim_patches: Vec::new(),
-                            new_artifacts: Vec::new(),
-                            new_blackboard: Vec::new(),
-                            blackboard_patches: Vec::new(),
-                            new_subtasks: Vec::new(),
-                            significant_transition: true,
-                        };
-                        exec_tx_with(backend, |tx| {
-                            tx.apply_transition_plan(&snapshot.run.run_id, &plan)
-                        })?;
-                    }
-                }
-            }
-        }
+    if all_non_cancelled_tasks_completed(&snapshot) {
+        maybe_unblock_first_post_task_node(backend, &snapshot, &run_worktree)?;
+    }
+    Ok(landed)
+}
 
-        Ok(landed)
+fn maybe_unblock_first_post_task_node(
+    backend: &dyn StateBackend,
+    snapshot: &RunGraphSnapshot,
+    run_worktree: &Path,
+) -> Result<(), AcddError> {
+    let inputs = collect_integration_inputs(snapshot);
+    if !verify_tasks_integrated(&snapshot.run.run_id, run_worktree, &inputs)?.is_empty() {
+        return Ok(());
+    }
+    let Some(first_post) = snapshot
+        .nodes
+        .iter()
+        .filter(|n| is_post_task_root_node(snapshot, n))
+        .min_by_key(|n| n.seq_order)
+        .filter(|n| n.status == NodeStatus::Pending)
+    else {
+        return Ok(());
+    };
+    let plan = TransitionPlan {
+        preconditions: build_preconditions(snapshot, &[&first_post.node_id], None),
+        bump_run_generation: true,
+        new_run_status: None,
+        new_root_cycle_count: None,
+        completed_at: None,
+        node_patches: vec![NodeStatusPatch::status_only(
+            &first_post.node_id,
+            NodeStatus::Ready,
+        )],
+        dependency_patches: Vec::new(),
+        claim_patches: Vec::new(),
+        new_artifacts: Vec::new(),
+        new_blackboard: Vec::new(),
+        blackboard_patches: Vec::new(),
+        new_subtasks: Vec::new(),
+        significant_transition: true,
+    };
+    exec_tx_with(backend, |tx| {
+        tx.apply_transition_plan(&snapshot.run.run_id, &plan)
     })
 }

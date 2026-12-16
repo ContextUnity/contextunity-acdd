@@ -1,6 +1,6 @@
 use super::projection::{
     batched_inbound_caller_counts, bounded_signature, indexed_node_metadata, parse_details_json,
-    IndexedNodeMetadata,
+    IndexedNodeMetadata, TypedSearchHit,
 };
 use super::query::search_typed_with_graph;
 use crate::db::reader::sql::QueryBudget;
@@ -150,6 +150,110 @@ pub fn search_results_with_navigation(
     )
 }
 
+fn build_navigation_item_dto(
+    hit: TypedSearchHit,
+    metadata: &HashMap<String, IndexedNodeMetadata>,
+    caller_counts: Option<&HashMap<String, u64>>,
+    markdown: &str,
+    signature_char_limit: usize,
+) -> SearchNavigationItemDto {
+    let (node_id, full_is_test, generated, details) = match hit.full {
+        Some(full) => (
+            Some(full.node_id),
+            Some(json!(full.is_test)),
+            Some(full.generated),
+            Some(parse_details_json(&full.details_raw)),
+        ),
+        None => (None, None, None, None),
+    };
+    let IndexedNodeMetadata {
+        signature,
+        is_test,
+        docstring,
+    } = metadata.get(&hit.id).cloned().unwrap_or_default();
+    let (is_test_val, classification) = if let Some(is_test) = is_test {
+        let class = if hit.language == markdown {
+            SymbolClassification::Documentation
+        } else if is_test {
+            SymbolClassification::Test
+        } else {
+            SymbolClassification::Production
+        };
+        (Some(json!(is_test)), Some(class.as_str().to_owned()))
+    } else {
+        (full_is_test, None)
+    };
+    let docstring_first_sentence = docstring.as_deref().and_then(first_docstring_sentence);
+    SearchNavigationItemDto {
+        node_id,
+        id: hit.id.clone(),
+        kind: hit.kind,
+        name: hit.name,
+        qualname: hit.qualname,
+        path: hit.path,
+        line: hit.line,
+        end_line: hit.end_line,
+        language: hit.language,
+        generated,
+        details,
+        match_reason: hit.match_reason,
+        inbound_callers: caller_counts
+            .as_ref()
+            .map(|counts| counts.get(&hit.id).copied().unwrap_or(0)),
+        signature: signature.map(|value| bounded_signature(&value, signature_char_limit)),
+        inspect_selector: Some(InspectSelectorDto {
+            selector: hit.id,
+            show_source: true,
+        }),
+        is_test: is_test_val,
+        classification,
+        docstring_first_sentence,
+        match_snippet: None,
+        graph_pulse: None,
+        source: None,
+        source_preview: None,
+    }
+}
+
+fn attach_navigation_preview(
+    conn: &Connection,
+    sources: &mut SearchSourceCache<'_>,
+    dto: &mut SearchNavigationItemDto,
+    matched_window: Option<(String, SourcePreviewWindowDto)>,
+    preview_bytes: usize,
+) -> Result<()> {
+    if let Some((preview_src, preview_meta)) = matched_window {
+        dto.source = Some(preview_src);
+        dto.source_preview = Some(serde_json::to_value(preview_meta)?);
+    } else if dto.kind != "file" {
+        if let Some(text) = sources.read(&dto.path) {
+            let node = json!({
+                "id": dto.id,
+                "kind": dto.kind,
+                "name": dto.name,
+                "qualname": dto.qualname,
+                "path": dto.path,
+                "line": dto.line,
+                "end_line": dto.end_line,
+                "language": dto.language
+            });
+            let options = SourceOptions {
+                enabled: true,
+                leading_lines: 5,
+                max_body_lines: 15,
+                offset: 0,
+            };
+            if let Ok((source, preview)) =
+                source_preview(conn, &node, text, &options, preview_bytes)
+            {
+                dto.source = Some(source);
+                dto.source_preview = Some(preview);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn search_code_with_navigation(
     conn: &Connection,
     root: &Path,
@@ -184,63 +288,13 @@ pub(super) fn search_code_with_navigation(
     let raw_hits = std::mem::take(&mut page.items);
     let mut rendered_items = Vec::with_capacity(raw_hits.len());
     for (index, hit) in raw_hits.into_iter().enumerate() {
-        let (node_id, full_is_test, generated, details) = match hit.full {
-            Some(full) => (
-                Some(full.node_id),
-                Some(json!(full.is_test)),
-                Some(full.generated),
-                Some(parse_details_json(&full.details_raw)),
-            ),
-            None => (None, None, None, None),
-        };
-        let IndexedNodeMetadata {
-            signature,
-            is_test,
-            docstring,
-        } = metadata.get(&hit.id).cloned().unwrap_or_default();
-        let (is_test_val, classification) = if let Some(is_test) = is_test {
-            let class = if hit.language == markdown {
-                SymbolClassification::Documentation
-            } else if is_test {
-                SymbolClassification::Test
-            } else {
-                SymbolClassification::Production
-            };
-            (Some(json!(is_test)), Some(class.as_str().to_owned()))
-        } else {
-            (full_is_test, None)
-        };
-        let docstring_first_sentence = docstring.as_deref().and_then(first_docstring_sentence);
-        let mut dto = SearchNavigationItemDto {
-            node_id,
-            id: hit.id.clone(),
-            kind: hit.kind,
-            name: hit.name,
-            qualname: hit.qualname,
-            path: hit.path,
-            line: hit.line,
-            end_line: hit.end_line,
-            language: hit.language,
-            generated,
-            details,
-            match_reason: hit.match_reason,
-            inbound_callers: caller_counts
-                .as_ref()
-                .map(|counts| counts.get(&hit.id).copied().unwrap_or(0)),
-            signature: signature.map(|value| bounded_signature(&value, SIGNATURE_CHAR_LIMIT)),
-            inspect_selector: Some(InspectSelectorDto {
-                selector: hit.id,
-                show_source: true,
-            }),
-            is_test: is_test_val,
-            classification,
-            docstring_first_sentence,
-            match_snippet: None,
-            graph_pulse: None,
-            source: None,
-            source_preview: None,
-        };
-
+        let mut dto = build_navigation_item_dto(
+            hit,
+            &metadata,
+            caller_counts.as_ref(),
+            markdown,
+            SIGNATURE_CHAR_LIMIT,
+        );
         let is_indexed_text = dto.match_reason.as_deref() == Some("indexed_text");
         let is_markdown = dto.language == markdown;
         let matched_window = if is_indexed_text && !is_markdown && !pattern.is_empty() {
@@ -258,35 +312,13 @@ pub(super) fn search_code_with_navigation(
             dto.graph_pulse = Some(search_graph_pulse(conn, &dto.id));
         }
         if previews_enabled && index < PREVIEW_HIT_LIMIT {
-            if let Some((preview_src, preview_meta)) = matched_window {
-                dto.source = Some(preview_src);
-                dto.source_preview = Some(serde_json::to_value(preview_meta)?);
-            } else if dto.kind != "file" {
-                if let Some(text) = sources.read(&dto.path) {
-                    let node = json!({
-                        "id": dto.id,
-                        "kind": dto.kind,
-                        "name": dto.name,
-                        "qualname": dto.qualname,
-                        "path": dto.path,
-                        "line": dto.line,
-                        "end_line": dto.end_line,
-                        "language": dto.language
-                    });
-                    let options = SourceOptions {
-                        enabled: true,
-                        leading_lines: 5,
-                        max_body_lines: 15,
-                        offset: 0,
-                    };
-                    if let Ok((source, preview)) =
-                        source_preview(conn, &node, text, &options, PREVIEW_BYTES_PER_HIT)
-                    {
-                        dto.source = Some(source);
-                        dto.source_preview = Some(preview);
-                    }
-                }
-            }
+            attach_navigation_preview(
+                conn,
+                &mut sources,
+                &mut dto,
+                matched_window,
+                PREVIEW_BYTES_PER_HIT,
+            )?;
         }
         rendered_items.push(serde_json::to_value(dto)?);
     }

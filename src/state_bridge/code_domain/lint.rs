@@ -120,33 +120,41 @@ fn compute_lint_live_digest(
     });
 
     if let Some(scope) = scoped_paths {
-        for rel in collect_scoped_worktree_files(&req.worktree, scope, &req.path_policy) {
-            if is_doc_path(&rel) || languages::for_path(Path::new(&rel)).is_none() {
-                continue;
-            }
-            if let Ok(abs) = checked_child(&req.worktree, Path::new(&rel)) {
-                file_hashes.insert(rel, hash_file_or_marker(&abs, "<deleted>"));
-            }
-        }
-        for rel in &req.changed_paths {
-            let Some(norm) = normalize_rel_path(rel) else {
-                continue;
-            };
-            if is_doc_path(&norm) || languages::for_path(Path::new(&norm)).is_none() {
-                continue;
-            }
-            let hash = checked_child(&req.worktree, Path::new(&norm))
-                .ok()
-                .filter(|abs| abs.is_file())
-                .map_or_else(
-                    || "<deleted>".to_owned(),
-                    |abs| hash_file_or_marker(&abs, "<deleted>"),
-                );
-            file_hashes.insert(norm, hash);
-        }
+        hash_scoped_lint_sources(req, scope, &mut file_hashes);
     }
 
     combine_file_hashes(&file_hashes)
+}
+
+fn hash_scoped_lint_sources(
+    req: &DomainCheckReq,
+    scope: &[String],
+    file_hashes: &mut BTreeMap<String, String>,
+) {
+    for rel in collect_scoped_worktree_files(&req.worktree, scope, &req.path_policy) {
+        if is_doc_path(&rel) || languages::for_path(Path::new(&rel)).is_none() {
+            continue;
+        }
+        if let Ok(abs) = checked_child(&req.worktree, Path::new(&rel)) {
+            file_hashes.insert(rel, hash_file_or_marker(&abs, "<deleted>"));
+        }
+    }
+    for rel in &req.changed_paths {
+        let Some(norm) = normalize_rel_path(rel) else {
+            continue;
+        };
+        if is_doc_path(&norm) || languages::for_path(Path::new(&norm)).is_none() {
+            continue;
+        }
+        let hash = checked_child(&req.worktree, Path::new(&norm))
+            .ok()
+            .filter(|abs| abs.is_file())
+            .map_or_else(
+                || "<deleted>".to_owned(),
+                |abs| hash_file_or_marker(&abs, "<deleted>"),
+            );
+        file_hashes.insert(norm, hash);
+    }
 }
 
 fn rebuild_index(
@@ -369,26 +377,8 @@ impl CodeDomainProvider {
             .unwrap_or(0);
 
         if errors == 0 {
-            let mut xray_diagnostics: Vec<String> = Vec::new();
-            if !req.changed_paths.is_empty() {
-                if let Ok(siblings) = session.reader().untouched_cochange_siblings(
-                    &req.worktree,
-                    &req.changed_paths,
-                    Some(&req.path_policy),
-                    3,
-                ) {
-                    for (changed, sibling, count) in siblings {
-                        xray_diagnostics.push(format!(
-                            "[xray.cochange] untouched sibling '{sibling}' relates to '{changed}' ({count} shared commits/callees)"
-                        ));
-                    }
-                }
-                if let Some(hints) = report.get("diff_reuse_hints").and_then(Value::as_array) {
-                    for hint in hints.iter().filter_map(Value::as_str).take(3) {
-                        xray_diagnostics.push(hint.to_owned());
-                    }
-                }
-            }
+            let xray_diagnostics =
+                collect_lint_pass_xray_diagnostics(session.reader(), req, &report);
             return Ok(DomainCheckOutcome::Passed {
                 summary: format!(
                     "code.lint passed ({warnings} warning(s), {rules_evaluated} rule(s) evaluated)"
@@ -438,6 +428,35 @@ impl CodeDomainProvider {
             diagnostics,
         })
     }
+}
+
+fn collect_lint_pass_xray_diagnostics(
+    reader: &CodeMapReader,
+    req: &DomainCheckReq,
+    report: &Value,
+) -> Vec<String> {
+    let mut xray_diagnostics = Vec::new();
+    if req.changed_paths.is_empty() {
+        return xray_diagnostics;
+    }
+    if let Ok(siblings) = reader.untouched_cochange_siblings(
+        &req.worktree,
+        &req.changed_paths,
+        Some(&req.path_policy),
+        3,
+    ) {
+        for (changed, sibling, count) in siblings {
+            xray_diagnostics.push(format!(
+                "[xray.cochange] untouched sibling '{sibling}' relates to '{changed}' ({count} shared commits/callees)"
+            ));
+        }
+    }
+    if let Some(hints) = report.get("diff_reuse_hints").and_then(Value::as_array) {
+        for hint in hints.iter().filter_map(Value::as_str).take(3) {
+            xray_diagnostics.push(hint.to_owned());
+        }
+    }
+    xray_diagnostics
 }
 
 /// Resolve changed workspace-relative paths and baseline ref for `acdd lint --staged | --changed | --base <ref>`.

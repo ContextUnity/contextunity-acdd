@@ -123,66 +123,77 @@ fn resolve_specs_refs(
             .as_ref()
             .and_then(|m| m.get(serde_yaml::Value::String(name.clone())))
             .and_then(serde_yaml::Value::as_mapping);
-        let explicit_prefixes = raw_entry
-            .is_some_and(|m| m.contains_key(serde_yaml::Value::String("prefixes".to_owned())));
-        let explicit_digits = raw_entry
-            .is_some_and(|m| m.contains_key(serde_yaml::Value::String("digits".to_owned())));
-        if cfg.base.is_some() && cfg.spec_ref.is_some() {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!(
-                    "specs.{name} cannot declare both 'base' and 'ref' (single-hop inheritance only)"
-                ),
-            ));
-        }
-        let Some(ref raw_ref) = cfg.spec_ref else {
-            continue;
-        };
-        let resolved = resolve_and_read_confined_ref(
-            canonical_root,
-            raw_ref,
-            specs_dirs,
+        merge_external_spec_ref(canonical_root, specs_dirs, name, cfg, raw_entry)?;
+    }
+    Ok(())
+}
+
+fn merge_external_spec_ref(
+    canonical_root: &Path,
+    specs_dirs: &[String],
+    name: &str,
+    cfg: &mut SpecConfig,
+    raw_entry: Option<&serde_yaml::Mapping>,
+) -> std::result::Result<(), AcddError> {
+    if cfg.base.is_some() && cfg.spec_ref.is_some() {
+        return Err(AcddError::new(
             ErrorCode::SpecSchemaInvalid,
-            "spec",
-        )?;
-        let yaml = std::str::from_utf8(&resolved.bytes).map_err(|err| {
-            AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!(
-                    "external spec file '{}' is not valid UTF-8: {err}",
-                    resolved.rel_path
-                ),
-            )
-        })?;
-        let ext = parse_external_spec_yaml(&resolved.rel_path, yaml)?;
-        cfg.workflow = cfg.workflow.take().or(ext.workflow);
-        cfg.roadmap = cfg.roadmap.or(ext.roadmap);
-        if !explicit_prefixes && cfg.prefixes.is_empty() {
-            if let Some(prefixes) = ext.prefixes {
-                cfg.prefixes = prefixes;
-            }
+            format!(
+                "specs.{name} cannot declare both 'base' and 'ref' (single-hop inheritance only)"
+            ),
+        ));
+    }
+    let Some(ref raw_ref) = cfg.spec_ref else {
+        return Ok(());
+    };
+    let explicit_prefixes =
+        raw_entry.is_some_and(|m| m.contains_key(serde_yaml::Value::String("prefixes".to_owned())));
+    let explicit_digits =
+        raw_entry.is_some_and(|m| m.contains_key(serde_yaml::Value::String("digits".to_owned())));
+    let resolved = resolve_and_read_confined_ref(
+        canonical_root,
+        raw_ref,
+        specs_dirs,
+        ErrorCode::SpecSchemaInvalid,
+        "spec",
+    )?;
+    let yaml = std::str::from_utf8(&resolved.bytes).map_err(|err| {
+        AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!(
+                "external spec file '{}' is not valid UTF-8: {err}",
+                resolved.rel_path
+            ),
+        )
+    })?;
+    let ext = parse_external_spec_yaml(&resolved.rel_path, yaml)?;
+    cfg.workflow = cfg.workflow.take().or(ext.workflow);
+    cfg.roadmap = cfg.roadmap.or(ext.roadmap);
+    if !explicit_prefixes && cfg.prefixes.is_empty() {
+        if let Some(prefixes) = ext.prefixes {
+            cfg.prefixes = prefixes;
         }
-        if !explicit_digits && cfg.digits == DEFAULT_SPEC_DIGITS {
-            if let Some(digits) = ext.digits {
-                cfg.digits = digits;
-            }
+    }
+    if !explicit_digits && cfg.digits == DEFAULT_SPEC_DIGITS {
+        if let Some(digits) = ext.digits {
+            cfg.digits = digits;
         }
-        cfg.fields = merge_fields_schema(
-            ext.fields,
-            cfg.fields.take(),
-            &format!("specs.{name}.fields"),
-        )?;
-        for (col_key, ext_item) in ext.items {
-            if let Some(local_item) = cfg.items.get_mut(&col_key) {
-                local_item.item = local_item.item.take().or(ext_item.item);
-                local_item.fields = merge_fields_schema(
-                    ext_item.fields,
-                    local_item.fields.take(),
-                    &format!("specs.{name}.items.{col_key}.fields"),
-                )?;
-            } else {
-                cfg.items.insert(col_key, ext_item);
-            }
+    }
+    cfg.fields = merge_fields_schema(
+        ext.fields,
+        cfg.fields.take(),
+        &format!("specs.{name}.fields"),
+    )?;
+    for (col_key, ext_item) in ext.items {
+        if let Some(local_item) = cfg.items.get_mut(&col_key) {
+            local_item.item = local_item.item.take().or(ext_item.item);
+            local_item.fields = merge_fields_schema(
+                ext_item.fields,
+                local_item.fields.take(),
+                &format!("specs.{name}.items.{col_key}.fields"),
+            )?;
+        } else {
+            cfg.items.insert(col_key, ext_item);
         }
     }
     Ok(())
@@ -470,57 +481,12 @@ fn load_adapter_inner(
             });
             crate::format::canonical_json_sha256(&payload)
         };
-    let roots = raw
+    let raw_roots = raw
         .roots
         .or(raw.eligible_roots)
         .unwrap_or_else(|| vec![".".into()]);
-    let mut roots = roots.into_iter().try_fold(Vec::new(), |mut values, item| {
-        if item == "." {
-            values.push(root.to_path_buf());
-            return Ok(values);
-        }
-        let relative = Path::new(&item);
-        if !safe_relative(relative) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "adapter roots must be relative plain paths",
-            ));
-        }
-        let candidate = checked_child(root, relative)
-            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
-        if candidate.exists() {
-            let metadata = fs::symlink_metadata(&candidate)
-                .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
-            if metadata.file_type().is_symlink() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    "adapter root must not be a symlink",
-                ));
-            }
-            values.push(candidate);
-        }
-        Ok(values)
-    })?;
     let raw_docs = raw.docs.unwrap_or_default();
-    for item in &raw_docs {
-        if item.contains('*') || item.contains('?') {
-            continue;
-        }
-        let relative = Path::new(item);
-        if !safe_relative(relative) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "adapter document roots must be relative plain paths",
-            ));
-        }
-        let candidate = checked_child(root, relative)
-            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
-        if candidate.exists() {
-            roots.push(candidate);
-        }
-    }
-    roots.sort();
-    roots.dedup();
+    let roots = resolve_adapter_roots(root, raw_roots, &raw_docs)?;
 
     let configs = raw.linked_workspaces.or(raw.workspaces).unwrap_or_default();
     let (linked_workspaces, linked_workspace_errors) =
@@ -575,6 +541,60 @@ fn load_adapter_inner(
         },
         linked_workspace_errors,
     })
+}
+
+fn resolve_adapter_roots(
+    root: &Path,
+    raw_roots: Vec<String>,
+    raw_docs: &[String],
+) -> std::result::Result<Vec<PathBuf>, AcddError> {
+    let mut roots = Vec::new();
+    for item in raw_roots {
+        if item == "." {
+            roots.push(root.to_path_buf());
+            continue;
+        }
+        let relative = Path::new(&item);
+        if !safe_relative(relative) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "adapter roots must be relative plain paths",
+            ));
+        }
+        let candidate = checked_child(root, relative)
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+        if candidate.exists() {
+            let metadata = fs::symlink_metadata(&candidate)
+                .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+            if metadata.file_type().is_symlink() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "adapter root must not be a symlink",
+                ));
+            }
+            roots.push(candidate);
+        }
+    }
+    for item in raw_docs {
+        if item.contains('*') || item.contains('?') {
+            continue;
+        }
+        let relative = Path::new(item);
+        if !safe_relative(relative) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "adapter document roots must be relative plain paths",
+            ));
+        }
+        let candidate = checked_child(root, relative)
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+        if candidate.exists() {
+            roots.push(candidate);
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
 }
 
 /// Formats the adapter configuration for serialization into SQLite database metadata.

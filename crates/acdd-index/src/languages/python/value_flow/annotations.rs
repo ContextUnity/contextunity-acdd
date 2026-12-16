@@ -139,6 +139,51 @@ fn parse_annotation_pipe_union(
     }
 }
 
+fn is_dotted_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+                && chars.all(|c| c == '_' || c.is_alphanumeric())
+        })
+}
+
+fn parse_annotation_text(node: Node<'_>, source: &str, remaining: usize) -> TypeExpr {
+    let value = text(node, source).trim();
+    let value = value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+        .or_else(|| {
+            value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+        })
+        .unwrap_or(value);
+    let value = strip_outer_parentheses(value);
+    if let Some(parts) = split_python_pipe_types(value) {
+        if parts.len() >= 2 && parts.len() <= remaining {
+            let args = parts
+                .into_iter()
+                .map(|part| TypeExpr::Named {
+                    name: strip_outer_parentheses(part).to_owned(),
+                })
+                .collect();
+            return TypeExpr::Applied {
+                base: "Union".to_owned(),
+                args,
+            };
+        }
+    }
+    if is_dotted_identifier(value) {
+        TypeExpr::Named {
+            name: value.to_owned(),
+        }
+    } else {
+        TypeExpr::Unknown
+    }
+}
+
 pub(super) fn annotation(node: Node<'_>, source: &str) -> TypeExpr {
     fn parse(node: Node<'_>, source: &str, depth: usize, remaining: &mut usize) -> TypeExpr {
         if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH || *remaining == 0 {
@@ -169,51 +214,7 @@ pub(super) fn annotation(node: Node<'_>, source: &str) -> TypeExpr {
                 return union_ty;
             }
         }
-        let value = text(node, source).trim();
-        let value = value
-            .strip_prefix('\'')
-            .and_then(|value| value.strip_suffix('\''))
-            .or_else(|| {
-                value
-                    .strip_prefix('"')
-                    .and_then(|value| value.strip_suffix('"'))
-            })
-            .unwrap_or(value);
-        let value = strip_outer_parentheses(value);
-        if let Some(parts) = split_python_pipe_types(value) {
-            if parts.len() >= 2 && parts.len() <= *remaining {
-                let args = parts
-                    .into_iter()
-                    .map(|part| TypeExpr::Named {
-                        name: strip_outer_parentheses(part).to_owned(),
-                    })
-                    .collect();
-                return TypeExpr::Applied {
-                    base: "Union".to_owned(),
-                    args,
-                };
-            }
-        }
-        if !value.is_empty()
-            && value.len() <= 256
-            && value.split('.').all(|part| {
-                !part.is_empty()
-                    && part.chars().enumerate().all(|(i, c)| {
-                        c == '_'
-                            || if i == 0 {
-                                c.is_alphabetic()
-                            } else {
-                                c.is_alphanumeric()
-                            }
-                    })
-            })
-        {
-            TypeExpr::Named {
-                name: value.to_owned(),
-            }
-        } else {
-            TypeExpr::Unknown
-        }
+        parse_annotation_text(node, source, *remaining)
     }
     parse(node, source, 0, &mut 32)
 }

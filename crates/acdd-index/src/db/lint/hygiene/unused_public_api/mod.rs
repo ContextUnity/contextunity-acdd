@@ -155,11 +155,13 @@ fn qual_ancestors(qualname: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn mark_live_exports(
-    ctx: &ExportResolutionCtx<'_>,
-    ev: &EdgeEvidence,
-    state: &mut LiveExportState,
-) {
+type ExportTargetIndex<'a> = (
+    HashMap<i64, Vec<usize>>,
+    HashMap<&'a str, Vec<usize>>,
+    HashMap<&'a str, Vec<usize>>,
+);
+
+fn build_export_target_index<'a>(ctx: &'a ExportResolutionCtx<'_>) -> ExportTargetIndex<'a> {
     let mut by_target_hash: HashMap<i64, Vec<usize>> = HashMap::new();
     let mut by_target_qual: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut star_by_path: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -177,7 +179,15 @@ fn mark_live_exports(
             star_by_path.entry(tp.as_str()).or_default().push(idx);
         }
     }
+    (by_target_hash, by_target_qual, star_by_path)
+}
 
+fn mark_live_exports_from_direct_refs(
+    ctx: &ExportResolutionCtx<'_>,
+    ev: &EdgeEvidence,
+    state: &mut LiveExportState,
+) {
+    let (by_target_hash, by_target_qual, star_by_path) = build_export_target_index(ctx);
     let mut segs: Vec<&str> = Vec::new();
     for (caller_path, dst_hash, evidence) in &ev.consumer_direct_refs {
         let Some(dst_node) = ctx.nodes.get(dst_hash) else {
@@ -224,21 +234,37 @@ fn mark_live_exports(
             state.live_targets_by_export[idx].extend(std::iter::once(dst_hash).chain(enclosing));
         }
     }
+}
+
+fn mark_named_exports_in_module(
+    exports: &[ModuleExport],
+    mod_exp_idxs: &[usize],
+    tail: &str,
+    state: &mut LiveExportState,
+) -> bool {
+    let mut matched_named = false;
+    for &exp_idx in mod_exp_idxs {
+        let exp = &exports[exp_idx];
+        if !exp.star && exp.name == tail {
+            state.live_exports[exp_idx] = true;
+            state.live_targets_by_export[exp_idx].extend(&exp.target_hashes);
+            matched_named = true;
+        }
+    }
+    matched_named
+}
+
+fn mark_live_exports_from_module_imports(
+    ctx: &ExportResolutionCtx<'_>,
+    ev: &EdgeEvidence,
+    state: &mut LiveExportState,
+) {
     for (dst_mod_hash, caller_path, evidence) in &ev.consumer_module_imports {
         let Some(mod_exp_idxs) = ctx.exports_by_module.get(dst_mod_hash) else {
             continue;
         };
         let tail = evidence_tail(evidence);
-        let mut matched_named = false;
-        for &exp_idx in mod_exp_idxs {
-            let exp = &ctx.exports[exp_idx];
-            if !exp.star && exp.name == tail {
-                state.live_exports[exp_idx] = true;
-                state.live_targets_by_export[exp_idx].extend(&exp.target_hashes);
-                matched_named = true;
-            }
-        }
-        if matched_named {
+        if mark_named_exports_in_module(ctx.exports, mod_exp_idxs, tail, state) {
             continue;
         }
         let target_paths = ev
@@ -260,6 +286,15 @@ fn mark_live_exports(
             }
         }
     }
+}
+
+fn mark_live_exports(
+    ctx: &ExportResolutionCtx<'_>,
+    ev: &EdgeEvidence,
+    state: &mut LiveExportState,
+) {
+    mark_live_exports_from_direct_refs(ctx, ev, state);
+    mark_live_exports_from_module_imports(ctx, ev, state);
 }
 
 /// Whether an unresolved `head::name` path from another production file reaches export `idx`.
@@ -407,6 +442,81 @@ fn star_child_targets_named(
         .collect()
 }
 
+fn resolve_propagated_child_targets(
+    ctx: &ExportResolutionCtx<'_>,
+    reexport_edges: &[ReexportEdge],
+    parent_targets: &HashSet<i64>,
+    parent_star: bool,
+    named: bool,
+    child_idx: usize,
+    tail: &str,
+) -> Vec<i64> {
+    let child = &ctx.exports[child_idx];
+    if !parent_targets.is_empty() {
+        parent_targets
+            .iter()
+            .copied()
+            .filter(|&th| target_belongs_to_child_export(th, child, ctx.nodes))
+            .collect()
+    } else if named {
+        child.target_hashes.iter().copied().collect()
+    } else if parent_star {
+        Vec::new()
+    } else {
+        star_child_targets_named(ctx, reexport_edges, child_idx, tail)
+    }
+}
+
+fn propagate_reexport_edge(
+    ctx: &ExportResolutionCtx<'_>,
+    reexport_edges: &[ReexportEdge],
+    edge: &ReexportEdge,
+    state: &mut LiveExportState,
+    live_nodes: &mut HashSet<i64>,
+) -> bool {
+    if !state.live_exports[edge.export_idx] {
+        return false;
+    }
+    let mut changed = live_nodes.insert(edge.dst_hash);
+    let Some(child_exps) = ctx
+        .exports_by_module
+        .get(&edge.dst_hash)
+        .filter(|_| edge.dst_is_module)
+    else {
+        return changed;
+    };
+    let parent = &ctx.exports[edge.export_idx];
+    let parent_targets = state.live_targets_by_export[edge.export_idx].clone();
+    let tail = evidence_tail(&parent.target_expr);
+    let is_named = |c: usize| !ctx.exports[c].star && ctx.exports[c].name == tail;
+    let via_star_child = !child_exps.iter().any(|&c| is_named(c))
+        && module_members(ctx.nodes, ctx.qual_to_hashes, edge.dst_hash, tail).is_empty();
+    for &child_idx in child_exps {
+        let child = &ctx.exports[child_idx];
+        let named = !parent.star && is_named(child_idx);
+        if !(parent.star || named || (child.star && via_star_child)) {
+            continue;
+        }
+        let targets = resolve_propagated_child_targets(
+            ctx,
+            reexport_edges,
+            &parent_targets,
+            parent.star,
+            named,
+            child_idx,
+            tail,
+        );
+        if (named || !targets.is_empty()) && !state.live_exports[child_idx] {
+            state.live_exports[child_idx] = true;
+            changed = true;
+        }
+        for th in targets {
+            changed |= state.live_targets_by_export[child_idx].insert(th);
+        }
+    }
+    changed
+}
+
 fn propagate_live_reexports(
     ctx: &ExportResolutionCtx<'_>,
     reexport_edges: &[ReexportEdge],
@@ -416,47 +526,7 @@ fn propagate_live_reexports(
     loop {
         let mut changed = false;
         for edge in reexport_edges {
-            if !state.live_exports[edge.export_idx] {
-                continue;
-            }
-            changed |= live_nodes.insert(edge.dst_hash);
-            let child_exps = match ctx.exports_by_module.get(&edge.dst_hash) {
-                Some(child_exps) if edge.dst_is_module => child_exps,
-                _ => continue,
-            };
-            let parent = &ctx.exports[edge.export_idx];
-            let parent_targets = state.live_targets_by_export[edge.export_idx].clone();
-            let tail = evidence_tail(&parent.target_expr);
-            let is_named = |c: usize| !ctx.exports[c].star && ctx.exports[c].name == tail;
-            let via_star_child = !child_exps.iter().any(|&c| is_named(c))
-                && module_members(ctx.nodes, ctx.qual_to_hashes, edge.dst_hash, tail).is_empty();
-            for &child_idx in child_exps {
-                let child = &ctx.exports[child_idx];
-                let named = !parent.star && is_named(child_idx);
-                if !(parent.star || named || (child.star && via_star_child)) {
-                    continue;
-                }
-                let targets: Vec<i64> = if !parent_targets.is_empty() {
-                    parent_targets
-                        .iter()
-                        .copied()
-                        .filter(|&th| target_belongs_to_child_export(th, child, ctx.nodes))
-                        .collect()
-                } else if named {
-                    child.target_hashes.iter().copied().collect()
-                } else if parent.star {
-                    Vec::new()
-                } else {
-                    star_child_targets_named(ctx, reexport_edges, child_idx, tail)
-                };
-                if (named || !targets.is_empty()) && !state.live_exports[child_idx] {
-                    state.live_exports[child_idx] = true;
-                    changed = true;
-                }
-                for th in targets {
-                    changed |= state.live_targets_by_export[child_idx].insert(th);
-                }
-            }
+            changed |= propagate_reexport_edge(ctx, reexport_edges, edge, state, live_nodes);
         }
         if !changed {
             break;
@@ -496,26 +566,58 @@ fn load_node_signatures(conn: &Connection) -> Result<HashMap<i64, String>> {
     Ok(sigs)
 }
 
+fn is_prod_type_decl(n: &DeadTailsNode) -> bool {
+    !n.is_test_ctx && matches!(n.kind.as_str(), "struct" | "enum" | "type" | "trait")
+}
+
+fn expand_same_file_type_refs(
+    nodes: &HashMap<i64, DeadTailsNode>,
+    same_file_refs: &HashMap<i64, Vec<i64>>,
+    live_nodes: &mut HashSet<i64>,
+) {
+    let mut queue: VecDeque<i64> = live_nodes.iter().copied().collect();
+    while let Some(src) = queue.pop_front() {
+        for &dst in same_file_refs.get(&src).into_iter().flatten() {
+            if nodes.get(&dst).is_some_and(is_prod_type_decl) && live_nodes.insert(dst) {
+                queue.push_back(dst);
+            }
+        }
+    }
+}
+
+fn expand_signature_type_refs_in_file(
+    sigs_by_hash: &HashMap<i64, String>,
+    type_nodes: &[&DeadTailsNode],
+    mut stack: Vec<i64>,
+    live_nodes: &mut HashSet<i64>,
+) {
+    while let Some(src) = stack.pop() {
+        let Some(sig) = sigs_by_hash.get(&src) else {
+            continue;
+        };
+        for candidate in type_nodes {
+            if !live_nodes.contains(&candidate.hash)
+                && sig
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|tok| tok == candidate.name)
+                && live_nodes.insert(candidate.hash)
+            {
+                stack.push(candidate.hash);
+            }
+        }
+    }
+}
+
 fn mark_signature_reachable_types(
     conn: &Connection,
     nodes: &HashMap<i64, DeadTailsNode>,
     same_file_refs: &HashMap<i64, Vec<i64>>,
     live_nodes: &mut HashSet<i64>,
 ) -> Result<()> {
-    let is_type_decl = |n: &DeadTailsNode| {
-        !n.is_test_ctx && matches!(n.kind.as_str(), "struct" | "enum" | "type" | "trait")
-    };
-    let mut queue: VecDeque<i64> = live_nodes.iter().copied().collect();
-    while let Some(src) = queue.pop_front() {
-        for &dst in same_file_refs.get(&src).into_iter().flatten() {
-            if nodes.get(&dst).is_some_and(is_type_decl) && live_nodes.insert(dst) {
-                queue.push_back(dst);
-            }
-        }
-    }
+    expand_same_file_type_refs(nodes, same_file_refs, live_nodes);
     let sigs_by_hash = load_node_signatures(conn)?;
     let mut type_nodes_by_path: HashMap<&str, Vec<&DeadTailsNode>> = HashMap::new();
-    for node in nodes.values().filter(|n| is_type_decl(n)) {
+    for node in nodes.values().filter(|n| is_prod_type_decl(n)) {
         type_nodes_by_path
             .entry(node.path.as_str())
             .or_default()
@@ -528,22 +630,8 @@ fn mark_signature_reachable_types(
         }
     }
     for (path, type_nodes) in type_nodes_by_path {
-        let mut stack = live_by_path.get(path).cloned().unwrap_or_default();
-        while let Some(src) = stack.pop() {
-            let Some(sig) = sigs_by_hash.get(&src) else {
-                continue;
-            };
-            for candidate in &type_nodes {
-                if !live_nodes.contains(&candidate.hash)
-                    && sig
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                        .any(|tok| tok == candidate.name)
-                    && live_nodes.insert(candidate.hash)
-                {
-                    stack.push(candidate.hash);
-                }
-            }
-        }
+        let stack = live_by_path.get(path).cloned().unwrap_or_default();
+        expand_signature_type_refs_in_file(&sigs_by_hash, &type_nodes, stack, live_nodes);
     }
     Ok(())
 }

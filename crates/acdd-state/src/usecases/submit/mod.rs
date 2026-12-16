@@ -14,9 +14,12 @@ mod post_save;
 
 use crate::git_ops::snapshot::{current_scope_tree, remove_confined_file};
 use crate::git_ops::worktree::RepoWorktreeLayout;
-use crate::machine::SubmitInput;
+use crate::machine::{MachineProfileInput, SubmitInput};
 use crate::store::traits::{exec_tx_with, StateBackend};
-use crate::types::{ArtifactKind, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionPlan};
+use crate::types::{
+    ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionPlan,
+    ValidatedObservations,
+};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
 use crate::usecases::lifecycle::{
@@ -225,6 +228,58 @@ struct SubmitOpts<'a> {
     budget_facts: Option<BudgetTestFacts>,
 }
 
+type PostSaveGitResult = (Option<CommitOid>, Option<String>, Option<String>);
+
+fn execute_fresh_post_save(
+    pf: &SubmitPreflight<'_>,
+    req: &SubmitReq,
+    effective_machine_profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    submit_input: &SubmitInput,
+    locked_layout: Option<&RepoWorktreeLayout>,
+    (expected_scoped_tree, skip_post_save_git): (&TreeOid, bool),
+) -> Result<PostSaveGitResult, AcddError> {
+    eval_submit_with_swarm_or_mark_stale(
+        pf.config,
+        pf.backend,
+        pf.snapshot,
+        effective_machine_profile,
+        obs,
+        submit_input,
+    )?;
+    let closes_container =
+        effective_machine_profile.gate_closes_container(pf.snapshot, pf.node, pf.machine_gate);
+    enforce_blueprint_max_net_loc(pf, effective_machine_profile, obs)?;
+    if skip_post_save_git {
+        return Ok((None, None, None));
+    }
+    execute_post_save_git(
+        pf,
+        req,
+        locked_layout,
+        closes_container,
+        expected_scoped_tree,
+        &obs.now_utc,
+    )
+}
+
+fn append_ready_swarm_cursors(added_nodes: &[GateNodeRecord], unblocked_nodes: &mut Vec<String>) {
+    for added in added_nodes {
+        if added.kind != NodeKind::Gate
+            || added.task_ref.is_none()
+            || added.status != NodeStatus::Ready
+        {
+            continue;
+        }
+        if let Ok(c) = NodeCursor::from_node_id(&added.node_id) {
+            let s = c.to_string();
+            if !unblocked_nodes.contains(&s) {
+                unblocked_nodes.push(s);
+            }
+        }
+    }
+}
+
 fn submit_inner(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
@@ -315,32 +370,15 @@ fn submit_inner(
     let (committed_oid, archive_path_written, report_path_written) = if let Some(rec) = recovered {
         (rec.committed_oid, Some(rec.archive_rel), None)
     } else {
-        // Pre-save pure evaluation before mutating Git state.
-        eval_submit_with_swarm_or_mark_stale(
-            config,
-            backend,
-            snapshot,
+        execute_fresh_post_save(
+            &pf,
+            &req,
             effective_machine_profile.as_ref(),
             &obs,
             &submit_input,
-        )?;
-
-        let closes_container =
-            effective_machine_profile.gate_closes_container(snapshot, node, machine_gate);
-        enforce_blueprint_max_net_loc(&pf, effective_machine_profile.as_ref(), &obs)?;
-
-        if skip_post_save_git {
-            (None, None, None)
-        } else {
-            execute_post_save_git(
-                &pf,
-                &req,
-                locked_layout,
-                closes_container,
-                expected_scoped_tree,
-                &obs.now_utc,
-            )?
-        }
+            locked_layout,
+            (expected_scoped_tree, skip_post_save_git),
+        )?
     };
 
     // Single shared submit evaluation, container blackboard cleanup, and SQLite finalizer.
@@ -390,27 +428,17 @@ fn submit_inner(
     };
 
     if archive_path_written.is_some() && (was_recovered || committed_oid.is_none()) {
-        if let Some(ref spec_rel) = snapshot.run.spec_path {
-            if checked_child(&pf.target_worktree, Path::new(spec_rel)).is_ok_and(|p| p.exists()) {
-                remove_confined_file(&pf.target_worktree, spec_rel)?;
-            }
+        if let Some(spec_rel) =
+            snapshot.run.spec_path.as_ref().filter(|s| {
+                checked_child(&pf.target_worktree, Path::new(s)).is_ok_and(|p| p.exists())
+            })
+        {
+            remove_confined_file(&pf.target_worktree, spec_rel)?;
         }
     }
 
     let mut unblocked_nodes = collect_unblocked_cursors(&plan, &node_id);
-    for added in &swarm_eval.added_nodes {
-        if added.kind == NodeKind::Gate
-            && added.task_ref.is_some()
-            && added.status == NodeStatus::Ready
-        {
-            if let Ok(c) = NodeCursor::from_node_id(&added.node_id) {
-                let s = c.to_string();
-                if !unblocked_nodes.contains(&s) {
-                    unblocked_nodes.push(s);
-                }
-            }
-        }
-    }
+    append_ready_swarm_cursors(&swarm_eval.added_nodes, &mut unblocked_nodes);
 
     #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
     let _ = append_trace_event(

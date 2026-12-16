@@ -25,41 +25,44 @@ impl ManifestParser for PhpParser {
         }
         for section in ["require", "require-dev"] {
             if let Some(entries) = root.get(section).and_then(serde_json::Value::as_object) {
-                for package in entries.keys() {
-                    if !is_composer_platform_package(package) {
-                        parsed.push_dependency(package.clone());
-                    }
+                for package in entries
+                    .keys()
+                    .filter(|package| !is_composer_platform_package(package))
+                {
+                    parsed.push_dependency(package.clone());
                 }
             }
         }
-        for section in ["autoload", "autoload-dev"] {
-            let Some(psr4) = root
-                .get(section)
-                .and_then(|value| value.get("psr-4"))
-                .and_then(serde_json::Value::as_object)
-            else {
-                continue;
-            };
-            for (namespace, targets) in psr4 {
-                let prefix = namespace.trim().trim_end_matches('\\');
-                if prefix.is_empty() {
-                    continue;
-                }
-                let dirs = targets.as_str().into_iter().chain(
-                    targets
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(serde_json::Value::as_str),
-                );
-                for raw_dir in dirs {
-                    if let Some(source_root) = normalize_psr4_dir(raw_dir) {
-                        parsed.push_module_prefix(prefix.to_owned(), source_root);
-                    }
-                }
-            }
-        }
+        collect_psr4_autoloads(&root, &mut parsed);
         parsed.finish()
+    }
+}
+
+fn collect_psr4_autoloads(root: &serde_json::Value, parsed: &mut ParsedManifest) {
+    for section in ["autoload", "autoload-dev"] {
+        let Some(psr4) = root
+            .get(section)
+            .and_then(|value| value.get("psr-4"))
+            .and_then(serde_json::Value::as_object)
+        else {
+            continue;
+        };
+        for (namespace, targets) in psr4 {
+            let prefix = namespace.trim().trim_end_matches('\\');
+            if prefix.is_empty() {
+                continue;
+            }
+            let dirs = targets.as_str().into_iter().chain(
+                targets
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str),
+            );
+            for source_root in dirs.filter_map(normalize_psr4_dir) {
+                parsed.push_module_prefix(prefix.to_owned(), source_root);
+            }
+        }
     }
 }
 

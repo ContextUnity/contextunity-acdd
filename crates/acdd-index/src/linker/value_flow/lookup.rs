@@ -399,7 +399,6 @@ pub(in crate::linker) fn resolve_type<'a>(
     use super::types::{node_position, symbol_type};
     use super::validation::valid_type;
     use crate::semantic::TypeExpr;
-    use serde::Deserialize;
     use std::borrow::Cow;
 
     let mut scope = scope;
@@ -408,12 +407,15 @@ pub(in crate::linker) fn resolve_type<'a>(
     let mut visited = Vec::new();
     for _ in 0..limits.alias_depth {
         let linker = crate::languages::by_id(scope.language.as_str()).map(|p| p.linker());
-        if valid_type(&expression, limits, 0) {
-            if let Some(resolved) = linker
-                .and_then(|l| l.resolve_special_type_expr(scope, &expression, at, resolver, limits))
-            {
-                return resolved;
-            }
+        if let Some(resolved) = valid_type(&expression, limits, 0)
+            .then(|| {
+                linker.and_then(|l| {
+                    l.resolve_special_type_expr(scope, &expression, at, resolver, limits)
+                })
+            })
+            .flatten()
+        {
+            return resolved;
         }
         if let TypeExpr::Applied { base, args } = &*expression {
             return if valid_type(&expression, limits, 0) {
@@ -437,25 +439,10 @@ pub(in crate::linker) fn resolve_type<'a>(
         {
             return special;
         }
-        let alias = if let Some(alias) = resolver
-            .value_flow(node)
-            .and_then(|facts| facts.alias_type.as_ref())
-        {
-            Cow::Borrowed(alias)
-        } else {
-            let encoded = match resolver.raw_value_flow(node) {
-                Some(raw) => &raw["alias_type"],
-                None if resolver.has_typed_flows() => return target,
-                None => &node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW)
-                    ["alias_type"],
-            };
-            if encoded.is_null() {
-                return target;
-            }
-            let Ok(alias) = TypeExpr::deserialize(encoded) else {
-                return TypeTarget::Unknown;
-            };
-            Cow::Owned(alias)
+        let alias = match load_node_type_alias(node, resolver) {
+            Ok(Some(alias)) => alias,
+            Ok(None) => return target,
+            Err(()) => return TypeTarget::Unknown,
         };
         if visited.contains(&node.id.as_str()) {
             return TypeTarget::Unknown;
@@ -466,6 +453,32 @@ pub(in crate::linker) fn resolve_type<'a>(
         at = node_position(node);
     }
     TypeTarget::Unknown
+}
+
+fn load_node_type_alias<'a, 'r>(
+    node: &'a Node,
+    resolver: &'r dyn SemanticResolver<'a>,
+) -> Result<Option<std::borrow::Cow<'r, crate::semantic::TypeExpr>>, ()> {
+    use crate::semantic::TypeExpr;
+    use serde::Deserialize;
+    use std::borrow::Cow;
+    if let Some(alias) = resolver
+        .value_flow(node)
+        .and_then(|facts| facts.alias_type.as_ref())
+    {
+        return Ok(Some(Cow::Borrowed(alias)));
+    }
+    let encoded = match resolver.raw_value_flow(node) {
+        Some(raw) => &raw["alias_type"],
+        None if resolver.has_typed_flows() => return Ok(None),
+        None => &node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW)["alias_type"],
+    };
+    if encoded.is_null() {
+        return Ok(None);
+    }
+    TypeExpr::deserialize(encoded)
+        .map(|alias| Some(Cow::Owned(alias)))
+        .map_err(|_| ())
 }
 
 pub(crate) fn stored_type_expr(annotation: &str, language: &str) -> crate::semantic::TypeExpr {

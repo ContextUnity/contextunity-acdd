@@ -82,30 +82,60 @@ fn collect_toml_table_keys(table: Option<&toml::Table>, parsed: &mut ParsedManif
     }
 }
 
+fn parse_pyproject_project_table(project: &toml::Table, parsed: &mut ParsedManifest) {
+    if let Some(name) = project.get("name").and_then(toml::Value::as_str) {
+        parsed.push_own_package(name);
+    }
+    if let Some(scripts) = project.get("scripts").and_then(toml::Value::as_table) {
+        for (name, target) in scripts {
+            if let Some(target) = target.as_str() {
+                parsed.push_entrypoint(name.clone(), target, true);
+            }
+        }
+    }
+    collect_toml_string_array(project.get("dependencies"), parsed);
+    if let Some(optional) = project
+        .get("optional-dependencies")
+        .and_then(toml::Value::as_table)
+    {
+        for group in optional.values() {
+            collect_toml_string_array(Some(group), parsed);
+        }
+    }
+}
+
+fn parse_pyproject_poetry_table(poetry: &toml::Table, parsed: &mut ParsedManifest) {
+    if let Some(name) = poetry.get("name").and_then(toml::Value::as_str) {
+        if !parsed.own_packages.iter().any(|existing| existing == name) {
+            parsed.push_own_package(name);
+        }
+    }
+    collect_toml_table_keys(
+        poetry.get("dependencies").and_then(toml::Value::as_table),
+        parsed,
+    );
+    collect_toml_table_keys(
+        poetry
+            .get("dev-dependencies")
+            .and_then(toml::Value::as_table),
+        parsed,
+    );
+    if let Some(groups) = poetry.get("group").and_then(toml::Value::as_table) {
+        for group in groups.values().filter_map(toml::Value::as_table) {
+            collect_toml_table_keys(
+                group.get("dependencies").and_then(toml::Value::as_table),
+                parsed,
+            );
+        }
+    }
+}
+
 fn parse_pyproject_toml(source: &str, parsed: &mut ParsedManifest) {
     let Ok(root) = toml::from_str::<toml::Table>(source) else {
         return;
     };
     if let Some(project) = root.get("project").and_then(toml::Value::as_table) {
-        if let Some(name) = project.get("name").and_then(toml::Value::as_str) {
-            parsed.push_own_package(name);
-        }
-        if let Some(scripts) = project.get("scripts").and_then(toml::Value::as_table) {
-            for (name, target) in scripts {
-                if let Some(target) = target.as_str() {
-                    parsed.push_entrypoint(name.clone(), target, true);
-                }
-            }
-        }
-        collect_toml_string_array(project.get("dependencies"), parsed);
-        if let Some(optional) = project
-            .get("optional-dependencies")
-            .and_then(toml::Value::as_table)
-        {
-            for group in optional.values() {
-                collect_toml_string_array(Some(group), parsed);
-            }
-        }
+        parse_pyproject_project_table(project, parsed);
     }
     if let Some(groups) = root
         .get("dependency-groups")
@@ -124,29 +154,7 @@ fn parse_pyproject_toml(source: &str, parsed: &mut ParsedManifest) {
         .and_then(|tool| tool.get("poetry"))
         .and_then(toml::Value::as_table)
     {
-        if let Some(name) = poetry.get("name").and_then(toml::Value::as_str) {
-            if !parsed.own_packages.iter().any(|existing| existing == name) {
-                parsed.push_own_package(name);
-            }
-        }
-        collect_toml_table_keys(
-            poetry.get("dependencies").and_then(toml::Value::as_table),
-            parsed,
-        );
-        collect_toml_table_keys(
-            poetry
-                .get("dev-dependencies")
-                .and_then(toml::Value::as_table),
-            parsed,
-        );
-        if let Some(groups) = poetry.get("group").and_then(toml::Value::as_table) {
-            for group in groups.values().filter_map(toml::Value::as_table) {
-                collect_toml_table_keys(
-                    group.get("dependencies").and_then(toml::Value::as_table),
-                    parsed,
-                );
-            }
-        }
+        parse_pyproject_poetry_table(poetry, parsed);
     }
 }
 

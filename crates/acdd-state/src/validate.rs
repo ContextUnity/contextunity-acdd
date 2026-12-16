@@ -276,26 +276,7 @@ pub fn validate_document(
         abs_path.extension().and_then(|s| s.to_str()),
         Some("yaml" | "yml")
     );
-    if is_yaml && is_rel_under_dirs(&rel_display, &adapter.lint_dirs) {
-        match validate_lint_file_yaml(&rel_display, &content) {
-            Ok(()) => diagnostics.push(pass(
-                &rel_display,
-                "LINT_VALID",
-                format!("validated lint rules in {rel_display}"),
-            )),
-            Err(err) => diagnostics.push(fail_state_err(&rel_display, &err, 1, 1)),
-        }
-        return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
-    }
-    if is_yaml && is_rel_under_dirs(&rel_display, &adapter.specs_dirs) {
-        match validate_external_spec_yaml(&rel_display, &content) {
-            Ok(()) => diagnostics.push(pass(
-                &rel_display,
-                "SPEC_SCHEMA_VALID",
-                format!("validated spec schema in {rel_display}"),
-            )),
-            Err(err) => diagnostics.push(fail_state_err(&rel_display, &err, 1, 1)),
-        }
+    if is_yaml && try_validate_aux_yaml(&rel_display, &content, &adapter, &mut diagnostics) {
         return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
     }
     match path_kind(&abs_path) {
@@ -313,84 +294,15 @@ pub fn validate_document(
             );
         }
         Some(DocumentKind::Spec) => {
-            let owning_col = match_spec_collection(&adapter.specs, &rel_display).and_then(|name| {
-                adapter
-                    .specs
-                    .get_key_value(&name)
-                    .map(|(k, v)| (k.as_str(), v))
-            });
-            let doc = match parse_spec_with_collections(&content, owning_col, &adapter.specs) {
-                Ok(doc) => doc,
-                Err(err) => {
-                    diagnostics.push(fail_state_err(&rel_display, &err, 1, 1));
-                    return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
-                }
-            };
-            let state_enabled = adapter.modules.is_enabled(SubsystemId::State.as_str());
-            let has_workspace_profile = root.join(&workflow_rel).is_file();
-            let profile_diag_path = if let Some(explicit) = explicit_profile {
-                explicit
-            } else if has_workspace_profile {
-                workflow_rel.as_str()
-            } else {
-                "embedded:code"
-            };
-            let active_profile =
-                if state_enabled || has_workspace_profile || explicit_profile.is_some() {
-                    match resolve_optional_workflow_ref_with_dirs(
-                        explicit_profile,
-                        Some(root),
-                        Some(&adapter.modules),
-                        Some(&adapter.workflows_dirs),
-                    ) {
-                        Ok(p) => Some(p),
-                        Err(err) => {
-                            diagnostics.push(fail_state_err(profile_diag_path, &err, 1, 1));
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-            let mut sink = Vec::new();
-            let (scanned_specs, _) = scan_collection_specs(root, &adapter, &mut sink);
-            let active_docs = active_docs_with(scanned_specs, &rel_display, &doc);
-            let col = match_spec_collection(&adapter.specs, &rel_display)
-                .and_then(|k| adapter.specs.get(&k));
-            let noop = NoopRuntimeOverlay;
-            let state_overlay;
-            let overlay: &dyn SpecRuntimeOverlay =
-                if adapter.modules.is_enabled(SubsystemId::State.as_str()) {
-                    let state_db_override = resolve_validation_state_db(root, explicit_config)?;
-                    state_overlay = StateRuntimeOverlay::for_validation(
-                        root,
-                        &adapter,
-                        None,
-                        state_db_override.as_deref(),
-                    );
-                    &state_overlay
-                } else {
-                    &noop
-                };
-            let ctx = SpecCheckCtx {
+            validate_single_spec_doc(
                 root,
-                adapter: &adapter,
-                overlay,
-                active_docs: &active_docs,
-            };
-            let entry = ScannedSpec {
-                rel_path: rel_display.clone(),
-                col: col.cloned(),
-                doc,
-            };
-            validate_parsed_spec(
-                &ctx,
+                (&rel_display, &content, &workflow_rel),
+                (explicit_config, explicit_profile),
+                &adapter,
                 providers,
-                active_profile.as_ref(),
-                &entry,
                 &mut diagnostics,
                 &mut warnings,
-            );
+            )?;
         }
         None => diagnostics.push(fail(
             "VALIDATION_KIND_UNSUPPORTED",
@@ -402,6 +314,113 @@ pub fn validate_document(
     }
 
     Ok(build_resp(&scope_label, diagnostics, warnings, 1))
+}
+
+fn try_validate_aux_yaml(
+    rel_display: &str,
+    content: &str,
+    adapter: &Adapter,
+    diagnostics: &mut Vec<ValidateDiagnostic>,
+) -> bool {
+    let outcome = if is_rel_under_dirs(rel_display, &adapter.lint_dirs) {
+        Some((
+            "LINT_VALID",
+            format!("validated lint rules in {rel_display}"),
+            validate_lint_file_yaml(rel_display, content),
+        ))
+    } else if is_rel_under_dirs(rel_display, &adapter.specs_dirs) {
+        Some((
+            "SPEC_SCHEMA_VALID",
+            format!("validated spec schema in {rel_display}"),
+            validate_external_spec_yaml(rel_display, content),
+        ))
+    } else {
+        None
+    };
+    let Some((code, msg, res)) = outcome else {
+        return false;
+    };
+    diagnostics.push(match res {
+        Ok(()) => pass(rel_display, code, msg),
+        Err(err) => fail_state_err(rel_display, &err, 1, 1),
+    });
+    true
+}
+
+fn validate_single_spec_doc(
+    root: &Path,
+    (rel_display, content, workflow_rel): (&str, &str, &str),
+    (explicit_config, explicit_profile): (Option<&Path>, Option<&str>),
+    adapter: &Adapter,
+    providers: &CompositeDomainProvider,
+    diagnostics: &mut Vec<ValidateDiagnostic>,
+    warnings: &mut Vec<Value>,
+) -> Result<(), AcddError> {
+    let owning_col = match_spec_collection(&adapter.specs, rel_display).and_then(|name| {
+        adapter
+            .specs
+            .get_key_value(&name)
+            .map(|(k, v)| (k.as_str(), v))
+    });
+    let doc = match parse_spec_with_collections(content, owning_col, &adapter.specs) {
+        Ok(doc) => doc,
+        Err(err) => {
+            diagnostics.push(fail_state_err(rel_display, &err, 1, 1));
+            return Ok(());
+        }
+    };
+    let state_enabled = adapter.modules.is_enabled(SubsystemId::State.as_str());
+    let has_workspace_profile = root.join(workflow_rel).is_file();
+    let profile_diag_path = explicit_profile.unwrap_or(if has_workspace_profile {
+        workflow_rel
+    } else {
+        "embedded:code"
+    });
+    let active_profile = if state_enabled || has_workspace_profile || explicit_profile.is_some() {
+        resolve_optional_workflow_ref_with_dirs(
+            explicit_profile,
+            Some(root),
+            Some(&adapter.modules),
+            Some(&adapter.workflows_dirs),
+        )
+        .map_err(|err| diagnostics.push(fail_state_err(profile_diag_path, &err, 1, 1)))
+        .ok()
+    } else {
+        None
+    };
+    let mut sink = Vec::new();
+    let (scanned_specs, _) = scan_collection_specs(root, adapter, &mut sink);
+    let active_docs = active_docs_with(scanned_specs, rel_display, &doc);
+    let noop = NoopRuntimeOverlay;
+    let state_overlay;
+    let overlay: &dyn SpecRuntimeOverlay = if state_enabled {
+        let state_db_override = resolve_validation_state_db(root, explicit_config)?;
+        state_overlay =
+            StateRuntimeOverlay::for_validation(root, adapter, None, state_db_override.as_deref());
+        &state_overlay
+    } else {
+        &noop
+    };
+    let ctx = SpecCheckCtx {
+        root,
+        adapter,
+        overlay,
+        active_docs: &active_docs,
+    };
+    let entry = ScannedSpec {
+        rel_path: rel_display.to_owned(),
+        col: owning_col.map(|(_, v)| v.clone()),
+        doc,
+    };
+    validate_parsed_spec(
+        &ctx,
+        providers,
+        active_profile.as_ref(),
+        &entry,
+        diagnostics,
+        warnings,
+    );
+    Ok(())
 }
 
 /// Fail-closed gate validation invoked by `acdd start` and `acdd sync` before run mutation.
@@ -667,6 +686,12 @@ fn static_when_matches(
     Ok((expr.eval_with(&ctx), false))
 }
 
+type SpecTasksSwarm<'a> = (
+    &'a crate::workflow::schema::GateDef,
+    &'a acdd_core::SwarmDef<crate::workflow::schema::GateDef>,
+    std::collections::BTreeSet<String>,
+);
+
 fn validate_tasks_against_profile(
     spec: &SpecDocument,
     profile: &ResolvedWorkflow,
@@ -678,16 +703,15 @@ fn validate_tasks_against_profile(
     let empty_gates = std::collections::BTreeMap::new();
     let mut spec_tasks_swarms = Vec::new();
     for item in &profile.gates {
-        if let Some(ref sw) = item.swarm {
-            let resolved = crate::machine::swarm::resolve_swarm_over_with_origin(
-                &sw.over,
-                Some(&spec_json),
-                None,
-                &empty_gates,
-            )?;
-            if resolved.from_spec_tasks {
-                spec_tasks_swarms.push((item, sw, resolved.items));
-            }
+        let Some(ref sw) = item.swarm else { continue };
+        let resolved = crate::machine::swarm::resolve_swarm_over_with_origin(
+            &sw.over,
+            Some(&spec_json),
+            None,
+            &empty_gates,
+        )?;
+        if resolved.from_spec_tasks {
+            spec_tasks_swarms.push((item, sw, resolved.items.into_iter().map(|i| i.id).collect()));
         }
     }
 
@@ -696,75 +720,93 @@ fn validate_tasks_against_profile(
         let item_json = spec_json
             .get("tasks")
             .and_then(|t| t.get(task.task_ref.as_str()));
+        validate_task_swarm_match(
+            (task.task_ref.as_str(), &eff_tags, &spec_json, item_json),
+            profile,
+            &known_gates,
+            &spec_tasks_swarms,
+        )?;
+        validate_task_scopes(
+            task.task_ref.as_str(),
+            task.scope
+                .iter()
+                .chain(task.extended_scope.iter().map(|e| &e.path)),
+            &profile.protected_paths,
+        )?;
+    }
+    Ok(())
+}
 
-        // Verify task matches exactly one `spec.tasks`-backed swarm block when one resolves for it,
-        // while validating `when:` expressions and allowing `item.*` predicates to skip child gates.
-        let mut matched_blocks = 0usize;
-        let mut any_runtime_block = false;
-        for &(item, sw, ref items) in &spec_tasks_swarms {
-            if !items.iter().any(|it| it.id == task.task_ref.as_str()) {
-                continue;
-            }
-            let (block_matches, is_runtime) = static_when_matches(
-                item.when.as_deref(),
-                &eff_tags,
-                Some(&spec_json),
+fn validate_task_swarm_match(
+    (task_ref, eff_tags, spec_json, item_json): (&str, &[String], &Value, Option<&Value>),
+    profile: &ResolvedWorkflow,
+    known_gates: &std::collections::BTreeSet<String>,
+    spec_tasks_swarms: &[SpecTasksSwarm<'_>],
+) -> Result<(), AcddError> {
+    let mut matched_blocks = 0usize;
+    let mut any_runtime_block = false;
+    for (item, sw, item_ids) in spec_tasks_swarms {
+        if !item_ids.contains(task_ref) {
+            continue;
+        }
+        let (block_matches, is_runtime) = static_when_matches(
+            item.when.as_deref(),
+            eff_tags,
+            Some(spec_json),
+            item_json,
+            &profile.tags,
+            known_gates,
+        )?;
+        any_runtime_block |= is_runtime;
+        if !block_matches {
+            continue;
+        }
+        matched_blocks += 1;
+        for g in &sw.gates {
+            static_when_matches(
+                g.when.as_deref(),
+                eff_tags,
+                Some(spec_json),
                 item_json,
                 &profile.tags,
-                &known_gates,
+                known_gates,
             )?;
-            any_runtime_block |= is_runtime;
-            if block_matches {
-                matched_blocks += 1;
-                for g in &sw.gates {
-                    static_when_matches(
-                        g.when.as_deref(),
-                        &eff_tags,
-                        Some(&spec_json),
-                        item_json,
-                        &profile.tags,
-                        &known_gates,
-                    )?;
-                }
-            }
         }
-        if !spec_tasks_swarms.is_empty()
-            && ((matched_blocks == 0) || (matched_blocks > 1 && !any_runtime_block))
-        {
+    }
+    if !spec_tasks_swarms.is_empty()
+        && ((matched_blocks == 0) || (matched_blocks > 1 && !any_runtime_block))
+    {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!(
+                "task '{task_ref}' matched {matched_blocks} 'swarm:' containers in workflow '{}' (expected 1)",
+                profile.workflow_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_task_scopes<'a>(
+    task_ref: &str,
+    scopes: impl Iterator<Item = &'a String>,
+    protected_paths: &[String],
+) -> Result<(), AcddError> {
+    for pat in scopes {
+        if !is_valid_scope_glob(pat) {
             return Err(AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
-                format!(
-                    "task '{}' matched {matched_blocks} 'swarm:' containers in workflow '{}' (expected 1)",
-                    task.task_ref, profile.workflow_id
-                ),
+                format!("task '{task_ref}' has invalid or non-normalized scope glob '{pat}'"),
             ));
         }
-
-        for pat in task
-            .scope
-            .iter()
-            .chain(task.extended_scope.iter().map(|e| &e.path))
+        if !protected_paths.is_empty() && scopes_overlap(std::slice::from_ref(pat), protected_paths)
         {
-            if !is_valid_scope_glob(pat) {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "task '{}' has invalid or non-normalized scope glob '{pat}'",
-                        task.task_ref
-                    ),
-                ));
-            }
-            if !profile.protected_paths.is_empty()
-                && scopes_overlap(std::slice::from_ref(pat), &profile.protected_paths)
-            {
-                return Err(AcddError::new(
-                    ErrorCode::OutOfScopeChanges,
-                    format!(
-                        "task '{}' scope '{pat}' overlaps protected_paths {:?}",
-                        task.task_ref, profile.protected_paths
-                    ),
-                ));
-            }
+            return Err(AcddError::new(
+                ErrorCode::OutOfScopeChanges,
+                format!(
+                    "task '{task_ref}' scope '{pat}' overlaps protected_paths {protected_paths:?}"
+                ),
+            ));
         }
     }
     Ok(())

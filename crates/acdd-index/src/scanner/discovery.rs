@@ -53,6 +53,59 @@ impl Component {
     }
 }
 
+fn read_manifest_bytes(
+    location: &ManifestLocation,
+    adapter: &Adapter,
+    parsed_bytes: &mut u64,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    let file =
+        match acdd_core::fs::open_confined(&location.base, &location.relative_path, &mut opts) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {
+                return Err("manifest_path_unavailable");
+            }
+            Err(_) => return Err("manifest_read_unavailable"),
+        };
+    let Ok(metadata) = file.metadata() else {
+        return Err("manifest_read_unavailable");
+    };
+    if !metadata.is_file() {
+        return Err("manifest_read_unavailable");
+    }
+    if metadata.len() > adapter.limits.max_file_bytes {
+        return Err("manifest_file_size_limit");
+    }
+    let remaining_budget = adapter.limits.max_total_bytes.saturating_sub(*parsed_bytes);
+    if metadata.len() > remaining_budget {
+        return Err("manifest_total_bytes_limit");
+    }
+    let read_limit = adapter.limits.max_file_bytes.min(remaining_budget);
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(metadata.len()).map_or(64 * 1024, |len| len.min(64 * 1024)),
+    );
+    if file
+        .take(read_limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Err("manifest_read_unavailable");
+    }
+    let actual_bytes = bytes.len() as u64;
+    if actual_bytes > adapter.limits.max_file_bytes {
+        return Err("manifest_file_size_limit");
+    }
+    let Some(total) = parsed_bytes
+        .checked_add(actual_bytes)
+        .filter(|total| *total <= adapter.limits.max_total_bytes)
+    else {
+        return Err("manifest_total_bytes_limit");
+    };
+    *parsed_bytes = total;
+    Ok(bytes)
+}
+
 /// Discovers manifest-backed components from the scanner's admitted manifest walk.
 pub fn manifest_components(
     root: &Path,
@@ -83,48 +136,9 @@ pub fn manifest_components(
             Ok(location) => location,
             Err(_) => return Ok(unavailable(page, generation, "manifest_path_unavailable")),
         };
-        let mut opts = fs::OpenOptions::new();
-        opts.read(true);
-        let file = match acdd_core::fs::open_confined(
-            &location.base,
-            &location.relative_path,
-            &mut opts,
-        ) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {
-                return Ok(unavailable(page, generation, "manifest_path_unavailable"));
-            }
-            Err(_) => return Ok(unavailable(page, generation, "manifest_read_unavailable")),
-        };
-        let metadata = match file.metadata() {
-            Ok(metadata) if metadata.is_file() => metadata,
-            _ => return Ok(unavailable(page, generation, "manifest_read_unavailable")),
-        };
-        if metadata.len() > adapter.limits.max_file_bytes {
-            return Ok(unavailable(page, generation, "manifest_file_size_limit"));
-        }
-        let remaining_budget = adapter.limits.max_total_bytes.saturating_sub(parsed_bytes);
-        if metadata.len() > remaining_budget {
-            return Ok(unavailable(page, generation, "manifest_total_bytes_limit"));
-        }
-        let read_limit = adapter.limits.max_file_bytes.min(remaining_budget);
-        let mut bytes = Vec::with_capacity(
-            usize::try_from(metadata.len()).map_or(64 * 1024, |len| len.min(64 * 1024)),
-        );
-        if file
-            .take(read_limit.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return Ok(unavailable(page, generation, "manifest_read_unavailable"));
-        }
-        let actual_bytes = bytes.len() as u64;
-        if actual_bytes > adapter.limits.max_file_bytes {
-            return Ok(unavailable(page, generation, "manifest_file_size_limit"));
-        }
-        parsed_bytes = match parsed_bytes.checked_add(actual_bytes) {
-            Some(total) if total <= adapter.limits.max_total_bytes => total,
-            _ => return Ok(unavailable(page, generation, "manifest_total_bytes_limit")),
+        let bytes = match read_manifest_bytes(&location, adapter, &mut parsed_bytes) {
+            Ok(bytes) => bytes,
+            Err(cause) => return Ok(unavailable(page, generation, cause)),
         };
         let content = match String::from_utf8(bytes) {
             Ok(content) => content,

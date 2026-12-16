@@ -89,6 +89,24 @@ fn has_unproven_bounds(node: Syntax<'_>, source: &str) -> bool {
     has_unproven_bounds_with(node, source, is_proven_bound)
 }
 
+fn has_shadowing_path_item(node: Syntax<'_>, source: &str) -> bool {
+    let mut scope = node.parent();
+    while let Some(parent) = scope {
+        if parent.named_children(&mut parent.walk()).any(|child| {
+            matches!(
+                child.kind(),
+                "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item"
+            ) && child
+                .child_by_field_name("name")
+                .is_some_and(|name| matches!(text(name, source), "Path" | "AsRef" | "std"))
+        }) {
+            return true;
+        }
+        scope = parent.parent();
+    }
+    false
+}
+
 fn path_reference_parameters(node: Syntax<'_>, source: &str, facts: &Facts) -> bool {
     if node
         .named_children(&mut node.walk())
@@ -134,21 +152,7 @@ fn path_reference_parameters(node: Syntax<'_>, source: &str, facts: &Facts) -> b
     }) {
         return false;
     }
-    let mut scope = node.parent();
-    while let Some(parent) = scope {
-        if parent.named_children(&mut parent.walk()).any(|child| {
-            matches!(
-                child.kind(),
-                "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item"
-            ) && child
-                .child_by_field_name("name")
-                .is_some_and(|name| matches!(text(name, source), "Path" | "AsRef" | "std"))
-        }) {
-            return false;
-        }
-        scope = parent.parent();
-    }
-    true
+    !has_shadowing_path_item(node, source)
 }
 
 fn uniform_generic_impl(node: Syntax<'_>, source: &str) -> bool {
@@ -296,6 +300,25 @@ pub(super) fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     });
 }
 
+fn is_unproven_deref_impl(node: Syntax<'_>, source: &str, trait_name: &str) -> bool {
+    let is_deref = matches!(
+        trait_name.trim_start_matches("::"),
+        "std::ops::Deref" | "core::ops::Deref"
+    ) || !trait_name.contains("::");
+    if !is_deref {
+        return false;
+    }
+    let mut ancestor = Some(node);
+    let mut attributed = false;
+    while let Some(current) = ancestor {
+        attributed |= current
+            .prev_named_sibling()
+            .is_some_and(|previous| previous.kind() == "attribute_item");
+        ancestor = current.parent();
+    }
+    attributed || node.has_error() || has_unproven_bounds(node, source)
+}
+
 pub(super) fn relate_impl_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
         *owner.detail_entry_mut(crate::models::details::NodeDetailKey::GENERIC_IMPL) =
@@ -311,25 +334,11 @@ pub(super) fn relate_impl_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                 crate::models::details::NodeDetailKey::IMPL_TRAIT,
                 serde_json::json!(trait_name),
             );
-            if matches!(
-                trait_name.trim_start_matches("::"),
-                "std::ops::Deref" | "core::ops::Deref"
-            ) || !trait_name.contains("::")
-            {
-                let mut ancestor = Some(ctx.node);
-                let mut attributed = false;
-                while let Some(node) = ancestor {
-                    attributed |= node
-                        .prev_named_sibling()
-                        .is_some_and(|previous| previous.kind() == "attribute_item");
-                    ancestor = node.parent();
-                }
-                if attributed || ctx.node.has_error() || has_unproven_bounds(ctx.node, ctx.source) {
-                    owner.set_detail(
-                        crate::models::details::NodeDetailKey::DEREF_UNPROVEN,
-                        serde_json::json!(true),
-                    );
-                }
+            if is_unproven_deref_impl(ctx.node, ctx.source, trait_name) {
+                owner.set_detail(
+                    crate::models::details::NodeDetailKey::DEREF_UNPROVEN,
+                    serde_json::json!(true),
+                );
             }
         }
         if let Some(receiver) = field(ctx.node, ctx.source, "type") {
@@ -343,6 +352,20 @@ pub(super) fn relate_impl_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let tr_text = relations::type_name(tr, ctx.source);
         let clean = tr_text.split('<').next().unwrap_or(tr_text).trim();
         relations::reference(facts, ctx.owner, clean, "implements", ctx.line());
+    }
+}
+
+fn extract_function_type_references(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    if let Some(parameters) = ctx.node.child_by_field_name("parameters") {
+        let mut c = parameters.walk();
+        for param in parameters.named_children(&mut c) {
+            if let Some(ty) = param.child_by_field_name("type") {
+                value_flow::type_references(facts, ctx.owner, ty, ctx.source, ctx.line());
+            }
+        }
+    }
+    if let Some(ret) = ctx.node.child_by_field_name("return_type") {
+        value_flow::type_references(facts, ctx.owner, ret, ctx.source, ctx.line());
     }
 }
 
@@ -379,17 +402,7 @@ pub(super) fn relate_function_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
             }
         }
     }
-    if let Some(parameters) = ctx.node.child_by_field_name("parameters") {
-        let mut c = parameters.walk();
-        for param in parameters.named_children(&mut c) {
-            if let Some(ty) = param.child_by_field_name("type") {
-                value_flow::type_references(facts, ctx.owner, ty, ctx.source, ctx.line());
-            }
-        }
-    }
-    if let Some(ret) = ctx.node.child_by_field_name("return_type") {
-        value_flow::type_references(facts, ctx.owner, ret, ctx.source, ctx.line());
-    }
+    extract_function_type_references(ctx, facts);
 }
 
 pub(super) fn relate_macro_definition(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {

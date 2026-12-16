@@ -510,27 +510,7 @@ impl LanguageProfile for Rust {
                 }
             }
             "scoped_identifier" => extract_scoped_identifier_reference(ctx, facts),
-            "struct_expression" => {
-                if let Some(name) = ctx.node.child_by_field_name("name") {
-                    let text = relations::type_name(name, ctx.source);
-                    let clean = text.split('<').next().unwrap_or(text).trim();
-                    relations::reference(facts, ctx.owner, clean, "references", ctx.line());
-                }
-                if let Some(body) = ctx.node.child_by_field_name("body") {
-                    let mut cursor = body.walk();
-                    for child in body.named_children(&mut cursor) {
-                        // `S { f: val }` carries the value; shorthand `S { f }` is itself the value.
-                        let value = match child.kind() {
-                            "field_initializer" => child.child_by_field_name("value"),
-                            "shorthand_field_initializer" => child.named_child(0),
-                            _ => None,
-                        };
-                        if let Some(value) = value {
-                            emit_callable_arg(value, ctx, facts, false);
-                        }
-                    }
-                }
-            }
+            "struct_expression" => extract_struct_expression_calls(ctx, facts),
             "array_expression" => {
                 let mut cursor = ctx.node.walk();
                 for child in ctx.node.named_children(&mut cursor) {
@@ -825,6 +805,29 @@ impl LanguageProfile for Rust {
             Some(acdd_core::contracts::facts::TestRole::TestHelper)
         } else {
             None
+        }
+    }
+}
+
+fn extract_struct_expression_calls(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    if let Some(name) = ctx.node.child_by_field_name("name") {
+        let text = relations::type_name(name, ctx.source);
+        let clean = text.split('<').next().unwrap_or(text).trim();
+        relations::reference(facts, ctx.owner, clean, "references", ctx.line());
+    }
+    let Some(body) = ctx.node.child_by_field_name("body") else {
+        return;
+    };
+    let mut cursor = body.walk();
+    for child in body.named_children(&mut cursor) {
+        // `S { f: val }` carries the value; shorthand `S { f }` is itself the value.
+        let value = match child.kind() {
+            "field_initializer" => child.child_by_field_name("value"),
+            "shorthand_field_initializer" => child.named_child(0),
+            _ => None,
+        };
+        if let Some(value) = value {
+            emit_callable_arg(value, ctx, facts, false);
         }
     }
 }

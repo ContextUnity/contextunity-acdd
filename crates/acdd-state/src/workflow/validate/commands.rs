@@ -1,7 +1,9 @@
 //! Command slot validation and pattern-based command invocation resolution.
 
 use super::options::ResolvedCommandInvocation;
-use crate::workflow::schema::{CommandDef, DetailedCommandDef, ResolvedWorkflow, TestFilterConfig};
+use crate::workflow::schema::{
+    CommandDef, DetailedCommandDef, PatternCommandEntry, ResolvedWorkflow, TestFilterConfig,
+};
 use crate::workflow::shell_template::{glob_specificity, validate_shell_template_placeholders};
 use acdd_core::errors::{AcddError, ErrorCode};
 use std::collections::BTreeMap;
@@ -44,35 +46,38 @@ pub(super) fn validate_commands(profile: &ResolvedWorkflow) -> Result<(), AcddEr
             CommandDef::Detailed(d) => {
                 validate_detailed_command(d, &format!("commands.{name}"))?;
             }
-            CommandDef::Pattern(entries) => {
-                if entries.is_empty() {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("commands.{name}: pattern command list cannot be empty"),
-                    ));
-                }
-                for (idx, entry) in entries.iter().enumerate() {
-                    let path = format!("commands.{name}[{idx}]");
-                    if entry.pattern.trim().is_empty() {
-                        return Err(AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
-                            format!("{path}.pattern cannot be empty"),
-                        ));
-                    }
-                    if entry.timeout_seconds == Some(0) {
-                        return Err(AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
-                            format!("{path}.timeout_seconds must be > 0"),
-                        ));
-                    }
-                    validate_command_string(&entry.command, entry.test_filter.as_ref(), &path)?;
-                    validate_scope_args_map(
-                        &entry.scope_args_by_pattern,
-                        &format!("{path}.scope_args_by_pattern"),
-                    )?;
-                }
-            }
+            CommandDef::Pattern(entries) => validate_pattern_commands(name, entries)?,
         }
+    }
+    Ok(())
+}
+
+fn validate_pattern_commands(name: &str, entries: &[PatternCommandEntry]) -> Result<(), AcddError> {
+    if entries.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("commands.{name}: pattern command list cannot be empty"),
+        ));
+    }
+    for (idx, entry) in entries.iter().enumerate() {
+        let path = format!("commands.{name}[{idx}]");
+        if entry.pattern.trim().is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.pattern cannot be empty"),
+            ));
+        }
+        if entry.timeout_seconds == Some(0) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.timeout_seconds must be > 0"),
+            ));
+        }
+        validate_command_string(&entry.command, entry.test_filter.as_ref(), &path)?;
+        validate_scope_args_map(
+            &entry.scope_args_by_pattern,
+            &format!("{path}.scope_args_by_pattern"),
+        )?;
     }
     Ok(())
 }
@@ -155,77 +160,79 @@ pub fn resolve_command_for_scope(
             matched_paths: Vec::new(),
             post_always: false,
         }]),
-        CommandDef::Pattern(entries) => {
-            if entries.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    "pattern command has zero entries",
-                ));
-            }
-            let mut sorted_scope: Vec<String> = scope_paths.to_vec();
-            sorted_scope.sort();
-            sorted_scope.dedup();
+        CommandDef::Pattern(entries) => resolve_pattern_commands(entries, scope_paths),
+    }
+}
 
-            let mut selected_order: Vec<usize> = Vec::new();
-            let mut matched_by_idx: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-
-            for path in &sorted_scope {
-                let mut best: Option<((usize, usize, usize, usize), usize)> = None;
-                for (idx, entry) in entries.iter().enumerate() {
-                    if entry.post_always {
-                        continue;
-                    }
-                    if acdd_core::path_policy::glob_matches(&entry.pattern, path) {
-                        let spec = glob_specificity(&entry.pattern);
-                        let better = match best {
-                            None => true,
-                            Some((best_spec, best_idx)) => {
-                                spec > best_spec || (spec == best_spec && idx < best_idx)
-                            }
-                        };
-                        if better {
-                            best = Some((spec, idx));
-                        }
-                    }
-                }
-                if let Some((_, win_idx)) = best {
-                    matched_by_idx
-                        .entry(win_idx)
-                        .or_insert_with(|| {
-                            selected_order.push(win_idx);
-                            Vec::new()
-                        })
-                        .push(path.clone());
-                }
-            }
-
-            let mut out: Vec<ResolvedCommandInvocation> = selected_order
-                .into_iter()
-                .map(|idx| {
-                    let entry = &entries[idx];
-                    ResolvedCommandInvocation {
-                        command: entry.command.clone(),
-                        test_filter: entry.test_filter.clone(),
-                        timeout_seconds: entry.timeout_seconds,
-                        scope_args_by_pattern: entry.scope_args_by_pattern.clone(),
-                        matched_paths: matched_by_idx.remove(&idx).unwrap_or_default(),
-                        post_always: false,
-                    }
-                })
-                .collect();
-            if !out.is_empty() {
-                for entry in entries.iter().filter(|e| e.post_always) {
-                    out.push(ResolvedCommandInvocation {
-                        command: entry.command.clone(),
-                        test_filter: None,
-                        timeout_seconds: entry.timeout_seconds,
-                        scope_args_by_pattern: BTreeMap::new(),
-                        matched_paths: Vec::new(),
-                        post_always: true,
-                    });
-                }
-            }
-            Ok(out)
+fn select_best_pattern_entry(entries: &[PatternCommandEntry], path: &str) -> Option<usize> {
+    let mut best: Option<((usize, usize, usize, usize), usize)> = None;
+    for (idx, entry) in entries.iter().enumerate() {
+        if entry.post_always || !acdd_core::path_policy::glob_matches(&entry.pattern, path) {
+            continue;
+        }
+        let spec = glob_specificity(&entry.pattern);
+        if best.is_none_or(|(best_spec, best_idx)| {
+            spec > best_spec || (spec == best_spec && idx < best_idx)
+        }) {
+            best = Some((spec, idx));
         }
     }
+    best.map(|(_, idx)| idx)
+}
+
+fn resolve_pattern_commands(
+    entries: &[PatternCommandEntry],
+    scope_paths: &[String],
+) -> Result<Vec<ResolvedCommandInvocation>, AcddError> {
+    if entries.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "pattern command has zero entries",
+        ));
+    }
+    let mut sorted_scope: Vec<String> = scope_paths.to_vec();
+    sorted_scope.sort();
+    sorted_scope.dedup();
+
+    let mut selected_order: Vec<usize> = Vec::new();
+    let mut matched_by_idx: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for path in &sorted_scope {
+        if let Some(win_idx) = select_best_pattern_entry(entries, path) {
+            matched_by_idx
+                .entry(win_idx)
+                .or_insert_with(|| {
+                    selected_order.push(win_idx);
+                    Vec::new()
+                })
+                .push(path.clone());
+        }
+    }
+
+    let mut out: Vec<ResolvedCommandInvocation> = selected_order
+        .into_iter()
+        .map(|idx| {
+            let entry = &entries[idx];
+            ResolvedCommandInvocation {
+                command: entry.command.clone(),
+                test_filter: entry.test_filter.clone(),
+                timeout_seconds: entry.timeout_seconds,
+                scope_args_by_pattern: entry.scope_args_by_pattern.clone(),
+                matched_paths: matched_by_idx.remove(&idx).unwrap_or_default(),
+                post_always: false,
+            }
+        })
+        .collect();
+    if !out.is_empty() {
+        for entry in entries.iter().filter(|e| e.post_always) {
+            out.push(ResolvedCommandInvocation {
+                command: entry.command.clone(),
+                test_filter: None,
+                timeout_seconds: entry.timeout_seconds,
+                scope_args_by_pattern: BTreeMap::new(),
+                matched_paths: Vec::new(),
+                post_always: true,
+            });
+        }
+    }
+    Ok(out)
 }

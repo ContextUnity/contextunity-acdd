@@ -128,33 +128,7 @@ pub(crate) fn present_value_bounded(
         snapshot.restore(&mut value);
     }
     if opts.title == "acdd_read" {
-        let trimmed = trim_snippet_source_to_budget(&mut value, opts, budget, measure_bytes);
-        if !trimmed {
-            if value.get("source_preview").is_some() {
-                return BoundedPresentation::Oversized(
-                    "Snippet line exceeds the serialized response byte budget; use a larger response budget or read the local source file. No partial line was returned."
-                        .to_owned(),
-                );
-            }
-            return BoundedPresentation::Oversized(oversized_response_message(
-                &value,
-                opts,
-                budget,
-                measure_bytes,
-            ));
-        }
-        return if let Some(rendered) =
-            render_fitting_budget(&mut value, opts, budget, measure_bytes)
-        {
-            BoundedPresentation::Ok(rendered)
-        } else {
-            BoundedPresentation::Oversized(oversized_response_message(
-                &value,
-                opts,
-                budget,
-                measure_bytes,
-            ))
-        };
+        return present_acdd_read_trimmed(&mut value, opts, budget, measure_bytes);
     }
 
     let allow_tasks = opts.operation == OperationKind::Navigation && value.get("tasks").is_some();
@@ -177,6 +151,32 @@ pub(crate) fn present_value_bounded(
         budget,
         measure_bytes,
     ))
+}
+
+fn present_acdd_read_trimmed(
+    value: &mut Value,
+    opts: PresentationOptions<'_>,
+    budget: usize,
+    measure_bytes: &dyn Fn(&str) -> usize,
+) -> BoundedPresentation {
+    if !trim_snippet_source_to_budget(value, opts, budget, measure_bytes) {
+        let msg = if value.get("source_preview").is_some() {
+            "Snippet line exceeds the serialized response byte budget; use a larger response budget or read the local source file. No partial line was returned."
+                .to_owned()
+        } else {
+            oversized_response_message(value, opts, budget, measure_bytes)
+        };
+        return BoundedPresentation::Oversized(msg);
+    }
+    match render_fitting_budget(value, opts, budget, measure_bytes) {
+        Some(rendered) => BoundedPresentation::Ok(rendered),
+        None => BoundedPresentation::Oversized(oversized_response_message(
+            value,
+            opts,
+            budget,
+            measure_bytes,
+        )),
+    }
 }
 
 struct GenerationSnapshot {
@@ -371,32 +371,21 @@ fn trim_snippet_source_to_budget(
     if body_lines > 0 {
         for kept_leading in (0..=leading_lines).rev() {
             let leading_text = leading_parts[leading_lines - kept_leading..].concat();
-            let mut low = 1;
-            let mut high = body_lines;
-            let mut best = None;
-            while low <= high {
-                let kept_body = low + (high - low) / 2;
-                let body_text = body_parts[..kept_body].concat();
-                let Some(mut candidate) = snippet_source_candidate(
-                    value,
-                    &source_page,
-                    kept_leading,
-                    kept_body,
-                    &leading_text,
-                    &body_text,
-                ) else {
-                    return false;
-                };
-                if fits(&mut candidate) {
-                    best = Some((kept_body, candidate));
-                    low = kept_body.saturating_add(1);
-                } else {
-                    high = kept_body - 1;
+            match search_best_body_slice(
+                value,
+                &source_page,
+                kept_leading,
+                body_lines,
+                &leading_text,
+                body_parts,
+                &fits,
+            ) {
+                Some(Some(candidate)) => {
+                    *value = candidate;
+                    return true;
                 }
-            }
-            if let Some((_, candidate)) = best {
-                *value = candidate;
-                return true;
+                Some(None) => {}
+                None => return false,
             }
         }
     } else if body_offset == total_body_lines {
@@ -415,6 +404,39 @@ fn trim_snippet_source_to_budget(
     }
 
     false
+}
+
+fn search_best_body_slice(
+    value: &Value,
+    source_page: &SnippetSourcePage,
+    kept_leading: usize,
+    body_lines: usize,
+    leading_text: &str,
+    body_parts: &[&str],
+    fits: &impl Fn(&mut Value) -> bool,
+) -> Option<Option<Value>> {
+    let mut low = 1;
+    let mut high = body_lines;
+    let mut best = None;
+    while low <= high {
+        let kept_body = low + (high - low) / 2;
+        let body_text = body_parts[..kept_body].concat();
+        let mut candidate = snippet_source_candidate(
+            value,
+            source_page,
+            kept_leading,
+            kept_body,
+            leading_text,
+            &body_text,
+        )?;
+        if fits(&mut candidate) {
+            best = Some(candidate);
+            low = kept_body.saturating_add(1);
+        } else {
+            high = kept_body - 1;
+        }
+    }
+    Some(best)
 }
 
 struct SnippetSourcePage {

@@ -813,6 +813,33 @@ pub(crate) fn file_providers(facts: &mut Facts, context: &LanguageContext) {
     }
 }
 
+fn append_projection_field(
+    output: &mut serde_json::Value,
+    key: &str,
+    mut value: serde_json::Value,
+) {
+    if output.get(key).is_none() {
+        output[key] = serde_json::json!([]);
+    }
+    let values = output[key]
+        .as_array_mut()
+        .expect("parser-owned projection vector");
+    let incoming = value.as_array_mut().expect("typed projection vector");
+    if key == "component_configurations" {
+        values.append(incoming);
+        return;
+    }
+    let overflow = values.len().saturating_add(incoming.len()) > 128;
+    values.extend(
+        incoming
+            .drain(..)
+            .take(129usize.saturating_sub(values.len())),
+    );
+    if overflow {
+        output["fact_limit_exceeded"] = true.into();
+    }
+}
+
 pub(crate) fn publish_scope_projections(
     facts: &mut Facts,
     mut projections: HashMap<String, crate::semantic::ValueFlowFacts>,
@@ -828,7 +855,7 @@ pub(crate) fn publish_scope_projections(
         if !output.is_object() {
             *output = serde_json::json!({});
         }
-        for (key, mut value, present) in [
+        for (key, value, present) in [
             (
                 "component_configurations",
                 serde_json::to_value(flow.component_configurations().collect::<Vec<_>>())
@@ -855,26 +882,7 @@ pub(crate) fn publish_scope_projections(
             ),
         ] {
             if present {
-                if output.get(key).is_none() {
-                    output[key] = serde_json::json!([]);
-                }
-                let values = output[key]
-                    .as_array_mut()
-                    .expect("parser-owned projection vector");
-                let incoming = value.as_array_mut().expect("typed projection vector");
-                if key == "component_configurations" {
-                    values.append(incoming);
-                } else {
-                    let overflow = values.len().saturating_add(incoming.len()) > 128;
-                    values.extend(
-                        incoming
-                            .drain(..)
-                            .take(129usize.saturating_sub(values.len())),
-                    );
-                    if overflow {
-                        output["fact_limit_exceeded"] = true.into();
-                    }
-                }
+                append_projection_field(output, key, value);
             }
         }
         if flow.fact_limit_exceeded {

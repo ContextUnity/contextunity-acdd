@@ -104,6 +104,70 @@ pub fn traverse_with_path_options(
     )?)?)
 }
 
+fn traverse_depth_one_page(
+    conn: &Connection,
+    id: &str,
+    id_hash: i64,
+    steps: &str,
+    kinds: (&str, &str),
+    request: &TraversalOptions<'_>,
+) -> Result<(Vec<Value>, usize)> {
+    let (forward, reverse) = kinds;
+    let direction = request.direction;
+    let options = request.page;
+    let columns = paging::nodes("n", options.detail);
+    let base = format!(
+        "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), reached(id,distance) AS (SELECT id,min(depth) FROM walk GROUP BY id) SELECT {columns},r.distance FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id"
+    );
+    let count = reader::rows(
+        conn,
+        &format!("SELECT count(*) total FROM ({base})"),
+        &[&id_hash, &1_usize],
+        1,
+    )?;
+    let total = usize::try_from(
+        count[0]["total"]
+            .as_u64()
+            .context("traversal total is missing")?,
+    )?;
+    let limit = i64::try_from(options.limit)?;
+    let offset = i64::try_from(options.offset)?;
+    let (from, to) = edge_endpoints(direction);
+    let reverse_edge = if reverse.is_empty() {
+        String::new()
+    } else {
+        format!(" OR (e.{to}=?1 AND e.{from}=n.node_hash AND e.kind IN({reverse}))")
+    };
+    let evidence = if options.detail == Detail::Full {
+        ", 'evidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.evidence_id)"
+    } else {
+        ""
+    };
+    let edge_json = format!(
+        "CASE WHEN r.distance=1 THEN (SELECT json_object('src_public_id',(SELECT id FROM nodes WHERE node_hash=e.src_hash),'dst_public_id',(SELECT id FROM nodes WHERE node_hash=e.dst_hash),'src_name',(SELECT name FROM nodes WHERE node_hash=e.src_hash),'dst_name',(SELECT name FROM nodes WHERE node_hash=e.dst_hash),'kind',e.kind,'path',(SELECT path FROM path_dictionary WHERE path_id=e.path_id),'line',e.line,'confidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.confidence_id),'occurrence_count',e.occurrence_count,'direction',CASE WHEN e.src_hash=?1 THEN 'outbound' ELSE 'inbound' END{evidence}) FROM edges e WHERE ((e.{from}=?1 AND e.{to}=n.node_hash AND e.kind IN({forward})){reverse_edge}) ORDER BY e.kind,e.src_hash,e.dst_hash,e.path_id,e.line,e.evidence_id LIMIT 1) END AS __edge"
+    );
+    let page_sql = format!(
+        "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), reached(id,distance) AS (SELECT id,min(depth) FROM walk GROUP BY id) SELECT {columns},r.distance,{edge_json} FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id LIMIT ?3 OFFSET ?4"
+    );
+    let raw_items = reader::rows(
+        conn,
+        &page_sql,
+        &[&id_hash, &1_usize, &limit, &offset],
+        options.limit,
+    )?;
+    let mut items = Vec::with_capacity(raw_items.len());
+    for raw in raw_items {
+        let mut row: ReachedNodeDto = serde_json::from_value(raw)?;
+        let edge = decode_edge_descriptor(row.__edge.take().unwrap_or(Value::Null))?;
+        row.is_seed = Some(row.fields.get("id").and_then(Value::as_str) == Some(id));
+        if !edge.is_null() {
+            row.edge = Some(edge);
+        }
+        items.push(serde_json::to_value(row)?);
+    }
+    Ok((items, total))
+}
+
 fn traverse_with_path_options_dto<'a>(
     conn: &Connection,
     selector: &str,
@@ -145,55 +209,8 @@ fn traverse_with_path_options_dto<'a>(
     }
     let steps = custom_dependency_steps(direction, true, &forward, &reverse);
     if depth == 1 {
-        let columns = paging::nodes("n", options.detail);
-        let base = format!(
-            "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), reached(id,distance) AS (SELECT id,min(depth) FROM walk GROUP BY id) SELECT {columns},r.distance FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id"
-        );
-        let count = reader::rows(
-            conn,
-            &format!("SELECT count(*) total FROM ({base})"),
-            &[&id_hash, &depth],
-            1,
-        )?;
-        let total = count[0]["total"]
-            .as_u64()
-            .context("traversal total is missing")?;
-        let total = usize::try_from(total)?;
-        let limit = i64::try_from(options.limit)?;
-        let offset = i64::try_from(options.offset)?;
-        let (from, to) = edge_endpoints(direction);
-        let reverse_edge = if reverse.is_empty() {
-            String::new()
-        } else {
-            format!(" OR (e.{to}=?1 AND e.{from}=n.node_hash AND e.kind IN({reverse}))")
-        };
-        let evidence = if options.detail == Detail::Full {
-            ", 'evidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.evidence_id)"
-        } else {
-            ""
-        };
-        let edge_json = format!(
-            "CASE WHEN r.distance=1 THEN (SELECT json_object('src_public_id',(SELECT id FROM nodes WHERE node_hash=e.src_hash),'dst_public_id',(SELECT id FROM nodes WHERE node_hash=e.dst_hash),'src_name',(SELECT name FROM nodes WHERE node_hash=e.src_hash),'dst_name',(SELECT name FROM nodes WHERE node_hash=e.dst_hash),'kind',e.kind,'path',(SELECT path FROM path_dictionary WHERE path_id=e.path_id),'line',e.line,'confidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.confidence_id),'occurrence_count',e.occurrence_count,'direction',CASE WHEN e.src_hash=?1 THEN 'outbound' ELSE 'inbound' END{evidence}) FROM edges e WHERE ((e.{from}=?1 AND e.{to}=n.node_hash AND e.kind IN({forward})){reverse_edge}) ORDER BY e.kind,e.src_hash,e.dst_hash,e.path_id,e.line,e.evidence_id LIMIT 1) END AS __edge"
-        );
-        let page_sql = format!(
-            "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), reached(id,distance) AS (SELECT id,min(depth) FROM walk GROUP BY id) SELECT {columns},r.distance,{edge_json} FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id LIMIT ?3 OFFSET ?4"
-        );
-        let raw_items = reader::rows(
-            conn,
-            &page_sql,
-            &[&id_hash, &depth, &limit, &offset],
-            options.limit,
-        )?;
-        let mut items = Vec::with_capacity(raw_items.len());
-        for raw in raw_items {
-            let mut row: ReachedNodeDto = serde_json::from_value(raw)?;
-            let edge = decode_edge_descriptor(row.__edge.take().unwrap_or(Value::Null))?;
-            row.is_seed = Some(row.fields.get("id").and_then(Value::as_str) == Some(id));
-            if !edge.is_null() {
-                row.edge = Some(edge);
-            }
-            items.push(serde_json::to_value(row)?);
-        }
+        let (items, total) =
+            traverse_depth_one_page(conn, id, id_hash, &steps, (&forward, &reverse), request)?;
         return Ok(build_traversal_response(
             node,
             direction,

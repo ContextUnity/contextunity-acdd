@@ -26,6 +26,65 @@ fn path_response(from: Value, to: Value, paths: Vec<Value>, generation: &str) ->
     })
 }
 
+struct ForwardBfs {
+    adj: BTreeMap<i64, Vec<GraphEdge>>,
+    rev_adj: HashMap<i64, Vec<i64>>,
+    dist_from: HashMap<i64, usize>,
+    pred: HashMap<i64, GraphEdge>,
+}
+
+fn record_bfs_visit(
+    bfs: &mut ForwardBfs,
+    edge: &GraphEdge,
+    depth: usize,
+    to_hash: i64,
+    k: usize,
+    next_frontier: &mut BTreeSet<i64>,
+) -> Result<()> {
+    let Entry::Vacant(slot) = bfs.dist_from.entry(edge.dst) else {
+        return Ok(());
+    };
+    slot.insert(depth);
+    if bfs.dist_from.len() > MAX_BFS_NODES {
+        bail!("path search exceeds node budget; select a narrower symbol");
+    }
+    if k == 1 {
+        bfs.pred.insert(edge.dst, edge.clone());
+    }
+    if edge.dst != to_hash && depth < MAX_PATH_DEPTH {
+        next_frontier.insert(edge.dst);
+    }
+    Ok(())
+}
+
+fn expand_bfs_frontier(
+    conn: &Connection,
+    frontier: &[i64],
+    depth: usize,
+    to_hash: i64,
+    k: usize,
+    bfs: &mut ForwardBfs,
+    budget: &QueryBudget<'_>,
+) -> Result<Option<Vec<i64>>> {
+    let mut next_frontier = BTreeSet::new();
+    for edge in fetch_frontier_edges(conn, frontier, false, false, budget)? {
+        if edge.src == edge.dst {
+            continue;
+        }
+        if k == 1 && edge.dst == to_hash {
+            bfs.dist_from.insert(to_hash, depth);
+            bfs.pred.insert(to_hash, edge);
+            return Ok(None);
+        }
+        record_bfs_visit(bfs, &edge, depth, to_hash, k, &mut next_frontier)?;
+        if k > 1 {
+            bfs.rev_adj.entry(edge.dst).or_default().push(edge.src);
+            bfs.adj.entry(edge.src).or_default().push(edge);
+        }
+    }
+    Ok(Some(next_frontier.into_iter().collect()))
+}
+
 pub(super) fn analyze_path(
     conn: &Connection,
     target: &str,
@@ -57,54 +116,41 @@ pub(super) fn analyze_path(
     }
 
     let k = options.limit.clamp(1, MAX_TOP_K_PATHS);
-    let mut adj: BTreeMap<i64, Vec<GraphEdge>> = BTreeMap::new();
-    let mut rev_adj: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut dist_from: HashMap<i64, usize> = HashMap::from([(from_hash, 0)]);
-    let mut pred: HashMap<i64, GraphEdge> = HashMap::new();
+    let mut bfs = ForwardBfs {
+        adj: BTreeMap::new(),
+        rev_adj: HashMap::new(),
+        dist_from: HashMap::from([(from_hash, 0)]),
+        pred: HashMap::new(),
+    };
     let mut frontier = vec![from_hash];
 
-    'bfs: for depth in 1..=MAX_PATH_DEPTH {
+    for depth in 1..=MAX_PATH_DEPTH {
         if frontier.is_empty() {
             break;
         }
-        let mut next_frontier = BTreeSet::new();
-        for edge in fetch_frontier_edges(conn, &frontier, false, false, budget)? {
-            if edge.src == edge.dst {
-                continue;
-            }
-            if k == 1 && edge.dst == to_hash {
-                dist_from.insert(to_hash, depth);
-                pred.insert(to_hash, edge);
-                break 'bfs;
-            }
-            if let Entry::Vacant(slot) = dist_from.entry(edge.dst) {
-                slot.insert(depth);
-                if dist_from.len() > MAX_BFS_NODES {
-                    bail!("path search exceeds node budget; select a narrower symbol");
-                }
-                if k == 1 {
-                    pred.insert(edge.dst, edge.clone());
-                }
-                if edge.dst != to_hash && depth < MAX_PATH_DEPTH {
-                    next_frontier.insert(edge.dst);
-                }
-            }
-            if k > 1 {
-                rev_adj.entry(edge.dst).or_default().push(edge.src);
-                adj.entry(edge.src).or_default().push(edge);
-            }
-        }
-        frontier = next_frontier.into_iter().collect();
+        let Some(next) = expand_bfs_frontier(conn, &frontier, depth, to_hash, k, &mut bfs, budget)?
+        else {
+            break;
+        };
+        frontier = next;
     }
 
-    if !dist_from.contains_key(&to_hash) {
+    if !bfs.dist_from.contains_key(&to_hash) {
         return Ok(path_response(from_node, to_node, Vec::new(), &generation));
     }
 
     let found = if k == 1 {
-        shortest_path(&pred, from_hash, to_hash, budget)?
+        shortest_path(&bfs.pred, from_hash, to_hash, budget)?
     } else {
-        top_k_paths(&adj, &rev_adj, &dist_from, from_hash, to_hash, k, budget)?
+        top_k_paths(
+            &bfs.adj,
+            &bfs.rev_adj,
+            &bfs.dist_from,
+            from_hash,
+            to_hash,
+            k,
+            budget,
+        )?
     };
 
     let unique: Vec<i64> = found

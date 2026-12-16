@@ -225,64 +225,67 @@ fn render_inspect_docs_and_source(out: &mut String, value: &Value) {
         }
     }
     if let Some(source) = text_field(value, "source") {
-        out.push_str("\n### Source preview\n\n");
-        let preview = &value["source_preview"];
-        if !preview.is_null() {
-            out.push_str(&format!(
-                "Source range: lines {}-{}.\n\n",
-                preview
-                    .get("start_line")
-                    .map(scalar_text)
-                    .unwrap_or_else(|| "unavailable".into()),
-                preview
-                    .get("end_line")
-                    .map(scalar_text)
-                    .unwrap_or_else(|| "unavailable".into())
-            ));
+        render_inspect_source_preview(out, value, source);
+    }
+}
+
+fn render_inspect_source_preview(out: &mut String, value: &Value, source: &str) {
+    out.push_str("\n### Source preview\n\n");
+    let preview = &value["source_preview"];
+    if !preview.is_null() {
+        out.push_str(&format!(
+            "Source range: lines {}-{}.\n\n",
+            preview
+                .get("start_line")
+                .map(scalar_text)
+                .unwrap_or_else(|| "unavailable".into()),
+            preview
+                .get("end_line")
+                .map(scalar_text)
+                .unwrap_or_else(|| "unavailable".into())
+        ));
+    }
+    append_fenced_block(out, "text", source, 0);
+    if preview.is_null() {
+        return;
+    }
+    let flags: Vec<String> = [
+        ("body_offset", true),
+        ("body_lines", false),
+        ("total_body_lines", false),
+        ("has_more", false),
+        ("truncated_line", true),
+        ("omitted_leading_lines", true),
+        ("omitted_body_lines", true),
+    ]
+    .into_iter()
+    .filter_map(|(f, skip_inactive)| {
+        let v = preview.get(f)?;
+        if skip_inactive && (v.as_u64() == Some(0) || v.as_bool() == Some(false)) {
+            return None;
         }
-        append_fenced_block(out, "text", source, 0);
-        if !preview.is_null() {
-            let flags: Vec<String> = [
-                ("body_offset", true),
-                ("body_lines", false),
-                ("total_body_lines", false),
-                ("has_more", false),
-                ("truncated_line", true),
-                ("omitted_leading_lines", true),
-                ("omitted_body_lines", true),
-            ]
-            .into_iter()
-            .filter_map(|(f, skip_inactive)| {
-                let v = preview.get(f)?;
-                if skip_inactive && (v.as_u64() == Some(0) || v.as_bool() == Some(false)) {
-                    return None;
-                }
-                Some(format!("{f}={}", scalar_text(v)))
-            })
-            .collect();
-            if !flags.is_empty() {
-                out.push_str(&format!("\nSource preview state: {}.\n", flags.join(", ")));
-            }
-            if let Some(hint) = text_field(preview, "continuation_hint") {
-                out.push_str(&format!("Source preview note: {}\n", escape_text(hint)));
-            }
-            if preview.get("has_more") == Some(&Value::Bool(true))
-                && preview.get("truncated_line") != Some(&Value::Bool(true))
-            {
-                out.push_str(&format!(
-                    "Continue source for {} in {} with source_offset {} and generation {}.\n",
-                    inline_code(
-                        text_field(&value["node"], "id").unwrap_or("the same selected symbol")
-                    ),
-                    inline_code(text_field(&value["node"], "path").unwrap_or("the selected path")),
-                    preview
-                        .get("next_source_offset")
-                        .map(scalar_text)
-                        .unwrap_or_else(|| "unavailable".into()),
-                    inline_code(text_field(value, "generation").unwrap_or("unavailable"))
-                ));
-            }
-        }
+        Some(format!("{f}={}", scalar_text(v)))
+    })
+    .collect();
+    if !flags.is_empty() {
+        out.push_str(&format!("\nSource preview state: {}.\n", flags.join(", ")));
+    }
+    if let Some(hint) = text_field(preview, "continuation_hint") {
+        out.push_str(&format!("Source preview note: {}\n", escape_text(hint)));
+    }
+    if preview.get("has_more") == Some(&Value::Bool(true))
+        && preview.get("truncated_line") != Some(&Value::Bool(true))
+    {
+        out.push_str(&format!(
+            "Continue source for {} in {} with source_offset {} and generation {}.\n",
+            inline_code(text_field(&value["node"], "id").unwrap_or("the same selected symbol")),
+            inline_code(text_field(&value["node"], "path").unwrap_or("the selected path")),
+            preview
+                .get("next_source_offset")
+                .map(scalar_text)
+                .unwrap_or_else(|| "unavailable".into()),
+            inline_code(text_field(value, "generation").unwrap_or("unavailable"))
+        ));
     }
 }
 
@@ -320,6 +323,27 @@ fn render_inspect(out: &mut String, value: &Value) {
                 .replace('>', "&gt;")
         ));
     }
+    render_inspect_container(out, node, summary);
+    if let Some(calls) = summary.get("calls").and_then(Value::as_object) {
+        let mut hdr = false;
+        for (dir, title, role) in [
+            ("inbound", "Callers", "caller"),
+            ("outbound", "Calls", "callee"),
+        ] {
+            if let Some(count) = calls.get(dir).and_then(|r| r.get("count")) {
+                if !std::mem::replace(&mut hdr, true) {
+                    out.push_str("\n### Available relation categories\n\n");
+                }
+                out.push_str(&format!("- {title}: {}\n", scalar_text(count)));
+                render_graph_items(out, calls[dir].get("preview"), role);
+            }
+        }
+    }
+    render_inspect_invariants(out, &value["governing_invariants"]);
+    render_inspect_docs_and_source(out, value);
+}
+
+fn render_inspect_container(out: &mut String, node: &Value, summary: &Value) {
     if let Some(c) = text_field(node, "container") {
         out.push_str(&format!("- Container: `{}`\n", escape_text(c)));
     } else if let Some(c) = summary.get("container").filter(|v| !v.is_null()) {
@@ -339,23 +363,6 @@ fn render_inspect(out: &mut String, value: &Value) {
             )),
         }
     }
-    if let Some(calls) = summary.get("calls").and_then(Value::as_object) {
-        let mut hdr = false;
-        for (dir, title, role) in [
-            ("inbound", "Callers", "caller"),
-            ("outbound", "Calls", "callee"),
-        ] {
-            if let Some(count) = calls.get(dir).and_then(|r| r.get("count")) {
-                if !std::mem::replace(&mut hdr, true) {
-                    out.push_str("\n### Available relation categories\n\n");
-                }
-                out.push_str(&format!("- {title}: {}\n", scalar_text(count)));
-                render_graph_items(out, calls[dir].get("preview"), role);
-            }
-        }
-    }
-    render_inspect_invariants(out, &value["governing_invariants"]);
-    render_inspect_docs_and_source(out, value);
 }
 
 fn render_search(out: &mut String, value: &Value) {
@@ -485,35 +492,8 @@ fn render_search_item(out: &mut String, item: &Value, path: &str, index: usize) 
         details.push(format!("match: `{}`", code_span(&compact_inline(s, 120))));
     }
     let pulse = &item["graph_pulse"];
-    if !pulse.is_null() {
-        let mut p_parts = Vec::new();
-        for (k, desc) in [("callers", "callers"), ("implementations", "impls")] {
-            if let Some(n) = pulse.get(k) {
-                if let Some(c) = u64_field(n, "count").filter(|&c| c > 0) {
-                    p_parts.push(format!("{c} {desc}"));
-                } else if text_field(n, "availability") == Some("unavailable") {
-                    p_parts.push(format!("{desc}: unavailable"));
-                }
-            }
-        }
-        if let Some(tests) = pulse.get("covering_tests") {
-            let total = u64_field(tests, "total").unwrap_or(0);
-            match text_field(tests, "discovery_method") {
-                Some("graph") if total > 0 => p_parts.push(if full {
-                    format!("verified covering tests: {total}")
-                } else {
-                    format!("{total} tests")
-                }),
-                Some(m) if total > 0 => p_parts.push(format!("tests: {m}")),
-                None if text_field(tests, "availability") == Some("unavailable") => {
-                    p_parts.push("tests: unavailable".to_owned())
-                }
-                _ => {}
-            }
-        }
-        if !p_parts.is_empty() {
-            details.push(format!("pulse: {}", p_parts.join(", ")));
-        }
+    if let Some(summary) = format_search_graph_pulse(pulse, full) {
+        details.push(summary);
     }
     if !details.is_empty() {
         out.push_str(&format!("   {}\n", details.join(" | ")));
@@ -525,6 +505,38 @@ fn render_search_item(out: &mut String, item: &Value, path: &str, index: usize) 
     if let Some(source) = text_field(item, "source") {
         append_fenced_block(out, "text", source, 0);
     }
+}
+
+fn format_search_graph_pulse(pulse: &Value, full: bool) -> Option<String> {
+    if pulse.is_null() {
+        return None;
+    }
+    let mut p_parts = Vec::new();
+    for (k, desc) in [("callers", "callers"), ("implementations", "impls")] {
+        if let Some(n) = pulse.get(k) {
+            if let Some(c) = u64_field(n, "count").filter(|&c| c > 0) {
+                p_parts.push(format!("{c} {desc}"));
+            } else if text_field(n, "availability") == Some("unavailable") {
+                p_parts.push(format!("{desc}: unavailable"));
+            }
+        }
+    }
+    if let Some(tests) = pulse.get("covering_tests") {
+        let total = u64_field(tests, "total").unwrap_or(0);
+        match text_field(tests, "discovery_method") {
+            Some("graph") if total > 0 => p_parts.push(if full {
+                format!("verified covering tests: {total}")
+            } else {
+                format!("{total} tests")
+            }),
+            Some(m) if total > 0 => p_parts.push(format!("tests: {m}")),
+            None if text_field(tests, "availability") == Some("unavailable") => {
+                p_parts.push("tests: unavailable".to_owned())
+            }
+            _ => {}
+        }
+    }
+    (!p_parts.is_empty()).then(|| format!("pulse: {}", p_parts.join(", ")))
 }
 
 fn render_graph_items(out: &mut String, items: Option<&Value>, role: &str) {
@@ -583,31 +595,7 @@ fn render_ast_matches(out: &mut String, value: &Value) {
         out.push_str("No AST matches were returned for the bounded search.\n");
     }
     for m in matches {
-        out.push_str("- Match");
-        if let Some(path) = text_field(m, "path") {
-            let lbl = match (u64_field(m, "line"), u64_field(m, "end_line")) {
-                (Some(l), Some(e)) if e != l => format!("{path}#L{l}-L{e}"),
-                (Some(l), _) => format!("{path}#L{l}"),
-                _ => path.to_owned(),
-            };
-            match text_field(m, "uri") {
-                Some(u) => out.push_str(&format!(" in [{}]({u})", escape_text(&lbl))),
-                None => out.push_str(&format!(" in `{}`", escape_text(&lbl))),
-            }
-        }
-        out.push('\n');
-        if let Some(snippet) = text_field(m, "snippet").or_else(|| text_field(m, "text")) {
-            out.push_str("  - Matched syntax:\n\n");
-            append_fenced_block(out, "text", snippet, 0);
-        }
-        for k in ["captures", "enclosing"] {
-            if let Some(f) = m.get(k) {
-                out.push_str(&format!(
-                    "  - {k}: `{}`\n",
-                    f.as_str().map(code_span).unwrap_or_else(|| f.to_string())
-                ));
-            }
-        }
+        render_ast_match_item(out, m);
     }
     if total_unavail {
         out.push_str("\n- Total: unavailable for this bounded search.\n");
@@ -621,6 +609,34 @@ fn render_ast_matches(out: &mut String, value: &Value) {
     }
     if let Some(t) = value.get("truncated") {
         out.push_str(&format!("\n- Search truncated: {}\n", scalar_text(t)));
+    }
+}
+
+fn render_ast_match_item(out: &mut String, m: &Value) {
+    out.push_str("- Match");
+    if let Some(path) = text_field(m, "path") {
+        let lbl = match (u64_field(m, "line"), u64_field(m, "end_line")) {
+            (Some(l), Some(e)) if e != l => format!("{path}#L{l}-L{e}"),
+            (Some(l), _) => format!("{path}#L{l}"),
+            _ => path.to_owned(),
+        };
+        match text_field(m, "uri") {
+            Some(u) => out.push_str(&format!(" in [{}]({u})", escape_text(&lbl))),
+            None => out.push_str(&format!(" in `{}`", escape_text(&lbl))),
+        }
+    }
+    out.push('\n');
+    if let Some(snippet) = text_field(m, "snippet").or_else(|| text_field(m, "text")) {
+        out.push_str("  - Matched syntax:\n\n");
+        append_fenced_block(out, "text", snippet, 0);
+    }
+    for k in ["captures", "enclosing"] {
+        if let Some(f) = m.get(k) {
+            out.push_str(&format!(
+                "  - {k}: `{}`\n",
+                f.as_str().map(code_span).unwrap_or_else(|| f.to_string())
+            ));
+        }
     }
 }
 

@@ -22,6 +22,93 @@ fn typed_call_hint(value: crate::semantic::ValueExpr, member: String) -> Option<
         .then_some(ReceiverHint::TypedCallResult { value, member })
 }
 
+fn string_literal_receiver_hint(
+    receiver: Node<'_>,
+    member: Node<'_>,
+    source: &str,
+) -> Option<ReceiverHint> {
+    let start = receiver.named_child(0)?;
+    if start.kind() != "string_start" {
+        return None;
+    }
+    let prefix = text(start, source).split(['\'', '"']).next()?;
+    if prefix
+        .bytes()
+        .any(|byte| matches!(byte, b'b' | b'B' | b'f' | b'F'))
+    {
+        return None;
+    }
+    Some(ReceiverHint::StringLiteral {
+        member: text(member, source).to_owned(),
+    })
+}
+
+fn call_receiver_hint(receiver: Node<'_>, member: Node<'_>, source: &str) -> Option<ReceiverHint> {
+    let callee = receiver.child_by_field_name("function")?;
+    let is_super = callee.kind() == "identifier" && text(callee, source) == "super";
+    if !is_super {
+        if let Some(hint) = typed_call_hint(
+            super::value_flow::call_value_depth(receiver, source, 0),
+            text(member, source).to_owned(),
+        ) {
+            return Some(hint);
+        }
+    }
+    if callee.kind() == "call" {
+        let inner = callee.child_by_field_name("function")?;
+        let arguments = callee.child_by_field_name("arguments")?;
+        if !static_callee(inner) || arguments.named_child_count() != 0 {
+            return None;
+        }
+        return Some(ReceiverHint::CallResult {
+            callee: bounded_expression(&format!("{}()", text(inner, source))),
+            member: text(member, source).to_owned(),
+        });
+    }
+    if !static_callee(callee) {
+        return None;
+    }
+    if is_super {
+        let arguments = receiver.child_by_field_name("arguments")?;
+        (arguments.named_child_count() == 0).then(|| ReceiverHint::Super {
+            member: text(member, source).to_owned(),
+        })
+    } else {
+        Some(ReceiverHint::CallResult {
+            callee: bounded_expression(text(callee, source)),
+            member: text(member, source).to_owned(),
+        })
+    }
+}
+
+fn attribute_receiver_hint(
+    receiver: Node<'_>,
+    member: Node<'_>,
+    source: &str,
+) -> Option<ReceiverHint> {
+    let mut parts = vec![text(member, source)];
+    let mut cur = receiver;
+    while cur.kind() == "attribute" {
+        if parts.len() >= MAX_VALUE_FLOW_TYPE_DEPTH {
+            return None;
+        }
+        let attr = cur
+            .child_by_field_name("attribute")
+            .filter(|n| n.kind() == "identifier")?;
+        parts.push(text(attr, source));
+        cur = cur.child_by_field_name("object")?;
+    }
+    let value = match cur.kind() {
+        "call" => super::value_flow::call_value_depth(cur, source, 0),
+        "binary_operator" | "subscript" | "parenthesized_expression" => {
+            super::value_flow::value_depth(cur, source, 0)
+        }
+        _ => return None,
+    };
+    parts.reverse();
+    typed_call_hint(value, parts.join("."))
+}
+
 pub(super) fn receiver_hint(call: Node<'_>, source: &str) -> Option<ReceiverHint> {
     let function = call.child_by_field_name("function")?;
     if function.kind() != "attribute" {
@@ -33,84 +120,9 @@ pub(super) fn receiver_hint(call: Node<'_>, source: &str) -> Option<ReceiverHint
     }
     let receiver = function.child_by_field_name("object")?;
     match receiver.kind() {
-        "string" => {
-            let start = receiver.named_child(0)?;
-            if start.kind() != "string_start" {
-                return None;
-            }
-            let prefix = text(start, source).split(['\'', '"']).next()?;
-            if prefix
-                .bytes()
-                .any(|byte| matches!(byte, b'b' | b'B' | b'f' | b'F'))
-            {
-                return None;
-            }
-            Some(ReceiverHint::StringLiteral {
-                member: text(member, source).to_owned(),
-            })
-        }
-        "call" => {
-            let callee = receiver.child_by_field_name("function")?;
-            if !(callee.kind() == "identifier" && text(callee, source) == "super") {
-                if let Some(hint) = typed_call_hint(
-                    super::value_flow::call_value_depth(receiver, source, 0),
-                    text(member, source).to_owned(),
-                ) {
-                    return Some(hint);
-                }
-            }
-            if callee.kind() == "call" {
-                let inner = callee.child_by_field_name("function")?;
-                let arguments = callee.child_by_field_name("arguments")?;
-                if !static_callee(inner) || arguments.named_child_count() != 0 {
-                    return None;
-                }
-                return Some(ReceiverHint::CallResult {
-                    callee: bounded_expression(&format!("{}()", text(inner, source))),
-                    member: text(member, source).to_owned(),
-                });
-            }
-            if !static_callee(callee) {
-                return None;
-            }
-            if callee.kind() == "identifier" && text(callee, source) == "super" {
-                let arguments = receiver.child_by_field_name("arguments")?;
-                if arguments.named_child_count() != 0 {
-                    return None;
-                }
-                Some(ReceiverHint::Super {
-                    member: text(member, source).to_owned(),
-                })
-            } else {
-                Some(ReceiverHint::CallResult {
-                    callee: bounded_expression(text(callee, source)),
-                    member: text(member, source).to_owned(),
-                })
-            }
-        }
-        "attribute" => {
-            let mut parts = vec![text(member, source)];
-            let mut cur = receiver;
-            while cur.kind() == "attribute" {
-                if parts.len() >= MAX_VALUE_FLOW_TYPE_DEPTH {
-                    return None;
-                }
-                let attr = cur
-                    .child_by_field_name("attribute")
-                    .filter(|n| n.kind() == "identifier")?;
-                parts.push(text(attr, source));
-                cur = cur.child_by_field_name("object")?;
-            }
-            let value = match cur.kind() {
-                "call" => super::value_flow::call_value_depth(cur, source, 0),
-                "binary_operator" | "subscript" | "parenthesized_expression" => {
-                    super::value_flow::value_depth(cur, source, 0)
-                }
-                _ => return None,
-            };
-            parts.reverse();
-            typed_call_hint(value, parts.join("."))
-        }
+        "string" => string_literal_receiver_hint(receiver, member, source),
+        "call" => call_receiver_hint(receiver, member, source),
+        "attribute" => attribute_receiver_hint(receiver, member, source),
         "binary_operator" | "subscript" | "parenthesized_expression" => {
             let value = super::value_flow::value_depth(receiver, source, 0);
             typed_call_hint(value, text(member, source).to_owned())

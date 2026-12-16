@@ -131,6 +131,41 @@ impl<'a> SubmitPreflight<'a> {
     }
 }
 
+fn has_committed_archive_recovery(pf: &SubmitPreflight<'_>) -> Result<bool, AcddError> {
+    let SubmitPreflight {
+        config,
+        snapshot,
+        node,
+        machine_gate,
+        ref target_worktree,
+        ..
+    } = *pf;
+    if !machine_gate.save.archive()
+        || snapshot.run.is_ephemeral
+        || machine_gate.save.post_action() != SaveAction::Commit
+    {
+        return Ok(false);
+    }
+    let Some(ref spec_rel) = snapshot.run.spec_path else {
+        return Ok(false);
+    };
+    let archive_rel =
+        compute_archive_relpath(config, snapshot.run.collection.as_deref(), spec_rel)?;
+    if !checked_child(target_worktree, Path::new(&archive_rel)).is_ok_and(|p| p.is_file()) {
+        return Ok(false);
+    }
+    let trailer_needle = format!(
+        "{CLAIM_TRAILER_KEY}: {}/{}/{}",
+        snapshot.run.run_id, node.node_id, node.claim_revision
+    );
+    Ok(find_claim_commit_in_range(
+        target_worktree,
+        snapshot.run.target_base_commit.as_ref(),
+        &trailer_needle,
+    )?
+    .is_some())
+}
+
 pub(super) fn inspect_submit_preflight<'a>(
     config: &'a StateEngineConfig,
     backend: &'a dyn StateBackend,
@@ -165,37 +200,15 @@ pub(super) fn inspect_submit_preflight<'a>(
         (cursor, node),
         req.worktree.as_deref(),
     )?;
+    if has_committed_archive_recovery(&pf)? {
+        return Ok(None);
+    }
+
     let SubmitPreflight {
         snapshot,
         machine_gate,
-        ref target_worktree,
         ..
     } = pf;
-
-    if machine_gate.save.archive()
-        && !snapshot.run.is_ephemeral
-        && machine_gate.save.post_action() == SaveAction::Commit
-    {
-        if let Some(ref spec_rel) = snapshot.run.spec_path {
-            let archive_rel =
-                compute_archive_relpath(config, snapshot.run.collection.as_deref(), spec_rel)?;
-            let trailer_needle = format!(
-                "{CLAIM_TRAILER_KEY}: {}/{}/{}",
-                snapshot.run.run_id, node.node_id, node.claim_revision
-            );
-            if checked_child(target_worktree, Path::new(&archive_rel)).is_ok_and(|p| p.is_file())
-                && find_claim_commit_in_range(
-                    target_worktree,
-                    snapshot.run.target_base_commit.as_ref(),
-                    &trailer_needle,
-                )?
-                .is_some()
-            {
-                return Ok(None);
-            }
-        }
-    }
-
     let needs_trace = matches!(
         machine_gate.proof,
         MachineProofKind::Command | MachineProofKind::Call

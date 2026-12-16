@@ -72,6 +72,88 @@ fn format_roots_response(
     })
 }
 
+fn analyze_global_entrypoints(
+    conn: &Connection,
+    calls_kind: &str,
+    options: &QueryOptions,
+    generation: &str,
+    budget: &QueryBudget<'_>,
+) -> Result<Value> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT DISTINCT e.dst_hash,s.details FROM edges e \
+         JOIN nodes s ON s.node_hash=e.src_hash \
+         WHERE e.kind='{calls_kind}' AND e.src_hash!=e.dst_hash AND s.is_test=0 AND s.generated=0"
+    ))?;
+    let mut called_targets = HashSet::new();
+    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        budget.check()?;
+        let (dst, sd) = row?;
+        if !is_non_prod_raw(&sd) {
+            called_targets.insert(dst);
+        }
+    }
+    let sql = format!(
+        "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id \
+         WHERE n.is_test=0 AND n.generated=0 AND (\
+           (json_extract(n.details,'$.{ep}') IS NOT NULL AND json_extract(n.details,'$.{ep}')<>'test') \
+           OR json_extract(n.details,'$.{pk}')=1)",
+        ep = NodeDetailKey::ENTRYPOINT,
+        pk = NodeDetailKey::IS_PUBLIC,
+    );
+    let roots = load_nodes(conn, &sql, &[], None, true, budget)?
+        .into_iter()
+        .filter_map(|node| {
+            let (is_explicit, category) =
+                classify_root(&node, !called_targets.contains(&node.hash))?;
+            let id = node.id.clone();
+            Some((node, is_explicit, category, vec![id], Vec::new()))
+        })
+        .collect();
+    Ok(format_roots_response(json!(""), roots, options, generation))
+}
+
+type EntrypointPaths = HashMap<i64, (Vec<i64>, Vec<String>)>;
+
+fn collect_next_entrypoint_paths(
+    conn: &Connection,
+    frontier: &[i64],
+    calls_kind: &str,
+    paths: &BTreeMap<i64, (Vec<i64>, Vec<String>)>,
+    has_verified_caller: &mut HashSet<i64>,
+    budget: &QueryBudget<'_>,
+) -> Result<EntrypointPaths> {
+    let mut next_paths: HashMap<i64, (Vec<i64>, Vec<String>)> = HashMap::new();
+    for edge in fetch_frontier_edges(conn, frontier, true, true, budget)? {
+        if edge.src == edge.dst {
+            continue;
+        }
+        if edge.kind == calls_kind {
+            has_verified_caller.insert(edge.dst);
+        }
+        if paths.contains_key(&edge.src) {
+            continue;
+        }
+        let Some((tail_n, tail_e)) = paths.get(&edge.dst) else {
+            continue;
+        };
+        let cn: Vec<i64> = std::iter::once(edge.src)
+            .chain(tail_n.iter().copied())
+            .collect();
+        let ce: Vec<String> = std::iter::once(edge.kind)
+            .chain(tail_e.iter().cloned())
+            .collect();
+        next_paths
+            .entry(edge.src)
+            .and_modify(|e| {
+                if (&cn, &ce) < (&e.0, &e.1) {
+                    *e = (cn.clone(), ce.clone());
+                }
+            })
+            .or_insert((cn, ce));
+    }
+    Ok(next_paths)
+}
+
 pub(super) fn analyze_entrypoints(
     conn: &Connection,
     target: &str,
@@ -83,42 +165,7 @@ pub(super) fn analyze_entrypoints(
     let calls_kind = EdgeKind::Calls.as_str();
 
     if target.trim().is_empty() {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT DISTINCT e.dst_hash,s.details FROM edges e \
-         JOIN nodes s ON s.node_hash=e.src_hash \
-         WHERE e.kind='{calls_kind}' AND e.src_hash!=e.dst_hash AND s.is_test=0 AND s.generated=0"
-        ))?;
-        let mut called_targets = HashSet::new();
-        for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-            budget.check()?;
-            let (dst, sd) = row?;
-            if !is_non_prod_raw(&sd) {
-                called_targets.insert(dst);
-            }
-        }
-        let sql = format!(
-            "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id \
-             WHERE n.is_test=0 AND n.generated=0 AND (\
-               (json_extract(n.details,'$.{ep}') IS NOT NULL AND json_extract(n.details,'$.{ep}')<>'test') \
-               OR json_extract(n.details,'$.{pk}')=1)",
-            ep = NodeDetailKey::ENTRYPOINT,
-            pk = NodeDetailKey::IS_PUBLIC,
-        );
-        let roots = load_nodes(conn, &sql, &[], None, true, budget)?
-            .into_iter()
-            .filter_map(|node| {
-                let (is_explicit, category) =
-                    classify_root(&node, !called_targets.contains(&node.hash))?;
-                let id = node.id.clone();
-                Some((node, is_explicit, category, vec![id], Vec::new()))
-            })
-            .collect();
-        return Ok(format_roots_response(
-            json!(""),
-            roots,
-            options,
-            &generation,
-        ));
+        return analyze_global_entrypoints(conn, calls_kind, options, &generation, budget);
     }
 
     let selected = select_detail_with_path(conn, target, None, options.detail)?;
@@ -137,35 +184,14 @@ pub(super) fn analyze_entrypoints(
             break;
         }
         expanded.extend(frontier.iter().copied());
-        let mut next_paths: HashMap<i64, (Vec<i64>, Vec<String>)> = HashMap::new();
-        for edge in fetch_frontier_edges(conn, &frontier, true, true, budget)? {
-            if edge.src == edge.dst {
-                continue;
-            }
-            if edge.kind == calls_kind {
-                has_verified_caller.insert(edge.dst);
-            }
-            if paths.contains_key(&edge.src) {
-                continue;
-            }
-            let Some((tail_n, tail_e)) = paths.get(&edge.dst) else {
-                continue;
-            };
-            let cn: Vec<i64> = std::iter::once(edge.src)
-                .chain(tail_n.iter().copied())
-                .collect();
-            let ce: Vec<String> = std::iter::once(edge.kind)
-                .chain(tail_e.iter().cloned())
-                .collect();
-            next_paths
-                .entry(edge.src)
-                .and_modify(|e| {
-                    if (&cn, &ce) < (&e.0, &e.1) {
-                        *e = (cn.clone(), ce.clone());
-                    }
-                })
-                .or_insert((cn, ce));
-        }
+        let next_paths = collect_next_entrypoint_paths(
+            conn,
+            &frontier,
+            calls_kind,
+            &paths,
+            &mut has_verified_caller,
+            budget,
+        )?;
         if depth == MAX_ENTRYPOINT_DEPTH && !next_paths.is_empty() {
             bail!(
                 "reverse entrypoint walk exceeds depth budget ({MAX_ENTRYPOINT_DEPTH}); select a narrower symbol"

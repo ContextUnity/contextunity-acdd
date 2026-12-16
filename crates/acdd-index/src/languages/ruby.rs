@@ -213,33 +213,33 @@ impl LanguageProfile for Ruby {
         bindings
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if ctx.node.kind() == "call" && ctx.node.child_by_field_name("receiver").is_none() {
-            let method = field(ctx.node, ctx.source, "method");
-            if matches!(method, Some("require" | "require_relative" | "load")) {
-                let value = ctx
-                    .node
-                    .child_by_field_name("arguments")
-                    .and_then(|n| n.named_child(0));
-                let raw = value.map_or_else(|| text(ctx.node, ctx.source), |n| text(n, ctx.source));
-                let literal = value
-                    .is_some_and(|n| n.kind() == "string" && !text(n, ctx.source).contains("#{"));
-                let path = raw.trim_matches(['\'', '"']);
-                let module = if literal {
-                    if method == Some("require_relative") {
-                        if path.starts_with("./") || path.starts_with("../") {
-                            path.to_owned()
-                        } else {
-                            format!("./{path}")
-                        }
-                    } else {
-                        path.to_owned()
-                    }
-                } else {
-                    raw.into()
-                };
-                syntax::import(ctx, facts, &module, Some("*".to_owned()));
-            }
+        if ctx.node.kind() != "call" || ctx.node.child_by_field_name("receiver").is_some() {
+            return;
         }
+        let Some(method @ ("require" | "require_relative" | "load")) =
+            field(ctx.node, ctx.source, "method")
+        else {
+            return;
+        };
+        let value = ctx
+            .node
+            .child_by_field_name("arguments")
+            .and_then(|n| n.named_child(0));
+        let raw = value.map_or_else(|| text(ctx.node, ctx.source), |n| text(n, ctx.source));
+        let literal =
+            value.is_some_and(|n| n.kind() == "string" && !text(n, ctx.source).contains("#{"));
+        let path = raw.trim_matches(['\'', '"']);
+        let module = if !literal {
+            raw.into()
+        } else if method == "require_relative"
+            && !path.starts_with("./")
+            && !path.starts_with("../")
+        {
+            format!("./{path}")
+        } else {
+            path.to_owned()
+        };
+        syntax::import(ctx, facts, &module, Some("*".to_owned()));
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if ctx.node.kind() == "call" {

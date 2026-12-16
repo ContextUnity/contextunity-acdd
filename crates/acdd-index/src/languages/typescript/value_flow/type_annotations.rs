@@ -106,10 +106,7 @@ fn parse_jsdoc_braced_type(rest: &str) -> Option<(Option<&str>, TypeExpr, &str)>
     Some((valid, expr, tail))
 }
 
-pub(in super::super) fn jsdoc(
-    node: Syntax<'_>,
-    source: &str,
-) -> (BTreeMap<String, String>, Option<TypeExpr>, Option<TypeExpr>) {
+fn leading_jsdoc_comment<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     let mut anchor = node;
     while let Some(parent) = anchor.parent().filter(|parent| {
         matches!(
@@ -122,16 +119,20 @@ pub(in super::super) fn jsdoc(
     }) {
         anchor = parent;
     }
-    let Some(comment) = anchor
+    let comment = anchor
         .prev_named_sibling()
-        .filter(|comment| comment.kind() == "comment")
-    else {
+        .filter(|comment| comment.kind() == "comment")?;
+    let comment = text(comment, source);
+    (comment.starts_with("/**") && comment.len() <= 8192).then_some(comment)
+}
+
+pub(in super::super) fn jsdoc(
+    node: Syntax<'_>,
+    source: &str,
+) -> (BTreeMap<String, String>, Option<TypeExpr>, Option<TypeExpr>) {
+    let Some(comment) = leading_jsdoc_comment(node, source) else {
         return (BTreeMap::new(), None, None);
     };
-    let comment = text(comment, source);
-    if !comment.starts_with("/**") || comment.len() > 8192 {
-        return (BTreeMap::new(), None, None);
-    }
     let mut parameters = BTreeMap::new();
     let mut duplicates = HashSet::new();
     let (mut returned, mut declared) = (None, None);

@@ -259,12 +259,10 @@ pub(super) fn find_external_callers(
     if let Some(reader) = reader {
         let mut indexed =
             find_external_callers_in_index(worktree, reader, symbols, admitted_scope, policy)?;
-        for sym in symbols {
+        results.extend(symbols.iter().filter_map(|sym| {
             let key = external_caller_target_key(sym);
-            if let Some(callers) = indexed.remove(&key) {
-                results.insert(key, callers);
-            }
-        }
+            indexed.remove(&key).map(|callers| (key, callers))
+        }));
     }
 
     let missing: Vec<&Node> = symbols
@@ -279,8 +277,44 @@ pub(super) fn find_external_callers(
         return Ok(results);
     }
 
-    // Fallback when code_db is absent or refreshed past a deleted target symbol: consult `baseline`
-    // and live external files on disk in batched git-grep passes.
+    let candidate_paths =
+        collect_git_grep_candidate_paths(worktree, baseline, &missing, admitted_scope, policy);
+
+    let mut overlay = LiveSourceOverlay::new(worktree, adapter);
+    for path in candidate_paths {
+        let Some(facts) = overlay.load(&path) else {
+            // A baseline-matched candidate that still exists but cannot be verified (sensitive,
+            // oversized, unparsable) is an unverified caller, not a removed one.
+            if languages::for_path(Path::new(&path)).is_some() && live_path_exists(worktree, &path)
+            {
+                for sym in &missing {
+                    results
+                        .entry(external_caller_target_key(sym))
+                        .or_default()
+                        .insert(format!("{path} (live source unverifiable)"));
+                }
+            }
+            continue;
+        };
+        for sym in &missing {
+            if facts_reference_symbol(facts, sym) {
+                results
+                    .entry(external_caller_target_key(sym))
+                    .or_default()
+                    .insert(path.clone());
+            }
+        }
+    }
+    Ok(results)
+}
+
+fn collect_git_grep_candidate_paths(
+    worktree: &Path,
+    baseline: &str,
+    missing: &[&Node],
+    admitted_scope: &[String],
+    policy: &WorkspacePathPolicy,
+) -> BTreeSet<String> {
     let case_insensitive = missing.iter().any(|sym| sym.kind == NodeKind::Table);
     let names: Vec<&str> = missing
         .iter()
@@ -316,31 +350,5 @@ pub(super) fn find_external_callers(
             }
         }
     }
-
-    let mut overlay = LiveSourceOverlay::new(worktree, adapter);
-    for path in candidate_paths {
-        let Some(facts) = overlay.load(&path) else {
-            // A baseline-matched candidate that still exists but cannot be verified (sensitive,
-            // oversized, unparsable) is an unverified caller, not a removed one.
-            if languages::for_path(Path::new(&path)).is_some() && live_path_exists(worktree, &path)
-            {
-                for sym in &missing {
-                    results
-                        .entry(external_caller_target_key(sym))
-                        .or_default()
-                        .insert(format!("{path} (live source unverifiable)"));
-                }
-            }
-            continue;
-        };
-        for sym in &missing {
-            if facts_reference_symbol(facts, sym) {
-                results
-                    .entry(external_caller_target_key(sym))
-                    .or_default()
-                    .insert(path.clone());
-            }
-        }
-    }
-    Ok(results)
+    candidate_paths
 }

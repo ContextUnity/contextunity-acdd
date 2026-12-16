@@ -10,6 +10,122 @@ use crate::machine::inputs::{SubmitEvaluation, SubmitInput};
 use crate::types::{ClaimOutcome, ClaimOutcomePatch, NodeStatus, TransitionPlan};
 use acdd_core::errors::{AcddError, ErrorCode};
 
+fn validate_rejection_findings(
+    findings: &crate::types::RejectionFindings,
+) -> Result<(), AcddError> {
+    if findings.summary.trim().is_empty() || findings.items.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "rejection findings must include a non-empty summary and at least one finding item",
+        ));
+    }
+    for (idx, item) in findings.items.iter().enumerate() {
+        if item.message.trim().is_empty() || item.remediation.trim().is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "rejection finding item [{idx}] must include non-empty message and remediation"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn evaluate_parallel_reject(
+    ctx: EvalCtx<'_>,
+    attempt: Attempt<'_>,
+    (parent_node, parent_gate): (
+        &crate::types::GateNodeRecord,
+        &crate::machine::inputs::MachineGateDef,
+    ),
+    findings: &crate::types::RejectionFindings,
+    latest_trace_row_id: Option<i64>,
+) -> Result<SubmitEvaluation, AcddError> {
+    let EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        swarm_ctx,
+    } = ctx;
+    let Attempt {
+        node,
+        gate,
+        claim_revision,
+    } = attempt;
+    let child_reset_context = parent_gate
+        .fail
+        .as_ref()
+        .map(|r| (parent_node, r))
+        .or_else(|| gate.fail.as_ref().map(|r| (node, r)))
+        .map(|(anchor, routing)| {
+            resolve_fail_route(
+                snapshot,
+                profile,
+                anchor,
+                routing,
+                &findings.kind,
+                swarm_ctx,
+            )
+            .map(|res| res.reset_context)
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let mut watch_ids = vec![node.node_id.as_str(), parent_node.node_id.as_str()];
+    if super::parallel::has_in_progress_sibling_branch(
+        snapshot,
+        parent_node.node_id.as_str(),
+        &node.node_id,
+        &mut watch_ids,
+    ) {
+        let artifact = super::parallel::build_findings_artifact(
+            &snapshot.run.run_id,
+            &node.node_id,
+            claim_revision,
+            findings,
+            FindingsMeta {
+                reset_worker_context: child_reset_context,
+                barrier_pending: Some(true),
+                trace_row_id: latest_trace_row_id,
+                ..FindingsMeta::default()
+            },
+            &obs.now_utc,
+        )?;
+        let mut park_patch =
+            crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Pending, true);
+        park_patch.attempt = Some(node.attempt + 1);
+        let preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
+        return Ok(SubmitEvaluation::Apply(TransitionPlan {
+            preconditions,
+            bump_run_generation: true,
+            new_run_status: None,
+            new_root_cycle_count: None,
+            completed_at: None,
+            node_patches: vec![park_patch],
+            dependency_patches: Vec::new(),
+            claim_patches: vec![ClaimOutcomePatch {
+                node_id: node.node_id.clone(),
+                claim_revision,
+                outcome: ClaimOutcome::Rejected,
+                ended_at: obs.now_utc.clone(),
+            }],
+            new_artifacts: vec![artifact],
+            new_blackboard: Vec::new(),
+            blackboard_patches: Vec::new(),
+            new_subtasks: Vec::new(),
+            significant_transition: true,
+        }));
+    }
+    finalize_parallel_barrier_failure(
+        ctx,
+        (parent_node, parent_gate),
+        attempt,
+        ClaimOutcome::Rejected,
+        Some(findings),
+        &[],
+    )
+}
+
 pub(super) fn evaluate_reject(
     ctx: EvalCtx<'_>,
     attempt: Attempt<'_>,
@@ -36,23 +152,7 @@ pub(super) fn evaluate_reject(
             ),
         )
     })?;
-
-    if findings.summary.trim().is_empty() || findings.items.is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            "rejection findings must include a non-empty summary and at least one finding item",
-        ));
-    }
-    for (idx, item) in findings.items.iter().enumerate() {
-        if item.message.trim().is_empty() || item.remediation.trim().is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "rejection finding item [{idx}] must include non-empty message and remediation"
-                ),
-            ));
-        }
-    }
+    validate_rejection_findings(findings)?;
 
     if input.custom_evidence.is_some() {
         return Err(AcddError::new(
@@ -71,81 +171,8 @@ pub(super) fn evaluate_reject(
         .max_by_key(|t| t.trace_row_id.unwrap_or(0))
         .and_then(|t| t.trace_row_id);
 
-    if let Some((parent_node, parent_gate)) =
-        super::parallel::resolve_parallel_parent(snapshot, profile, node)
-    {
-        let child_reset_context = parent_gate
-            .fail
-            .as_ref()
-            .map(|r| (parent_node, r))
-            .or_else(|| gate.fail.as_ref().map(|r| (node, r)))
-            .map(|(anchor, routing)| {
-                resolve_fail_route(
-                    snapshot,
-                    profile,
-                    anchor,
-                    routing,
-                    &findings.kind,
-                    swarm_ctx,
-                )
-                .map(|res| res.reset_context)
-            })
-            .transpose()?
-            .unwrap_or(false);
-        let mut watch_ids = vec![node.node_id.as_str(), parent_node.node_id.as_str()];
-        let has_in_flight = super::parallel::has_in_progress_sibling_branch(
-            snapshot,
-            parent_node.node_id.as_str(),
-            &node.node_id,
-            &mut watch_ids,
-        );
-        if has_in_flight {
-            let artifact = super::parallel::build_findings_artifact(
-                &snapshot.run.run_id,
-                &node.node_id,
-                claim_revision,
-                findings,
-                FindingsMeta {
-                    reset_worker_context: child_reset_context,
-                    barrier_pending: Some(true),
-                    trace_row_id: latest_trace_row_id,
-                    ..FindingsMeta::default()
-                },
-                &obs.now_utc,
-            )?;
-            let mut park_patch =
-                crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Pending, true);
-            park_patch.attempt = Some(node.attempt + 1);
-            let preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
-            return Ok(SubmitEvaluation::Apply(TransitionPlan {
-                preconditions,
-                bump_run_generation: true,
-                new_run_status: None,
-                new_root_cycle_count: None,
-                completed_at: None,
-                node_patches: vec![park_patch],
-                dependency_patches: Vec::new(),
-                claim_patches: vec![ClaimOutcomePatch {
-                    node_id: node.node_id.clone(),
-                    claim_revision,
-                    outcome: ClaimOutcome::Rejected,
-                    ended_at: obs.now_utc.clone(),
-                }],
-                new_artifacts: vec![artifact],
-                new_blackboard: Vec::new(),
-                blackboard_patches: Vec::new(),
-                new_subtasks: Vec::new(),
-                significant_transition: true,
-            }));
-        }
-        return finalize_parallel_barrier_failure(
-            ctx,
-            (parent_node, parent_gate),
-            attempt,
-            ClaimOutcome::Rejected,
-            Some(findings),
-            &[],
-        );
+    if let Some(parent) = super::parallel::resolve_parallel_parent(snapshot, profile, node) {
+        return evaluate_parallel_reject(ctx, attempt, parent, findings, latest_trace_row_id);
     }
 
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();

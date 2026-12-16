@@ -36,7 +36,22 @@ pub(super) fn required_full_facts(
     affected: &BTreeSet<String>,
     catalog: &[(&str, &str)],
 ) -> BTreeSet<String> {
-    let mut requested = HashMap::<&str, HashSet<String>>::new();
+    let (requested, cross_workspace) = collect_requested_python_imports(facts, affected);
+    catalog
+        .iter()
+        .filter(|&&(path, language)| {
+            language == "python"
+                && matches_requested_python_module(path, &requested, &cross_workspace)
+        })
+        .map(|&(path, _)| path.to_owned())
+        .collect()
+}
+
+fn collect_requested_python_imports<'a>(
+    facts: &'a dyn crate::models::FactsLookup,
+    affected: &BTreeSet<String>,
+) -> (HashMap<&'a str, HashSet<String>>, HashSet<String>) {
+    let mut requested = HashMap::<&'a str, HashSet<String>>::new();
     let mut cross_workspace = HashSet::<String>::new();
     for (path, file) in facts.iter_facts() {
         let Some(module) = file.nodes.iter().find(|node| {
@@ -50,75 +65,88 @@ pub(super) fn required_full_facts(
             reference.kind == "imports"
                 && (affected.contains(path) || reference.source == module.id)
         }) {
-            if let Some(import) = reference
+            let Some(import) = reference
                 .module
                 .as_deref()
                 .and_then(|name| normalize_python_import(path, name))
-            {
-                let names = requested.entry(workspace).or_default();
-                if reference.expression != "*"
-                    && reference.module.as_deref() != Some(reference.expression.as_str())
-                {
-                    names.insert(format!("{}.{}", import.namespace, reference.expression));
-                }
-                if !import.relative && import.namespace.contains('.') {
-                    cross_workspace.insert(import.namespace.clone());
-                    if reference.expression != "*"
-                        && reference.module.as_deref() != Some(reference.expression.as_str())
-                    {
-                        cross_workspace
-                            .insert(format!("{}.{}", import.namespace, reference.expression));
-                    }
-                }
-                names.insert(import.namespace);
-            }
-        }
-        for export in module
-            .detail_entry(crate::models::details::NodeDetailKey::LAZY_EXPORTS)
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if let Some(import) = lazy_import_path(module, export)
-                .and_then(|name| normalize_python_import(path, &name))
-            {
-                if !import.relative
-                    && export["relative_to_module"].as_bool() != Some(true)
-                    && import.namespace.contains('.')
-                {
-                    cross_workspace.insert(import.namespace.clone());
-                }
-                requested
-                    .entry(workspace)
-                    .or_default()
-                    .insert(import.namespace);
-            }
-        }
-    }
-    catalog
-        .iter()
-        .filter_map(|(path, language)| {
-            if *language != "python" {
-                return None;
-            }
-            let (workspace, local_path) = languages::workspace_path(path);
-            let names = requested.get(workspace);
-            let matches = |name: &str| {
-                names.is_some_and(|names| names.contains(name)) || cross_workspace.contains(name)
+            else {
+                continue;
             };
-            let module_name = |p: &str| languages::module_stem(p).replace('/', ".");
-            let full_name = module_name(path);
-            let local_name = module_name(local_path);
-            let src_name = local_path
-                .split_once("/src/")
-                .map(|(_, path)| module_name(path))
-                .or_else(|| local_path.strip_prefix("src/").map(module_name));
-            (matches(&full_name)
-                || matches(&local_name)
-                || src_name.as_ref().is_some_and(|name| matches(name)))
-            .then(|| (*path).to_owned())
-        })
-        .collect()
+            let has_member = reference.expression != "*"
+                && reference.module.as_deref() != Some(reference.expression.as_str());
+            let names = requested.entry(workspace).or_default();
+            if has_member {
+                names.insert(format!("{}.{}", import.namespace, reference.expression));
+            }
+            if !import.relative && import.namespace.contains('.') {
+                cross_workspace.insert(import.namespace.clone());
+                if has_member {
+                    cross_workspace
+                        .insert(format!("{}.{}", import.namespace, reference.expression));
+                }
+            }
+            names.insert(import.namespace);
+        }
+        collect_python_lazy_export_imports(
+            path,
+            module,
+            workspace,
+            &mut requested,
+            &mut cross_workspace,
+        );
+    }
+    (requested, cross_workspace)
+}
+
+fn collect_python_lazy_export_imports<'a>(
+    path: &str,
+    module: &crate::models::Node,
+    workspace: &'a str,
+    requested: &mut HashMap<&'a str, HashSet<String>>,
+    cross_workspace: &mut HashSet<String>,
+) {
+    for export in module
+        .detail_entry(crate::models::details::NodeDetailKey::LAZY_EXPORTS)
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(import) =
+            lazy_import_path(module, export).and_then(|name| normalize_python_import(path, &name))
+        else {
+            continue;
+        };
+        if !import.relative
+            && export["relative_to_module"].as_bool() != Some(true)
+            && import.namespace.contains('.')
+        {
+            cross_workspace.insert(import.namespace.clone());
+        }
+        requested
+            .entry(workspace)
+            .or_default()
+            .insert(import.namespace);
+    }
+}
+
+fn matches_requested_python_module(
+    path: &str,
+    requested: &HashMap<&str, HashSet<String>>,
+    cross_workspace: &HashSet<String>,
+) -> bool {
+    let (workspace, local_path) = languages::workspace_path(path);
+    let names = requested.get(workspace);
+    let matches = |name: &str| {
+        names.is_some_and(|names| names.contains(name)) || cross_workspace.contains(name)
+    };
+    let module_name = |p: &str| languages::module_stem(p).replace('/', ".");
+    let src_name = local_path
+        .split_once("/src/")
+        .map(|(_, path)| module_name(path))
+        .or_else(|| local_path.strip_prefix("src/").map(module_name));
+    matches(&module_name(path))
+        || matches(&module_name(local_path))
+        || src_name.as_ref().is_some_and(|name| matches(name))
 }
 
 pub(super) fn resolve_export<'a>(
@@ -318,44 +346,11 @@ pub(super) fn package_exports<'a>(
             continue;
         };
         let path = module.path.as_str();
-        for reference in facts
-            .references
-            .iter()
-            .filter(|reference| reference.kind == "imports" && reference.source == module.id)
-        {
-            let (Some(alias), Some(import_path)) =
-                (reference.alias.as_deref(), reference.module.as_deref())
-            else {
-                continue;
-            };
-            if node_rebound(module, alias, interner, node_rebindings) {
-                insert_package_export(&mut exports, interner, path, alias, None);
-                continue;
-            }
-            if reference.expression == import_path
-                && import_path.contains('.')
-                && import_path.split('.').next() == Some(alias)
-            {
-                continue;
-            }
-            let member = (reference.module.as_deref() != Some(reference.expression.as_str()))
-                .then_some(reference.expression.as_str());
-            let (provider, member) =
-                import_provider(path, import_path, member, modules_by_namespace, by_module);
-            register_export(
-                &mut exports,
-                interner,
-                &mut pending,
-                &mut seen,
-                PythonExportBinding {
-                    owner: path,
-                    name: alias,
-                    provider,
-                    member,
-                },
-                by_module,
-            );
-        }
+        collect_python_import_exports(
+            (facts, module, path),
+            (&mut exports, interner, &mut pending, &mut seen),
+            (node_rebindings, modules_by_namespace, by_module),
+        );
         for export in module
             .detail_entry(crate::models::details::NodeDetailKey::EXPORTS)
             .as_array()
@@ -439,6 +434,64 @@ pub(super) fn package_exports<'a>(
         }
     }
     exports
+}
+
+type PythonPendingExports<'a> = Vec<(&'a str, &'a str, &'a Node, &'a str)>;
+
+type NamespaceModules<'a> = HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>;
+
+fn collect_python_import_exports<'a>(
+    (facts, module, path): (&'a Facts, &'a Node, &'a str),
+    (exports, interner, pending, seen): (
+        &mut PackageExports<'a>,
+        &mut LinkerInterner<'a>,
+        &mut PythonPendingExports<'a>,
+        &mut HashSet<(&'a str, &'a str)>,
+    ),
+    (node_rebindings, modules_by_namespace, by_module): (
+        &NodeBindingIndex,
+        &NamespaceModules<'a>,
+        &HashMap<&str, Vec<&'a Node>>,
+    ),
+) {
+    for reference in facts
+        .references
+        .iter()
+        .filter(|reference| reference.kind == "imports" && reference.source == module.id)
+    {
+        let (Some(alias), Some(import_path)) =
+            (reference.alias.as_deref(), reference.module.as_deref())
+        else {
+            continue;
+        };
+        if node_rebound(module, alias, interner, node_rebindings) {
+            insert_package_export(exports, interner, path, alias, None);
+            continue;
+        }
+        if reference.expression == import_path
+            && import_path.contains('.')
+            && import_path.split('.').next() == Some(alias)
+        {
+            continue;
+        }
+        let member = (reference.module.as_deref() != Some(reference.expression.as_str()))
+            .then_some(reference.expression.as_str());
+        let (provider, member) =
+            import_provider(path, import_path, member, modules_by_namespace, by_module);
+        register_export(
+            exports,
+            interner,
+            pending,
+            seen,
+            PythonExportBinding {
+                owner: path,
+                name: alias,
+                provider,
+                member,
+            },
+            by_module,
+        );
+    }
 }
 
 pub(super) fn prefer_runtime_module<'a>(modules: &mut Vec<&'a Node>) -> Option<&'a Node> {

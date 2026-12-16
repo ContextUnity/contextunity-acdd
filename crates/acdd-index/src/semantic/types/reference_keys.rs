@@ -6,6 +6,20 @@ use super::model::{
 use crate::models::details::NodeDetailKey;
 use crate::semantic::builtins::python_literal_type;
 
+fn visit_symbol_operand<'a>(value: &'a SymbolOperand, visit: &mut impl FnMut(&'a str)) {
+    match value {
+        SymbolOperand::Node { id } => visit(id),
+        SymbolOperand::Name { expression } => visit(expression),
+        SymbolOperand::Unknown => {}
+    }
+}
+
+fn visit_static_string_key<'a>(value: &'a StaticString, visit: &mut impl FnMut(&'a str)) {
+    if let StaticString::Literal { value } = value {
+        visit(value);
+    }
+}
+
 impl ValueFlowFacts {
     /// Performs reference keys.
     pub fn reference_keys<'a>(&'a self, mut visit: impl FnMut(&'a str)) {
@@ -106,24 +120,23 @@ impl ValueFlowFacts {
         {
             value_keys(value, &mut visit, 0);
         }
-        let mut operand = |value: &'a SymbolOperand| match value {
-            SymbolOperand::Node { id } => visit(id),
-            SymbolOperand::Name { expression } => visit(expression),
-            SymbolOperand::Unknown => {}
-        };
         for fact in self.symbol_attachments() {
-            operand(&fact.source);
-            operand(&fact.target);
+            visit_symbol_operand(&fact.source, &mut visit);
+            visit_symbol_operand(&fact.target, &mut visit);
         }
         for fact in self.named_bindings() {
             match &fact.role {
-                NamedBindingRole::Definition { target, .. } => operand(target),
+                NamedBindingRole::Definition { target, .. } => {
+                    visit_symbol_operand(target, &mut visit);
+                }
                 NamedBindingRole::RegistryDefinition { receiver, target } => {
-                    operand(receiver);
-                    operand(target);
+                    visit_symbol_operand(receiver, &mut visit);
+                    visit_symbol_operand(target, &mut visit);
                 }
                 NamedBindingRole::Reference => {}
             }
+            visit(&fact.domain);
+            visit_static_string_key(&fact.key, &mut visit);
         }
         for fact in self.factory_results() {
             visit(&fact.binding);
@@ -132,18 +145,9 @@ impl ValueFlowFacts {
                 visit(member.declaration_name());
             }
         }
-        for fact in self.named_bindings() {
-            visit(&fact.domain);
-            if let StaticString::Literal { value } = &fact.key {
-                visit(value);
-            }
-        }
         for fact in self.endpoint_requests() {
-            for value in [&fact.url, &fact.method] {
-                if let StaticString::Literal { value } = value {
-                    visit(value);
-                }
-            }
+            visit_static_string_key(&fact.url, &mut visit);
+            visit_static_string_key(&fact.method, &mut visit);
         }
     }
 

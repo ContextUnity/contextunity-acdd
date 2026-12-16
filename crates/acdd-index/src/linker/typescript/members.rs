@@ -373,21 +373,30 @@ fn inherited<'a>(
             if visiting.contains(base.id.as_str()) {
                 continue;
             }
-            for (key, methods) in inherited(base, own, parents, completed, visiting, depth + 1) {
-                if direct.contains_key(&key) {
-                    continue;
-                }
-                let candidates = result.entry(key).or_default();
-                for method in methods {
-                    if !candidates.iter().any(|node| node.id == method.id) {
-                        candidates.push(method);
-                    }
-                }
-                candidates.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-            }
+            let base_members = inherited(base, own, parents, completed, visiting, depth + 1);
+            merge_inherited_members(&direct, base_members, &mut result);
         }
     }
     visiting.remove(class.id.as_str());
     completed.insert(class.id.as_str(), result.clone());
     result
+}
+
+fn merge_inherited_members<'a>(
+    direct: &MemberMap<'a>,
+    base_members: MemberMap<'a>,
+    result: &mut MemberMap<'a>,
+) {
+    for (key, methods) in base_members {
+        if direct.contains_key(&key) {
+            continue;
+        }
+        let candidates = result.entry(key).or_default();
+        for method in methods {
+            if !candidates.iter().any(|node| node.id == method.id) {
+                candidates.push(method);
+            }
+        }
+        candidates.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    }
 }

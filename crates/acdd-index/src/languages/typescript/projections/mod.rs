@@ -422,6 +422,117 @@ pub(super) fn extract_projections(ctx: &SyntaxContext<'_, '_>, rules: &LanguageC
     }
 }
 
+fn factory_initializer_matches(
+    candidate: &ProjectionCandidate,
+    owner: &crate::models::Node,
+    store: &FlowStore,
+) -> bool {
+    let ProjectionPayload::Factory { binding, .. } = &candidate.payload else {
+        return true;
+    };
+    // Reject invalidated initializers before proving the API's lexical origin.
+    // Both checks borrow the same completed owner flow.
+    let Some((declaration, initializer)) = store
+        .get(owner)
+        .and_then(|flow| unique_initializer(flow, binding))
+    else {
+        return false;
+    };
+    declaration.position < candidate.position
+        && initializer.position > candidate.position
+        && matches!(&initializer.value, ValueExpr::Call { callee, .. } if callee == &candidate.callee)
+}
+
+fn resolve_projection_candidate(
+    candidate: ProjectionCandidate,
+    facts: &mut Facts,
+    store: &FlowStore,
+    file: &FileContext,
+    file_import_mask: u64,
+    output: &mut HashMap<String, ValueFlowFacts>,
+    static_calls: &mut Vec<(String, SourcePosition, String)>,
+) {
+    let Some(owner) = facts.nodes.iter().find(|node| node.id == candidate.owner) else {
+        return;
+    };
+    if matches!(
+        store.state(owner),
+        Some(crate::typed_facts::FlowState::Invalid(_))
+    ) {
+        return;
+    }
+    let Some(rule) = file.rules.syntax_rules.get(candidate.rule) else {
+        return;
+    };
+    if !factory_initializer_matches(&candidate, owner, store) {
+        return;
+    }
+    let api = match manifests::semantic::syntax_execution::syntax_rule_api(rule) {
+        Some(Ok(api)) => Some(api),
+        Some(Err(root)) => {
+            if !unshadowed(&lexical_scopes(owner, facts), root, facts) {
+                return;
+            }
+            if candidate.static_call {
+                static_calls.push((
+                    candidate.owner.clone(),
+                    candidate.position,
+                    candidate.callee.clone(),
+                ));
+            }
+            None
+        }
+        None => return,
+    };
+    if api.is_some_and(|api| {
+        !api_proven(
+            api,
+            &candidate.callee,
+            owner,
+            candidate.position,
+            facts,
+            store,
+            file_import_mask,
+        )
+    }) {
+        return;
+    }
+    let flow = output.entry(candidate.owner).or_default();
+    manifests::semantic::syntax_execution::bind_receiver_type(
+        rule,
+        candidate.position,
+        candidate.payload,
+        facts,
+        flow,
+    );
+}
+
+fn merge_projection_framework_facts(
+    store: &mut FlowStore,
+    output: HashMap<String, ValueFlowFacts>,
+) {
+    for (owner, extra) in output {
+        let mut flow = store.take(&owner).unwrap_or_default();
+        if let Some(extra) = extra.framework {
+            let mut extra = *extra;
+            extra.facts.retain(|fact| {
+                matches!(
+                    fact,
+                    crate::semantic::FrameworkFact::FactoryResult(_)
+                        | crate::semantic::FrameworkFact::NamedBinding(_)
+                )
+            });
+            if !extra.facts.is_empty() {
+                flow.framework
+                    .get_or_insert_with(Default::default)
+                    .facts
+                    .append(&mut extra.facts);
+            }
+        }
+        store.insert(owner, flow);
+    }
+}
+
 pub(super) fn finalize_projections(
     facts: &mut Facts,
     flows: Option<&mut FlowStore>,
@@ -443,71 +554,14 @@ pub(super) fn finalize_projections(
     let mut output = HashMap::<String, ValueFlowFacts>::new();
     let mut static_calls = Vec::new();
     for candidate in pending {
-        let Some(owner) = facts.nodes.iter().find(|node| node.id == candidate.owner) else {
-            continue;
-        };
-        if matches!(
-            store.state(owner),
-            Some(crate::typed_facts::FlowState::Invalid(_))
-        ) {
-            continue;
-        }
-        let Some(rule) = file.rules.syntax_rules.get(candidate.rule) else {
-            continue;
-        };
-        if let ProjectionPayload::Factory { binding, .. } = &candidate.payload {
-            // Reject invalidated initializers before proving the API's lexical origin.
-            // Both checks borrow the same completed owner flow.
-            let Some((declaration, initializer)) = store
-                .get(owner)
-                .and_then(|flow| unique_initializer(flow, binding))
-            else {
-                continue;
-            };
-            if declaration.position >= candidate.position
-                || initializer.position <= candidate.position
-                || !matches!(&initializer.value, ValueExpr::Call { callee, .. } if callee == &candidate.callee)
-            {
-                continue;
-            }
-        }
-        let api = match manifests::semantic::syntax_execution::syntax_rule_api(rule) {
-            Some(Ok(api)) => Some(api),
-            Some(Err(root)) => {
-                if !unshadowed(&lexical_scopes(owner, facts), root, facts) {
-                    continue;
-                }
-                if candidate.static_call {
-                    static_calls.push((
-                        candidate.owner.clone(),
-                        candidate.position,
-                        candidate.callee.clone(),
-                    ));
-                }
-                None
-            }
-            None => continue,
-        };
-        if api.is_some_and(|api| {
-            !api_proven(
-                api,
-                &candidate.callee,
-                owner,
-                candidate.position,
-                facts,
-                store,
-                file_import_mask,
-            )
-        }) {
-            continue;
-        }
-        let flow = output.entry(candidate.owner).or_default();
-        manifests::semantic::syntax_execution::bind_receiver_type(
-            rule,
-            candidate.position,
-            candidate.payload,
+        resolve_projection_candidate(
+            candidate,
             facts,
-            flow,
+            store,
+            file,
+            file_import_mask,
+            &mut output,
+            &mut static_calls,
         );
     }
     for (source, position, callee) in static_calls {
@@ -515,26 +569,7 @@ pub(super) fn finalize_projections(
     }
     let typed = flows.is_some();
     let store = flows.unwrap_or(&mut fallback);
-    for (owner, extra) in output {
-        let mut flow = store.take(&owner).unwrap_or_default();
-        if let Some(extra) = extra.framework {
-            let mut extra = *extra;
-            extra.facts.retain(|fact| {
-                matches!(
-                    fact,
-                    crate::semantic::FrameworkFact::FactoryResult(_)
-                        | crate::semantic::FrameworkFact::NamedBinding(_)
-                )
-            });
-            if !extra.facts.is_empty() {
-                flow.framework
-                    .get_or_insert_with(Default::default)
-                    .facts
-                    .append(&mut extra.facts);
-            }
-        }
-        store.insert(owner, flow);
-    }
+    merge_projection_framework_facts(store, output);
     if !typed {
         for node in facts.nodes_mut() {
             if let Some(state) = store.state(node) {

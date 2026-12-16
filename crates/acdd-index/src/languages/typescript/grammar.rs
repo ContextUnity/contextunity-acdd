@@ -10,6 +10,70 @@ use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
 use crate::languages::types::{RawTagSpec, StringLiteralSpec, SyntaxGrammarSpec};
 
+fn is_value_pair(node: Syntax<'_>, node_kind: &str) -> bool {
+    node_kind == "pair"
+        && node
+            .child_by_field_name("key")
+            .is_some_and(|key| matches!(key.kind(), "property_identifier" | "identifier"))
+        && node
+            .child_by_field_name("value")
+            .is_some_and(|value| !matches!(value.kind(), "arrow_function" | "function_expression"))
+}
+
+fn is_projected_object_pair(
+    javascript: bool,
+    object: Syntax<'_>,
+    source: &str,
+    file: &FileContext,
+) -> bool {
+    if javascript {
+        same_object_prepared(
+            object,
+            source,
+            &file.rules.syntax_rules,
+            file.rules.has_factory_members,
+            file.rules.has_object_call_definitions,
+        )
+        .is_some()
+    } else {
+        projected_object(object, source, &file.rules).is_some()
+    }
+}
+
+fn resolve_file_context_symbol(
+    javascript: bool,
+    node: Syntax<'_>,
+    node_kind: &str,
+    parent: Option<Option<Syntax<'_>>>,
+    source: &str,
+    file: &FileContext,
+) -> Option<Option<&'static str>> {
+    if configured_projection_object(
+        node,
+        source,
+        &file.rules.syntax_rules,
+        file.rules.has_object_call_definitions,
+    ) {
+        return Some(Some("object"));
+    }
+    if is_value_pair(node, node_kind)
+        && parent
+            .unwrap_or_else(|| node.parent())
+            .is_some_and(|object| is_projected_object_pair(javascript, object, source, file))
+    {
+        return Some(Some("field"));
+    }
+    if javascript && node_kind == "pair" {
+        return Some(kind(node_kind));
+    }
+    None
+}
+
+fn has_property_identifier_field(node: Syntax<'_>, field_name: &str) -> bool {
+    node.child_by_field_name(field_name)
+        .is_some_and(|child| child.kind() == "property_identifier")
+}
+
 pub(super) fn ts_symbol_with_parent(
     javascript: bool,
     node: Syntax<'_>,
@@ -18,72 +82,34 @@ pub(super) fn ts_symbol_with_parent(
     source: &str,
     file: Option<&FileContext>,
 ) -> Option<&'static str> {
-    let parent_node = || parent.unwrap_or_else(|| node.parent());
-    let is_value_pair = || {
-        node_kind == "pair"
-            && node
-                .child_by_field_name("key")
-                .is_some_and(|key| matches!(key.kind(), "property_identifier" | "identifier"))
-            && node.child_by_field_name("value").is_some_and(|value| {
-                !matches!(value.kind(), "arrow_function" | "function_expression")
-            })
-    };
     if let Some(file) = file {
-        if configured_projection_object(
-            node,
-            source,
-            &file.rules.syntax_rules,
-            file.rules.has_object_call_definitions,
-        ) {
-            return Some("object");
-        }
-        if is_value_pair()
-            && parent_node().is_some_and(|object| {
-                if javascript {
-                    same_object_prepared(
-                        object,
-                        source,
-                        &file.rules.syntax_rules,
-                        file.rules.has_factory_members,
-                        file.rules.has_object_call_definitions,
-                    )
-                    .is_some()
-                } else {
-                    projected_object(object, source, &file.rules).is_some()
-                }
-            })
+        if let Some(resolved) =
+            resolve_file_context_symbol(javascript, node, node_kind, parent, source, file)
         {
-            return Some("field");
-        }
-        if javascript && node_kind == "pair" {
-            return kind(node_kind);
+            return resolved;
         }
     }
     if javascript && prototype_assignment(node, source).is_some() {
         return Some("method");
     }
+    let parent_node = || parent.unwrap_or_else(|| node.parent());
     if !javascript {
         if node_kind == "property_identifier"
             && parent_node().is_some_and(|p| p.kind() == "enum_body")
         {
             return Some("field");
         }
-        if node_kind == "enum_assignment"
-            && !node
-                .child_by_field_name("name")
-                .is_some_and(|name| name.kind() == "property_identifier")
-        {
+        if node_kind == "enum_assignment" && !has_property_identifier_field(node, "name") {
             return None;
         }
     }
-    if javascript && is_value_pair() && parent_node().and_then(returned_object).is_some() {
+    if javascript
+        && is_value_pair(node, node_kind)
+        && parent_node().and_then(returned_object).is_some()
+    {
         return Some("field");
     }
-    if node_kind == "field_definition"
-        && !node
-            .child_by_field_name("property")
-            .is_some_and(|property| property.kind() == "property_identifier")
-    {
+    if node_kind == "field_definition" && !has_property_identifier_field(node, "property") {
         return None;
     }
     kind(node_kind)

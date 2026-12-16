@@ -114,6 +114,39 @@ fn extend_semantic_state<'a>(
     }
 }
 
+type FileSemanticFacts<'a> = (
+    Vec<std::borrow::Cow<'a, SemanticFact>>,
+    Vec<(usize, String, String)>,
+);
+
+fn collect_file_semantic_facts<'a>(source: &'a crate::models::Facts) -> FileSemanticFacts<'a> {
+    let mut facts = Vec::new();
+    let mut errors = Vec::new();
+    if source.semantic.is_complete() {
+        for (_, entry) in source.semantic.entries() {
+            extend_semantic_state(
+                &entry.state,
+                entry.line,
+                &entry.qualname,
+                &mut facts,
+                &mut errors,
+            );
+        }
+        return (facts, errors);
+    }
+    for (index, node) in source.nodes.iter().enumerate() {
+        if let Some(state) = source.semantic.state(index) {
+            extend_semantic_state(state, node.line, &node.qualname, &mut facts, &mut errors);
+            continue;
+        }
+        match semantic::decode(node) {
+            Ok(values) => facts.extend(values.into_iter().map(std::borrow::Cow::Owned)),
+            Err(error) => errors.push((node.line, node.qualname.clone(), error.to_string())),
+        }
+    }
+    (facts, errors)
+}
+
 impl<'a> PreparedSemanticFacts<'a> {
     pub(in crate::linker) fn build(
         all: &'a (dyn crate::FactsLookup + Sync),
@@ -123,40 +156,7 @@ impl<'a> PreparedSemanticFacts<'a> {
         let files: Vec<_> = entries
             .par_iter()
             .filter_map(|&(path, source)| {
-                let mut facts = Vec::new();
-                let mut errors = Vec::new();
-                if source.semantic.is_complete() {
-                    for (_, entry) in source.semantic.entries() {
-                        extend_semantic_state(
-                            &entry.state,
-                            entry.line,
-                            &entry.qualname,
-                            &mut facts,
-                            &mut errors,
-                        );
-                    }
-                } else {
-                    for (index, node) in source.nodes.iter().enumerate() {
-                        if let Some(state) = source.semantic.state(index) {
-                            extend_semantic_state(
-                                state,
-                                node.line,
-                                &node.qualname,
-                                &mut facts,
-                                &mut errors,
-                            );
-                            continue;
-                        }
-                        match semantic::decode(node) {
-                            Ok(values) => {
-                                facts.extend(values.into_iter().map(std::borrow::Cow::Owned))
-                            }
-                            Err(error) => {
-                                errors.push((node.line, node.qualname.clone(), error.to_string()))
-                            }
-                        }
-                    }
-                }
+                let (facts, errors) = collect_file_semantic_facts(source);
                 (!facts.is_empty() || !errors.is_empty()).then(|| {
                     (
                         interner.lookup_path(path).expect("catalog path"),

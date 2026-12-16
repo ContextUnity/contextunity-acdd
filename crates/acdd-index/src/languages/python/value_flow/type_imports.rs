@@ -107,121 +107,169 @@ fn import_aliases(node: Node<'_>, source: &str, mut emit: impl FnMut(&str)) {
     }
 }
 
-pub(super) fn type_only_imports(module: Node<'_>, source: &str) -> Vec<TypeOnlyImportFact> {
-    fn target_names(node: Node<'_>, source: &str, names: &mut HashSet<String>) {
-        if matches!(node.kind(), "identifier" | "attribute") {
-            names.insert(text(node, source).to_owned());
-        } else if matches!(
-            node.kind(),
-            "tuple_pattern" | "list_pattern" | "pattern_list"
-        ) {
+fn target_names(node: Node<'_>, source: &str, names: &mut HashSet<String>) {
+    if matches!(node.kind(), "identifier" | "attribute") {
+        names.insert(text(node, source).to_owned());
+    } else if matches!(
+        node.kind(),
+        "tuple_pattern" | "list_pattern" | "pattern_list"
+    ) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            target_names(child, source, names);
+        }
+    }
+}
+
+fn written_names(node: Node<'_>, source: &str, names: &mut HashSet<String>) {
+    match node.kind() {
+        "function_definition" | "class_definition" => {
+            if let Some(name) = field(node, source, "name") {
+                names.insert(name.to_owned());
+            }
+            return;
+        }
+        "import_from_statement" | "import_statement" => {
+            import_aliases(node, source, |alias| {
+                names.insert(alias.to_owned());
+            });
+            return;
+        }
+        "assignment" | "augmented_assignment" | "for_statement" => {
+            if let Some(target) = node.child_by_field_name("left") {
+                target_names(target, source, names);
+            }
+        }
+        "named_expression" => {
+            if let Some(target) = node.child_by_field_name("name") {
+                target_names(target, source, names);
+            }
+        }
+        "as_pattern" => {
+            if let Some(target) = node.child_by_field_name("alias") {
+                target_names(target, source, names);
+            }
+        }
+        "delete_statement" => {
+            let mut cursor = node.walk();
+            for target in node.named_children(&mut cursor) {
+                target_names(target, source, names);
+            }
+        }
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        written_names(child, source, names);
+    }
+}
+
+fn guarded_imports(
+    node: Node<'_>,
+    source: &str,
+    guard: Option<&GuardImportFact>,
+    output: &mut Vec<TypeOnlyImportFact>,
+) {
+    match node.kind() {
+        "import_from_statement" | "import_statement" => {
+            import_aliases(node, source, |alias| {
+                output.push(TypeOnlyImportFact {
+                    alias: alias.to_owned(),
+                    position: crate::languages::types::source_start(node),
+                    guard_import: guard.cloned(),
+                });
+            });
+        }
+        "function_definition" | "class_definition" => {}
+        _ => {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
-                target_names(child, source, names);
+                guarded_imports(
+                    child,
+                    source,
+                    guard.filter(|_| node.kind() == "block"),
+                    output,
+                );
             }
         }
     }
+}
 
-    fn written_names(node: Node<'_>, source: &str, names: &mut HashSet<String>) {
-        match node.kind() {
-            "function_definition" | "class_definition" => {
-                if let Some(name) = field(node, source, "name") {
-                    names.insert(name.to_owned());
+fn is_type_checking_condition(condition: &str, known: &HashSet<String>) -> bool {
+    condition == "TYPE_CHECKING"
+        || condition.ends_with(".TYPE_CHECKING")
+        || known.contains(condition)
+}
+
+fn nested_guards(
+    node: Node<'_>,
+    source: &str,
+    known: &HashSet<String>,
+    output: &mut Vec<TypeOnlyImportFact>,
+) {
+    if node.kind() == "if_statement" {
+        if let Some(condition) = field(node, source, "condition").map(str::trim) {
+            if is_type_checking_condition(condition, known) {
+                if let Some(consequence) = node.child_by_field_name("consequence") {
+                    guarded_imports(consequence, source, None, output);
                 }
                 return;
             }
-            "import_from_statement" | "import_statement" => {
-                import_aliases(node, source, |alias| {
-                    names.insert(alias.to_owned());
-                });
-                return;
-            }
-            "assignment" | "augmented_assignment" | "for_statement" => {
-                if let Some(target) = node.child_by_field_name("left") {
-                    target_names(target, source, names);
-                }
-            }
-            "named_expression" => {
-                if let Some(target) = node.child_by_field_name("name") {
-                    target_names(target, source, names);
-                }
-            }
-            "as_pattern" => {
-                if let Some(target) = node.child_by_field_name("alias") {
-                    target_names(target, source, names);
-                }
-            }
-            "delete_statement" => {
-                let mut cursor = node.walk();
-                for target in node.named_children(&mut cursor) {
-                    target_names(target, source, names);
-                }
-            }
-            _ => {}
-        }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            written_names(child, source, names);
         }
     }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        nested_guards(child, source, known, output);
+    }
+}
 
-    fn guarded_imports(
-        node: Node<'_>,
-        source: &str,
-        guard: Option<&GuardImportFact>,
-        output: &mut Vec<TypeOnlyImportFact>,
-    ) {
-        match node.kind() {
-            "import_from_statement" | "import_statement" => {
-                import_aliases(node, source, |alias| {
-                    output.push(TypeOnlyImportFact {
-                        alias: alias.to_owned(),
-                        position: crate::languages::types::source_start(node),
-                        guard_import: guard.cloned(),
-                    });
-                });
-            }
-            "function_definition" | "class_definition" => {}
-            _ => {
-                let mut cursor = node.walk();
-                for child in node.named_children(&mut cursor) {
-                    guarded_imports(
-                        child,
-                        source,
-                        guard.filter(|_| node.kind() == "block"),
-                        output,
-                    );
-                }
-            }
+fn record_guard_from_import(
+    statement: Node<'_>,
+    source: &str,
+    known_guards: &mut HashSet<String>,
+    safe_guards: &mut HashMap<String, GuardImportFact>,
+) {
+    let mut names = statement.walk();
+    for child in statement.children_by_field_name("name", &mut names) {
+        if field(child, source, "name").unwrap_or_else(|| text(child, source)) == "TYPE_CHECKING" {
+            let alias = field(child, source, "alias").unwrap_or("TYPE_CHECKING");
+            known_guards.insert(alias.to_owned());
+            safe_guards.insert(
+                alias.to_owned(),
+                GuardImportFact {
+                    alias: alias.to_owned(),
+                    position: crate::languages::types::source_start(statement),
+                },
+            );
         }
     }
+}
 
-    fn nested_guards(
-        node: Node<'_>,
-        source: &str,
-        known: &HashSet<String>,
-        output: &mut Vec<TypeOnlyImportFact>,
-    ) {
-        if node.kind() == "if_statement" {
-            if let Some(condition) = field(node, source, "condition") {
-                let condition = condition.trim();
-                if condition == "TYPE_CHECKING"
-                    || condition.ends_with(".TYPE_CHECKING")
-                    || known.contains(condition)
-                {
-                    if let Some(consequence) = node.child_by_field_name("consequence") {
-                        guarded_imports(consequence, source, None, output);
-                    }
-                    return;
-                }
-            }
-        }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            nested_guards(child, source, known, output);
+fn record_guard_import(
+    statement: Node<'_>,
+    source: &str,
+    known_guards: &mut HashSet<String>,
+    safe_guards: &mut HashMap<String, GuardImportFact>,
+) {
+    let mut names = statement.walk();
+    for child in statement.children_by_field_name("name", &mut names) {
+        let name = field(child, source, "name").unwrap_or_else(|| text(child, source));
+        if matches!(name, "typing" | "typing_extensions") {
+            let alias = field(child, source, "alias").unwrap_or(name);
+            let guard = format!("{alias}.TYPE_CHECKING");
+            known_guards.insert(guard.clone());
+            safe_guards.insert(
+                guard,
+                GuardImportFact {
+                    alias: alias.to_owned(),
+                    position: crate::languages::types::source_start(statement),
+                },
+            );
         }
     }
+}
 
+pub(super) fn type_only_imports(module: Node<'_>, source: &str) -> Vec<TypeOnlyImportFact> {
     let mut known_guards = HashSet::new();
     let mut safe_guards: HashMap<String, GuardImportFact> = HashMap::new();
     let mut output = Vec::new();
@@ -242,48 +290,14 @@ pub(super) fn type_only_imports(module: Node<'_>, source: &str) -> Vec<TypeOnlyI
                     Some("typing" | "typing_extensions")
                 ) =>
             {
-                let mut names = statement.walk();
-                for child in statement.children_by_field_name("name", &mut names) {
-                    if field(child, source, "name").unwrap_or_else(|| text(child, source))
-                        == "TYPE_CHECKING"
-                    {
-                        let alias = field(child, source, "alias").unwrap_or("TYPE_CHECKING");
-                        known_guards.insert(alias.to_owned());
-                        safe_guards.insert(
-                            alias.to_owned(),
-                            GuardImportFact {
-                                alias: alias.to_owned(),
-                                position: crate::languages::types::source_start(statement),
-                            },
-                        );
-                    }
-                }
+                record_guard_from_import(statement, source, &mut known_guards, &mut safe_guards);
             }
             "import_statement" => {
-                let mut names = statement.walk();
-                for child in statement.children_by_field_name("name", &mut names) {
-                    let name = field(child, source, "name").unwrap_or_else(|| text(child, source));
-                    if matches!(name, "typing" | "typing_extensions") {
-                        let alias = field(child, source, "alias").unwrap_or(name);
-                        let guard = format!("{alias}.TYPE_CHECKING");
-                        known_guards.insert(guard.clone());
-                        safe_guards.insert(
-                            guard,
-                            GuardImportFact {
-                                alias: alias.to_owned(),
-                                position: crate::languages::types::source_start(statement),
-                            },
-                        );
-                    }
-                }
+                record_guard_import(statement, source, &mut known_guards, &mut safe_guards);
             }
             "if_statement" => {
-                if let Some(condition) = field(statement, source, "condition") {
-                    let condition = condition.trim();
-                    if condition == "TYPE_CHECKING"
-                        || condition.ends_with(".TYPE_CHECKING")
-                        || known_guards.contains(condition)
-                    {
+                if let Some(condition) = field(statement, source, "condition").map(str::trim) {
+                    if is_type_checking_condition(condition, &known_guards) {
                         if let Some(consequence) = statement.child_by_field_name("consequence") {
                             guarded_imports(
                                 consequence,

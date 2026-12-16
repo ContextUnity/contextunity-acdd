@@ -2,7 +2,6 @@ use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::{
     dependency_registry::DependencyRegistry,
     profile::{LanguageMemberIndex, LanguageMemberResult},
-    types as languages,
 };
 use crate::models::{Facts, Node};
 use hashbrown::{HashMap, HashSet};
@@ -10,6 +9,7 @@ use hashbrown::{HashMap, HashSet};
 use super::forwarding::{resolve_qualified_path, RustForwarding};
 
 mod name_resolution;
+pub(super) use name_resolution::required_full_facts;
 use name_resolution::{resolve_type, resolve_visible_macro, RustMemberBuildTables};
 
 const RUST_ALIAS_DEPTH: usize = 64;
@@ -170,34 +170,32 @@ fn collect_trait_decl_tables<'a>(
             ) else {
                 continue;
             };
-            if owner.kind == crate::models::tags::NodeKind::Trait
-                && method.kind == crate::models::tags::NodeKind::Method
+            if owner.kind != crate::models::tags::NodeKind::Trait
+                || method.kind != crate::models::tags::NodeKind::Method
             {
-                if method.detail_entry(crate::models::details::NodeDetailKey::UNPROVEN_BOUNDS)
-                    != true
+                continue;
+            }
+            if method.detail_entry(crate::models::details::NodeDetailKey::UNPROVEN_BOUNDS) != true {
+                trait_methods
+                    .entry(owner.id.as_str())
+                    .or_default()
+                    .push(method);
+                if method.detail_entry(crate::models::details::NodeDetailKey::TRAIT_DEFAULT) == true
                 {
-                    trait_methods
+                    trait_defaults
                         .entry(owner.id.as_str())
                         .or_default()
                         .push(method);
-                    if method.detail_entry(crate::models::details::NodeDetailKey::TRAIT_DEFAULT)
-                        == true
-                    {
-                        trait_defaults
-                            .entry(owner.id.as_str())
-                            .or_default()
-                            .push(method);
-                    }
                 }
-                if method.detail_entry(crate::models::details::NodeDetailKey::IS_STATIC) == true {
-                    index
-                        .trait_associated
-                        .insert((owner.id.as_str(), method.name.as_str()), method);
-                } else {
-                    index
-                        .dynamic_declarations
-                        .insert((owner.id.as_str(), method.name.as_str()), method);
-                }
+            }
+            if method.detail_entry(crate::models::details::NodeDetailKey::IS_STATIC) == true {
+                index
+                    .trait_associated
+                    .insert((owner.id.as_str(), method.name.as_str()), method);
+            } else {
+                index
+                    .dynamic_declarations
+                    .insert((owner.id.as_str(), method.name.as_str()), method);
             }
         }
     }
@@ -216,44 +214,7 @@ fn resolve_deref_impl_target<'a>(
         forwarding,
         dependencies,
     } = *env;
-    let trait_name = owner
-        .detail_entry(crate::models::details::NodeDetailKey::IMPL_TRAIT)
-        .as_str()?;
-    let mut absolute_trait = trait_name.starts_with("::");
-    let bare_trait_name = !trait_name.contains("::");
-    let trait_name = trait_name.trim_start_matches("::");
-    let trait_name = if matches!(trait_name, "std::ops::Deref" | "core::ops::Deref") {
-        trait_name
-    } else if bare_trait_name {
-        let imports: Vec<_> = facts
-            .references
-            .iter()
-            .filter(|reference| {
-                reference.kind == "imports"
-                    && reference.alias.as_deref() == Some(trait_name)
-                    && (reference.source == module.id || reference.source == owner.id)
-            })
-            .collect();
-        let [import] = imports.as_slice() else {
-            return None;
-        };
-        if facts
-            .nodes
-            .iter()
-            .any(|node| node.qualname == format!("{}.{}", module.qualname, trait_name))
-        {
-            return None;
-        }
-        let target = import.module.as_deref().unwrap_or(&import.expression);
-        absolute_trait = target.starts_with("::");
-        let target = target.trim_start_matches("::");
-        if !matches!(target, "std::ops::Deref" | "core::ops::Deref") {
-            return None;
-        }
-        target
-    } else {
-        return None;
-    };
+    let (trait_name, absolute_trait) = resolve_deref_trait_name(facts, module, owner)?;
     let receiver = owner
         .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
         .as_str()
@@ -322,6 +283,48 @@ fn resolve_deref_impl_target<'a>(
         _ => None,
     };
     Some((receiver, resolved))
+}
+
+fn resolve_deref_trait_name<'a>(
+    facts: &'a Facts,
+    module: &Node,
+    owner: &'a Node,
+) -> Option<(&'a str, bool)> {
+    let trait_name = owner
+        .detail_entry(crate::models::details::NodeDetailKey::IMPL_TRAIT)
+        .as_str()?;
+    let absolute_trait = trait_name.starts_with("::");
+    let bare_trait_name = !trait_name.contains("::");
+    let trait_name = trait_name.trim_start_matches("::");
+    if matches!(trait_name, "std::ops::Deref" | "core::ops::Deref") {
+        return Some((trait_name, absolute_trait));
+    }
+    if !bare_trait_name {
+        return None;
+    }
+    let imports: Vec<_> = facts
+        .references
+        .iter()
+        .filter(|reference| {
+            reference.kind == "imports"
+                && reference.alias.as_deref() == Some(trait_name)
+                && (reference.source == module.id || reference.source == owner.id)
+        })
+        .collect();
+    let [import] = imports.as_slice() else {
+        return None;
+    };
+    if facts
+        .nodes
+        .iter()
+        .any(|node| node.qualname == format!("{}.{}", module.qualname, trait_name))
+    {
+        return None;
+    }
+    let target = import.module.as_deref().unwrap_or(&import.expression);
+    let abs = target.starts_with("::");
+    let target = target.trim_start_matches("::");
+    matches!(target, "std::ops::Deref" | "core::ops::Deref").then_some((target, abs))
 }
 
 fn populate_deref_targets<'a>(
@@ -550,6 +553,21 @@ fn collect_file_impl_receivers<'a>(
     (impl_receivers, builtin_impl_receivers)
 }
 
+fn is_rust_member_pair(owner: &Node, method: &Node) -> bool {
+    match owner.kind {
+        crate::models::tags::NodeKind::Impl => {
+            matches!(method.kind.as_str(), "method" | "constant" | "type")
+        }
+        crate::models::tags::NodeKind::Struct | crate::models::tags::NodeKind::Enum => {
+            matches!(method.kind.as_str(), "method" | "constant")
+        }
+        crate::models::tags::NodeKind::Trait => {
+            method.kind == crate::models::tags::NodeKind::Method
+        }
+        _ => false,
+    }
+}
+
 fn collect_file_impl_members<'a>(
     facts: &'a Facts,
     tables: &RustMemberBuildTables<'a>,
@@ -568,13 +586,7 @@ fn collect_file_impl_members<'a>(
         ) else {
             continue;
         };
-        let is_member_owner = (owner.kind == crate::models::tags::NodeKind::Impl
-            && matches!(method.kind.as_str(), "method" | "constant" | "type"))
-            || (matches!(owner.kind.as_str(), "struct" | "enum")
-                && matches!(method.kind.as_str(), "method" | "constant"))
-            || (owner.kind == crate::models::tags::NodeKind::Trait
-                && method.kind == crate::models::tags::NodeKind::Method);
-        if !is_member_owner {
+        if !is_rust_member_pair(owner, method) {
             continue;
         }
         let associated = matches!(method.kind.as_str(), "constant" | "type")
@@ -602,26 +614,21 @@ fn collect_file_impl_members<'a>(
         };
         index.receivers_by_method.insert(&method.id, receiver);
         let key = (receiver.id.as_str(), method.name.as_str(), associated);
-        if method.detail_entry(crate::models::details::NodeDetailKey::UNPROVEN_BOUNDS) == true {
-            if index.deref_targets.contains_key(receiver.id.as_str()) {
-                match trait_node {
-                    Some(trait_node) => {
-                        unproven_deref_members.push((receiver, *method, trait_node, associated));
-                    }
-                    None if !has_impl_trait => {
-                        index.inherent.entry(key).or_default();
-                    }
-                    None => {}
-                }
-                continue;
-            }
-            if has_impl_trait
-                || owner.detail_entry(crate::models::details::NodeDetailKey::GENERIC_IMPL) == true
-            {
-                continue;
-            }
-        }
-        if has_impl_trait && trait_node.is_none() {
+        let skipped_unproven =
+            method.detail_entry(crate::models::details::NodeDetailKey::UNPROVEN_BOUNDS) == true
+                && handle_unproven_bounds_member(
+                    (
+                        owner,
+                        receiver,
+                        *method,
+                        has_impl_trait,
+                        trait_node,
+                        associated,
+                    ),
+                    index,
+                    &mut unproven_deref_members,
+                );
+        if skipped_unproven || (has_impl_trait && trait_node.is_none()) {
             continue;
         }
         implemented
@@ -633,6 +640,45 @@ fn collect_file_impl_members<'a>(
             None => index.inherent.entry(key).or_default().push(method),
         }
     }
+    collect_missing_trait_defaults(impl_receivers, &implemented, trait_defaults, traits);
+    unproven_deref_members
+}
+
+fn handle_unproven_bounds_member<'a>(
+    (owner, receiver, method, has_impl_trait, trait_node, associated): (
+        &'a Node,
+        &'a Node,
+        &'a Node,
+        bool,
+        Option<&'a Node>,
+        bool,
+    ),
+    index: &mut RustMembers<'a>,
+    unproven_deref_members: &mut Vec<(&'a Node, &'a Node, &'a Node, bool)>,
+) -> bool {
+    if index.deref_targets.contains_key(receiver.id.as_str()) {
+        match trait_node {
+            Some(trait_node) => {
+                unproven_deref_members.push((receiver, method, trait_node, associated));
+            }
+            None if !has_impl_trait => {
+                let key = (receiver.id.as_str(), method.name.as_str(), associated);
+                index.inherent.entry(key).or_default();
+            }
+            None => {}
+        }
+        return true;
+    }
+    has_impl_trait
+        || owner.detail_entry(crate::models::details::NodeDetailKey::GENERIC_IMPL) == true
+}
+
+fn collect_missing_trait_defaults<'a>(
+    impl_receivers: &ImplReceiverMap<'a>,
+    implemented: &HashMap<&str, HashSet<(&str, bool)>>,
+    trait_defaults: &HashMap<&'a str, Vec<&'a Node>>,
+    traits: &mut TraitImplMap<'a>,
+) {
     for (owner_id, (receiver, _, trait_node)) in impl_receivers {
         let Some(trait_node) = trait_node else {
             continue;
@@ -655,7 +701,6 @@ fn collect_file_impl_members<'a>(
             }
         }
     }
-    unproven_deref_members
 }
 
 fn apply_macro_type_invocations<'a>(
@@ -670,59 +715,8 @@ fn apply_macro_type_invocations<'a>(
         dependencies,
         ..
     } = *env;
-    let mut macro_traits = HashMap::<&str, Vec<&Node>>::new();
-    let mut crate_exported_macros = HashMap::<(&str, &str), Vec<&Node>>::new();
-    for node in all
-        .values_facts()
-        .flat_map(|facts| &facts.nodes)
-        .filter(|node| {
-            node.language == crate::models::tags::LanguageId::Rust
-                && node.kind == crate::models::tags::NodeKind::Macro
-        })
-    {
-        if node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) == true {
-            let crate_root = node
-                .path
-                .split_once("/src/")
-                .map_or("", |(prefix, _)| prefix);
-            crate_exported_macros
-                .entry((crate_root, node.name.as_str()))
-                .or_default()
-                .push(node);
-        }
-        let Some(impl_traits) = node
-            .detail_entry(crate::models::details::NodeDetailKey::RUST_MACRO_IMPL_TRAITS)
-            .as_array()
-        else {
-            continue;
-        };
-        let mod_qual = node.qualname.rsplit_once('.').map_or("", |(q, _)| q);
-        for trait_val in impl_traits {
-            let Some(clean) = trait_val.as_str() else {
-                continue;
-            };
-            let normalized_expr = clean
-                .strip_prefix("$crate::")
-                .map(|tail| format!("crate::{tail}"))
-                .unwrap_or_else(|| clean.to_owned());
-            let qual = resolve_qualified_path(
-                &node.path,
-                mod_qual,
-                &normalized_expr,
-                dependencies,
-                &tables.profile_paths,
-            );
-            if let Some(candidates) = tables.by_qual.get(qual.as_str()) {
-                for cand in candidates
-                    .iter()
-                    .copied()
-                    .filter(|n| n.kind == crate::models::tags::NodeKind::Trait)
-                {
-                    macro_traits.entry(node.id.as_str()).or_default().push(cand);
-                }
-            }
-        }
-    }
+    let (macro_traits, crate_exported_macros) =
+        collect_macro_trait_tables(all, tables, dependencies);
     for facts in all.values_facts() {
         for owner_mod in facts
             .nodes
@@ -814,7 +808,86 @@ fn finalize_rust_members<'a>(
         methods.sort_by_key(|(method, _)| &method.id);
         methods.dedup_by_key(|(method, _)| method.id.as_str());
     }
-    let mut trait_consumers = HashMap::<&str, Vec<&str>>::new();
+    populate_visible_trait_members(
+        visible_traits,
+        traits,
+        builtin_traits,
+        unproven_deref_members,
+        index,
+    );
+    populate_dynamic_implementors(traits, index);
+}
+
+type MacroTraitTables<'a> = (
+    HashMap<&'a str, Vec<&'a Node>>,
+    HashMap<(&'a str, &'a str), Vec<&'a Node>>,
+);
+
+fn collect_macro_trait_tables<'a>(
+    all: &'a dyn crate::FactsLookup,
+    tables: &RustMemberBuildTables<'a>,
+    dependencies: &DependencyRegistry,
+) -> MacroTraitTables<'a> {
+    let mut macro_traits = HashMap::<&'a str, Vec<&'a Node>>::new();
+    let mut crate_exported_macros = HashMap::<(&'a str, &'a str), Vec<&'a Node>>::new();
+    for node in all
+        .values_facts()
+        .flat_map(|facts| &facts.nodes)
+        .filter(|node| {
+            node.language == crate::models::tags::LanguageId::Rust
+                && node.kind == crate::models::tags::NodeKind::Macro
+        })
+    {
+        if node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) == true {
+            let crate_root = node
+                .path
+                .split_once("/src/")
+                .map_or("", |(prefix, _)| prefix);
+            crate_exported_macros
+                .entry((crate_root, node.name.as_str()))
+                .or_default()
+                .push(node);
+        }
+        let Some(impl_traits) = node
+            .detail_entry(crate::models::details::NodeDetailKey::RUST_MACRO_IMPL_TRAITS)
+            .as_array()
+        else {
+            continue;
+        };
+        let mod_qual = node.qualname.rsplit_once('.').map_or("", |(q, _)| q);
+        for clean in impl_traits.iter().filter_map(serde_json::Value::as_str) {
+            let normalized_expr = clean
+                .strip_prefix("$crate::")
+                .map(|tail| format!("crate::{tail}"))
+                .unwrap_or_else(|| clean.to_owned());
+            let qual = resolve_qualified_path(
+                &node.path,
+                mod_qual,
+                &normalized_expr,
+                dependencies,
+                &tables.profile_paths,
+            );
+            if let Some(candidates) = tables.by_qual.get(qual.as_str()) {
+                macro_traits.entry(node.id.as_str()).or_default().extend(
+                    candidates
+                        .iter()
+                        .copied()
+                        .filter(|n| n.kind == crate::models::tags::NodeKind::Trait),
+                );
+            }
+        }
+    }
+    (macro_traits, crate_exported_macros)
+}
+
+fn populate_visible_trait_members<'a>(
+    visible_traits: &HashMap<&'a str, HashSet<&'a str>>,
+    traits: &TraitImplMap<'a>,
+    builtin_traits: &BuiltinTraitImplMap<'a>,
+    unproven_deref_members: Vec<(&'a Node, &'a Node, &'a Node, bool)>,
+    index: &mut RustMembers<'a>,
+) {
+    let mut trait_consumers = HashMap::<&'a str, Vec<&'a str>>::new();
     for (path, trait_ids) in visible_traits {
         for trait_id in trait_ids {
             trait_consumers.entry(trait_id).or_default().push(path);
@@ -871,6 +944,9 @@ fn finalize_rust_members<'a>(
         methods.dedup_by_key(|method| method.id.as_str());
         super::linker_impl::disambiguate_rust_cfg_siblings(methods);
     }
+}
+
+fn populate_dynamic_implementors<'a>(traits: &TraitImplMap<'a>, index: &mut RustMembers<'a>) {
     for ((_, member, associated), methods) in traits.iter() {
         if *associated {
             continue;
@@ -1117,34 +1193,4 @@ impl LanguageMemberIndex for RustMembers<'_> {
         RustMembers::dynamic_dispatch(self, receiver, member)
             .map(|(declaration, implementors)| (declaration, implementors.to_vec()))
     }
-}
-
-pub(super) fn required_full_facts(
-    facts: &dyn crate::models::FactsLookup,
-    affected: &std::collections::BTreeSet<String>,
-    catalog: &[(&str, &str)],
-) -> std::collections::BTreeSet<String> {
-    let workspaces: HashSet<_> = facts
-        .iter_facts()
-        .filter(|(path, facts)| {
-            affected.contains(*path)
-                && facts
-                    .nodes
-                    .iter()
-                    .any(|node| node.language == crate::models::tags::LanguageId::Rust)
-                && facts.references.iter().any(|reference| {
-                    reference.kind == "calls"
-                        && (reference.expression.contains('.')
-                            || reference.expression.contains("::"))
-                })
-        })
-        .map(|(path, _)| languages::workspace_path(path).0)
-        .collect();
-    catalog
-        .iter()
-        .filter(|(path, language)| {
-            *language == "rust" && workspaces.contains(languages::workspace_path(path).0)
-        })
-        .map(|(path, _)| (*path).to_owned())
-        .collect()
 }

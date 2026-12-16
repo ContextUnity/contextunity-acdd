@@ -108,33 +108,20 @@ pub(super) fn assemble_roadmap_output(
     };
     let want_tasks = |spec_id: &str| req.include_tasks || req.spec_id.as_deref() == Some(spec_id);
 
-    let mut in_progress_entries: Vec<RoadmapSpecEntry> = Vec::new();
-    for (spec_id, runs) in active_runs_by_spec {
-        for active_run in runs {
-            let Some(info) = discovered.active_run_spec(active_run, spec_id) else {
-                continue;
-            };
-            if !passes_schema_visibility(info, req) {
-                continue;
-            }
-            in_progress_entries.push(entry(
+    let mut in_progress_entries = collect_in_progress_entries(
+        discovered,
+        active_runs_by_spec,
+        req,
+        |info, run, spec_id| {
+            entry(
                 info,
                 "in_progress",
-                Some(active_run),
+                Some(run),
                 &unblocks_counts,
                 want_tasks(spec_id) && passes_display_filter(info, Some("in_progress"), req),
-            )?);
-        }
-    }
-    sort_spec_entries(&mut in_progress_entries);
-    apply_spec_overlaps(&mut in_progress_entries, |e| {
-        discovered.entry_spec_info(e, active_runs_by_spec, false)
-    });
-    in_progress_entries.retain(|e| {
-        discovered
-            .entry_spec_info(e, active_runs_by_spec, false)
-            .is_some_and(|info| passes_display_filter(info, Some("in_progress"), req))
-    });
+            )
+        },
+    )?;
 
     let mut waves_out = Vec::with_capacity(wave_layers.len());
     for (wave_idx, layer_ids) in wave_layers {
@@ -167,35 +154,13 @@ pub(super) fn assemble_roadmap_output(
         }
     }
 
-    let mut scoped_entries = Vec::new();
-    for (checkout, spec_id) in &graph.scoped_planned {
-        let active_here = active_runs_by_spec.get(spec_id).is_some_and(|runs| {
-            runs.iter().any(|run| {
-                checkout_matches_run(
-                    run.worktree.as_deref(),
-                    run.branch.as_deref(),
-                    checkout,
-                    &discovered.worktree_branches,
-                )
-            })
-        });
-        if active_here {
-            continue;
-        }
-        let Some(info) = materialize_checkout_spec(discovered, checkout, spec_id) else {
-            continue;
-        };
-        if !passes_display_filter(&info, Some("planned"), req) {
-            continue;
-        }
-        scoped_entries.push(entry(
-            &info,
-            "planned",
-            None,
-            &unblocks_counts,
-            want_tasks(spec_id),
-        )?);
-    }
+    let mut scoped_entries = collect_scoped_planned_entries(
+        discovered,
+        graph,
+        active_runs_by_spec,
+        req,
+        |info, spec_id| entry(info, "planned", None, &unblocks_counts, want_tasks(spec_id)),
+    )?;
     if !scoped_entries.is_empty() {
         sort_spec_entries(&mut scoped_entries);
         let wave = waves_out
@@ -208,28 +173,10 @@ pub(super) fn assemble_roadmap_output(
         });
     }
 
-    let mut archived_entries = Vec::new();
-    if req.archived
-        || req
-            .spec_id
-            .as_deref()
-            .is_some_and(|id| discovered.archived_by_id.contains_key(id))
-    {
-        let empty_counts = BTreeMap::new();
-        for (spec_id, info) in &discovered.archived_by_id {
-            if !passes_display_filter(info, Some("archived"), req) {
-                continue;
-            }
-            archived_entries.push(entry(
-                info,
-                "archived",
-                None,
-                &empty_counts,
-                want_tasks(spec_id),
-            )?);
-        }
-        archived_entries.sort_by(|a, b| a.spec_id.cmp(&b.spec_id));
-    }
+    let empty_counts = BTreeMap::new();
+    let mut archived_entries = collect_archived_entries(discovered, req, |info, spec_id| {
+        entry(info, "archived", None, &empty_counts, want_tasks(spec_id))
+    })?;
 
     if req.ready_only {
         in_progress_entries.clear();
@@ -259,15 +206,17 @@ pub(super) fn assemble_roadmap_output(
     };
 
     let mut warnings = discovered.warnings.clone();
-    for (spec_id, warning) in &discovered.divergence_warnings {
-        if req
-            .spec_id
-            .as_deref()
-            .is_none_or(|target| target == spec_id)
-        {
-            warnings.push(warning.clone());
-        }
-    }
+    warnings.extend(
+        discovered
+            .divergence_warnings
+            .iter()
+            .filter(|(spec_id, _)| {
+                req.spec_id
+                    .as_deref()
+                    .is_none_or(|target| target == spec_id)
+            })
+            .map(|(_, warning)| warning.clone()),
+    );
 
     Ok(RoadmapResp {
         in_progress: in_progress_entries,
@@ -279,6 +228,91 @@ pub(super) fn assemble_roadmap_output(
         groups,
         warnings,
     })
+}
+
+fn collect_in_progress_entries(
+    discovered: &DiscoveredWorkspace,
+    active_runs_by_spec: &ActiveRunMap,
+    req: &RoadmapReq,
+    build: impl Fn(&SpecInfo, &RuntimeActiveRun, &str) -> Result<RoadmapSpecEntry, AcddError>,
+) -> Result<Vec<RoadmapSpecEntry>, AcddError> {
+    let mut entries = Vec::new();
+    for (spec_id, runs) in active_runs_by_spec {
+        for active_run in runs {
+            let Some(info) = discovered.active_run_spec(active_run, spec_id) else {
+                continue;
+            };
+            if passes_schema_visibility(info, req) {
+                entries.push(build(info, active_run, spec_id)?);
+            }
+        }
+    }
+    sort_spec_entries(&mut entries);
+    apply_spec_overlaps(&mut entries, |e| {
+        discovered.entry_spec_info(e, active_runs_by_spec, false)
+    });
+    entries.retain(|e| {
+        discovered
+            .entry_spec_info(e, active_runs_by_spec, false)
+            .is_some_and(|info| passes_display_filter(info, Some("in_progress"), req))
+    });
+    Ok(entries)
+}
+
+fn collect_scoped_planned_entries(
+    discovered: &DiscoveredWorkspace,
+    graph: &DependencyGraphData,
+    active_runs_by_spec: &ActiveRunMap,
+    req: &RoadmapReq,
+    build: impl Fn(&SpecInfo, &str) -> Result<RoadmapSpecEntry, AcddError>,
+) -> Result<Vec<RoadmapSpecEntry>, AcddError> {
+    let mut scoped_entries = Vec::new();
+    for (checkout, spec_id) in &graph.scoped_planned {
+        let active_here = active_runs_by_spec.get(spec_id).is_some_and(|runs| {
+            runs.iter().any(|run| {
+                checkout_matches_run(
+                    run.worktree.as_deref(),
+                    run.branch.as_deref(),
+                    checkout,
+                    &discovered.worktree_branches,
+                )
+            })
+        });
+        if active_here {
+            continue;
+        }
+        let Some(info) = materialize_checkout_spec(discovered, checkout, spec_id) else {
+            continue;
+        };
+        if !passes_display_filter(&info, Some("planned"), req) {
+            continue;
+        }
+        scoped_entries.push(build(&info, spec_id)?);
+    }
+    Ok(scoped_entries)
+}
+
+fn collect_archived_entries(
+    discovered: &DiscoveredWorkspace,
+    req: &RoadmapReq,
+    build: impl Fn(&SpecInfo, &str) -> Result<RoadmapSpecEntry, AcddError>,
+) -> Result<Vec<RoadmapSpecEntry>, AcddError> {
+    if !req.archived
+        && !req
+            .spec_id
+            .as_deref()
+            .is_some_and(|id| discovered.archived_by_id.contains_key(id))
+    {
+        return Ok(Vec::new());
+    }
+    let mut archived_entries = Vec::new();
+    for (spec_id, info) in &discovered.archived_by_id {
+        if passes_display_filter(info, Some("archived"), req) {
+            archived_entries.push(build(info, spec_id)?);
+        }
+    }
+    archived_entries.sort_by(|a, b| a.spec_id.cmp(&b.spec_id));
+    Ok(archived_entries)
 }
 
 fn passes_schema_visibility(info: &SpecInfo, req: &RoadmapReq) -> bool {
@@ -702,6 +736,45 @@ fn build_active_task_entries(
     Ok(out)
 }
 
+struct TaskDepBlockers {
+    deps_by_task: BTreeMap<String, Vec<RoadmapDepEntry>>,
+    unsatisfied_local: BTreeMap<String, BTreeSet<String>>,
+    has_unsatisfied_ext: BTreeMap<String, bool>,
+}
+
+fn collect_task_dep_blockers(info: &SpecInfo, projection: &DependencyGraphData) -> TaskDepBlockers {
+    let mut out = TaskDepBlockers {
+        deps_by_task: BTreeMap::new(),
+        unsatisfied_local: BTreeMap::new(),
+        has_unsatisfied_ext: BTreeMap::new(),
+    };
+    for task in &info.doc.tasks {
+        let t_ref = task.task_ref.as_str().to_owned();
+        let Some(resolved) = projection
+            .task_deps_resolved
+            .get(&(info.spec_id.clone(), t_ref.clone()))
+        else {
+            continue;
+        };
+        let mut entries = Vec::with_capacity(resolved.len());
+        for (parsed_opt, entry) in resolved {
+            if !entry.satisfied {
+                if let Some(ParsedDepSyntax::LocalTask(blocker)) = parsed_opt {
+                    out.unsatisfied_local
+                        .entry(t_ref.clone())
+                        .or_default()
+                        .insert(blocker.clone());
+                } else {
+                    out.has_unsatisfied_ext.insert(t_ref.clone(), true);
+                }
+            }
+            entries.push(entry.clone());
+        }
+        out.deps_by_task.insert(t_ref, entries);
+    }
+    out
+}
+
 fn build_task_entries(
     info: &SpecInfo,
     active_run: Option<&RuntimeActiveRun>,
@@ -713,45 +786,22 @@ fn build_task_entries(
         return build_active_task_entries(info, run, projection, overlay, owned_worktrees);
     }
 
-    let mut deps_by_task: BTreeMap<String, Vec<RoadmapDepEntry>> = BTreeMap::new();
-    let mut unsatisfied_local: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut has_unsatisfied_ext: BTreeMap<String, bool> = BTreeMap::new();
-
-    for task in &info.doc.tasks {
-        let t_ref = task.task_ref.as_str().to_owned();
-        if let Some(resolved) = projection
-            .task_deps_resolved
-            .get(&(info.spec_id.clone(), t_ref.clone()))
-        {
-            let mut entries = Vec::with_capacity(resolved.len());
-            for (parsed_opt, entry) in resolved {
-                if !entry.satisfied {
-                    if let Some(ParsedDepSyntax::LocalTask(blocker)) = parsed_opt {
-                        unsatisfied_local
-                            .entry(t_ref.clone())
-                            .or_default()
-                            .insert(blocker.clone());
-                    } else {
-                        has_unsatisfied_ext.insert(t_ref.clone(), true);
-                    }
-                }
-                entries.push(entry.clone());
-            }
-            deps_by_task.insert(t_ref, entries);
-        }
-    }
-
+    let mut blockers = collect_task_dep_blockers(info, projection);
     let task_ids: Vec<String> = info
         .doc
         .tasks
         .iter()
         .map(|t| t.task_ref.as_str().to_owned())
         .collect();
-    let task_wave = compute_task_waves(&task_ids, &unsatisfied_local, &has_unsatisfied_ext);
+    let task_wave = compute_task_waves(
+        &task_ids,
+        &blockers.unsatisfied_local,
+        &blockers.has_unsatisfied_ext,
+    );
     let mut out = Vec::with_capacity(info.doc.tasks.len());
     for task in &info.doc.tasks {
         let t_ref = task.task_ref.as_str().to_owned();
-        let deps = deps_by_task.remove(&t_ref).unwrap_or_default();
+        let deps = blockers.deps_by_task.remove(&t_ref).unwrap_or_default();
         let all_deps_ok = deps.iter().all(|d| d.satisfied);
         let status = if task.status == SpecStatus::Cancelled {
             "cancelled"

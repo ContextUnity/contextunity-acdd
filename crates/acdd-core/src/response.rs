@@ -21,6 +21,62 @@ pub struct KnapsackItem {
 /// earlier candidates on equal scores. Large problems use rounded-up weights.
 pub fn pack_knapsack_indices(items: &[KnapsackItem], capacity: usize) -> Vec<usize> {
     const MAX_CELLS: usize = 65_536;
+    fn solve_dp(
+        items: &[(usize, &KnapsackItem)],
+        budget: usize,
+        quantum: usize,
+        selected: &mut Vec<usize>,
+    ) {
+        let width = budget + 1;
+        let mut dp = vec![0_u128; (items.len() + 1) * width];
+        for row in (0..items.len()).rev() {
+            let (weight, score) = (
+                items[row].1.weight.div_ceil(quantum),
+                u128::from(items[row].1.score),
+            );
+            let (next, curr) = ((row + 1) * width, row * width);
+            for rem in 0..=budget {
+                let best = dp[next + rem];
+                dp[curr + rem] = if weight <= rem {
+                    best.max(score + dp[next + rem - weight])
+                } else {
+                    best
+                };
+            }
+        }
+        let mut rem = budget;
+        for (row, &(index, item)) in items.iter().enumerate() {
+            let (weight, next) = (item.weight.div_ceil(quantum), (row + 1) * width);
+            if weight <= rem && u128::from(item.score) + dp[next + rem - weight] >= dp[next + rem] {
+                selected.push(index);
+                rem -= weight;
+            }
+        }
+    }
+    fn split_budget(
+        items: &[(usize, &KnapsackItem)],
+        left_len: usize,
+        budget: usize,
+        quantum: usize,
+    ) -> usize {
+        let mut scores = vec![0_u128; budget + 1];
+        let mut remaining_at_split: Vec<usize> = (0..=budget).collect();
+        // Process the suffix first. While processing the left half, carry
+        // forward the right-half capacity of the winning full subset.
+        for (row, &(_, item)) in items.iter().enumerate().rev() {
+            let weight = item.weight.div_ceil(quantum);
+            for rem in (weight..=budget).rev() {
+                let take = u128::from(item.score) + scores[rem - weight];
+                if take >= scores[rem] {
+                    scores[rem] = take;
+                    if row < left_len {
+                        remaining_at_split[rem] = remaining_at_split[rem - weight];
+                    }
+                }
+            }
+        }
+        remaining_at_split[budget]
+    }
     fn solve(
         items: &[(usize, &KnapsackItem)],
         budget: usize,
@@ -36,56 +92,12 @@ pub fn pack_knapsack_indices(items: &[KnapsackItem], capacity: usize) -> Vec<usi
             }
             return;
         }
-        let width = budget + 1;
-        if (items.len() + 1).saturating_mul(width) <= MAX_CELLS {
-            let mut dp = vec![0_u128; (items.len() + 1) * width];
-            for row in (0..items.len()).rev() {
-                let (weight, score) = (
-                    items[row].1.weight.div_ceil(quantum),
-                    u128::from(items[row].1.score),
-                );
-                let (next, curr) = ((row + 1) * width, row * width);
-                for rem in 0..=budget {
-                    let best = dp[next + rem];
-                    dp[curr + rem] = if weight <= rem {
-                        best.max(score + dp[next + rem - weight])
-                    } else {
-                        best
-                    };
-                }
-            }
-            let mut rem = budget;
-            for (row, &(index, item)) in items.iter().enumerate() {
-                let (weight, next) = (item.weight.div_ceil(quantum), (row + 1) * width);
-                if weight <= rem
-                    && u128::from(item.score) + dp[next + rem - weight] >= dp[next + rem]
-                {
-                    selected.push(index);
-                    rem -= weight;
-                }
-            }
+        if (items.len() + 1).saturating_mul(budget + 1) <= MAX_CELLS {
+            solve_dp(items, budget, quantum, selected);
             return;
         }
         let (left, right) = items.split_at(items.len() / 2);
-        let right_budget = {
-            let mut scores = vec![0_u128; width];
-            let mut remaining_at_split: Vec<usize> = (0..=budget).collect();
-            // Process the suffix first. While processing the left half, carry
-            // forward the right-half capacity of the winning full subset.
-            for (row, &(_, item)) in items.iter().enumerate().rev() {
-                let weight = item.weight.div_ceil(quantum);
-                for rem in (weight..=budget).rev() {
-                    let take = u128::from(item.score) + scores[rem - weight];
-                    if take >= scores[rem] {
-                        scores[rem] = take;
-                        if row < left.len() {
-                            remaining_at_split[rem] = remaining_at_split[rem - weight];
-                        }
-                    }
-                }
-            }
-            remaining_at_split[budget]
-        };
+        let right_budget = split_budget(items, left.len(), budget, quantum);
         solve(left, budget - right_budget, quantum, selected);
         solve(right, right_budget, quantum, selected);
     }

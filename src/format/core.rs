@@ -413,48 +413,58 @@ pub(super) fn render_federated_buckets(
             }
         }
     }
-    for (heading, items, id_key, alt_key, desc_key, alt_desc) in [
-        ("Rules", rules_items, "id", "id", "rule", "message"),
-        ("Config", config_items, "path", "key", "language", "value"),
+    for (heading, items, keys) in [
+        ("Rules", rules_items, ("id", "id", "rule", "message")),
+        ("Config", config_items, ("path", "key", "language", "value")),
     ] {
-        if !items.is_empty() {
-            out.push_str(&format!("\n### {heading}\n\n"));
-            for (i, item) in items.iter().enumerate() {
-                let id = text_field(item, id_key)
-                    .or_else(|| text_field(item, alt_key))
-                    .or_else(|| text_field(item, "name"))
-                    .unwrap_or(heading);
-                let path = text_field(item, "path");
-                let line = u64_field(item, "line")
-                    .or_else(|| u64_field(item, "start_line"))
-                    .map(|l| format!("#L{l}"))
-                    .unwrap_or_default();
-                let uri = text_field(item, "uri");
-                let label = if heading == "Config" {
-                    match uri {
-                        Some(u) => format!("[{}{}]({u})", escape_text(id), line),
-                        None => format!("**`{}`**", escape_text(id)),
-                    }
-                } else {
-                    let loc = match (path, uri) {
-                        (Some(p), Some(u)) => format!(" ([{}{}]({u}))", escape_text(p), line),
-                        (Some(p), None) => format!(" (`{}{}`)", escape_text(p), line),
-                        _ => String::new(),
-                    };
-                    format!("**`{}`**{loc}", escape_text(id))
-                };
-                let desc = text_field(item, desc_key)
-                    .or_else(|| text_field(item, alt_desc))
-                    .or_else(|| text_field(item, "description"))
-                    .unwrap_or("");
-                let suffix = if desc.is_empty() {
-                    String::new()
-                } else {
-                    format!(" — {}", escape_text(&compact_inline(desc, 120)))
-                };
-                out.push_str(&format!("{}. {label}{suffix}\n", i + 1));
+        render_federated_kv_bucket(out, heading, items, keys);
+    }
+}
+
+fn render_federated_kv_bucket(
+    out: &mut String,
+    heading: &str,
+    items: &[Value],
+    (id_key, alt_key, desc_key, alt_desc): (&str, &str, &str, &str),
+) {
+    if items.is_empty() {
+        return;
+    }
+    out.push_str(&format!("\n### {heading}\n\n"));
+    for (i, item) in items.iter().enumerate() {
+        let id = text_field(item, id_key)
+            .or_else(|| text_field(item, alt_key))
+            .or_else(|| text_field(item, "name"))
+            .unwrap_or(heading);
+        let path = text_field(item, "path");
+        let line = u64_field(item, "line")
+            .or_else(|| u64_field(item, "start_line"))
+            .map(|l| format!("#L{l}"))
+            .unwrap_or_default();
+        let uri = text_field(item, "uri");
+        let label = if heading == "Config" {
+            match uri {
+                Some(u) => format!("[{}{}]({u})", escape_text(id), line),
+                None => format!("**`{}`**", escape_text(id)),
             }
-        }
+        } else {
+            let loc = match (path, uri) {
+                (Some(p), Some(u)) => format!(" ([{}{}]({u}))", escape_text(p), line),
+                (Some(p), None) => format!(" (`{}{}`)", escape_text(p), line),
+                _ => String::new(),
+            };
+            format!("**`{}`**{loc}", escape_text(id))
+        };
+        let desc = text_field(item, desc_key)
+            .or_else(|| text_field(item, alt_desc))
+            .or_else(|| text_field(item, "description"))
+            .unwrap_or("");
+        let suffix = if desc.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", escape_text(&compact_inline(desc, 120)))
+        };
+        out.push_str(&format!("{}. {label}{suffix}\n", i + 1));
     }
 }
 

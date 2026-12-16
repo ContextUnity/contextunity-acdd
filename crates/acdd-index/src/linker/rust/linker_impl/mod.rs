@@ -817,25 +817,7 @@ impl LanguageLinker for RustLinker {
         out: &mut Vec<String>,
     ) {
         if node.kind == crate::models::tags::NodeKind::ModuleDeclaration {
-            let file_module = profile.module_name(&node.path);
-            let file_stem = crate::languages::module_stem(&node.path).replace('/', ".");
-            if let Some(canonical) = node.qualname.strip_prefix(&file_stem).and_then(|rest| {
-                rest.starts_with('.')
-                    .then(|| format!("{file_module}{rest}"))
-            }) {
-                if !out.iter().any(|existing| existing == &canonical) {
-                    out.push(canonical.clone());
-                }
-                let (workspace, _) = languages::workspace_path(&node.path);
-                if !workspace.is_empty() {
-                    let prefix = format!("{}.", workspace.replace('/', "."));
-                    if let Some(local) = canonical.strip_prefix(&prefix) {
-                        if !out.iter().any(|existing| existing == local) {
-                            out.push(local.to_owned());
-                        }
-                    }
-                }
-            }
+            push_inline_module_namespaces(profile, node, out);
             return;
         }
         let (_, local_path) = languages::workspace_path(&node.path);
@@ -1154,4 +1136,32 @@ pub(super) fn rust_has_non_lifetime_generics(annotation: &str) -> bool {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .any(|part| !part.starts_with('\''))
+}
+
+fn push_inline_module_namespaces(
+    profile: &dyn LanguageProfile,
+    node: &Node,
+    out: &mut Vec<String>,
+) {
+    let file_module = profile.module_name(&node.path);
+    let file_stem = crate::languages::module_stem(&node.path).replace('/', ".");
+    let Some(canonical) = node.qualname.strip_prefix(&file_stem).and_then(|rest| {
+        rest.starts_with('.')
+            .then(|| format!("{file_module}{rest}"))
+    }) else {
+        return;
+    };
+    if !out.iter().any(|existing| existing == &canonical) {
+        out.push(canonical.clone());
+    }
+    let (workspace, _) = languages::workspace_path(&node.path);
+    if workspace.is_empty() {
+        return;
+    }
+    let prefix = format!("{}.", workspace.replace('/', "."));
+    if let Some(local) = canonical.strip_prefix(&prefix) {
+        if !out.iter().any(|existing| existing == local) {
+            out.push(local.to_owned());
+        }
+    }
 }

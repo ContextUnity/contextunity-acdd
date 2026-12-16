@@ -637,6 +637,70 @@ pub(crate) struct SemanticRuleResolvers<'a, 'rules, 'tree> {
     pub(crate) attached: &'a dyn Fn(tree_sitter::Node<'tree>, &'rules EndpointAttachment) -> bool,
 }
 
+fn resolve_endpoint_method(
+    method: Result<Option<StaticString>, ()>,
+    default_method: &str,
+) -> StaticString {
+    match method {
+        Ok(None) => StaticString::Literal {
+            value: default_method.to_owned(),
+        },
+        Ok(Some(StaticString::Literal { value })) => {
+            let value = value.to_ascii_uppercase();
+            if super::projections::method(&value) {
+                StaticString::Literal { value }
+            } else {
+                StaticString::Unknown
+            }
+        }
+        _ => StaticString::Unknown,
+    }
+}
+
+fn execute_symbol_attachment_rule<'rules, 'tree>(
+    input: &SemanticRuleInput<'rules, '_, 'tree>,
+    resolvers: &SemanticRuleResolvers<'_, 'rules, 'tree>,
+    callee: &'rules Api,
+    source: &'rules AttachmentSource,
+    target_slot: &'rules Slot,
+    relation: AttachmentRelation,
+    attachments: &mut Vec<SymbolAttachmentFact>,
+) {
+    let calls = match source {
+        AttachmentSource::DecoratedCallable if !input.is_call => input.decorated_calls,
+        AttachmentSource::Argument { .. } if input.is_call => std::slice::from_ref(&input.ctx.node),
+        _ => return,
+    };
+    for &call in calls {
+        if !(resolvers.api)(call, callee) {
+            continue;
+        }
+        let target = match (resolvers.slot)(call, target_slot) {
+            Ok(None) => continue,
+            Ok(Some(node)) => (resolvers.operand)(Some(node)),
+            Err(()) => SymbolOperand::Unknown,
+        };
+        let resolved_source = match source {
+            AttachmentSource::DecoratedCallable => (resolvers.decorated_source)(),
+            AttachmentSource::Argument { index } => (resolvers.operand)(
+                (resolvers.slot)(call, &Slot::Argument { index: *index })
+                    .ok()
+                    .flatten(),
+            ),
+        };
+        attachments.push(SymbolAttachmentFact {
+            origin: ExtractionRuleOrigin::new(&input.effective.pack, &input.effective.rule.id),
+            position: SourcePosition {
+                line: call.start_position().row + input.ctx.offset + 1,
+                column: call.start_position().column,
+            },
+            source: resolved_source,
+            target,
+            relation,
+        });
+    }
+}
+
 pub(crate) fn execute_semantic_rule<'rules, 'tree>(
     input: SemanticRuleInput<'rules, '_, 'tree>,
     resolvers: &SemanticRuleResolvers<'_, 'rules, 'tree>,
@@ -645,10 +709,6 @@ pub(crate) fn execute_semantic_rule<'rules, 'tree>(
 ) {
     let effective = input.effective;
     let ctx = input.ctx;
-    let position = |node: tree_sitter::Node<'_>| SourcePosition {
-        line: node.start_position().row + ctx.offset + 1,
-        column: node.start_position().column,
-    };
     match &effective.rule.operation {
         SemanticOperation::SymbolAttachment {
             language: selected,
@@ -662,38 +722,15 @@ pub(crate) fn execute_semantic_rule<'rules, 'tree>(
                 SemanticRelation::References => AttachmentRelation::References,
                 _ => return,
             };
-            let calls = match source {
-                AttachmentSource::DecoratedCallable if !input.is_call => input.decorated_calls,
-                AttachmentSource::Argument { .. } if input.is_call => {
-                    std::slice::from_ref(&ctx.node)
-                }
-                _ => return,
-            };
-            for &call in calls {
-                if !(resolvers.api)(call, callee) {
-                    continue;
-                }
-                let target = match (resolvers.slot)(call, target) {
-                    Ok(None) => continue,
-                    Ok(Some(node)) => (resolvers.operand)(Some(node)),
-                    Err(()) => SymbolOperand::Unknown,
-                };
-                let source = match source {
-                    AttachmentSource::DecoratedCallable => (resolvers.decorated_source)(),
-                    AttachmentSource::Argument { index } => (resolvers.operand)(
-                        (resolvers.slot)(call, &Slot::Argument { index: *index })
-                            .ok()
-                            .flatten(),
-                    ),
-                };
-                attachments.push(SymbolAttachmentFact {
-                    origin: ExtractionRuleOrigin::new(&effective.pack, &effective.rule.id),
-                    position: position(call),
-                    source,
-                    target,
-                    relation,
-                });
-            }
+            execute_symbol_attachment_rule(
+                &input,
+                resolvers,
+                callee,
+                source,
+                target,
+                relation,
+                attachments,
+            );
         }
         SemanticOperation::EndpointProjection {
             language: selected,
@@ -718,25 +755,14 @@ pub(crate) fn execute_semantic_rule<'rules, 'tree>(
                 }
                 _ => StaticString::Unknown,
             };
-            let method = match method {
-                Ok(None) => StaticString::Literal {
-                    value: default_method.to_owned(),
-                },
-                Ok(Some(StaticString::Literal { value })) => {
-                    let value = value.to_ascii_uppercase();
-                    if super::projections::method(&value) {
-                        StaticString::Literal { value }
-                    } else {
-                        StaticString::Unknown
-                    }
-                }
-                _ => StaticString::Unknown,
-            };
             endpoints.push(EndpointRequestFact {
                 origin: ExtractionRuleOrigin::new(&effective.pack, &effective.rule.id),
-                position: position(ctx.node),
+                position: SourcePosition {
+                    line: ctx.node.start_position().row + ctx.offset + 1,
+                    column: ctx.node.start_position().column,
+                },
                 url,
-                method,
+                method: resolve_endpoint_method(method, default_method),
             });
         }
         _ => {}

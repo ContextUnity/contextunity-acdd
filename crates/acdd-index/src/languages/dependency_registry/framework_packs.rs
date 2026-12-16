@@ -64,64 +64,86 @@ impl DependencyRegistry {
     }
 
     pub(super) fn prepare_scoped_policies(&mut self) -> Result<()> {
-        use crate::languages::manifests::{projections::NamedBindingForm, syntax::SyntaxOperation};
+        let workspaces = &self.workspaces;
+        let own_packages = &self.own_packages;
+        let named_provider_scopes = &mut self.named_provider_scopes;
         for manifest in self
             .framework_manifests
             .values()
             .chain(self.standard_framework_manifests.values())
         {
             for rule in &manifest.syntax_rules {
-                match &rule.operation {
-                    SyntaxOperation::NamedBinding {
-                        binding:
-                            NamedBindingForm::CallReference {
-                                provider_scopes, ..
-                            },
-                        ..
-                    } => {
-                        for provider in provider_scopes {
-                            let workspace = if provider.workspace.is_empty() {
-                                String::new()
-                            } else {
-                                format!("[{}]", provider.workspace)
-                            };
-                            anyhow::ensure!(
-                                self.workspaces.contains(&workspace),
-                                "unknown or disabled named provider workspace: {}",
-                                provider.workspace
-                            );
-                            let scope = match (workspace.is_empty(), provider.project.is_empty()) {
-                                (true, _) => provider.project.clone(),
-                                (false, true) => workspace,
-                                (false, false) => format!("{workspace}/{}", provider.project),
-                            };
-                            if self
-                                .own_packages
-                                .get(&scope)
-                                .is_some_and(|packages| packages.contains(&provider.package))
-                            {
-                                self.named_provider_scopes.insert(provider.clone(), scope);
-                            }
-                        }
-                    }
-                    SyntaxOperation::HttpClientCall {
-                        target_context: Some(context),
-                        ..
-                    } => {
-                        for path in context.request_owners.iter().chain(&context.route_owners) {
-                            anyhow::ensure!(
-                                self.workspaces.contains(workspace_path(path).0),
-                                "unknown or disabled HTTP context workspace: {path}"
-                            );
-                        }
-                    }
-                    _ => {}
-                }
+                prepare_operation_scoped_policy(
+                    &rule.operation,
+                    workspaces,
+                    own_packages,
+                    named_provider_scopes,
+                )?;
             }
         }
         Ok(())
     }
 }
+
+fn prepare_operation_scoped_policy(
+    operation: &crate::languages::manifests::syntax::SyntaxOperation,
+    workspaces: &std::collections::HashSet<String>,
+    own_packages: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    named_provider_scopes: &mut std::collections::HashMap<
+        crate::languages::manifests::projections::NamedProviderScope,
+        String,
+    >,
+) -> Result<()> {
+    use crate::languages::manifests::{projections::NamedBindingForm, syntax::SyntaxOperation};
+    match operation {
+        SyntaxOperation::NamedBinding {
+            binding:
+                NamedBindingForm::CallReference {
+                    provider_scopes, ..
+                },
+            ..
+        } => {
+            for provider in provider_scopes {
+                let workspace = if provider.workspace.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}]", provider.workspace)
+                };
+                anyhow::ensure!(
+                    workspaces.contains(&workspace),
+                    "unknown or disabled named provider workspace: {}",
+                    provider.workspace
+                );
+                let scope = match (workspace.is_empty(), provider.project.is_empty()) {
+                    (true, _) => provider.project.clone(),
+                    (false, true) => workspace,
+                    (false, false) => format!("{workspace}/{}", provider.project),
+                };
+                if own_packages
+                    .get(&scope)
+                    .is_some_and(|packages| packages.contains(&provider.package))
+                {
+                    named_provider_scopes.insert(provider.clone(), scope);
+                }
+            }
+        }
+        SyntaxOperation::HttpClientCall {
+            target_context: Some(context),
+            ..
+        } => {
+            for path in context.request_owners.iter().chain(&context.route_owners) {
+                anyhow::ensure!(
+                    workspaces.contains(workspace_path(path).0),
+                    "unknown or disabled HTTP context workspace: {path}"
+                );
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+impl DependencyRegistry {}
 
 pub(crate) fn component_environment_config_path(
     rule: &crate::languages::manifests::syntax::SyntaxRule,

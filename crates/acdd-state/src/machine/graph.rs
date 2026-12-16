@@ -8,7 +8,7 @@ use crate::machine::swarm::{
     append_gate_subtree, collect_known_gate_ids, materialize_swarm_container, EntryMode, SwarmEnv,
     SwarmEvalContext,
 };
-use crate::types::{GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus};
+use crate::types::{NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus};
 use crate::workflow::when::WhenExpr;
 use acdd_core::contracts::ids::{NodeCursor, TaskRef};
 use acdd_core::contracts::swarm::WithSource;
@@ -90,6 +90,106 @@ fn swarm_requires_static_spec_tasks(gate: &MachineGateDef) -> bool {
         .is_some_and(|sw| !sw.gates.is_empty() && sw_over_spec_tasks(&sw.over, true))
 }
 
+struct InitialSwarmAcc<'a> {
+    assigned_tasks: &'a mut BTreeSet<TaskRef>,
+    activated_entry: &'a mut bool,
+    any_deferred_static_swarm: &'a mut bool,
+}
+
+fn append_initial_swarm_container(
+    env: &SwarmEnv<'_>,
+    root_owner: &SubtreeOwner<'_>,
+    input: &BuildGraphInput,
+    gate: &MachineGateDef,
+    block_idx: usize,
+    state: &mut SubtreeEmitState<'_>,
+    acc: &mut InitialSwarmAcc<'_>,
+) -> Result<(), AcddError> {
+    let Some(ref sw) = gate.swarm else {
+        return Ok(());
+    };
+    let block_node_id = NodeCursor::tasks_block_node_id(block_idx);
+    let block_seq = *state.seq_counter;
+    *state.seq_counter += 1;
+
+    let has_pending_or_active_pre = state
+        .nodes
+        .iter()
+        .any(|n| !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled));
+    let container_ready = !*acc.activated_entry && !has_pending_or_active_pre;
+
+    let sw_has_runtime_gate_when = sw.gates.iter().any(|g| {
+        g.when
+            .as_deref()
+            .and_then(|w| WhenExpr::parse(w).ok())
+            .is_some_and(|e| e.references_runtime_namespace())
+    });
+    let defer_static_swarm = !container_ready && (gate.when.is_some() || sw_has_runtime_gate_when);
+    *acc.any_deferred_static_swarm |= defer_static_swarm && sw_over_spec_tasks(&sw.over, false);
+    let prematerialize_static = !container_ready
+        && !defer_static_swarm
+        && !input.spec.tasks.is_empty()
+        && sw_over_spec_tasks(&sw.over, false);
+
+    let mut container_node = make_node_record(
+        root_owner,
+        NodeSpec {
+            node_id: block_node_id,
+            parent_id: None,
+            kind: NodeKind::Container,
+            gate_id: gate.id.as_str().to_owned(),
+            seq_order: block_seq,
+            status: if container_ready {
+                NodeStatus::Ready
+            } else {
+                NodeStatus::Pending
+            },
+            max_attempts: gate.max_attempts.max(1),
+            scope: Vec::new(),
+        },
+    );
+
+    if !(container_ready || prematerialize_static) {
+        state.nodes.push(container_node);
+        return Ok(());
+    }
+
+    let mat = materialize_swarm_container(
+        env,
+        &input.run_id,
+        state.existing_task_refs,
+        &container_node,
+        container_ready,
+        gate,
+        state.seq_counter,
+    )?;
+    let duplicate_task = mat
+        .added_nodes
+        .iter()
+        .filter(|n| mat.from_spec_tasks && n.is_shard_root())
+        .filter_map(|n| n.task_ref.as_ref())
+        .find(|tr| !acc.assigned_tasks.insert((*tr).clone()));
+    if let Some(tr) = duplicate_task {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "task '{}' matches multiple swarm task containers in profile '{}'",
+                tr, env.profile.profile_id
+            ),
+        ));
+    }
+    if mat.empty_container && container_ready {
+        container_node.status = NodeStatus::Completed;
+    }
+    *acc.activated_entry |= container_ready && !mat.empty_container;
+    state.nodes.push(container_node);
+    state.nodes.extend(mat.added_nodes);
+    state.dependencies.extend(mat.added_dependencies);
+    state.subtasks.extend(mat.added_subtasks);
+    state.shard_inputs.extend(mat.shard_inputs);
+    Ok(())
+}
+
 /// Construct the initial `RunGraphSnapshot` and per-shard `inputs` payloads using full
 /// `SwarmEvalContext` (`spec.*`, `input.*`, `event.*`, `diff.*`).
 pub(crate) fn build_initial_run_graph_with_context(
@@ -150,95 +250,33 @@ pub(crate) fn build_initial_run_graph_with_context(
     };
 
     for gate in &profile.gates {
-        if let Some(ref sw) = gate.swarm {
-            let block_node_id = NodeCursor::tasks_block_node_id(tasks_block_idx);
+        let mut state = SubtreeEmitState {
+            nodes: &mut nodes,
+            dependencies: &mut dependencies,
+            subtasks: &mut subtasks,
+            shard_inputs: &mut shard_inputs,
+            seq_counter: &mut seq_counter,
+            existing_task_refs: &mut existing_task_refs,
+        };
+        if gate.swarm.is_some() {
+            let block_idx = tasks_block_idx;
             tasks_block_idx += 1;
-            let block_seq = seq_counter;
-            seq_counter += 1;
-
-            let has_pending_or_active_pre = nodes.iter().any(|n: &GateNodeRecord| {
-                !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled)
-            });
-            let container_ready = !activated_entry && !has_pending_or_active_pre;
-
-            let sw_has_runtime_gate_when = sw.gates.iter().any(|g| {
-                g.when
-                    .as_deref()
-                    .and_then(|w| WhenExpr::parse(w).ok())
-                    .is_some_and(|e| e.references_runtime_namespace())
-            });
-            let defer_static_swarm =
-                !container_ready && (gate.when.is_some() || sw_has_runtime_gate_when);
-            any_deferred_static_swarm |= defer_static_swarm && sw_over_spec_tasks(&sw.over, false);
-            let prematerialize_static = !container_ready
-                && !defer_static_swarm
-                && !input.spec.tasks.is_empty()
-                && sw_over_spec_tasks(&sw.over, false);
-            let mut container_node = make_node_record(
+            let mut acc = InitialSwarmAcc {
+                assigned_tasks: &mut assigned_tasks,
+                activated_entry: &mut activated_entry,
+                any_deferred_static_swarm: &mut any_deferred_static_swarm,
+            };
+            append_initial_swarm_container(
+                &env,
                 &root_owner,
-                NodeSpec {
-                    node_id: block_node_id.clone(),
-                    parent_id: None,
-                    kind: NodeKind::Container,
-                    gate_id: gate.id.as_str().to_owned(),
-                    seq_order: block_seq,
-                    status: if container_ready {
-                        NodeStatus::Ready
-                    } else {
-                        NodeStatus::Pending
-                    },
-                    max_attempts: gate.max_attempts.max(1),
-                    scope: Vec::new(),
-                },
-            );
-
-            if container_ready || prematerialize_static {
-                let mat = materialize_swarm_container(
-                    &env,
-                    &input.run_id,
-                    &mut existing_task_refs,
-                    &container_node,
-                    container_ready,
-                    gate,
-                    &mut seq_counter,
-                )?;
-                let duplicate_task = mat
-                    .added_nodes
-                    .iter()
-                    .filter(|n| mat.from_spec_tasks && n.is_shard_root())
-                    .filter_map(|n| n.task_ref.as_ref())
-                    .find(|tr| !assigned_tasks.insert((*tr).clone()));
-                if let Some(tr) = duplicate_task {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!(
-                            "task '{}' matches multiple swarm task containers in profile '{}'",
-                            tr, profile.profile_id
-                        ),
-                    ));
-                }
-                if mat.empty_container && container_ready {
-                    container_node.status = NodeStatus::Completed;
-                }
-                activated_entry |= container_ready && !mat.empty_container;
-                nodes.push(container_node);
-                nodes.extend(mat.added_nodes);
-                dependencies.extend(mat.added_dependencies);
-                subtasks.extend(mat.added_subtasks);
-                shard_inputs.extend(mat.shard_inputs);
-            } else {
-                nodes.push(container_node);
-            }
+                input,
+                gate,
+                block_idx,
+                &mut state,
+                &mut acc,
+            )?;
         } else {
             let activate_this = !activated_entry;
-            let mut state = SubtreeEmitState {
-                nodes: &mut nodes,
-                dependencies: &mut dependencies,
-                subtasks: &mut subtasks,
-                shard_inputs: &mut shard_inputs,
-                seq_counter: &mut seq_counter,
-                existing_task_refs: &mut existing_task_refs,
-            };
             activated_entry |= append_gate_subtree(
                 &env,
                 &root_owner,
@@ -318,6 +356,40 @@ pub(crate) fn build_initial_run_graph_with_context(
     ))
 }
 
+fn collect_intra_run_deps<'a>(
+    tasks: &'a [MachineTaskSpec],
+    run_id: &acdd_core::contracts::ids::RunId,
+    task_refs: &BTreeSet<&'a TaskRef>,
+    adj: &mut BTreeMap<&'a TaskRef, Vec<&'a TaskRef>>,
+) -> Result<(), AcddError> {
+    for task in tasks {
+        for dep in &task.depends_on {
+            if dep.depends_on_run_id != *run_id {
+                continue;
+            }
+            if dep.depends_on_ref == task.task_ref {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("task '{}' cannot depend on itself", task.task_ref),
+                ));
+            }
+            if !task_refs.contains(&&dep.depends_on_ref) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "task '{}' depends on unknown intra-run task '{}'",
+                        task.task_ref, dep.depends_on_ref
+                    ),
+                ));
+            }
+            adj.entry(&task.task_ref)
+                .or_default()
+                .push(&dep.depends_on_ref);
+        }
+    }
+    Ok(())
+}
+
 /// Validate task list uniqueness, tags, and acyclicity of intra-run `depends_on` edges.
 pub(crate) fn validate_tasks_spec(
     tasks: &[MachineTaskSpec],
@@ -338,30 +410,7 @@ pub(crate) fn validate_tasks_spec(
         adj.entry(&task.task_ref).or_default();
     }
 
-    for task in tasks {
-        for dep in &task.depends_on {
-            if dep.depends_on_run_id == *run_id {
-                if dep.depends_on_ref == task.task_ref {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("task '{}' cannot depend on itself", task.task_ref),
-                    ));
-                }
-                if !task_refs.contains(&&dep.depends_on_ref) {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!(
-                            "task '{}' depends on unknown intra-run task '{}'",
-                            task.task_ref, dep.depends_on_ref
-                        ),
-                    ));
-                }
-                adj.entry(&task.task_ref)
-                    .or_default()
-                    .push(&dep.depends_on_ref);
-            }
-        }
-    }
+    collect_intra_run_deps(tasks, run_id, &task_refs, &mut adj)?;
 
     // Standard 3-color DFS cycle detection (0 = unvisited, 1 = visiting, 2 = visited).
     let mut state: BTreeMap<&TaskRef, u8> = BTreeMap::new();

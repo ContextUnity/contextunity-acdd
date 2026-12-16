@@ -2,13 +2,15 @@
 
 use crate::context::slices::read_spec_readonly;
 use crate::git_ops::commit::commit_paths_onto_head;
-use crate::git_ops::worktree::remove_worktree_and_branch;
-use crate::machine::{evaluate_transition, SyncInput, TransitionInput, TransitionOutcome};
+use crate::git_ops::worktree::{remove_worktree_and_branch, RepoWorktreeLayout};
+use crate::machine::{
+    evaluate_transition, MachineProfileInput, SyncInput, TransitionInput, TransitionOutcome,
+};
 use crate::observability::build_completed_run_digest;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    ArchiveCleanupEntry, RunTombstoneRecord, StoragePreconditions, TerminalStatus,
-    ValidatedObservations,
+    ArchiveCleanupEntry, RunGraphSnapshot, RunRecord, RunTombstoneRecord, StoragePreconditions,
+    TerminalStatus, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
@@ -21,7 +23,9 @@ use crate::usecases::lifecycle::{
     with_repo_lock_and_maintenance,
 };
 use crate::workflow::inherit::resolve_workflow_for_rebind;
-use acdd_core::config::{Adapter, ACDD_DIR};
+use crate::workflow::ResolvedWorkflow;
+use acdd_core::config::{Adapter, SpecConfig, ACDD_DIR};
+use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{atomic_write, checked_child};
 use acdd_core::ports::CompositeDomainProvider;
@@ -51,160 +55,202 @@ pub(crate) fn handle_sync_dyn(
     source_override: Option<&Adapter>,
 ) -> Result<SyncResp, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |primary, layout| {
-        let caller = resolve_source_checkout(primary, layout, &config.worktree, false)?;
-        let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
-        let snapshot = loaded.snapshot;
-        let current_resolved = loaded.profile;
-        let current_machine = loaded.machine_profile;
-
-        let spec_rel = if let Some(ref sp) = snapshot.run.spec_path {
-            sp.clone()
-        } else {
-            format!("{ACDD_DIR}/run/{}/spec.md", snapshot.run.run_id)
-        };
-        let source = if snapshot.run.is_ephemeral {
-            primary.to_path_buf()
-        } else if let Some(path) = snapshot.run.worktree.as_deref() {
-            resolve_source_checkout(primary, layout, Path::new(path), false)?
-        } else {
-            caller
-        };
-        let raw_spec = read_confined_utf8(&source, &spec_rel)?;
-        let checkout = checkout_config(config, primary, &source, source_override)?;
-        let collections = acdd_spec::effective_spec_collections(&checkout.spec_collections);
-        let (_, doc) = parse_spec_at_relpath(&raw_spec, &spec_rel, &collections)?;
-
-        let (new_machine_profile, new_profile_pair_owned, rebound_resolved) = if req.rebind_workflow
-        {
-            let mut refreshed = resolve_workflow_for_rebind(
-                &snapshot.run.profile_id,
-                Some(&source),
-                Some(&config.modules),
-                Some(&checkout.workflows_dirs),
-            )?;
-            apply_effective_isolation(
-                &mut refreshed,
-                snapshot.run.isolation,
-                current_resolved.git.worktrees,
-            );
-            validate_profile_fail_closed(config, &refreshed, provider, true)?;
-            let m = to_machine_profile(&refreshed, Some(&collections))?;
-            let pid = m.profile_id.clone();
-            let pjson = m.profile_json.clone();
-            (Some(m), Some((pid, pjson)), Some(refreshed))
-        } else {
-            (None, None, None)
-        };
-
-        let effective_profile = rebound_resolved.as_ref().unwrap_or(&current_resolved);
-        crate::validate::validate_spec_for_run(
-            &checkout,
+        sync_holding_repo_lock(
+            config,
             backend,
             provider,
-            &doc,
-            effective_profile,
-        )?;
-
-        let primary_str = primary.to_string_lossy().into_owned();
-        let machine_spec =
-            build_machine_spec_input(&doc, &primary_str, &snapshot.run.run_id, &checkout)?;
-        let ext_deps = collect_external_satisfied_deps(&checkout, &snapshot)?;
-        let obs = ValidatedObservations {
-            external_satisfied_deps: ext_deps,
-            external_deps_authoritative: true,
-            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
-            ..ValidatedObservations::default()
-        };
-
-        let outcome = evaluate_transition(
-            &snapshot,
-            &current_machine,
-            &obs,
-            &TransitionInput::Sync(SyncInput {
-                spec: machine_spec,
-                new_profile: new_machine_profile,
-                rebind_workflow: req.rebind_workflow,
-            }),
-        )?;
-        let TransitionOutcome::Sync(sync_plan) = outcome else {
-            unreachable!();
-        };
-
-        let rebound_base_commit = if req.rebind_base {
-            let target_base = snapshot.run.target_base.as_deref().ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    "cannot rebind target base: run has no target_base branch",
-                )
-            })?;
-            Some(crate::git_ops::integrate::resolve_rebound_target_base(
-                &source,
-                target_base,
-            )?)
-        } else {
-            None
-        };
-
-        let added_nodes = sync_plan.added_nodes.len();
-        let updated_nodes = sync_plan.transition.node_patches.len();
-        let spec_digest = sync_plan.spec_digest.clone();
-        let doc_id = doc.id.clone();
-
-        exec_tx_with(backend, |tx| {
-            let pair = new_profile_pair_owned
-                .as_ref()
-                .map(|(id, json)| (id.as_str(), json.as_str()));
-            tx.apply_sync_plan(&snapshot.run.run_id, &sync_plan, pair)?;
-            tx.update_run_spec_id(&snapshot.run.run_id, Some(doc_id.as_str()))?;
-            if let Some(ref commit) = rebound_base_commit {
-                tx.update_run_target_base_commit(&snapshot.run.run_id, commit)?;
-            }
-            Ok(())
-        })?;
-
-        // After the sync plan commits, record the amended spec on the run branch of an
-        // ACDD-managed run worktree (never a user-owned checkout). Live task worktrees keep
-        // their candidate trees untouched; their next claim fails closed on the digest until
-        // the task branch is rebased onto the run branch.
-        if layout.is_some()
-            && !snapshot.run.is_ephemeral
-            && source.as_path() != primary
-            && snapshot
-                .run
-                .branch
-                .as_deref()
-                .is_some_and(|br| is_managed_run_branch(&snapshot.run, br))
-        {
-            commit_paths_onto_head(
-                &source,
-                std::slice::from_ref(&spec_rel),
-                &format!("chore(acdd): sync run spec {spec_rel}"),
-            )?;
-        }
-
-        if let Some(ref rebound) = rebound_resolved {
-            if let Ok(resolved_yaml) = serde_yaml::to_string(rebound) {
-                let rel = format!(
-                    "{ACDD_DIR}/run/{}/profile.resolved.yaml",
-                    snapshot.run.run_id
-                );
-                if let Ok(dest) = checked_child(primary, Path::new(&rel)) {
-                    #[expect(clippy::let_underscore_must_use, reason = "write-only audit mirror")]
-                    let _ = atomic_write(&dest, resolved_yaml.as_bytes(), false);
-                }
-            }
-        }
-
-        Ok(SyncResp {
-            run_id: snapshot.run.run_id,
-            spec_digest,
-            rebound_workflow: req.rebind_workflow,
-            rebound_base: rebound_base_commit.is_some(),
-            target_base_commit: rebound_base_commit,
-            added_nodes,
-            updated_nodes,
-        })
+            primary,
+            layout,
+            req,
+            source_override,
+        )
     })
+}
+
+fn sync_holding_repo_lock(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    primary: &Path,
+    layout: Option<&RepoWorktreeLayout>,
+    req: SyncReq,
+    source_override: Option<&Adapter>,
+) -> Result<SyncResp, AcddError> {
+    let caller = resolve_source_checkout(primary, layout, &config.worktree, false)?;
+    let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
+    let snapshot = loaded.snapshot;
+    let current_resolved = loaded.profile;
+    let current_machine = loaded.machine_profile;
+
+    let spec_rel = snapshot
+        .run
+        .spec_path
+        .clone()
+        .unwrap_or_else(|| format!("{ACDD_DIR}/run/{}/spec.md", snapshot.run.run_id));
+    let source = if snapshot.run.is_ephemeral {
+        primary.to_path_buf()
+    } else if let Some(path) = snapshot.run.worktree.as_deref() {
+        resolve_source_checkout(primary, layout, Path::new(path), false)?
+    } else {
+        caller
+    };
+    let raw_spec = read_confined_utf8(&source, &spec_rel)?;
+    let checkout = checkout_config(config, primary, &source, source_override)?;
+    let collections = acdd_spec::effective_spec_collections(&checkout.spec_collections);
+    let (_, doc) = parse_spec_at_relpath(&raw_spec, &spec_rel, &collections)?;
+
+    let (new_machine_profile, new_profile_pair_owned, rebound_resolved) = if req.rebind_workflow {
+        rebind_sync_workflow(
+            config,
+            provider,
+            &snapshot.run,
+            &current_resolved,
+            &source,
+            &checkout,
+            &collections,
+        )?
+    } else {
+        (None, None, None)
+    };
+
+    let effective_profile = rebound_resolved.as_ref().unwrap_or(&current_resolved);
+    crate::validate::validate_spec_for_run(&checkout, backend, provider, &doc, effective_profile)?;
+
+    let primary_str = primary.to_string_lossy().into_owned();
+    let machine_spec =
+        build_machine_spec_input(&doc, &primary_str, &snapshot.run.run_id, &checkout)?;
+    let ext_deps = collect_external_satisfied_deps(&checkout, &snapshot)?;
+    let obs = ValidatedObservations {
+        external_satisfied_deps: ext_deps,
+        external_deps_authoritative: true,
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        ..ValidatedObservations::default()
+    };
+
+    let outcome = evaluate_transition(
+        &snapshot,
+        &current_machine,
+        &obs,
+        &TransitionInput::Sync(SyncInput {
+            spec: machine_spec,
+            new_profile: new_machine_profile,
+            rebind_workflow: req.rebind_workflow,
+        }),
+    )?;
+    let TransitionOutcome::Sync(sync_plan) = outcome else {
+        unreachable!();
+    };
+
+    let rebound_base_commit = resolve_sync_rebind_base(&snapshot.run, &source, req.rebind_base)?;
+
+    let added_nodes = sync_plan.added_nodes.len();
+    let updated_nodes = sync_plan.transition.node_patches.len();
+    let spec_digest = sync_plan.spec_digest.clone();
+    let doc_id = doc.id.clone();
+
+    exec_tx_with(backend, |tx| {
+        let pair = new_profile_pair_owned
+            .as_ref()
+            .map(|(id, json)| (id.as_str(), json.as_str()));
+        tx.apply_sync_plan(&snapshot.run.run_id, &sync_plan, pair)?;
+        tx.update_run_spec_id(&snapshot.run.run_id, Some(doc_id.as_str()))?;
+        if let Some(ref commit) = rebound_base_commit {
+            tx.update_run_target_base_commit(&snapshot.run.run_id, commit)?;
+        }
+        Ok(())
+    })?;
+
+    if layout.is_some()
+        && !snapshot.run.is_ephemeral
+        && source.as_path() != primary
+        && snapshot
+            .run
+            .branch
+            .as_deref()
+            .is_some_and(|br| is_managed_run_branch(&snapshot.run, br))
+    {
+        commit_paths_onto_head(
+            &source,
+            std::slice::from_ref(&spec_rel),
+            &format!("chore(acdd): sync run spec {spec_rel}"),
+        )?;
+    }
+
+    if let Some(ref rebound) = rebound_resolved {
+        write_rebound_profile_mirror(primary, &snapshot.run.run_id, rebound);
+    }
+
+    Ok(SyncResp {
+        run_id: snapshot.run.run_id,
+        spec_digest,
+        rebound_workflow: req.rebind_workflow,
+        rebound_base: rebound_base_commit.is_some(),
+        target_base_commit: rebound_base_commit,
+        added_nodes,
+        updated_nodes,
+    })
+}
+
+fn resolve_sync_rebind_base(
+    run: &RunRecord,
+    source: &Path,
+    rebind_base: bool,
+) -> Result<Option<acdd_core::contracts::ids::CommitOid>, AcddError> {
+    if !rebind_base {
+        return Ok(None);
+    }
+    let target_base = run.target_base.as_deref().ok_or_else(|| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "cannot rebind target base: run has no target_base branch",
+        )
+    })?;
+    Ok(Some(
+        crate::git_ops::integrate::resolve_rebound_target_base(source, target_base)?,
+    ))
+}
+
+type RebindWorkflowResult = (
+    Option<MachineProfileInput>,
+    Option<(String, String)>,
+    Option<ResolvedWorkflow>,
+);
+
+fn rebind_sync_workflow(
+    config: &StateEngineConfig,
+    provider: &CompositeDomainProvider,
+    run: &RunRecord,
+    current_resolved: &ResolvedWorkflow,
+    source: &Path,
+    checkout: &StateEngineConfig,
+    collections: &std::collections::BTreeMap<String, SpecConfig>,
+) -> Result<RebindWorkflowResult, AcddError> {
+    let mut refreshed = resolve_workflow_for_rebind(
+        &run.profile_id,
+        Some(source),
+        Some(&config.modules),
+        Some(&checkout.workflows_dirs),
+    )?;
+    apply_effective_isolation(
+        &mut refreshed,
+        run.isolation,
+        current_resolved.git.worktrees,
+    );
+    validate_profile_fail_closed(config, &refreshed, provider, true)?;
+    let m = to_machine_profile(&refreshed, Some(collections))?;
+    let pair = (m.profile_id.clone(), m.profile_json.clone());
+    Ok((Some(m), Some(pair), Some(refreshed)))
+}
+
+fn write_rebound_profile_mirror(primary: &Path, run_id: &RunId, rebound: &ResolvedWorkflow) {
+    let Ok(resolved_yaml) = serde_yaml::to_string(rebound) else {
+        return;
+    };
+    let rel = format!("{ACDD_DIR}/run/{run_id}/profile.resolved.yaml");
+    if let Ok(dest) = checked_child(primary, Path::new(&rel)) {
+        #[expect(clippy::let_underscore_must_use, reason = "write-only audit mirror")]
+        let _ = atomic_write(&dest, resolved_yaml.as_bytes(), false);
+    }
 }
 
 pub(crate) fn handle_clear_dyn(
@@ -213,129 +259,150 @@ pub(crate) fn handle_clear_dyn(
     req: ClearReq,
 ) -> Result<ClearResp, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |primary, layout| {
-        if req.purge {
-            return handle_clear_purge(backend, req.run.as_deref());
-        }
-        let run = resolve_active_run(config, backend, req.run.as_deref(), None)?;
-        let snapshot = backend
-            .load_run_graph(&run.run_id)?
-            .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
+        clear_holding_repo_lock(config, backend, primary, layout, req)
+    })
+}
 
-        // Never delete the user's non-ephemeral spec file on `clear`; only clean worktrees, branches (including `run.branch`), refs, and ephemeral spec.
-        let mut cleanup_manifest =
-            build_tombstone_cleanup_manifest_from_snapshot(&snapshot, primary);
-        cleanup_manifest.retain(|entry| entry.kind != "spec_file");
-        if let Some(ref run_br) = snapshot.run.branch {
-            if is_managed_run_branch(&snapshot.run, run_br)
-                && snapshot.run.target_base.as_ref() != Some(run_br)
-                && !cleanup_manifest
-                    .iter()
-                    .any(|e| e.kind == "branch" && e.path_or_ref == *run_br)
-            {
-                cleanup_manifest.push(ArchiveCleanupEntry {
-                    kind: "branch".to_owned(),
-                    path_or_ref: run_br.clone(),
-                    workspace: None,
-                    force: req.force,
-                });
-            }
-        }
-        if snapshot.run.is_ephemeral {
-            cleanup_manifest.push(ArchiveCleanupEntry {
-                kind: "spec_file".to_owned(),
-                path_or_ref: format!("{ACDD_DIR}/run/{}/spec.md", snapshot.run.run_id),
+fn clear_holding_repo_lock(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    primary: &Path,
+    layout: Option<&RepoWorktreeLayout>,
+    req: ClearReq,
+) -> Result<ClearResp, AcddError> {
+    if req.purge {
+        return handle_clear_purge(backend, req.run.as_deref());
+    }
+    let run = resolve_active_run(config, backend, req.run.as_deref(), None)?;
+    let snapshot = backend
+        .load_run_graph(&run.run_id)?
+        .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
+
+    let cleanup_manifest = build_clear_cleanup_manifest(&snapshot, primary, req.force);
+    let mut cleaned_items = Vec::new();
+    for entry in cleanup_manifest.iter().filter(|e| e.kind == "worktree") {
+        remove_worktree_and_branch(
+            primary,
+            Some(Path::new(&entry.path_or_ref)),
+            None,
+            req.force,
+        )?;
+        cleaned_items.push(entry.path_or_ref.clone());
+    }
+    for entry in cleanup_manifest.iter().filter(|e| e.kind == "branch") {
+        remove_worktree_and_branch(primary, None, Some(&entry.path_or_ref), req.force)?;
+        cleaned_items.push(entry.path_or_ref.clone());
+    }
+
+    let remaining_manifest: Vec<ArchiveCleanupEntry> = cleanup_manifest
+        .into_iter()
+        .filter(|e| !matches!(e.kind.as_str(), "worktree" | "branch"))
+        .collect();
+
+    let spec_doc = read_spec_readonly(config, &snapshot.run);
+    let closed_at = acdd_core::platform::telemetry::now_utc_iso_ms();
+    let tombstone_seed = RunTombstoneRecord {
+        run_id: snapshot.run.run_id.clone(),
+        run_name: snapshot.run.run_name.clone(),
+        collection: snapshot.run.collection.clone(),
+        workspace: snapshot.run.workspace.clone(),
+        spec_id: spec_doc.as_ref().map(|d| d.id.clone()),
+        title: spec_doc
+            .as_ref()
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| snapshot.run.run_name.as_str().to_owned()),
+        profile_id: snapshot.run.profile_id.clone(),
+        is_ephemeral: snapshot.run.is_ephemeral,
+        generation: snapshot.run.generation,
+        terminal_status: TerminalStatus::Cleared,
+        target_base: snapshot.run.target_base.clone(),
+        target_base_commit: snapshot.run.target_base_commit.clone(),
+        archive_path: None,
+        closed_commit: None,
+        cleanup_pending: true,
+        cleanup_manifest: remaining_manifest,
+        summary_json: "{}".to_owned(),
+        metrics_json: "{}".to_owned(),
+        closed_at,
+    };
+
+    let (_, summary_json, metrics_json) =
+        build_completed_run_digest(&snapshot, &tombstone_seed, None)?;
+    let summary_json = attach_cancellation_reason(summary_json, req.reason.as_deref());
+    let tombstone = RunTombstoneRecord {
+        summary_json,
+        metrics_json,
+        ..tombstone_seed
+    };
+
+    let preconditions = StoragePreconditions {
+        expected_run_generation: snapshot.run.generation,
+        expected_node_versions: Vec::new(),
+        expected_claim_revision: None,
+        expected_contract_revision: None,
+        expected_worker_id: None,
+        required_predecessor_trees: Vec::new(),
+    };
+
+    exec_tx_with(backend, |tx| {
+        tx.archive_and_prune_run(&preconditions, &tombstone)
+    })?;
+
+    cleaned_items.extend(cleanup_tombstone(config, backend, &tombstone, layout)?);
+    let final_tombstone = backend
+        .load_tombstone(&tombstone.run_id)?
+        .unwrap_or(tombstone);
+    Ok(ClearResp {
+        tombstone: final_tombstone,
+        cleaned_items,
+    })
+}
+
+fn build_clear_cleanup_manifest(
+    snapshot: &RunGraphSnapshot,
+    primary: &Path,
+    force: bool,
+) -> Vec<ArchiveCleanupEntry> {
+    let mut manifest = build_tombstone_cleanup_manifest_from_snapshot(snapshot, primary);
+    manifest.retain(|entry| entry.kind != "spec_file");
+    if let Some(run_br) = snapshot.run.branch.as_deref() {
+        if is_managed_run_branch(&snapshot.run, run_br)
+            && snapshot.run.target_base.as_deref() != Some(run_br)
+            && !manifest
+                .iter()
+                .any(|e| e.kind == "branch" && e.path_or_ref == run_br)
+        {
+            manifest.push(ArchiveCleanupEntry {
+                kind: "branch".to_owned(),
+                path_or_ref: run_br.to_owned(),
                 workspace: None,
-                force: false,
+                force,
             });
         }
+    }
+    if snapshot.run.is_ephemeral {
+        manifest.push(ArchiveCleanupEntry {
+            kind: "spec_file".to_owned(),
+            path_or_ref: format!("{ACDD_DIR}/run/{}/spec.md", snapshot.run.run_id),
+            workspace: None,
+            force: false,
+        });
+    }
+    manifest
+}
 
-        // Execute Git worktree/branch removals BEFORE pruning active SQLite run state so Git natively
-        // rejects dirty worktrees or unmerged branches when `!req.force` without losing active state.
-        let mut cleaned_items = Vec::new();
-        for entry in cleanup_manifest.iter().filter(|e| e.kind == "worktree") {
-            remove_worktree_and_branch(
-                primary,
-                Some(Path::new(&entry.path_or_ref)),
-                None,
-                req.force,
-            )?;
-            cleaned_items.push(entry.path_or_ref.clone());
-        }
-        for entry in cleanup_manifest.iter().filter(|e| e.kind == "branch") {
-            remove_worktree_and_branch(primary, None, Some(&entry.path_or_ref), req.force)?;
-            cleaned_items.push(entry.path_or_ref.clone());
-        }
-
-        let remaining_manifest: Vec<ArchiveCleanupEntry> = cleanup_manifest
-            .into_iter()
-            .filter(|e| !matches!(e.kind.as_str(), "worktree" | "branch"))
-            .collect();
-
-        let spec_doc = read_spec_readonly(config, &snapshot.run);
-        let closed_at = acdd_core::platform::telemetry::now_utc_iso_ms();
-        let tombstone_seed = RunTombstoneRecord {
-            run_id: snapshot.run.run_id.clone(),
-            run_name: snapshot.run.run_name.clone(),
-            collection: snapshot.run.collection.clone(),
-            workspace: snapshot.run.workspace.clone(),
-            spec_id: spec_doc.as_ref().map(|d| d.id.clone()),
-            title: spec_doc
-                .as_ref()
-                .map(|d| d.title.clone())
-                .unwrap_or_else(|| snapshot.run.run_name.as_str().to_owned()),
-            profile_id: snapshot.run.profile_id.clone(),
-            is_ephemeral: snapshot.run.is_ephemeral,
-            generation: snapshot.run.generation,
-            terminal_status: TerminalStatus::Cleared,
-            target_base: snapshot.run.target_base.clone(),
-            target_base_commit: snapshot.run.target_base_commit.clone(),
-            archive_path: None,
-            closed_commit: None,
-            cleanup_pending: true,
-            cleanup_manifest: remaining_manifest,
-            summary_json: "{}".to_owned(),
-            metrics_json: "{}".to_owned(),
-            closed_at,
-        };
-
-        let (_, mut summary_json, metrics_json) =
-            build_completed_run_digest(&snapshot, &tombstone_seed, None)?;
-        if let Some(ref reason) = req.reason {
-            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&summary_json) {
-                if let Some(obj) = v.as_object_mut() {
-                    obj.insert("cancellation_reason".to_owned(), json!(reason));
-                    summary_json = v.to_string();
-                }
-            }
-        }
-        let tombstone = RunTombstoneRecord {
-            summary_json,
-            metrics_json,
-            ..tombstone_seed
-        };
-
-        let preconditions = StoragePreconditions {
-            expected_run_generation: snapshot.run.generation,
-            expected_node_versions: Vec::new(),
-            expected_claim_revision: None,
-            expected_contract_revision: None,
-            expected_worker_id: None,
-            required_predecessor_trees: Vec::new(),
-        };
-
-        exec_tx_with(backend, |tx| {
-            tx.archive_and_prune_run(&preconditions, &tombstone)
-        })?;
-
-        cleaned_items.extend(cleanup_tombstone(config, backend, &tombstone, layout)?);
-        let final_tombstone = backend
-            .load_tombstone(&tombstone.run_id)?
-            .unwrap_or(tombstone);
-        Ok(ClearResp {
-            tombstone: final_tombstone,
-            cleaned_items,
-        })
-    })
+fn attach_cancellation_reason(summary_json: String, reason: Option<&str>) -> String {
+    let Some(reason) = reason else {
+        return summary_json;
+    };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&summary_json) else {
+        return summary_json;
+    };
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("cancellation_reason".to_owned(), json!(reason));
+        return v.to_string();
+    }
+    summary_json
 }
 
 fn handle_clear_purge(

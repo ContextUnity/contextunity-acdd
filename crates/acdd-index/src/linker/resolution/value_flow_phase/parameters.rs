@@ -20,94 +20,15 @@ where
     let annotation = receiver_type_name(raw_annotation)?;
     let raw_head = receiver_head(raw_annotation);
     let (head, member) = annotation.split_once('.').unwrap_or((&annotation, ""));
-    let check_binding_shadowing = language_linker.checks_annotation_binding_shadowing();
-    let module_shadows = language_linker.module_shadows_annotation();
     type_candidates.clear();
-    let mut scope = node
-        .qualname
-        .rsplit_once('.')
-        .map_or("", |(parent, _)| parent);
-    let mut annotation_shadowed = false;
-    while !scope.is_empty() {
-        if check_binding_shadowing
-            && ctx.input.by_qual.get(scope).is_some_and(|scope_nodes| {
-                scope_nodes.iter().any(|scope_node| {
-                    scope_node.path == *ctx.path
-                        && ctx.input.interner.has_node_binding(
-                            ctx.input.node_rebindings,
-                            scope_node.id.as_str(),
-                            head,
-                        )
-                })
-            })
-        {
-            annotation_shadowed = true;
-            break;
-        }
-        type_candidates.extend(
-            ctx.lookup(qualified(lookup_key, scope, &annotation))
-                .iter()
-                .copied()
-                .filter(|candidate| candidate.path == *ctx.path),
-        );
-        if crate::linker::model::types::shadowed_by_late_import(
-            &ctx.alias_import_positions,
-            scope,
-            head,
-            node.line,
-            type_candidates,
-        ) {
-            annotation_shadowed = true;
-            break;
-        }
-        if !type_candidates.is_empty() {
-            break;
-        }
-        if module_shadows
-            && !ctx
-                .aliases
-                .get(scope)
-                .is_some_and(|entries| entries.contains_key(head))
-            && ctx
-                .lookup(qualified(lookup_key, scope, head))
-                .iter()
-                .any(|candidate| {
-                    candidate.path == *ctx.path
-                        && matches!(
-                            candidate.kind.as_str(),
-                            k if k == NodeKind::Module.as_str() || k == "module_declaration"
-                        )
-                })
-        {
-            annotation_shadowed = true;
-            break;
-        }
-        if check_binding_shadowing
-            && ctx.input.by_qual.get(scope).is_some_and(|scope_nodes| {
-                scope_nodes
-                    .iter()
-                    .filter(|scope_node| scope_node.path == *ctx.path)
-                    .any(|scope_node| {
-                        ctx.input.interner.has_node_binding(
-                            ctx.input.node_bindings,
-                            scope_node.id.as_str(),
-                            head,
-                        )
-                    })
-            })
-        {
-            annotation_shadowed = true;
-            break;
-        }
-        if ctx
-            .aliases
-            .get(scope)
-            .is_some_and(|entries| entries.contains_key(head))
-        {
-            break;
-        }
-        scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
-    }
+    let annotation_shadowed = collect_lexical_annotation_candidates(
+        ctx,
+        node,
+        (&annotation, head),
+        language_linker,
+        type_candidates,
+        lookup_key,
+    );
     let imported_type = if annotation_shadowed || !type_candidates.is_empty() {
         None
     } else {
@@ -161,6 +82,87 @@ where
         },
         type_candidates,
     ))
+}
+
+fn collect_lexical_annotation_candidates<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    node: &'a Node,
+    (annotation, head): (&str, &str),
+    language_linker: &dyn LanguageLinker,
+    type_candidates: &mut Vec<&'a Node>,
+    lookup_key: &mut String,
+) -> bool
+where
+    'a: 'file,
+    'file: 'res,
+{
+    let check_binding_shadowing = language_linker.checks_annotation_binding_shadowing();
+    let module_shadows = language_linker.module_shadows_annotation();
+    let mut scope = node
+        .qualname
+        .rsplit_once('.')
+        .map_or("", |(parent, _)| parent);
+    let has_binding_in_scope = |scope: &str, index: &crate::linker::NodeBindingIndex| {
+        ctx.input.by_qual.get(scope).is_some_and(|scope_nodes| {
+            scope_nodes.iter().any(|scope_node| {
+                scope_node.path == *ctx.path
+                    && ctx
+                        .input
+                        .interner
+                        .has_node_binding(index, scope_node.id.as_str(), head)
+            })
+        })
+    };
+    while !scope.is_empty() {
+        if check_binding_shadowing && has_binding_in_scope(scope, ctx.input.node_rebindings) {
+            return true;
+        }
+        type_candidates.extend(
+            ctx.lookup(qualified(lookup_key, scope, annotation))
+                .iter()
+                .copied()
+                .filter(|candidate| candidate.path == *ctx.path),
+        );
+        if crate::linker::model::types::shadowed_by_late_import(
+            &ctx.alias_import_positions,
+            scope,
+            head,
+            node.line,
+            type_candidates,
+        ) {
+            return true;
+        }
+        if !type_candidates.is_empty() {
+            return false;
+        }
+        let has_alias = ctx
+            .aliases
+            .get(scope)
+            .is_some_and(|entries| entries.contains_key(head));
+        if module_shadows
+            && !has_alias
+            && ctx
+                .lookup(qualified(lookup_key, scope, head))
+                .iter()
+                .any(|candidate| {
+                    candidate.path == *ctx.path
+                        && matches!(
+                            candidate.kind.as_str(),
+                            k if k == NodeKind::Module.as_str() || k == "module_declaration"
+                        )
+                })
+        {
+            return true;
+        }
+        if check_binding_shadowing && has_binding_in_scope(scope, ctx.input.node_bindings) {
+            return true;
+        }
+        if has_alias {
+            return false;
+        }
+        scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
+    }
+    false
 }
 
 /// Typed parameter receivers per callable, flagged when the callable also rebinds the name.

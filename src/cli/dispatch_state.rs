@@ -519,37 +519,7 @@ pub(super) fn dispatch(
                 ..Default::default()
             };
             let roadmap_detail = req.spec_id.is_some();
-            let resp = if state_ctx.subsystem_enabled(acdd_core::subsystems::SubsystemId::State) {
-                match state_ctx
-                    .services
-                    .with_target_root(root.to_path_buf())
-                    .execute_state_query(StateQuery::Roadmap(req))?
-                {
-                    acdd_state::usecases::StateQueryOutput::Roadmap(resp) => *resp,
-                    other => anyhow::bail!("unexpected roadmap query output: {other:?}"),
-                }
-            } else {
-                let primary = acdd_core::git::primary_worktree_root(root)
-                    .unwrap_or_else(|| root.to_path_buf());
-                let linked: std::collections::BTreeMap<String, std::path::PathBuf> = state_ctx
-                    .services
-                    .adapter()
-                    .linked_workspaces
-                    .iter()
-                    .map(|lw| (lw.name.clone(), lw.path.clone()))
-                    .collect();
-                let cfg = acdd_spec::roadmap::RoadmapConfig {
-                    workspace_root: &primary,
-                    worktree: root,
-                    spec_collections: &state_ctx.services.adapter().specs,
-                    linked_workspaces: &linked,
-                };
-                acdd_spec::roadmap::build_roadmap(
-                    &cfg,
-                    &acdd_spec::overlay::NoopRuntimeOverlay,
-                    req,
-                )?
-            };
+            let resp = execute_roadmap_query(state_ctx, root, req)?;
             state_ctx.render_roadmap(&resp, roadmap_detail, &render_opts)
         }
         Command::Claim {
@@ -827,56 +797,7 @@ pub(super) fn dispatch(
                 "blackboard --action must be 'read', 'post', or 'wait', got '{other}'\nhint: use --action read [--topic ...] [--status ...] or --action post --topic <topic> --payload \"<text>\" or --action wait --timeout <seconds>"
             )).into()),
         },
-        Command::Swarm { command } => match command {
-            SwarmCommand::Claim {
-                worker,
-                run,
-                node,
-                container,
-                session_fingerprint,
-                force,
-                worktree,
-                detail,
-            } => {
-                let worker_id = WorkerId::new(&worker)?;
-                let parsed_detail =
-                    super::ctx::parse_cli_detail(detail.as_deref())?.unwrap_or_default();
-                state_ctx.command(StateCommand::SwarmClaim(SwarmClaimReq {
-                    claim: ClaimReq {
-                        run,
-                        node,
-                        worker_id,
-                        session_fingerprint,
-                        force,
-                        steal_remote: false,
-                        worktree,
-                        detail: parsed_detail,
-                    },
-                    container,
-                }))
-            }
-            SwarmCommand::Pulse { run, container } => state_ctx.query(
-                root,
-                StateQuery::SwarmPulse(SwarmPulseReq { run, container }),
-            ),
-            SwarmCommand::Wait {
-                run,
-                container,
-                timeout,
-            } => {
-                let timeout_seconds = timeout.filter(|&t| t > 0).ok_or_else(|| {
-                    AcddError::new(ErrorCode::WorkflowSchemaInvalid, "swarm wait requires a positive --timeout <seconds> (> 0)")
-                })?;
-                state_ctx.query(
-                    root,
-                    StateQuery::SwarmWait(SwarmWaitReq {
-                        run,
-                        container,
-                        timeout_seconds,
-                    }),
-                )
-            }
-        },
+        Command::Swarm { command } => dispatch_swarm(state_ctx, root, command),
         Command::Snapshot {
             action,
             target,
@@ -989,6 +910,104 @@ pub(super) fn dispatch(
             }
         }
         _ => unreachable!("non-state command routed to dispatch_state"),
+    }
+}
+
+fn execute_roadmap_query(
+    state_ctx: &CliStateOpts<'_>,
+    root: &Path,
+    req: RoadmapReq,
+) -> Result<acdd_spec::types::RoadmapResp> {
+    if state_ctx.subsystem_enabled(acdd_core::subsystems::SubsystemId::State) {
+        match state_ctx
+            .services
+            .with_target_root(root.to_path_buf())
+            .execute_state_query(StateQuery::Roadmap(req))?
+        {
+            acdd_state::usecases::StateQueryOutput::Roadmap(resp) => Ok(*resp),
+            other => anyhow::bail!("unexpected roadmap query output: {other:?}"),
+        }
+    } else {
+        let primary =
+            acdd_core::git::primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
+        let linked: std::collections::BTreeMap<String, std::path::PathBuf> = state_ctx
+            .services
+            .adapter()
+            .linked_workspaces
+            .iter()
+            .map(|lw| (lw.name.clone(), lw.path.clone()))
+            .collect();
+        let cfg = acdd_spec::roadmap::RoadmapConfig {
+            workspace_root: &primary,
+            worktree: root,
+            spec_collections: &state_ctx.services.adapter().specs,
+            linked_workspaces: &linked,
+        };
+        Ok(acdd_spec::roadmap::build_roadmap(
+            &cfg,
+            &acdd_spec::overlay::NoopRuntimeOverlay,
+            req,
+        )?)
+    }
+}
+
+fn dispatch_swarm(
+    state_ctx: &CliStateOpts<'_>,
+    root: &Path,
+    command: SwarmCommand,
+) -> Result<(Value, Option<String>)> {
+    match command {
+        SwarmCommand::Claim {
+            worker,
+            run,
+            node,
+            container,
+            session_fingerprint,
+            force,
+            worktree,
+            detail,
+        } => {
+            let worker_id = WorkerId::new(&worker)?;
+            let parsed_detail =
+                super::ctx::parse_cli_detail(detail.as_deref())?.unwrap_or_default();
+            state_ctx.command(StateCommand::SwarmClaim(SwarmClaimReq {
+                claim: ClaimReq {
+                    run,
+                    node,
+                    worker_id,
+                    session_fingerprint,
+                    force,
+                    steal_remote: false,
+                    worktree,
+                    detail: parsed_detail,
+                },
+                container,
+            }))
+        }
+        SwarmCommand::Pulse { run, container } => state_ctx.query(
+            root,
+            StateQuery::SwarmPulse(SwarmPulseReq { run, container }),
+        ),
+        SwarmCommand::Wait {
+            run,
+            container,
+            timeout,
+        } => {
+            let timeout_seconds = timeout.filter(|&t| t > 0).ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "swarm wait requires a positive --timeout <seconds> (> 0)",
+                )
+            })?;
+            state_ctx.query(
+                root,
+                StateQuery::SwarmWait(SwarmWaitReq {
+                    run,
+                    container,
+                    timeout_seconds,
+                }),
+            )
+        }
     }
 }
 

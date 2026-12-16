@@ -425,49 +425,8 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             let disk_task = disk_doc
                 .as_ref()
                 .and_then(|d| d.tasks.iter().find(|t| t.task_ref.as_str() == t_ref));
-            let mut deps = Vec::new();
-            let mut unsatisfied_local_blockers = BTreeSet::new();
-            let mut has_unsatisfied_external_dep = false;
-            for dep in graph
-                .dependencies
-                .iter()
-                .filter(|d| &d.task_ref == task_ref)
-            {
-                let satisfied = is_dep_satisfied_against_statuses(
-                    &graph.run.run_id,
-                    dep,
-                    |r| completed_refs.contains(r),
-                    &obs,
-                );
-                let raw = if dep.depends_on_run_id == graph.run.run_id {
-                    dep.depends_on_ref.as_str().to_owned()
-                } else if dep.depends_on_workspace == "." {
-                    format!(
-                        "{}:{}",
-                        dep.depends_on_run_id.as_str(),
-                        dep.depends_on_ref.as_str()
-                    )
-                } else {
-                    format!(
-                        "{}/{}:{}",
-                        dep.depends_on_workspace,
-                        dep.depends_on_run_id.as_str(),
-                        dep.depends_on_ref.as_str()
-                    )
-                };
-                if !satisfied {
-                    if dep.depends_on_run_id == graph.run.run_id {
-                        unsatisfied_local_blockers.insert(dep.depends_on_ref.as_str().to_owned());
-                    } else {
-                        has_unsatisfied_external_dep = true;
-                    }
-                }
-                deps.push(RoadmapDepEntry {
-                    raw,
-                    status: if satisfied { "satisfied" } else { "planned" }.to_owned(),
-                    satisfied,
-                });
-            }
+            let (deps, unsatisfied_local_blockers, has_unsatisfied_external_dep) =
+                project_task_deps(&graph, task_ref, &completed_refs, &obs);
             let all_deps_ok = task_dependencies_satisfied(&graph, task_ref, &obs);
             let task_gates: Vec<RoadmapActiveGateEntry> = graph
                 .nodes
@@ -509,6 +468,63 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
         }
         Ok(projected_tasks)
     }
+}
+
+fn project_task_deps(
+    graph: &RunGraphSnapshot,
+    task_ref: &TaskRef,
+    completed_refs: &BTreeSet<TaskRef>,
+    obs: &ValidatedObservations,
+) -> (Vec<RoadmapDepEntry>, BTreeSet<String>, bool) {
+    let mut deps = Vec::new();
+    let mut unsatisfied_local_blockers = BTreeSet::new();
+    let mut has_unsatisfied_external_dep = false;
+    for dep in graph
+        .dependencies
+        .iter()
+        .filter(|d| &d.task_ref == task_ref)
+    {
+        let satisfied = is_dep_satisfied_against_statuses(
+            &graph.run.run_id,
+            dep,
+            |r| completed_refs.contains(r),
+            obs,
+        );
+        let is_local = dep.depends_on_run_id == graph.run.run_id;
+        let raw = if is_local {
+            dep.depends_on_ref.as_str().to_owned()
+        } else if dep.depends_on_workspace == "." {
+            format!(
+                "{}:{}",
+                dep.depends_on_run_id.as_str(),
+                dep.depends_on_ref.as_str()
+            )
+        } else {
+            format!(
+                "{}/{}:{}",
+                dep.depends_on_workspace,
+                dep.depends_on_run_id.as_str(),
+                dep.depends_on_ref.as_str()
+            )
+        };
+        if !satisfied {
+            if is_local {
+                unsatisfied_local_blockers.insert(dep.depends_on_ref.as_str().to_owned());
+            } else {
+                has_unsatisfied_external_dep = true;
+            }
+        }
+        deps.push(RoadmapDepEntry {
+            raw,
+            status: if satisfied { "satisfied" } else { "planned" }.to_owned(),
+            satisfied,
+        });
+    }
+    (
+        deps,
+        unsatisfied_local_blockers,
+        has_unsatisfied_external_dep,
+    )
 }
 
 fn to_active_gate_entry(node: &GateNodeRecord) -> RoadmapActiveGateEntry {

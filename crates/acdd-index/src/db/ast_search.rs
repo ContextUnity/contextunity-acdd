@@ -86,6 +86,57 @@ fn is_config_data_language(language: &str) -> bool {
     matches!(language, "yaml" | "json" | "toml")
 }
 
+fn infer_directory_ast_languages(
+    conn: &rusqlite::Connection,
+    pattern: &str,
+    scope: &str,
+) -> Result<Option<Vec<String>>> {
+    let (path_start, path_end) = reader::path_bounds(scope);
+    let rows = reader::rows(
+        conn,
+        "SELECT DISTINCT language FROM files WHERE status='indexed' AND (?1='' OR path=?1 OR (path>=?2 AND path<?3)) ORDER BY language",
+        &[&scope, &path_start, &path_end],
+        1000,
+    )?;
+    let detected: std::collections::BTreeSet<String> = rows
+        .into_iter()
+        .filter_map(|row| row["language"].as_str().map(str::to_owned))
+        .filter(|lang| languages::require(lang).is_ok())
+        .collect();
+    if detected.is_empty() {
+        return Ok(None);
+    }
+    if detected.len() == 1 {
+        return Ok(Some(detected.into_iter().collect()));
+    }
+    let mut compatible = Vec::new();
+    for lang in &detected {
+        match ast::pattern_symbol_name(pattern, lang) {
+            Ok(_) => compatible.push(lang.clone()),
+            Err(error) if error.downcast_ref::<PatternSearchDiagnostic>().is_some() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if !compatible.is_empty() {
+        let programming: Vec<String> = compatible
+            .iter()
+            .filter(|lang| !is_config_data_language(lang))
+            .cloned()
+            .collect();
+        return Ok(Some(if !programming.is_empty() {
+            programming
+        } else {
+            compatible
+        }));
+    }
+    let compiled = compiled_languages_summary();
+    let listed = detected.into_iter().collect::<Vec<_>>().join(", ");
+    let display_scope = if scope.is_empty() { "." } else { scope };
+    bail!(
+        "AST pattern does not parse in any detected language for '{display_scope}' ({listed}); specify 'language' explicitly or rewrite 'pattern'.\nCompiled languages: {compiled}.\nExamples: language='python' with pattern='class Widget', or path='src/example.py' with pattern='class Widget'.\nCall acdd_guide(topic='ast') for profile capabilities and examples."
+    );
+}
+
 /// Resolves an explicit AST language or infers compatible language(s) from `path` or `pattern`.
 pub fn resolve_ast_languages(
     conn: &rusqlite::Connection,
@@ -99,61 +150,17 @@ pub fn resolve_ast_languages(
         return Ok(vec![lang.to_owned()]);
     }
     let trimmed_path = normalize_ast_scope(path);
-    let abs_path = match trimmed_path {
-        None => None,
-        Some(p) => Some(scanner::resolve_file_path(root, adapter, p)?),
-    };
-    if let Some(p) = trimmed_path {
-        if let Some(profile) = languages::for_path(Path::new(p)) {
-            return Ok(vec![profile.id().to_owned()]);
-        }
+    let abs_path = trimmed_path
+        .map(|p| scanner::resolve_file_path(root, adapter, p))
+        .transpose()?;
+    if let Some(profile) = trimmed_path.and_then(|p| languages::for_path(Path::new(p))) {
+        return Ok(vec![profile.id().to_owned()]);
     }
 
-    let is_dir_scope = abs_path.as_ref().is_none_or(|abs| abs.is_dir());
-
-    if is_dir_scope {
+    if abs_path.as_ref().is_none_or(|abs| abs.is_dir()) {
         let scope = trimmed_path.map(|p| p.trim_end_matches('/')).unwrap_or("");
-        let (path_start, path_end) = reader::path_bounds(scope);
-        let rows = reader::rows(
-            conn,
-            "SELECT DISTINCT language FROM files WHERE status='indexed' AND (?1='' OR path=?1 OR (path>=?2 AND path<?3)) ORDER BY language",
-            &[&scope, &path_start, &path_end],
-            1000,
-        )?;
-        let detected: std::collections::BTreeSet<String> = rows
-            .into_iter()
-            .filter_map(|row| row["language"].as_str().map(str::to_owned))
-            .filter(|lang| languages::require(lang).is_ok())
-            .collect();
-        if detected.len() == 1 {
-            return Ok(detected.into_iter().collect());
-        }
-        if detected.len() > 1 {
-            let mut compatible = Vec::new();
-            for lang in &detected {
-                match ast::pattern_symbol_name(pattern, lang) {
-                    Ok(_) => compatible.push(lang.clone()),
-                    Err(error) if error.downcast_ref::<PatternSearchDiagnostic>().is_some() => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            if !compatible.is_empty() {
-                let programming: Vec<String> = compatible
-                    .iter()
-                    .filter(|lang| !is_config_data_language(lang))
-                    .cloned()
-                    .collect();
-                if !programming.is_empty() {
-                    return Ok(programming);
-                }
-                return Ok(compatible);
-            }
-            let compiled = compiled_languages_summary();
-            let listed = detected.into_iter().collect::<Vec<_>>().join(", ");
-            let display_scope = if scope.is_empty() { "." } else { scope };
-            bail!(
-                "AST pattern does not parse in any detected language for '{display_scope}' ({listed}); specify 'language' explicitly or rewrite 'pattern'.\nCompiled languages: {compiled}.\nExamples: language='python' with pattern='class Widget', or path='src/example.py' with pattern='class Widget'.\nCall acdd_guide(topic='ast') for profile capabilities and examples."
-            );
+        if let Some(inferred) = infer_directory_ast_languages(conn, pattern, scope)? {
+            return Ok(inferred);
         }
     }
 
@@ -173,6 +180,152 @@ fn compiled_languages_summary() -> String {
     } else {
         compiled
     }
+}
+
+enum PreparedAstSearch<'a> {
+    Diagnostic(Value),
+    Ready {
+        files: Vec<(String, String, &'a str)>,
+        matchers: std::collections::HashMap<&'a str, ast::search::PreparedAstMatcher>,
+    },
+}
+
+fn prepare_ast_search_targets<'a>(
+    conn: &rusqlite::Connection,
+    pattern: &str,
+    languages: &[&'a str],
+    path: &str,
+    path_start: &str,
+    path_end: &str,
+) -> Result<PreparedAstSearch<'a>> {
+    let single_language = languages.len() == 1;
+    let mut files: Vec<(String, String, &'a str)> = Vec::new();
+    let mut matchers = std::collections::HashMap::with_capacity(languages.len());
+    for &language in languages {
+        let prepared = ast::pattern_symbol_name(pattern, language).and_then(|declaration| {
+            Ok((
+                declaration,
+                ast::search::PreparedAstMatcher::new(language, pattern)?,
+            ))
+        });
+        let (declaration, matcher) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let diag = try_pattern_diagnostic(error)?;
+                if single_language {
+                    return Ok(PreparedAstSearch::Diagnostic(diag));
+                }
+                continue;
+            }
+        };
+        let mut lang_files = match declaration.as_deref() {
+            Some(name) => reader::rows(
+                conn,
+                "SELECT DISTINCT f.path,f.digest FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE n.name=?1 COLLATE NOCASE AND f.status='indexed' AND f.language=?2 AND (?3='' OR f.path=?3 OR (f.path>=?4 AND f.path<?5)) ORDER BY f.path",
+                &[&name, &language, &path, &path_start, &path_end],
+                500000,
+            )?,
+            None => Vec::new(),
+        };
+        if lang_files.is_empty() {
+            // Local syntax can bind a name without creating an indexed symbol.
+            lang_files = reader::rows(
+                conn,
+                "SELECT path,digest FROM files WHERE status='indexed' AND language=?1 AND (?2='' OR path=?2 OR (path>=?3 AND path<?4)) ORDER BY path",
+                &[&language, &path, &path_start, &path_end],
+                500000,
+            )?;
+        }
+        matchers.insert(language, matcher);
+        files.extend(lang_files.into_iter().filter_map(|row| {
+            Some((
+                row["path"].as_str()?.to_owned(),
+                row["digest"].as_str()?.to_owned(),
+                language,
+            ))
+        }));
+    }
+    if !single_language {
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+    }
+    Ok(PreparedAstSearch::Ready { files, matchers })
+}
+
+enum AstScanOutcome {
+    Diagnostic(Value),
+    Completed {
+        items: Vec<Value>,
+        matched: usize,
+        complete: bool,
+        work_limited: bool,
+    },
+}
+
+fn scan_ast_search_files(
+    root: &Path,
+    adapter: &scanner::Adapter,
+    files: Vec<(String, String, &str)>,
+    matchers: &mut std::collections::HashMap<&str, ast::search::PreparedAstMatcher>,
+    single_language: bool,
+    offset: usize,
+    limit: usize,
+) -> Result<AstScanOutcome> {
+    let mut items = Vec::new();
+    let mut matched = 0;
+    let mut complete = true;
+    let mut work_limited = false;
+    let mut seen_compatible_file = false;
+    let mut deferred_diagnostic = None;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    for (file_path, file_digest, file_lang) in files {
+        if std::time::Instant::now() >= deadline {
+            complete = false;
+            work_limited = true;
+            break;
+        }
+        let source = read_indexed_source(root, adapter, &file_path, &file_digest)?;
+        let remaining = limit - items.len();
+        if remaining == 0 {
+            complete = false;
+            break;
+        }
+        let matcher = matchers.get_mut(file_lang).expect("matcher initialized");
+        let page = match matcher.search_page(
+            &source,
+            &file_path,
+            offset.saturating_sub(matched),
+            remaining,
+            deadline,
+        ) {
+            Ok(page) => {
+                seen_compatible_file = true;
+                page
+            }
+            Err(error) => {
+                let diag = try_pattern_diagnostic(error)?;
+                if single_language && deferred_diagnostic.is_none() {
+                    deferred_diagnostic = Some(diag);
+                }
+                continue;
+            }
+        };
+        matched += page.matched;
+        items.extend(page.items);
+        if !page.complete {
+            complete = false;
+            work_limited = page.work_limited;
+            break;
+        }
+    }
+    if let Some(diagnostic) = deferred_diagnostic.filter(|_| !seen_compatible_file) {
+        return Ok(AstScanOutcome::Diagnostic(diagnostic));
+    }
+    Ok(AstScanOutcome::Completed {
+        items,
+        matched,
+        complete,
+        work_limited,
+    })
 }
 
 /// Performs paged AST search across one or more compiled languages using an already-loaded [`scanner::Adapter`].
@@ -212,106 +365,28 @@ pub fn search_paged_languages_with_adapter(
     }
     let path = path.map(|p| p.trim_end_matches('/')).unwrap_or("");
     let (path_start, path_end) = reader::path_bounds(path);
-    let single_language = languages.len() == 1;
-    let mut files: Vec<(String, String, &str)> = Vec::new();
-    let mut matchers = std::collections::HashMap::with_capacity(languages.len());
-    for &language in languages {
-        let prepared = ast::pattern_symbol_name(pattern, language).and_then(|declaration| {
-            Ok((
-                declaration,
-                ast::search::PreparedAstMatcher::new(language, pattern)?,
-            ))
-        });
-        let (declaration, matcher) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let diag = try_pattern_diagnostic(error)?;
-                if single_language {
-                    return Ok(diag);
-                }
-                continue;
-            }
+    let (files, mut matchers) =
+        match prepare_ast_search_targets(conn, pattern, languages, path, &path_start, &path_end)? {
+            PreparedAstSearch::Diagnostic(diag) => return Ok(diag),
+            PreparedAstSearch::Ready { files, matchers } => (files, matchers),
         };
-        let mut lang_files = match declaration.as_deref() {
-            Some(name) => reader::rows(
-                conn,
-                "SELECT DISTINCT f.path,f.digest FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE n.name=?1 COLLATE NOCASE AND f.status='indexed' AND f.language=?2 AND (?3='' OR f.path=?3 OR (f.path>=?4 AND f.path<?5)) ORDER BY f.path",
-                &[&name, &language, &path, &path_start, &path_end],
-                500000,
-            )?,
-            None => Vec::new(),
-        };
-        if lang_files.is_empty() {
-            // Local syntax can bind a name without creating an indexed symbol.
-            lang_files = reader::rows(
-                conn,
-                "SELECT path,digest FROM files WHERE status='indexed' AND language=?1 AND (?2='' OR path=?2 OR (path>=?3 AND path<?4)) ORDER BY path",
-                &[&language, &path, &path_start, &path_end],
-                500000,
-            )?;
-        }
-        matchers.insert(language, matcher);
-        for row in lang_files {
-            if let (Some(file_path), Some(file_digest)) =
-                (row["path"].as_str(), row["digest"].as_str())
-            {
-                files.push((file_path.to_owned(), file_digest.to_owned(), language));
-            }
-        }
-    }
-    if !single_language {
-        files.sort_by(|left, right| left.0.cmp(&right.0));
-    }
-    let mut items = Vec::new();
-    let mut matched = 0;
-    let mut complete = true;
-    let mut work_limited = false;
-    let mut seen_compatible_file = false;
-    let mut deferred_diagnostic = None;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    for (file_path, file_digest, file_lang) in files {
-        if std::time::Instant::now() >= deadline {
-            complete = false;
-            work_limited = true;
-            break;
-        }
-        let source = read_indexed_source(&root, adapter, &file_path, &file_digest)?;
-        let remaining = limit - items.len();
-        if remaining == 0 {
-            complete = false;
-            break;
-        }
-        let matcher = matchers.get_mut(file_lang).expect("matcher initialized");
-        let page = match matcher.search_page(
-            &source,
-            &file_path,
-            options.offset.saturating_sub(matched),
-            remaining,
-            deadline,
-        ) {
-            Ok(page) => {
-                seen_compatible_file = true;
-                page
-            }
-            Err(error) => {
-                let diag = try_pattern_diagnostic(error)?;
-                if single_language && deferred_diagnostic.is_none() {
-                    deferred_diagnostic = Some(diag);
-                }
-                continue;
-            }
-        };
-        matched += page.matched;
-        items.extend(page.items);
-        if !page.complete {
-            complete = false;
-            work_limited = page.work_limited;
-            break;
-        }
-    }
-    if let Some(diagnostic) = deferred_diagnostic.filter(|_| !seen_compatible_file) {
-        return Ok(diagnostic);
-    }
+    let (items, matched, complete, mut work_limited) = match scan_ast_search_files(
+        &root,
+        adapter,
+        files,
+        &mut matchers,
+        languages.len() == 1,
+        options.offset,
+        limit,
+    )? {
+        AstScanOutcome::Diagnostic(diag) => return Ok(diag),
+        AstScanOutcome::Completed {
+            items,
+            matched,
+            complete,
+            work_limited,
+        } => (items, matched, complete, work_limited),
+    };
     let next = options.offset + items.len();
     let has_more = !complete;
     work_limited |= has_more && next >= ast::SEARCH_MATCH_HORIZON;

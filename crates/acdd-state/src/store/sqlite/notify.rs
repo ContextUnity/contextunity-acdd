@@ -291,61 +291,72 @@ pub(crate) fn notify_disk_waiters(db_path: &Path, summary: &CommitSummary) {
     db_notifier(&key).notify(summary);
 
     #[cfg(unix)]
-    if let Some(dir) = confined_waiters_dir_if_valid(&key) {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
+    notify_unix_disk_waiters(&key, summary);
+}
+
+#[cfg(unix)]
+fn notify_unix_disk_waiters(key: &Path, summary: &CommitSummary) {
+    let Some(dir) = confined_waiters_dir_if_valid(key) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let Ok(sender) = std::os::unix::net::UnixDatagram::unbound() else {
+        return;
+    };
+    let my_pid = std::process::id();
+    let hash8 = short_db_hash(key);
+    let expected_sock_prefix = format!("/tmp/acdd-w-{hash8}-");
+    for entry in entries.flatten() {
+        let Some((path, sock)) =
+            load_matching_waiter_sock(&entry, my_pid, &hash8, &expected_sock_prefix, summary)
+        else {
+            continue;
         };
-        let my_pid = std::process::id();
-        let hash8 = short_db_hash(&key);
-        let expected_sock_prefix = format!("/tmp/acdd-w-{hash8}-");
-        let sender = std::os::unix::net::UnixDatagram::unbound().ok();
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() || !ft.is_file() {
-                continue;
-            }
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.starts_with('.') || !name.ends_with(".json") {
-                continue;
-            }
-            let Ok(raw) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(reg) = serde_json::from_slice::<WaiterRegistration>(&raw) else {
-                continue;
-            };
-            if reg.pid == my_pid || reg.db_hash != hash8 {
-                continue;
-            }
-            if !reg
-                .sock
-                .to_str()
-                .is_some_and(|s| s.starts_with(&expected_sock_prefix))
-                || std::fs::symlink_metadata(&reg.sock).is_ok_and(|m| m.file_type().is_symlink())
-            {
-                continue;
-            }
-            if !reg.target.matches_summary(summary) {
-                continue;
-            }
-            if let Some(ref s) = sender {
-                if let Err(err) = s.send_to(b"1", &reg.sock) {
-                    if matches!(
-                        err.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                    ) {
-                        #[expect(clippy::let_underscore_must_use, reason = "stale registration")]
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
+        if let Err(err) = sender.send_to(b"1", &sock) {
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) {
+                #[expect(clippy::let_underscore_must_use, reason = "stale registration")]
+                let _ = std::fs::remove_file(&path);
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn load_matching_waiter_sock(
+    entry: &std::fs::DirEntry,
+    my_pid: u32,
+    hash8: &str,
+    expected_sock_prefix: &str,
+    summary: &CommitSummary,
+) -> Option<(PathBuf, PathBuf)> {
+    let ft = entry.file_type().ok()?;
+    if ft.is_symlink() || !ft.is_file() {
+        return None;
+    }
+    let path = entry.path();
+    let name = path.file_name()?.to_str()?;
+    if name.starts_with('.') || !name.ends_with(".json") {
+        return None;
+    }
+    let raw = std::fs::read(&path).ok()?;
+    let reg = serde_json::from_slice::<WaiterRegistration>(&raw).ok()?;
+    if reg.pid == my_pid || reg.db_hash != hash8 || !reg.target.matches_summary(summary) {
+        return None;
+    }
+    if !reg
+        .sock
+        .to_str()
+        .is_some_and(|s| s.starts_with(expected_sock_prefix))
+        || std::fs::symlink_metadata(&reg.sock).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return None;
+    }
+    Some((path, reg.sock))
 }
 
 pub(crate) struct SqliteWaitHandle {

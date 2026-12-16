@@ -43,34 +43,38 @@ fn resolve_module_scoped_constant<'a>(
         else {
             return None;
         };
-        let mut current: Vec<&Node> = targets.clone();
         let rest: Vec<&str> = segments.collect();
-        for (idx, seg) in rest.iter().enumerate() {
-            if idx + 1 == rest.len() {
-                for parent in &current {
-                    let q = format!("{}.{seg}", parent.qualname);
-                    if let Some(target) = semantic_context
-                        .nodes_in_path(&q, &parent.path)
-                        .find(|n| n.kind == crate::models::tags::NodeKind::Constant)
-                    {
-                        return Some(target);
-                    }
-                }
-                return None;
-            }
-            let mut next = Vec::new();
-            for parent in &current {
-                if matches!(parent.kind.as_str(), "module" | "module_declaration") {
-                    if let Some(crate::linker::semantic_context::Imported::Nodes(sub, _, _)) =
-                        semantic_context.imported_alias(parent, seg)
-                    {
-                        next.extend(sub.iter().copied());
-                    }
-                }
-            }
-            current = next;
+        return walk_module_scoped_constant(targets.clone(), &rest, semantic_context);
+    }
+    None
+}
+
+fn walk_module_scoped_constant<'a>(
+    mut current: Vec<&'a Node>,
+    rest: &[&str],
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
+) -> Option<&'a Node> {
+    for (idx, seg) in rest.iter().enumerate() {
+        if idx + 1 == rest.len() {
+            return current.iter().find_map(|parent| {
+                let q = format!("{}.{seg}", parent.qualname);
+                semantic_context
+                    .nodes_in_path(&q, &parent.path)
+                    .find(|n| n.kind == crate::models::tags::NodeKind::Constant)
+            });
         }
-        return None;
+        let mut next = Vec::new();
+        for parent in current
+            .iter()
+            .filter(|parent| matches!(parent.kind.as_str(), "module" | "module_declaration"))
+        {
+            if let Some(crate::linker::semantic_context::Imported::Nodes(sub, _, _)) =
+                semantic_context.imported_alias(parent, seg)
+            {
+                next.extend(sub.iter().copied());
+            }
+        }
+        current = next;
     }
     None
 }
@@ -166,33 +170,48 @@ pub(super) fn resolve_rust_constant<'a>(
                 format!("Rust lexical constant {}", target.qualname),
             );
         }
-        if let Some(mod_node) = semantic_context
-            .nodes_in_path(cur_scope, path)
-            .find(|n| matches!(n.kind.as_str(), "module" | "module_declaration"))
-        {
-            if let Some(crate::linker::semantic_context::Imported::Nodes(targets, pos, _)) =
-                semantic_context.imported_alias(mod_node, expr)
-            {
-                if *pos <= reference.position() {
-                    if let Some(target) = targets
-                        .iter()
-                        .copied()
-                        .find(|n| n.kind == crate::models::tags::NodeKind::Constant)
-                    {
-                        return emit_rust_const_match(
-                            graph,
-                            path,
-                            reference,
-                            target,
-                            format!("Rust imported constant {}", target.qualname),
-                        );
-                    }
-                }
-            }
+        if let Some(target) = lookup_imported_scope_constant(
+            cur_scope,
+            expr,
+            path,
+            reference.position(),
+            semantic_context,
+        ) {
+            return emit_rust_const_match(
+                graph,
+                path,
+                reference,
+                target,
+                format!("Rust imported constant {}", target.qualname),
+            );
         }
         cur_scope = cur_scope.rsplit_once('.').map_or("", |(p, _)| p);
     }
     false
+}
+
+fn lookup_imported_scope_constant<'a>(
+    cur_scope: &str,
+    expr: &str,
+    path: &str,
+    pos: crate::semantic::SourcePosition,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
+) -> Option<&'a Node> {
+    let mod_node = semantic_context
+        .nodes_in_path(cur_scope, path)
+        .find(|n| matches!(n.kind.as_str(), "module" | "module_declaration"))?;
+    let crate::linker::semantic_context::Imported::Nodes(targets, import_pos, _) =
+        semantic_context.imported_alias(mod_node, expr)?
+    else {
+        return None;
+    };
+    if *import_pos > pos {
+        return None;
+    }
+    targets
+        .iter()
+        .copied()
+        .find(|n| n.kind == crate::models::tags::NodeKind::Constant)
 }
 
 fn extract_flow_trait_object<'a>(
@@ -316,7 +335,7 @@ pub(in crate::linker) fn trait_object_call<'a>(
     true
 }
 
-fn extract_dyn_trait_name(ty: &str) -> Option<&str> {
+fn unwrap_dyn_wrapper_prefix(ty: &str) -> Option<&str> {
     let mut s = ty.trim();
     loop {
         if let Some(rest) = s.strip_prefix('&') {
@@ -331,21 +350,23 @@ fn extract_dyn_trait_name(ty: &str) -> Option<&str> {
             s = inner.trim();
             continue;
         }
-        let mut unwrapped = None;
-        for wrapper in ["Box", "Arc", "Rc", "Pin"] {
-            if let Some(rest) = s.strip_prefix(wrapper).map(str::trim_start) {
-                if let Some(inner) = rest.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
-                    unwrapped = Some(inner.trim());
-                    break;
-                }
-            }
-        }
+        let unwrapped = ["Box", "Arc", "Rc", "Pin"].iter().find_map(|wrapper| {
+            s.strip_prefix(wrapper)?
+                .trim_start()
+                .strip_prefix('<')?
+                .strip_suffix('>')
+                .map(str::trim)
+        });
         if let Some(inner) = unwrapped {
             s = inner;
             continue;
         }
-        break;
+        return Some(s);
     }
+}
+
+fn extract_dyn_trait_name(ty: &str) -> Option<&str> {
+    let s = unwrap_dyn_wrapper_prefix(ty)?;
     let rest = s
         .strip_prefix("dyn")
         .filter(|rest| rest.starts_with(char::is_whitespace))?

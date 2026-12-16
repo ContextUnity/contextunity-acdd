@@ -492,14 +492,51 @@ fn decode_checked_payload<'a>(
     Some(payload)
 }
 
+fn decode_build_facts(
+    payload: &[u8],
+    uncompressed_len: Option<u64>,
+    max_payload_bytes: u64,
+    skeleton_blob: Option<&[u8]>,
+) -> Option<TypedFacts> {
+    let mut raw = Vec::new();
+    let decoded = if let Some(length) = uncompressed_len {
+        let compressed = crate::typed_facts::compressed_facts_payload(payload)?;
+        let decoder = zstd::stream::read::Decoder::new(compressed).ok()?;
+        decoder
+            .take(max_payload_bytes.saturating_add(1))
+            .read_to_end(&mut raw)
+            .ok()?;
+        if raw.len() as u64 > max_payload_bytes || raw.len() as u64 != length {
+            return None;
+        }
+        raw.as_slice()
+    } else {
+        payload
+    };
+    let mut payload_cursor = 0;
+    let mut facts = if uncompressed_len.is_some() {
+        TypedFacts::decode_with_string_table(decoded, &mut payload_cursor)?
+    } else {
+        TypedFacts::decode(decoded, &mut payload_cursor)?
+    };
+    if payload_cursor != decoded.len() || facts.flows.has_invalid_named_uncertainty_carriers() {
+        return None;
+    }
+    if let Some(skel) = skeleton_blob {
+        if !crate::typed_facts::skeletons::hydrate_statement_skeletons(&mut facts.facts, skel) {
+            return None;
+        }
+    }
+    Some(facts)
+}
+
 fn decode_entry_for_build(
     bytes: &[u8],
     expected_key: &str,
     max_payload_bytes: u64,
 ) -> Option<BuildCacheEntry> {
     let v8 = bytes.starts_with(MAGIC_V8);
-    let v5 = bytes.starts_with(MAGIC_V5);
-    let compressed_format = v5 || v8;
+    let compressed_format = bytes.starts_with(MAGIC_V5) || v8;
     if !compressed_format && !bytes.starts_with(MAGIC_V4) {
         return None;
     }
@@ -524,51 +561,28 @@ fn decode_entry_for_build(
         None
     };
     let payload = decode_checked_payload(bytes, &mut cursor, payload_len)?;
-    let skeleton_blob = if v8 {
-        let skeleton_len = u64::decode(bytes, &mut cursor)?;
-        if skeleton_len > max_payload_bytes {
-            return None;
-        }
-        if skeleton_len > 0 {
-            Some(decode_checked_payload(bytes, &mut cursor, skeleton_len)?.to_vec())
-        } else {
-            None
-        }
+    let skeleton_len = if v8 {
+        u64::decode(bytes, &mut cursor)?
+    } else {
+        0
+    };
+    if skeleton_len > max_payload_bytes {
+        return None;
+    }
+    let skeleton_blob = if skeleton_len > 0 {
+        Some(decode_checked_payload(bytes, &mut cursor, skeleton_len)?.to_vec())
     } else {
         None
     };
     if cursor != bytes.len() {
         return None;
     }
-    let mut raw = Vec::new();
-    let decoded = if let Some(length) = uncompressed_len {
-        let compressed = crate::typed_facts::compressed_facts_payload(payload)?;
-        let decoder = zstd::stream::read::Decoder::new(compressed).ok()?;
-        decoder
-            .take(max_payload_bytes.saturating_add(1))
-            .read_to_end(&mut raw)
-            .ok()?;
-        if raw.len() as u64 > max_payload_bytes || raw.len() as u64 != length {
-            return None;
-        }
-        raw.as_slice()
-    } else {
-        payload
-    };
-    let mut payload_cursor = 0;
-    let mut facts = if compressed_format {
-        TypedFacts::decode_with_string_table(decoded, &mut payload_cursor)?
-    } else {
-        TypedFacts::decode(decoded, &mut payload_cursor)?
-    };
-    if payload_cursor != decoded.len() || facts.flows.has_invalid_named_uncertainty_carriers() {
-        return None;
-    }
-    if let Some(ref skel) = skeleton_blob {
-        if !crate::typed_facts::skeletons::hydrate_statement_skeletons(&mut facts.facts, skel) {
-            return None;
-        }
-    }
+    let mut facts = decode_build_facts(
+        payload,
+        uncompressed_len,
+        max_payload_bytes,
+        skeleton_blob.as_deref(),
+    )?;
     let mut components = Vec::new();
     facts.edges.retain(|edge| {
         if edge.src.starts_with("component:") {

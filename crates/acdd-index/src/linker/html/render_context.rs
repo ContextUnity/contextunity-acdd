@@ -125,26 +125,7 @@ impl<'a> RenderContextRegistry<'a> {
                         continue;
                     };
                     let Some((render_module, render_symbol)) =
-                        rules.syntax_rules.iter().find_map(|rule| {
-                            if rule.pack != origin.pack || rule.id != origin.rule {
-                                return None;
-                            }
-                            let languages::manifests::syntax::SyntaxOperation::RenderContext {
-                                module,
-                                export,
-                                package,
-                                ..
-                            } = &rule.operation
-                            else {
-                                return None;
-                            };
-                            if !rule.activation_family().is_some_and(|family| {
-                                dependencies.declares_for_path(family, path, package)
-                            }) {
-                                return None;
-                            }
-                            Some((module.as_str(), export.as_str()))
-                        })
+                        Self::match_render_context_rule(&rules, origin, path, dependencies)
                     else {
                         continue;
                     };
@@ -191,6 +172,31 @@ impl<'a> RenderContextRegistry<'a> {
             by_template,
             by_provider,
         }
+    }
+
+    fn match_render_context_rule<'r>(
+        rules: &'r languages::LanguageContext,
+        origin: &crate::semantic::ExtractionRuleOrigin,
+        path: &str,
+        dependencies: &languages::dependency_registry::DependencyRegistry,
+    ) -> Option<(&'r str, &'r str)> {
+        rules.syntax_rules.iter().find_map(|rule| {
+            if rule.pack != origin.pack || rule.id != origin.rule {
+                return None;
+            }
+            let languages::manifests::syntax::SyntaxOperation::RenderContext {
+                module,
+                export,
+                package,
+                ..
+            } = &rule.operation
+            else {
+                return None;
+            };
+            rule.activation_family()
+                .is_some_and(|family| dependencies.declares_for_path(family, path, package))
+                .then_some((module.as_str(), export.as_str()))
+        })
     }
 
     pub(in crate::linker) fn providers(

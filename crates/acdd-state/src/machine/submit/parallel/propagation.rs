@@ -29,6 +29,120 @@ pub(in crate::machine::submit) enum PropagationOutcome {
     Completed,
 }
 
+enum SiblingCheckOutcome {
+    AllTerminal,
+    Advanced,
+    Early(Box<SubmitEvaluation>),
+}
+
+enum ParentAdvance<'a> {
+    Ascend,
+    Advanced,
+    Stop,
+    ContinueFrom(&'a GateNodeRecord),
+}
+
+fn try_settle_incomplete_siblings<'a>(
+    ctx: EvalCtx<'a>,
+    trigger: Attempt<'a>,
+    cur_node: &'a GateNodeRecord,
+    parent_node: &'a GateNodeRecord,
+    completed_parents: &[&str],
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<SiblingCheckOutcome, AcddError> {
+    let parent_id = parent_node.node_id.as_str();
+    let has_incomplete = |patches: &[NodeStatusPatch]| {
+        ctx.snapshot.nodes.iter().any(|n| {
+            n.parent_id.as_deref() == Some(parent_id)
+                && n.node_id != cur_node.node_id
+                && !is_terminal_eff(ctx.snapshot, patches, &n.node_id)
+        })
+    };
+    if !has_incomplete(&sink.plan.node_patches) {
+        return Ok(SiblingCheckOutcome::AllTerminal);
+    }
+    if advance_linear_sibling(ctx, trigger, cur_node, parent_node, sink)? {
+        return Ok(SiblingCheckOutcome::Advanced);
+    }
+    if !has_incomplete(&sink.plan.node_patches) {
+        return Ok(SiblingCheckOutcome::AllTerminal);
+    }
+    if let Some(eval) = settle_parallel_branch(ctx, trigger, cur_node, completed_parents, sink)? {
+        return Ok(SiblingCheckOutcome::Early(Box::new(eval)));
+    }
+    if has_incomplete(&sink.plan.node_patches) {
+        return Ok(SiblingCheckOutcome::Advanced);
+    }
+    Ok(SiblingCheckOutcome::AllTerminal)
+}
+
+fn complete_parent_container_node<'a>(
+    ctx: EvalCtx<'a>,
+    trigger_node: &'a GateNodeRecord,
+    parent_node: &'a GateNodeRecord,
+    current_tree: &TreeOid,
+    input: &SubmitInput,
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<(), AcddError> {
+    let parent_id = parent_node.node_id.as_str();
+    if is_terminal_eff(ctx.snapshot, &sink.plan.node_patches, parent_id) {
+        return Ok(());
+    }
+    if parent_node.is_shard_root() {
+        return close_shard_root(
+            ctx,
+            trigger_node,
+            parent_node,
+            current_tree,
+            Some(input),
+            sink,
+        );
+    }
+    sink.watch(parent_id);
+    let mut parent_patch = NodeStatusPatch::status_only(parent_id, NodeStatus::Completed);
+    parent_patch.accepted_tree = Some(Some(current_tree.clone()));
+    sink.plan.push_node_patch(parent_patch);
+    Ok(())
+}
+
+fn advance_after_parent_completion<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &crate::machine::MachineProfileInput,
+    parent_node: &'a GateNodeRecord,
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<ParentAdvance<'a>, AcddError> {
+    let Ok(parent_gate) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node) else {
+        return Ok(ParentAdvance::Ascend);
+    };
+    let explicit_pass = parent_gate.pass.as_deref();
+    let is_root_swarm =
+        parent_node.parent_id.is_none() && is_swarm_container_node(snapshot, parent_node);
+    if explicit_pass.is_some() || (parent_node.parent_id.is_none() && !is_root_swarm) {
+        let (watch_ids, plan) = sink.split();
+        match activate_pass_chain(
+            snapshot,
+            profile,
+            parent_node,
+            explicit_pass,
+            watch_ids,
+            plan,
+        )? {
+            PassChainOutcome::Activated => return Ok(ParentAdvance::Advanced),
+            PassChainOutcome::Exhausted(Some(terminal)) => {
+                return Ok(ParentAdvance::ContinueFrom(terminal));
+            }
+            PassChainOutcome::Exhausted(None) if explicit_pass.is_some() => {
+                return Ok(ParentAdvance::Stop);
+            }
+            PassChainOutcome::Exhausted(None) => {}
+        }
+    }
+    if is_root_swarm && activate_next_root_swarm(snapshot, parent_node, sink) {
+        return Ok(ParentAdvance::Advanced);
+    }
+    Ok(ParentAdvance::Ascend)
+}
+
 pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     ctx: EvalCtx<'a>,
     start_node: &'a GateNodeRecord,
@@ -43,84 +157,40 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     let mut cur_node = start_node;
 
     while let Some(ref parent_id) = cur_node.parent_id {
-        let has_incomplete_sibling = |node_patches: &[NodeStatusPatch]| {
-            snapshot.nodes.iter().any(|n| {
-                n.parent_id.as_deref() == Some(parent_id.as_str())
-                    && n.node_id != cur_node.node_id
-                    && !is_terminal_eff(snapshot, node_patches, &n.node_id)
-            })
-        };
         let Ok(parent_node) = find_node(snapshot, parent_id) else {
             break;
         };
-        let sibling_pending = has_incomplete_sibling(&sink.plan.node_patches);
-        if sibling_pending && advance_linear_sibling(ctx, trigger, cur_node, parent_node, sink)? {
-            advanced = true;
-            break;
-        }
-        if sibling_pending && has_incomplete_sibling(&sink.plan.node_patches) {
-            if let Some(eval) =
-                settle_parallel_branch(ctx, trigger, cur_node, &completed_parents, sink)?
-            {
-                return Ok(PropagationOutcome::Early(Box::new(eval)));
-            }
-            if has_incomplete_sibling(&sink.plan.node_patches) {
+        match try_settle_incomplete_siblings(
+            ctx,
+            trigger,
+            cur_node,
+            parent_node,
+            &completed_parents,
+            sink,
+        )? {
+            SiblingCheckOutcome::AllTerminal => {}
+            SiblingCheckOutcome::Advanced => {
                 advanced = true;
                 break;
             }
+            SiblingCheckOutcome::Early(eval) => return Ok(PropagationOutcome::Early(eval)),
         }
-        if !is_terminal_eff(snapshot, &sink.plan.node_patches, parent_id) {
-            if parent_node.is_shard_root() {
-                close_shard_root(
-                    ctx,
-                    trigger.node,
-                    parent_node,
-                    current_tree,
-                    Some(input),
-                    sink,
-                )?;
-            } else {
-                sink.watch(parent_id.as_str());
-                let mut parent_patch =
-                    NodeStatusPatch::status_only(parent_id, NodeStatus::Completed);
-                parent_patch.accepted_tree = Some(Some(current_tree.clone()));
-                sink.plan.push_node_patch(parent_patch);
-            }
-        }
+
+        complete_parent_container_node(ctx, trigger.node, parent_node, current_tree, input, sink)?;
         completed_parents.push(parent_id.as_str());
 
-        if let Ok(parent_gate) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node) {
-            let explicit_pass = parent_gate.pass.as_deref();
-            let is_root_swarm =
-                parent_node.parent_id.is_none() && is_swarm_container_node(snapshot, parent_node);
-            if explicit_pass.is_some() || (parent_node.parent_id.is_none() && !is_root_swarm) {
-                let (watch_ids, plan) = sink.split();
-                match activate_pass_chain(
-                    snapshot,
-                    profile,
-                    parent_node,
-                    explicit_pass,
-                    watch_ids,
-                    plan,
-                )? {
-                    PassChainOutcome::Activated => {
-                        advanced = true;
-                        break;
-                    }
-                    PassChainOutcome::Exhausted(Some(terminal)) => {
-                        cur_node = terminal;
-                        continue;
-                    }
-                    PassChainOutcome::Exhausted(None) if explicit_pass.is_some() => break,
-                    PassChainOutcome::Exhausted(None) => {}
-                }
-            }
-            if is_root_swarm && activate_next_root_swarm(snapshot, parent_node, sink) {
+        match advance_after_parent_completion(snapshot, profile, parent_node, sink)? {
+            ParentAdvance::Advanced => {
                 advanced = true;
                 break;
             }
+            ParentAdvance::ContinueFrom(terminal) => {
+                cur_node = terminal;
+                continue;
+            }
+            ParentAdvance::Stop => break,
+            ParentAdvance::Ascend => cur_node = parent_node,
         }
-        cur_node = parent_node;
     }
 
     if !advanced && unlock_next_root_phase(ctx, trigger, sink)? {

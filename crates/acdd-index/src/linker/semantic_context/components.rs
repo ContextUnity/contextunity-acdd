@@ -551,23 +551,38 @@ impl<'a> super::Context<'a> {
         if !path.ends_with(extension) {
             return;
         }
+        self.register_component_builtins(path_id, path, builtins, &configuration, modules, rule);
+        if let [config] = configuration.as_slice() {
+            if config.enabled {
+                self.populate_component_candidates(all, scope, path_id, directory, extension, rule);
+            }
+        }
+    }
+
+    fn register_component_builtins(
+        &mut self,
+        path_id: PathId,
+        path: &str,
+        builtins: &[String],
+        configuration: &[&crate::semantic::ComponentConfigurationFact],
+        modules: &std::collections::BTreeMap<String, languages::manifests::syntax::ComponentModule>,
+        rule: &languages::manifests::syntax::SyntaxRule,
+    ) {
+        let label = rule
+            .display
+            .component
+            .as_deref()
+            .unwrap_or("builtin:configured_component");
         let builtin = self.component_builtins.entry(path_id).or_default();
         for name in builtins {
             builtin.insert(
                 self.interner
                     .lookup_symbol(name)
                     .expect("component builtin is interned"),
-                format!(
-                    "{}{}",
-                    rule.display
-                        .component
-                        .as_deref()
-                        .unwrap_or("builtin:configured_component"),
-                    rule.provenance()
-                ),
+                format!("{label}{}", rule.provenance()),
             );
         }
-        let [config] = configuration.as_slice() else {
+        let [config] = configuration else {
             return;
         };
         for (name, addition) in languages::dependency_registry::active_component_module_additions(
@@ -575,26 +590,16 @@ impl<'a> super::Context<'a> {
             modules,
             rule,
             path,
-            dependencies,
+            self.dependencies,
         ) {
             for component in &addition.components {
                 builtin.insert(
                     self.interner
                         .lookup_symbol(component)
                         .expect("configured component is interned"),
-                    format!(
-                        "{}:{name}{}",
-                        rule.display
-                            .component
-                            .as_deref()
-                            .unwrap_or("builtin:configured_component"),
-                        rule.provenance()
-                    ),
+                    format!("{label}:{name}{}", rule.provenance()),
                 );
             }
-        }
-        if config.enabled {
-            self.populate_component_candidates(all, scope, path_id, directory, extension, rule);
         }
     }
 

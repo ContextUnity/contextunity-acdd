@@ -524,6 +524,103 @@ fn persist_file_record<'data, 'tx>(
     Ok(owner_id)
 }
 
+struct FileNodeSink<'tx> {
+    tx: &'tx Connection,
+    node_domain: NodeDomain<'tx>,
+    node_row_insert_ms: Option<f64>,
+    update_node_search: bool,
+    owned_search_batch: Vec<SearchRow>,
+    reusable_search_buffers: Vec<String>,
+    owned_search_batch_rows: usize,
+    fts_insert_ms: f64,
+    shared_key_cache: SharedKeyCache<'tx>,
+    shared_owner_rows: Vec<[i64; 4]>,
+    node_id: i64,
+}
+
+impl<'tx> FileNodeSink<'tx> {
+    fn persist_file_nodes<'data>(
+        &mut self,
+        path_cache: &mut PathDictionaryCache,
+        node_batch: &mut MultiValueBatch<'tx, 14, BorrowedSqlValue<'data>>,
+        (file, f, owner_id): (&'tx FileEntry, &'data TypedFacts, i64),
+        prepared_details: Vec<(usize, Vec<u8>)>,
+        search_texts: Option<&super::cache::PackedStrings>,
+    ) -> Result<()> {
+        let node_id_start = self.node_id;
+        self.node_id = self
+            .node_id
+            .checked_add(i64::try_from(f.nodes.len())?)
+            .context("node ID overflow")?;
+        for (node_index, details_bytes) in prepared_details {
+            let n = &f.nodes[node_index];
+            let row_node_id = node_id_start
+                .checked_add(i64::try_from(node_index + 1)?)
+                .context("node ID overflow")?;
+            let search_id = stable_hash64(&n.id);
+            let node_path_id = if n.path == file.path {
+                owner_id
+            } else {
+                path_cache.get_or_insert(self.tx, &n.path)?
+            };
+            let is_test = n.is_test || (n.path == file.path && file.role.is_test());
+            self.node_domain
+                .push(&file.path, n, is_test, &details_bytes)?;
+            let started = Instant::now();
+            node_batch.push([
+                BorrowedSqlValue::Integer(row_node_id),
+                BorrowedSqlValue::Text(n.id.as_str()),
+                BorrowedSqlValue::Text(n.kind.as_str()),
+                BorrowedSqlValue::Text(n.name.as_str()),
+                BorrowedSqlValue::Text(n.qualname.as_str()),
+                BorrowedSqlValue::Integer(node_path_id),
+                BorrowedSqlValue::Integer(i64::try_from(n.line)?),
+                BorrowedSqlValue::Integer(i64::try_from(n.end_line)?),
+                BorrowedSqlValue::Integer(i64::from(is_test)),
+                BorrowedSqlValue::Text(n.language.as_str()),
+                BorrowedSqlValue::Integer(i64::from(n.generated)),
+                BorrowedSqlValue::OwnedJsonText(details_bytes),
+                BorrowedSqlValue::Integer(search_id),
+                BorrowedSqlValue::Integer(owner_id),
+            ])?;
+            if let Some(total_ms) = self.node_row_insert_ms.as_mut() {
+                *total_ms += started.elapsed().as_secs_f64() * 1000.;
+            }
+            if self.update_node_search {
+                let mut search = self.reusable_search_buffers.pop().unwrap_or_default();
+                search.clear();
+                if let Some(prepared) = search_texts {
+                    let text = prepared
+                        .get(node_index)
+                        .context("prepared search text index out of bounds")?;
+                    search.push_str(text);
+                } else {
+                    append_node_search_text(&mut search, n, f);
+                }
+                push_node_search_row(
+                    self.tx,
+                    &mut self.owned_search_batch,
+                    &mut self.reusable_search_buffers,
+                    self.owned_search_batch_rows,
+                    &mut self.fts_insert_ms,
+                    search_id,
+                    search,
+                )?;
+            }
+            let key_hash = self
+                .shared_key_cache
+                .get_or_insert_value(&n.qualname, Some(row_node_id))?;
+            self.shared_owner_rows.push([
+                commitments::SharedOwnerKind::Symbol as i64,
+                key_hash,
+                owner_id,
+                row_node_id,
+            ]);
+        }
+        Ok(())
+    }
+}
+
 fn persist_files_impl<'data>(
     tx: &Connection,
     path_cache: &mut PathDictionaryCache,
@@ -549,7 +646,7 @@ fn persist_files_impl<'data>(
         tx,
         "INSERT OR IGNORE INTO shared_owners(kind_id,key_hash,owner_id,ordinal) VALUES",
     )?;
-    let mut shared_key_cache = if bulk_search {
+    let shared_key_cache = if bulk_search {
         SharedKeyCache::new_batched(tx)?
     } else {
         SharedKeyCache::new_batched_delta(tx)?
@@ -580,8 +677,6 @@ fn persist_files_impl<'data>(
     let mut skeletons_writer: Option<StatementSkeletonsBatchWriter<'_>> = None;
     let mut file_batch =
         MultiValueBatch::<9, BorrowedSqlValue<'_>>::new(tx, "INSERT INTO files VALUES")?;
-    let mut owned_search_batch = Vec::<SearchRow>::new();
-    let mut reusable_search_buffers = Vec::<String>::new();
     let suffix = if dirty_fts.as_ref().is_some_and(|d| !d.doc_search) {
         " ON CONFLICT(doc_id) DO UPDATE SET path=excluded.path,section_title=excluded.section_title,doc_type=excluded.doc_type,content=excluded.content,invariants=excluded.invariants,referenced_symbols=excluded.referenced_symbols,mtime=excluded.mtime,size=excluded.size,is_invariant=excluded.is_invariant"
     } else {
@@ -592,15 +687,20 @@ fn persist_files_impl<'data>(
         "INSERT INTO doc_sections VALUES",
         suffix,
     )?;
-    let mut shared_owner_rows = Vec::<[i64; 4]>::new();
-    let mut node_domain = NodeDomain::new();
-    let owned_search_batch_rows = multi_value_batch_rows::<2>(tx)?;
-    let update_node_search = dirty_fts.as_ref().is_none_or(|d| d.node_search);
-
-    let mut node_id = initial_node_id;
+    let mut nodes = FileNodeSink {
+        tx,
+        node_domain: NodeDomain::new(),
+        node_row_insert_ms: bulk_search.then_some(0.0),
+        update_node_search: dirty_fts.as_ref().is_none_or(|d| d.node_search),
+        owned_search_batch: Vec::new(),
+        reusable_search_buffers: Vec::new(),
+        owned_search_batch_rows: multi_value_batch_rows::<2>(tx)?,
+        fts_insert_ms: 0.0,
+        shared_key_cache,
+        shared_owner_rows: Vec::new(),
+        node_id: initial_node_id,
+    };
     let mut docs_count = 0usize;
-    let mut fts_insert_ms = 0.0;
-    let mut node_row_insert_ms = bulk_search.then_some(0.0);
 
     for file_chunk in entries.chunks(local_facts_batch_rows) {
         let mut loaded = loader
@@ -643,82 +743,19 @@ fn persist_files_impl<'data>(
                 &mut replace_local_facts_writer,
                 &mut skeletons_writer,
             )?;
-            let node_id_start = node_id;
-            node_id = node_id
-                .checked_add(i64::try_from(f.nodes.len())?)
-                .context("node ID overflow")?;
-            for (node_index, details_bytes) in
-                std::mem::take(&mut prepared_node_details[chunk_index])
-            {
-                let n = &f.nodes[node_index];
-                let row_node_id = node_id_start
-                    .checked_add(i64::try_from(node_index + 1)?)
-                    .context("node ID overflow")?;
-                let search_id = stable_hash64(&n.id);
-                let node_path_id = if n.path == file.path {
-                    owner_id
-                } else {
-                    path_cache.get_or_insert(tx, &n.path)?
-                };
-                let is_test = n.is_test || (n.path == file.path && file.role.is_test());
-                node_domain.push(&file.path, n, is_test, &details_bytes)?;
-                let started = Instant::now();
-                node_batch.push([
-                    BorrowedSqlValue::Integer(row_node_id),
-                    BorrowedSqlValue::Text(n.id.as_str()),
-                    BorrowedSqlValue::Text(n.kind.as_str()),
-                    BorrowedSqlValue::Text(n.name.as_str()),
-                    BorrowedSqlValue::Text(n.qualname.as_str()),
-                    BorrowedSqlValue::Integer(node_path_id),
-                    BorrowedSqlValue::Integer(i64::try_from(n.line)?),
-                    BorrowedSqlValue::Integer(i64::try_from(n.end_line)?),
-                    BorrowedSqlValue::Integer(i64::from(is_test)),
-                    BorrowedSqlValue::Text(n.language.as_str()),
-                    BorrowedSqlValue::Integer(i64::from(n.generated)),
-                    BorrowedSqlValue::OwnedJsonText(details_bytes),
-                    BorrowedSqlValue::Integer(search_id),
-                    BorrowedSqlValue::Integer(owner_id),
-                ])?;
-                if let Some(total_ms) = node_row_insert_ms.as_mut() {
-                    *total_ms += started.elapsed().as_secs_f64() * 1000.;
-                }
-                if update_node_search {
-                    let mut search = reusable_search_buffers.pop().unwrap_or_default();
-                    if let Some(prepared) = search_texts {
-                        let text = prepared
-                            .get(node_index)
-                            .context("prepared search text index out of bounds")?;
-                        search.clear();
-                        search.push_str(text);
-                    } else {
-                        search.clear();
-                        append_node_search_text(&mut search, n, f);
-                    }
-                    push_node_search_row(
-                        tx,
-                        &mut owned_search_batch,
-                        &mut reusable_search_buffers,
-                        owned_search_batch_rows,
-                        &mut fts_insert_ms,
-                        search_id,
-                        search,
-                    )?;
-                }
-                let key_hash =
-                    shared_key_cache.get_or_insert_value(&n.qualname, Some(row_node_id))?;
-                shared_owner_rows.push([
-                    commitments::SharedOwnerKind::Symbol as i64,
-                    key_hash,
-                    owner_id,
-                    row_node_id,
-                ]);
-            }
+            nodes.persist_file_nodes(
+                path_cache,
+                &mut node_batch,
+                (file, f, owner_id),
+                std::mem::take(&mut prepared_node_details[chunk_index]),
+                search_texts,
+            )?;
             persist_file_owners(
                 f,
                 owner_id,
                 prepared_references,
-                &mut shared_key_cache,
-                &mut shared_owner_rows,
+                &mut nodes.shared_key_cache,
+                &mut nodes.shared_owner_rows,
                 &mut shared_owner_batch,
             )?;
             persist_file_docs_and_errors(
@@ -734,7 +771,7 @@ fn persist_files_impl<'data>(
         let started = Instant::now();
         node_batch.flush()?;
         let insert_ms = started.elapsed().as_secs_f64() * 1000.;
-        node_row_insert_ms = node_row_insert_ms.map(|total| total + insert_ms);
+        nodes.node_row_insert_ms = nodes.node_row_insert_ms.map(|total| total + insert_ms);
     }
 
     if let Some(writer) = insert_local_facts_writer.as_mut() {
@@ -747,22 +784,25 @@ fn persist_files_impl<'data>(
         writer.flush()?;
     }
     doc_sections_batch.flush()?;
-    let node_leaves = node_domain.finish();
+    let node_leaves = nodes.node_domain.finish();
     file_batch.flush()?;
-    fts_insert_ms +=
-        flush_owned_search_batch(tx, &mut owned_search_batch, &mut reusable_search_buffers)?;
+    nodes.fts_insert_ms += flush_owned_search_batch(
+        tx,
+        &mut nodes.owned_search_batch,
+        &mut nodes.reusable_search_buffers,
+    )?;
     if let Some(batch) = source_inventory_batch.as_mut() {
         batch.flush()?;
     }
 
-    shared_key_cache.flush()?;
+    nodes.shared_key_cache.flush()?;
     shared_owner_batch.flush()?;
     Ok(FilePersistenceTimings {
-        node_id,
-        node_row_count: usize::try_from(node_id - initial_node_id)?,
+        node_id: nodes.node_id,
+        node_row_count: usize::try_from(nodes.node_id - initial_node_id)?,
         docs_count,
-        fts_insert_ms,
-        node_row_insert_ms,
+        fts_insert_ms: nodes.fts_insert_ms,
+        node_row_insert_ms: nodes.node_row_insert_ms,
         encode_facts_ms,
         local_facts_batch_rows,
         local_facts_leaves,

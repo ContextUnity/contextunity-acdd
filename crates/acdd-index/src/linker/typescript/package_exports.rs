@@ -59,39 +59,11 @@ fn propagate_package_export_iterations<'a>(
     pending: &[(&'a str, &'a str, &'a Node, &'a str, bool)],
 ) {
     loop {
-        let mut additions = HashMap::<(&str, &str), Option<&Node>>::new();
-        for (owner, provider) in stars {
-            let Some(provider_path) = interner.lookup_path(&provider.path) else {
-                continue;
-            };
-            for (&name_id, &node) in exports.get(&provider_path).into_iter().flatten() {
-                let name = interner.resolve_symbol(name_id);
-                if name == "default" || seen.contains(&(*owner, name)) {
-                    continue;
-                }
-                let entry = additions.entry((*owner, name)).or_insert(node);
-                if entry.map(|node| node.id.as_str()) != node.map(|node| node.id.as_str()) {
-                    *entry = None;
-                }
-            }
-        }
+        let additions = collect_star_additions(interner, exports, seen, stars);
         let mut changed = false;
-        for ((owner, name), node) in additions {
-            let (Some(owner_id), Some(name_id)) =
-                (interner.lookup_path(owner), interner.lookup_symbol(name))
-            else {
-                continue;
-            };
+        for (owner_id, name_id, node) in additions {
             let existing = exports.entry(owner_id).or_default();
-            if !existing.contains_key(&name_id)
-                || existing
-                    .get(&name_id)
-                    .copied()
-                    .flatten()
-                    .map(|node| node.id.as_str())
-                    != node.map(|node| node.id.as_str())
-            {
-                existing.insert(name_id, node);
+            if update_export_entry(existing, name_id, node, true) {
                 changed = true;
             }
         }
@@ -106,14 +78,7 @@ fn propagate_package_export_iterations<'a>(
                 continue;
             };
             let existing = exports.get_mut(&owner_id).expect("export owner exists");
-            if existing
-                .get(&name_id)
-                .copied()
-                .flatten()
-                .map(|node| node.id.as_str())
-                != node.map(|node| node.id.as_str())
-            {
-                existing.insert(name_id, node);
+            if update_export_entry(existing, name_id, node, false) {
                 changed = true;
             }
         }
@@ -121,6 +86,61 @@ fn propagate_package_export_iterations<'a>(
             break;
         }
     }
+}
+
+fn collect_star_additions<'a>(
+    interner: &LinkerInterner<'a>,
+    exports: &PackageExports<'a>,
+    seen: &HashSet<(&'a str, &'a str)>,
+    stars: &[(&'a str, &'a Node)],
+) -> Vec<(
+    crate::interner::PathId,
+    crate::interner::SymbolId,
+    Option<&'a Node>,
+)> {
+    let mut additions =
+        HashMap::<(crate::interner::PathId, crate::interner::SymbolId), Option<&'a Node>>::new();
+    for (owner, provider) in stars {
+        let (Some(owner_id), Some(provider_path)) = (
+            interner.lookup_path(owner),
+            interner.lookup_path(&provider.path),
+        ) else {
+            continue;
+        };
+        for (&name_id, &node) in exports.get(&provider_path).into_iter().flatten() {
+            let name = interner.resolve_symbol(name_id);
+            if name == "default" || seen.contains(&(*owner, name)) {
+                continue;
+            }
+            let entry = additions.entry((owner_id, name_id)).or_insert(node);
+            if entry.map(|node| node.id.as_str()) != node.map(|node| node.id.as_str()) {
+                *entry = None;
+            }
+        }
+    }
+    additions
+        .into_iter()
+        .map(|((owner_id, name_id), node)| (owner_id, name_id, node))
+        .collect()
+}
+
+fn update_export_entry<'a>(
+    existing: &mut HashMap<crate::interner::SymbolId, Option<&'a Node>>,
+    name_id: crate::interner::SymbolId,
+    node: Option<&'a Node>,
+    insert_missing: bool,
+) -> bool {
+    let differs = (insert_missing && !existing.contains_key(&name_id))
+        || existing
+            .get(&name_id)
+            .copied()
+            .flatten()
+            .map(|n| n.id.as_str())
+            != node.map(|n| n.id.as_str());
+    if differs {
+        existing.insert(name_id, node);
+    }
+    differs
 }
 
 struct PackageExportBuildState<'a> {
@@ -164,23 +184,7 @@ fn process_export_binding<'a>(
         return;
     }
     let type_only = binding["type_only"] == true;
-    let mut source = binding["module"].as_str();
-    let mut member = local;
-    if source.is_none() {
-        if let Some(reference) = file.references.iter().find(|reference| {
-            reference.kind == "imports"
-                && reference.source == module.id
-                && reference.alias.as_deref() == local
-        }) {
-            source = reference.module.as_deref();
-            member = if reference.expression == "*" || source == Some(reference.expression.as_str())
-            {
-                None
-            } else {
-                Some(reference.expression.as_str())
-            };
-        }
-    }
+    let (source, member) = resolve_export_source(file, module, binding, local);
     let owner_path = state.interner.intern_path(path);
     let name_id = state.interner.intern_symbol(name);
     let owner = state.exports.entry(owner_path).or_default();
@@ -195,24 +199,60 @@ fn process_export_binding<'a>(
                 owner.insert(name_id, Some(provider));
             }
         }
-    } else if let Some(local) = local {
-        let qualname = format!("{}.{}", module.qualname, local);
-        let mut candidates: Vec<&Node> = by_module
-            .get(path)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|node| node.qualname == qualname)
-            .collect();
-        if type_only {
-            candidates.retain(|node| type_position_kind(node.kind.as_str()));
-        } else {
-            candidates.retain(|node| !matches!(node.kind.as_str(), "type" | "interface"));
-        }
-        if let [node] = candidates.as_slice() {
-            owner.insert(name_id, Some(node));
-        }
+    } else if let Some(node) =
+        local.and_then(|local| resolve_local_export_node(module, local, type_only, by_module))
+    {
+        owner.insert(name_id, Some(node));
     }
+}
+
+fn resolve_export_source<'a>(
+    file: &'a Facts,
+    module: &'a Node,
+    binding: &'a serde_json::Value,
+    local: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    if let Some(source) = binding["module"].as_str() {
+        return (Some(source), local);
+    }
+    let Some(reference) = file.references.iter().find(|reference| {
+        reference.kind == "imports"
+            && reference.source == module.id
+            && reference.alias.as_deref() == local
+    }) else {
+        return (None, local);
+    };
+    let source = reference.module.as_deref();
+    let member = if reference.expression == "*" || source == Some(reference.expression.as_str()) {
+        None
+    } else {
+        Some(reference.expression.as_str())
+    };
+    (source, member)
+}
+
+fn resolve_local_export_node<'a>(
+    module: &Node,
+    local: &str,
+    type_only: bool,
+    by_module: &HashMap<&'a str, Vec<&'a Node>>,
+) -> Option<&'a Node> {
+    let qualname = format!("{}.{}", module.qualname, local);
+    let mut candidates = by_module
+        .get(module.path.as_str())
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|node| {
+            node.qualname == qualname
+                && if type_only {
+                    type_position_kind(node.kind.as_str())
+                } else {
+                    !matches!(node.kind.as_str(), "type" | "interface")
+                }
+        });
+    let node = candidates.next()?;
+    candidates.next().is_none().then_some(node)
 }
 
 pub(super) fn package_exports<'a>(

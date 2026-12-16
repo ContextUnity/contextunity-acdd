@@ -140,38 +140,10 @@ pub(super) fn phase_documentation(
         if document_details.is_some_and(|details| details["archived"] == true) {
             continue;
         }
-        let claims = document_details
-            .and_then(|details| details.get("symbol_claims"))
-            .and_then(serde_json::Value::as_array);
-        let mut references = Vec::new();
-        if let Some(claims) = claims.filter(|claims| !claims.is_empty()) {
-            references.extend(claims.iter().filter_map(|claim| {
-                Some((
-                    claim["name"].as_str()?.to_owned(),
-                    claim["line"]
-                        .as_u64()
-                        .map_or(document_node.map_or(1, |node| node.line), json_usize),
-                    claim["explicit_path"].as_bool().unwrap_or(false),
-                    claim["target_path"].as_str().map(str::to_owned),
-                ))
-            }));
-        } else {
-            references.extend(doc.referenced_symbols.iter().map(|symbol| {
-                (
-                    symbol.clone(),
-                    document_node.map_or(1, |node| node.line),
-                    false,
-                    None,
-                )
-            }));
-        }
+        let references = collect_doc_symbol_references(doc, document_node, document_details);
         for (symbol, occurrence_line, explicit_path, target_path) in references {
             let normalized = symbol.replace("::", ".");
-            let path_filter = if explicit_path {
-                target_path.as_deref()
-            } else {
-                None
-            };
+            let path_filter = explicit_path.then_some(target_path.as_deref()).flatten();
             if explicit_path && path_filter.is_none() {
                 continue;
             }
@@ -212,4 +184,33 @@ pub(super) fn phase_documentation(
             graph,
         );
     }
+}
+
+fn collect_doc_symbol_references(
+    doc: &crate::models::DocSection,
+    document_node: Option<&Node>,
+    document_details: Option<&serde_json::Value>,
+) -> Vec<(String, usize, bool, Option<String>)> {
+    let default_line = document_node.map_or(1, |node| node.line);
+    if let Some(claims) = document_details
+        .and_then(|details| details.get("symbol_claims"))
+        .and_then(serde_json::Value::as_array)
+        .filter(|claims| !claims.is_empty())
+    {
+        return claims
+            .iter()
+            .filter_map(|claim| {
+                Some((
+                    claim["name"].as_str()?.to_owned(),
+                    claim["line"].as_u64().map_or(default_line, json_usize),
+                    claim["explicit_path"].as_bool().unwrap_or(false),
+                    claim["target_path"].as_str().map(str::to_owned),
+                ))
+            })
+            .collect();
+    }
+    doc.referenced_symbols
+        .iter()
+        .map(|symbol| (symbol.clone(), default_line, false, None))
+        .collect()
 }

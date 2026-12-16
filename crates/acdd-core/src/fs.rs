@@ -351,83 +351,112 @@ fn commit_atomic_temp(
     sync_parent: bool,
     replace_existing: bool,
 ) -> Result<()> {
-    let result = (|| {
-        #[cfg(unix)]
-        let existing_permissions = if executable.is_none() {
-            match fs::symlink_metadata(path) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    bail!("output must not be a symlink");
-                }
-                Ok(meta) => Some(meta.permissions()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                Err(err) => return Err(err.into()),
-            }
-        } else {
-            None
-        };
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options
-                .mode(if executable == Some(true) {
-                    0o755
-                } else {
-                    0o600
-                })
-                .custom_flags(libc::O_NOFOLLOW);
-        }
-        let mut file = options.open(temporary)?;
-        file.write_all(bytes)?;
-        #[cfg(unix)]
-        if let Some(permissions) = existing_permissions {
-            file.set_permissions(permissions)?;
-        }
-        file.sync_all()?;
-        ensure_target_not_symlink(path)?;
-        let parent_file = if sync_parent {
-            let parent = path.parent().context("missing parent")?;
-            let mut parent_opts = OpenOptions::new();
-            parent_opts.read(true);
-            #[cfg(unix)]
-            if !is_system_root_symlink(parent) {
-                use std::os::unix::fs::OpenOptionsExt;
-                parent_opts.custom_flags(libc::O_NOFOLLOW);
-            }
-            Some(parent_opts.open(parent)?)
-        } else {
-            None
-        };
-        if replace_existing {
-            fs::rename(temporary, path)?;
-            if let Some(pf) = parent_file {
-                pf.sync_all()?;
-            }
-        } else {
-            fs::hard_link(temporary, path)?;
-            if let Some(pf) = parent_file {
-                if let Err(err) = pf.sync_all() {
-                    if same_file_identity(path, temporary, false) {
-                        #[expect(
-                            clippy::let_underscore_must_use,
-                            reason = "rollback; error returned"
-                        )]
-                        let _ = fs::remove_file(path);
-                    }
-                    return Err(err.into());
-                }
-            }
-            #[expect(clippy::let_underscore_must_use, reason = "linked; temp is redundant")]
-            let _ = fs::remove_file(temporary);
-        }
-        Ok(())
-    })();
+    let result = commit_atomic_temp_inner(
+        path,
+        temporary,
+        bytes,
+        executable,
+        sync_parent,
+        replace_existing,
+    );
     if result.is_err() {
         #[expect(clippy::let_underscore_must_use, reason = "best-effort temp cleanup")]
         let _ = fs::remove_file(temporary);
     }
     result
+}
+
+fn commit_atomic_temp_inner(
+    path: &Path,
+    temporary: &Path,
+    bytes: &[u8],
+    executable: Option<bool>,
+    sync_parent: bool,
+    replace_existing: bool,
+) -> Result<()> {
+    #[cfg(unix)]
+    let existing_permissions = read_existing_permissions(path, executable)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(if executable == Some(true) {
+                0o755
+            } else {
+                0o600
+            })
+            .custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(temporary)?;
+    file.write_all(bytes)?;
+    #[cfg(unix)]
+    if let Some(permissions) = existing_permissions {
+        file.set_permissions(permissions)?;
+    }
+    file.sync_all()?;
+    ensure_target_not_symlink(path)?;
+    let parent_file = sync_parent
+        .then(|| open_parent_dir_for_sync(path))
+        .transpose()?;
+    publish_atomic_temp(path, temporary, parent_file, replace_existing)
+}
+
+#[cfg(unix)]
+fn read_existing_permissions(
+    path: &Path,
+    executable: Option<bool>,
+) -> Result<Option<fs::Permissions>> {
+    if executable.is_some() {
+        return Ok(None);
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => bail!("output must not be a symlink"),
+        Ok(meta) => Ok(Some(meta.permissions())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn open_parent_dir_for_sync(path: &Path) -> Result<fs::File> {
+    let parent = path.parent().context("missing parent")?;
+    let mut parent_opts = OpenOptions::new();
+    parent_opts.read(true);
+    #[cfg(unix)]
+    if !is_system_root_symlink(parent) {
+        use std::os::unix::fs::OpenOptionsExt;
+        parent_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    Ok(parent_opts.open(parent)?)
+}
+
+fn publish_atomic_temp(
+    path: &Path,
+    temporary: &Path,
+    parent_file: Option<fs::File>,
+    replace_existing: bool,
+) -> Result<()> {
+    if replace_existing {
+        fs::rename(temporary, path)?;
+        if let Some(pf) = parent_file {
+            pf.sync_all()?;
+        }
+        return Ok(());
+    }
+    fs::hard_link(temporary, path)?;
+    if let Some(pf) = parent_file {
+        if let Err(err) = pf.sync_all() {
+            if same_file_identity(path, temporary, false) {
+                #[expect(clippy::let_underscore_must_use, reason = "rollback; error returned")]
+                let _ = fs::remove_file(path);
+            }
+            return Err(err.into());
+        }
+    }
+    #[expect(clippy::let_underscore_must_use, reason = "linked; temp is redundant")]
+    let _ = fs::remove_file(temporary);
+    Ok(())
 }
 
 /// Whether `a` and `b` name the same inode, comparing their symlink targets when `follow` is set.
@@ -544,6 +573,26 @@ pub(crate) fn check_ancestors_no_symlinks_abs(abs_target: &Path) -> std::io::Res
     Ok(())
 }
 
+fn verify_confined_dir_meta(
+    current: &Path,
+    meta: &fs::Metadata,
+    allow_system_root: bool,
+) -> std::io::Result<()> {
+    if meta.file_type().is_symlink() && !is_system_root_symlink(current) {
+        return Err(path_error(format!(
+            "directory must not traverse a symlink: {}",
+            current.display()
+        )));
+    }
+    if !meta.is_dir() && !(allow_system_root && is_system_root_symlink(current)) {
+        return Err(path_error(format!(
+            "expected directory at '{}'",
+            current.display()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_confined_dir_all_abs(abs_dir: &Path) -> std::io::Result<()> {
     reject_parent_dir_components(abs_dir)?;
     let normalized = normalize_path(abs_dir);
@@ -551,38 +600,15 @@ pub(crate) fn ensure_confined_dir_all_abs(abs_dir: &Path) -> std::io::Result<()>
     for component in normalized.components() {
         current.push(component);
         match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() && !is_system_root_symlink(&current) => {
-                return Err(path_error(format!(
-                    "directory must not traverse a symlink: {}",
-                    current.display()
-                )));
-            }
-            Ok(meta) if !meta.is_dir() && !is_system_root_symlink(&current) => {
-                return Err(path_error(format!(
-                    "expected directory at '{}'",
-                    current.display()
-                )));
-            }
-            Ok(_) => {}
+            Ok(meta) => verify_confined_dir_meta(&current, &meta, true)?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if let Err(create_err) = fs::create_dir(&current) {
-                    if create_err.kind() == std::io::ErrorKind::AlreadyExists {
+                match fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         let meta = fs::symlink_metadata(&current)?;
-                        if meta.file_type().is_symlink() && !is_system_root_symlink(&current) {
-                            return Err(path_error(format!(
-                                "directory must not traverse a symlink: {}",
-                                current.display()
-                            )));
-                        }
-                        if !meta.is_dir() {
-                            return Err(path_error(format!(
-                                "expected directory at '{}'",
-                                current.display()
-                            )));
-                        }
-                    } else {
-                        return Err(create_err);
+                        verify_confined_dir_meta(&current, &meta, false)?;
                     }
+                    Err(e) => return Err(e),
                 }
             }
             Err(err) => return Err(err),
@@ -667,6 +693,23 @@ fn flip_first_ascii_alpha(name: &str) -> Option<String> {
     flipped.then_some(out)
 }
 
+#[cfg(unix)]
+fn same_inode_under_case_flip(
+    entry_path: &Path,
+    entry_meta: &fs::Metadata,
+    target_dev: u64,
+) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = entry_path.parent()?;
+    let name = entry_path.file_name()?.to_str()?;
+    let flipped = flip_first_ascii_alpha(name)?;
+    let alt = parent.join(flipped);
+    match fs::symlink_metadata(&alt) {
+        Ok(alt_meta) => Some(alt_meta.dev() == target_dev && alt_meta.ino() == entry_meta.ino()),
+        Err(_) => Some(false),
+    }
+}
+
 /// Returns `true` when the volume backing `path` (or its deepest existing ancestor)
 /// resolves ASCII case variants to the same directory entry without writing to disk.
 pub fn is_case_insensitive_volume(path: &Path) -> bool {
@@ -686,20 +729,6 @@ pub fn is_case_insensitive_volume(path: &Path) -> bool {
         };
         let target_dev = base_meta.dev();
 
-        let same_inode_under_flip =
-            |entry_path: &Path, entry_meta: &fs::Metadata| -> Option<bool> {
-                let parent = entry_path.parent()?;
-                let name = entry_path.file_name()?.to_str()?;
-                let flipped = flip_first_ascii_alpha(name)?;
-                let alt = parent.join(flipped);
-                match fs::symlink_metadata(&alt) {
-                    Ok(alt_meta) => {
-                        Some(alt_meta.dev() == target_dev && alt_meta.ino() == entry_meta.ino())
-                    }
-                    Err(_) => Some(false),
-                }
-            };
-
         for ancestor in existing.ancestors() {
             let Ok(meta) = fs::symlink_metadata(ancestor) else {
                 break;
@@ -707,7 +736,7 @@ pub fn is_case_insensitive_volume(path: &Path) -> bool {
             if meta.dev() != target_dev {
                 break;
             }
-            if let Some(matched) = same_inode_under_flip(ancestor, &meta) {
+            if let Some(matched) = same_inode_under_case_flip(ancestor, &meta, target_dev) {
                 return matched;
             }
         }
@@ -720,7 +749,9 @@ pub fn is_case_insensitive_volume(path: &Path) -> bool {
                     if meta.dev() != target_dev {
                         continue;
                     }
-                    if let Some(matched) = same_inode_under_flip(&entry.path(), &meta) {
+                    if let Some(matched) =
+                        same_inode_under_case_flip(&entry.path(), &meta, target_dev)
+                    {
                         return matched;
                     }
                 }
@@ -1018,37 +1049,16 @@ fn resolve_bound_installed_path(
             })?;
             canonicalize_parent_preserving_leaf(&cwd.join(arg0_path))
         }
-    } else if let Some(paths) = path_env {
-        if let Some(found) = std::env::split_paths(paths)
-            .filter_map(|dir| {
-                if dir.as_os_str().is_empty() || dir.is_relative() {
-                    current_dir.map(|cwd| cwd.join(&dir).join(arg0_path))
-                } else {
-                    Some(dir.join(arg0_path))
-                }
-            })
-            .find(|entry| is_executable_file(entry))
-        {
-            canonicalize_parent_preserving_leaf(&found)
-        } else if reported_exe != exe_live_raw && exe_live.file_name() == Some(arg0) {
-            exe_live.clone()
-        } else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "launch executable '{}' not found in PATH",
-                    arg0_path.display()
-                ),
-            ));
-        }
     } else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!(
-                "launch executable '{}' cannot resolve without PATH",
-                arg0_path.display()
-            ),
-        ));
+        resolve_arg0_from_path_env(
+            arg0,
+            arg0_path,
+            current_dir,
+            path_env,
+            reported_exe,
+            &exe_live_raw,
+            &exe_live,
+        )?
     };
 
     if candidate == exe_live
@@ -1067,6 +1077,48 @@ fn resolve_bound_installed_path(
             exe_live.display()
         )))
     }
+}
+
+fn resolve_arg0_from_path_env(
+    arg0: &std::ffi::OsStr,
+    arg0_path: &Path,
+    current_dir: Option<&Path>,
+    path_env: Option<&std::ffi::OsStr>,
+    reported_exe: &Path,
+    exe_live_raw: &Path,
+    exe_live: &Path,
+) -> std::io::Result<PathBuf> {
+    let Some(paths) = path_env else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "launch executable '{}' cannot resolve without PATH",
+                arg0_path.display()
+            ),
+        ));
+    };
+    if let Some(found) = std::env::split_paths(paths)
+        .filter_map(|dir| {
+            if dir.as_os_str().is_empty() || dir.is_relative() {
+                current_dir.map(|cwd| cwd.join(&dir).join(arg0_path))
+            } else {
+                Some(dir.join(arg0_path))
+            }
+        })
+        .find(|entry| is_executable_file(entry))
+    {
+        return Ok(canonicalize_parent_preserving_leaf(&found));
+    }
+    if reported_exe != exe_live_raw && exe_live.file_name() == Some(arg0) {
+        return Ok(exe_live.to_path_buf());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!(
+            "launch executable '{}' not found in PATH",
+            arg0_path.display()
+        ),
+    ))
 }
 
 impl ExecutableIdentity {

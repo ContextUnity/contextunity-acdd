@@ -8,15 +8,13 @@ use annotations::{
 };
 pub(super) use expr::{call_value_depth, value_depth};
 use expr::{literal_value, receiver_call};
-pub(crate) use type_imports::AliasWrites;
 use type_imports::type_only_imports;
+pub(crate) use type_imports::AliasWrites;
 
 use crate::ast::syntax::{collect, field, text, ScopeBindings, ScopeVisitor, SyntaxCollector};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
 use crate::languages::types::source_end;
-use crate::semantic::{
-    CollectionElementFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts,
-};
+use crate::semantic::{CollectionElementFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
 use std::collections::HashSet;
 use tree_sitter::Node;
 
@@ -123,6 +121,59 @@ pub(crate) struct PythonValueFlowCollector<'a, 'tree> {
     summary: BodySummary,
 }
 
+fn parameter_name<'a>(parameter: Node<'_>, source: &'a str) -> Option<&'a str> {
+    if parameter.kind() == "identifier" {
+        return Some(text(parameter, source));
+    }
+    field(parameter, source, "name").or_else(|| {
+        parameter
+            .named_child(0)
+            .filter(|n| n.kind() == "identifier")
+            .map(|n| text(n, source))
+    })
+}
+
+fn push_collection_element_if_list(
+    core: &mut ValueFlowCollectorCore,
+    name: &str,
+    position: SourcePosition,
+    parsed: &TypeExpr,
+) {
+    if let TypeExpr::Applied { base, args } = parsed {
+        if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable") && args.len() == 1 {
+            core.facts_mut().push(CollectionElementFact {
+                name: name.to_owned(),
+                position,
+                element_type: args[0].clone(),
+            });
+        }
+    }
+}
+
+fn type_alias_facts(node: Node<'_>, source: &str) -> ValueFlowFacts {
+    let right = node.child_by_field_name("right").or_else(|| {
+        (node.kind() == "type_alias_statement")
+            .then(|| node.named_child(node.named_child_count().saturating_sub(1)))
+            .flatten()
+    });
+    let alias_type = right.map_or(TypeExpr::Unknown, |right| {
+        if right.kind() != "call" {
+            return annotation(right, source);
+        }
+        field(right, source, "function")
+            .filter(|callee| super::common::typing_name(callee) == "TypeAliasType")
+            .and_then(|_| right.child_by_field_name("arguments")?.named_child(1))
+            .map_or(TypeExpr::Unknown, |value| annotation(value, source))
+    });
+    ValueFlowFacts {
+        framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
+            alias_type: Some(alias_type),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
 impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
     fn is_known_local(&mut self, name: &str) -> bool {
         if self
@@ -138,77 +189,82 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             .child_by_field_name("parameters")
             .is_some_and(|params| {
                 let mut cursor = params.walk();
-                let found = params.named_children(&mut cursor).any(|param| {
-                    let pname = if param.kind() == "identifier" {
-                        Some(text(param, self.source))
-                    } else {
-                        field(param, self.source, "name").or_else(|| {
-                            param
-                                .named_child(0)
-                                .filter(|n| n.kind() == "identifier")
-                                .map(|n| text(n, self.source))
-                        })
-                    };
-                    pname == Some(name)
-                });
-                found
+                let matched = params
+                    .named_children(&mut cursor)
+                    .any(|param| parameter_name(param, self.source) == Some(name));
+                matched
             })
     }
 
-    fn bind(&mut self, target: Node<'_>, value: ValueExpr, at: SourcePosition, conditional: bool) {
-        if target.kind() == "identifier" {
-            let name = text(target, self.source).to_owned();
-            if self.class_scope {
-                self.core.push_field(name, at, value, conditional);
-            } else {
-                self.core.push_binding(name, at, value, conditional);
-            }
-        } else if target.kind() == "attribute" {
-            if target
-                .child_by_field_name("object")
-                .is_some_and(|receiver| {
-                    receiver.kind() == "identifier"
-                        && Some(text(receiver, self.source)) == self.receiver
-                })
-            {
-                if let Some(member) = field(target, self.source, "attribute") {
-                    let stored = if self.init && !self.uncertain_callable {
-                        value
-                    } else {
-                        ValueExpr::Unknown
-                    };
-                    self.core
-                        .push_field(member.to_owned(), at, stored, conditional);
-                }
-            }
-        } else if matches!(
-            target.kind(),
-            "tuple_pattern"
-                | "list_pattern"
-                | "pattern_list"
-                | "list_splat_pattern"
-                | "dictionary_splat_pattern"
-        ) {
-            let source_value = match &value {
-                ValueExpr::Alias { name } if !self.is_known_local(name) => ValueExpr::Unknown,
-                _ => value,
-            };
-            let mut bindings = Vec::new();
-            ValueFlowCollectorCore::collect_destructuring_bindings(
-                target,
-                source_value,
-                self.source,
-                &mut bindings,
-            );
-            if self.class_scope {
-                for binding in bindings {
-                    self.core
-                        .push_field(binding.name, at, binding.value, conditional);
-                }
-            } else {
+    fn bind_attribute_field(
+        &mut self,
+        target: Node<'_>,
+        value: ValueExpr,
+        at: SourcePosition,
+        conditional: bool,
+    ) {
+        let Some(member) = target
+            .child_by_field_name("object")
+            .filter(|r| r.kind() == "identifier" && Some(text(*r, self.source)) == self.receiver)
+            .and_then(|_| field(target, self.source, "attribute"))
+        else {
+            return;
+        };
+        let stored = if self.init && !self.uncertain_callable {
+            value
+        } else {
+            ValueExpr::Unknown
+        };
+        self.core
+            .push_field(member.to_owned(), at, stored, conditional);
+    }
+
+    fn bind_destructuring(
+        &mut self,
+        target: Node<'_>,
+        value: ValueExpr,
+        at: SourcePosition,
+        conditional: bool,
+    ) {
+        let source_value = match &value {
+            ValueExpr::Alias { name } if !self.is_known_local(name) => ValueExpr::Unknown,
+            _ => value,
+        };
+        let mut bindings = Vec::new();
+        ValueFlowCollectorCore::collect_destructuring_bindings(
+            target,
+            source_value,
+            self.source,
+            &mut bindings,
+        );
+        if self.class_scope {
+            for binding in bindings {
                 self.core
-                    .push_destructured_bindings(bindings, at, None, conditional, |expr| expr);
+                    .push_field(binding.name, at, binding.value, conditional);
             }
+        } else {
+            self.core
+                .push_destructured_bindings(bindings, at, None, conditional, |expr| expr);
+        }
+    }
+
+    fn bind(&mut self, target: Node<'_>, value: ValueExpr, at: SourcePosition, conditional: bool) {
+        match target.kind() {
+            "identifier" => {
+                let name = text(target, self.source).to_owned();
+                if self.class_scope {
+                    self.core.push_field(name, at, value, conditional);
+                } else {
+                    self.core.push_binding(name, at, value, conditional);
+                }
+            }
+            "attribute" => self.bind_attribute_field(target, value, at, conditional),
+            "tuple_pattern"
+            | "list_pattern"
+            | "pattern_list"
+            | "list_splat_pattern"
+            | "dictionary_splat_pattern" => self.bind_destructuring(target, value, at, conditional),
+            _ => {}
         }
     }
 
@@ -346,18 +402,13 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         let right = node.child_by_field_name("right");
         let type_node = node.child_by_field_name("type");
         if !conditional && left.kind() == "identifier" {
-            if let Some(TypeExpr::Applied { base, args }) =
-                type_node.map(|ty| annotation(ty, self.source))
-            {
-                if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable")
-                    && args.len() == 1
-                {
-                    self.core.facts_mut().push(CollectionElementFact {
-                        name: text(left, self.source).to_owned(),
-                        position: source_end(node),
-                        element_type: args[0].clone(),
-                    });
-                }
+            if let Some(parsed) = type_node.map(|ty| annotation(ty, self.source)) {
+                push_collection_element_if_list(
+                    &mut self.core,
+                    text(left, self.source),
+                    source_end(node),
+                    &parsed,
+                );
             }
         }
         let literal = right.and_then(|right| literal_value(right, self.source));
@@ -688,37 +739,12 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
     }
     pub(crate) fn new(node: Node<'tree>, source: &'a str, collect_aliases: bool) -> Self {
         if super::common::type_alias(node, source) {
-            let right = node.child_by_field_name("right").or_else(|| {
-                (node.kind() == "type_alias_statement")
-                    .then(|| node.named_child(node.named_child_count().saturating_sub(1)))
-                    .flatten()
-            });
-            let alias_type = right
-                .map(|right| {
-                    if right.kind() == "call" {
-                        if field(right, source, "function").is_some_and(|callee| {
-                            super::common::typing_name(callee) == "TypeAliasType"
-                        }) {
-                            right
-                                .child_by_field_name("arguments")
-                                .and_then(|arguments| arguments.named_child(1))
-                                .map_or(TypeExpr::Unknown, |value| annotation(value, source))
-                        } else {
-                            TypeExpr::Unknown
-                        }
-                    } else {
-                        annotation(right, source)
-                    }
-                })
-                .unwrap_or(TypeExpr::Unknown);
-            let facts = ValueFlowFacts {
-                framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                    alias_type: Some(alias_type),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            };
-            return Self::empty(node, source, collect_aliases, facts);
+            return Self::empty(
+                node,
+                source,
+                collect_aliases,
+                type_alias_facts(node, source),
+            );
         }
         if !matches!(
             node.kind(),
@@ -738,55 +764,57 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             .is_some_and(|parent| parent.kind() == "decorated_definition");
         let initially_uncertain =
             callable && (decorated || text(node, source).trim_start().starts_with("async "));
-        let collect_return_summary = callable && !initially_uncertain;
-        let receiver = if callable {
-            node.child_by_field_name("parameters")
-                .and_then(|params| params.named_child(0))
-                .and_then(|parameter| {
-                    if parameter.kind() == "identifier" {
-                        Some(text(parameter, source))
-                    } else {
-                        field(parameter, source, "name").or_else(|| {
-                            parameter
-                                .named_child(0)
-                                .filter(|name| name.kind() == "identifier")
-                                .map(|name| text(name, source))
-                        })
-                    }
-                })
-                .filter(|name| matches!(*name, "self" | "cls"))
-        } else {
-            None
-        };
-        let mut collector = PythonValueFlowCollector {
-            root: node,
-            module_export_facts: (node.kind() == "module")
-                .then(|| super::module_exports::ModuleExportCollector::new(node)),
-            body,
-            body_depth: None,
-            core: ValueFlowCollectorCore::with_scope_capacity(32),
-            return_last: None,
-            return_prefix_valid: true,
-            aliases: collect_aliases.then(AliasWrites::new),
-            source,
-            class_scope: node.kind() == "class_definition",
-            local_scope: callable || is_lambda,
-            decorated,
-            receiver,
-            init: field(node, source, "name") == Some("__init__"),
-            uncertain_callable: initially_uncertain,
-            collect_summary: callable,
-            collect_return_summary,
-            summary: BodySummary::default(),
-        };
+        let receiver = callable
+            .then(|| node.child_by_field_name("parameters")?.named_child(0))
+            .flatten()
+            .and_then(|param| parameter_name(param, source))
+            .filter(|name| matches!(*name, "self" | "cls"));
+        let mut collector = Self::empty(node, source, collect_aliases, ValueFlowFacts::default());
+        collector.body = body;
+        collector.class_scope = node.kind() == "class_definition";
+        collector.local_scope = callable || is_lambda;
+        collector.decorated = decorated;
+        collector.receiver = receiver;
+        collector.init = field(node, source, "name") == Some("__init__");
+        collector.uncertain_callable = initially_uncertain;
+        collector.collect_summary = callable;
+        collector.collect_return_summary = callable && !initially_uncertain;
         if is_lambda {
             record_python_lambda_callback_params(node, source, &mut collector.core);
-            return collector;
-        }
-        if callable {
+        } else if callable {
             Self::populate_callable_signature(node, source, receiver, &mut collector.core);
         }
         collector
+    }
+
+    fn collect_callable_parameter(
+        node: Node<'tree>,
+        parameter: Node<'_>,
+        source: &'a str,
+        core: &mut ValueFlowCollectorCore,
+    ) -> crate::semantic::CallableParameter {
+        let param_name = parameter_name(parameter, source);
+        let (type_expr, callback_params) =
+            parameter
+                .child_by_field_name("type")
+                .map_or((TypeExpr::Unknown, Vec::new()), |ty| {
+                    annotation_reference_positions(ty, source, core.facts_mut());
+                    let parsed = annotation(ty, source);
+                    if let Some(name) = param_name {
+                        push_collection_element_if_list(
+                            core,
+                            name,
+                            crate::languages::types::source_start(node),
+                            &parsed,
+                        );
+                    }
+                    (parsed, extract_python_callback_params(ty, source))
+                });
+        crate::semantic::CallableParameter {
+            name: param_name.map(str::to_owned),
+            type_expr,
+            callback_params,
+        }
     }
 
     fn populate_callable_signature(
@@ -802,43 +830,9 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 if idx == 0 && receiver.is_some() {
                     continue;
                 }
-                let param_name = if parameter.kind() == "identifier" {
-                    Some(text(parameter, source))
-                } else {
-                    field(parameter, source, "name").or_else(|| {
-                        parameter
-                            .named_child(0)
-                            .filter(|name| name.kind() == "identifier")
-                            .map(|name| text(name, source))
-                    })
-                };
-                let mut param_ty = TypeExpr::Unknown;
-                let mut callback_params = Vec::new();
-                if let Some(ty) = parameter.child_by_field_name("type") {
-                    annotation_reference_positions(ty, source, core.facts_mut());
-                    let parsed = annotation(ty, source);
-                    callback_params = extract_python_callback_params(ty, source);
-                    if let Some(name) = param_name {
-                        if let TypeExpr::Applied { base, args } = &parsed {
-                            if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable")
-                                && args.len() == 1
-                            {
-                                core.facts_mut().push(CollectionElementFact {
-                                    name: name.to_owned(),
-                                    position: crate::languages::types::source_start(node),
-                                    element_type: args[0].clone(),
-                                });
-                            }
-                        }
-                    }
-                    param_ty = parsed;
-                }
+                let param = Self::collect_callable_parameter(node, parameter, source, core);
                 if sig_params.len() < 128 {
-                    sig_params.push(crate::semantic::CallableParameter {
-                        name: param_name.map(str::to_owned),
-                        type_expr: param_ty,
-                        callback_params,
-                    });
+                    sig_params.push(param);
                 }
             }
         }

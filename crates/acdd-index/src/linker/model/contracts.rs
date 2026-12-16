@@ -175,6 +175,20 @@ impl<'a> Contracts<'a> {
         let metadata = details
             .as_object_mut()
             .expect("projected node details are an object");
+        metadata.insert(
+            "value_flow".into(),
+            Value::Object(self.project_value_flow_details(node, flow)),
+        );
+        metadata.remove("bindings");
+        metadata.remove("rebindings");
+        details
+    }
+
+    fn project_value_flow_details(
+        &self,
+        node: &'a Node,
+        flow: &ValueFlowFacts,
+    ) -> serde_json::Map<String, Value> {
         let mut projected = serde_json::Map::new();
         if flow.annotation_references().any(|fact| fact.value_query) {
             projected.insert(
@@ -214,22 +228,34 @@ impl<'a> Contracts<'a> {
         if let Some(alias_type) = &flow.alias_type {
             projected.insert("alias_type".into(), json!(alias_type));
         }
-        projected.insert("fields".into(), Value::Array(flow.fields.iter().map(|field| {
-            let contract = if field.conditional {
-                json!({"kind": "unknown"})
-            } else {
-                self.value_contract(node, flow, &field.value, field.position, &mut Vec::new(), 0)
-            };
-            json!({"name": field.name, "conditional": field.conditional, "contract": contract})
-        }).collect()));
+        projected.insert(
+            "fields".into(),
+            Value::Array(
+                flow.fields
+                    .iter()
+                    .map(|field| {
+                        let contract = if field.conditional {
+                            json!({"kind": "unknown"})
+                        } else {
+                            self.value_contract(
+                                node,
+                                flow,
+                                &field.value,
+                                field.position,
+                                &mut Vec::new(),
+                                0,
+                            )
+                        };
+                        json!({"name": field.name, "conditional": field.conditional, "contract": contract})
+                    })
+                    .collect(),
+            ),
+        );
         projected.insert(
             "return_contract".into(),
             self.callable(node, flow, &mut Vec::new(), 0),
         );
-        metadata.insert("value_flow".into(), Value::Object(projected));
-        metadata.remove("bindings");
-        metadata.remove("rebindings");
-        details
+        projected
     }
 
     fn absent_flow(&self, node: &Node) -> bool {
@@ -412,36 +438,7 @@ impl<'a> Contracts<'a> {
                 self.type_contract(owner, type_expr, stack, depth + 1)
             }
             ValueExpr::Alias { name } => {
-                let latest = flow
-                    .bindings
-                    .iter()
-                    .filter(|binding| binding.name == *name && binding.position < at
-                        && !matches!(&binding.value, ValueExpr::Scoped { body_end, .. } if at >= *body_end))
-                    .max_by_key(|binding| binding.position);
-                if let Some(binding) = latest {
-                    if binding.conditional
-                        || flow
-                            .bindings
-                            .iter()
-                            .filter(|other| {
-                                other.name == *name && other.position == binding.position
-                            })
-                            .count()
-                            > 1
-                    {
-                        return json!({"kind": "unknown"});
-                    }
-                    self.value_contract(
-                        owner,
-                        flow,
-                        &binding.value,
-                        binding.position,
-                        stack,
-                        depth + 1,
-                    )
-                } else {
-                    json!({"opaque_value": value})
-                }
+                self.alias_value_contract((owner, flow, at), value, name, stack, depth)
             }
             ValueExpr::Call {
                 site: Some(site), ..
@@ -453,75 +450,10 @@ impl<'a> Contracts<'a> {
                 json!({"callsite":site,"contract":self.value_contract(owner,flow,&legacy,at,stack,depth+1)})
             }
             ValueExpr::Call { callee, .. } | ValueExpr::Construct { callee } => {
-                let head = callee.split('.').next().unwrap_or(callee);
-                if let Some(binding) = flow
-                    .bindings
-                    .iter()
-                    .filter(|binding| binding.name == head && binding.position < at)
-                    .max_by_key(|binding| binding.position)
-                {
-                    return json!({"opaque_value": value, "binding":
-                        self.value_contract(owner, flow, &binding.value, binding.position, stack, depth + 1),
-                        "conditional": binding.conditional});
-                }
-                let Some(target) = self.local(owner, callee, at) else {
-                    if matches!(value, ValueExpr::Construct { .. })
-                        && self.builtin_unshadowed(owner, callee)
-                        && languages::by_id(owner.language.as_str())
-                            .is_some_and(|profile| profile.builtin_type(callee))
-                    {
-                        return json!({"builtin": callee});
-                    }
-                    return json!({"opaque_value": value});
-                };
-                if matches!(
-                    target.kind.as_str(),
-                    "class" | "struct" | "enum" | "interface"
-                ) && (matches!(value, ValueExpr::Construct { .. })
-                    || crate::languages::by_id(owner.language.as_str()).is_some_and(|profile| {
-                        crate::languages::profile::ProfileLinker::linker(profile)
-                            .prefers_construct_contract()
-                    }))
-                {
-                    nominal(target)
-                } else if matches!(value, ValueExpr::Call { .. })
-                    && matches!(target.kind.as_str(), "function" | "method")
-                {
-                    match self.flows.get(target.id.as_str()) {
-                        Some(target_flow) => self.callable(target, target_flow, stack, depth + 1),
-                        None if self.absent_flow(target) => {
-                            json!({"kind": "unknown"})
-                        }
-                        None => json!({"opaque_value": value}),
-                    }
-                } else {
-                    json!({"opaque_value": value})
-                }
+                self.call_or_construct_contract((owner, flow, at), value, callee, stack, depth)
             }
             ValueExpr::Object { members, .. } => {
-                let mut contracts = std::collections::BTreeMap::new();
-                for member in members {
-                    let Some([target]) = self
-                        .positions
-                        .get(&(owner.path.as_str(), member.position))
-                        .map(Vec::as_slice)
-                    else {
-                        return json!({"opaque_value": value});
-                    };
-                    let Some(target_flow) = self.flows.get(target.id.as_str()) else {
-                        return json!({"opaque_value": value});
-                    };
-                    if !matches!(target.kind.as_str(), "function" | "method")
-                        || contracts.contains_key(&member.name)
-                    {
-                        return json!({"opaque_value": value});
-                    }
-                    contracts.insert(
-                        &member.name,
-                        self.callable(target, target_flow, stack, depth + 1),
-                    );
-                }
-                json!({"object": contracts})
+                self.object_value_contract(owner, value, members, stack, depth)
             }
             ValueExpr::Field { receiver, .. } => json!({"opaque_value": value, "receiver":
                 self.value_contract(owner, flow, &ValueExpr::Alias { name: receiver.clone() }, at, stack, depth + 1)}),
@@ -532,6 +464,130 @@ impl<'a> Contracts<'a> {
                 self.value_contract(owner, flow, source, at, stack, depth + 1)})
             }
         }
+    }
+
+    fn alias_value_contract(
+        &self,
+        (owner, flow, at): (&Node, &ValueFlowFacts, SourcePosition),
+        value: &ValueExpr,
+        name: &str,
+        stack: &mut Vec<&'a str>,
+        depth: usize,
+    ) -> Value {
+        let Some(binding) = flow
+            .bindings
+            .iter()
+            .filter(|binding| {
+                binding.name == name
+                    && binding.position < at
+                    && !matches!(&binding.value, ValueExpr::Scoped { body_end, .. } if at >= *body_end)
+            })
+            .max_by_key(|binding| binding.position)
+        else {
+            return json!({"opaque_value": value});
+        };
+        let duplicate_at_pos = flow
+            .bindings
+            .iter()
+            .filter(|other| other.name == name && other.position == binding.position)
+            .count()
+            > 1;
+        if binding.conditional || duplicate_at_pos {
+            return json!({"kind": "unknown"});
+        }
+        self.value_contract(
+            owner,
+            flow,
+            &binding.value,
+            binding.position,
+            stack,
+            depth + 1,
+        )
+    }
+
+    fn call_or_construct_contract(
+        &self,
+        (owner, flow, at): (&Node, &ValueFlowFacts, SourcePosition),
+        value: &ValueExpr,
+        callee: &str,
+        stack: &mut Vec<&'a str>,
+        depth: usize,
+    ) -> Value {
+        let head = callee.split('.').next().unwrap_or(callee);
+        if let Some(binding) = flow
+            .bindings
+            .iter()
+            .filter(|binding| binding.name == head && binding.position < at)
+            .max_by_key(|binding| binding.position)
+        {
+            return json!({"opaque_value": value, "binding":
+                self.value_contract(owner, flow, &binding.value, binding.position, stack, depth + 1),
+                "conditional": binding.conditional});
+        }
+        let Some(target) = self.local(owner, callee, at) else {
+            if matches!(value, ValueExpr::Construct { .. })
+                && self.builtin_unshadowed(owner, callee)
+                && languages::by_id(owner.language.as_str())
+                    .is_some_and(|profile| profile.builtin_type(callee))
+            {
+                return json!({"builtin": callee});
+            }
+            return json!({"opaque_value": value});
+        };
+        if matches!(
+            target.kind.as_str(),
+            "class" | "struct" | "enum" | "interface"
+        ) && (matches!(value, ValueExpr::Construct { .. })
+            || crate::languages::by_id(owner.language.as_str()).is_some_and(|profile| {
+                crate::languages::profile::ProfileLinker::linker(profile)
+                    .prefers_construct_contract()
+            }))
+        {
+            return nominal(target);
+        }
+        if matches!(value, ValueExpr::Call { .. })
+            && matches!(target.kind.as_str(), "function" | "method")
+        {
+            return match self.flows.get(target.id.as_str()) {
+                Some(target_flow) => self.callable(target, target_flow, stack, depth + 1),
+                None if self.absent_flow(target) => json!({"kind": "unknown"}),
+                None => json!({"opaque_value": value}),
+            };
+        }
+        json!({"opaque_value": value})
+    }
+
+    fn object_value_contract(
+        &self,
+        owner: &Node,
+        value: &ValueExpr,
+        members: &[crate::semantic::ObjectMember],
+        stack: &mut Vec<&'a str>,
+        depth: usize,
+    ) -> Value {
+        let mut contracts = std::collections::BTreeMap::new();
+        for member in members {
+            let Some([target]) = self
+                .positions
+                .get(&(owner.path.as_str(), member.position))
+                .map(Vec::as_slice)
+            else {
+                return json!({"opaque_value": value});
+            };
+            let Some(target_flow) = self.flows.get(target.id.as_str()) else {
+                return json!({"opaque_value": value});
+            };
+            if !matches!(target.kind.as_str(), "function" | "method")
+                || contracts.contains_key(&member.name)
+            {
+                return json!({"opaque_value": value});
+            }
+            contracts.insert(
+                &member.name,
+                self.callable(target, target_flow, stack, depth + 1),
+            );
+        }
+        json!({"object": contracts})
     }
 
     fn local(&self, owner: &Node, name: &str, at: SourcePosition) -> Option<&'a Node> {

@@ -53,31 +53,7 @@ fn scan_cold_candidates(root: &Path, adapter: &Adapter) -> Result<scanner::ColdS
     })
 }
 
-/// Scans admitted candidates, then stages and publishes one cold generation.
-fn atomic_build(
-    root: &Path,
-    output: &Path,
-    adapter: &Adapter,
-    extraction_cache: Arc<ExtractionCache>,
-    test_hooks: Option<Arc<PipelineTestHooks>>,
-    before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
-    let scanning = Instant::now();
-    let scanner::ColdScanResult {
-        candidates,
-        dependency_manifests,
-        report: scan,
-    } = scan_cold_candidates(root, adapter)?;
-    let scan_ms = scanning.elapsed().as_secs_f64() * 1000.;
-    let dependencies = Arc::new(DependencyRegistry::try_collect_with_paths(
-        root,
-        Some(adapter),
-        &dependency_manifests,
-    )?);
-    let memory_budget = test_hooks
-        .as_ref()
-        .and_then(|hooks| hooks.memory_budget_override)
-        .map_or_else(|| resolve_memory_budget_bytes(&adapter.limits), Ok)?;
+fn prepare_stage_dir(root: &Path, output: &Path) -> Result<(PathBuf, PathBuf)> {
     validate_code_map_target(root, output)?;
     let output = if output.is_absolute() {
         output.to_owned()
@@ -113,6 +89,113 @@ fn atomic_build(
     {
         fs::create_dir(&stage)?;
     }
+    Ok((output, stage))
+}
+
+fn publish_staged_generation(
+    root: &Path,
+    output: &Path,
+    temporary: &Path,
+    before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
+    report: &mut Value,
+) -> Result<()> {
+    let _generation_lock = cache::exclusive_lock(output)?;
+    let _idle_readers_guard = cache::release_idle_readers(output)?;
+    validate_code_map_target(root, output)?;
+    if let Some(guard) = before_publish {
+        guard()?;
+    }
+    if manage_publication_sidecars(output, SidecarDisposition::Reject).is_err() {
+        manage_publication_sidecars(output, SidecarDisposition::Allow)?;
+        if output.exists() {
+            pipeline_session::checkpoint_existing_delete_mode(output)?;
+        }
+        manage_publication_sidecars(output, SidecarDisposition::Remove)?;
+    }
+    manage_publication_sidecars(output, SidecarDisposition::Reject)?;
+    fs::rename(temporary, output)?;
+    let receipt = cache::publish_verified(
+        output,
+        root,
+        report["output_root"]
+            .as_str()
+            .context("missing output root")?,
+    );
+    report["verification_cache"] = json!(match receipt {
+        Ok(true) => true,
+        Ok(false) => {
+            eprintln!(
+                "database published; verified receipt publication refused for {}",
+                output.display()
+            );
+            false
+        }
+        Err(err) => {
+            eprintln!(
+                "database published; verified receipt publication failed for {}: {err:#}",
+                output.display()
+            );
+            false
+        }
+    });
+    Ok(())
+}
+
+fn cleanup_stage_dir(stage: &Path, test_hooks: Option<&PipelineTestHooks>) -> Result<()> {
+    if let Some(action) = test_hooks.and_then(|hooks| hooks.before_stage_cleanup.as_ref()) {
+        action(stage);
+    }
+    let mut cleanup_errors = Vec::new();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let sidecar = stage.join(format!("generation.sqlite{suffix}"));
+        match fs::symlink_metadata(&sidecar) {
+            Ok(_) => {
+                if let Err(err) = fs::remove_file(&sidecar) {
+                    cleanup_errors.push(format!("remove sidecar {}: {err}", sidecar.display()));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                cleanup_errors.push(format!("inspect sidecar {}: {err}", sidecar.display()))
+            }
+        }
+    }
+    if let Err(err) = fs::remove_dir_all(stage) {
+        cleanup_errors.push(format!("remove stage {}: {err}", stage.display()));
+    }
+    if cleanup_errors.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(cleanup_errors.join("; ")))
+    }
+}
+
+/// Scans admitted candidates, then stages and publishes one cold generation.
+fn atomic_build(
+    root: &Path,
+    output: &Path,
+    adapter: &Adapter,
+    extraction_cache: Arc<ExtractionCache>,
+    test_hooks: Option<Arc<PipelineTestHooks>>,
+    before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
+) -> Result<Value> {
+    let scanning = Instant::now();
+    let scanner::ColdScanResult {
+        candidates,
+        dependency_manifests,
+        report: scan,
+    } = scan_cold_candidates(root, adapter)?;
+    let scan_ms = scanning.elapsed().as_secs_f64() * 1000.;
+    let dependencies = Arc::new(DependencyRegistry::try_collect_with_paths(
+        root,
+        Some(adapter),
+        &dependency_manifests,
+    )?);
+    let memory_budget = test_hooks
+        .as_ref()
+        .and_then(|hooks| hooks.memory_budget_override)
+        .map_or_else(|| resolve_memory_budget_bytes(&adapter.limits), Ok)?;
+    let (output, stage) = prepare_stage_dir(root, output)?;
     let temporary = stage.join("generation.sqlite");
     let payload_spool_path = stage.join("payloads.bin");
     let result: Result<Value> = (|| {
@@ -245,76 +328,10 @@ fn atomic_build(
         {
             action(&output);
         }
-        let _generation_lock = cache::exclusive_lock(&output)?;
-        let _idle_readers_guard = cache::release_idle_readers(&output)?;
-        validate_code_map_target(root, &output)?;
-        if let Some(guard) = before_publish {
-            guard()?;
-        }
-        if manage_publication_sidecars(&output, SidecarDisposition::Reject).is_err() {
-            manage_publication_sidecars(&output, SidecarDisposition::Allow)?;
-            if output.exists() {
-                pipeline_session::checkpoint_existing_delete_mode(&output)?;
-            }
-            manage_publication_sidecars(&output, SidecarDisposition::Remove)?;
-        }
-        manage_publication_sidecars(&output, SidecarDisposition::Reject)?;
-        fs::rename(&temporary, &output)?;
-        let receipt = cache::publish_verified(
-            &output,
-            root,
-            report["output_root"]
-                .as_str()
-                .context("missing output root")?,
-        );
-        report["verification_cache"] = json!(match receipt {
-            Ok(true) => true,
-            Ok(false) => {
-                eprintln!(
-                    "database published; verified receipt publication refused for {}",
-                    output.display()
-                );
-                false
-            }
-            Err(err) => {
-                eprintln!(
-                    "database published; verified receipt publication failed for {}: {err:#}",
-                    output.display()
-                );
-                false
-            }
-        });
+        publish_staged_generation(root, &output, &temporary, before_publish, &mut report)?;
         Ok(report)
     })();
-    if let Some(action) = test_hooks
-        .as_ref()
-        .and_then(|hooks| hooks.before_stage_cleanup.as_ref())
-    {
-        action(&stage);
-    }
-    let mut cleanup_errors = Vec::new();
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let sidecar = stage.join(format!("generation.sqlite{suffix}"));
-        match fs::symlink_metadata(&sidecar) {
-            Ok(_) => {
-                if let Err(err) = fs::remove_file(&sidecar) {
-                    cleanup_errors.push(format!("remove sidecar {}: {err}", sidecar.display()));
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                cleanup_errors.push(format!("inspect sidecar {}: {err}", sidecar.display()))
-            }
-        }
-    }
-    if let Err(err) = fs::remove_dir_all(&stage) {
-        cleanup_errors.push(format!("remove stage {}: {err}", stage.display()));
-    }
-    let cleanup = if cleanup_errors.is_empty() {
-        Ok(())
-    } else {
-        Err(anyhow::anyhow!(cleanup_errors.join("; ")))
-    };
+    let cleanup = cleanup_stage_dir(&stage, test_hooks.as_deref());
     match (result, cleanup) {
         (Err(err), Err(cleanup)) => {
             Err(err.context(format!("stage cleanup also failed: {cleanup:#}")))

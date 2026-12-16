@@ -269,14 +269,12 @@ fn try_skip_node_via_when(
     Ok(true)
 }
 
-fn cascade_next_activation(
+fn try_cascade_pass_or_root(
     ctx: &mut CascadeCtx<'_, '_>,
     node: &GateNodeRecord,
     gate_def: &MachineGateDef,
-    terminal_status: NodeStatus,
-) -> Result<(), AcddError> {
+) -> Result<bool, AcddError> {
     let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
-    ctx.plan.set_node_status(&node.node_id, terminal_status);
     let mut end_node = node;
     let mut skip_root_fallback = false;
     if gate_def.pass.is_some()
@@ -295,76 +293,97 @@ fn cascade_next_activation(
         )? {
             PassChainOutcome::Activated => {
                 enqueue_ready_watches(ctx, &watch_ids);
-                return Ok(());
+                return Ok(true);
             }
-            PassChainOutcome::Exhausted(Some(terminal)) => {
-                end_node = terminal;
+            PassChainOutcome::Exhausted(Some(terminal)) => end_node = terminal,
+            PassChainOutcome::Exhausted(None) if gate_def.pass.is_some() => {
+                skip_root_fallback = true;
             }
-            PassChainOutcome::Exhausted(None) => {
-                if gate_def.pass.is_some() {
-                    skip_root_fallback = true;
-                }
-            }
+            PassChainOutcome::Exhausted(None) => {}
         }
     }
-    if !skip_root_fallback {
-        if let Some(next) = find_next_root_activation_target(ctx, end_node) {
-            if effective_node_status(snapshot, &ctx.plan.node_patches, &next.node_id)
-                == Some(NodeStatus::Pending)
-            {
-                ctx.plan.set_node_status(&next.node_id, NodeStatus::Ready);
-                ctx.queue.push_back(next.node_id.clone());
-            }
+    if skip_root_fallback {
+        return Ok(false);
+    }
+    let Some(next) = find_next_root_activation_target(ctx, end_node) else {
+        return Ok(false);
+    };
+    if effective_node_status(snapshot, &ctx.plan.node_patches, &next.node_id)
+        == Some(NodeStatus::Pending)
+    {
+        ctx.plan.set_node_status(&next.node_id, NodeStatus::Ready);
+        ctx.queue.push_back(next.node_id.clone());
+    }
+    Ok(true)
+}
+
+fn cascade_parent_container(
+    ctx: &mut CascadeCtx<'_, '_>,
+    node: &GateNodeRecord,
+    parent_id: &str,
+) -> Result<bool, AcddError> {
+    let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
+    if let Some((parent_node, parent_gate)) = resolve_parallel_parent(snapshot, profile, node) {
+        if !has_barrier_pending_siblings(snapshot, &parent_node.node_id, Some(&node.node_id)) {
+            let before_len = ctx.plan.node_patches.len();
+            let mut watch_ids = Vec::new();
+            promote_parallel_window(
+                snapshot,
+                profile,
+                &parent_node.node_id,
+                parent_gate,
+                &node.node_id,
+                &mut watch_ids,
+                ctx.plan,
+            );
+            enqueue_ready_from(ctx, before_len);
+        } else if fail_cascaded_parallel_barrier(ctx, node, parent_node, parent_gate)? {
+            return Ok(true);
+        }
+    }
+    let Some(parent_node) = snapshot.nodes.iter().find(|n| n.node_id == parent_id) else {
+        return Ok(false);
+    };
+    let mut recovery_watches = Vec::new();
+    cancel_pending_recovery_siblings_if_terminal(
+        snapshot,
+        profile,
+        parent_node,
+        &node.node_id,
+        &mut recovery_watches,
+        ctx.plan,
+    );
+    if !all_children_terminal(snapshot, &ctx.plan.node_patches, parent_id) {
+        return Ok(false);
+    }
+    if parent_node.is_shard_root() {
+        close_cascaded_shard_root(ctx, node, parent_node)?;
+        return Ok(true);
+    }
+    if let Ok(parent_def) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node) {
+        cascade_next_activation(ctx, parent_node, parent_def, NodeStatus::Completed)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn cascade_next_activation(
+    ctx: &mut CascadeCtx<'_, '_>,
+    node: &GateNodeRecord,
+    gate_def: &MachineGateDef,
+    terminal_status: NodeStatus,
+) -> Result<(), AcddError> {
+    ctx.plan.set_node_status(&node.node_id, terminal_status);
+    if try_cascade_pass_or_root(ctx, node, gate_def)? {
+        return Ok(());
+    }
+    if let Some(ref parent_id) = node.parent_id {
+        if cascade_parent_container(ctx, node, parent_id)? {
             return Ok(());
         }
     }
 
-    if let Some(ref parent_id) = node.parent_id {
-        if let Some((parent_node, parent_gate)) = resolve_parallel_parent(snapshot, profile, node) {
-            if !has_barrier_pending_siblings(snapshot, &parent_node.node_id, Some(&node.node_id)) {
-                let before_len = ctx.plan.node_patches.len();
-                let mut watch_ids = Vec::new();
-                promote_parallel_window(
-                    snapshot,
-                    profile,
-                    &parent_node.node_id,
-                    parent_gate,
-                    &node.node_id,
-                    &mut watch_ids,
-                    ctx.plan,
-                );
-                enqueue_ready_from(ctx, before_len);
-            } else if fail_cascaded_parallel_barrier(ctx, node, parent_node, parent_gate)? {
-                return Ok(());
-            }
-        }
-        if let Some(parent_node) = snapshot.nodes.iter().find(|n| n.node_id == *parent_id) {
-            let mut recovery_watches = Vec::new();
-            cancel_pending_recovery_siblings_if_terminal(
-                snapshot,
-                profile,
-                parent_node,
-                &node.node_id,
-                &mut recovery_watches,
-                ctx.plan,
-            );
-            if all_children_terminal(snapshot, &ctx.plan.node_patches, parent_id) {
-                if parent_node.is_shard_root() {
-                    return close_cascaded_shard_root(ctx, node, parent_node);
-                }
-                if let Ok(parent_def) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
-                {
-                    return cascade_next_activation(
-                        ctx,
-                        parent_node,
-                        parent_def,
-                        NodeStatus::Completed,
-                    );
-                }
-            }
-        }
-    }
-
+    let snapshot = ctx.eval.snapshot;
     let all_top_done = snapshot.nodes.iter().all(|n| {
         n.parent_id.is_some() || is_terminal_eff(snapshot, &ctx.plan.node_patches, &n.node_id)
     });
@@ -468,6 +487,42 @@ fn close_cascaded_shard_root(
     }
 }
 
+fn activate_ready_non_swarm_container(
+    ctx: &mut CascadeCtx<'_, '_>,
+    node: &GateNodeRecord,
+    gate_def: &MachineGateDef,
+) -> Result<(), AcddError> {
+    let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
+    let has_active_child = snapshot
+        .nodes
+        .iter()
+        .filter(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
+        .any(|c| {
+            c.claim_revision > 0
+                || matches!(
+                    effective_node_status(snapshot, &ctx.plan.node_patches, &c.node_id),
+                    Some(
+                        NodeStatus::Ready
+                            | NodeStatus::InProgress
+                            | NodeStatus::Stale
+                            | NodeStatus::Escalated
+                    )
+                )
+        });
+    if has_active_child {
+        return Ok(());
+    }
+    let before = ctx.plan.node_patches.len();
+    let mut watch_ids = Vec::new();
+    let kept_open =
+        activate_node_and_parallel_children(snapshot, profile, node, &mut watch_ids, ctx.plan);
+    enqueue_ready_from(ctx, before);
+    if !kept_open && all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id) {
+        cascade_next_activation(ctx, node, gate_def, NodeStatus::Completed)?;
+    }
+    Ok(())
+}
+
 /// Atomically materialize newly activated `swarm:` containers, evaluate `when:` on
 /// newly activated root gates, and evaluate `swarm.supervisor` on Pass or Reject.
 pub(crate) fn apply_post_submit_swarm_transitions(
@@ -504,21 +559,18 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         .iter()
         .filter_map(|n| n.task_ref.as_ref().map(|tr| tr.as_str().to_owned()))
         .collect();
-    let live_seqs: BTreeMap<String, u32> = snapshot
+    let mut live_seqs_owned: BTreeMap<String, u32> = snapshot
         .nodes
         .iter()
         .map(|n| (n.node_id.clone(), n.seq_order))
         .collect();
-
-    let queue: VecDeque<String> = plan
+    let mut queue_owned: VecDeque<String> = plan
         .node_patches
         .iter()
         .filter(|p| p.new_status == NodeStatus::Ready)
         .map(|p| p.node_id.clone())
         .collect();
     let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut live_seqs_owned = live_seqs;
-    let mut queue_owned = queue;
     let mut ctx = CascadeCtx {
         eval,
         env: &env,
@@ -555,51 +607,16 @@ pub(crate) fn apply_post_submit_swarm_transitions(
             && !try_skip_node_via_when(&mut ctx, node, gate_def, node.kind == NodeKind::Container)?
             && node.kind == NodeKind::Container
         {
-            let has_active_child = snapshot
-                .nodes
-                .iter()
-                .filter(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
-                .any(|c| {
-                    c.claim_revision > 0
-                        || matches!(
-                            effective_node_status(snapshot, &ctx.plan.node_patches, &c.node_id),
-                            Some(
-                                NodeStatus::Ready
-                                    | NodeStatus::InProgress
-                                    | NodeStatus::Stale
-                                    | NodeStatus::Escalated
-                            )
-                        )
-                });
-            if !has_active_child {
-                let before = ctx.plan.node_patches.len();
-                let mut watch_ids = Vec::new();
-                let kept_open = activate_node_and_parallel_children(
-                    snapshot,
-                    profile,
-                    node,
-                    &mut watch_ids,
-                    ctx.plan,
-                );
-                enqueue_ready_from(&mut ctx, before);
-                if !kept_open
-                    && all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id)
-                {
-                    cascade_next_activation(&mut ctx, node, gate_def, NodeStatus::Completed)?;
-                }
-            }
+            activate_ready_non_swarm_container(&mut ctx, node, gate_def)?;
         }
     }
 
-    for n in &snapshot.nodes {
-        if let Some(&new_seq) = live_seqs_owned.get(&n.node_id) {
-            if new_seq != n.seq_order {
-                additions
-                    .seq_order_updates
-                    .push((n.node_id.clone(), new_seq));
-            }
-        }
-    }
+    additions
+        .seq_order_updates
+        .extend(snapshot.nodes.iter().filter_map(|n| {
+            let &new_seq = live_seqs_owned.get(&n.node_id)?;
+            (new_seq != n.seq_order).then(|| (n.node_id.clone(), new_seq))
+        }));
 
     for container in enclosing_swarm_containers(snapshot, submitted_node) {
         let Ok(cdef) = resolve_gate_def_in_snapshot(snapshot, profile, container) else {

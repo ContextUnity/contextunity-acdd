@@ -158,6 +158,32 @@ fn record_setup_declarator(
     }
 }
 
+fn record_setup_expression_macro(
+    node: Syntax<'_>,
+    source: &str,
+    depth: usize,
+    typescript: bool,
+    output: &mut SetupFactOutputs<'_>,
+    rules: &LanguageContext,
+) {
+    let Some(call) = node
+        .named_child(0)
+        .filter(|child| child.kind() == "call_expression")
+    else {
+        return;
+    };
+    if let Some(fact) = macro_fact(call, source, rules, None) {
+        output.push_macro_call(fact);
+    }
+    if depth == 0 && typescript && !*output.typed_slots_invalid && is_slot_call(call, source, rules)
+    {
+        let typed_slot_calls = output.count_typed_slot_call();
+        if typed_slot_calls > 1 || collect_typed_slot_call(call, source, output.typed_slots) {
+            output.invalidate_typed_slots();
+        }
+    }
+}
+
 /// Collects Vue setup and component facts during one depth-first syntax walk.
 fn record_setup_import_shadow_and_slots(
     node: Syntax<'_>,
@@ -180,25 +206,7 @@ fn record_setup_import_shadow_and_slots(
     }
     record_setup_reassignment(node, source, setup_script, output);
     if setup_script && node.kind() == "expression_statement" {
-        if let Some(call) = node
-            .named_child(0)
-            .filter(|node| node.kind() == "call_expression")
-        {
-            if let Some(fact) = macro_fact(call, source, rules, None) {
-                output.push_macro_call(fact);
-            }
-            if depth == 0
-                && typescript
-                && !*output.typed_slots_invalid
-                && is_slot_call(call, source, rules)
-            {
-                let typed_slot_calls = output.count_typed_slot_call();
-                if typed_slot_calls > 1 || collect_typed_slot_call(call, source, output.typed_slots)
-                {
-                    output.invalidate_typed_slots();
-                }
-            }
-        }
+        record_setup_expression_macro(node, source, depth, typescript, output, rules);
     }
 }
 
@@ -566,6 +574,49 @@ fn collect_registered_component(
     }
 }
 
+fn component_options_object<'t>(
+    statement: Syntax<'t>,
+    source: &str,
+    export: &str,
+) -> Option<(Syntax<'t>, bool)> {
+    if !text(statement, source)
+        .trim_start()
+        .starts_with("export default")
+    {
+        return None;
+    }
+    let value = statement.child_by_field_name("value")?;
+    if value.kind() == "object" {
+        return Some((value, false));
+    }
+    if value.kind() != "call_expression"
+        || !value
+            .child_by_field_name("function")
+            .is_some_and(|callee| text(callee, source) == export)
+    {
+        return None;
+    }
+    let arguments = value.child_by_field_name("arguments")?;
+    if arguments.named_child_count() != 1 {
+        return None;
+    }
+    let options = arguments
+        .named_child(0)
+        .filter(|node| node.kind() == "object")?;
+    Some((options, true))
+}
+
+fn component_registration_name<'a>(key: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    match key.kind() {
+        "property_identifier" => Some(text(key, source)),
+        "string" => {
+            let raw = text(key, source);
+            (raw.len() >= 2 && !raw.contains('\\')).then(|| &raw[1..raw.len() - 1])
+        }
+        _ => None,
+    }
+}
+
 fn collect_configured_component(
     statement: Syntax<'_>,
     source: &str,
@@ -575,36 +626,7 @@ fn collect_configured_component(
     export: &str,
     components_key: &str,
 ) {
-    if !text(statement, source)
-        .trim_start()
-        .starts_with("export default")
-    {
-        return;
-    }
-    let Some(value) = statement.child_by_field_name("value") else {
-        return;
-    };
-    let (options, wrapped) = if value.kind() == "object" {
-        (value, false)
-    } else if value.kind() == "call_expression"
-        && value
-            .child_by_field_name("function")
-            .is_some_and(|callee| text(callee, source) == export)
-    {
-        let Some(arguments) = value.child_by_field_name("arguments") else {
-            return;
-        };
-        if arguments.named_child_count() != 1 {
-            return;
-        }
-        let Some(options) = arguments
-            .named_child(0)
-            .filter(|node| node.kind() == "object")
-        else {
-            return;
-        };
-        (options, true)
-    } else {
+    let Some((options, wrapped)) = component_options_object(statement, source, export) else {
         return;
     };
     let mut cursor = options.walk();
@@ -614,12 +636,9 @@ fn collect_configured_component(
                 .child_by_field_name("key")
                 .is_some_and(|key| text(key, source) == components_key)
     });
-    let Some(property) = properties.next() else {
+    let (Some(property), None) = (properties.next(), properties.next()) else {
         return;
     };
-    if properties.next().is_some() {
-        return;
-    }
     let Some(registrations) = property
         .child_by_field_name("value")
         .filter(|node| node.kind() == "object")
@@ -639,16 +658,8 @@ fn collect_configured_component(
         if value.kind() != "identifier" {
             continue;
         }
-        let name = match key.kind() {
-            "property_identifier" => text(key, source),
-            "string" => {
-                let raw = text(key, source);
-                if raw.len() < 2 || raw.contains('\\') {
-                    continue;
-                }
-                &raw[1..raw.len() - 1]
-            }
-            _ => continue,
+        let Some(name) = component_registration_name(key, source) else {
+            continue;
         };
         if name.is_empty() || (output.len() >= 128 && !output.contains_key(name)) {
             continue;

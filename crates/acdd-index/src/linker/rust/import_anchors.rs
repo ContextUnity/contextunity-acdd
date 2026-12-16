@@ -5,7 +5,7 @@ use crate::languages::ImportPath;
 use crate::linker::semantic_context::{Context, Imported};
 #[cfg(feature = "lang-rust")]
 use crate::linker::traits::ModulesByNamespace;
-use crate::models::{Facts, Node};
+use crate::models::{Facts, Node, Reference};
 #[cfg(feature = "lang-rust")]
 use hashbrown::HashMap;
 
@@ -25,70 +25,18 @@ fn register_rust_crate_anchors<'a>(
     context: &mut Context<'a>,
     rust_modules: &[(&'a Facts, &'a Node)],
 ) {
-    let mut module_by_qualname: HashMap<&'a str, &'a Node> = HashMap::new();
-    let mut crate_roots: HashMap<&'a str, &'a Node> = HashMap::new();
-    for &(_, module) in rust_modules {
-        module_by_qualname.insert(module.qualname.as_str(), module);
-        let Some(prefix) = rust_crate_root_prefix(&module.path) else {
-            continue;
-        };
-        let is_lib = module.path == "src/lib.rs" || module.path.ends_with("/src/lib.rs");
-        let is_main = module.path == "src/main.rs" || module.path.ends_with("/src/main.rs");
-        if is_lib {
-            crate_roots.insert(prefix, module);
-        } else if is_main {
-            crate_roots.entry(prefix).or_insert(module);
-        }
-    }
-
-    let shadows_root_name = |facts: &Facts, root_name: &str| {
-        facts.nodes.iter().any(|node| {
-            !node.is_test
-                && node.name == root_name
-                && matches!(
-                    node.kind,
-                    crate::models::tags::NodeKind::Module
-                        | crate::models::tags::NodeKind::ModuleDeclaration
-                )
-        }) || facts.references.iter().any(|reference| {
-            reference.kind == "imports"
-                && reference.alias.as_deref() == Some(root_name)
-                && reference.expression != root_name
-        })
-    };
-
-    let mut crate_root_shadowed: HashMap<&'a str, Vec<&'static str>> = HashMap::new();
-    for &(facts, module) in rust_modules {
-        let Some(prefix) = rust_crate_root_prefix(&module.path) else {
-            continue;
-        };
-        let is_root = module.path == "src/lib.rs"
-            || module.path.ends_with("/src/lib.rs")
-            || module.path == "src/main.rs"
-            || module.path.ends_with("/src/main.rs");
-        if !is_root {
-            continue;
-        }
-        for root_name in ["std", "core", "alloc"] {
-            if shadows_root_name(facts, root_name) {
-                crate_root_shadowed
-                    .entry(prefix)
-                    .or_default()
-                    .push(root_name);
-            }
-        }
-    }
-
+    let (module_by_qualname, crate_roots, crate_root_shadowed) =
+        collect_crate_root_anchors(rust_modules);
     let zero_pos = crate::semantic::SourcePosition { line: 0, column: 0 };
     for &(facts, module) in rust_modules {
         let Some(module_id) = context.lookup_symbol(&module.id) else {
             continue;
         };
-        if let Some(prefix) = rust_crate_root_prefix(&module.path) {
-            if let Some(roots) = crate_root_shadowed.get(prefix) {
-                for &root_name in roots {
-                    context.mark_root_shadowed(&module.path, root_name);
-                }
+        if let Some(roots) =
+            rust_crate_root_prefix(&module.path).and_then(|prefix| crate_root_shadowed.get(prefix))
+        {
+            for &root_name in roots {
+                context.mark_root_shadowed(&module.path, root_name);
             }
         }
         for root_name in ["std", "core", "alloc"] {
@@ -124,6 +72,61 @@ fn register_rust_crate_anchors<'a>(
                 .or_insert_with(|| Imported::Nodes(vec![target], zero_pos, false));
         }
     }
+}
+
+#[cfg(feature = "lang-rust")]
+fn shadows_root_name(facts: &Facts, root_name: &str) -> bool {
+    facts.nodes.iter().any(|node| {
+        !node.is_test
+            && node.name == root_name
+            && matches!(
+                node.kind,
+                crate::models::tags::NodeKind::Module
+                    | crate::models::tags::NodeKind::ModuleDeclaration
+            )
+    }) || facts.references.iter().any(|reference| {
+        reference.kind == "imports"
+            && reference.alias.as_deref() == Some(root_name)
+            && reference.expression != root_name
+    })
+}
+
+#[cfg(feature = "lang-rust")]
+type CrateRootAnchors<'a> = (
+    HashMap<&'a str, &'a Node>,
+    HashMap<&'a str, &'a Node>,
+    HashMap<&'a str, Vec<&'static str>>,
+);
+
+#[cfg(feature = "lang-rust")]
+fn collect_crate_root_anchors<'a>(rust_modules: &[(&'a Facts, &'a Node)]) -> CrateRootAnchors<'a> {
+    let mut module_by_qualname: HashMap<&'a str, &'a Node> = HashMap::new();
+    let mut crate_roots: HashMap<&'a str, &'a Node> = HashMap::new();
+    let mut crate_root_shadowed: HashMap<&'a str, Vec<&'static str>> = HashMap::new();
+    for &(facts, module) in rust_modules {
+        module_by_qualname.insert(module.qualname.as_str(), module);
+        let Some(prefix) = rust_crate_root_prefix(&module.path) else {
+            continue;
+        };
+        let is_lib = module.path == "src/lib.rs" || module.path.ends_with("/src/lib.rs");
+        let is_main = module.path == "src/main.rs" || module.path.ends_with("/src/main.rs");
+        if is_lib {
+            crate_roots.insert(prefix, module);
+        } else if is_main {
+            crate_roots.entry(prefix).or_insert(module);
+        } else {
+            continue;
+        }
+        for root_name in ["std", "core", "alloc"] {
+            if shadows_root_name(facts, root_name) {
+                crate_root_shadowed
+                    .entry(prefix)
+                    .or_default()
+                    .push(root_name);
+            }
+        }
+    }
+    (module_by_qualname, crate_roots, crate_root_shadowed)
 }
 
 #[cfg(feature = "lang-rust")]
@@ -635,50 +638,73 @@ fn collect_scoped_reexport_additions<'a>(
                 .by_id
                 .get(&owner_id)
                 .map_or(module.qualname.as_str(), |owner| owner.qualname.as_str());
-            for (&provider_name_id, imported) in
-                context.imports.get(&provider_id).into_iter().flatten()
-            {
-                let Imported::External(origin, _, original, _) = imported else {
-                    continue;
-                };
-                let provider_name = context.resolve_symbol(provider_name_id);
-                if original.alias.as_deref() == Some("*")
-                    || (!glob && provider_name != tail)
-                    || !imports.rust_forwarding.external_binding_visible(
-                        provider,
-                        provider_name,
-                        requester_qual,
-                        original.source == provider.id,
-                    )
-                {
-                    continue;
-                }
-                let name = if glob { provider_name } else { alias };
-                let Some(name_id) = context.lookup_symbol(name) else {
-                    continue;
-                };
-                if conflicts.contains(&(owner_id, name_id))
-                    || has_conflicting_local_binding(facts, &module.qualname, reference, name)
-                {
-                    continue;
-                }
-                let existing = context
-                    .imports
-                    .get(&owner_id)
-                    .and_then(|aliases| aliases.get(&name_id));
-                if matches!(existing, None | Some(Imported::Unknown))
-                    || matches!(existing, Some(Imported::External(existing, ..)) if existing != origin)
-                {
-                    let src_ref = if glob { *original } else { reference };
-                    additions.push((
-                        owner_id,
-                        name_id,
-                        origin.clone(),
-                        reference.position(),
-                        src_ref,
-                    ));
-                }
-            }
+            collect_provider_reexport_additions(
+                context,
+                imports,
+                (facts, module, reference, alias, glob),
+                (owner_id, provider_id, provider, requester_qual, &tail),
+                conflicts,
+                additions,
+            );
+        }
+    }
+}
+
+#[cfg(feature = "lang-rust")]
+fn collect_provider_reexport_additions<'a>(
+    context: &Context<'a>,
+    imports: &RustGlobImports<'a, '_>,
+    (facts, module, reference, alias, glob): (&'a Facts, &'a Node, &'a Reference, &str, bool),
+    (owner_id, provider_id, provider, requester_qual, tail): (
+        crate::interner::SymbolId,
+        crate::interner::SymbolId,
+        &'a Node,
+        &str,
+        &str,
+    ),
+    conflicts: &hashbrown::HashSet<(crate::interner::SymbolId, crate::interner::SymbolId)>,
+    additions: &mut Vec<ExternalImportAddition<'a>>,
+) {
+    for (&provider_name_id, imported) in context.imports.get(&provider_id).into_iter().flatten() {
+        let Imported::External(origin, _, original, _) = imported else {
+            continue;
+        };
+        let provider_name = context.resolve_symbol(provider_name_id);
+        if original.alias.as_deref() == Some("*")
+            || (!glob && provider_name != tail)
+            || !imports.rust_forwarding.external_binding_visible(
+                provider,
+                provider_name,
+                requester_qual,
+                original.source == provider.id,
+            )
+        {
+            continue;
+        }
+        let name = if glob { provider_name } else { alias };
+        let Some(name_id) = context.lookup_symbol(name) else {
+            continue;
+        };
+        if conflicts.contains(&(owner_id, name_id))
+            || has_conflicting_local_binding(facts, &module.qualname, reference, name)
+        {
+            continue;
+        }
+        let existing = context
+            .imports
+            .get(&owner_id)
+            .and_then(|aliases| aliases.get(&name_id));
+        if matches!(existing, None | Some(Imported::Unknown))
+            || matches!(existing, Some(Imported::External(existing, ..)) if existing != origin)
+        {
+            let src_ref = if glob { *original } else { reference };
+            additions.push((
+                owner_id,
+                name_id,
+                origin.clone(),
+                reference.position(),
+                src_ref,
+            ));
         }
     }
 }

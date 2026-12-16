@@ -13,7 +13,7 @@ pub use exec::{format_git_failure, git_command, git_stdout, run_git_raw, scrub_g
 pub use history::{
     collect_bounded_log_name_status, git_diff_name_status, list_git_tree_entries_multi,
     parse_ls_tree_z_record, resolve_git_commit, resolve_git_tree_oid, resolve_git_tree_or_commit,
-    GitLogSnapshot, GitTreeEntry,
+    GitLogCommit, GitLogSnapshot, GitTreeEntry,
 };
 pub use repo::{ensure_git_repo, git_head_oid};
 
@@ -140,29 +140,7 @@ pub fn list_owned_worktrees_info(root: &Path) -> Result<Vec<OwnedWorktreeInfo>> 
         let Some(raw_bytes) = rec.strip_prefix(b"worktree ") else {
             continue;
         };
-        let mut head = None;
-        let mut branch = None;
-        while let Some(attr) = records.peek() {
-            if attr.is_empty() || attr.starts_with(b"worktree ") {
-                break;
-            }
-            let attr = records.next().expect("peeked attribute");
-            if let Some(oid_bytes) = attr.strip_prefix(b"HEAD ") {
-                head = std::str::from_utf8(oid_bytes)
-                    .ok()
-                    .filter(|oid| {
-                        (oid.len() == 40 || oid.len() == 64)
-                            && oid.bytes().all(|b| b.is_ascii_hexdigit())
-                            && !oid.bytes().all(|b| b == b'0')
-                    })
-                    .map(str::to_owned);
-            } else if let Some(ref_bytes) = attr.strip_prefix(b"branch refs/heads/") {
-                branch = std::str::from_utf8(ref_bytes)
-                    .ok()
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned);
-            }
-        }
+        let (head, branch) = parse_worktree_porcelain_attrs(&mut records);
         let Ok(p) = bytes_to_path_exact(raw_bytes) else {
             continue;
         };
@@ -190,6 +168,35 @@ pub fn list_owned_worktrees_info(root: &Path) -> Result<Vec<OwnedWorktreeInfo>> 
         }
     }
     Ok(out)
+}
+
+fn parse_worktree_porcelain_attrs<'a>(
+    records: &mut std::iter::Peekable<impl Iterator<Item = &'a [u8]>>,
+) -> (Option<String>, Option<String>) {
+    let mut head = None;
+    let mut branch = None;
+    while let Some(attr) = records.peek() {
+        if attr.is_empty() || attr.starts_with(b"worktree ") {
+            break;
+        }
+        let attr = records.next().expect("peeked attribute");
+        if let Some(oid_bytes) = attr.strip_prefix(b"HEAD ") {
+            head = std::str::from_utf8(oid_bytes)
+                .ok()
+                .filter(|oid| {
+                    (oid.len() == 40 || oid.len() == 64)
+                        && oid.bytes().all(|b| b.is_ascii_hexdigit())
+                        && !oid.bytes().all(|b| b == b'0')
+                })
+                .map(str::to_owned);
+        } else if let Some(ref_bytes) = attr.strip_prefix(b"branch refs/heads/") {
+            branch = std::str::from_utf8(ref_bytes)
+                .ok()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    (head, branch)
 }
 
 /// Resolves the primary worktree root for a repository or linked worktree.
