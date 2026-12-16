@@ -5,7 +5,7 @@ spec: memories
 status: active
 owners:
   - crates/acdd-core/src/config/**
-  - crates/acdd-core/src/ports.rs
+  - crates/acdd-core/src/ports/**
   - crates/acdd-spec/src/**
   - crates/acdd-state/src/**
   - src/state_bridge/**
@@ -42,7 +42,7 @@ evidence:
 ### rule: verify-before-submit-readonly-freshness-and-env-scrub
 ```yaml
 scope:
-  - crates/acdd-state/src/usecases/verify.rs
+  - crates/acdd-state/src/usecases/verify/**
   - crates/acdd-state/src/usecases/submit/**
   - crates/acdd-state/src/runner/**
   - src/state_bridge/**
@@ -76,7 +76,7 @@ evidence:
 scope:
   - crates/acdd-state/src/machine/schedule.rs
   - crates/acdd-state/src/validate.rs
-  - crates/acdd-state/src/usecases/verify.rs
+  - crates/acdd-state/src/usecases/verify/**
 symbols:
   - is_task_claimed_unfinished
   - handle_verify_with_failure_return
@@ -150,7 +150,7 @@ evidence:
 ```yaml
 scope:
   - crates/acdd-state/src/machine/scope.rs
-  - crates/acdd-state/src/usecases/verify.rs
+  - crates/acdd-state/src/usecases/verify/**
 symbols:
   - plan_auto_admit_lazy_scope
   - handle_verify_with_failure_return
@@ -188,4 +188,15 @@ evidence:
   - RETRO-005 (LS-005)
   - RETRO-006 (hotfix-lazy-scope-admission)
   - RETRO-008 (LN-005)
+```
+
+### rule: shared-admission-and-enforcement-predicates
+```yaml
+scope:
+  - crates/acdd-state/src/machine/**
+  - crates/acdd-state/src/usecases/**
+statement: Share one canonical eligibility predicate between blackboard/scope admission and submit-time enforcement so post-time validation and submit-time evaluation can never drift apart.
+status: active
+evidence:
+  - RETRO-010 (AR-009)
 ```

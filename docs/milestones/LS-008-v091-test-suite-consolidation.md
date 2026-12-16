@@ -23,7 +23,7 @@ invariants:
   - 'INV-TESTS-PROVE-CONTRACTS: Every retained test proves an observable contract through its narrowest real production seam; a removed test maps to a retained seam that rejects the same contract-breaking mutation.'
   - 'INV-PRODUCTION-UNTOUCHED: Production code does not change; only test code, inline `#[cfg(test)]` modules, and test harnesses move or shrink.'
 acceptance_criteria:
-  - 'AC-01: GIVEN the tests added or grown since `v0.9.0` (1076 tests and ~143K test LOC at `v0.9.0`; 1189 tests and ~157K at the start of this milestone), WHEN `consolidate-v091-tests` completes, THEN per-finding review rows and duplicate scenarios are folded into their existing contract matrices or deleted, each removal is recorded as `old test -> retained seam`, and the total test count and test LOC end below the milestone-start baseline.'
+  - 'AC-01: GIVEN the tests added or grown since `v0.9.0` (1076 tests and ~143K test LOC at `v0.9.0`; 1189 tests and ~157K at the start of this milestone) and oversized test monoliths (`tests/acdd/swarm.rs`, `tests/core/arch_lint.rs`, `usecases_queries_lifecycle.rs`), WHEN `consolidate-v091-tests` completes, THEN per-finding review rows and duplicate fixture setups are folded into existing contract matrices and shared harnesses, oversized test files are split along domain seams below `1500` lines (ready for `LS-009` `syntax.test_file_lines_exceeded` enforcement), each removal is recorded as `old test -> retained seam`, and the total test count and test LOC end below the milestone-start baseline.'
   - 'AC-02: GIVEN tests that wait with wall-clock sleeps or spawn processes, Git repositories, or worktrees without proving a process, transport, timeout, or isolation contract, WHEN `speed-up-slow-tests` completes, THEN sleeps are replaced by readiness signals with explicit deadlines, those fixtures run in-process on shared base state built once, and the `mcp` and `languages` test binaries run measurably faster on Linux and macOS with the full suite green and zero leaked temporary directories.'
 required_skills:
   - acdd
@@ -40,7 +40,7 @@ required_skills:
 
 ```yaml
 task_ref: consolidate-v091-tests
-target: "Inventory the tests added or grown since v0.9.0, classify reachability (KEEP defensive | REWRITE | REMOVE), fold per-finding rows and duplicate scenarios into existing contract matrices or delete them in the same diff, record old test -> retained seam, and end with fewer tests and less test LOC than at milestone start"
+target: "Inventory the tests added or grown since v0.9.0, classify reachability (KEEP defensive | REWRITE | REMOVE), fold per-finding rows and duplicate fixture setups into existing contract matrices and shared harnesses, split >1500-line test monoliths along domain seams, record old test -> retained seam, and end with fewer tests and less test LOC than at milestone start"
 contract_revision: 1
 depends_on: []
 tags: [default]

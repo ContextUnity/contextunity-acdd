@@ -92,4 +92,17 @@ evidence:
   - RETRO-005 (LS-005)
   - RETRO-007 (hotfix-language-module-fmt)
   - RETRO-008 (LN-005)
+  - RETRO-009 (AR-008)
+```
+
+### rule: macos-case-insensitive-fixtures-and-lazy-fallbacks
+```yaml
+scope:
+  - tests/**
+  - crates/**
+statement: Avoid case-colliding fixture directory names for APFS/macOS parity, and always use lazy Option::unwrap_or_else (never eager unwrap_or(&map[k])) when flattening match branches.
+status: active
+evidence:
+  - RETRO-009 (AR-008)
+  - RETRO-011 (LS-007)
 ```

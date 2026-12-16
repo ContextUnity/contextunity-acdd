@@ -129,10 +129,25 @@ scope:
   - AGENTS.md
   - skills/close-review-findings/SKILL.md
   - .acdd/workflows/**
-statement: Reject only real contract/correctness defects (Class A/B); do not block impl_review on Class C synthetic grammar edge cases, test-style nitpicks, or unrequested abstractions.
+statement: Reject only real Class A/B contract defects; reserve kind architectural_drift for blueprint changes needing rearchitect and use kind defect for code-level AC fixes so they route straight to build.
 status: active
 evidence:
   - RETRO-008 (LN-005)
+  - RETRO-009 (AR-008)
+  - RETRO-010 (AR-009)
+```
+
+### rule: parallel-disjoint-slices-for-wide-tasks
+```yaml
+scope:
+  - AGENTS.md
+  - skills/acdd/SKILL.md
+  - .acdd/workflows/**
+statement: Partition wide multi-crate or >15-file tasks into disjoint parallel subtasks instead of one overloaded builder, and size max_net_loc from actual consumer/callable counts rather than flat caps.
+status: active
+evidence:
+  - RETRO-009 (AR-008)
+  - RETRO-011 (LS-007)
 ```
 
 ### rule: pre-handoff-retrospective-and-dedicated-coordinator

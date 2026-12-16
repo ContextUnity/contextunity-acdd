@@ -135,3 +135,16 @@ status: active
 evidence:
   - RETRO-008 (LN-005)
 ```
+
+### rule: module-split-rule-selector-and-feature-checks
+```yaml
+scope:
+  - crates/acdd-index/src/**
+  - .acdd/lint/**
+  - docs/**
+statement: When splitting or moving modules, sweep acdd-rule blocks, ADR/doc links, and .acdd/lint selectors, check wide_directory/shallow_module, and verify cargo check -p acdd-index --no-default-features.
+status: active
+evidence:
+  - RETRO-010 (AR-009)
+  - RETRO-011 (LS-007)
+```

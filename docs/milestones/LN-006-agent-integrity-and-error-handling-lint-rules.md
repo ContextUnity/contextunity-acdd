@@ -10,9 +10,11 @@ guidance:
   hitl: pro
 owners:
   - crates/acdd-core/src/
+  - crates/acdd-lint/src/
   - crates/acdd-index/src/
   - .acdd/lint/
   - tests/
+  - crates/acdd-state/tests/
   - docs/architecture/
   - docs/reference/
   - crates/acdd-spec/src/
@@ -36,6 +38,7 @@ acceptance_criteria:
   - 'AC-05: GIVEN Rust, Python, and TypeScript fixtures that discard a fallible result (`let _ =` or `.ok()` on a `Result`, `unwrap_or_default` or `unwrap_or_else(|_| ...)` on a `Result`, `if let Ok` with no else, a catch-all `Err(_)`, `except: pass`, an empty `catch`, a handler that only logs) next to legitimate forms (cleanup calls declared by the profile such as file removal or process kill, discards on non-fallible values, `Option` defaults, propagation), WHEN `acdd lint` runs, THEN only the swallowed cases are reported, each naming the fallible callee, and the profile-declared explicit-discard form with a reason reports nothing.'
   - 'AC-06: GIVEN the swallowed errors found on the `LS-005` run branch (dropped transaction and trace results in `acdd-state` verify and submit, DB and parse errors turned into empty results in the host documentation domain, stored workflow JSON turned into `None`, gate-definition errors dropped in the state machine, insert errors ignored in symbol preview, PRAGMA results ignored in the writer session), WHEN `swallowed-error-remediation` completes, THEN each either propagates its error, reports it through the existing diagnostics or degraded-result channel, or carries an explicit discard with a reason, and the rule reports zero findings in production code.'
   - 'AC-07: GIVEN tests whose only assertions are presence or success checks, tests with no assertions, and tests that sleep, WHEN `acdd lint` runs, THEN the test-strength rule reports each with its file and line, tests that assert values next to a presence check report nothing, and this repository''s findings (311 presence-only assertions and 16 sleeps measured on the run branch) are listed in the receipt with the sleeps replaced by deterministic waits.'
+  - 'AC-08: GIVEN call edges emitted inside profile-declared loop constructs (`in_loop: true`) and persisted field/parameter type facts (`type_patterns` selector in `.acdd/lint` and `acdd-rule` blocks), WHEN `acdd lint` runs declarative N+1 loop-I/O and primitive-ID rules, THEN production calls inside loops reaching I/O, DB, parser, or subprocess zones (direct or 1-hop) and raw `String` domain-ID fields (`*_id`, `*_oid`, `node_cursor`) outside wire-DTO zones (`cli`, `mcp`) are reported with pass/fail eval fixtures.'
 required_skills:
   - acdd
   - contract-planning
@@ -206,3 +209,25 @@ status: planned
 ```
 
 - **Wave**: `5` | **Budget**: `~300` net prod LOC.
+
+### task: loop-call-and-type-pattern-selectors
+
+```yaml
+task_ref: loop-call-and-type-pattern-selectors
+target: "Persist an in_loop fact on Calls edges inside profile-declared loop/iteration constructs, add in_loop edge filtering and field/parameter type_patterns selectors to the declarative YAML rule engine, and ship repository rules for N+1 I/O-in-loop (PERF-NO-IO-IN-LOOP) and typed domain IDs outside transport DTO zones with multi-language pass/fail acdd lint eval examples"
+contract_revision: 1
+depends_on:
+  - test-strength-rule
+tags: [default]
+scope:
+  - crates/acdd-lint/src/
+  - crates/acdd-index/src/languages/
+  - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/db/lint/
+  - .acdd/lint/
+  - tests/
+  - docs/reference/
+status: planned
+```
+
+- **Wave**: `6` | **Budget**: `~350` net prod LOC.
