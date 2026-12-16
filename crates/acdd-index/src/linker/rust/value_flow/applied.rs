@@ -256,45 +256,10 @@ pub(in crate::linker) fn resolve_applied<'a>(
     if is_collection {
         return single_arg(&|item| TypeTarget::RustCollection { item });
     }
-    let standard_opt_or_res = if matches!(
-        base,
-        "Option"
-            | "std::option::Option"
-            | "core::option::Option"
-            | "std.option.Option"
-            | "core.option.Option"
-    ) {
-        Some(RustWrapperKind::Option)
-    } else if matches!(
-        base,
-        "Result"
-            | "std::result::Result"
-            | "core::result::Result"
-            | "std.result.Result"
-            | "core.result.Result"
-    ) {
-        Some(RustWrapperKind::Result)
-    } else if let Symbol::Type(target) = nominal {
-        standard_wrapper(target)
-    } else {
-        None
-    };
-    if let Some(wrapper) = standard_opt_or_res {
-        let valid_arity = match wrapper {
-            RustWrapperKind::Option => args.len() == 1,
-            RustWrapperKind::Result => args.len() == 2 || (args.len() == 1 && base == "Result"),
-        };
-        if !valid_arity {
-            return Some(TypeTarget::Unknown);
-        }
-        return Some(wrapper_type(
-            owner,
-            wrapper,
-            args,
-            at,
-            resolver,
-            args.len() == 1,
-        ));
+    if let Some(wrapped) =
+        resolve_applied_standard_wrapper(owner, base, args, nominal, at, resolver)
+    {
+        return Some(wrapped);
     }
     if let Some(smart_ptr) = resolve_applied_smart_ptr(owner, args, nominal, at, resolver) {
         return Some(smart_ptr);
@@ -312,32 +277,73 @@ pub(in crate::linker) fn resolve_applied<'a>(
     if let Some(ext) = resolve_applied_external(owner, base, args, nominal, at, resolver) {
         return Some(ext);
     }
-    match nominal {
-        Symbol::Type(TypeTarget::Local(node))
-            if node.kind == crate::models::tags::NodeKind::Type =>
-        {
-            if let Some(alias) = resolver
-                .value_flow(node)
-                .and_then(|facts| facts.alias_type.as_ref())
-            {
-                return Some(resolve_type(
-                    node,
-                    alias,
-                    node_position(node),
-                    resolver,
-                    SemanticLimits::default(),
-                ));
-            }
-            None
-        }
-        Symbol::Type(TypeTarget::Local(node))
-            if owner.language == crate::models::tags::LanguageId::Rust
-                && matches!(node.kind.as_str(), "struct" | "enum") =>
-        {
-            Some(TypeTarget::Local(node))
-        }
-        _ => None,
+    resolve_applied_local_type(owner, nominal, resolver)
+}
+
+fn resolve_applied_standard_wrapper<'a>(
+    owner: &'a Node,
+    base: &str,
+    args: &[TypeExpr],
+    nominal: &Symbol<'a>,
+    at: SourcePosition,
+    resolver: &impl SemanticResolver<'a>,
+) -> Option<TypeTarget<'a>> {
+    let wrapper = match base {
+        "Option"
+        | "std::option::Option"
+        | "core::option::Option"
+        | "std.option.Option"
+        | "core.option.Option" => Some(RustWrapperKind::Option),
+        "Result"
+        | "std::result::Result"
+        | "core::result::Result"
+        | "std.result.Result"
+        | "core.result.Result" => Some(RustWrapperKind::Result),
+        _ => match nominal {
+            Symbol::Type(target) => standard_wrapper(target),
+            _ => None,
+        },
+    }?;
+    let valid_arity = match wrapper {
+        RustWrapperKind::Option => args.len() == 1,
+        RustWrapperKind::Result => args.len() == 2 || (args.len() == 1 && base == "Result"),
+    };
+    if !valid_arity {
+        return Some(TypeTarget::Unknown);
     }
+    Some(wrapper_type(
+        owner,
+        wrapper,
+        args,
+        at,
+        resolver,
+        args.len() == 1,
+    ))
+}
+
+fn resolve_applied_local_type<'a>(
+    owner: &'a Node,
+    nominal: &Symbol<'a>,
+    resolver: &impl SemanticResolver<'a>,
+) -> Option<TypeTarget<'a>> {
+    let Symbol::Type(TypeTarget::Local(node)) = nominal else {
+        return None;
+    };
+    if node.kind == crate::models::tags::NodeKind::Type {
+        let alias = resolver
+            .value_flow(node)
+            .and_then(|facts| facts.alias_type.as_ref())?;
+        return Some(resolve_type(
+            node,
+            alias,
+            node_position(node),
+            resolver,
+            SemanticLimits::default(),
+        ));
+    }
+    (owner.language == crate::models::tags::LanguageId::Rust
+        && matches!(node.kind.as_str(), "struct" | "enum"))
+    .then_some(TypeTarget::Local(node))
 }
 
 fn generic_external_container(base: &str, nominal: &Symbol<'_>) -> Option<&'static str> {

@@ -307,6 +307,28 @@ fn is_ident_cont(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'
 }
 
+fn lex_when_ident(raw: &str, bytes: &[u8], i: &mut usize) -> Result<Token, AcddError> {
+    let start = *i;
+    *i += 1;
+    while *i < bytes.len() && is_ident_cont(bytes[*i]) {
+        *i += 1;
+    }
+    let ident = &raw[start..*i];
+    if ident.len() > 128 {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("identifier '{ident}' in when expression exceeds 128 characters"),
+        ));
+    }
+    if ident.ends_with('.') || ident.contains("..") {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("malformed dotted reference '{ident}' in when expression '{raw}'"),
+        ));
+    }
+    Ok(Token::Ident(ident.to_owned()))
+}
+
 fn tokenize(raw: &str) -> Result<Vec<Token>, AcddError> {
     let bytes = raw.as_bytes();
     let mut i = 0usize;
@@ -327,19 +349,11 @@ fn tokenize(raw: &str) -> Result<Vec<Token>, AcddError> {
                 i += 1;
             }
             b'&' => {
-                if bytes.get(i + 1) == Some(&b'&') {
-                    i += 2;
-                } else {
-                    i += 1;
-                }
+                i += 1 + usize::from(bytes.get(i + 1) == Some(&b'&'));
                 tokens.push(Token::And);
             }
             b'|' => {
-                if bytes.get(i + 1) == Some(&b'|') {
-                    i += 2;
-                } else {
-                    i += 1;
-                }
+                i += 1 + usize::from(bytes.get(i + 1) == Some(&b'|'));
                 tokens.push(Token::Or);
             }
             b'(' => {
@@ -350,27 +364,7 @@ fn tokenize(raw: &str) -> Result<Vec<Token>, AcddError> {
                 tokens.push(Token::RParen);
                 i += 1;
             }
-            _ if is_ident_start(b) => {
-                let start = i;
-                i += 1;
-                while i < bytes.len() && is_ident_cont(bytes[i]) {
-                    i += 1;
-                }
-                let ident = &raw[start..i];
-                if ident.len() > 128 {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("identifier '{ident}' in when expression exceeds 128 characters"),
-                    ));
-                }
-                if ident.ends_with('.') || ident.contains("..") {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("malformed dotted reference '{ident}' in when expression '{raw}'"),
-                    ));
-                }
-                tokens.push(Token::Ident(ident.to_owned()));
-            }
+            _ if is_ident_start(b) => tokens.push(lex_when_ident(raw, bytes, &mut i)?),
             _ => {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,

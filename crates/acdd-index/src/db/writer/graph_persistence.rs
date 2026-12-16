@@ -136,6 +136,51 @@ impl<'a> PreparedGraph<'a> {
     }
 }
 
+type FileHtmlCoverageOwners<'a> = (
+    hashbrown::HashMap<(usize, &'a str), Option<&'a str>>,
+    Vec<(usize, usize)>,
+);
+
+fn extract_html_coverage_owners(file_facts: &TypedFacts) -> FileHtmlCoverageOwners<'_> {
+    let node_languages: hashbrown::HashMap<_, _> = file_facts
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.language.as_str()))
+        .collect();
+    let islands: Vec<_> = file_facts
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == crate::models::tags::NodeKind::IslandScope
+                && node.language == crate::models::tags::LanguageId::Javascript
+        })
+        .map(|node| (node.line, node.end_line))
+        .collect();
+    let mut owners = hashbrown::HashMap::new();
+    for reference in &file_facts.references {
+        let Some(language) = node_languages.get(reference.source.as_str()).copied() else {
+            continue;
+        };
+        let entry = owners
+            .entry((reference.line, reference.expression.as_str()))
+            .or_insert(Some(language));
+        if *entry != Some(language) {
+            *entry = None;
+        }
+    }
+    owners.retain(|(line, _), language| {
+        let whole_line_js = islands
+            .iter()
+            .any(|(first, last)| first <= line && line <= last);
+        match language {
+            Some("javascript") => !whole_line_js,
+            Some("html") | None => whole_line_js,
+            _ => false,
+        }
+    });
+    (owners, islands)
+}
+
 impl<'a> PreparedCoverage<'a> {
     pub(super) fn new(
         graph: &'a CompactGraph,
@@ -181,42 +226,7 @@ impl<'a> PreparedCoverage<'a> {
             }) {
                 continue;
             }
-            let node_languages: hashbrown::HashMap<_, _> = file_facts
-                .nodes
-                .iter()
-                .map(|node| (node.id.as_str(), node.language.as_str()))
-                .collect();
-            let islands: Vec<_> = file_facts
-                .nodes
-                .iter()
-                .filter(|node| {
-                    node.kind == crate::models::tags::NodeKind::IslandScope
-                        && node.language == crate::models::tags::LanguageId::Javascript
-                })
-                .map(|node| (node.line, node.end_line))
-                .collect();
-            let mut owners = hashbrown::HashMap::new();
-            for reference in &file_facts.references {
-                let Some(language) = node_languages.get(reference.source.as_str()).copied() else {
-                    continue;
-                };
-                let entry = owners
-                    .entry((reference.line, reference.expression.as_str()))
-                    .or_insert(Some(language));
-                if *entry != Some(language) {
-                    *entry = None;
-                }
-            }
-            owners.retain(|(line, _), language| {
-                let whole_line_js = islands
-                    .iter()
-                    .any(|(first, last)| first <= line && line <= last);
-                match language {
-                    Some("javascript") => !whole_line_js,
-                    Some("html") | None => whole_line_js,
-                    _ => false,
-                }
-            });
+            let (owners, islands) = extract_html_coverage_owners(file_facts);
             if !owners.is_empty() {
                 prepared.html_owners.insert(path.as_str(), owners);
             }
@@ -639,6 +649,64 @@ fn persist_unique_edges_phase<'a>(
     Ok(phase.elapsed().as_secs_f64() * 1000.)
 }
 
+type CoverageOwnerLanguages<'a> = (
+    hashbrown::HashMap<&'a str, i64>,
+    hashbrown::HashMap<i64, String>,
+);
+
+fn preload_coverage_owner_languages<'a>(
+    tx: &Connection,
+    path_cache: &mut PathDictionaryCache,
+    coverage: &PreparedCoverage<'a>,
+    capacity: usize,
+) -> Result<CoverageOwnerLanguages<'a>> {
+    let mut owned_languages: hashbrown::HashMap<i64, String> = hashbrown::HashMap::new();
+    let mut path_ids: hashbrown::HashMap<&'a str, i64> =
+        hashbrown::HashMap::with_capacity(capacity);
+    let mut missing_owners = Vec::new();
+    let mut previous_path = None;
+    for c in &coverage.rows {
+        if previous_path != Some(c.path.as_ref()) {
+            let owner_id = path_cache.get_or_insert(tx, &c.path)?;
+            path_ids.insert(c.path.as_ref(), owner_id);
+            previous_path = Some(c.path.as_ref());
+            if coverage.file_language(c.path.as_ref()).is_none() {
+                missing_owners.push(owner_id);
+            }
+        }
+    }
+    if !missing_owners.is_empty() {
+        let encoded = serde_json::to_string(&missing_owners)?;
+        let mut statement = tx.prepare_cached(
+            "SELECT p.path_id, f.language FROM files f JOIN path_dictionary p ON p.path=f.path WHERE p.path_id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let mut rows = statement.query([encoded.as_str()])?;
+        while let Some(row) = rows.next()? {
+            let owner_id: i64 = row.get(0)?;
+            let language: String = row.get(1)?;
+            if !language.is_empty() {
+                owned_languages.insert(owner_id, language);
+            }
+        }
+    }
+    Ok((path_ids, owned_languages))
+}
+
+fn increment_owner_language_count<'a>(
+    counts: &mut Vec<(&'a str, &'a str, i64)>,
+    language: &'a str,
+    status: &'a str,
+) {
+    if let Some((_, _, count)) = counts
+        .iter_mut()
+        .find(|(lang, st, _)| *lang == language && *st == status)
+    {
+        *count += 1;
+    } else {
+        counts.push((language, status, 1));
+    }
+}
+
 pub(super) fn persist_graph_prepared(
     tx: &Connection,
     path_cache: &mut PathDictionaryCache,
@@ -684,36 +752,12 @@ pub(super) fn persist_graph_prepared(
         "INSERT OR IGNORE INTO coverage_owner_language(path_id,line,expression_id,status,evidence_id,language) VALUES",
     )?;
     let coverage_rows = &coverage.rows;
-    let mut owned_languages: hashbrown::HashMap<i64, String> = hashbrown::HashMap::new();
-    let mut path_ids: hashbrown::HashMap<&str, i64> =
-        hashbrown::HashMap::with_capacity(coverage_rows.len().min(facts.len()));
-    let mut missing_owners = Vec::new();
-    let mut previous_path = None;
-    for c in coverage_rows {
-        if previous_path != Some(c.path.as_ref()) {
-            let owner_id = path_cache.get_or_insert(tx, &c.path)?;
-            path_ids.insert(c.path.as_ref(), owner_id);
-            previous_path = Some(c.path.as_ref());
-            if coverage.file_language(c.path.as_ref()).is_none() {
-                missing_owners.push(owner_id);
-            }
-        }
-    }
-    if !missing_owners.is_empty() {
-        let encoded = serde_json::to_string(&missing_owners)?;
-        let mut statement = tx.prepare_cached(
-            "SELECT p.path_id, f.language FROM files f JOIN path_dictionary p ON p.path=f.path WHERE p.path_id IN (SELECT value FROM json_each(?1))",
-        )?;
-        let mut rows = statement.query([encoded.as_str()])?;
-        while let Some(row) = rows.next()? {
-            let owner_id: i64 = row.get(0)?;
-            let language: String = row.get(1)?;
-            if !language.is_empty() {
-                owned_languages.insert(owner_id, language);
-            }
-        }
-    }
-
+    let (path_ids, owned_languages) = preload_coverage_owner_languages(
+        tx,
+        path_cache,
+        coverage,
+        coverage_rows.len().min(facts.len()),
+    )?;
     let mut language_counts: BTreeMap<(i64, &str, &str), i64> = BTreeMap::new();
     let mut current_path = None;
     let mut current_owner_id = None;
@@ -762,23 +806,16 @@ pub(super) fn persist_graph_prepared(
         if let Some(item_language) =
             coverage.language(c, owned_languages.get(&owner_id).map(String::as_str))
         {
-            if let Some((_, _, count)) =
-                owner_language_counts
-                    .iter_mut()
-                    .find(|(language, status, _)| {
-                        *language == item_language && *status == c.status.as_str()
-                    })
-            {
-                *count += 1;
-            } else {
-                owner_language_counts.push((item_language, c.status.as_str(), 1));
-            }
+            increment_owner_language_count(
+                &mut owner_language_counts,
+                item_language,
+                c.status.as_str(),
+            );
         }
     }
     if let Some(owner_id) = current_owner_id {
         flush_owner_language_counts(owner_id, &mut owner_language_counts, &mut language_counts);
     }
-
     coverage_batch.flush()?;
     owner_language_batch.flush()?;
     let mut language_count_batch = MultiValueBatch::<4, BorrowedSqlValue<'_>>::new(

@@ -123,6 +123,34 @@ fn is_static_decorator(decorator: &str) -> bool {
         == Some("staticmethod")
 }
 
+fn check_type_checking_parent(
+    parent: Syntax<'_>,
+    curr_id: usize,
+    source: &str,
+    state: &PythonFileState,
+) -> Option<bool> {
+    let pkind = parent.kind();
+    if pkind == "function_definition" || pkind == "class_definition" {
+        return Some(false);
+    }
+    if pkind != "if_statement"
+        || !parent
+            .child_by_field_name("consequence")
+            .is_some_and(|cons| cons.id() == curr_id)
+    {
+        return None;
+    }
+    let cond = parent.child_by_field_name("condition")?;
+    let cond_text = text(cond, source).trim();
+    let clean = cond_text.split('(').next().unwrap_or(cond_text).trim();
+    let matched = matches!(
+        clean,
+        "TYPE_CHECKING" | "typing.TYPE_CHECKING" | "typing_extensions.TYPE_CHECKING"
+    ) || clean.ends_with(".TYPE_CHECKING")
+        || is_type_checking_alias(&state.type_checking_aliases, parent.start_byte(), clean);
+    matched.then_some(true)
+}
+
 pub(super) fn is_inside_type_checking(
     node: Syntax<'_>,
     ancestors: Option<&[Syntax<'_>]>,
@@ -132,39 +160,10 @@ pub(super) fn is_inside_type_checking(
     if !state.has_type_checking {
         return false;
     }
-    let check_parent = |parent: Syntax<'_>, curr_id: usize| -> Option<bool> {
-        let pkind = parent.kind();
-        if pkind == "function_definition" || pkind == "class_definition" {
-            return Some(false);
-        }
-        if pkind == "if_statement"
-            && parent
-                .child_by_field_name("consequence")
-                .is_some_and(|cons| cons.id() == curr_id)
-        {
-            if let Some(cond) = parent.child_by_field_name("condition") {
-                let cond_text = text(cond, source).trim();
-                let clean = cond_text.split('(').next().unwrap_or(cond_text).trim();
-                if clean == "TYPE_CHECKING"
-                    || clean == "typing.TYPE_CHECKING"
-                    || clean == "typing_extensions.TYPE_CHECKING"
-                    || clean.ends_with(".TYPE_CHECKING")
-                    || is_type_checking_alias(
-                        &state.type_checking_aliases,
-                        parent.start_byte(),
-                        clean,
-                    )
-                {
-                    return Some(true);
-                }
-            }
-        }
-        None
-    };
     if let Some(ancestors) = ancestors {
         let mut curr_id = node.id();
         for &parent in ancestors.iter().rev() {
-            if let Some(result) = check_parent(parent, curr_id) {
+            if let Some(result) = check_type_checking_parent(parent, curr_id, source, state) {
                 return result;
             }
             curr_id = parent.id();
@@ -173,7 +172,7 @@ pub(super) fn is_inside_type_checking(
     }
     let mut curr = node;
     while let Some(parent) = curr.parent() {
-        if let Some(result) = check_parent(parent, curr.id()) {
+        if let Some(result) = check_type_checking_parent(parent, curr.id(), source, state) {
             return result;
         }
         curr = parent;

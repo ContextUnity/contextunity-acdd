@@ -309,6 +309,71 @@ fn within_owners(
     })
 }
 
+fn resolve_extend_scope_target<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    target_node: &'a GateNodeRecord,
+) -> Result<&'a GateNodeRecord, AcddError> {
+    let target_id = target_node.node_id.as_str();
+    if target_node.is_shard_root()
+        || (target_node.kind == NodeKind::Gate && target_id == "root:polish")
+    {
+        return Ok(target_node);
+    }
+    if target_node.task_ref.is_some() {
+        return resolve_task_container(snapshot, target_node).ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("shard gate '{target_id}' has no shard-root task container"),
+            )
+        });
+    }
+    Err(AcddError::new(
+        ErrorCode::WorkflowSchemaInvalid,
+        format!(
+            "extend_scope requires a task, task_gate, or root:polish cursor (got '{target_id}')"
+        ),
+    ))
+}
+
+fn validate_extend_scope_path(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    task_node_id: &str,
+    raw_path: &str,
+    owners: &[String],
+) -> Result<String, AcddError> {
+    if !is_valid_scope_glob(raw_path) {
+        return Err(AcddError::new(
+            ErrorCode::OutOfScopeChanges,
+            format!("extend_scope rejected invalid scope path or glob '{raw_path}'"),
+        ));
+    }
+    let norm = normalize_rel_path(raw_path).ok_or_else(|| {
+        AcddError::new(
+            ErrorCode::OutOfScopeChanges,
+            format!("extend_scope rejected invalid relative path '{raw_path}'"),
+        )
+    })?;
+    if !policy.is_candidate_included(&norm) {
+        return Err(AcddError::new(
+            ErrorCode::OutOfScopeChanges,
+            format!("extend_scope path '{norm}' is excluded from candidate/agent writes"),
+        ));
+    }
+    if acdd_core::path_policy::scopes_overlap_case_insensitive(
+        std::slice::from_ref(&norm),
+        &profile.protected_paths,
+    ) {
+        return Err(AcddError::new(
+            ErrorCode::OutOfScopeChanges,
+            format!("extend_scope path '{norm}' overlaps protected_paths"),
+        ));
+    }
+    check_scope_admission(snapshot, profile, policy, task_node_id, &norm, owners)?;
+    Ok(norm)
+}
+
 /// Plan a pure `extend_scope` update honoring shell `ValidatedObservations` (e.g. custom DB path policy).
 pub(crate) fn plan_extend_scope_with_obs(
     snapshot: &RunGraphSnapshot,
@@ -318,7 +383,6 @@ pub(crate) fn plan_extend_scope_with_obs(
 ) -> Result<TransitionPlan, AcddError> {
     let target_node =
         crate::machine::require_active_node(snapshot, &input.node_cursor, "extend_scope")?;
-    let target_id = target_node.node_id.as_str();
 
     if input.reason.trim().is_empty() {
         return Err(AcddError::new(
@@ -348,25 +412,7 @@ pub(crate) fn plan_extend_scope_with_obs(
         }
     }
 
-    let task_node = if target_node.is_shard_root() {
-        target_node
-    } else if target_node.task_ref.is_some() {
-        resolve_task_container(snapshot, target_node).ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("shard gate '{target_id}' has no shard-root task container"),
-            )
-        })?
-    } else if target_node.kind == NodeKind::Gate && target_node.node_id == "root:polish" {
-        target_node
-    } else {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "extend_scope requires a task, task_gate, or root:polish cursor (got '{target_id}')"
-            ),
-        ));
-    };
+    let task_node = resolve_extend_scope_target(snapshot, target_node)?;
 
     if matches!(
         task_node.status,
@@ -382,46 +428,16 @@ pub(crate) fn plan_extend_scope_with_obs(
     }
 
     let policy = crate::machine::verify::effective_path_policy(snapshot, obs);
-
     let mut normalized_paths = Vec::with_capacity(input.paths.len());
     for raw_path in &input.paths {
-        if !is_valid_scope_glob(raw_path) {
-            return Err(AcddError::new(
-                ErrorCode::OutOfScopeChanges,
-                format!("extend_scope rejected invalid scope path or glob '{raw_path}'"),
-            ));
-        }
-        let norm = normalize_rel_path(raw_path).ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::OutOfScopeChanges,
-                format!("extend_scope rejected invalid relative path '{raw_path}'"),
-            )
-        })?;
-        if !policy.is_candidate_included(&norm) {
-            return Err(AcddError::new(
-                ErrorCode::OutOfScopeChanges,
-                format!("extend_scope path '{norm}' is excluded from candidate/agent writes"),
-            ));
-        }
-        if acdd_core::path_policy::scopes_overlap_case_insensitive(
-            std::slice::from_ref(&norm),
-            &profile.protected_paths,
-        ) {
-            return Err(AcddError::new(
-                ErrorCode::OutOfScopeChanges,
-                format!("extend_scope path '{norm}' overlaps protected_paths"),
-            ));
-        }
-
-        check_scope_admission(
+        normalized_paths.push(validate_extend_scope_path(
             snapshot,
             profile,
             &policy,
             &task_node.node_id,
-            &norm,
+            raw_path,
             &input.owners,
-        )?;
-        normalized_paths.push(norm);
+        )?);
     }
 
     let mut new_extended = task_node.extended_scope.clone();

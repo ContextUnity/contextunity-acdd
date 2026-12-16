@@ -396,6 +396,9 @@ pub(crate) fn object_registration(
     language: &str,
 ) {
     let (node, source, owner, offset) = (ctx.node, ctx.source, ctx.owner, ctx.offset);
+    if node.kind() != "object" {
+        return;
+    }
     for rule in &rules.syntax_rules {
         if rule.language != language {
             continue;
@@ -409,56 +412,67 @@ pub(crate) fn object_registration(
         else {
             continue;
         };
-        if node.kind() == "object" && in_routes_collection(node, source, collection) {
-            let mut path = None;
-            let mut handler = None;
-            let mut c = node.walk();
-            for pair in node.named_children(&mut c).filter(|n| n.kind() == "pair") {
-                let (Some(key), Some(value)) = (
-                    pair.child_by_field_name("key"),
-                    pair.child_by_field_name("value"),
-                ) else {
-                    continue;
-                };
-                let key = text(key, source).trim_matches(['\'', '"']);
-                if key == path_key {
-                    path = literal(value, source);
-                }
-                if key == handler_key {
-                    handler = Some(unwrapped(value));
-                }
-            }
-            if let (Some(path), Some(handler)) = (path, handler) {
-                if literal_handler(handler) {
-                    return;
-                }
-                add(
-                    Route {
-                        syntax: node,
-                        origins: vec![crate::semantic::ExtractionRuleOrigin {
-                            pack: rule.pack.clone(),
-                            rule: rule.id.clone(),
-                        }],
-                        path,
-                        method: method.clone(),
-                        handler: Some(
-                            symbols
-                                .get(&handler.id())
-                                .map(String::as_str)
-                                .unwrap_or_else(|| text(handler, source)),
-                        ),
-                        direct: symbols.contains_key(&handler.id()),
-                        route_name: None,
-                        include_module: None,
-                        include_namespace: None,
-                    },
-                    owner,
-                    facts,
-                    offset,
-                );
-            }
+        if !in_routes_collection(node, source, collection) {
+            continue;
+        }
+        let Some((path, handler)) = object_route_fields(node, source, path_key, handler_key) else {
+            continue;
+        };
+        if literal_handler(handler) {
+            return;
+        }
+        add(
+            Route {
+                syntax: node,
+                origins: vec![crate::semantic::ExtractionRuleOrigin {
+                    pack: rule.pack.clone(),
+                    rule: rule.id.clone(),
+                }],
+                path,
+                method: method.clone(),
+                handler: Some(
+                    symbols
+                        .get(&handler.id())
+                        .map(String::as_str)
+                        .unwrap_or_else(|| text(handler, source)),
+                ),
+                direct: symbols.contains_key(&handler.id()),
+                route_name: None,
+                include_module: None,
+                include_namespace: None,
+            },
+            owner,
+            facts,
+            offset,
+        );
+    }
+}
+
+fn object_route_fields<'a, 'tree>(
+    node: Syntax<'tree>,
+    source: &'a str,
+    path_key: &str,
+    handler_key: &str,
+) -> Option<(&'a str, Syntax<'tree>)> {
+    let mut path = None;
+    let mut handler = None;
+    let mut c = node.walk();
+    for pair in node.named_children(&mut c).filter(|n| n.kind() == "pair") {
+        let (Some(key), Some(value)) = (
+            pair.child_by_field_name("key"),
+            pair.child_by_field_name("value"),
+        ) else {
+            continue;
+        };
+        let key = text(key, source).trim_matches(['\'', '"']);
+        if key == path_key {
+            path = literal(value, source);
+        }
+        if key == handler_key {
+            handler = Some(unwrapped(value));
         }
     }
+    path.zip(handler)
 }
 
 fn include_target(

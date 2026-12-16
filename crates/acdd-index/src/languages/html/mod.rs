@@ -371,6 +371,36 @@ impl LanguageProfile for Html {
     }
 }
 
+fn stamp_dialect_rule_origin(
+    rule: &manifests::syntax::SyntaxRule,
+    first_reference: usize,
+    first_node: usize,
+    facts: &mut Facts,
+) {
+    let origin = crate::semantic::ExtractionRuleOrigin {
+        pack: rule.pack.clone(),
+        rule: rule.id.clone(),
+    };
+    for reference in &mut facts.references_mut()[first_reference..] {
+        if reference.receiver_hint.is_none() {
+            reference.receiver_hint = Some(crate::models::ReceiverHint::ConfiguredReference {
+                origin: origin.clone(),
+            });
+        }
+    }
+    facts.defer_flows_from(first_node);
+    for node in &mut facts.nodes_mut()[first_node..] {
+        *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
+            json!(crate::semantic::ValueFlowFacts {
+                framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
+                    facts: vec![crate::semantic::FrameworkFact::RuleOrigin(origin.clone())],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            });
+    }
+}
+
 fn preprocess_template<'a>(
     source: &'a str,
     path: &str,
@@ -440,35 +470,9 @@ fn preprocess_template<'a>(
             {
                 emit_template_expression(path, content, tag.line, facts);
             }
-            if dialect.is_some() {
-                emit_template_filters(content, path, tag.line, facts);
-            }
             if let Some((rule, _)) = dialect {
-                let origin = crate::semantic::ExtractionRuleOrigin {
-                    pack: rule.pack.clone(),
-                    rule: rule.id.clone(),
-                };
-                for reference in &mut facts.references_mut()[first_reference..] {
-                    if reference.receiver_hint.is_none() {
-                        reference.receiver_hint =
-                            Some(crate::models::ReceiverHint::ConfiguredReference {
-                                origin: origin.clone(),
-                            });
-                    }
-                }
-                facts.defer_flows_from(first_node);
-                for node in &mut facts.nodes_mut()[first_node..] {
-                    *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
-                        json!(crate::semantic::ValueFlowFacts {
-                            framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                                facts: vec![crate::semantic::FrameworkFact::RuleOrigin(
-                                    origin.clone()
-                                )],
-                                ..Default::default()
-                            })),
-                            ..Default::default()
-                        });
-                }
+                emit_template_filters(content, path, tag.line, facts);
+                stamp_dialect_rule_origin(rule, first_reference, first_node, facts);
             }
         },
         Some(|slice| !is_html_entity(slice)),

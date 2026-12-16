@@ -136,46 +136,43 @@ impl<'conn> SharedKeyCache<'conn> {
             if existing.as_ref() != key {
                 bail!("shared key hash collision detected");
             }
-        } else {
-            if let Some(stmt) = self.stmt_select.as_mut() {
-                let existing: Option<String> =
-                    stmt.query_row([hash], |row| row.get(0)).optional()?;
-                if let Some(existing) = existing {
-                    if existing != key {
-                        bail!("shared key hash collision detected");
-                    }
-                    let shared_key: Arc<str> = Arc::from(existing);
-                    self.hash_to_key.insert(hash, Arc::clone(&shared_key));
-                    self.cache.insert(shared_key, hash);
-                    return Ok(hash);
-                }
-            }
-            let shared_key: Arc<str> = Arc::from(key);
-            if let Some(batch) = self.pending.as_mut() {
-                batch.push([
-                    BorrowedSqlValue::Integer(hash),
-                    node_id.map_or_else(
-                        || BorrowedSqlValue::SharedText(Arc::clone(&shared_key)),
-                        BorrowedSqlValue::Integer,
-                    ),
-                ])?;
-            } else {
-                if let Some(node_id) = node_id {
-                    self.stmt_insert.execute(params![hash, node_id])?;
-                } else {
-                    self.stmt_insert.execute(params![hash, key])?;
-                }
-            }
-            self.cache.insert(Arc::clone(&shared_key), hash);
-            self.hash_to_key.insert(hash, shared_key);
+            self.cache.insert(Arc::clone(existing), hash);
             return Ok(hash);
         }
-        let shared_key = Arc::clone(
-            self.hash_to_key
-                .get(&hash)
-                .expect("shared key is present after lookup or insertion"),
-        );
-        self.cache.insert(shared_key, hash);
+        if let Some(existing) = self
+            .stmt_select
+            .as_mut()
+            .map(|stmt| {
+                stmt.query_row([hash], |row| row.get::<_, String>(0))
+                    .optional()
+            })
+            .transpose()?
+            .flatten()
+        {
+            if existing != key {
+                bail!("shared key hash collision detected");
+            }
+            let shared_key: Arc<str> = Arc::from(existing);
+            self.hash_to_key.insert(hash, Arc::clone(&shared_key));
+            self.cache.insert(shared_key, hash);
+            return Ok(hash);
+        }
+        let shared_key: Arc<str> = Arc::from(key);
+        if let Some(batch) = self.pending.as_mut() {
+            batch.push([
+                BorrowedSqlValue::Integer(hash),
+                node_id.map_or_else(
+                    || BorrowedSqlValue::SharedText(Arc::clone(&shared_key)),
+                    BorrowedSqlValue::Integer,
+                ),
+            ])?;
+        } else if let Some(node_id) = node_id {
+            self.stmt_insert.execute(params![hash, node_id])?;
+        } else {
+            self.stmt_insert.execute(params![hash, key])?;
+        }
+        self.cache.insert(Arc::clone(&shared_key), hash);
+        self.hash_to_key.insert(hash, shared_key);
         Ok(hash)
     }
 }

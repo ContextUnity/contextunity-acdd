@@ -265,6 +265,39 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         }
     }
 
+    fn bind_sequence_pattern(
+        &mut self,
+        pat: Node<'_>,
+        base_val: ValueExpr,
+        opts: PatternBindOptions,
+    ) {
+        let is_tuple = pat.kind() == "tuple_pattern";
+        let mut cursor = pat.walk();
+        let elems: Vec<Node<'_>> = pat.named_children(&mut cursor).collect();
+        let rest_idx = elems.iter().position(|p| is_rest_pattern(*p, self.source));
+        for (idx, elem) in elems.into_iter().enumerate() {
+            if is_rest_pattern(elem, self.source) {
+                continue;
+            }
+            let elem_val = if matches!(base_val, ValueExpr::Unknown)
+                || (is_tuple && rest_idx.is_some_and(|r| idx > r))
+            {
+                ValueExpr::Unknown
+            } else if is_tuple {
+                ValueExpr::RustField {
+                    value: Box::new(base_val.clone()),
+                    member: idx.to_string(),
+                }
+            } else {
+                ValueExpr::RustProject {
+                    value: Box::new(base_val.clone()),
+                    operation: crate::semantic::types::RustProjection::ElementIndex,
+                }
+            };
+            self.bind_rust_pattern(elem, elem_val, opts);
+        }
+    }
+
     /// Recursively binds identifiers in any Rust pattern (`identifier`, `tuple_pattern`,
     /// `slice_pattern`, `tuple_struct_pattern`, `struct_pattern`, `or_pattern`, and wrappers)
     /// against `base_val`.
@@ -290,35 +323,7 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
                     );
                 }
             }
-            "tuple_pattern" | "slice_pattern" => {
-                let is_tuple = pat.kind() == "tuple_pattern";
-                let mut cursor = pat.walk();
-                let elems: Vec<Node<'_>> = pat.named_children(&mut cursor).collect();
-                let rest_idx = elems.iter().position(|p| {
-                    p.kind() == "rest_pattern" || text(*p, self.source).trim() == ".."
-                });
-                for (idx, elem) in elems.into_iter().enumerate() {
-                    if elem.kind() == "rest_pattern" || text(elem, self.source).trim() == ".." {
-                        continue;
-                    }
-                    let elem_val = if matches!(base_val, ValueExpr::Unknown)
-                        || (is_tuple && rest_idx.is_some_and(|r| idx > r))
-                    {
-                        ValueExpr::Unknown
-                    } else if is_tuple {
-                        ValueExpr::RustField {
-                            value: Box::new(base_val.clone()),
-                            member: idx.to_string(),
-                        }
-                    } else {
-                        ValueExpr::RustProject {
-                            value: Box::new(base_val.clone()),
-                            operation: crate::semantic::types::RustProjection::ElementIndex,
-                        }
-                    };
-                    self.bind_rust_pattern(elem, elem_val, opts);
-                }
-            }
+            "tuple_pattern" | "slice_pattern" => self.bind_sequence_pattern(pat, base_val, opts),
             "tuple_struct_pattern" => self.bind_tuple_struct_pattern(pat, base_val, opts),
             "struct_pattern" => self.bind_struct_pattern(pat, base_val, opts),
             "or_pattern" if pat.named_child_count() == 1 => {
@@ -790,45 +795,40 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         let val_elements = tuple_children(val_opt, "tuple_expression");
         let mut type_elements = tuple_children(current.child_by_field_name("type"), "tuple_type");
         if val_elements.is_none() && type_elements.is_none() {
-            if let Some(val_node) = val_opt.filter(|v| v.kind() == "call_expression") {
-                if let Some(func_node) = val_node.child_by_field_name("function") {
-                    let fn_name = text(func_node, self.source).trim();
-                    type_elements = resolve_function_return_tuple(
+            type_elements = val_opt
+                .filter(|v| v.kind() == "call_expression")
+                .and_then(|v| v.child_by_field_name("function"))
+                .and_then(|func_node| {
+                    resolve_function_return_tuple(
                         current,
-                        fn_name,
+                        text(func_node, self.source).trim(),
                         self.source,
                         &self.core.facts().bindings,
-                    );
-                }
-            }
+                    )
+                });
         }
         let rest_idx = pat_elements
             .iter()
-            .position(|p| p.kind() == "rest_pattern" || text(*p, self.source).trim() == "..");
+            .position(|p| is_rest_pattern(*p, self.source));
         let shadows = self.current_shadows();
-        let resolve_tuple_idx = |i: usize, len: usize| -> Option<usize> {
-            if let Some(r) = rest_idx {
-                if i < r {
-                    Some(i)
-                } else {
-                    len.checked_sub(pat_elements.len() - i)
-                }
-            } else {
-                Some(i)
-            }
-        };
         let base_tuple_val =
-            if type_elements.is_none() && val_elements.is_none() && rest_idx.is_none() {
-                val_opt.map(|val_node| value_depth(val_node, self.source, 0, &shadows))
-            } else {
-                None
-            };
+            (type_elements.is_none() && val_elements.is_none() && rest_idx.is_none())
+                .then(|| val_opt.map(|val_node| value_depth(val_node, self.source, 0, &shadows)))
+                .flatten()
+                .filter(|val| !matches!(val, ValueExpr::Unknown));
+        let opts = PatternBindOptions {
+            position: bind_pos,
+            body_end: lexical_end,
+            conditional: is_conditional,
+            skip_uppercase_ident: false,
+            wrap_unknown: true,
+        };
         for (i, pat_node) in pat_elements.iter().enumerate() {
-            if pat_node.kind() == "rest_pattern" || text(*pat_node, self.source).trim() == ".." {
+            if is_rest_pattern(*pat_node, self.source) {
                 continue;
             }
             let slot_val = if let Some(ref types) = type_elements {
-                resolve_tuple_idx(i, types.len())
+                tuple_slot_index(i, pat_elements.len(), types.len(), rest_idx)
                     .and_then(|idx| types.get(idx).copied())
                     .map_or(ValueExpr::Unknown, |ty_node| {
                         let names = self
@@ -839,34 +839,20 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
                         }
                     })
             } else if let Some(ref vals) = val_elements {
-                resolve_tuple_idx(i, vals.len())
+                tuple_slot_index(i, pat_elements.len(), vals.len(), rest_idx)
                     .and_then(|idx| vals.get(idx).copied())
                     .map_or(ValueExpr::Unknown, |val_node| {
                         value_depth(val_node, self.source, 0, &shadows)
                     })
             } else if let Some(ref base) = base_tuple_val {
-                if matches!(base, ValueExpr::Unknown) {
-                    ValueExpr::Unknown
-                } else {
-                    ValueExpr::RustField {
-                        value: Box::new(base.clone()),
-                        member: i.to_string(),
-                    }
+                ValueExpr::RustField {
+                    value: Box::new(base.clone()),
+                    member: i.to_string(),
                 }
             } else {
                 ValueExpr::Unknown
             };
-            self.bind_rust_pattern(
-                *pat_node,
-                slot_val,
-                PatternBindOptions {
-                    position: bind_pos,
-                    body_end: lexical_end,
-                    conditional: is_conditional,
-                    skip_uppercase_ident: false,
-                    wrap_unknown: true,
-                },
-            );
+            self.bind_rust_pattern(*pat_node, slot_val, opts);
         }
     }
 
@@ -1172,4 +1158,20 @@ fn resolve_function_return_tuple<'a>(
         curr = parent;
     }
     None
+}
+
+fn is_rest_pattern(node: Node<'_>, source: &str) -> bool {
+    node.kind() == "rest_pattern" || text(node, source).trim() == ".."
+}
+
+fn tuple_slot_index(
+    i: usize,
+    pat_len: usize,
+    len: usize,
+    rest_idx: Option<usize>,
+) -> Option<usize> {
+    match rest_idx {
+        Some(r) if i >= r => len.checked_sub(pat_len - i),
+        _ => Some(i),
+    }
 }

@@ -27,6 +27,38 @@ pub(super) fn reconcile_container_children<'a>(
     }
 }
 
+fn try_demote_container_node<'a>(
+    node_id: &str,
+    snap: &'a RunGraphSnapshot,
+    added: &mut [GateNodeRecord],
+    acc: &mut PatchAccumulator<'a>,
+) -> bool {
+    let desc: Vec<String> = collect_descendant_nodes_with_added(snap, added, node_id)
+        .into_iter()
+        .map(|d| d.node_id.clone())
+        .collect();
+    let desc_safe = desc.iter().all(|did| {
+        snap.nodes
+            .iter()
+            .chain(added.iter())
+            .find(|x| &x.node_id == did)
+            .is_some_and(|x| x.claim_revision == 0)
+            && acc
+                .status(snap, added, did)
+                .is_some_and(|st| matches!(st, NodeStatus::Pending | NodeStatus::Ready))
+    });
+    if !desc_safe {
+        return false;
+    }
+    acc.set_status(snap, added, node_id, NodeStatus::Pending);
+    for did in desc {
+        if acc.status(snap, added, &did) == Some(NodeStatus::Ready) {
+            acc.set_status(snap, added, &did, NodeStatus::Pending);
+        }
+    }
+    true
+}
+
 fn demote_ready_ordered_nodes<'a>(
     ordered_ids: &[String],
     snap: &'a RunGraphSnapshot,
@@ -55,31 +87,8 @@ fn demote_ready_ordered_nodes<'a>(
         }
         if n.kind != NodeKind::Container {
             acc.upsert(n, |patch| patch.new_status = NodeStatus::Pending);
-            continue;
-        }
-        let desc: Vec<String> = collect_descendant_nodes_with_added(snap, added, &n.node_id)
-            .into_iter()
-            .map(|d| d.node_id.clone())
-            .collect();
-        let desc_safe = desc.iter().all(|did| {
-            snap.nodes
-                .iter()
-                .chain(added.iter())
-                .find(|x| &x.node_id == did)
-                .is_some_and(|x| x.claim_revision == 0)
-                && acc
-                    .status(snap, added, did)
-                    .is_some_and(|st| matches!(st, NodeStatus::Pending | NodeStatus::Ready))
-        });
-        if !desc_safe {
+        } else if !try_demote_container_node(&n.node_id, snap, added, acc) {
             seen_non_terminal = true;
-            continue;
-        }
-        acc.set_status(snap, added, &n.node_id, NodeStatus::Pending);
-        for did in desc {
-            if acc.status(snap, added, &did) == Some(NodeStatus::Ready) {
-                acc.set_status(snap, added, &did, NodeStatus::Pending);
-            }
         }
     }
 }
@@ -330,25 +339,13 @@ pub(super) fn reconcile_root_readiness<'a>(
     }
 }
 
-pub(super) fn compute_reconciled_seq_order(
-    snapshot: &RunGraphSnapshot,
-    target: &RunGraphSnapshot,
-    added_nodes: &mut [GateNodeRecord],
-) -> Vec<(String, u32)> {
-    let live_ids: BTreeSet<&str> = snapshot
-        .nodes
-        .iter()
-        .chain(added_nodes.iter())
-        .map(|n| n.node_id.as_str())
-        .collect();
-    let target_ids: BTreeSet<&str> = target.nodes.iter().map(|n| n.node_id.as_str()).collect();
+fn build_target_subtree_ends(target: &RunGraphSnapshot) -> Vec<usize> {
     let target_idx_by_id: BTreeMap<&str, usize> = target
         .nodes
         .iter()
         .enumerate()
         .map(|(i, n)| (n.node_id.as_str(), i))
         .collect();
-
     let mut subtree_end: Vec<usize> = (0..target.nodes.len()).collect();
     for i in (0..target.nodes.len()).rev() {
         let parent_idx = target.nodes[i]
@@ -359,7 +356,14 @@ pub(super) fn compute_reconciled_seq_order(
             subtree_end[p_idx] = subtree_end[p_idx].max(subtree_end[i]);
         }
     }
+    subtree_end
+}
 
+fn collect_orphan_children_by_parent(
+    snapshot: &RunGraphSnapshot,
+    added_nodes: &[GateNodeRecord],
+    target_ids: &BTreeSet<&str>,
+) -> BTreeMap<String, Vec<(String, u32)>> {
     let mut orphan_by_parent: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
     for n in snapshot
         .nodes
@@ -377,6 +381,49 @@ pub(super) fn compute_reconciled_seq_order(
     for children in orphan_by_parent.values_mut() {
         children.sort_by_key(|(_, seq)| *seq);
     }
+    orphan_by_parent
+}
+
+fn apply_reconciled_seq_orders(
+    snapshot: &RunGraphSnapshot,
+    added_nodes: &mut [GateNodeRecord],
+    ordered_ids: Vec<String>,
+) -> Vec<(String, u32)> {
+    let existing_seq: BTreeMap<&str, u32> = snapshot
+        .nodes
+        .iter()
+        .map(|n| (n.node_id.as_str(), n.seq_order))
+        .collect();
+    let added_idx: BTreeMap<String, usize> = added_nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.node_id.clone(), i))
+        .collect();
+    let mut updates = Vec::new();
+    for (new_seq, nid) in (0u32..).zip(ordered_ids) {
+        if let Some(&idx) = added_idx.get(nid.as_str()) {
+            added_nodes[idx].seq_order = new_seq;
+        } else if existing_seq.get(nid.as_str()).copied() != Some(new_seq) {
+            updates.push((nid, new_seq));
+        }
+    }
+    updates
+}
+
+pub(super) fn compute_reconciled_seq_order(
+    snapshot: &RunGraphSnapshot,
+    target: &RunGraphSnapshot,
+    added_nodes: &mut [GateNodeRecord],
+) -> Vec<(String, u32)> {
+    let live_ids: BTreeSet<&str> = snapshot
+        .nodes
+        .iter()
+        .chain(added_nodes.iter())
+        .map(|n| n.node_id.as_str())
+        .collect();
+    let target_ids: BTreeSet<&str> = target.nodes.iter().map(|n| n.node_id.as_str()).collect();
+    let subtree_end = build_target_subtree_ends(target);
+    let orphan_by_parent = collect_orphan_children_by_parent(snapshot, added_nodes, &target_ids);
 
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut ordered_ids: Vec<String> = Vec::with_capacity(live_ids.len());
@@ -402,9 +449,8 @@ pub(super) fn compute_reconciled_seq_order(
             .get(next_extra)
             .is_some_and(|extra| t_node.parent_id.is_none() && extra.seq_order <= t_node.seq_order)
         {
-            let extra_id = &extra_roots[next_extra].node_id;
             push_subtree(
-                extra_id,
+                &extra_roots[next_extra].node_id,
                 &orphan_by_parent,
                 &live_ids,
                 &mut seen,
@@ -447,29 +493,9 @@ pub(super) fn compute_reconciled_seq_order(
         .filter(|n| !seen.contains(&n.node_id))
         .collect();
     remaining.sort_by_key(|n| n.seq_order);
-    for n in remaining {
-        ordered_ids.push(n.node_id.clone());
-    }
+    ordered_ids.extend(remaining.into_iter().map(|n| n.node_id.clone()));
 
-    let existing_seq: BTreeMap<&str, u32> = snapshot
-        .nodes
-        .iter()
-        .map(|n| (n.node_id.as_str(), n.seq_order))
-        .collect();
-    let added_idx: BTreeMap<String, usize> = added_nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.node_id.clone(), i))
-        .collect();
-    let mut updates = Vec::new();
-    for (new_seq, nid) in (0u32..).zip(ordered_ids) {
-        if let Some(&idx) = added_idx.get(nid.as_str()) {
-            added_nodes[idx].seq_order = new_seq;
-        } else if existing_seq.get(nid.as_str()).copied() != Some(new_seq) {
-            updates.push((nid, new_seq));
-        }
-    }
-    updates
+    apply_reconciled_seq_orders(snapshot, added_nodes, ordered_ids)
 }
 
 fn push_subtree(

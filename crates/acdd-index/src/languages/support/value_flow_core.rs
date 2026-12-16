@@ -311,42 +311,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
         if classified.is_some_and(CompiledSyntaxKind::is_typed_binding) {
             self.record_typed_binding(node, conditional);
         } else if classified.is_some_and(CompiledSyntaxKind::is_assignment) {
-            if let Some((name_node, value_node)) = Self::binding_pair(node) {
-                if let Some(value) = self.value_expr(value_node) {
-                    if let Some(name) = identifier_name(name_node, self.source) {
-                        self.core.push_binding(
-                            name.to_owned(),
-                            source_start(name_node),
-                            value,
-                            conditional,
-                        );
-                    } else if let Some(field_node) = self.receiver_field_target(name_node) {
-                        self.core.push_field(
-                            text(field_node, self.source).trim().to_owned(),
-                            source_start(field_node),
-                            value,
-                            conditional,
-                        );
-                    } else {
-                        let mut bindings = Vec::new();
-                        ValueFlowCollectorCore::collect_destructuring_bindings(
-                            name_node,
-                            value,
-                            self.source,
-                            &mut bindings,
-                        );
-                        if !bindings.is_empty() {
-                            self.core.push_destructured_bindings(
-                                bindings,
-                                source_start(name_node),
-                                None,
-                                conditional,
-                                |expr| expr,
-                            );
-                        }
-                    }
-                }
-            }
+            self.record_assignment(node, conditional);
         }
         if is_root {
             if let Some(return_type) = node
@@ -371,6 +336,43 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
             self.core
                 .facts_mut()
                 .set_return_position(source_start(node));
+        }
+    }
+
+    fn record_assignment(&mut self, node: Syntax<'tree>, conditional: bool) {
+        let Some((name_node, value_node)) = Self::binding_pair(node) else {
+            return;
+        };
+        let Some(value) = self.value_expr(value_node) else {
+            return;
+        };
+        if let Some(name) = identifier_name(name_node, self.source) {
+            self.core
+                .push_binding(name.to_owned(), source_start(name_node), value, conditional);
+        } else if let Some(field_node) = self.receiver_field_target(name_node) {
+            self.core.push_field(
+                text(field_node, self.source).trim().to_owned(),
+                source_start(field_node),
+                value,
+                conditional,
+            );
+        } else {
+            let mut bindings = Vec::new();
+            ValueFlowCollectorCore::collect_destructuring_bindings(
+                name_node,
+                value,
+                self.source,
+                &mut bindings,
+            );
+            if !bindings.is_empty() {
+                self.core.push_destructured_bindings(
+                    bindings,
+                    source_start(name_node),
+                    None,
+                    conditional,
+                    |expr| expr,
+                );
+            }
         }
     }
 
@@ -734,15 +736,15 @@ fn parse_type_expr(node: Syntax<'_>, source: &str, depth: usize) -> Option<TypeE
             return parse_type_expr(name, source, depth + 1);
         }
     }
-    if node.kind().ends_with("pointer_type")
+    if matches!(node.kind(), "type_annotation" | "nullable_type")
+        || node.kind().ends_with("pointer_type")
         || node.kind().ends_with("reference_type")
-        || node.kind() == "type_annotation"
-        || node.kind() == "nullable_type"
     {
-        for child in node.named_children(&mut cursor) {
-            if let Some(ty) = parse_type_expr(child, source, depth + 1) {
-                return Some(ty);
-            }
+        if let Some(ty) = node
+            .named_children(&mut cursor)
+            .find_map(|child| parse_type_expr(child, source, depth + 1))
+        {
+            return Some(ty);
         }
     }
     if let (Some(base), Some(args_node)) = (

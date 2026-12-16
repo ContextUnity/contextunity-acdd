@@ -197,77 +197,9 @@ pub fn create_scoped_commit_with_expected(
     let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
     temp_index.read_tree(req.base_head.as_str())?;
 
-    let staged = list_stage_entries(&req.worktree, Some(&temp_index.index_path))?;
-    let worktree_staged = list_stage_entries(&req.worktree, None)?;
-    let untracked = list_untracked_entries(&req.worktree)?;
-
-    let mut candidates: BTreeMap<String, Option<String>> = BTreeMap::new();
-    if actual_head != req.base_head
-        && commit_tree_and_single_parent(&req.worktree, actual_head.as_str())
-            .is_ok_and(|(_, parent)| parent == req.base_head)
-        && commit_has_exact_trailer(&req.worktree, actual_head.as_str(), &claim_trailer)?
-    {
-        for path in diff_tree_paths(&req.worktree, req.base_head.as_str(), actual_head.as_str())? {
-            candidates.entry(path).or_insert(None);
-        }
-    }
-    for (path, (mode, _oid)) in staged {
-        candidates.insert(path, Some(mode));
-    }
-    for (path, (mode, _oid)) in worktree_staged {
-        candidates.insert(path, Some(mode));
-    }
-    for raw in untracked {
-        let is_dir_entry = raw.ends_with('/');
-        let Some(norm) = normalize_rel_path(raw.trim_end_matches('/')) else {
-            continue;
-        };
-        if is_dir_entry && req.worktree.join(&norm).join(".git").exists() {
-            if is_scoped_candidate(req, &norm) {
-                return Err(AcddError::new(
-                    ErrorCode::ExternalGitDrift,
-                    format!(
-                        "nested git repository/submodule '{norm}' is not permitted in scoped commit"
-                    ),
-                ));
-            }
-            continue;
-        }
-        candidates.entry(norm).or_insert(None);
-    }
-    collect_literal_scope_paths(&req.worktree, &req.admitted_scope, &mut candidates);
-
-    let mut to_stage = Vec::new();
-    let mut to_remove = Vec::new();
-    for (norm, index_mode) in candidates {
-        if !is_scoped_candidate(req, &norm) {
-            continue;
-        }
-        guard_candidate_path(
-            &req.worktree,
-            &norm,
-            index_mode.as_deref(),
-            &req.path_policy,
-        )?;
-        match fs::symlink_metadata(req.worktree.join(&norm)) {
-            Ok(meta) => {
-                if !meta.is_dir() {
-                    to_stage.push(norm);
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if index_mode.is_some() {
-                    to_remove.push(norm);
-                }
-            }
-            Err(err) => {
-                return Err(AcddError::new(
-                    ErrorCode::ExternalGitDrift,
-                    format!("failed inspecting scoped path '{norm}': {err}"),
-                ));
-            }
-        }
-    }
+    let candidates =
+        collect_scoped_commit_candidates(req, &temp_index, &actual_head, &claim_trailer)?;
+    let (to_stage, to_remove) = partition_scoped_candidates(req, candidates)?;
 
     temp_index.remove_paths(&to_remove)?;
     temp_index.update_paths(&["add", "-f", "--"], &to_stage)?;
@@ -278,30 +210,7 @@ pub fn create_scoped_commit_with_expected(
     }
 
     if actual_head != req.base_head {
-        if let Ok((head_tree, head_parent)) =
-            commit_tree_and_single_parent(&req.worktree, actual_head.as_str())
-        {
-            if head_tree == expected_tree
-                && head_parent == req.base_head
-                && commit_has_exact_trailer(&req.worktree, actual_head.as_str(), &claim_trailer)?
-            {
-                let changed =
-                    diff_tree_paths(&req.worktree, req.base_head.as_str(), actual_head.as_str())?;
-                sync_default_index_paths(&req.worktree, actual_head.as_str(), &changed)?;
-                return Ok(ScopedCommitResp {
-                    committed_oid: Some(actual_head),
-                    committed_tree: expected_tree,
-                    recovered_idempotently: true,
-                });
-            }
-        }
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "HEAD '{}' drifted from expected base_head '{}' without a matching Acdd-Claim commit",
-                actual_head, req.base_head
-            ),
-        ));
+        return recover_or_reject_drifted_head(req, actual_head, expected_tree, &claim_trailer);
     }
 
     let full_msg = format_message_with_trailer(&req.message, &claim_trailer);
@@ -319,6 +228,119 @@ pub fn create_scoped_commit_with_expected(
         committed_tree: expected_tree,
         recovered_idempotently: false,
     })
+}
+
+fn drift_err(msg: impl Into<String>) -> AcddError {
+    AcddError::new(ErrorCode::ExternalGitDrift, msg.into())
+}
+
+fn schema_err(msg: impl Into<String>) -> AcddError {
+    AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg.into())
+}
+
+fn collect_scoped_commit_candidates(
+    req: &ScopedCommitReq,
+    temp_index: &TemporaryGitIndex,
+    actual_head: &CommitOid,
+    claim_trailer: &str,
+) -> Result<BTreeMap<String, Option<String>>, AcddError> {
+    let staged = list_stage_entries(&req.worktree, Some(&temp_index.index_path))?;
+    let worktree_staged = list_stage_entries(&req.worktree, None)?;
+    let untracked = list_untracked_entries(&req.worktree)?;
+
+    let mut candidates: BTreeMap<String, Option<String>> = BTreeMap::new();
+    if actual_head != &req.base_head
+        && commit_tree_and_single_parent(&req.worktree, actual_head.as_str())
+            .is_ok_and(|(_, parent)| parent == req.base_head)
+        && commit_has_exact_trailer(&req.worktree, actual_head.as_str(), claim_trailer)?
+    {
+        for path in diff_tree_paths(&req.worktree, req.base_head.as_str(), actual_head.as_str())? {
+            candidates.entry(path).or_insert(None);
+        }
+    }
+    for (path, (mode, _oid)) in staged.into_iter().chain(worktree_staged) {
+        candidates.insert(path, Some(mode));
+    }
+    for raw in untracked {
+        let is_dir_entry = raw.ends_with('/');
+        let Some(norm) = normalize_rel_path(raw.trim_end_matches('/')) else {
+            continue;
+        };
+        if is_dir_entry && req.worktree.join(&norm).join(".git").exists() {
+            if is_scoped_candidate(req, &norm) {
+                return Err(drift_err(format!(
+                    "nested git repository/submodule '{norm}' is not permitted in scoped commit"
+                )));
+            }
+            continue;
+        }
+        candidates.entry(norm).or_insert(None);
+    }
+    collect_literal_scope_paths(&req.worktree, &req.admitted_scope, &mut candidates);
+    Ok(candidates)
+}
+
+fn partition_scoped_candidates(
+    req: &ScopedCommitReq,
+    candidates: BTreeMap<String, Option<String>>,
+) -> Result<(Vec<String>, Vec<String>), AcddError> {
+    let mut to_stage = Vec::new();
+    let mut to_remove = Vec::new();
+    for (norm, index_mode) in candidates {
+        if !is_scoped_candidate(req, &norm) {
+            continue;
+        }
+        guard_candidate_path(
+            &req.worktree,
+            &norm,
+            index_mode.as_deref(),
+            &req.path_policy,
+        )?;
+        match fs::symlink_metadata(req.worktree.join(&norm)) {
+            Ok(meta) if !meta.is_dir() => to_stage.push(norm),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if index_mode.is_some() {
+                    to_remove.push(norm);
+                }
+            }
+            Err(err) => {
+                return Err(drift_err(format!(
+                    "failed inspecting scoped path '{norm}': {err}"
+                )))
+            }
+        }
+    }
+    Ok((to_stage, to_remove))
+}
+
+fn recover_or_reject_drifted_head(
+    req: &ScopedCommitReq,
+    actual_head: CommitOid,
+    expected_tree: TreeOid,
+    claim_trailer: &str,
+) -> Result<ScopedCommitResp, AcddError> {
+    if let Ok((head_tree, head_parent)) =
+        commit_tree_and_single_parent(&req.worktree, actual_head.as_str())
+    {
+        if head_tree == expected_tree
+            && head_parent == req.base_head
+            && commit_has_exact_trailer(&req.worktree, actual_head.as_str(), claim_trailer)?
+        {
+            let changed =
+                diff_tree_paths(&req.worktree, req.base_head.as_str(), actual_head.as_str())?;
+            sync_default_index_paths(&req.worktree, actual_head.as_str(), &changed)?;
+            return Ok(ScopedCommitResp {
+                committed_oid: Some(actual_head),
+                committed_tree: expected_tree,
+                recovered_idempotently: true,
+            });
+        }
+    }
+    Err(drift_err(format!(
+        "HEAD '{}' drifted from expected base_head '{}' without a matching Acdd-Claim commit",
+        actual_head, req.base_head
+    )))
 }
 
 fn is_scoped_candidate(req: &ScopedCommitReq, path: &str) -> bool {
@@ -349,13 +371,10 @@ fn verify_staged_scoped_tree(
             Some(index_info.as_bytes()),
         )?;
         if !out.status.success() {
-            return Err(AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!(
-                    "failed verifying staged scoped tree via update-index: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ),
-            ));
+            return Err(drift_err(format!(
+                "failed verifying staged scoped tree via update-index: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
         }
     }
     let staged_scoped_tree = scoped_idx.write_tree()?;
@@ -379,12 +398,8 @@ pub fn commit_paths_onto_head(
     message: &str,
 ) -> Result<Option<CommitOid>, AcddError> {
     let rels: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let clean = acdd_core::git::git_paths_clean_against_head(worktree, &rels).map_err(|err| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!("failed inspecting {paths:?} status: {err:#}"),
-        )
-    })?;
+    let clean = acdd_core::git::git_paths_clean_against_head(worktree, &rels)
+        .map_err(|err| drift_err(format!("failed inspecting {paths:?} status: {err:#}")))?;
     if clean {
         return Ok(None);
     }
@@ -399,28 +414,21 @@ pub fn commit_paths_onto_head(
 
 /// Write `archive_relpath` (confined + atomic), optionally commit, or idempotently recover after crash.
 pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp, AcddError> {
-    let Some(norm_spec) = normalize_rel_path(&req.spec_relpath) else {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid spec relative path '{}'", req.spec_relpath),
-        ));
-    };
-    let Some(norm_archive) = normalize_rel_path(&req.archive_relpath) else {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid archive relative path '{}'", req.archive_relpath),
-        ));
-    };
+    let norm_spec = normalize_rel_path(&req.spec_relpath)
+        .ok_or_else(|| schema_err(format!("invalid spec relative path '{}'", req.spec_relpath)))?;
+    let norm_archive = normalize_rel_path(&req.archive_relpath).ok_or_else(|| {
+        schema_err(format!(
+            "invalid archive relative path '{}'",
+            req.archive_relpath
+        ))
+    })?;
 
     let expected_digest = sha256_hex(req.rendered_archive_markdown.as_bytes());
     if expected_digest != req.rendered_archive_digest {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "rendered_archive_digest mismatch: expected '{expected_digest}', got '{}'",
-                req.rendered_archive_digest
-            ),
-        ));
+        return Err(schema_err(format!(
+            "rendered_archive_digest mismatch: expected '{expected_digest}', got '{}'",
+            req.rendered_archive_digest
+        )));
     }
 
     let rewritten = prepare_archive_link_rewrites(
@@ -438,158 +446,184 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
         req.node_id,
         req.claim_revision
     );
-    let archive_abs = checked_child(&req.worktree, Path::new(&norm_archive)).map_err(|err| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!("archive path '{norm_archive}' failed confinement check: {err}"),
-        )
+    let archive_abs = checked_child(&req.worktree, Path::new(&norm_archive)).map_err(|e| {
+        drift_err(format!(
+            "archive path '{norm_archive}' failed confinement check: {e}"
+        ))
     })?;
 
-    let will_commit = req.should_commit;
-    let existing_claim = if will_commit {
-        find_claim_commit_in_range(&req.worktree, req.run_base_head.as_ref(), &claim_trailer)?
+    if let Some(recovered) = try_recover_archive_commit(
+        req,
+        &norm_spec,
+        &norm_archive,
+        &archive_abs,
+        &final_archive_md,
+        &final_archive_digest,
+        &claim_trailer,
+    )? {
+        return Ok(recovered);
+    }
+
+    if req.should_commit {
+        ensure_branch_writable(&req.worktree, req.allow_main)?;
+    }
+
+    let archive_existed_before = fs::symlink_metadata(&archive_abs).is_ok();
+    let archive_tracked_before =
+        req.should_commit && blob_oid_at(&req.worktree, "HEAD", &norm_archive)?.is_some();
+
+    atomic_write(&archive_abs, final_archive_md.as_bytes(), false)
+        .map_err(|e| drift_err(format!("failed writing archive '{norm_archive}': {e}")))?;
+    for doc in &rewritten.updated_docs {
+        let abs = checked_child(&req.worktree, Path::new(&doc.relpath))
+            .map_err(|e| drift_err(format!("doc '{}' confinement: {e}", doc.relpath)))?;
+        atomic_write(&abs, doc.updated.as_bytes(), false)
+            .map_err(|e| drift_err(format!("failed writing doc '{}': {e}", doc.relpath)))?;
+    }
+    acdd_core::platform::failpoint::hit("archive_after_write");
+
+    let committed_oid = if req.should_commit {
+        Some(commit_archive_writes(
+            req,
+            &norm_spec,
+            &norm_archive,
+            &rewritten.updated_docs,
+            &claim_trailer,
+            archive_existed_before,
+            archive_tracked_before,
+        )?)
     } else {
         None
     };
-    if let Some(existing_oid) = existing_claim {
-        let archive_on_disk = archive_abs.is_file();
-        if archive_on_disk
-            || blob_oid_at(&req.worktree, existing_oid.as_str(), &norm_archive)?.is_some()
-        {
-            if !archive_on_disk {
-                atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(|err| {
-                    AcddError::new(
-                        ErrorCode::ExternalGitDrift,
-                        format!("failed re-materializing '{norm_archive}' on retry: {err}"),
-                    )
-                })?;
-            }
-            remove_confined_file(&req.worktree, &norm_spec)?;
-            if existing_oid == current_head_commit(&req.worktree)? {
-                let changed = diff_tree_paths(
-                    &req.worktree,
-                    &format!("{existing_oid}^1"),
-                    existing_oid.as_str(),
-                )
-                .unwrap_or_default();
-                sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed)?;
-            }
-            return Ok(ArchiveCommitResp {
-                archive_path: norm_archive,
-                archive_digest: final_archive_digest,
-                committed_oid: Some(existing_oid),
-                recovered_idempotently: true,
-            });
+
+    Ok(ArchiveCommitResp {
+        archive_path: norm_archive,
+        archive_digest: final_archive_digest,
+        committed_oid,
+        recovered_idempotently: false,
+    })
+}
+
+fn try_recover_archive_commit(
+    req: &ArchiveCommitReq,
+    norm_spec: &str,
+    norm_archive: &str,
+    archive_abs: &Path,
+    final_archive_md: &str,
+    final_archive_digest: &str,
+    claim_trailer: &str,
+) -> Result<Option<ArchiveCommitResp>, AcddError> {
+    if !req.should_commit {
+        if !matches!(fs::symlink_metadata(archive_abs), Ok(m) if m.is_file()) {
+            return Ok(None);
         }
-    }
-    if !will_commit && matches!(fs::symlink_metadata(&archive_abs), Ok(m) if m.is_file()) {
         let mut opts = OpenOptions::new();
         opts.read(true);
-        let on_disk_digest = open_confined(&req.worktree, Path::new(&norm_archive), &mut opts)
+        let on_disk_digest = open_confined(&req.worktree, Path::new(norm_archive), &mut opts)
             .ok()
             .and_then(|mut file| {
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes).ok()?;
                 Some(sha256_hex(&bytes))
             });
-        if on_disk_digest.as_deref() == Some(final_archive_digest.as_str()) {
-            return Ok(ArchiveCommitResp {
-                archive_path: norm_archive,
-                archive_digest: final_archive_digest,
+        return Ok(
+            (on_disk_digest.as_deref() == Some(final_archive_digest)).then(|| ArchiveCommitResp {
+                archive_path: norm_archive.to_owned(),
+                archive_digest: final_archive_digest.to_owned(),
                 committed_oid: None,
                 recovered_idempotently: true,
-            });
-        }
+            }),
+        );
     }
-
-    if will_commit {
-        ensure_branch_writable(&req.worktree, req.allow_main)?;
+    let Some(existing_oid) =
+        find_claim_commit_in_range(&req.worktree, req.run_base_head.as_ref(), claim_trailer)?
+    else {
+        return Ok(None);
+    };
+    let archive_on_disk = archive_abs.is_file();
+    if !archive_on_disk
+        && blob_oid_at(&req.worktree, existing_oid.as_str(), norm_archive)?.is_none()
+    {
+        return Ok(None);
     }
-
-    let archive_existed_before = fs::symlink_metadata(&archive_abs).is_ok();
-    let archive_tracked_before =
-        will_commit && blob_oid_at(&req.worktree, "HEAD", &norm_archive)?.is_some();
-
-    atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(|e| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!("failed writing archive '{norm_archive}': {e}"),
+    if !archive_on_disk {
+        atomic_write(archive_abs, final_archive_md.as_bytes(), false).map_err(|e| {
+            drift_err(format!(
+                "failed re-materializing '{norm_archive}' on retry: {e}"
+            ))
+        })?;
+    }
+    remove_confined_file(&req.worktree, norm_spec)?;
+    if existing_oid == current_head_commit(&req.worktree)? {
+        let changed = diff_tree_paths(
+            &req.worktree,
+            &format!("{existing_oid}^1"),
+            existing_oid.as_str(),
         )
-    })?;
-    for doc in &rewritten.updated_docs {
-        let abs = checked_child(&req.worktree, Path::new(&doc.relpath)).map_err(|e| {
-            AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!("doc '{}' confinement: {e}", doc.relpath),
-            )
-        })?;
-        atomic_write(&abs, doc.updated.as_bytes(), false).map_err(|e| {
-            AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!("failed writing doc '{}': {e}", doc.relpath),
-            )
-        })?;
+        .unwrap_or_default();
+        sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed)?;
     }
-    acdd_core::platform::failpoint::hit("archive_after_write");
+    Ok(Some(ArchiveCommitResp {
+        archive_path: norm_archive.to_owned(),
+        archive_digest: final_archive_digest.to_owned(),
+        committed_oid: Some(existing_oid),
+        recovered_idempotently: true,
+    }))
+}
 
-    if will_commit {
-        let rollback_writes = || {
-            if !archive_existed_before && !archive_tracked_before {
+fn commit_archive_writes(
+    req: &ArchiveCommitReq,
+    norm_spec: &str,
+    norm_archive: &str,
+    updated_docs: &[RewrittenDoc],
+    claim_trailer: &str,
+    archive_existed_before: bool,
+    archive_tracked_before: bool,
+) -> Result<CommitOid, AcddError> {
+    let rollback_writes = || {
+        if !archive_existed_before && !archive_tracked_before {
+            #[expect(clippy::let_underscore_must_use, reason = "error-path rollback")]
+            let _ = remove_confined_file(&req.worktree, norm_archive);
+        }
+        for doc in updated_docs {
+            if let Ok(abs) = checked_child(&req.worktree, Path::new(&doc.relpath)) {
                 #[expect(clippy::let_underscore_must_use, reason = "error-path rollback")]
-                let _ = remove_confined_file(&req.worktree, &norm_archive);
+                let _ = atomic_write(&abs, doc.original.as_bytes(), false);
             }
-            for doc in &rewritten.updated_docs {
-                if let Ok(abs) = checked_child(&req.worktree, Path::new(&doc.relpath)) {
-                    #[expect(clippy::let_underscore_must_use, reason = "error-path rollback")]
-                    let _ = atomic_write(&abs, doc.original.as_bytes(), false);
-                }
-            }
-        };
-        let mut stage_list = vec![norm_archive.clone()];
-        stage_list.extend(rewritten.updated_docs.iter().map(|d| d.relpath.clone()));
-        let base_head = current_head_commit(&req.worktree)?;
-        let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
-        if let Err(err) = (|| -> Result<TreeOid, AcddError> {
-            temp_index.read_tree(base_head.as_str())?;
-            temp_index.update_paths(&["add", "-f", "--"], &stage_list)?;
-            temp_index.remove_paths(std::slice::from_ref(&norm_spec))?;
-            temp_index.write_tree()
-        })() {
+        }
+    };
+    let mut stage_list = vec![norm_archive.to_owned()];
+    stage_list.extend(updated_docs.iter().map(|d| d.relpath.clone()));
+    let base_head = current_head_commit(&req.worktree)?;
+    let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
+    if let Err(err) = (|| -> Result<TreeOid, AcddError> {
+        temp_index.read_tree(base_head.as_str())?;
+        temp_index.update_paths(&["add", "-f", "--"], &stage_list)?;
+        temp_index.remove_paths(&[norm_spec.to_owned()])?;
+        temp_index.write_tree()
+    })() {
+        rollback_writes();
+        return Err(err);
+    }
+    let expected_tree = temp_index.write_tree()?;
+    let full_msg = format_message_with_trailer(&req.commit_message, claim_trailer);
+    let committed_oid = match commit_temp_index(
+        &req.worktree,
+        temp_index,
+        idx_dir,
+        &base_head,
+        &expected_tree,
+        &full_msg,
+    ) {
+        Ok(oid) => oid,
+        Err(err) => {
             rollback_writes();
             return Err(err);
         }
-        let expected_tree = temp_index.write_tree()?;
-        let full_msg = format_message_with_trailer(&req.commit_message, &claim_trailer);
-        let committed_oid = match commit_temp_index(
-            &req.worktree,
-            temp_index,
-            idx_dir,
-            &base_head,
-            &expected_tree,
-            &full_msg,
-        ) {
-            Ok(oid) => oid,
-            Err(err) => {
-                rollback_writes();
-                return Err(err);
-            }
-        };
-        acdd_core::platform::failpoint::hit("archive_after_commit");
-        remove_confined_file(&req.worktree, &norm_spec)?;
-        return Ok(ArchiveCommitResp {
-            archive_path: norm_archive,
-            archive_digest: final_archive_digest,
-            committed_oid: Some(committed_oid),
-            recovered_idempotently: false,
-        });
-    }
-
-    Ok(ArchiveCommitResp {
-        archive_path: norm_archive,
-        archive_digest: final_archive_digest,
-        committed_oid: None,
-        recovered_idempotently: false,
-    })
+    };
+    acdd_core::platform::failpoint::hit("archive_after_commit");
+    remove_confined_file(&req.worktree, norm_spec)?;
+    Ok(committed_oid)
 }
 
 fn ensure_branch_writable(worktree: &Path, allow_main: bool) -> Result<(), AcddError> {
@@ -631,13 +665,10 @@ fn commit_temp_index(
         Some(commit_message.as_bytes()),
     )?;
     if !out.status.success() {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "git commit-tree failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        ));
+        return Err(drift_err(format!(
+            "git commit-tree failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     let new_head = CommitOid::new(String::from_utf8_lossy(&out.stdout).trim())?;
     run_git_checked(
@@ -667,10 +698,9 @@ fn commit_tree_and_single_parent(
     )?;
     let fields: Vec<&str> = parents_line.split_whitespace().collect();
     if fields.len() != 2 {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!("commit '{commit_oid}' does not have exactly one parent"),
-        ));
+        return Err(drift_err(format!(
+            "commit '{commit_oid}' does not have exactly one parent"
+        )));
     }
     Ok((
         commit_tree(worktree, commit_oid)?,
@@ -770,6 +800,50 @@ fn prepare_archive_link_rewrites(
         (new_path != path_part).then_some(new_path)
     });
 
+    let candidate_docs =
+        collect_archive_candidate_docs(worktree, spec_dir, norm_spec, norm_archive);
+
+    let mut updated_docs = Vec::new();
+    for doc_rel in candidate_docs {
+        let Ok(original) = acdd_core::fs::read_confined_utf8(worktree, Path::new(&doc_rel)) else {
+            continue;
+        };
+        let doc_dir = doc_rel.rfind('/').map_or("", |i| &doc_rel[..i]);
+        let updated = process_markdown_links(&original, |line_no, path_part| {
+            let rewritten = resolve_relative_path(doc_dir, path_part)
+                .filter(|r| r == norm_spec)
+                .map(|_| relative_path_between(doc_dir, norm_archive));
+            let effective = rewritten.as_deref().unwrap_or(path_part);
+            links.check(&doc_rel, line_no, doc_dir, effective, false, &mut errors);
+            rewritten
+        });
+        if updated != original {
+            updated_docs.push(RewrittenDoc {
+                relpath: doc_rel,
+                original,
+                updated,
+            });
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(drift_err(format!(
+            "post-archive docs check failed with broken relative links: {}",
+            errors.join("; ")
+        )));
+    }
+    Ok(PreparedArchiveRewrites {
+        archive_markdown,
+        updated_docs,
+    })
+}
+
+fn collect_archive_candidate_docs(
+    worktree: &Path,
+    spec_dir: &str,
+    norm_spec: &str,
+    norm_archive: &str,
+) -> Vec<String> {
     let mut candidate_docs = Vec::new();
     if fs::symlink_metadata(worktree.join("ROADMAP.md")).is_ok_and(|m| m.is_file()) {
         candidate_docs.push("ROADMAP.md".to_owned());
@@ -797,43 +871,7 @@ fn prepare_archive_link_rewrites(
         siblings.sort();
         candidate_docs.extend(siblings);
     }
-
-    let mut updated_docs = Vec::new();
-    for doc_rel in candidate_docs {
-        let Ok(original) = acdd_core::fs::read_confined_utf8(worktree, Path::new(&doc_rel)) else {
-            continue;
-        };
-        let doc_dir = doc_rel.rfind('/').map_or("", |i| &doc_rel[..i]);
-        let updated = process_markdown_links(&original, |line_no, path_part| {
-            let rewritten = resolve_relative_path(doc_dir, path_part)
-                .filter(|r| r == norm_spec)
-                .map(|_| relative_path_between(doc_dir, norm_archive));
-            let effective = rewritten.as_deref().unwrap_or(path_part);
-            links.check(&doc_rel, line_no, doc_dir, effective, false, &mut errors);
-            rewritten
-        });
-        if updated != original {
-            updated_docs.push(RewrittenDoc {
-                relpath: doc_rel,
-                original,
-                updated,
-            });
-        }
-    }
-
-    if !errors.is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "post-archive docs check failed with broken relative links: {}",
-                errors.join("; ")
-            ),
-        ));
-    }
-    Ok(PreparedArchiveRewrites {
-        archive_markdown,
-        updated_docs,
-    })
+    candidate_docs
 }
 
 fn relative_path_between(from_dir: &str, to_path: &str) -> String {

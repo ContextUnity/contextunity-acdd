@@ -88,46 +88,7 @@ pub(in crate::linker) fn compose<'a>(
         return;
     }
     for fact in flow.symbol_attachments() {
-        if !named_bindings::active(&fact.origin, &owner.path, dependencies) {
-            continue;
-        }
-        let source = operand(
-            owner,
-            &fact.source,
-            fact.position,
-            SymbolRole::Callable,
-            context,
-            nodes,
-        );
-        let target = operand(
-            owner,
-            &fact.target,
-            fact.position,
-            SymbolRole::Type,
-            context,
-            nodes,
-        );
-        let expression = match &fact.target {
-            SymbolOperand::Name { expression } => expression.clone(),
-            _ => "configured attachment".into(),
-        };
-        let kind = match fact.relation {
-            crate::semantic::AttachmentRelation::UsesModel => {
-                crate::models::tags::EdgeKind::UsesModel
-            }
-            crate::semantic::AttachmentRelation::References => {
-                crate::models::tags::EdgeKind::References
-            }
-        };
-        match (source, target) {
-            (Ok(Some(source)), target) => {
-                emit(graph, source, target, kind, fact.position.line, expression);
-            }
-            (Err(()), _) | (_, Err(())) => {
-                emit(graph, owner, Err(()), kind, fact.position.line, expression);
-            }
-            _ => emit(graph, owner, Ok(None), kind, fact.position.line, expression),
-        }
+        compose_symbol_attachment(graph, owner, fact, context, nodes, dependencies);
     }
     for fact in flow.named_bindings() {
         if !matches!(fact.role, NamedBindingRole::Reference)
@@ -154,13 +115,12 @@ pub(in crate::linker) fn compose<'a>(
         );
     }
     for fact in flow.endpoint_requests() {
-        if !named_bindings::active(&fact.origin, &owner.path, dependencies) {
-            continue;
-        }
-        if matches!(
-            (&fact.url, &fact.method),
-            (StaticString::Literal { .. }, StaticString::Literal { .. })
-        ) {
+        if !named_bindings::active(&fact.origin, &owner.path, dependencies)
+            || matches!(
+                (&fact.url, &fact.method),
+                (StaticString::Literal { .. }, StaticString::Literal { .. })
+            )
+        {
             // Known requests use the ordinary indexed request/route composer.
             continue;
         }
@@ -176,5 +136,53 @@ pub(in crate::linker) fn compose<'a>(
             fact.position.line,
             expression,
         );
+    }
+}
+
+fn compose_symbol_attachment<'a>(
+    graph: &mut CompactGraph,
+    owner: &'a Node,
+    fact: &crate::semantic::SymbolAttachmentFact,
+    context: &semantic_context::Context<'a>,
+    nodes: &HashMap<crate::interner::SymbolId, &'a Node>,
+    dependencies: &DependencyRegistry,
+) {
+    if !named_bindings::active(&fact.origin, &owner.path, dependencies) {
+        return;
+    }
+    let source = operand(
+        owner,
+        &fact.source,
+        fact.position,
+        SymbolRole::Callable,
+        context,
+        nodes,
+    );
+    let target = operand(
+        owner,
+        &fact.target,
+        fact.position,
+        SymbolRole::Type,
+        context,
+        nodes,
+    );
+    let expression = match &fact.target {
+        SymbolOperand::Name { expression } => expression.clone(),
+        _ => "configured attachment".into(),
+    };
+    let kind = match fact.relation {
+        crate::semantic::AttachmentRelation::UsesModel => crate::models::tags::EdgeKind::UsesModel,
+        crate::semantic::AttachmentRelation::References => {
+            crate::models::tags::EdgeKind::References
+        }
+    };
+    match (source, target) {
+        (Ok(Some(source)), target) => {
+            emit(graph, source, target, kind, fact.position.line, expression);
+        }
+        (Err(()), _) | (_, Err(())) => {
+            emit(graph, owner, Err(()), kind, fact.position.line, expression);
+        }
+        _ => emit(graph, owner, Ok(None), kind, fact.position.line, expression),
     }
 }

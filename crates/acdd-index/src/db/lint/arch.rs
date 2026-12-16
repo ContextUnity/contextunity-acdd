@@ -517,6 +517,25 @@ pub(super) fn check_external_rule_violation(
     })
 }
 
+fn interface_allowed_for_dependency(
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    allow_only: bool,
+    from_sel: &ZoneSelector,
+    to_sel: &ZoneSelector,
+    src_path: &str,
+    iface: &IndexedNode,
+) -> bool {
+    let iface_lang = index.file_language(&iface.path);
+    if allow_only {
+        iface.path == src_path
+            || selector_matches_node(from_sel, iface, &arch.zones, iface_lang)
+            || selector_matches_node(to_sel, iface, &arch.zones, iface_lang)
+    } else {
+        !selector_matches_node(to_sel, iface, &arch.zones, iface_lang)
+    }
+}
+
 fn eval_dependency_rule(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
@@ -533,14 +552,9 @@ fn eval_dependency_rule(
     if check_internal {
         for (edge, src, dst) in iter_rule_edges(index, spec, true) {
             if is_permitted_interface_dispatch(dispatch_idx, spec, edge, dst, |iface| {
-                let iface_lang = index.file_language(&iface.path);
-                if allow_only {
-                    iface.path == src.path
-                        || selector_matches_node(from_sel, iface, &arch.zones, iface_lang)
-                        || selector_matches_node(to_sel, iface, &arch.zones, iface_lang)
-                } else {
-                    !selector_matches_node(to_sel, iface, &arch.zones, iface_lang)
-                }
+                interface_allowed_for_dependency(
+                    index, arch, allow_only, from_sel, to_sel, &src.path, iface,
+                )
             }) {
                 continue;
             }
@@ -558,13 +572,12 @@ fn eval_dependency_rule(
         }
     }
 
-    if !to_sel.external_symbols.is_empty() {
-        for ext in iter_rule_externals(index, arch, spec, Some(from_sel)) {
-            if let Some((msg, display)) =
-                check_external_rule_violation(spec, allow_only, false, ext)
-            {
-                push_ext_violation(violations, loaded, ext, msg, display);
-            }
+    if to_sel.external_symbols.is_empty() {
+        return;
+    }
+    for ext in iter_rule_externals(index, arch, spec, Some(from_sel)) {
+        if let Some((msg, display)) = check_external_rule_violation(spec, allow_only, false, ext) {
+            push_ext_violation(violations, loaded, ext, msg, display);
         }
     }
 }
@@ -647,13 +660,33 @@ fn zone_bucket(
         .map(|(_, name)| name.clone())
 }
 
-fn eval_forbid_cycles(
+fn cycle_bucket_for_path(
+    path: &str,
+    zone_list: &[String],
+    zones: &BTreeMap<String, Vec<String>>,
+    file_level: bool,
+    depth: usize,
+) -> Option<String> {
+    if !zone_list.is_empty() {
+        zone_bucket(path, zone_list, zones)
+    } else if file_level {
+        Some(path.to_owned())
+    } else {
+        Some(dir_bucket(path, depth))
+    }
+}
+
+type CycleGraphData = (
+    Vec<String>,
+    DiGraphMap<usize, ()>,
+    HashMap<(usize, usize), (String, usize, bool)>,
+);
+
+fn build_cycle_graph(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
-    loaded: &LoadedRule,
-    violations: &mut Vec<LintViolation>,
-) {
-    let spec = &loaded.spec;
+    spec: &ArchRuleSpec,
+) -> CycleGraphData {
     let zone_list: Vec<String> = if !spec.zones.is_empty() {
         spec.zones.clone()
     } else if spec.depth.is_none() && spec.from.is_none() && !arch.zones.is_empty() {
@@ -661,46 +694,36 @@ fn eval_forbid_cycles(
     } else {
         Vec::new()
     };
-    let use_zones = !zone_list.is_empty();
-    let file_level = !use_zones && spec.depth.is_none();
+    let file_level = zone_list.is_empty() && spec.depth.is_none();
     let depth = spec.depth.unwrap_or(2);
-    let bucket_of = |path: &str| -> Option<String> {
-        if use_zones {
-            zone_bucket(path, &zone_list, &arch.zones)
-        } else if file_level {
-            Some(path.to_owned())
-        } else {
-            Some(dir_bucket(path, depth))
-        }
-    };
     let mut buckets: Vec<String> = Vec::new();
     let mut bucket_ids: HashMap<String, usize> = HashMap::new();
-    let mut intern_bucket = |name: String| -> usize {
-        if let Some(&id) = bucket_ids.get(&name) {
-            return id;
-        }
-        let id = buckets.len();
-        buckets.push(name.clone());
-        bucket_ids.insert(name, id);
-        id
-    };
     let mut graph = DiGraphMap::<usize, ()>::new();
     let mut sample_edges: HashMap<(usize, usize), (String, usize, bool)> = HashMap::new();
 
     for (edge, src, dst) in iter_rule_edges(index, spec, false) {
-        if let Some(from_sel) = &spec.from {
-            if !selector_matches_node(from_sel, src, &arch.zones, index.file_language(&src.path)) {
-                continue;
-            }
+        if spec.from.as_ref().is_some_and(|from_sel| {
+            !selector_matches_node(from_sel, src, &arch.zones, index.file_language(&src.path))
+        }) {
+            continue;
         }
-        let (Some(src_b), Some(dst_b)) = (bucket_of(&src.path), bucket_of(&dst.path)) else {
+        let (Some(src_b), Some(dst_b)) = (
+            cycle_bucket_for_path(&src.path, &zone_list, &arch.zones, file_level, depth),
+            cycle_bucket_for_path(&dst.path, &zone_list, &arch.zones, file_level, depth),
+        ) else {
             continue;
         };
         if src_b == dst_b {
             continue;
         }
-        let u = intern_bucket(src_b);
-        let v = intern_bucket(dst_b);
+        let u = *bucket_ids.entry(src_b.clone()).or_insert_with(|| {
+            buckets.push(src_b);
+            buckets.len() - 1
+        });
+        let v = *bucket_ids.entry(dst_b.clone()).or_insert_with(|| {
+            buckets.push(dst_b);
+            buckets.len() - 1
+        });
         graph.add_edge(u, v, ());
         let edge_in_scope = index.scope.in_scope(&edge.path)
             || index.scope.in_scope(&src.path)
@@ -716,26 +739,43 @@ fn eval_forbid_cycles(
             })
             .or_insert_with(|| (edge.path.clone(), edge.line, edge_in_scope));
     }
+    (buckets, graph, sample_edges)
+}
+
+fn best_scc_cycle_location(
+    scc_set: &HashSet<usize>,
+    sample_edges: &HashMap<(usize, usize), (String, usize, bool)>,
+) -> Option<(String, usize)> {
+    let mut best_loc: Option<(String, usize)> = None;
+    let mut any_in_scope = false;
+    for (&(u, v), (path, line, in_scope)) in sample_edges {
+        if !scc_set.contains(&u) || !scc_set.contains(&v) {
+            continue;
+        }
+        any_in_scope |= *in_scope;
+        if best_loc
+            .as_ref()
+            .is_none_or(|(bp, bl)| (path.as_str(), *line) < (bp.as_str(), *bl))
+        {
+            best_loc = Some((path.clone(), *line));
+        }
+    }
+    best_loc.filter(|_| any_in_scope)
+}
+
+fn eval_forbid_cycles(
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    loaded: &LoadedRule,
+    violations: &mut Vec<LintViolation>,
+) {
+    let (buckets, graph, sample_edges) = build_cycle_graph(index, arch, &loaded.spec);
 
     for scc in kosaraju_cycle_sccs(&graph) {
         let scc_set: HashSet<usize> = scc.iter().copied().collect();
         let mut names: Vec<&str> = scc.iter().map(|&id| buckets[id].as_str()).collect();
         names.sort_unstable();
-        let mut best_loc: Option<(String, usize)> = None;
-        let mut any_in_scope = false;
-        for (&(u, v), (path, line, in_scope)) in &sample_edges {
-            if scc_set.contains(&u) && scc_set.contains(&v) {
-                any_in_scope |= *in_scope;
-                if best_loc
-                    .as_ref()
-                    .is_none_or(|(bp, bl)| (path.as_str(), *line) < (bp.as_str(), *bl))
-                {
-                    best_loc = Some((path.clone(), *line));
-                }
-            }
-        }
-        // Sampled in-scope cycle edges always set `best_loc`.
-        let Some((path, line)) = best_loc.filter(|_| any_in_scope) else {
+        let Some((path, line)) = best_scc_cycle_location(&scc_set, &sample_edges) else {
             continue;
         };
         let msg = format!(
@@ -791,20 +831,18 @@ fn eval_boundary_entry(
     }
 }
 
-fn eval_must_implement(
-    index: &LintIndexData,
-    arch: &ArchitectureConfig,
-    loaded: &LoadedRule,
-    violations: &mut Vec<LintViolation>,
-) {
-    let spec = &loaded.spec;
-    let (Some(from_sel), Some(to_sel)) = (&spec.from, &spec.to) else {
-        return;
-    };
+type MustImplementIndex<'a> = (
+    HashMap<i64, Vec<&'a IndexedEdge>>,
+    HashSet<(&'a str, i64)>,
+    HashMap<&'a str, Vec<&'a IndexedNode>>,
+);
+
+fn build_must_implement_index<'a>(
+    index: &'a LintIndexData,
+    spec: &ArchRuleSpec,
+) -> MustImplementIndex<'a> {
     let nodes = index.nodes.as_ref().expect("nodes loaded");
     let edges = index.edges.as_deref().expect("edges loaded");
-
-    // Precompute type -> satisfied via direct edge or Rust `impl` node
     let mut direct_edges_by_src: HashMap<i64, Vec<&IndexedEdge>> = HashMap::new();
     let mut path_refs_to_target: HashSet<(&str, i64)> = HashSet::new();
     for edge in edges {
@@ -818,8 +856,6 @@ fn eval_must_implement(
             path_refs_to_target.insert((edge.path.as_str(), edge.dst_hash));
         }
     }
-
-    // Index Rust `impl Trait for Type` nodes by clean receiver name (supporting cross-file impls)
     let mut impl_nodes_by_receiver: HashMap<&str, Vec<&IndexedNode>> = HashMap::new();
     for node in nodes.values() {
         if node.kind == "impl" {
@@ -831,42 +867,71 @@ fn eval_must_implement(
             }
         }
     }
+    (
+        direct_edges_by_src,
+        path_refs_to_target,
+        impl_nodes_by_receiver,
+    )
+}
 
-    let edge_satisfies_to = |src_hash: i64| -> bool {
-        let Some(out_edges) = direct_edges_by_src.get(&src_hash) else {
-            return false;
-        };
+fn edge_satisfies_selector(
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    direct_edges_by_src: &HashMap<i64, Vec<&IndexedEdge>>,
+    to_sel: &ZoneSelector,
+    src_hash: i64,
+) -> bool {
+    let nodes = index.nodes.as_ref().expect("nodes loaded");
+    direct_edges_by_src.get(&src_hash).is_some_and(|out_edges| {
         out_edges.iter().any(|edge| {
             nodes.get(&edge.dst_hash).is_some_and(|dst| {
                 selector_matches_node(to_sel, dst, &arch.zones, index.file_language(&dst.path))
             })
         })
-    };
+    })
+}
 
-    let impl_node_satisfies_to = |impl_node: &IndexedNode| -> bool {
-        if edge_satisfies_to(impl_node.hash) {
-            return true;
-        }
-        if let Some(trait_name) = impl_node.impl_trait.as_deref() {
-            let clean = trait_name.split('<').next().unwrap_or(trait_name).trim();
-            let sym_ok = !to_sel.has_path_scope()
-                && !to_sel.has_node_fact_predicates()
-                && !direct_edges_by_src.contains_key(&impl_node.hash)
-                && to_sel
-                    .symbols
-                    .iter()
-                    .any(|s| clean == s || clean.ends_with(&format!("::{s}")));
-            if sym_ok
-                || to_sel
-                    .external_symbols
-                    .iter()
-                    .any(|pre| external_symbol_matches_prefix(clean, pre))
-            {
-                return true;
-            }
-        }
-        false
+fn impl_node_satisfies_selector(
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    direct_edges_by_src: &HashMap<i64, Vec<&IndexedEdge>>,
+    to_sel: &ZoneSelector,
+    impl_node: &IndexedNode,
+) -> bool {
+    if edge_satisfies_selector(index, arch, direct_edges_by_src, to_sel, impl_node.hash) {
+        return true;
+    }
+    let Some(trait_name) = impl_node.impl_trait.as_deref() else {
+        return false;
     };
+    let clean = trait_name.split('<').next().unwrap_or(trait_name).trim();
+    let sym_ok = !to_sel.has_path_scope()
+        && !to_sel.has_node_fact_predicates()
+        && !direct_edges_by_src.contains_key(&impl_node.hash)
+        && to_sel
+            .symbols
+            .iter()
+            .any(|s| clean == s || clean.ends_with(&format!("::{s}")));
+    sym_ok
+        || to_sel
+            .external_symbols
+            .iter()
+            .any(|pre| external_symbol_matches_prefix(clean, pre))
+}
+
+fn eval_must_implement(
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    loaded: &LoadedRule,
+    violations: &mut Vec<LintViolation>,
+) {
+    let spec = &loaded.spec;
+    let (Some(from_sel), Some(to_sel)) = (&spec.from, &spec.to) else {
+        return;
+    };
+    let nodes = index.nodes.as_ref().expect("nodes loaded");
+    let (direct_edges_by_src, path_refs_to_target, impl_nodes_by_receiver) =
+        build_must_implement_index(index, spec);
 
     let mut candidates: Vec<&IndexedNode> = nodes
         .values()
@@ -890,17 +955,24 @@ fn eval_must_implement(
 
     for ty in candidates {
         let unique_name = name_counts.get(ty.name.as_str()).copied().unwrap_or(0) <= 1;
-        let satisfied_internal = edge_satisfies_to(ty.hash)
-            || impl_nodes_by_receiver
-                .get(ty.name.as_str())
-                .is_some_and(|impls| {
-                    impls.iter().any(|im| {
-                        (im.path == ty.path
-                            || path_refs_to_target.contains(&(im.path.as_str(), ty.hash))
-                            || unique_name)
-                            && impl_node_satisfies_to(im)
-                    })
-                });
+        let satisfied_internal =
+            edge_satisfies_selector(index, arch, &direct_edges_by_src, to_sel, ty.hash)
+                || impl_nodes_by_receiver
+                    .get(ty.name.as_str())
+                    .is_some_and(|impls| {
+                        impls.iter().any(|im| {
+                            (im.path == ty.path
+                                || path_refs_to_target.contains(&(im.path.as_str(), ty.hash))
+                                || unique_name)
+                                && impl_node_satisfies_selector(
+                                    index,
+                                    arch,
+                                    &direct_edges_by_src,
+                                    to_sel,
+                                    im,
+                                )
+                        })
+                    });
         if !satisfied_internal {
             let expected: Vec<String> = to_sel
                 .symbols

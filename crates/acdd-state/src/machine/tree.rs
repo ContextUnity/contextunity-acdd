@@ -581,6 +581,49 @@ pub(crate) fn find_next_linear_sibling<'a>(
     .flatten()
 }
 
+fn resolve_enclosing_swarm_gate_def<'a>(
+    snapshot: &RunGraphSnapshot,
+    profile: &'a MachineProfileInput,
+    node: &GateNodeRecord,
+    gates: &[GateId],
+) -> Option<&'a MachineGateDef> {
+    let swarm_container = find_shard_root(snapshot, node)?
+        .parent_id
+        .as_deref()
+        .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))?;
+    let container_def = resolve_gate_def_in_snapshot(snapshot, profile, swarm_container).ok()?;
+    let sw = container_def.swarm.as_ref()?;
+    if sw.gates.is_empty() && gates.len() == 1 && gates[0] == container_def.id {
+        return Some(container_def);
+    }
+    find_root_gate_def(&sw.gates, gates)
+}
+
+fn resolve_task_gate_def_in_snapshot<'a>(
+    snapshot: &RunGraphSnapshot,
+    profile: &'a MachineProfileInput,
+    node: &GateNodeRecord,
+    gates: &[GateId],
+) -> Result<&'a MachineGateDef, AcddError> {
+    if let Some(found) = resolve_enclosing_swarm_gate_def(snapshot, profile, node, gates) {
+        return Ok(found);
+    }
+    let mut matches = Vec::new();
+    collect_swarm_path_matches(&profile.gates, gates, &mut matches);
+    match matches.as_slice() {
+        [only] => Ok(only),
+        found => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{} shard gate definitions for '{}' in profile '{}'",
+                if found.is_empty() { "no" } else { "ambiguous" },
+                node.node_id,
+                profile.profile_id
+            ),
+        )),
+    }
+}
+
 /// Resolve the `MachineGateDef` corresponding to `node` using `snapshot` `parent_id` links
 /// for arbitrarily nested root, shard, and nested `swarm:` trees.
 pub fn resolve_gate_def_in_snapshot<'a>(
@@ -615,37 +658,7 @@ pub fn resolve_gate_def_in_snapshot<'a>(
             })
         }
         Ok(NodeCursor::Task { gates, .. }) => {
-            if let Some(swarm_container) = find_shard_root(snapshot, node)
-                .and_then(|sr| sr.parent_id.as_deref())
-                .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
-            {
-                if let Ok(container_def) =
-                    resolve_gate_def_in_snapshot(snapshot, profile, swarm_container)
-                {
-                    if let Some(ref sw) = container_def.swarm {
-                        if sw.gates.is_empty() && gates.len() == 1 && gates[0] == container_def.id {
-                            return Ok(container_def);
-                        }
-                        if let Some(found) = find_root_gate_def(&sw.gates, &gates) {
-                            return Ok(found);
-                        }
-                    }
-                }
-            }
-            let mut matches = Vec::new();
-            collect_swarm_path_matches(&profile.gates, &gates, &mut matches);
-            match matches.as_slice() {
-                [only] => Ok(only),
-                found => Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "{} shard gate definitions for '{}' in profile '{}'",
-                        if found.is_empty() { "no" } else { "ambiguous" },
-                        node.node_id,
-                        profile.profile_id
-                    ),
-                )),
-            }
+            resolve_task_gate_def_in_snapshot(snapshot, profile, node, &gates)
         }
         Err(err) => Err(err.into()),
     }

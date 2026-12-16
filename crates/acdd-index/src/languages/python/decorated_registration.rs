@@ -52,6 +52,39 @@ fn literal_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     (!inner.contains('\\') && !inner.is_empty()).then_some(inner)
 }
 
+fn decorator_name_argument<'a>(
+    arguments: Option<tree_sitter::Node<'_>>,
+    source: &'a str,
+    name_keyword: &str,
+) -> (Option<&'a str>, &'static str) {
+    let mut name = None;
+    let mut name_status = "default";
+    let Some(arguments) = arguments else {
+        return (name, name_status);
+    };
+    let mut cursor = arguments.walk();
+    for argument in arguments.named_children(&mut cursor) {
+        if argument.kind() != "keyword_argument" {
+            name_status = "dynamic";
+            continue;
+        }
+        if argument
+            .child_by_field_name("name")
+            .is_some_and(|node| text(node, source) == name_keyword)
+        {
+            name = argument
+                .child_by_field_name("value")
+                .and_then(|node| literal_name(node, source));
+            name_status = if name.is_some() {
+                "explicit"
+            } else {
+                "dynamic"
+            };
+        }
+    }
+    (name, name_status)
+}
+
 fn extract_decorator_candidate(
     ctx: &SyntaxContext<'_, '_>,
     rule: &crate::languages::manifests::syntax::SyntaxRule,
@@ -89,30 +122,7 @@ fn extract_decorator_candidate(
     {
         return None;
     }
-    let mut name = None;
-    let mut name_status = "default";
-    if let Some(arguments) = arguments {
-        let mut cursor = arguments.walk();
-        for argument in arguments.named_children(&mut cursor) {
-            if argument.kind() != "keyword_argument" {
-                name_status = "dynamic";
-                continue;
-            }
-            if argument
-                .child_by_field_name("name")
-                .is_some_and(|node| text(node, ctx.source) == name_keyword)
-            {
-                name = argument
-                    .child_by_field_name("value")
-                    .and_then(|node| literal_name(node, ctx.source));
-                name_status = if name.is_some() {
-                    "explicit"
-                } else {
-                    "dynamic"
-                };
-            }
-        }
-    }
+    let (name, name_status) = decorator_name_argument(arguments, ctx.source, name_keyword);
     Some(json!({
         "pack": rule.pack,
         "rule": rule.id,
@@ -353,6 +363,108 @@ pub(super) fn registrations(facts: &mut Facts) {
     syntax_operations::with_syntax_rules(|rules| registrations_with_rules(facts, rules));
 }
 
+fn register_decorated_candidate(
+    facts: &mut Facts,
+    module: &Node,
+    function: &Node,
+    candidate: &serde_json::Value,
+    rules: &[SyntaxRule],
+    seen_ids: &mut std::collections::HashSet<String>,
+) {
+    let Some(rule) = rules.iter().find(|rule| {
+        candidate["pack"].as_str() == Some(rule.pack.as_str())
+            && candidate["rule"].as_str() == Some(rule.id.as_str())
+    }) else {
+        return;
+    };
+    let SyntaxOperation::DecoratedRegistration {
+        modules,
+        constructor,
+        provider,
+        imported_decorator,
+        category,
+        ..
+    } = &rule.operation
+    else {
+        return;
+    };
+    let (Some(receiver), Some(line)) = (candidate["receiver"].as_str(), candidate["line"].as_u64())
+    else {
+        return;
+    };
+    let line = json_usize(line);
+    let confirmed = if *imported_decorator {
+        candidate["callee"].as_str().is_some_and(|callee| {
+            imported_constructor(facts, &module.id, callee, line, modules, constructor)
+        })
+    } else {
+        confirmed_instance(facts, module, receiver, line, modules, constructor)
+    };
+    if !confirmed {
+        return;
+    }
+    let registration_kind = match category {
+        RegistrationCategory::Tool => "tool_registration",
+        RegistrationCategory::CliCommand => "cli_command_registration",
+        RegistrationCategory::EventHandler => "event_handler_registration",
+    };
+    let name_status = candidate["name_status"].as_str().unwrap_or("dynamic");
+    let advertised_name = match name_status {
+        "explicit" => candidate["name"].as_str(),
+        "default" => Some(function.name.as_str()),
+        _ => None,
+    };
+    let name = advertised_name
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("tool@{line}"));
+    let id_prefix = if registration_kind == "tool_registration" {
+        "tool-registration"
+    } else {
+        registration_kind
+    };
+    let id =
+        crate::models::NodeId::new(id_prefix, &function.path, line, &function.name).to_string();
+    let Some(registration_kind_tag) = crate::models::tags::NodeKind::parse(registration_kind)
+    else {
+        return;
+    };
+    if !seen_ids.insert(id.clone()) {
+        return;
+    }
+    facts.push_deferred_node(Node {
+        native_semantic: None,
+        id: id.clone(),
+        kind: registration_kind_tag,
+        name: name.clone(),
+        qualname: format!("{}.tool.{name}", module.qualname),
+        path: function.path.clone(),
+        line,
+        end_line: line,
+        is_test: function.is_test,
+        language: crate::models::tags::LanguageId::Python,
+        generated: false,
+        details: json!({"framework":provider,"pack":rule.pack,"rule":rule.id,"receiver":receiver,"advertised_name":advertised_name,"name_status":name_status,"handler":function.id,"value_flow":crate::semantic::ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(crate::semantic::ExtractionRuleOrigin { pack: rule.pack.clone(), rule: rule.id.clone() })], ..Default::default() })), ..Default::default() }}),
+    });
+    facts.push_edge(Edge {
+        src: module.id.clone(),
+        dst: id.clone(),
+        kind: "contains".into(),
+        path: function.path.clone(),
+        line,
+        evidence: "configured registration decorator".into(),
+        confidence: "exact".into(),
+    });
+    facts.push_edge(Edge {
+        src: id,
+        dst: function.id.clone(),
+        kind: "handles".into(),
+        path: function.path.clone(),
+        line,
+        evidence: "decorated function".into(),
+        confidence: "exact".into(),
+    });
+}
+
 fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
     let Some(module) = facts
         .nodes
@@ -387,95 +499,14 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
             continue;
         };
         for candidate in candidates {
-            let Some(rule) = rules.iter().find(|rule| {
-                candidate["pack"].as_str() == Some(rule.pack.as_str())
-                    && candidate["rule"].as_str() == Some(rule.id.as_str())
-            }) else {
-                continue;
-            };
-            let SyntaxOperation::DecoratedRegistration {
-                modules,
-                constructor,
-                provider,
-                imported_decorator,
-                category,
-                ..
-            } = &rule.operation
-            else {
-                continue;
-            };
-            let (Some(receiver), Some(line)) =
-                (candidate["receiver"].as_str(), candidate["line"].as_u64())
-            else {
-                continue;
-            };
-            let line = json_usize(line);
-            let confirmed = if *imported_decorator {
-                candidate["callee"].as_str().is_some_and(|callee| {
-                    imported_constructor(facts, &module.id, callee, line, modules, constructor)
-                })
-            } else {
-                confirmed_instance(facts, &module, receiver, line, modules, constructor)
-            };
-            if !confirmed {
-                continue;
-            }
-            let registration_kind = match category {
-                RegistrationCategory::Tool => "tool_registration",
-                RegistrationCategory::CliCommand => "cli_command_registration",
-                RegistrationCategory::EventHandler => "event_handler_registration",
-            };
-            let name_status = candidate["name_status"].as_str().unwrap_or("dynamic");
-            let advertised_name = if name_status == "explicit" {
-                candidate["name"].as_str()
-            } else if name_status == "default" {
-                Some(function.name.as_str())
-            } else {
-                None
-            };
-            let name = advertised_name
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("tool@{line}"));
-            let id_prefix = if registration_kind == "tool_registration" {
-                "tool-registration"
-            } else {
-                registration_kind
-            };
-            let id = crate::models::NodeId::new(id_prefix, &function.path, line, &function.name)
-                .to_string();
-            let Some(registration_kind_tag) =
-                crate::models::tags::NodeKind::parse(registration_kind)
-            else {
-                continue;
-            };
-            if !seen_ids.insert(id.clone()) {
-                continue;
-            }
-            facts.push_deferred_node(Node {
-    native_semantic: None,
-                id: id.clone(), kind: registration_kind_tag, name: name.clone(),
-                qualname: format!("{}.tool.{name}", module.qualname), path: function.path.clone(),
-                line, end_line: line, is_test: function.is_test, language: crate::models::tags::LanguageId::Python, generated: false,
-                details: json!({"framework":provider,"pack":rule.pack,"rule":rule.id,"receiver":receiver,"advertised_name":advertised_name,"name_status":name_status,"handler":function.id,"value_flow":crate::semantic::ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(crate::semantic::ExtractionRuleOrigin { pack: rule.pack.clone(), rule: rule.id.clone() })], ..Default::default() })), ..Default::default() }}),
-            });
-            facts.push_edge(Edge {
-                src: module.id.clone(),
-                dst: id.clone(),
-                kind: "contains".into(),
-                path: function.path.clone(),
-                line,
-                evidence: "configured registration decorator".into(),
-                confidence: "exact".into(),
-            });
-            facts.push_edge(Edge {
-                src: id,
-                dst: function.id.clone(),
-                kind: "handles".into(),
-                path: function.path.clone(),
-                line,
-                evidence: "decorated function".into(),
-                confidence: "exact".into(),
-            });
+            register_decorated_candidate(
+                facts,
+                &module,
+                &function,
+                candidate,
+                rules,
+                &mut seen_ids,
+            );
         }
     }
 }

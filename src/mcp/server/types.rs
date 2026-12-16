@@ -216,62 +216,65 @@ impl ReadDedupCache {
     ) {
         self.prune(now);
         if result.get("batch").and_then(|v| v.as_array()).is_some() {
-            let orig_sections: Vec<String> = result
-                .as_object_mut()
-                .and_then(|o| o.remove("_sections"))
-                .and_then(|v| v.as_array().cloned())
-                .map(|arr| {
-                    arr.into_iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut all_unchanged = false;
-            let mut any_unchanged = false;
-            let mut sections = Vec::new();
-            if let Some(items) = result.get_mut("batch").and_then(|v| v.as_array_mut()) {
-                all_unchanged = !items.is_empty();
-                for (idx, item) in items.iter_mut().enumerate() {
-                    self.apply_item_at(key, item, now);
-                    let unchanged =
-                        item.get("dedup_unchanged").and_then(|v| v.as_bool()) == Some(true);
-                    if let Some(obj) = item.as_object_mut() {
-                        obj.remove("content");
-                    }
-                    any_unchanged |= unchanged;
-                    all_unchanged &= unchanged;
-                    let orig = orig_sections.get(idx).map(String::as_str).unwrap_or("");
-                    if unchanged {
-                        let p = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                        let short = format!("## {p}\n[unchanged <60s]");
-                        sections.push(if orig.is_empty() || short.len() < orig.len() {
-                            short
-                        } else {
-                            orig.to_owned()
-                        });
-                    } else if !orig.is_empty() {
-                        sections.push(orig.to_owned());
-                    }
-                }
-            }
-            if let Some(obj) = result.as_object_mut() {
-                obj.remove("_file_digest");
-                if all_unchanged {
-                    obj.insert("dedup_unchanged".into(), serde_json::json!(true));
-                    obj.insert("content".into(), serde_json::json!(UNCHANGED_NOTICE));
-                } else if any_unchanged {
-                    obj.insert(
-                        "content".into(),
-                        serde_json::json!(sections.join("\n\n---\n\n")),
-                    );
-                }
-            }
+            self.apply_batch_at(key, result, now);
             return;
         }
         if let Some(obj) = result.as_object_mut() {
             obj.remove("_sections");
         }
         self.apply_item_at(key, result, now);
+    }
+
+    fn apply_batch_at(&mut self, key: ReadKey<'_>, result: &mut serde_json::Value, now: Instant) {
+        let orig_sections: Vec<String> = result
+            .as_object_mut()
+            .and_then(|o| o.remove("_sections"))
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut all_unchanged = false;
+        let mut any_unchanged = false;
+        let mut sections = Vec::new();
+        if let Some(items) = result.get_mut("batch").and_then(|v| v.as_array_mut()) {
+            all_unchanged = !items.is_empty();
+            for (idx, item) in items.iter_mut().enumerate() {
+                self.apply_item_at(key, item, now);
+                let unchanged = item.get("dedup_unchanged").and_then(|v| v.as_bool()) == Some(true);
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("content");
+                }
+                any_unchanged |= unchanged;
+                all_unchanged &= unchanged;
+                let orig = orig_sections.get(idx).map(String::as_str).unwrap_or("");
+                if unchanged {
+                    let p = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    let short = format!("## {p}\n[unchanged <60s]");
+                    sections.push(if orig.is_empty() || short.len() < orig.len() {
+                        short
+                    } else {
+                        orig.to_owned()
+                    });
+                } else if !orig.is_empty() {
+                    sections.push(orig.to_owned());
+                }
+            }
+        }
+        if let Some(obj) = result.as_object_mut() {
+            obj.remove("_file_digest");
+            if all_unchanged {
+                obj.insert("dedup_unchanged".into(), serde_json::json!(true));
+                obj.insert("content".into(), serde_json::json!(UNCHANGED_NOTICE));
+            } else if any_unchanged {
+                obj.insert(
+                    "content".into(),
+                    serde_json::json!(sections.join("\n\n---\n\n")),
+                );
+            }
+        }
     }
 
     fn apply_item_at(&mut self, key: ReadKey<'_>, result: &mut serde_json::Value, now: Instant) {

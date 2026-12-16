@@ -8,7 +8,6 @@ use acdd_core::git::ensure_git_repo;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::{BudgetFactsReq, DomainContextReq};
 use acdd_state::usecases::submit::{compute_scoped_prod_net_loc, git_diff_z, parse_numstat};
-use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,13 +30,13 @@ pub(super) fn display_git_path(raw: &[u8]) -> String {
 }
 
 impl CodeDomainProvider {
-    pub(super) fn provide_review_signals(&self, req: &DomainContextReq) -> Result<Value> {
+    pub(super) fn provide_review_signals(&self, req: &DomainContextReq) -> Value {
         let is_zero = |t: &TreeOid| t.as_str().bytes().all(|b| b == b'0');
         let (Some(cand), Some(base)) = (
             req.candidate_tree.as_ref().filter(|t| !is_zero(t)),
             req.baseline_ref.as_deref(),
         ) else {
-            return Ok(empty_env());
+            return empty_env();
         };
         let (alt, policy) = (req.candidate_object_dir.as_deref(), &req.path_policy);
         let wt = if alt.is_some() && !req.worktree.exists() {
@@ -46,7 +45,7 @@ impl CodeDomainProvider {
             &req.worktree
         };
         if ensure_git_repo(wt).is_err() {
-            return Ok(empty_env());
+            return empty_env();
         }
         let mut trees: Vec<_> = req
             .rejected_claim_trees
@@ -80,16 +79,16 @@ impl CodeDomainProvider {
             let Ok(loc) =
                 compute_scoped_prod_net_loc(wt, prev, to, &req.admitted_scope, policy, facts, alt)
             else {
-                return Ok(empty_env());
+                return empty_env();
             };
             deltas.push(json!({ "round": idx + 1, "net_loc": loc }));
             prev = to.as_str();
         }
-        let mut deltas_om = deltas.len().saturating_sub(MAX_SIGNAL_ITEMS);
+        let deltas_om = deltas.len().saturating_sub(MAX_SIGNAL_ITEMS);
         deltas.drain(..deltas_om);
 
         let Ok(ns) = git_diff_z(wt, "--name-status", base, cand.as_str(), alt) else {
-            return Ok(empty_env());
+            return empty_env();
         };
         let (mut test_entries, mut foreign_set) = (Vec::new(), BTreeSet::new());
         let mut fields = ns.split(|&b| b == 0).filter(|s| !s.is_empty());
@@ -114,8 +113,8 @@ impl CodeDomainProvider {
                 }
             }
         }
-        let mut foreign_om = foreign_set.len().saturating_sub(MAX_SIGNAL_ITEMS);
-        let mut foreign: Vec<_> = foreign_set
+        let foreign_om = foreign_set.len().saturating_sub(MAX_SIGNAL_ITEMS);
+        let foreign: Vec<_> = foreign_set
             .into_iter()
             .take(MAX_SIGNAL_ITEMS)
             .map(|(p, t)| json!({ "path": p, "task_ref": t }))
@@ -126,15 +125,15 @@ impl CodeDomainProvider {
         } else if let Ok(out) = git_diff_z(wt, "--numstat", base, cand.as_str(), alt) {
             out
         } else {
-            return Ok(empty_env());
+            return empty_env();
         };
         let clamp = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
         let map: BTreeMap<_, _> = parse_numstat(&numstat)
             .map(|(a, d, p)| (p, (clamp(a), clamp(d))))
             .collect();
         test_entries.sort_by(|a, b| a.1.cmp(&b.1));
-        let mut tests_om = test_entries.len().saturating_sub(MAX_SIGNAL_ITEMS);
-        let mut tests: Vec<_> = test_entries
+        let tests_om = test_entries.len().saturating_sub(MAX_SIGNAL_ITEMS);
+        let tests: Vec<_> = test_entries
             .into_iter()
             .take(MAX_SIGNAL_ITEMS)
             .map(|(raw, p)| {
@@ -143,36 +142,48 @@ impl CodeDomainProvider {
             })
             .collect();
 
-        loop {
-            let mut map = Map::new();
-            for (k, v, o) in [
-                ("round_deltas", &deltas, deltas_om),
-                ("modified_existing_tests", &tests, tests_om),
-                ("foreign_scope_writes", &foreign, foreign_om),
-            ] {
-                if !v.is_empty() {
-                    map.insert(k.to_owned(), Value::Array(v.clone()));
-                }
-                if o > 0 {
-                    map.insert(format!("{k}_omitted"), json!(o));
-                }
+        pack_review_signals_bounded(
+            (deltas, deltas_om),
+            (tests, tests_om),
+            (foreign, foreign_om),
+            req.max_bytes,
+        )
+    }
+}
+
+fn pack_review_signals_bounded(
+    (mut deltas, mut deltas_om): (Vec<Value>, usize),
+    (mut tests, mut tests_om): (Vec<Value>, usize),
+    (mut foreign, mut foreign_om): (Vec<Value>, usize),
+    max_bytes: usize,
+) -> Value {
+    loop {
+        let mut map = Map::new();
+        for (k, v, o) in [
+            ("round_deltas", &deltas, deltas_om),
+            ("modified_existing_tests", &tests, tests_om),
+            ("foreign_scope_writes", &foreign, foreign_om),
+        ] {
+            if !v.is_empty() {
+                map.insert(k.to_owned(), Value::Array(v.clone()));
             }
-            let val = Value::Object(map);
-            if estimate_json_bytes(&val) <= req.max_bytes {
-                return Ok(val);
+            if o > 0 {
+                map.insert(format!("{k}_omitted"), json!(o));
             }
-            if tests.pop().is_some() {
-                tests_om += 1;
-            } else if foreign.pop().is_some() {
-                foreign_om += 1;
-            } else if deltas.len() > 1 {
-                deltas.remove(0);
-                deltas_om += 1;
-            } else {
-                return Ok(
-                    json!({ "kind": "review_signals", "items": [], "total": 1, "truncated": true }),
-                );
-            }
+        }
+        let val = Value::Object(map);
+        if estimate_json_bytes(&val) <= max_bytes {
+            return val;
+        }
+        if tests.pop().is_some() {
+            tests_om += 1;
+        } else if foreign.pop().is_some() {
+            foreign_om += 1;
+        } else if deltas.len() > 1 {
+            deltas.remove(0);
+            deltas_om += 1;
+        } else {
+            return json!({ "kind": "review_signals", "items": [], "total": 1, "truncated": true });
         }
     }
 }

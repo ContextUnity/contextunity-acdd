@@ -163,67 +163,14 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
             }
         }
 
-        for load in &template_loads {
-            if let Some(rule) = template_rules.iter().find(|rule| {
-                matches!(
-                    &rule.operation,
-                    languages::manifests::syntax::SyntaxOperation::TemplateSymbols { libraries, .. }
-                        if libraries.iter().any(|library| library == &load.expression)
-                )
-            }) {
-                let label = rule
-                    .display
-                    .library
-                    .as_deref()
-                    .unwrap_or("builtin:configured_template");
-                graph.reference_coverage(
-                    path,
-                    load,
-                    "external",
-                    format!("{label}{} {}", rule.provenance(), load.expression).into(),
-                );
-                continue;
-            }
-            match html_templates.library(path, &load.expression, dependency_registry) {
-                html::templates::Match::Unique { module, origin, .. } => {
-                    let provenance = origin
-                        .as_ref()
-                        .map(|origin| RuleProvenance::of(origin).to_string())
-                        .unwrap_or_default();
-                    graph.push_edge(
-                        path,
-                        load.source.clone(),
-                        module.id.clone(),
-                        crate::models::tags::EdgeKind::Imports,
-                        load.line,
-                        format!(
-                            "template library {} from {}{provenance}",
-                            load.expression, module.path
-                        ),
-                    );
-                    graph.reference_coverage(
-                        path,
-                        load,
-                        "resolved",
-                        format!("template library: {}{provenance}", module.path).into(),
-                    );
-                }
-                outcome => graph.reference_coverage(
-                    path,
-                    load,
-                    if matches!(outcome, html::templates::Match::Ambiguous) {
-                        "ambiguous"
-                    } else {
-                        "unresolved"
-                    },
-                    format!(
-                        "template library {} has no unique registered provider",
-                        load.expression
-                    )
-                    .into(),
-                ),
-            }
-        }
+        emit_template_load_edges(
+            html_templates,
+            path,
+            &template_loads,
+            &template_rules,
+            dependency_registry,
+            graph,
+        );
         Some(Box::new(html::TemplateReferenceState {
             templates: html_templates,
             scripts: &self.scripts,
@@ -231,5 +178,76 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
             registry_rules: template_registry_rules,
             rules: template_rules,
         }))
+    }
+}
+
+fn emit_template_load_edges(
+    html_templates: &html::templates::TemplateRegistry<'_>,
+    path: &str,
+    template_loads: &[&crate::models::Reference],
+    template_rules: &[&languages::manifests::syntax::SyntaxRule],
+    dependency_registry: &languages::dependency_registry::DependencyRegistry,
+    graph: &mut crate::models::compact_graph::CompactGraph,
+) {
+    for load in template_loads {
+        if let Some(rule) = template_rules.iter().find(|rule| {
+            matches!(
+                &rule.operation,
+                languages::manifests::syntax::SyntaxOperation::TemplateSymbols { libraries, .. }
+                    if libraries.iter().any(|library| library == &load.expression)
+            )
+        }) {
+            let label = rule
+                .display
+                .library
+                .as_deref()
+                .unwrap_or("builtin:configured_template");
+            graph.reference_coverage(
+                path,
+                load,
+                "external",
+                format!("{label}{} {}", rule.provenance(), load.expression).into(),
+            );
+            continue;
+        }
+        match html_templates.library(path, &load.expression, dependency_registry) {
+            html::templates::Match::Unique { module, origin, .. } => {
+                let provenance = origin
+                    .as_ref()
+                    .map(|origin| RuleProvenance::of(origin).to_string())
+                    .unwrap_or_default();
+                graph.push_edge(
+                    path,
+                    load.source.clone(),
+                    module.id.clone(),
+                    crate::models::tags::EdgeKind::Imports,
+                    load.line,
+                    format!(
+                        "template library {} from {}{provenance}",
+                        load.expression, module.path
+                    ),
+                );
+                graph.reference_coverage(
+                    path,
+                    load,
+                    "resolved",
+                    format!("template library: {}{provenance}", module.path).into(),
+                );
+            }
+            outcome => graph.reference_coverage(
+                path,
+                load,
+                if matches!(outcome, html::templates::Match::Ambiguous) {
+                    "ambiguous"
+                } else {
+                    "unresolved"
+                },
+                format!(
+                    "template library {} has no unique registered provider",
+                    load.expression
+                )
+                .into(),
+            ),
+        }
     }
 }

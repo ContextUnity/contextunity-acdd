@@ -74,9 +74,80 @@ fn normalize_rust_mod_decl_qualname(qualname: &str, path: &str) -> Option<String
         .map(|(head, tail)| format!("{head}.{tail}"))
 }
 
+fn record_node_row_indexes(
+    node: &DeadTailsNode,
+    raw_cfg_test_decls: &mut Vec<(String, String)>,
+    non_test_mod_decls: &mut HashSet<String>,
+    node_names: &mut HashSet<String>,
+    module_names: &mut HashSet<String>,
+) {
+    if node.kind == "module_declaration" {
+        if node.flags.has_cfg_test {
+            raw_cfg_test_decls.push((node.qualname.clone(), node.path.clone()));
+        } else {
+            non_test_mod_decls.insert(node.qualname.clone());
+            if let Some(norm) = normalize_rust_mod_decl_qualname(&node.qualname, &node.path) {
+                non_test_mod_decls.insert(norm);
+            }
+        }
+    }
+    if !matches!(
+        NodeKind::parse(&node.kind),
+        Some(
+            NodeKind::Document
+                | NodeKind::Invariant
+                | NodeKind::Field
+                | NodeKind::Variable
+                | NodeKind::Table
+                | NodeKind::Component
+        )
+    ) {
+        node_names.insert(node.name.clone());
+    }
+    if node.kind == "module_declaration"
+        || matches!(
+            NodeKind::parse(&node.kind),
+            Some(NodeKind::Module | NodeKind::Namespace)
+        )
+    {
+        if let Some(tail) = node.qualname.rsplit('.').next().filter(|t| !t.is_empty()) {
+            module_names.insert(tail.to_owned());
+        }
+    }
+}
+
+fn mark_cfg_test_module_nodes(
+    raw_cfg_test_decls: Vec<(String, String)>,
+    non_test_mod_decls: &HashSet<String>,
+    nodes: &mut HashMap<i64, DeadTailsNode>,
+) {
+    let mut cfg_test_mods: HashSet<String> = HashSet::new();
+    for (qn, path) in raw_cfg_test_decls {
+        let norm = normalize_rust_mod_decl_qualname(&qn, &path);
+        if non_test_mod_decls.contains(&qn)
+            || norm
+                .as_deref()
+                .is_some_and(|n| non_test_mod_decls.contains(n))
+        {
+            continue;
+        }
+        cfg_test_mods.insert(qn);
+        if let Some(n) = norm {
+            cfg_test_mods.insert(n);
+        }
+    }
+    if cfg_test_mods.is_empty() {
+        return;
+    }
+    for node in nodes.values_mut() {
+        if !node.is_test_ctx && is_under_cfg_test_module(&node.qualname, &cfg_test_mods) {
+            node.is_test_ctx = true;
+        }
+    }
+}
+
 fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
     let mut nodes: HashMap<i64, DeadTailsNode> = HashMap::new();
-    let mut cfg_test_mods: HashSet<String> = HashSet::new();
     let mut non_test_mod_decls: HashSet<String> = HashSet::new();
     let mut raw_cfg_test_decls: Vec<(String, String)> = Vec::new();
     let mut node_names: HashSet<String> = HashSet::new();
@@ -105,43 +176,6 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let details_raw: String = row.get(11)?;
 
         let flags = NodeDetailFlags::from_json(&details_raw);
-
-        if kind == "module_declaration" {
-            if flags.has_cfg_test {
-                raw_cfg_test_decls.push((qualname.clone(), path.clone()));
-            } else {
-                non_test_mod_decls.insert(qualname.clone());
-                if let Some(norm) = normalize_rust_mod_decl_qualname(&qualname, &path) {
-                    non_test_mod_decls.insert(norm);
-                }
-            }
-        }
-        if !matches!(
-            NodeKind::parse(&kind),
-            Some(
-                NodeKind::Document
-                    | NodeKind::Invariant
-                    | NodeKind::Field
-                    | NodeKind::Variable
-                    | NodeKind::Table
-                    | NodeKind::Component
-            )
-        ) {
-            node_names.insert(name.clone());
-        }
-        if kind == "module_declaration"
-            || matches!(
-                NodeKind::parse(&kind),
-                Some(NodeKind::Module | NodeKind::Namespace)
-            )
-        {
-            if let Some(tail) = qualname.rsplit('.').next() {
-                if !tail.is_empty() {
-                    module_names.insert(tail.to_owned());
-                }
-            }
-        }
-
         let is_test_ctx = base_test
             || flags.has_cfg_test
             || qualname.contains(".tests.")
@@ -149,50 +183,33 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let (bases_raw, exports_raw) =
             DependencyRegistry::parse_node_bases_and_exports(&details_raw);
 
-        nodes.insert(
+        let node = DeadTailsNode {
             hash,
-            DeadTailsNode {
-                hash,
-                id,
-                kind,
-                name,
-                qualname,
-                path,
-                line,
-                end_line,
-                is_test_ctx,
-                generated,
-                language,
-                flags,
-                bases_raw,
-                exports_raw,
-            },
+            id,
+            kind,
+            name,
+            qualname,
+            path,
+            line,
+            end_line,
+            is_test_ctx,
+            generated,
+            language,
+            flags,
+            bases_raw,
+            exports_raw,
+        };
+        record_node_row_indexes(
+            &node,
+            &mut raw_cfg_test_decls,
+            &mut non_test_mod_decls,
+            &mut node_names,
+            &mut module_names,
         );
+        nodes.insert(hash, node);
     }
 
-    for (qn, path) in raw_cfg_test_decls {
-        let norm = normalize_rust_mod_decl_qualname(&qn, &path);
-        if non_test_mod_decls.contains(&qn)
-            || norm
-                .as_deref()
-                .is_some_and(|n| non_test_mod_decls.contains(n))
-        {
-            continue;
-        }
-        cfg_test_mods.insert(qn);
-        if let Some(n) = norm {
-            cfg_test_mods.insert(n);
-        }
-    }
-
-    if !cfg_test_mods.is_empty() {
-        for node in nodes.values_mut() {
-            if !node.is_test_ctx && is_under_cfg_test_module(&node.qualname, &cfg_test_mods) {
-                node.is_test_ctx = true;
-            }
-        }
-    }
-
+    mark_cfg_test_module_nodes(raw_cfg_test_decls, &non_test_mod_decls, &mut nodes);
     Ok(LoadedNodes {
         nodes,
         node_names,
@@ -369,103 +386,120 @@ fn seed_planned_seams(
     Ok(())
 }
 
-pub(super) fn load_dead_tails_graph(
-    conn: &Connection,
-    workspace_root: Option<&Path>,
-) -> Result<DeadTailsGraph> {
-    let dep_registry = workspace_root
-        .map(|root| DependencyRegistry::collect(Some(root)))
-        .unwrap_or_else(DependencyRegistry::bundled_framework_rules);
-    let subclass_entrypoints = dep_registry.dead_tails_manifest_rules("");
-    let LoadedNodes {
-        nodes,
-        node_names,
-        module_names,
-    } = load_dead_tails_nodes(conn)?;
+#[derive(Default)]
+struct LoadedDeadTailsEdges {
+    fwd_set: HashMap<i64, HashSet<i64>>,
+    contains_children: HashMap<i64, Vec<i64>>,
+    inherit_edges: Vec<(i64, i64)>,
+    doc_edges: Vec<(i64, i64)>,
+    trait_members: HashSet<i64>,
+    implements_connected: HashSet<i64>,
+    non_test_ref_targets: HashSet<i64>,
+    non_callable_prod_targets: HashSet<i64>,
+}
 
-    let mut fwd_set: HashMap<i64, HashSet<i64>> = HashMap::new();
-    let mut contains_children: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut inherit_edges: Vec<(i64, i64)> = Vec::new();
-    let mut doc_edges: Vec<(i64, i64)> = Vec::new();
-    let mut trait_members: HashSet<i64> = HashSet::new();
-    let mut implements_connected: HashSet<i64> = HashSet::new();
-    let mut non_test_ref_targets: HashSet<i64> = HashSet::new();
-    let mut non_callable_prod_targets: HashSet<i64> = HashSet::new();
+fn record_call_or_ref_edge(
+    edge_kind: EdgeKind,
+    src: i64,
+    dst: i64,
+    prod_src: Option<&DeadTailsNode>,
+    edges: &mut LoadedDeadTailsEdges,
+) {
+    if edge_kind == EdgeKind::References && prod_src.is_some() {
+        edges.non_test_ref_targets.insert(dst);
+    }
+    if prod_src.is_some_and(|n| !is_callable_kind(&n.kind) || n.generated) {
+        edges.non_callable_prod_targets.insert(dst);
+    }
+    edges.fwd_set.entry(src).or_default().insert(dst);
+}
 
-    {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT src_hash, kind, dst_hash
-             FROM edges
-             WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', 'exports')",
-            calls = EdgeKind::Calls.as_str(),
-            refs = EdgeKind::References.as_str(),
-            possible = EdgeKind::PossibleCalls.as_str(),
-            impls = EdgeKind::Implements.as_str(),
-            inherits = EdgeKind::Inherits.as_str(),
-            bases = EdgeKind::Bases.as_str(),
-            contains = EdgeKind::Contains.as_str(),
-            handles = EdgeKind::Handles.as_str(),
-            ref_doc = EdgeKind::ReferencesDoc.as_str(),
-            docs = EdgeKind::Documents.as_str(),
-            gov = EdgeKind::Governs.as_str(),
-        ))?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let src: i64 = row.get(0)?;
-            let kind_str: String = row.get(1)?;
-            let dst: i64 = row.get(2)?;
-            let src_node = nodes.get(&src);
-            let prod_src = src_node.filter(|n| !n.is_test_ctx);
-            let known_other_dst = src != dst && nodes.contains_key(&dst);
-            if kind_str == "exports" {
-                if known_other_dst && prod_src.is_some() {
-                    non_callable_prod_targets.insert(dst);
-                }
-                continue;
+fn record_dead_tails_edge(
+    nodes: &HashMap<i64, DeadTailsNode>,
+    src: i64,
+    kind_str: &str,
+    dst: i64,
+    edges: &mut LoadedDeadTailsEdges,
+) {
+    let src_node = nodes.get(&src);
+    let prod_src = src_node.filter(|n| !n.is_test_ctx);
+    let known_other_dst = src != dst && nodes.contains_key(&dst);
+    if kind_str == "exports" {
+        if known_other_dst && prod_src.is_some() {
+            edges.non_callable_prod_targets.insert(dst);
+        }
+        return;
+    }
+    match EdgeKind::parse(kind_str) {
+        Some(EdgeKind::Contains) => {
+            if src_node.is_some_and(|p| {
+                p.kind == NodeKind::Trait.as_str()
+                    || (p.kind == NodeKind::Impl.as_str() && p.flags.has_impl_trait)
+            }) {
+                edges.trait_members.insert(dst);
             }
-            match EdgeKind::parse(&kind_str) {
-                Some(EdgeKind::Contains) => {
-                    if src_node.is_some_and(|p| {
-                        p.kind == NodeKind::Trait.as_str()
-                            || (p.kind == NodeKind::Impl.as_str() && p.flags.has_impl_trait)
-                    }) {
-                        trait_members.insert(dst);
-                    }
-                    if known_other_dst && src_node.is_some() {
-                        contains_children.entry(src).or_default().push(dst);
-                    }
-                }
-                Some(EdgeKind::Inherits | EdgeKind::Bases) => inherit_edges.push((src, dst)),
-                Some(EdgeKind::ReferencesDoc | EdgeKind::Documents | EdgeKind::Governs) => {
-                    doc_edges.push((src, dst));
-                }
-                Some(EdgeKind::Implements) => {
-                    inherit_edges.push((src, dst));
-                    implements_connected.insert(src);
-                    implements_connected.insert(dst);
-                }
-                Some(EdgeKind::Handles)
-                    if known_other_dst
-                        && prod_src.is_some_and(|n| is_registration_kind(&n.kind)) =>
-                {
-                    non_callable_prod_targets.insert(dst);
-                }
-                Some(
-                    edge_kind @ (EdgeKind::Calls | EdgeKind::References | EdgeKind::PossibleCalls),
-                ) if known_other_dst && src_node.is_some() => {
-                    if edge_kind == EdgeKind::References && prod_src.is_some() {
-                        non_test_ref_targets.insert(dst);
-                    }
-                    if prod_src.is_some_and(|n| !is_callable_kind(&n.kind) || n.generated) {
-                        non_callable_prod_targets.insert(dst);
-                    }
-                    fwd_set.entry(src).or_default().insert(dst);
-                }
-                _ => {}
+            if known_other_dst && src_node.is_some() {
+                edges.contains_children.entry(src).or_default().push(dst);
             }
         }
+        Some(EdgeKind::Inherits | EdgeKind::Bases) => edges.inherit_edges.push((src, dst)),
+        Some(EdgeKind::ReferencesDoc | EdgeKind::Documents | EdgeKind::Governs) => {
+            edges.doc_edges.push((src, dst));
+        }
+        Some(EdgeKind::Implements) => {
+            edges.inherit_edges.push((src, dst));
+            edges.implements_connected.insert(src);
+            edges.implements_connected.insert(dst);
+        }
+        Some(EdgeKind::Handles)
+            if known_other_dst && prod_src.is_some_and(|n| is_registration_kind(&n.kind)) =>
+        {
+            edges.non_callable_prod_targets.insert(dst);
+        }
+        Some(edge_kind @ (EdgeKind::Calls | EdgeKind::References | EdgeKind::PossibleCalls))
+            if known_other_dst && src_node.is_some() =>
+        {
+            record_call_or_ref_edge(edge_kind, src, dst, prod_src, edges);
+        }
+        _ => {}
     }
+}
 
+fn load_dead_tails_edges(
+    conn: &Connection,
+    nodes: &HashMap<i64, DeadTailsNode>,
+) -> Result<LoadedDeadTailsEdges> {
+    let mut edges = LoadedDeadTailsEdges::default();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT src_hash, kind, dst_hash
+         FROM edges
+         WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', 'exports')",
+        calls = EdgeKind::Calls.as_str(),
+        refs = EdgeKind::References.as_str(),
+        possible = EdgeKind::PossibleCalls.as_str(),
+        impls = EdgeKind::Implements.as_str(),
+        inherits = EdgeKind::Inherits.as_str(),
+        bases = EdgeKind::Bases.as_str(),
+        contains = EdgeKind::Contains.as_str(),
+        handles = EdgeKind::Handles.as_str(),
+        ref_doc = EdgeKind::ReferencesDoc.as_str(),
+        docs = EdgeKind::Documents.as_str(),
+        gov = EdgeKind::Governs.as_str(),
+    ))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let src: i64 = row.get(0)?;
+        let kind_str: String = row.get(1)?;
+        let dst: i64 = row.get(2)?;
+        record_dead_tails_edge(nodes, src, &kind_str, dst, &mut edges);
+    }
+    Ok(edges)
+}
+
+fn collect_candidates_and_initial_roots(
+    nodes: &HashMap<i64, DeadTailsNode>,
+    edges: &LoadedDeadTailsEdges,
+) -> (HashSet<i64>, HashSet<i64>) {
     let mut candidates = HashSet::new();
     let mut roots = HashSet::new();
     for node in nodes.values() {
@@ -483,37 +517,61 @@ pub(super) fn load_dead_tails_graph(
         if node.flags.has_entrypoint
             || is_main
             || node.flags.has_tool
-            || implements_connected.contains(&node.hash)
-            || trait_members.contains(&node.hash)
+            || edges.implements_connected.contains(&node.hash)
+            || edges.trait_members.contains(&node.hash)
             || node.flags.has_trait_default
-            || non_test_ref_targets.contains(&node.hash)
-            || non_callable_prod_targets.contains(&node.hash)
+            || edges.non_test_ref_targets.contains(&node.hash)
+            || edges.non_callable_prod_targets.contains(&node.hash)
         {
             roots.insert(node.hash);
         }
     }
+    (candidates, roots)
+}
 
-    seed_planned_seams(conn, &nodes, &doc_edges, &candidates, &mut roots)?;
+pub(super) fn load_dead_tails_graph(
+    conn: &Connection,
+    workspace_root: Option<&Path>,
+) -> Result<DeadTailsGraph> {
+    let dep_registry = workspace_root
+        .map(|root| DependencyRegistry::collect(Some(root)))
+        .unwrap_or_else(DependencyRegistry::bundled_framework_rules);
+    let subclass_entrypoints = dep_registry.dead_tails_manifest_rules("");
+    let LoadedNodes {
+        nodes,
+        node_names,
+        module_names,
+    } = load_dead_tails_nodes(conn)?;
+    let mut edges = load_dead_tails_edges(conn, &nodes)?;
+    let (candidates, mut roots) = collect_candidates_and_initial_roots(&nodes, &edges);
+
+    seed_planned_seams(conn, &nodes, &edges.doc_edges, &candidates, &mut roots)?;
     seed_subclass_entrypoints(
         &nodes,
-        &contains_children,
-        &inherit_edges,
+        &edges.contains_children,
+        &edges.inherit_edges,
         &subclass_entrypoints,
         &candidates,
         &mut roots,
     );
     seed_manifest_entrypoints(&nodes, &dep_registry, &candidates, &mut roots);
 
-    propagate_nested_contains(&nodes, &contains_children, &candidates, &mut fwd_set);
+    propagate_nested_contains(
+        &nodes,
+        &edges.contains_children,
+        &candidates,
+        &mut edges.fwd_set,
+    );
     wire_indexed_callbacks_and_unresolved_receivers(
         conn,
         &nodes,
         &candidates,
-        &mut fwd_set,
+        &mut edges.fwd_set,
         &mut roots,
     )?;
 
-    let fwd = fwd_set
+    let fwd = edges
+        .fwd_set
         .into_iter()
         .map(|(k, v)| (k, v.into_iter().collect()))
         .collect();

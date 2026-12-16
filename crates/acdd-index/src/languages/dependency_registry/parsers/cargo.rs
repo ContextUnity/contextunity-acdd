@@ -17,104 +17,88 @@ impl ManifestParser for CargoParser {
             return parsed;
         };
 
-        let mut package_name = None::<String>;
-        let mut valid_package_name = false;
-        if let Some(pkg) = root.get("package").and_then(toml::Value::as_table) {
-            if let Some(name) = pkg.get("name").and_then(toml::Value::as_str) {
-                valid_package_name = !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'));
-                if valid_package_name {
-                    parsed.push_own_package(name);
-                    package_name = Some(name.to_owned());
-                }
-            }
-        }
-
-        let autolib = root
+        let package_name = root
             .get("package")
             .and_then(toml::Value::as_table)
-            .and_then(|pkg| pkg.get("autolib"));
-        let autolib_valid = match autolib {
-            None => true,
-            Some(val) => val.is_bool(),
-        };
-        let has_lib_table = root.get("lib").is_some_and(toml::Value::is_table);
-        let lib_table = root.get("lib").and_then(toml::Value::as_table);
-        let lib_name = lib_table.and_then(|lib| lib.get("name").and_then(toml::Value::as_str));
-        let invalid_lib_name = lib_table.is_some_and(|lib| {
-            lib.get("name").is_some_and(|val| {
-                val.as_str().is_none_or(|name| {
-                    name.is_empty()
-                        || !name
-                            .chars()
-                            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-                })
-            })
-        });
-        let lib_path = lib_table.and_then(|lib| lib.get("path").and_then(toml::Value::as_str));
-        let invalid_lib_path = lib_table.is_some_and(|lib| {
-            lib.get("path").is_some_and(|val| {
-                val.as_str()
-                    .is_none_or(|path| !matches!(path, "src/lib.rs" | "./src/lib.rs"))
-            })
-        });
-
-        let autolib_allows = match autolib.and_then(toml::Value::as_bool) {
-            None | Some(true) => true,
-            Some(false) => has_lib_table,
-        };
-        let base_valid = autolib_valid
-            && autolib_allows
-            && !invalid_lib_name
-            && !invalid_lib_path
-            && valid_package_name;
-        let resolved_crate = (base_valid
-            && lib_path.is_none_or(|path| matches!(path, "src/lib.rs" | "./src/lib.rs")))
-        .then(|| {
-            lib_name
-                .map(str::to_owned)
-                .or_else(|| package_name.clone())
-                .map(|name| name.replace('-', "_"))
-        })
-        .flatten();
-
-        let package_library = (base_valid && lib_path.is_none_or(|path| path == "src/lib.rs"))
-            .then(|| {
-                lib_name
-                    .map(str::to_owned)
-                    .or(package_name)
-                    .map(|name| name.replace('-', "_"))
-            })
-            .flatten();
-
-        parsed.set_rust_info(RustManifestInfo {
-            package_library,
-            root_crate: resolved_crate,
-        });
-
-        let mut deps = Vec::new();
-        collect_dep_sections(&root, &mut deps);
-        if let Some(workspace) = root.get("workspace").and_then(toml::Value::as_table) {
-            if let Some(ws_deps) = workspace
-                .get("dependencies")
-                .and_then(toml::Value::as_table)
-            {
-                deps.extend(ws_deps.keys().map(|name| name.replace('-', "_")));
-            }
+            .and_then(|pkg| pkg.get("name"))
+            .and_then(toml::Value::as_str)
+            .filter(|name| is_valid_cargo_ident(name));
+        if let Some(name) = package_name {
+            parsed.push_own_package(name);
         }
-        if let Some(targets) = root.get("target").and_then(toml::Value::as_table) {
-            for target_tbl in targets.values().filter_map(toml::Value::as_table) {
-                collect_dep_sections(target_tbl, &mut deps);
-            }
-        }
-        deps.retain(|name| !name.is_empty());
-        deps.sort_unstable();
-        deps.dedup();
-        parsed.extend_dependencies(deps);
+
+        parsed.set_rust_info(resolve_rust_manifest_info(&root, package_name));
+        parsed.extend_dependencies(collect_cargo_dependencies(&root));
         parsed
     }
+}
+
+fn is_valid_cargo_ident(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+}
+
+fn resolve_rust_manifest_info(root: &toml::Table, package_name: Option<&str>) -> RustManifestInfo {
+    let autolib = root
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .and_then(|pkg| pkg.get("autolib"));
+    let lib_table = root.get("lib").and_then(toml::Value::as_table);
+    let lib_name = lib_table.and_then(|lib| lib.get("name").and_then(toml::Value::as_str));
+    let lib_path = lib_table.and_then(|lib| lib.get("path").and_then(toml::Value::as_str));
+
+    let autolib_valid = autolib.is_none_or(toml::Value::is_bool);
+    let autolib_allows = autolib.and_then(toml::Value::as_bool) != Some(false)
+        || root.get("lib").is_some_and(toml::Value::is_table);
+    let lib_name_valid = lib_table
+        .and_then(|lib| lib.get("name"))
+        .is_none_or(|val| val.as_str().is_some_and(is_valid_cargo_ident));
+    let lib_path_valid = lib_table.and_then(|lib| lib.get("path")).is_none_or(|val| {
+        val.as_str()
+            .is_some_and(|p| matches!(p, "src/lib.rs" | "./src/lib.rs"))
+    });
+
+    let crate_ident = (autolib_valid
+        && autolib_allows
+        && lib_name_valid
+        && lib_path_valid
+        && package_name.is_some())
+    .then(|| lib_name.or(package_name).map(|name| name.replace('-', "_")))
+    .flatten();
+
+    let root_crate = crate_ident
+        .clone()
+        .filter(|_| lib_path.is_none_or(|path| matches!(path, "src/lib.rs" | "./src/lib.rs")));
+    let package_library = crate_ident.filter(|_| lib_path.is_none_or(|path| path == "src/lib.rs"));
+
+    RustManifestInfo {
+        package_library,
+        root_crate,
+    }
+}
+
+fn collect_cargo_dependencies(root: &toml::Table) -> Vec<String> {
+    let mut deps = Vec::new();
+    collect_dep_sections(root, &mut deps);
+    if let Some(ws_deps) = root
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|ws| ws.get("dependencies"))
+        .and_then(toml::Value::as_table)
+    {
+        deps.extend(ws_deps.keys().map(|name| name.replace('-', "_")));
+    }
+    if let Some(targets) = root.get("target").and_then(toml::Value::as_table) {
+        for target_tbl in targets.values().filter_map(toml::Value::as_table) {
+            collect_dep_sections(target_tbl, &mut deps);
+        }
+    }
+    deps.retain(|name| !name.is_empty());
+    deps.sort_unstable();
+    deps.dedup();
+    deps
 }
 
 fn collect_dep_sections(table: &toml::Table, out: &mut Vec<String>) {

@@ -66,69 +66,75 @@ impl JavascriptPackageRegistry {
         let (package_name, subpath) = split_javascript_package(module)?;
         let workspace = workspace_path(owner).0;
         let packages = self.packages.get(workspace)?.get(package_name)?;
-        let mut directory = owner
-            .rsplit_once('/')
-            .map_or("", |(directory, _)| directory);
-        let declaration = loop {
-            if let Some(patterns) = self.workspaces.get(directory) {
-                break Some((directory, patterns));
-            }
-            if directory.is_empty() || (!workspace.is_empty() && directory == workspace) {
-                break None;
-            }
-            directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
-        };
+        let declaration = self.workspace_declaration(owner, workspace);
         let mut resolved = None;
         for package in packages {
             if let Some((root, patterns)) = declaration {
-                let relative = if root.is_empty() {
-                    package.scope.as_str()
-                } else if let Some(relative) = package
-                    .scope
-                    .strip_prefix(root)
-                    .and_then(|rest| rest.strip_prefix('/'))
-                {
-                    relative
-                } else {
-                    continue;
-                };
-                let matches = |pattern: &str| {
-                    acdd_core::path_policy::normalize_rel_path(pattern)
-                        .is_some_and(|pattern| match_mapping(&pattern, relative).is_some())
-                };
-                let included = patterns
-                    .iter()
-                    .any(|pattern| !pattern.starts_with('!') && matches(pattern));
-                let excluded = patterns
-                    .iter()
-                    .any(|pattern| pattern.strip_prefix('!').is_some_and(matches));
-                if !included || excluded {
+                if !Self::workspace_includes_scope(root, patterns, &package.scope) {
                     continue;
                 }
             }
-            let Some(target) = javascript_export_target(&package.exports, &subpath) else {
+            let Some(target) = javascript_export_target(&package.exports, &subpath)
+                .filter(|target| target.starts_with("./"))
+            else {
                 continue;
             };
-            if !target.starts_with("./") {
-                continue;
-            }
-            let Some(path) = joined_scope(
-                &package.scope,
-                &target,
-                package
-                    .scope
-                    .split('/')
-                    .filter(|part| !part.is_empty())
-                    .count(),
-            ) else {
+            let depth = package
+                .scope
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .count();
+            let Some(path) = joined_scope(&package.scope, &target, depth) else {
                 continue;
             };
-            let namespace = javascript_namespace(&path);
-            if resolved.replace(namespace).is_some() {
+            if resolved.replace(javascript_namespace(&path)).is_some() {
                 return None;
             }
         }
         resolved.map(ImportPath::absolute)
+    }
+
+    fn workspace_declaration<'a>(
+        &'a self,
+        owner: &'a str,
+        workspace: &str,
+    ) -> Option<(&'a str, &'a [String])> {
+        let mut directory = owner
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory);
+        loop {
+            if let Some(patterns) = self.workspaces.get(directory) {
+                return Some((directory, patterns.as_slice()));
+            }
+            if directory.is_empty() || (!workspace.is_empty() && directory == workspace) {
+                return None;
+            }
+            directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+    }
+
+    fn workspace_includes_scope(root: &str, patterns: &[String], scope: &str) -> bool {
+        let relative = if root.is_empty() {
+            scope
+        } else if let Some(relative) = scope
+            .strip_prefix(root)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            relative
+        } else {
+            return false;
+        };
+        let matches = |pattern: &str| {
+            acdd_core::path_policy::normalize_rel_path(pattern)
+                .is_some_and(|pattern| match_mapping(&pattern, relative).is_some())
+        };
+        let included = patterns
+            .iter()
+            .any(|pattern| !pattern.starts_with('!') && matches(pattern));
+        let excluded = patterns
+            .iter()
+            .any(|pattern| pattern.strip_prefix('!').is_some_and(matches));
+        included && !excluded
     }
 }
 

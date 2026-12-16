@@ -265,6 +265,75 @@ fn parse_spec_inner(
             )
         })?;
 
+    validate_core_frontmatter(&fm, strict_dep_syntax)?;
+    let parsed_items = parse_step1_items(body, strict_dep_syntax)?;
+
+    // Step 2: Active SchemaDef validation (frontmatter fields, declared item types, item fields).
+    let resolved_schema = match schema_override {
+        Some(schema) => schema.clone(),
+        None if owning_col.is_none() && collections.is_empty() => match fm.spec.as_deref() {
+            Some(sel) => builtin_spec_schema(sel)
+                .unwrap_or_else(builtin_contract_schema)
+                .clone(),
+            None => builtin_contract_schema().clone(),
+        },
+        None => resolve_spec_schema(fm.spec.as_deref(), owning_col, collections)?,
+    };
+    resolved_schema
+        .fields
+        .validate_spec_fields(&extra, CORE_SPEC_FIELDS, "spec")?;
+
+    let proj: ContractProjectedFields = deserialize_projected(&extra, "spec frontmatter")?;
+    if proj
+        .repositories
+        .iter()
+        .any(|r| r.name.trim().is_empty() || r.path.trim().is_empty())
+    {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            "spec repositories entries require non-empty 'name' and 'path'",
+        ));
+    }
+
+    let spec_label = fm.spec.as_deref().unwrap_or(&resolved_schema.name);
+    let (tasks, items) = project_parsed_items(parsed_items, &resolved_schema, spec_label)?;
+
+    let doc_type = fm
+        .doc_type
+        .clone()
+        .unwrap_or_else(|| fm.spec.clone().unwrap_or_else(|| "contract".to_owned()));
+
+    Ok(SpecDocument {
+        id: fm.id,
+        title: fm.title,
+        doc_type,
+        workflow: fm.workflow,
+        status: fm.status,
+        cancellation_reason: fm.cancellation_reason,
+        spec: fm.spec,
+        goal: fm.goal,
+        depends_on: fm.depends_on,
+        owners: proj.owners,
+        invariants: proj.invariants,
+        acceptance_criteria: proj.acceptance_criteria,
+        guidance: proj.guidance,
+        required_skills: proj.required_skills,
+        repositories: proj.repositories,
+        linked_to: fm.linked_to,
+        closure: fm.closure,
+        spec_deltas: fm.spec_deltas,
+        fields: extra,
+        tasks,
+        items,
+        body: body.to_owned(),
+        digest,
+    })
+}
+
+fn validate_core_frontmatter(
+    fm: &SpecCoreFrontmatter,
+    strict_dep_syntax: bool,
+) -> Result<(), AcddError> {
     if fm.id.trim().is_empty() {
         return Err(AcddError::new(
             ErrorCode::SpecSchemaInvalid,
@@ -272,10 +341,13 @@ fn parse_spec_inner(
         ));
     }
     if !is_safe_path_segment_id(&fm.id) {
-        return Err(AcddError::new(ErrorCode::SpecSchemaInvalid, format!(
-            "spec frontmatter 'id' must be a single safe identifier without path separators or traversal, got '{}'",
-            fm.id
-        )));
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!(
+                "spec frontmatter 'id' must be a single safe identifier without path separators or traversal, got '{}'",
+                fm.id
+            ),
+        ));
     }
     if fm.title.trim().is_empty() {
         return Err(AcddError::new(
@@ -310,36 +382,16 @@ fn parse_spec_inner(
             crate::deps::parse_dep_syntax(dep, &BTreeSet::new())?;
         }
     }
+    Ok(())
+}
 
-    let parsed_items = parse_step1_items(body, strict_dep_syntax)?;
+type ProjectedSpecItems = (Vec<TaskSpec>, BTreeMap<String, Vec<SpecItem>>);
 
-    // Step 2: Active SchemaDef validation (frontmatter fields, declared item types, item fields).
-    let resolved_schema = match schema_override {
-        Some(schema) => schema.clone(),
-        None if owning_col.is_none() && collections.is_empty() => match fm.spec.as_deref() {
-            Some(sel) => builtin_spec_schema(sel)
-                .unwrap_or_else(builtin_contract_schema)
-                .clone(),
-            None => builtin_contract_schema().clone(),
-        },
-        None => resolve_spec_schema(fm.spec.as_deref(), owning_col, collections)?,
-    };
-    resolved_schema
-        .fields
-        .validate_spec_fields(&extra, CORE_SPEC_FIELDS, "spec")?;
-
-    let proj: ContractProjectedFields = deserialize_projected(&extra, "spec frontmatter")?;
-    if proj
-        .repositories
-        .iter()
-        .any(|r| r.name.trim().is_empty() || r.path.trim().is_empty())
-    {
-        return Err(AcddError::new(
-            ErrorCode::SpecSchemaInvalid,
-            "spec repositories entries require non-empty 'name' and 'path'",
-        ));
-    }
-
+fn project_parsed_items(
+    parsed_items: Vec<ParsedStep1Item>,
+    resolved_schema: &SpecSchemaDef,
+    spec_label: &str,
+) -> Result<ProjectedSpecItems, AcddError> {
     let mut token_to_col: BTreeMap<&str, (&str, &SpecItemSchemaDef)> = BTreeMap::new();
     for (col_key, item_def) in &resolved_schema.items {
         let token = item_def.item.as_deref().unwrap_or(col_key.as_str());
@@ -365,13 +417,12 @@ fn parse_spec_inner(
         .map(|col_key| (col_key.clone(), Vec::new()))
         .collect();
 
-    for parsed in parsed_items {
+    for mut parsed in parsed_items {
         let Some(&(col_key, item_schema)) = token_to_col.get(parsed.item_token.as_str()) else {
             let mut err = AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
                 format!(
-                    "spec type '{}' does not declare item type '{}'",
-                    fm.spec.as_deref().unwrap_or(&resolved_schema.name),
+                    "spec type '{spec_label}' does not declare item type '{}'",
                     parsed.item_token
                 ),
             )
@@ -394,49 +445,11 @@ fn parse_spec_inner(
         let tags = if parsed.core.tags.is_empty() {
             default_task_tags()
         } else {
-            parsed.core.tags
+            std::mem::take(&mut parsed.core.tags)
         };
 
         if col_key == "tasks" {
-            let block_label = format!("'### {}: {}'", parsed.item_token, parsed.heading_ref);
-            let tp: TaskProjectedFields = deserialize_projected(&parsed.extra, &block_label)?;
-            if tp.contract_revision < 1 {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "task '{}' contract_revision must be >= 1",
-                        parsed.heading_ref
-                    ),
-                ));
-            }
-            let mut seen_subtasks = BTreeSet::new();
-            for sub in &tp.subtasks {
-                if !seen_subtasks.insert(sub.subtask_ref.clone()) {
-                    return Err(AcddError::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        format!(
-                            "duplicate subtask_ref '{}' in task '{}'",
-                            sub.subtask_ref, parsed.heading_ref
-                        ),
-                    ));
-                }
-                sub.validate(&parsed.heading_ref)?;
-            }
-            tasks.push(TaskSpec {
-                task_ref: parsed.heading_ref,
-                target: tp.target,
-                spec: tp.spec,
-                scope: tp.scope,
-                extended_scope: tp.extended_scope,
-                depends_on: parsed.core.depends_on,
-                tags,
-                invariants: tp.invariants,
-                acceptance_criteria: tp.acceptance_criteria,
-                contract_revision: tp.contract_revision,
-                status: parsed.core.status,
-                subtasks: tp.subtasks,
-                receipt: parsed.core.receipt,
-            });
+            tasks.push(build_task_spec_from_parsed(parsed, tags)?);
         } else {
             items.entry(col_key.to_owned()).or_default().push(SpecItem {
                 item: parsed.item_token,
@@ -449,36 +462,51 @@ fn parse_spec_inner(
             });
         }
     }
+    Ok((tasks, items))
+}
 
-    let doc_type = fm
-        .doc_type
-        .clone()
-        .unwrap_or_else(|| fm.spec.clone().unwrap_or_else(|| "contract".to_owned()));
-
-    Ok(SpecDocument {
-        id: fm.id,
-        title: fm.title,
-        doc_type,
-        workflow: fm.workflow,
-        status: fm.status,
-        cancellation_reason: fm.cancellation_reason,
-        spec: fm.spec,
-        goal: fm.goal,
-        depends_on: fm.depends_on,
-        owners: proj.owners,
-        invariants: proj.invariants,
-        acceptance_criteria: proj.acceptance_criteria,
-        guidance: proj.guidance,
-        required_skills: proj.required_skills,
-        repositories: proj.repositories,
-        linked_to: fm.linked_to,
-        closure: fm.closure,
-        spec_deltas: fm.spec_deltas,
-        fields: extra,
-        tasks,
-        items,
-        body: body.to_owned(),
-        digest,
+fn build_task_spec_from_parsed(
+    parsed: ParsedStep1Item,
+    tags: Vec<String>,
+) -> Result<TaskSpec, AcddError> {
+    let block_label = format!("'### {}: {}'", parsed.item_token, parsed.heading_ref);
+    let tp: TaskProjectedFields = deserialize_projected(&parsed.extra, &block_label)?;
+    if tp.contract_revision < 1 {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!(
+                "task '{}' contract_revision must be >= 1",
+                parsed.heading_ref
+            ),
+        ));
+    }
+    let mut seen_subtasks = BTreeSet::new();
+    for sub in &tp.subtasks {
+        if !seen_subtasks.insert(sub.subtask_ref.clone()) {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "duplicate subtask_ref '{}' in task '{}'",
+                    sub.subtask_ref, parsed.heading_ref
+                ),
+            ));
+        }
+        sub.validate(&parsed.heading_ref)?;
+    }
+    Ok(TaskSpec {
+        task_ref: parsed.heading_ref,
+        target: tp.target,
+        spec: tp.spec,
+        scope: tp.scope,
+        extended_scope: tp.extended_scope,
+        depends_on: parsed.core.depends_on,
+        tags,
+        invariants: tp.invariants,
+        acceptance_criteria: tp.acceptance_criteria,
+        contract_revision: tp.contract_revision,
+        status: parsed.core.status,
+        subtasks: tp.subtasks,
+        receipt: parsed.core.receipt,
     })
 }
 

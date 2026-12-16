@@ -375,6 +375,29 @@ pub(super) struct StatementTagMeta<'a> {
     pub(super) line: usize,
 }
 
+fn emit_top_level_statement_bindings(
+    meta: &StatementTagMeta<'_>,
+    dialect: &manifests::syntax::TemplateDialect,
+    facts: &mut Facts,
+) {
+    if let Some(rest) = after_directive(meta.content, &dialect.assignment) {
+        if let Some((name, value)) = rest.split_once('=') {
+            let name = name.trim();
+            if valid_template_name(name) && !value.trim().is_empty() {
+                emit_template_binding(meta.path, meta.module, name, "variable", meta.line, facts);
+            }
+        }
+    } else if let Some(rest) = after_directive(meta.content, &dialect.function) {
+        if let Some((name, arguments)) = rest.split_once('(') {
+            let name = name.trim();
+            if valid_template_name(name) && arguments.trim_end().ends_with(')') {
+                emit_template_binding(meta.path, meta.module, name, "function", meta.line, facts);
+            }
+        }
+    }
+    emit_template_import_bindings(meta.content, meta.path, meta.line, facts, dialect);
+}
+
 pub(super) fn process_statement_template_tag(
     meta: StatementTagMeta<'_>,
     facts: &mut Facts,
@@ -385,56 +408,39 @@ pub(super) fn process_statement_template_tag(
     )>,
     nested_scope: &mut usize,
 ) {
-    let StatementTagMeta {
-        path,
-        module,
-        content,
-        directive,
-        line,
-    } = meta;
     for (rule, configured, expression_prefix) in named_route_rules {
-        if let Some(name) = named_route_tag(content, configured) {
-            emit_named_route_reference(path, name, line, facts, rule, expression_prefix);
+        if let Some(name) = named_route_tag(meta.content, configured) {
+            emit_named_route_reference(meta.path, name, meta.line, facts, rule, expression_prefix);
         }
     }
     let Some((_, dialect)) = dialect else { return };
-    if dialect.scope_close.iter().any(|name| name == directive) {
+    if dialect
+        .scope_close
+        .iter()
+        .any(|name| name == meta.directive)
+    {
         *nested_scope = nested_scope.saturating_sub(1);
     }
     if *nested_scope == 0 {
-        if let Some(rest) = after_directive(content, &dialect.assignment) {
-            if let Some((name, value)) = rest.split_once('=') {
-                let name = name.trim();
-                if valid_template_name(name) && !value.trim().is_empty() {
-                    emit_template_binding(path, module, name, "variable", line, facts);
-                }
-            }
-        } else if let Some(rest) = after_directive(content, &dialect.function) {
-            if let Some((name, arguments)) = rest.split_once('(') {
-                let name = name.trim();
-                if valid_template_name(name) && arguments.trim_end().ends_with(')') {
-                    emit_template_binding(path, module, name, "function", line, facts);
-                }
-            }
-        }
-        emit_template_import_bindings(content, path, line, facts, dialect);
+        emit_top_level_statement_bindings(&meta, dialect, facts);
     }
-    if valid_template_name(directive) {
-        emit_template_rule_reference(path, "tag", directive, line, facts);
+    if valid_template_name(meta.directive) {
+        emit_template_rule_reference(meta.path, "tag", meta.directive, meta.line, facts);
     }
-    emit_template_loads(content, path, line, facts, dialect);
+    emit_template_loads(meta.content, meta.path, meta.line, facts, dialect);
     for (name, relation) in [
         (&dialect.include, "includes"),
         (&dialect.extends, "extends"),
         (&dialect.import, "template_imports"),
         (&dialect.from, "template_imports"),
     ] {
-        if let Some(target) = after_directive(content, name).and_then(extract_template_target) {
-            emit_template_reference(path, target, relation, line, facts);
+        if let Some(target) = after_directive(meta.content, name).and_then(extract_template_target)
+        {
+            emit_template_reference(meta.path, target, relation, meta.line, facts);
         }
     }
-    if dialect.scope_open.iter().any(|name| name == directive)
-        || (directive == dialect.assignment && !content.contains('='))
+    if dialect.scope_open.iter().any(|name| name == meta.directive)
+        || (meta.directive == dialect.assignment && !meta.content.contains('='))
     {
         *nested_scope += 1;
     }

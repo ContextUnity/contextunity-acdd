@@ -744,6 +744,53 @@ pub fn to_machine_profile(
     })
 }
 
+fn resolve_scope_entry(
+    entry: &str,
+    profile: &ResolvedWorkflow,
+    spec_collections: &BTreeMap<String, SpecConfig>,
+    gate_id: &str,
+) -> Result<Vec<String>, AcddError> {
+    if let Some(name) = entry.strip_prefix("specs.") {
+        let cols = acdd_spec::matching_spec_collections(spec_collections, name);
+        if cols.is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("gate '{gate_id}': unknown spec reference '{entry}' in scope:"),
+            ));
+        }
+        let patterns: Vec<String> = cols
+            .into_iter()
+            .flat_map(|(_, col)| col.patterns())
+            .map(str::to_owned)
+            .collect();
+        if patterns.is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("gate '{gate_id}': spec reference '{entry}' resolves to empty patterns"),
+            ));
+        }
+        return Ok(patterns);
+    }
+    if let Some(name) = entry.strip_prefix("paths.") {
+        let globs = profile.paths.get(name).ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("gate '{gate_id}': unknown path reference '{entry}' in scope:"),
+            )
+        })?;
+        if globs.is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "gate '{gate_id}': path reference '{entry}' in scope: resolves to empty globs"
+                ),
+            ));
+        }
+        return Ok(globs.clone());
+    }
+    Ok(vec![entry.to_owned()])
+}
+
 fn expand_gate_scope(
     raw_scope: &[String],
     profile: &ResolvedWorkflow,
@@ -755,53 +802,11 @@ fn expand_gate_scope(
     }
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut push_unique = |pat: String| {
-        if seen.insert(pat.clone()) {
-            out.push(pat);
-        }
-    };
     for entry in raw_scope {
-        if let Some(name) = entry.strip_prefix("specs.") {
-            let cols = acdd_spec::matching_spec_collections(spec_collections, name);
-            if cols.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{gate_id}': unknown spec reference '{entry}' in scope:"),
-                ));
+        for pat in resolve_scope_entry(entry, profile, spec_collections, gate_id)? {
+            if seen.insert(pat.clone()) {
+                out.push(pat);
             }
-            let patterns: Vec<&str> = cols
-                .into_iter()
-                .flat_map(|(_, col)| col.patterns())
-                .collect();
-            if patterns.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "gate '{gate_id}': spec reference '{entry}' resolves to empty patterns"
-                    ),
-                ));
-            }
-            for pat in patterns {
-                push_unique(pat.to_owned());
-            }
-        } else if let Some(name) = entry.strip_prefix("paths.") {
-            let globs = profile.paths.get(name).ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{gate_id}': unknown path reference '{entry}' in scope:"),
-                )
-            })?;
-            if globs.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{gate_id}': path reference '{entry}' in scope: resolves to empty globs"),
-                ));
-            }
-            for glob in globs {
-                push_unique(glob.clone());
-            }
-        } else {
-            push_unique(entry.clone());
         }
     }
     Ok(out)

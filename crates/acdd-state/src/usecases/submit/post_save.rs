@@ -69,6 +69,151 @@ fn format_gate_commit_message(
     }
 }
 
+fn prevalidate_report_destination(
+    pf: &SubmitPreflight<'_>,
+    req: &SubmitReq,
+    rel: &str,
+    closes_container: bool,
+    now_utc: &str,
+) -> Result<(), AcddError> {
+    let dest = checked_child(&pf.primary, Path::new(rel)).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid confined save.report path '{rel}': {err}"),
+        )
+    })?;
+    match std::fs::symlink_metadata(&dest) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "save.report target '{}' must be a regular file",
+                    dest.display()
+                ),
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("failed inspecting save.report '{}': {err}", dest.display()),
+            ));
+        }
+    }
+    render_gate_report(pf, req, rel, closes_container, None, now_utc)?;
+    Ok(())
+}
+
+fn persist_archive_or_scoped_commit(
+    pf: &SubmitPreflight<'_>,
+    req: &SubmitReq,
+    should_commit: bool,
+    repack_base_head: Option<CommitOid>,
+    expected_scoped_tree: &TreeOid,
+    now_utc: &str,
+) -> Result<(Option<CommitOid>, Option<String>), AcddError> {
+    let SubmitPreflight {
+        config,
+        backend,
+        ref primary,
+        ref target_worktree,
+        snapshot,
+        node,
+        machine_gate,
+        ref cursor,
+        ref admitted_scope,
+        ref policy,
+        ref current_tree,
+        ..
+    } = *pf;
+    if machine_gate.save.archive() && !snapshot.run.is_ephemeral {
+        let spec_rel = snapshot.run.spec_path.as_deref().ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "non-ephemeral run missing spec_path for archive",
+            )
+        })?;
+        let archive_rel =
+            compute_archive_relpath(config, snapshot.run.collection.as_deref(), spec_rel)?;
+        let original_raw = read_confined_utf8(target_worktree, spec_rel)
+            .or_else(|_| read_confined_utf8(primary, spec_rel))?;
+
+        let provisional_receipt =
+            build_provisional_receipt(snapshot, node, current_tree, None, now_utc, req)?;
+        let blackboard_items = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?;
+        let render_input = build_archive_render_input(
+            snapshot,
+            Some(&provisional_receipt),
+            &blackboard_items,
+            None,
+            now_utc,
+            req.summary.as_deref(),
+        );
+        let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+        let owning = owning_collection_for(
+            &collections,
+            snapshot.run.collection.as_deref(),
+            Some(spec_rel),
+        );
+        let (rendered_md, rendered_digest) = render_archive_markdown_with_collections(
+            &original_raw,
+            &render_input,
+            owning,
+            &collections,
+        )?;
+        if should_commit {
+            ensure_commit_branch_allowed(target_worktree, req.allow_main, "archive")?;
+        }
+        let arch_resp = archive_spec_with_git(&ArchiveCommitReq {
+            worktree: target_worktree.to_path_buf(),
+            run_id: snapshot.run.run_id.clone(),
+            node_id: node.node_id.clone(),
+            claim_revision: node.claim_revision,
+            run_base_head: snapshot.run.target_base_commit.clone(),
+            spec_relpath: spec_rel.to_owned(),
+            archive_relpath: archive_rel,
+            rendered_archive_markdown: rendered_md,
+            rendered_archive_digest: rendered_digest,
+            should_commit,
+            allow_main: req.allow_main,
+            commit_message: format!(
+                "acdd(archive): close {} ({})",
+                snapshot.run.run_name, cursor
+            ),
+        })?;
+        return Ok((arch_resp.committed_oid, Some(arch_resp.archive_path)));
+    }
+    if !should_commit {
+        return Ok((None, None));
+    }
+    ensure_commit_branch_allowed(target_worktree, req.allow_main, "scoped")?;
+    let base_head = match repack_base_head.or_else(|| node.baseline_commit.clone()) {
+        Some(head) => head,
+        None => current_head_commit(target_worktree)?,
+    };
+    let commit_scope = if admitted_scope.is_empty() {
+        vec!["**".to_owned()]
+    } else {
+        admitted_scope.to_vec()
+    };
+    let commit_resp = create_scoped_commit_with_expected(
+        &ScopedCommitReq {
+            worktree: target_worktree.to_path_buf(),
+            run_id: snapshot.run.run_id.clone(),
+            node_id: node.node_id.clone(),
+            claim_revision: node.claim_revision,
+            base_head,
+            admitted_scope: commit_scope,
+            path_policy: policy.clone(),
+            message: format_gate_commit_message(cursor, snapshot, req),
+            allow_main: req.allow_main,
+        },
+        Some(expected_scoped_tree),
+    )?;
+    Ok((commit_resp.committed_oid, None))
+}
+
 pub(super) fn execute_post_save_git(
     pf: &SubmitPreflight<'_>,
     req: &SubmitReq,
@@ -79,17 +224,12 @@ pub(super) fn execute_post_save_git(
 ) -> Result<PersistPostSaveOutcome, AcddError> {
     let SubmitPreflight {
         config,
-        backend,
-        ref primary,
         ref target_worktree,
         snapshot,
         machine_profile,
         node,
         machine_gate,
-        ref cursor,
-        ref admitted_scope,
         ref policy,
-        ref current_tree,
         ..
     } = *pf;
     let protected_paths = &machine_profile.protected_paths;
@@ -133,126 +273,19 @@ pub(super) fn execute_post_save_git(
         .map(|tpl| expand_report_relpath(tpl, snapshot, node, protected_paths, policy))
         .transpose()?;
 
-    // Pre-validate report destination confinement and serialization BEFORE any Git mutation.
     if let Some(ref rel) = report_rel {
-        let dest = checked_child(primary, Path::new(rel)).map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("invalid confined save.report path '{rel}': {err}"),
-            )
-        })?;
-        match std::fs::symlink_metadata(&dest) {
-            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "save.report target '{}' must be a regular file",
-                        dest.display()
-                    ),
-                ));
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("failed inspecting save.report '{}': {err}", dest.display()),
-                ));
-            }
-        }
-        render_gate_report(pf, req, rel, closes_container, None, now_utc)?;
+        prevalidate_report_destination(pf, req, rel, closes_container, now_utc)?;
     }
 
     let repack_base_head = repack_handoff_worktree(pf, req, should_commit)?;
-
-    let (committed_oid, archive_path) = if machine_gate.save.archive() && !snapshot.run.is_ephemeral
-    {
-        let spec_rel = snapshot.run.spec_path.as_deref().ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "non-ephemeral run missing spec_path for archive",
-            )
-        })?;
-        let archive_rel =
-            compute_archive_relpath(config, snapshot.run.collection.as_deref(), spec_rel)?;
-        let original_raw = read_confined_utf8(target_worktree, spec_rel)
-            .or_else(|_| read_confined_utf8(primary, spec_rel))?;
-
-        let provisional_receipt =
-            build_provisional_receipt(snapshot, node, current_tree, None, now_utc, req)?;
-        let blackboard_items = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?;
-        let render_input = build_archive_render_input(
-            snapshot,
-            Some(&provisional_receipt),
-            &blackboard_items,
-            None,
-            now_utc,
-            req.summary.as_deref(),
-        );
-        let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
-        let owning = owning_collection_for(
-            &collections,
-            snapshot.run.collection.as_deref(),
-            Some(spec_rel),
-        );
-        let (rendered_md, rendered_digest) = render_archive_markdown_with_collections(
-            &original_raw,
-            &render_input,
-            owning,
-            &collections,
-        )?;
-
-        if should_commit {
-            ensure_commit_branch_allowed(target_worktree, req.allow_main, "archive")?;
-        }
-
-        let arch_resp = archive_spec_with_git(&ArchiveCommitReq {
-            worktree: target_worktree.to_path_buf(),
-            run_id: snapshot.run.run_id.clone(),
-            node_id: node.node_id.clone(),
-            claim_revision: node.claim_revision,
-            run_base_head: snapshot.run.target_base_commit.clone(),
-            spec_relpath: spec_rel.to_owned(),
-            archive_relpath: archive_rel,
-            rendered_archive_markdown: rendered_md,
-            rendered_archive_digest: rendered_digest,
-            should_commit,
-            allow_main: req.allow_main,
-            commit_message: format!(
-                "acdd(archive): close {} ({})",
-                snapshot.run.run_name, cursor
-            ),
-        })?;
-        (arch_resp.committed_oid, Some(arch_resp.archive_path))
-    } else if should_commit {
-        ensure_commit_branch_allowed(target_worktree, req.allow_main, "scoped")?;
-        let base_head = match repack_base_head.or_else(|| node.baseline_commit.clone()) {
-            Some(head) => head,
-            None => current_head_commit(target_worktree)?,
-        };
-        let commit_scope = if admitted_scope.is_empty() {
-            vec!["**".to_owned()]
-        } else {
-            admitted_scope.to_vec()
-        };
-        let commit_resp = create_scoped_commit_with_expected(
-            &ScopedCommitReq {
-                worktree: target_worktree.to_path_buf(),
-                run_id: snapshot.run.run_id.clone(),
-                node_id: node.node_id.clone(),
-                claim_revision: node.claim_revision,
-                base_head,
-                admitted_scope: commit_scope,
-                path_policy: policy.clone(),
-                message: format_gate_commit_message(cursor, snapshot, req),
-                allow_main: req.allow_main,
-            },
-            Some(expected_scoped_tree),
-        )?;
-        (commit_resp.committed_oid, None)
-    } else {
-        (None, None)
-    };
+    let (committed_oid, archive_path) = persist_archive_or_scoped_commit(
+        pf,
+        req,
+        should_commit,
+        repack_base_head,
+        expected_scoped_tree,
+        now_utc,
+    )?;
 
     let written_report = report_rel
         .as_deref()
@@ -268,22 +301,15 @@ pub(super) fn execute_post_save_git(
         })
         .transpose()?;
 
-    let run_id = &snapshot.run.run_id;
-    if let Some(task) = snapshot_task.filter(|_| should_snapshot) {
-        let reference = format!(
-            "{}r{}",
-            snapshot_prefix(run_id, Some(task)),
-            node.claim_revision
-        );
-        save_task_snapshot(target_worktree, &reference, expected_scoped_tree, false)?;
-    }
-    let cleanup_prefix = match snapshot_task {
-        Some(task) => closes_container.then(|| snapshot_prefix(run_id, Some(task))),
-        None => cleanup_run_snapshots.then(|| snapshot_prefix(run_id, None)),
-    };
-    if let (Some(locked_repos), Some(prefix)) = (&repos, cleanup_prefix) {
-        cleanup_locked_refs(locked_repos, run_id, Some(prefix), None, None, None)?;
-    }
+    finalize_post_save_snapshots(
+        pf,
+        snapshot_task,
+        should_snapshot,
+        closes_container,
+        cleanup_run_snapshots,
+        expected_scoped_tree,
+        repos.as_deref(),
+    )?;
 
     if archive_path.is_some() {
         acdd_core::platform::failpoint::hit("submit_archive_after_git");
@@ -292,6 +318,39 @@ pub(super) fn execute_post_save_git(
     }
 
     Ok((committed_oid, archive_path, written_report))
+}
+
+fn finalize_post_save_snapshots(
+    pf: &SubmitPreflight<'_>,
+    snapshot_task: Option<&acdd_core::contracts::ids::TaskRef>,
+    should_snapshot: bool,
+    closes_container: bool,
+    cleanup_run_snapshots: bool,
+    expected_scoped_tree: &TreeOid,
+    repos: Option<
+        &[(
+            RepoWorktreeLayout,
+            Option<acdd_core::platform::lock::FileLockGuard>,
+        )],
+    >,
+) -> Result<(), AcddError> {
+    let run_id = &pf.snapshot.run.run_id;
+    if let Some(task) = snapshot_task.filter(|_| should_snapshot) {
+        let reference = format!(
+            "{}r{}",
+            snapshot_prefix(run_id, Some(task)),
+            pf.node.claim_revision
+        );
+        save_task_snapshot(&pf.target_worktree, &reference, expected_scoped_tree, false)?;
+    }
+    let cleanup_prefix = match snapshot_task {
+        Some(task) => closes_container.then(|| snapshot_prefix(run_id, Some(task))),
+        None => cleanup_run_snapshots.then(|| snapshot_prefix(run_id, None)),
+    };
+    if let (Some(locked_repos), Some(prefix)) = (repos, cleanup_prefix) {
+        cleanup_locked_refs(locked_repos, run_id, Some(prefix), None, None, None)?;
+    }
+    Ok(())
 }
 
 fn repack_handoff_worktree(

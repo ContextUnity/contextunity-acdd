@@ -18,6 +18,52 @@ fn mark_write(node: Syntax<'_>, source: &str, writes: &mut HashSet<String>) {
     }
 }
 
+fn record_type_checking_import(
+    statement: Syntax<'_>,
+    source: &str,
+    position: usize,
+    aliases: &mut HashMap<String, Vec<(usize, bool)>>,
+) {
+    let mut names = statement.walk();
+    for child in statement.children_by_field_name("name", &mut names) {
+        if field(child, source, "name").unwrap_or_else(|| text(child, source)) == "TYPE_CHECKING" {
+            let alias = field(child, source, "alias").unwrap_or("TYPE_CHECKING");
+            aliases
+                .entry(alias.to_owned())
+                .or_default()
+                .push((position, true));
+        }
+    }
+}
+
+fn invalidate_type_checking_rebinding(
+    rebinding: Syntax<'_>,
+    source: &str,
+    position: usize,
+    aliases: &mut HashMap<String, Vec<(usize, bool)>>,
+) {
+    match rebinding.kind() {
+        "assignment" | "augmented_assignment" => {
+            if let Some(left) = rebinding.child_by_field_name("left") {
+                if let Some(events) = aliases.get_mut(text(left, source)) {
+                    events.push((position, false));
+                }
+            }
+        }
+        "delete_statement" => {
+            for name in text(rebinding, source)
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .filter(|part| !part.is_empty())
+            {
+                if let Some(events) = aliases.get_mut(name) {
+                    events.push((position, false));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_type_checking_aliases(
     statement: Syntax<'_>,
     source: &str,
@@ -30,18 +76,7 @@ fn collect_type_checking_aliases(
             Some("typing" | "typing_extensions")
         )
     {
-        let mut names = statement.walk();
-        for child in statement.children_by_field_name("name", &mut names) {
-            if field(child, source, "name").unwrap_or_else(|| text(child, source))
-                == "TYPE_CHECKING"
-            {
-                let alias = field(child, source, "alias").unwrap_or("TYPE_CHECKING");
-                aliases
-                    .entry(alias.to_owned())
-                    .or_default()
-                    .push((position, true));
-            }
-        }
+        record_type_checking_import(statement, source, position, aliases);
         return;
     }
 
@@ -53,26 +88,7 @@ fn collect_type_checking_aliases(
         Some(statement)
     };
     if let Some(rebinding) = rebinding {
-        match rebinding.kind() {
-            "assignment" | "augmented_assignment" => {
-                if let Some(left) = rebinding.child_by_field_name("left") {
-                    if let Some(events) = aliases.get_mut(text(left, source)) {
-                        events.push((position, false));
-                    }
-                }
-            }
-            "delete_statement" => {
-                for name in text(rebinding, source)
-                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                    .filter(|part| !part.is_empty())
-                {
-                    if let Some(events) = aliases.get_mut(name) {
-                        events.push((position, false));
-                    }
-                }
-            }
-            _ => {}
-        }
+        invalidate_type_checking_rebinding(rebinding, source, position, aliases);
     }
 }
 
@@ -124,7 +140,6 @@ impl<'tree> ModuleExportCollector<'tree> {
             }
             return;
         }
-
         if nested_scope {
             if node.kind() == "function_definition" && node.parent() != Some(self.root) {
                 if let Some(name) = field(node, source, "name") {
@@ -135,7 +150,10 @@ impl<'tree> ModuleExportCollector<'tree> {
             self.nested_scope_depth = 1;
             return;
         }
+        self.observe_module_node(node, source);
+    }
 
+    fn observe_module_node(&mut self, node: Syntax<'tree>, source: &str) {
         if matches!(
             node.kind(),
             "assignment"

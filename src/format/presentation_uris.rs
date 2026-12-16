@@ -104,15 +104,15 @@ fn attach_document_presentation_uris(
             for field in ["cites_doc", "cited_by_doc"] {
                 attach_page_uris_without_line(root, adapter, value.get_mut(field));
             }
-            if let Some(items) = value
+            for candidate in value
                 .pointer_mut("/referenced_symbol_candidates/items")
                 .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
             {
-                for candidate in items {
-                    for entity in ["source", "target"] {
-                        if let Some(entity) = candidate.get_mut(entity) {
-                            attach_uri_from_fields(root, adapter, entity, "path", "line");
-                        }
+                for entity in ["source", "target"] {
+                    if let Some(entity) = candidate.get_mut(entity) {
+                        attach_uri_from_fields(root, adapter, entity, "path", "line");
                     }
                 }
             }
@@ -190,37 +190,42 @@ fn attach_presentation_uris(
     kind: DiscoveryKind,
 ) {
     match kind {
-        DiscoveryKind::Overview => {
-            if !value.get("workspace_root").is_some_and(Value::is_string) {
-                value["workspace_root"] = json!(root.display().to_string());
-            }
-            if let Some(manifests) = value.pointer_mut("/discovery/manifest_components") {
-                attach_manifest_uris(root, adapter, manifests);
-            }
-            if let Some(hubs) = value.pointer_mut("/discovery/documentation_hubs") {
-                attach_document_uris(root, adapter, hubs);
-            }
-            for key in [
-                "/discovery/active_runs/items",
-                "/discovery/active_milestones/items",
-            ] {
-                if let Some(items) = value.pointer_mut(key).and_then(Value::as_array_mut) {
-                    for item in items {
-                        if let Some(path) = item
-                            .get("spec_path")
-                            .or_else(|| item.get("path"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                        {
-                            attach_uri(root, adapter, item, &path, "line");
-                        }
-                    }
-                }
-            }
-        }
+        DiscoveryKind::Overview => attach_overview_uris(root, adapter, value),
         DiscoveryKind::Inspect => attach_inspect_uris(root, adapter, value),
         DiscoveryKind::Search => attach_search_uris(root, adapter, value),
         DiscoveryKind::Ast => attach_ast_uris(root, adapter, value),
+    }
+}
+
+fn attach_overview_uris(root: &Path, adapter: &Adapter, value: &mut Value) {
+    if !value.get("workspace_root").is_some_and(Value::is_string) {
+        value["workspace_root"] = json!(root.display().to_string());
+    }
+    if let Some(manifests) = value.pointer_mut("/discovery/manifest_components") {
+        attach_manifest_uris(root, adapter, manifests);
+    }
+    if let Some(hubs) = value.pointer_mut("/discovery/documentation_hubs") {
+        attach_document_uris(root, adapter, hubs);
+    }
+    for key in [
+        "/discovery/active_runs/items",
+        "/discovery/active_milestones/items",
+    ] {
+        for item in value
+            .pointer_mut(key)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(path) = item
+                .get("spec_path")
+                .or_else(|| item.get("path"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                attach_uri(root, adapter, item, &path, "line");
+            }
+        }
     }
 }
 

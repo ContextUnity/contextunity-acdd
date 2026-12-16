@@ -322,6 +322,80 @@ fn inert_require(node: Node<'_>, source: &str) -> bool {
             .is_some_and(|arguments| arguments.named_child_count() == 1)
 }
 
+fn collect_require_declarator_candidates(
+    declaration: Node<'_>,
+    source: &str,
+    offset: usize,
+    captured_safe: bool,
+    candidates: &mut Vec<CommonJsBinding>,
+    declaration_ids: &mut Vec<usize>,
+) {
+    let Some((name, module)) = declaration
+        .child_by_field_name("name")
+        .filter(|name| matches!(name.kind(), "identifier" | "object_pattern"))
+        .zip(
+            declaration
+                .child_by_field_name("value")
+                .filter(|value| inert_require(*value, source))
+                .and_then(|value| required_module(value, source)),
+        )
+    else {
+        return;
+    };
+    let mut imports = Vec::new();
+    collect_require_bindings(name, source, &mut imports);
+    for (_, alias) in imports {
+        let Some(alias) = alias else {
+            continue;
+        };
+        candidates.push(CommonJsBinding {
+            alias,
+            module: module.clone(),
+            declaration: position(declaration, offset, false),
+            completed: position(declaration, offset, true),
+            invalidated: false,
+            captured_safe,
+        });
+        declaration_ids.push(declaration.id());
+    }
+}
+
+fn collect_lexical_commonjs_candidates(
+    statement: Node<'_>,
+    source: &str,
+    offset: usize,
+    captured_safe: &mut bool,
+    candidates: &mut Vec<CommonJsBinding>,
+    declaration_ids: &mut Vec<usize>,
+) {
+    let is_const = statement
+        .child_by_field_name("kind")
+        .is_some_and(|kind| text(kind, source) == "const");
+    let mut decl_cursor = statement.walk();
+    for declaration in statement
+        .named_children(&mut decl_cursor)
+        .filter(|node| node.kind() == "variable_declarator")
+    {
+        if is_const {
+            collect_require_declarator_candidates(
+                declaration,
+                source,
+                offset,
+                *captured_safe,
+                candidates,
+                declaration_ids,
+            );
+        }
+        let unsafe_init = !is_const
+            || declaration
+                .child_by_field_name("value")
+                .is_some_and(|value| !inert_initializer(value, 8) && !inert_require(value, source));
+        if unsafe_init {
+            *captured_safe = false;
+        }
+    }
+}
+
 fn collect_commonjs_candidates(
     root: Node<'_>,
     source: &str,
@@ -346,50 +420,14 @@ fn collect_commonjs_candidates(
             captured_safe = false;
             continue;
         }
-        let is_const = statement
-            .child_by_field_name("kind")
-            .is_some_and(|kind| text(kind, source) == "const");
-        let mut decl_cursor = statement.walk();
-        for declaration in statement
-            .named_children(&mut decl_cursor)
-            .filter(|node| node.kind() == "variable_declarator")
-        {
-            let value = declaration.child_by_field_name("value");
-            if is_const {
-                if let Some((name, module)) = declaration
-                    .child_by_field_name("name")
-                    .filter(|name| matches!(name.kind(), "identifier" | "object_pattern"))
-                    .zip(
-                        value
-                            .filter(|value| inert_require(*value, source))
-                            .and_then(|value| required_module(value, source)),
-                    )
-                {
-                    let mut imports = Vec::new();
-                    collect_require_bindings(name, source, &mut imports);
-                    for (_, alias) in imports {
-                        if let Some(alias) = alias {
-                            candidates.push(CommonJsBinding {
-                                alias,
-                                module: module.clone(),
-                                declaration: position(declaration, offset, false),
-                                completed: position(declaration, offset, true),
-                                invalidated: false,
-                                captured_safe,
-                            });
-                            declaration_ids.push(declaration.id());
-                        }
-                    }
-                }
-            }
-            if !is_const
-                || value.is_some_and(|value| {
-                    !inert_initializer(value, 8) && !inert_require(value, source)
-                })
-            {
-                captured_safe = false;
-            }
-        }
+        collect_lexical_commonjs_candidates(
+            statement,
+            source,
+            offset,
+            &mut captured_safe,
+            &mut candidates,
+            &mut declaration_ids,
+        );
     }
     (candidates, declaration_ids)
 }
@@ -477,6 +515,46 @@ fn safe_alias_use(node: Node<'_>, source: &str, declaration_ids: &[usize]) -> bo
             })
 }
 
+fn is_module_binding(
+    node: Node<'_>,
+    alias: &str,
+    root_id: usize,
+    bindings: &HashMap<usize, HashSet<&str>>,
+) -> bool {
+    let mut current = Some(node);
+    while let Some(scope) = current {
+        if bindings
+            .get(&scope.id())
+            .is_some_and(|names| names.contains(alias))
+        {
+            return scope.id() == root_id;
+        }
+        current = scope.parent();
+    }
+    true
+}
+
+fn invalidate_redeclared_aliases<'a>(
+    node: Node<'_>,
+    source: &'a str,
+    candidates: &[CommonJsBinding],
+    declaration_ids: &[usize],
+    bound: &mut Vec<&'a str>,
+    invalidated: &mut HashSet<&'a str>,
+) {
+    bound.clear();
+    let Some(pattern) = node.child_by_field_name("name") else {
+        return;
+    };
+    names(pattern, source, bound);
+    invalidated.extend(bound.iter().copied().filter(|name| {
+        candidates
+            .iter()
+            .zip(declaration_ids)
+            .any(|(binding, id)| binding.alias == *name && *id != node.id())
+    }));
+}
+
 pub(crate) fn commonjs_bindings(
     root: Node<'_>,
     source: &str,
@@ -506,48 +584,30 @@ pub(crate) fn commonjs_bindings(
     }
     let (bindings, declaration_scopes) = collect_commonjs_binding_scopes(&nodes, source, &aliases);
     let mut bound = Vec::new();
-    let module_binding = |node: Node<'_>, alias: &str| {
-        let mut current = Some(node);
-        while let Some(scope) = current {
-            if bindings
-                .get(&scope.id())
-                .is_some_and(|names| names.contains(alias))
-            {
-                return scope.id() == root.id();
-            }
-            current = scope.parent();
-        }
-        true
-    };
     let mut invalidated = HashSet::new();
     for node in nodes {
         if declaration_scopes.get(&node.id()) == Some(&root.id()) {
-            bound.clear();
-            if let Some(pattern) = node.child_by_field_name("name") {
-                names(pattern, source, &mut bound);
-            }
-            invalidated.extend(bound.iter().copied().filter(|name| {
-                candidates
-                    .iter()
-                    .zip(&declaration_ids)
-                    .any(|(binding, id)| binding.alias == *name && *id != node.id())
-            }));
+            invalidate_redeclared_aliases(
+                node,
+                source,
+                &candidates,
+                &declaration_ids,
+                &mut bound,
+                &mut invalidated,
+            );
         }
         if let Some(written) = written_target(node, source) {
             bound.clear();
             target(written, source, &mut bound);
-            invalidated.extend(
-                bound
-                    .iter()
-                    .copied()
-                    .filter(|name| aliases.contains(name) && module_binding(node, name)),
-            );
+            invalidated.extend(bound.iter().copied().filter(|name| {
+                aliases.contains(name) && is_module_binding(node, name, root.id(), &bindings)
+            }));
         }
         let alias = text(node, source);
         if matches!(node.kind(), "identifier" | "shorthand_property_identifier")
             && aliases.contains(alias)
             && !safe_alias_use(node, source, &declaration_ids)
-            && module_binding(node, alias)
+            && is_module_binding(node, alias, root.id(), &bindings)
         {
             invalidated.insert(alias);
         }

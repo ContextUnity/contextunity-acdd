@@ -389,47 +389,188 @@ pub(in super::super) fn has_class_registration_import() -> bool {
     })
 }
 
+fn class_inherits_registered_base(
+    facts: &Facts,
+    lexical: &RouteContext,
+    class: &crate::models::Node,
+    target: (&str, &str, &str),
+    class_registration_imports: &HashSet<(String, String, String)>,
+    proven_classes: &HashSet<&str>,
+) -> bool {
+    let (module_id, import_module, base) = target;
+    facts
+        .references
+        .iter()
+        .filter(|reference| reference.kind == "inherits" && reference.source == class.id)
+        .any(|parent| {
+            let (alias, suffix) = parent
+                .expression
+                .split_once('.')
+                .unwrap_or((&parent.expression, ""));
+            if !suffix.is_empty() || lexical.python_module_write_count(alias) != 1 {
+                return false;
+            }
+            if proven_classes.contains(alias) {
+                return true;
+            }
+            facts
+                .references
+                .iter()
+                .filter(|reference| {
+                    reference.kind == "imports"
+                        && reference.source == module_id
+                        && reference.alias.as_deref() == Some(alias)
+                        && reference.line < class.line
+                        && reference.module.as_deref() == Some(import_module)
+                        && reference.expression == base
+                        && class_registration_imports.contains(&(
+                            import_module.to_owned(),
+                            base.to_owned(),
+                            alias.to_owned(),
+                        ))
+                })
+                .count()
+                == 1
+        })
+}
+
+fn build_class_method_registration(
+    rule: &crate::languages::manifests::syntax::SyntaxRule,
+    class: &crate::models::Node,
+    method: &crate::models::Node,
+    module_id: &str,
+    module_qualname: &str,
+) -> (crate::models::Node, [crate::models::Edge; 2]) {
+    let SyntaxOperation::ClassMethodRegistration { provider, .. } = &rule.operation else {
+        unreachable!()
+    };
+    let id = format!(
+        "cli_command_registration:{}:{}:{}:{}:{}",
+        method.path, class.line, class.name, rule.pack, rule.id
+    );
+    let node = crate::models::Node {
+        native_semantic: None,
+        id: id.clone(),
+        kind: crate::models::tags::NodeKind::CliCommandRegistration,
+        name: class.name.clone(),
+        qualname: format!("{module_qualname}.command.{}", class.name),
+        path: method.path.clone(),
+        line: class.line,
+        end_line: class.line,
+        is_test: method.is_test,
+        language: crate::models::tags::LanguageId::Python,
+        generated: false,
+        details: serde_json::json!({"framework":provider,"pack":rule.pack,"rule":rule.id,"handler":method.id,"value_flow":crate::semantic::ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(crate::semantic::ExtractionRuleOrigin { pack: rule.pack.clone(), rule: rule.id.clone() })], ..Default::default() })), ..Default::default() }}),
+    };
+    let edge = |src: String, dst: String, kind: &str| crate::models::Edge {
+        src,
+        dst,
+        kind: kind.into(),
+        path: method.path.clone(),
+        line: class.line,
+        evidence: "configured class method registration".into(),
+        confidence: "exact".into(),
+    };
+    let edges = [
+        edge(module_id.to_owned(), id.clone(), "contains"),
+        edge(id, method.id.clone(), "handles"),
+    ];
+    (node, edges)
+}
+
+fn collect_rule_class_registrations<'a>(
+    facts: &'a Facts,
+    lexical: &RouteContext,
+    rule: &'a crate::languages::manifests::syntax::SyntaxRule,
+    module_id: &str,
+    class_registration_imports: &HashSet<(String, String, String)>,
+    registrations: &mut Vec<(
+        &'a crate::languages::manifests::syntax::SyntaxRule,
+        &'a crate::models::Node,
+        &'a crate::models::Node,
+    )>,
+) {
+    let SyntaxOperation::ClassMethodRegistration {
+        module: import_module,
+        base,
+        member,
+        ..
+    } = &rule.operation
+    else {
+        return;
+    };
+    if !class_registration_imports
+        .iter()
+        .any(|(module, name, _)| module == import_module && name == base)
+    {
+        return;
+    }
+    let mut proven_classes = HashSet::new();
+    for class in facts.nodes.iter().filter(|node| {
+        node.kind == crate::models::tags::NodeKind::Class
+            && facts
+                .edges
+                .iter()
+                .any(|edge| edge.kind == "contains" && edge.src == module_id && edge.dst == node.id)
+    }) {
+        if !class_inherits_registered_base(
+            facts,
+            lexical,
+            class,
+            (module_id, import_module, base),
+            class_registration_imports,
+            &proven_classes,
+        ) {
+            continue;
+        }
+        proven_classes.insert(class.name.as_str());
+        if lexical.python_class_write_count(class.line, member) != 1 {
+            continue;
+        }
+        for method in facts.nodes.iter().filter(|node| {
+            node.kind == crate::models::tags::NodeKind::Method
+                && node.name == *member
+                && facts.edges.iter().any(|edge| {
+                    edge.kind == "contains" && edge.src == class.id && edge.dst == node.id
+                })
+        }) {
+            registrations.push((rule, class, method));
+        }
+    }
+}
+
 pub(crate) fn extract_class_method_registrations(facts: &mut Facts, lexical: &RouteContext) {
     PREPARED_SYNTAX_CONTEXT.with(|context| {
         let context = context.borrow();
-        let Some(context) = context.as_ref() else { return };
-        let Some(module) = facts.nodes.iter().find(|node| node.kind == crate::models::tags::NodeKind::Module) else { return };
+        let Some(context) = context.as_ref() else {
+            return;
+        };
+        let Some(module) = facts
+            .nodes
+            .iter()
+            .find(|node| node.kind == crate::models::tags::NodeKind::Module)
+        else {
+            return;
+        };
         let module_id = module.id.clone();
         let module_qualname = module.qualname.clone();
         let mut registrations = Vec::new();
         for rule in &context.language_context.syntax_rules {
-            let SyntaxOperation::ClassMethodRegistration { module: import_module, base, member, .. } = &rule.operation else { continue };
-            if !context.class_registration_imports.iter().any(|(module, name, _)| module == import_module && name == base) { continue; }
-            let mut proven_classes = HashSet::new();
-            for class in facts.nodes.iter().filter(|node| node.kind == crate::models::tags::NodeKind::Class && facts.edges.iter().any(|edge| edge.kind == "contains" && edge.src == module_id && edge.dst == node.id)) {
-                let proven = facts.references.iter().filter(|reference| reference.kind == "inherits" && reference.source == class.id).any(|parent| {
-                    let (alias, suffix) = parent.expression.split_once('.').unwrap_or((&parent.expression, ""));
-                    lexical.python_module_write_count(alias) == 1 && (suffix.is_empty() && proven_classes.contains(alias) || facts.references.iter().filter(|reference| {
-                        reference.kind == "imports" && reference.source == module_id && reference.alias.as_deref() == Some(alias) && reference.line < class.line &&
-                        suffix.is_empty() && reference.module.as_deref() == Some(import_module.as_str()) && reference.expression == *base && context.class_registration_imports.contains(&(import_module.clone(), base.clone(), alias.to_owned()))
-                    }).count() == 1)
-                });
-                if !proven { continue; }
-                proven_classes.insert(class.name.as_str());
-                if lexical.python_class_write_count(class.line, member) != 1 { continue; }
-                for method in facts.nodes.iter().filter(|node| node.kind == crate::models::tags::NodeKind::Method && node.name == *member && facts.edges.iter().any(|edge| edge.kind == "contains" && edge.src == class.id && edge.dst == node.id)) {
-                    registrations.push((rule, class, method));
-                }
-            }
+            collect_rule_class_registrations(
+                facts,
+                lexical,
+                rule,
+                &module_id,
+                &context.class_registration_imports,
+                &mut registrations,
+            );
         }
-        let additions: Vec<_> = registrations.into_iter().map(|(rule, class, method)| {
-            let SyntaxOperation::ClassMethodRegistration { provider, .. } = &rule.operation else { unreachable!() };
-            let id = format!("cli_command_registration:{}:{}:{}:{}:{}", method.path, class.line, class.name, rule.pack, rule.id);
-            let node = crate::models::Node {
-                native_semantic: None, id: id.clone(), kind: crate::models::tags::NodeKind::CliCommandRegistration, name: class.name.clone(),
-                qualname: format!("{}.command.{}", module_qualname, class.name), path: method.path.clone(), line: class.line,
-                end_line: class.line, is_test: method.is_test, language: crate::models::tags::LanguageId::Python, generated: false,
-                details: serde_json::json!({"framework":provider,"pack":rule.pack,"rule":rule.id,"handler":method.id,"value_flow":crate::semantic::ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(crate::semantic::ExtractionRuleOrigin { pack: rule.pack.clone(), rule: rule.id.clone() })], ..Default::default() })), ..Default::default() }}),
-            };
-            let edge = |src: String, dst: String, kind: &str| crate::models::Edge { src, dst, kind: kind.into(), path: method.path.clone(), line: class.line, evidence: "configured class method registration".into(), confidence: "exact".into() };
-            let edges = [edge(module_id.clone(), id.clone(), "contains"), edge(id, method.id.clone(), "handles")];
-            (node, edges)
-        }).collect();
+        let additions: Vec<_> = registrations
+            .into_iter()
+            .map(|(rule, class, method)| {
+                build_class_method_registration(rule, class, method, &module_id, &module_qualname)
+            })
+            .collect();
         for (node, edges) in additions {
             facts.push_deferred_node(node);
             facts.extend_edges(edges);

@@ -294,6 +294,65 @@ fn scan_macro_item_header(
     Some((item_kind?, type_param?, visibility, has_variant_repetition))
 }
 
+fn scan_macro_impl_clause(
+    children: &[TsNode<'_>],
+    source: &str,
+    type_param: &str,
+    visibility: MacroVisibility,
+    vis_params: &[String],
+    methods: &mut Vec<MacroMethodSpec>,
+    consts: &mut Vec<MacroConstSpec>,
+) -> bool {
+    let mut has_from_str = false;
+    let mut cursor_idx = 0;
+    while cursor_idx < children.len() {
+        let tok = token_at_child_is(children, cursor_idx, source);
+        if tok == type_param {
+            let header = &children[..cursor_idx];
+            let is_display = header.iter().any(|scan| {
+                let st = text(*scan, source).trim();
+                st == "Display" || st.ends_with("::Display") || st == "ToString"
+            });
+            let has_for = header
+                .iter()
+                .any(|scan| text(*scan, source).trim() == "for");
+            if has_for
+                && is_display
+                && !methods
+                    .iter()
+                    .any(|existing: &MacroMethodSpec| existing.name == "to_string")
+            {
+                methods.push(MacroMethodSpec {
+                    name: "to_string".to_owned(),
+                    is_static: false,
+                    visibility,
+                    synth_return: Some("String".to_owned()),
+                });
+            }
+            if let Some(body) = children
+                .get(cursor_idx + 1)
+                .filter(|n| n.kind() == "token_tree" && text(**n, source).trim().starts_with('{'))
+            {
+                extract_impl_members(*body, source, vis_params, methods, consts);
+            }
+            break;
+        }
+        if tok == "FromStr" {
+            has_from_str |= ((cursor_idx + 1)..children.len().min(cursor_idx + 6))
+                .map(|scan| token_at_child_is(children, scan, source))
+                .take_while(|st| !st.starts_with('{'))
+                .any(|st| st == type_param);
+        }
+        if children[cursor_idx].kind() == "token_tree"
+            && text(children[cursor_idx], source).trim().starts_with('{')
+        {
+            break;
+        }
+        cursor_idx += 1;
+    }
+    has_from_str
+}
+
 fn collect_macro_impl_members(
     children: &[TsNode<'_>],
     source: &str,
@@ -309,50 +368,15 @@ fn collect_macro_impl_members(
         if text(*child, source).trim() != "impl" {
             continue;
         }
-        let mut cursor_idx = idx + 1;
-        while cursor_idx < children.len() {
-            let tok = token_at_child_is(children, cursor_idx, source);
-            if tok == type_param {
-                let is_display = children[(idx + 1)..cursor_idx].iter().any(|scan| {
-                    let st = text(*scan, source).trim();
-                    st == "Display" || st.ends_with("::Display") || st == "ToString"
-                });
-                let has_for = children[(idx + 1)..cursor_idx]
-                    .iter()
-                    .any(|scan| text(*scan, source).trim() == "for");
-                if has_for
-                    && is_display
-                    && !methods
-                        .iter()
-                        .any(|existing: &MacroMethodSpec| existing.name == "to_string")
-                {
-                    methods.push(MacroMethodSpec {
-                        name: "to_string".to_owned(),
-                        is_static: false,
-                        visibility,
-                        synth_return: Some("String".to_owned()),
-                    });
-                }
-                if let Some(body) = children.get(cursor_idx + 1).filter(|n| {
-                    n.kind() == "token_tree" && text(**n, source).trim().starts_with('{')
-                }) {
-                    extract_impl_members(*body, source, vis_params, &mut methods, &mut consts);
-                }
-                break;
-            }
-            if tok == "FromStr" {
-                has_from_str |= ((cursor_idx + 1)..children.len().min(cursor_idx + 6))
-                    .map(|scan| token_at_child_is(children, scan, source))
-                    .take_while(|st| !st.starts_with('{'))
-                    .any(|st| st == type_param);
-            }
-            if children[cursor_idx].kind() == "token_tree"
-                && text(children[cursor_idx], source).trim().starts_with('{')
-            {
-                break;
-            }
-            cursor_idx += 1;
-        }
+        has_from_str |= scan_macro_impl_clause(
+            &children[idx + 1..],
+            source,
+            type_param,
+            visibility,
+            vis_params,
+            &mut methods,
+            &mut consts,
+        );
     }
     (methods, consts, has_from_str)
 }
@@ -530,22 +554,15 @@ fn parse_synth_return(rest: &[TsNode<'_>], source: &str) -> Option<&'static str>
         ret_tokens.push_str(tok);
     }
     let compact: String = ret_tokens.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact == "Self" {
-        Some("Self")
-    } else if compact.starts_with("Result<Self") {
-        Some("Result<Self>")
-    } else if compact.starts_with("Option<Self") {
-        Some("Option<Self>")
-    } else if compact == "&str" || compact == "&'staticstr" {
-        Some("str")
-    } else if compact == "String" {
-        Some("String")
-    } else if compact == "bool" {
-        Some("bool")
-    } else if compact == "usize" {
-        Some("usize")
-    } else {
-        None
+    match compact.as_str() {
+        "Self" => Some("Self"),
+        s if s.starts_with("Result<Self") => Some("Result<Self>"),
+        s if s.starts_with("Option<Self") => Some("Option<Self>"),
+        "&str" | "&'staticstr" => Some("str"),
+        "String" => Some("String"),
+        "bool" => Some("bool"),
+        "usize" => Some("usize"),
+        _ => None,
     }
 }
 

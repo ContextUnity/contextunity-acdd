@@ -460,10 +460,12 @@ fn project_shared_owner_entries<'a>(
     }
 
     for (owner, file_facts) in entries {
-        if let Some(owner_nodes) = nodes_by_owner.get(owner) {
-            for projected in owner_nodes {
-                let key_hash = register_shared_key(&mut key_by_hash, &projected.node.qualname)?;
-                owner_rows.push((owner, SharedOwnerKind::Symbol, key_hash, projected.node_id));
+        for projected in nodes_by_owner.get(owner).into_iter().flatten() {
+            let key_hash = register_shared_key(&mut key_by_hash, &projected.node.qualname)?;
+            owner_rows.push((owner, SharedOwnerKind::Symbol, key_hash, projected.node_id));
+            if *projected.node.detail_entry(NodeDetailKey::DEFAULT_EXPORT) == true {
+                let export_hash = register_shared_key(&mut key_by_hash, &projected.node.id)?;
+                owner_rows.push((owner, SharedOwnerKind::DefaultExport, export_hash, 0));
             }
         }
         let keys = prepared_references.map_or_else(
@@ -473,14 +475,6 @@ fn project_shared_owner_entries<'a>(
         for key in keys {
             let key_hash = register_shared_key(&mut key_by_hash, key)?;
             owner_rows.push((owner, SharedOwnerKind::Reference, key_hash, 0));
-        }
-        if let Some(owner_nodes) = nodes_by_owner.get(owner) {
-            for projected in owner_nodes {
-                if *projected.node.detail_entry(NodeDetailKey::DEFAULT_EXPORT) == true {
-                    let key_hash = register_shared_key(&mut key_by_hash, &projected.node.id)?;
-                    owner_rows.push((owner, SharedOwnerKind::DefaultExport, key_hash, 0));
-                }
-            }
         }
     }
 

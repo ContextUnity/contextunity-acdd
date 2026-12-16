@@ -10,8 +10,8 @@ use acdd_core::path_policy::{
 use acdd_core::ports::{is_builtin_mcp_tool, CompositeDomainProvider, ContextRef};
 use acdd_core::subsystems::SubsystemRegistry;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// Legacy 0.5 tool names explicitly rejected during v2 profile validation.
 const LEGACY_TOOL_NAMES: &[&str] = &[
@@ -213,6 +213,47 @@ fn collect_referenced_spec_lenses(
     }
 }
 
+fn scan_dir_for_pending_globs(
+    root: &Path,
+    dir: &Path,
+    policy: &WorkspacePathPolicy,
+    (ignored_names, gitignored): (&BTreeSet<String>, &BTreeSet<String>),
+    pending: &mut BTreeMap<String, Vec<String>>,
+    stack: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<_> = entries.flatten().collect();
+    children.sort_by_key(|e| e.file_name());
+    for entry in children {
+        let Some(ft) = entry.file_type().ok().filter(|ft| !ft.is_symlink()) else {
+            continue;
+        };
+        let path = entry.path();
+        let Some(rel) = path
+            .strip_prefix(root)
+            .ok()
+            .and_then(|rel| normalize_rel_path(&rel.to_string_lossy()))
+            .filter(|rel| !gitignored.contains(rel))
+        else {
+            continue;
+        };
+        if ft.is_dir() {
+            let name = entry.file_name();
+            let parent = dir.file_name().and_then(|p| p.to_str());
+            if !should_skip_walk_dir(parent, name.to_string_lossy().as_ref(), ignored_names) {
+                stack.push(path);
+            }
+        } else if ft.is_file() {
+            pending.retain(|_, globs| !policy.is_scope_admitted(&rel, globs));
+            if pending.is_empty() {
+                break;
+            }
+        }
+    }
+}
+
 /// Emit structured validation warnings for any declared `paths.<name>` or referenced `specs.<name>`
 /// whose globs are empty or match zero non-symlink regular files under `root`.
 pub fn collect_workflow_glob_warnings(
@@ -259,44 +300,14 @@ pub fn collect_workflow_glob_warnings(
         if pending.is_empty() {
             break;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut children: Vec<_> = entries.flatten().collect();
-        children.sort_by_key(|e| e.file_name());
-        for entry in children {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            let Some(rel) = path
-                .strip_prefix(root)
-                .ok()
-                .and_then(|rel| normalize_rel_path(&rel.to_string_lossy()))
-            else {
-                continue;
-            };
-            if gitignored.contains(&rel) {
-                continue;
-            }
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if ft.is_dir() {
-                let parent = dir.file_name().and_then(|p| p.to_str());
-                if should_skip_walk_dir(parent, name_str.as_ref(), &ignored_names) {
-                    continue;
-                }
-                stack.push(path);
-            } else if ft.is_file() {
-                pending.retain(|_, globs| !policy.is_scope_admitted(&rel, globs));
-                if pending.is_empty() {
-                    break;
-                }
-            }
-        }
+        scan_dir_for_pending_globs(
+            root,
+            &dir,
+            &policy,
+            (&ignored_names, &gitignored),
+            &mut pending,
+            &mut stack,
+        );
     }
 
     for (lens, globs) in pending {
@@ -308,6 +319,42 @@ pub fn collect_workflow_glob_warnings(
             "message": format!("workflow lens '{lens}' globs {globs:?} matched 0 files"),
         }));
     }
+}
+
+fn consume_report_placeholder(
+    chars: &mut std::str::Chars<'_>,
+    ctx: &str,
+    raw: &str,
+) -> Result<(), AcddError> {
+    let mut token = String::new();
+    let mut closed = false;
+    for next in chars.by_ref() {
+        if next == '}' {
+            closed = true;
+            break;
+        }
+        if next == '{' {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: malformed placeholder in 'save.report' ('{raw}')"),
+            ));
+        }
+        token.push(next);
+    }
+    if !closed
+        || !matches!(
+            token.as_str(),
+            "run_id" | "run_name" | "gate_id" | "spec_id"
+        )
+    {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{ctx}: unsupported placeholder '{{{token}}}' in 'save.report'; expected {{run_id}}, {{run_name}}, {{gate_id}}, or {{spec_id}}"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_report_path_template(
@@ -325,43 +372,18 @@ pub(super) fn validate_report_path_template(
     let mut substituted = String::with_capacity(trimmed.len());
     let mut chars = trimmed.chars();
     while let Some(ch) = chars.next() {
-        if ch == '{' {
-            let mut token = String::new();
-            let mut closed = false;
-            for next in chars.by_ref() {
-                if next == '}' {
-                    closed = true;
-                    break;
-                }
-                if next == '{' {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("{ctx}: malformed placeholder in 'save.report' ('{raw}')"),
-                    ));
-                }
-                token.push(next);
+        match ch {
+            '{' => {
+                consume_report_placeholder(&mut chars, ctx, raw)?;
+                substituted.push('x');
             }
-            if !closed
-                || !matches!(
-                    token.as_str(),
-                    "run_id" | "run_name" | "gate_id" | "spec_id"
-                )
-            {
+            '}' => {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "{ctx}: unsupported placeholder '{{{token}}}' in 'save.report'; expected {{run_id}}, {{run_name}}, {{gate_id}}, or {{spec_id}}"
-                    ),
+                    format!("{ctx}: unmatched '}}' in 'save.report' ('{raw}')"),
                 ));
             }
-            substituted.push('x');
-        } else if ch == '}' {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{ctx}: unmatched '}}' in 'save.report' ('{raw}')"),
-            ));
-        } else {
-            substituted.push(ch);
+            _ => substituted.push(ch),
         }
     }
     if substituted.contains('\\')

@@ -41,7 +41,6 @@ impl DependencyGraphBuilder<'_> {
         annotation_run: Option<&RunId>,
         config: &RoadmapConfig<'_>,
     ) -> Result<(Option<ParsedDepSyntax>, RoadmapDepEntry), AcddError> {
-        let discovered = self.discovered;
         let source_spec_id = &source.spec_id;
         let record_in_graph = !source.is_archived && annotation_run.is_none();
         let mut parsed = match parse_dep_syntax(raw, local_refs) {
@@ -88,51 +87,68 @@ impl DependencyGraphBuilder<'_> {
         };
 
         if record_in_graph {
-            let label = source_label(source_spec_id, source_task_ref);
-            self.graph
-                .record_reverse_block(&parsed, source_spec_id, source_task_ref);
-            if let Some(target_run) = &active_target {
-                self.graph.block_active_spec(target_run, &label);
-            }
-            if let (
-                Some(target_run),
-                ParsedDepSyntax::LocalSpec {
-                    task_ref: Some(task_ref),
-                    ..
-                }
-                | ParsedDepSyntax::LinkedSpec {
-                    task_ref: Some(task_ref),
-                    ..
-                },
-            ) = (active_target, &parsed)
-            {
-                self.graph
-                    .block_active_task(&target_run, &TaskRef::new(task_ref)?, &label);
-            }
-            if !entry.satisfied && !matches!(parsed, ParsedDepSyntax::LocalTask(_)) {
-                match &parsed {
-                    ParsedDepSyntax::LocalSpec {
-                        spec_id: target_spec,
-                        ..
-                    } if discovered.specs_by_id.contains_key(target_spec)
-                        && (target_spec != source_spec_id || source_task_ref.is_none()) =>
-                    {
-                        self.graph.record_unsatisfied_edge(
-                            target_spec,
-                            source_spec_id,
-                            source_task_ref.is_none(),
-                        );
-                    }
-                    _ => {
-                        if source_task_ref.is_none() {
-                            self.graph.mark_external_blocker(source_spec_id);
-                        }
-                    }
-                }
-            }
+            self.record_dep_edge_in_graph(
+                &parsed,
+                source_spec_id,
+                source_task_ref,
+                active_target,
+                entry.satisfied,
+            )?;
         }
 
         Ok((Some(parsed), entry))
+    }
+
+    fn record_dep_edge_in_graph(
+        &mut self,
+        parsed: &ParsedDepSyntax,
+        source_spec_id: &str,
+        source_task_ref: Option<&str>,
+        active_target: Option<RunId>,
+        satisfied: bool,
+    ) -> Result<(), AcddError> {
+        let label = source_label(source_spec_id, source_task_ref);
+        self.graph
+            .record_reverse_block(parsed, source_spec_id, source_task_ref);
+        if let Some(target_run) = &active_target {
+            self.graph.block_active_spec(target_run, &label);
+        }
+        if let (
+            Some(target_run),
+            ParsedDepSyntax::LocalSpec {
+                task_ref: Some(task_ref),
+                ..
+            }
+            | ParsedDepSyntax::LinkedSpec {
+                task_ref: Some(task_ref),
+                ..
+            },
+        ) = (active_target, parsed)
+        {
+            self.graph
+                .block_active_task(&target_run, &TaskRef::new(task_ref)?, &label);
+        }
+        if !satisfied && !matches!(parsed, ParsedDepSyntax::LocalTask(_)) {
+            match parsed {
+                ParsedDepSyntax::LocalSpec {
+                    spec_id: target_spec,
+                    ..
+                } if self.discovered.specs_by_id.contains_key(target_spec)
+                    && (target_spec != source_spec_id || source_task_ref.is_none()) =>
+                {
+                    self.graph.record_unsatisfied_edge(
+                        target_spec,
+                        source_spec_id,
+                        source_task_ref.is_none(),
+                    );
+                }
+                _ if source_task_ref.is_none() => {
+                    self.graph.mark_external_blocker(source_spec_id);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -279,93 +295,106 @@ fn record_active_blocks(
         }
         let ext_deps = overlay.active_run_external_deps(source_run, &discovered.owned_worktrees)?;
         for dep in &ext_deps {
-            if &dep.target_run_id == source_run {
-                graph.block_active_task(
-                    &dep.target_run_id,
-                    &dep.target_task_ref,
-                    dep.source_task_ref.as_ref(),
-                );
-                continue;
-            }
-            let checkout_raw = PathBuf::from(&dep.target_workspace);
-            let checkout = if checkout_raw.as_path() == Path::new(".") {
-                checkout_raw
-            } else {
-                canonical_root(&checkout_raw).unwrap_or(checkout_raw)
-            };
-            if checkout.as_path() != Path::new(".")
-                && checkout.as_path() != root
-                && !discovered
-                    .owned_worktrees
-                    .iter()
-                    .any(|owned| owned == &checkout)
-            {
-                continue;
-            }
-            let label = format!("{source_spec}:{}", dep.source_task_ref);
-            let scoped = (checkout.as_path() != Path::new(".")).then_some(checkout.as_path());
-            let in_scope = |target: &RuntimeActiveRun| {
-                scoped.is_none_or(|checkout| {
-                    super::types::checkout_matches_run(
-                        target.worktree.as_deref(),
-                        target.branch.as_deref(),
-                        checkout,
-                        &discovered.worktree_branches,
-                    )
-                })
-            };
-            let selector = dep.target_selector.as_str();
-            let target = snapshots
-                .get(&dep.target_run_id)
-                .copied()
-                .filter(|(_, target)| in_scope(target))
-                .or_else(|| {
-                    snapshots.values().copied().find(|(spec_id, target)| {
-                        (spec_id.as_str() == selector
-                            || target.run_id.as_str() == selector
-                            || target.spec_id.as_deref() == Some(selector))
-                            && in_scope(target)
-                    })
-                });
-            let (target_spec, completed) = if let Some((target_spec, target)) = target {
-                if !dep.target_task_ref.is_whole_spec() {
-                    graph.block_active_task(&target.run_id, &dep.target_task_ref, &label);
-                }
-                let completed = target.completed_task_refs.contains(&dep.target_task_ref);
-                graph.block_active_spec(&target.run_id, &label);
-                (target_spec.clone(), completed)
-            } else if let Some((target_spec, _)) = discovered
-                .specs_by_id
-                .get_key_value(selector)
-                .filter(|(_, info)| {
-                    checkout.as_path() == Path::new(".") || info.checkout == checkout
-                })
-            {
-                let target_task =
-                    (!dep.target_task_ref.is_whole_spec()).then(|| dep.target_task_ref.to_string());
-                graph.block_spec(target_spec, target_task.as_deref(), &label);
-                (target_spec.clone(), false)
-            } else if let Some(checkout) =
-                scoped.filter(|checkout| checkout_spec_id(discovered, checkout, selector).is_some())
-            {
-                let spec_id = checkout_spec_id(discovered, checkout, selector)
-                    .expect("planned checkout spec");
-                graph.record_scoped_planned_blocks(
-                    checkout,
-                    &spec_id,
-                    &dep.target_task_ref,
-                    &label,
-                );
-                (spec_id, false)
-            } else {
-                continue;
-            };
-            if !dep.satisfied && !completed && *source_spec != target_spec {
-                graph.record_unsatisfied_edge(&target_spec, source_spec, false);
-            }
+            record_external_active_dep(
+                discovered,
+                root,
+                source_run,
+                source_spec,
+                dep,
+                &snapshots,
+                graph,
+            );
         }
     }
     Ok(())
+}
+
+fn record_external_active_dep(
+    discovered: &DiscoveredWorkspace,
+    root: &Path,
+    source_run: &RunId,
+    source_spec: &str,
+    dep: &crate::overlay::RuntimeActiveExternalDep,
+    snapshots: &BTreeMap<&RunId, (&String, &RuntimeActiveRun)>,
+    graph: &mut DependencyGraphData,
+) {
+    if &dep.target_run_id == source_run {
+        graph.block_active_task(
+            &dep.target_run_id,
+            &dep.target_task_ref,
+            dep.source_task_ref.as_ref(),
+        );
+        return;
+    }
+    let checkout_raw = PathBuf::from(&dep.target_workspace);
+    let checkout = if checkout_raw.as_path() == Path::new(".") {
+        checkout_raw
+    } else {
+        canonical_root(&checkout_raw).unwrap_or(checkout_raw)
+    };
+    if checkout.as_path() != Path::new(".")
+        && checkout.as_path() != root
+        && !discovered.owned_worktrees.contains(&checkout)
+    {
+        return;
+    }
+    let label = format!("{source_spec}:{}", dep.source_task_ref);
+    let scoped = (checkout.as_path() != Path::new(".")).then_some(checkout.as_path());
+    let in_scope = |target: &RuntimeActiveRun| {
+        scoped.is_none_or(|checkout| {
+            super::types::checkout_matches_run(
+                target.worktree.as_deref(),
+                target.branch.as_deref(),
+                checkout,
+                &discovered.worktree_branches,
+            )
+        })
+    };
+    let selector = dep.target_selector.as_str();
+    let target = snapshots
+        .get(&dep.target_run_id)
+        .copied()
+        .filter(|(_, target)| in_scope(target))
+        .or_else(|| {
+            snapshots.values().copied().find(|(spec_id, target)| {
+                (spec_id.as_str() == selector
+                    || target.run_id.as_str() == selector
+                    || target.spec_id.as_deref() == Some(selector))
+                    && in_scope(target)
+            })
+        });
+    let (target_spec, completed) = if let Some((target_spec, target)) = target {
+        if !dep.target_task_ref.is_whole_spec() {
+            graph.block_active_task(&target.run_id, &dep.target_task_ref, &label);
+        }
+        let completed = target.completed_task_refs.contains(&dep.target_task_ref);
+        graph.block_active_spec(&target.run_id, &label);
+        (target_spec.clone(), completed)
+    } else if let Some((target_spec, _)) = discovered
+        .specs_by_id
+        .get_key_value(selector)
+        .filter(|(_, info)| checkout.as_path() == Path::new(".") || info.checkout == checkout)
+    {
+        let target_task =
+            (!dep.target_task_ref.is_whole_spec()).then(|| dep.target_task_ref.to_string());
+        graph.block_spec(target_spec, target_task.as_deref(), &label);
+        (target_spec.clone(), false)
+    } else if let Some(spec_id) =
+        scoped.and_then(|checkout| checkout_spec_id(discovered, checkout, selector))
+    {
+        graph.record_scoped_planned_blocks(
+            scoped.expect("scoped checkout"),
+            &spec_id,
+            &dep.target_task_ref,
+            &label,
+        );
+        (spec_id, false)
+    } else {
+        return;
+    };
+    if !dep.satisfied && !completed && source_spec != target_spec {
+        graph.record_unsatisfied_edge(&target_spec, source_spec, false);
+    }
 }
 
 fn map_dep_resolution(resolution: DepTargetResolution) -> (&'static str, bool) {
@@ -479,29 +508,9 @@ impl DependencyGraphBuilder<'_> {
                     .as_deref()
                     .or(item_ref.as_deref())
                     .map(str::to_owned);
-                let key = (
-                    source.checkout.clone(),
-                    source.spec_id.clone(),
-                    config.worktree.to_path_buf(),
-                    ws_alias.clone(),
-                );
-                let checkout = self.linked_cache.alias_checkout(key, || {
-                    let spec_repos = resolve_spec_repositories(&source.checkout, &source.doc);
-                    let checkout = if config.linked_workspaces.contains_key(ws_alias)
-                        || spec_repos.contains_key(ws_alias)
-                    {
-                        Some(resolve_linked_workspace_root(
-                            ws_alias,
-                            raw,
-                            config.linked_workspaces,
-                            &spec_repos,
-                        )?)
-                    } else {
-                        None
-                    };
-                    Ok(checkout)
-                })?;
-                let Some(checkout) = checkout else {
+                let Some(checkout) =
+                    self.resolve_linked_alias_checkout(raw, ws_alias, source, config)?
+                else {
                     return Ok((to_entry(("missing", false)), None));
                 };
                 if checkout != self.root && !self.discovered.owned_worktrees.contains(&checkout) {
@@ -518,83 +527,41 @@ impl DependencyGraphBuilder<'_> {
                 (spec_id, target_ref, is_item)
             }
         };
-        if let Some((checkout, alias)) = &qualified {
-            if !self.discovered.checkout_specs.contains_key(checkout) {
-                self.linked_cache.workspace(
-                    checkout,
-                    alias,
-                    Some((local_checkout, &collections)),
-                    &mut self.warnings,
-                )?;
-            }
+        if let Some((checkout, alias)) = qualified
+            .as_ref()
+            .filter(|(checkout, _)| !self.discovered.checkout_specs.contains_key(checkout))
+        {
+            self.linked_cache.workspace(
+                checkout,
+                alias,
+                Some((local_checkout, &collections)),
+                &mut self.warnings,
+            )?;
         }
-        let (checkout, target_collections, active_docs): (
-            &Path,
-            &BTreeMap<String, SpecConfig>,
-            &[SpecDocument],
-        ) = if let Some((checkout, _)) = &qualified {
-            let scoped = match self.discovered.checkout_specs.get(checkout) {
-                Some(scoped) => scoped,
-                None => &self.linked_cache.workspaces[checkout],
-            };
-            (checkout.as_path(), &scoped.collections, &scoped.active_docs)
-        } else {
-            (
-                local_checkout,
-                &collections,
-                self.discovered
-                    .checkout_specs
-                    .get(local_checkout)
-                    .map_or(&[][..], |scoped| scoped.active_docs.as_slice()),
-            )
-        };
+        let (checkout, target_collections, active_docs) = self.target_checkout_context(
+            qualified.as_ref().map(|(c, _)| c),
+            local_checkout,
+            &collections,
+        );
         let empty_archives = BTreeMap::new();
         let archived_specs = self
             .discovered
             .checkout_archives
             .get(checkout)
             .unwrap_or(&empty_archives);
-        let mut resolved = resolve_dep_target(
-            DepScope {
-                ws_path: checkout,
-                collections: target_collections,
-                active_specs: Some(active_docs),
-                archived_specs: Some(archived_specs),
-            },
-            self.overlay,
+        let scope = DepScope {
+            ws_path: checkout,
+            collections: target_collections,
+            active_specs: Some(active_docs),
+            archived_specs: Some(archived_specs),
+        };
+        let resolved = self.resolve_target_with_sibling_fallback(
+            scope,
             spec_id,
             task_ref.as_deref(),
             raw,
-            qualified.as_ref().map(|(checkout, _)| checkout.as_path()),
+            qualified.as_ref().map(|(c, _)| c.as_path()),
         )?;
-        if qualified.is_none() && matches!(resolved, DepTargetResolution::NotFound) {
-            if let Some(sibling) = self
-                .discovered
-                .sibling_candidates
-                .get(spec_id)
-                .and_then(|paths| paths.iter().find(|path| path.as_path() != checkout))
-            {
-                let scoped = &self.discovered.checkout_specs[sibling];
-                let sibling_archives = self
-                    .discovered
-                    .checkout_archives
-                    .get(sibling)
-                    .unwrap_or(&empty_archives);
-                resolved = resolve_dep_target(
-                    DepScope {
-                        ws_path: sibling,
-                        collections: &scoped.collections,
-                        active_specs: Some(&scoped.active_docs),
-                        archived_specs: Some(sibling_archives),
-                    },
-                    self.overlay,
-                    spec_id,
-                    task_ref.as_deref(),
-                    raw,
-                    None,
-                )?;
-            }
-        }
         let mut active_target = None;
         let target_in_checkout = match &resolved {
             DepTargetResolution::ActiveRun {
@@ -631,6 +598,114 @@ impl DependencyGraphBuilder<'_> {
             };
         }
         Ok((to_entry(map_dep_resolution(resolved)), active_target))
+    }
+
+    fn resolve_linked_alias_checkout(
+        &mut self,
+        raw: &str,
+        ws_alias: &str,
+        source: &SpecInfo,
+        config: &RoadmapConfig<'_>,
+    ) -> Result<Option<PathBuf>, AcddError> {
+        let key = (
+            source.checkout.clone(),
+            source.spec_id.clone(),
+            config.worktree.to_path_buf(),
+            ws_alias.to_owned(),
+        );
+        self.linked_cache.alias_checkout(key, || {
+            let spec_repos = resolve_spec_repositories(&source.checkout, &source.doc);
+            if config.linked_workspaces.contains_key(ws_alias) || spec_repos.contains_key(ws_alias)
+            {
+                Ok(Some(resolve_linked_workspace_root(
+                    ws_alias,
+                    raw,
+                    config.linked_workspaces,
+                    &spec_repos,
+                )?))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn target_checkout_context<'a>(
+        &'a self,
+        qualified_checkout: Option<&'a PathBuf>,
+        local_checkout: &'a Path,
+        collections: &'a BTreeMap<String, SpecConfig>,
+    ) -> (
+        &'a Path,
+        &'a BTreeMap<String, SpecConfig>,
+        &'a [SpecDocument],
+    ) {
+        if let Some(checkout) = qualified_checkout {
+            let scoped = self
+                .discovered
+                .checkout_specs
+                .get(checkout)
+                .unwrap_or_else(|| &self.linked_cache.workspaces[checkout]);
+            (checkout.as_path(), &scoped.collections, &scoped.active_docs)
+        } else {
+            (
+                local_checkout,
+                collections,
+                self.discovered
+                    .checkout_specs
+                    .get(local_checkout)
+                    .map_or(&[][..], |scoped| scoped.active_docs.as_slice()),
+            )
+        }
+    }
+
+    fn resolve_target_with_sibling_fallback(
+        &self,
+        scope: DepScope<'_>,
+        spec_id: &str,
+        task_ref: Option<&str>,
+        raw: &str,
+        qualified_checkout: Option<&Path>,
+    ) -> Result<DepTargetResolution, AcddError> {
+        let checkout = scope.ws_path;
+        let resolved = resolve_dep_target(
+            scope,
+            self.overlay,
+            spec_id,
+            task_ref,
+            raw,
+            qualified_checkout,
+        )?;
+        if qualified_checkout.is_some() || !matches!(resolved, DepTargetResolution::NotFound) {
+            return Ok(resolved);
+        }
+        let Some(sibling) = self
+            .discovered
+            .sibling_candidates
+            .get(spec_id)
+            .and_then(|paths| paths.iter().find(|path| path.as_path() != checkout))
+        else {
+            return Ok(resolved);
+        };
+        let scoped = &self.discovered.checkout_specs[sibling];
+        let empty_archives = BTreeMap::new();
+        let sibling_archives = self
+            .discovered
+            .checkout_archives
+            .get(sibling)
+            .unwrap_or(&empty_archives);
+        resolve_dep_target(
+            DepScope {
+                ws_path: sibling,
+                collections: &scoped.collections,
+                active_specs: Some(&scoped.active_docs),
+                archived_specs: Some(sibling_archives),
+            },
+            self.overlay,
+            spec_id,
+            task_ref,
+            raw,
+            None,
+        )
     }
 
     fn resolve_linked_dep(

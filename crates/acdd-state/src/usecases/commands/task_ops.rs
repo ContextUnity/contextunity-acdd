@@ -31,9 +31,11 @@ use crate::usecases::lifecycle::{
     with_repo_lock_and_maintenance_unchecked,
 };
 use acdd_core::config::SNAPSHOT_REF_PREFIX;
-use acdd_core::contracts::ids::RunId;
+use acdd_core::contracts::ids::{NodeCursor, RunId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{check_ancestors_no_symlinks, check_git_entry_no_symlinks};
+use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::ports::{CompositeDomainProvider, DomainToolReq};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::SubtaskStatus;
@@ -180,6 +182,152 @@ fn clear_snapshot_refs(
     )
 }
 
+struct SnapshotTaskContext {
+    task_run: Option<RunRecord>,
+    task_node: Option<GateNodeRecord>,
+    scope: Option<Vec<String>>,
+    picked: bool,
+    _primary_lock: Option<FileLockGuard>,
+}
+
+fn resolve_initial_snapshot_run(
+    config: &StateEngineConfig,
+    reader: &dyn StateReader,
+    run_selector: Option<&str>,
+    explicit: bool,
+) -> Result<Option<RunRecord>, AcddError> {
+    if explicit {
+        return Ok(Some(resolve_active_run(
+            config,
+            reader,
+            run_selector,
+            None,
+        )?));
+    }
+    match resolve_run_optional(config, reader, None, None, true) {
+        Ok(run) => Ok(run),
+        Err(err) if err.code == ErrorCode::RunSelectorAmbiguous => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn resolve_snapshot_task_context(
+    config: &StateEngineConfig,
+    reader: &dyn StateReader,
+    layout: Option<&RepoWorktreeLayout>,
+    req: &SnapshotReq,
+    target_str: Option<&str>,
+) -> Result<SnapshotTaskContext, AcddError> {
+    let bad = |m: &str| AcddError::new(ErrorCode::WorkflowSchemaInvalid, m.to_owned());
+    let explicit = req.run.is_some();
+    let mut primary_lock = explicit
+        .then(|| acquire_repo_lock(layout))
+        .transpose()?
+        .flatten();
+    let mut run = resolve_initial_snapshot_run(config, reader, req.run.as_deref(), explicit)?;
+    let adhoc_only = !explicit
+        && req.action == SnapshotAction::Clear
+        && (req.older_than.is_some() || req.revision.is_some());
+    let mut graph = run
+        .as_ref()
+        .map(|run| reader.load_run_graph(&run.run_id))
+        .transpose()?
+        .flatten();
+    if (explicit || (run.is_some() && !adhoc_only)) && graph.is_none() {
+        return Err(bad("run graph missing"));
+    }
+    let find_picked = |g: Option<&RunGraphSnapshot>| {
+        (!adhoc_only)
+            .then_some(target_str)
+            .flatten()
+            .and_then(|want| {
+                g?.nodes.iter().position(|n| {
+                    n.is_shard_root() && n.task_ref.as_ref().is_some_and(|t| t.as_str() == want)
+                })
+            })
+    };
+    let mut picked = find_picked(graph.as_ref());
+    if let Some(target) = target_str.filter(|_| explicit) {
+        acdd_core::contracts::ids::TaskRef::new(target).map_err(|e| bad(&e.to_string()))?;
+        if picked.is_none() {
+            return Err(bad("snapshot task does not exist"));
+        }
+    }
+    if !adhoc_only && picked.is_some() && primary_lock.is_none() {
+        primary_lock = acquire_repo_lock(layout)?;
+        run = Some(resolve_active_run(
+            config,
+            reader,
+            req.run.as_deref(),
+            None,
+        )?);
+        graph = run
+            .as_ref()
+            .map(|run| reader.load_run_graph(&run.run_id))
+            .transpose()?
+            .flatten();
+        picked = find_picked(graph.as_ref());
+    }
+    let task_run = (!adhoc_only && (explicit || picked.is_some()))
+        .then_some(run)
+        .flatten();
+    let mut scope = None;
+    let task_node = if task_run.is_some() {
+        let g = graph.as_ref().ok_or_else(|| bad("run graph missing"))?;
+        picked.map(|i| {
+            scope = Some(container_scope(g, &g.nodes[i]));
+            g.nodes[i].clone()
+        })
+    } else {
+        target_str.map(validate_snapshot_label).transpose()?;
+        drop(primary_lock.take());
+        None
+    };
+    Ok(SnapshotTaskContext {
+        task_run,
+        task_node,
+        scope,
+        picked: picked.is_some(),
+        _primary_lock: primary_lock,
+    })
+}
+
+fn save_snapshot_for_target(
+    wt: &Path,
+    prefix: &str,
+    revision: Option<u32>,
+    task_node: Option<&GateNodeRecord>,
+    scope: Option<&[String]>,
+    policy: &WorkspacePathPolicy,
+) -> Result<String, AcddError> {
+    let rev = match (revision, task_node) {
+        (Some(rev), _) => rev,
+        (None, Some(node)) => node.claim_revision,
+        (None, None) => list_snapshot_refs(wt, prefix)?
+            .iter()
+            .filter_map(|(n, _)| parse_canonical_revision(n, prefix))
+            .max()
+            .map(|n| {
+                n.checked_add(1).ok_or_else(|| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        "snapshot revision overflow",
+                    )
+                })
+            })
+            .transpose()?
+            .unwrap_or(1),
+    };
+    let reference = format!("{prefix}r{rev}");
+    save_task_snapshot(
+        wt,
+        &reference,
+        &current_scope_tree(wt, scope, policy)?,
+        task_node.is_none() && revision.is_none(),
+    )?;
+    Ok(reference)
+}
+
 pub(crate) fn handle_snapshot_dyn(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
@@ -197,93 +345,19 @@ pub(crate) fn handle_snapshot_dyn(
         .map(|t| t.as_str().to_owned())
         .or_else(|| req.name.clone());
     let layout = resolve_repo_layout_optional(&primary)?;
-    let mut primary_lock = req
-        .run
-        .is_some()
-        .then(|| acquire_repo_lock(layout.as_ref()))
-        .transpose()?
-        .flatten();
-    let mut scope = None;
-    let bad = |m: &str| AcddError::new(ErrorCode::WorkflowSchemaInvalid, m.to_owned());
     let explicit = req.run.is_some();
-    let mut run = if explicit {
-        Some(resolve_active_run(
-            config,
-            reader,
-            req.run.as_deref(),
-            None,
-        )?)
-    } else {
-        match resolve_run_optional(config, reader, None, None, true) {
-            Ok(run) => run,
-            Err(err) if err.code == ErrorCode::RunSelectorAmbiguous => None,
-            Err(err) => return Err(err),
-        }
-    };
-    let adhoc_only = !explicit
-        && req.action == SnapshotAction::Clear
-        && (req.older_than.is_some() || req.revision.is_some());
-    let mut graph = run
-        .as_ref()
-        .map(|run| reader.load_run_graph(&run.run_id))
-        .transpose()?
-        .flatten();
-    if (explicit || (run.is_some() && !adhoc_only)) && graph.is_none() {
-        return Err(bad("run graph missing"));
-    }
-    let find_picked = |g: Option<&RunGraphSnapshot>| {
-        (!adhoc_only)
-            .then_some(target_str.as_deref())
-            .flatten()
-            .and_then(|want| {
-                g?.nodes.iter().position(|n| {
-                    n.is_shard_root() && n.task_ref.as_ref().is_some_and(|t| t.as_str() == want)
-                })
-            })
-    };
-    let mut picked = find_picked(graph.as_ref());
-    if let Some(target) = target_str.as_deref().filter(|_| explicit) {
-        acdd_core::contracts::ids::TaskRef::new(target).map_err(|e| bad(&e.to_string()))?;
-        if picked.is_none() {
-            return Err(bad("snapshot task does not exist"));
-        }
-    }
-    if !adhoc_only && picked.is_some() && primary_lock.is_none() {
-        primary_lock = acquire_repo_lock(layout.as_ref())?;
-        run = Some(resolve_active_run(
-            config,
-            reader,
-            req.run.as_deref(),
-            None,
-        )?);
-        graph = run
-            .as_ref()
-            .map(|run| reader.load_run_graph(&run.run_id))
-            .transpose()?
-            .flatten();
-        picked = find_picked(graph.as_ref());
-    }
-    let task_run = (!adhoc_only && (explicit || picked.is_some()))
-        .then_some(run)
-        .flatten();
-    let task_node = if task_run.is_some() {
-        let g = graph.as_ref().ok_or_else(|| bad("run graph missing"))?;
-        picked.map(|i| {
-            scope = Some(container_scope(g, &g.nodes[i]));
-            g.nodes[i].clone()
-        })
-    } else {
-        target_str
-            .as_deref()
-            .map(validate_snapshot_label)
-            .transpose()?;
-        None
-    };
-    if task_run.is_none() {
-        drop(primary_lock.take());
-    }
-    if snapshot_flags_conflict(&req, target_str.is_some(), explicit, picked.is_some()) {
-        return Err(bad(
+    let ctx = resolve_snapshot_task_context(
+        config,
+        reader,
+        layout.as_ref(),
+        &req,
+        target_str.as_deref(),
+    )?;
+    let (task_run, task_node, scope, _primary_lock) =
+        (ctx.task_run, ctx.task_node, ctx.scope, ctx._primary_lock);
+    if snapshot_flags_conflict(&req, target_str.is_some(), explicit, ctx.picked) {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
             "snapshot flags do not match save, restore, list, or clear",
         ));
     }
@@ -337,28 +411,14 @@ pub(crate) fn handle_snapshot_dyn(
     }
     let policy = build_path_policy(config, reader, &[], task_run.as_ref(), Some(&wt))?;
     let reference = if req.action == Save {
-        let rev = match (req.revision, task_node.as_ref()) {
-            (Some(rev), _) => rev,
-            (None, Some(node)) => node.claim_revision,
-            (None, None) => list_snapshot_refs(&wt, &prefix)?
-                .iter()
-                .filter_map(|(n, _)| parse_canonical_revision(n, &prefix))
-                .max()
-                .map(|n| {
-                    n.checked_add(1)
-                        .ok_or_else(|| bad("snapshot revision overflow"))
-                })
-                .transpose()?
-                .unwrap_or(1),
-        };
-        let reference = format!("{prefix}r{rev}");
-        save_task_snapshot(
+        save_snapshot_for_target(
             &wt,
-            &reference,
-            &current_scope_tree(&wt, scope.as_deref(), &policy)?,
-            task_node.is_none() && req.revision.is_none(),
-        )?;
-        reference
+            &prefix,
+            req.revision,
+            task_node.as_ref(),
+            scope.as_deref(),
+            &policy,
+        )?
     } else {
         restore_task_snapshot(&wt, &prefix, req.revision, scope.as_deref(), &policy)?
     };
@@ -671,71 +731,75 @@ pub(crate) fn handle_blackboard_post_dyn(
     })
 }
 
+type PluginToolContext = (Option<RunId>, Option<NodeCursor>, Option<PathBuf>);
+
+fn resolve_plugin_tool_context(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    req: &CallPluginToolReq,
+) -> Result<PluginToolContext, AcddError> {
+    if req.run.is_none() && req.node.is_none() {
+        return Ok((
+            None,
+            None,
+            req.worktree.as_deref().map(canonicalize_macos_var),
+        ));
+    }
+    ensure_state_enabled(config)?;
+    let run = resolve_active_run(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+    let snapshot = backend
+        .load_run_graph(&run.run_id)?
+        .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
+    let cursor = req
+        .node
+        .as_deref()
+        .map(|raw| parse_cursor_for_snapshot(&snapshot, raw))
+        .transpose()?;
+    let wt = if let Some(ref c) = cursor {
+        let node_id = c.to_node_id()?;
+        let node = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.node_id == node_id)
+            .ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("node '{c}' does not exist in run '{}'", run.run_id),
+                )
+            })?;
+        let inherited = (req.worktree.is_none() && node.worktree.is_none())
+            .then(|| {
+                node.parent_id
+                    .as_deref()
+                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+                    .and_then(|p| p.worktree.as_deref())
+                    .map(|p| canonicalize_macos_var(Path::new(p)))
+            })
+            .flatten();
+        Some(inherited.unwrap_or_else(|| {
+            resolve_node_worktree(config, &snapshot.run, node, req.worktree.as_deref())
+        }))
+    } else {
+        req.worktree
+            .as_deref()
+            .map(canonicalize_macos_var)
+            .or_else(|| {
+                run.worktree
+                    .as_deref()
+                    .map(|p| canonicalize_macos_var(Path::new(p)))
+            })
+    };
+    Ok((Some(run.run_id), cursor, wt))
+}
+
 pub(crate) fn handle_call_plugin_tool_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     req: CallPluginToolReq,
 ) -> Result<CallPluginToolResp, AcddError> {
-    if req.run.is_some() || req.node.is_some() {
-        ensure_state_enabled(config)?;
-    }
     let primary = primary_workspace_root(config);
-
-    let (run_id, node_cursor, worktree) = if req.run.is_some() || req.node.is_some() {
-        let run = resolve_active_run(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
-        let snapshot = backend
-            .load_run_graph(&run.run_id)?
-            .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
-        let cursor = req
-            .node
-            .as_deref()
-            .map(|raw| parse_cursor_for_snapshot(&snapshot, raw))
-            .transpose()?;
-        let wt = if let Some(ref c) = cursor {
-            let node_id = c.to_node_id()?;
-            let node = snapshot
-                .nodes
-                .iter()
-                .find(|n| n.node_id == node_id)
-                .ok_or_else(|| {
-                    AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("node '{c}' does not exist in run '{}'", run.run_id),
-                    )
-                })?;
-            if req.worktree.is_none() && node.worktree.is_none() {
-                if let Some(parent_wt) = node
-                    .parent_id
-                    .as_deref()
-                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
-                    .and_then(|p| p.worktree.as_deref())
-                {
-                    Some(canonicalize_macos_var(Path::new(parent_wt)))
-                } else {
-                    Some(resolve_node_worktree(config, &snapshot.run, node, None))
-                }
-            } else {
-                Some(resolve_node_worktree(
-                    config,
-                    &snapshot.run,
-                    node,
-                    req.worktree.as_deref(),
-                ))
-            }
-        } else {
-            req.worktree
-                .map(|p| canonicalize_macos_var(&p))
-                .or_else(|| {
-                    run.worktree
-                        .as_deref()
-                        .map(|p| canonicalize_macos_var(Path::new(p)))
-                })
-        };
-        (Some(run.run_id), cursor, wt)
-    } else {
-        (None, None, req.worktree.map(|p| canonicalize_macos_var(&p)))
-    };
+    let (run_id, node_cursor, worktree) = resolve_plugin_tool_context(config, backend, &req)?;
 
     let tool_req = DomainToolReq {
         workspace_root: primary,
@@ -747,14 +811,12 @@ pub(crate) fn handle_call_plugin_tool_dyn(
     let output = provider
         .call_tool(&req.tool_name, &req.args, &tool_req)
         .map_err(|err| {
-            if let Some(se) = AcddError::from_anyhow(&err) {
-                se.clone()
-            } else {
+            AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
                 AcddError::new(
                     ErrorCode::DomainCapabilityUnavailable,
                     format!("plugin tool '{}' failed: {err}", req.tool_name),
                 )
-            }
+            })
         })?;
 
     Ok(CallPluginToolResp {

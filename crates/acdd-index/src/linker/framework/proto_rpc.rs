@@ -120,16 +120,18 @@ impl<'a> ProtoRpcIndex<'a> {
                 continue;
             }
             for edge in facts.edges.iter().filter(|edge| edge.kind == "contains") {
-                if proto_services_by_id.contains_key(edge.src.as_str()) {
-                    if let Some(&rpc) = proto_rpcs_by_id.get(edge.dst.as_str()) {
-                        service_rpcs
-                            .entry(edge.src.as_str())
-                            .or_default()
-                            .entry(canonical_ident(&rpc.name))
-                            .or_default()
-                            .push(rpc);
-                    }
+                if !proto_services_by_id.contains_key(edge.src.as_str()) {
+                    continue;
                 }
+                let Some(&rpc) = proto_rpcs_by_id.get(edge.dst.as_str()) else {
+                    continue;
+                };
+                service_rpcs
+                    .entry(edge.src.as_str())
+                    .or_default()
+                    .entry(canonical_ident(&rpc.name))
+                    .or_default()
+                    .push(rpc);
             }
         }
 
@@ -246,12 +248,11 @@ pub(in crate::linker) fn compose_file_relations(
         matches!(reference.kind.as_str(), "inherits" | "implements")
             && type_nodes.contains_key(reference.source.as_str())
     }) {
-        if let hashbrown::hash_map::Entry::Vacant(slot) =
-            type_roles.entry(reference.source.as_str())
-        {
-            if let Some(matched) = index.resolve_service_role(&reference.expression) {
-                slot.insert(matched);
-            }
+        if type_roles.contains_key(reference.source.as_str()) {
+            continue;
+        }
+        if let Some(matched) = index.resolve_service_role(&reference.expression) {
+            type_roles.insert(reference.source.as_str(), matched);
         }
     }
 
@@ -275,6 +276,14 @@ pub(in crate::linker) fn compose_file_relations(
         }
     }
 
+    emit_client_call_edges(references, index, &mut emit);
+}
+
+fn emit_client_call_edges(
+    references: &[Reference],
+    index: &ProtoRpcIndex<'_>,
+    emit: &mut impl FnMut(&str, EdgeKind, &str, usize, &str),
+) {
     let file_client_services: HashSet<String> = references
         .iter()
         .flat_map(|reference| {

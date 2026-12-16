@@ -113,6 +113,7 @@ struct SectionScanState<'a> {
     frontmatter_error: Option<&'a str>,
 }
 
+#[derive(Default)]
 struct ScannedSectionEvents {
     symbols: Vec<String>,
     invariants: Vec<String>,
@@ -168,6 +169,138 @@ struct DocSectionEntryInput<'a> {
     mtime: f64,
 }
 
+struct SectionEventScanner<'a> {
+    path: &'a str,
+    base_offset: usize,
+    line_starts: &'a [usize],
+    known_zones: Option<&'a BTreeSet<String>>,
+    seen_rule_ids: &'a mut BTreeSet<String>,
+    active_fenced_block: Option<(usize, usize, bool, String)>,
+    quote: String,
+    in_quote: bool,
+    active_link: Option<ActiveLink>,
+    out: ScannedSectionEvents,
+}
+
+impl SectionEventScanner<'_> {
+    fn line_at(&self, offset: usize) -> usize {
+        let pos = self.base_offset + offset;
+        self.line_starts
+            .partition_point(|&start_pos| start_pos <= pos)
+    }
+
+    fn finish_fenced_block(&mut self, range_end: usize) {
+        let Some((block_start, start_line, is_acdd_rule, yaml)) = self.active_fenced_block.take()
+        else {
+            return;
+        };
+        let end_offset = range_end.saturating_sub(1).max(block_start);
+        self.out
+            .fenced_line_ranges
+            .push((start_line, self.line_at(end_offset)));
+        if is_acdd_rule {
+            parse_acdd_rule_block(
+                &yaml,
+                start_line,
+                self.known_zones,
+                self.seen_rule_ids,
+                &mut self.out.arch_rules,
+                &mut self.out.arch_rule_errors,
+            );
+        }
+    }
+
+    fn finish_link(&mut self) {
+        let Some(link) = self.active_link.take() else {
+            return;
+        };
+        let label_count = self
+            .out
+            .symbol_claims
+            .len()
+            .saturating_sub(link.claim_start);
+        for claim in &mut self.out.symbol_claims[link.claim_start..] {
+            claim["label_count"] = json!(label_count);
+        }
+    }
+
+    fn record_code_event(&mut self, value: &str, line: usize) {
+        let trimmed = value.trim();
+        if is_rule_id_ref(trimmed) {
+            self.out
+                .rule_refs
+                .push(json!({"id": trimmed, "line": line}));
+        }
+        let name = value.trim_end_matches("()").trim();
+        if is_symbol_token(name) {
+            self.out.symbols.push(name.to_owned());
+            let mut claim = json!({
+                "name": name,
+                "line": line,
+                "explicit_path": false,
+                "label_count": 1,
+            });
+            if let Some(link) = &self.active_link {
+                link.annotate_claim(&mut claim);
+            }
+            self.out.symbol_claims.push(claim);
+        }
+        if self.in_quote {
+            self.quote.push_str(value);
+        }
+    }
+
+    fn handle_event(&mut self, event: Event<'_>, range: std::ops::Range<usize>) {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                let is_acdd_rule = info.split_whitespace().next() == Some("acdd-rule");
+                self.active_fenced_block = Some((
+                    range.start,
+                    self.line_at(range.start),
+                    is_acdd_rule,
+                    String::new(),
+                ));
+            }
+            Event::End(TagEnd::CodeBlock) => self.finish_fenced_block(range.end),
+            Event::Text(value) => {
+                if let Some((_, _, true, ref mut yaml)) = self.active_fenced_block {
+                    yaml.push_str(&value);
+                }
+                if self.in_quote && self.active_fenced_block.is_none() {
+                    self.quote.push_str(&value);
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                let line = self.line_at(range.start);
+                self.active_link = Some(ActiveLink::open(
+                    self.path,
+                    &dest_url,
+                    line,
+                    self.out.citations.len(),
+                    self.out.symbol_claims.len(),
+                ));
+                self.out
+                    .citations
+                    .push(json!({"target": dest_url.to_string(), "line": line}));
+            }
+            Event::End(TagEnd::Link) => self.finish_link(),
+            Event::Code(value) => self.record_code_event(&value, self.line_at(range.start)),
+            Event::Start(Tag::BlockQuote) => {
+                self.in_quote = true;
+                self.quote.clear();
+            }
+            Event::End(TagEnd::BlockQuote) => {
+                if is_invariant_callout(&self.quote) {
+                    self.out.invariants.push(self.quote.trim().to_owned());
+                }
+                self.in_quote = false;
+            }
+            Event::SoftBreak | Event::HardBreak if self.in_quote => self.quote.push('\n'),
+            _ => {}
+        }
+    }
+}
+
 fn scan_section_events(
     path: &str,
     content: &str,
@@ -177,129 +310,25 @@ fn scan_section_events(
     known_zones: Option<&BTreeSet<String>>,
     seen_rule_ids: &mut BTreeSet<String>,
 ) -> ScannedSectionEvents {
-    let line_at = |offset: usize| -> usize {
-        let pos = base_offset + offset;
-        line_starts.partition_point(|&start_pos| start_pos <= pos)
+    let mut scanner = SectionEventScanner {
+        path,
+        base_offset,
+        line_starts,
+        known_zones,
+        seen_rule_ids,
+        active_fenced_block: None,
+        quote: String::new(),
+        in_quote: false,
+        active_link: None,
+        out: ScannedSectionEvents::default(),
     };
-    let mut symbols = Vec::new();
-    let mut invariants = Vec::new();
-    let mut citations = Vec::new();
-    let mut symbol_claims: Vec<Value> = Vec::new();
-    let mut arch_rules: Vec<Value> = Vec::new();
-    let mut arch_rule_errors: Vec<Value> = Vec::new();
-    let mut rule_refs: Vec<Value> = Vec::new();
-    let mut fenced_line_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut active_fenced_block: Option<(usize, usize, bool, String)> = None;
-    let mut quote = String::new();
-    let mut in_quote = false;
-    let mut active_link: Option<ActiveLink> = None;
     for (event, range) in Parser::new(content).into_offset_iter() {
-        match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                let is_acdd_rule = info.split_whitespace().next() == Some("acdd-rule");
-                active_fenced_block = Some((
-                    range.start,
-                    line_at(range.start),
-                    is_acdd_rule,
-                    String::new(),
-                ));
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                if let Some((block_start, start_line, is_acdd_rule, yaml)) =
-                    active_fenced_block.take()
-                {
-                    let end_offset = range.end.saturating_sub(1).max(block_start);
-                    fenced_line_ranges.push((start_line, line_at(end_offset)));
-                    if is_acdd_rule {
-                        parse_acdd_rule_block(
-                            &yaml,
-                            start_line,
-                            known_zones,
-                            seen_rule_ids,
-                            &mut arch_rules,
-                            &mut arch_rule_errors,
-                        );
-                    }
-                }
-            }
-            Event::Text(value) => {
-                if let Some((_, _, true, ref mut yaml)) = active_fenced_block {
-                    yaml.push_str(&value);
-                }
-                if in_quote && active_fenced_block.is_none() {
-                    quote.push_str(&value);
-                }
-            }
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                let line = line_at(range.start);
-                active_link = Some(ActiveLink::open(
-                    path,
-                    &dest_url,
-                    line,
-                    citations.len(),
-                    symbol_claims.len(),
-                ));
-                citations.push(json!({"target":dest_url.to_string(),"line":line}));
-            }
-            Event::End(TagEnd::Link) => {
-                if let Some(link) = active_link.take() {
-                    let label_count = symbol_claims.len().saturating_sub(link.claim_start);
-                    for claim in &mut symbol_claims[link.claim_start..] {
-                        claim["label_count"] = json!(label_count);
-                    }
-                }
-            }
-            Event::Code(value) => {
-                let line = line_at(range.start);
-                let trimmed = value.trim();
-                if is_rule_id_ref(trimmed) {
-                    rule_refs.push(json!({"id": trimmed, "line": line}));
-                }
-                let name = value.trim_end_matches("()").trim();
-                if is_symbol_token(name) {
-                    symbols.push(name.to_owned());
-                    let mut claim = json!({
-                        "name":name,
-                        "line":line,
-                        "explicit_path":false,
-                        "label_count":1,
-                    });
-                    if let Some(link) = &active_link {
-                        link.annotate_claim(&mut claim);
-                    }
-                    symbol_claims.push(claim);
-                }
-                if in_quote {
-                    quote.push_str(&value);
-                }
-            }
-            Event::Start(Tag::BlockQuote) => {
-                in_quote = true;
-                quote.clear();
-            }
-            Event::End(TagEnd::BlockQuote) => {
-                if is_invariant_callout(&quote) {
-                    invariants.push(quote.trim().to_owned());
-                }
-                in_quote = false;
-            }
-            Event::SoftBreak | Event::HardBreak if in_quote => quote.push('\n'),
-            _ => {}
-        }
+        scanner.handle_event(event, range);
     }
-    append_wikilinks(content, section_line, &mut citations);
-    symbols.sort();
-    symbols.dedup();
-    ScannedSectionEvents {
-        symbols,
-        invariants,
-        citations,
-        symbol_claims,
-        arch_rules,
-        arch_rule_errors,
-        rule_refs,
-        fenced_line_ranges,
-    }
+    append_wikilinks(content, section_line, &mut scanner.out.citations);
+    scanner.out.symbols.sort();
+    scanner.out.symbols.dedup();
+    scanner.out
 }
 
 fn build_doc_section_entry(
@@ -530,6 +559,22 @@ fn parse_acdd_rule_block(
     }
 }
 
+fn matches_spec_variant(variant: &str, relative: &str, rel_parts: &[&str]) -> bool {
+    if variant.contains('*') || variant.contains('?') || variant.contains('[') {
+        let dir_pat = variant.trim_end_matches("/**").trim_end_matches('/');
+        return acdd_core::path_policy::glob_matches(&format!("{dir_pat}/**"), relative)
+            && !acdd_core::file_roles::has_archive_segment(relative);
+    }
+    let spec_parts: Vec<&str> = variant.split('/').filter(|part| !part.is_empty()).collect();
+    if spec_parts.is_empty()
+        || rel_parts.len() <= spec_parts.len()
+        || rel_parts[..spec_parts.len()] != spec_parts[..]
+    {
+        return false;
+    }
+    !acdd_core::file_roles::has_archive_segment(&rel_parts[spec_parts.len()..].join("/"))
+}
+
 /// Returns `true` when `path` is a non-archived Spec document under any configured `specs.*.path`.
 fn is_spec_path(path: &str, spec_paths: &[String]) -> bool {
     let Some(relative) = normalize_rel_path(
@@ -543,33 +588,11 @@ fn is_spec_path(path: &str, spec_paths: &[String]) -> bool {
     if matches!(rel_parts.last(), Some(&("README.md" | "AGENTS.md"))) {
         return false;
     }
-    for spec_norm in spec_paths.iter().filter_map(|raw| normalize_rel_path(raw)) {
-        for variant in acdd_core::path_policy::expand_glob_braces(&spec_norm) {
-            let has_wildcards =
-                variant.contains('*') || variant.contains('?') || variant.contains('[');
-            if !has_wildcards {
-                let spec_parts: Vec<&str> =
-                    variant.split('/').filter(|part| !part.is_empty()).collect();
-                if !spec_parts.is_empty()
-                    && rel_parts.len() > spec_parts.len()
-                    && rel_parts[..spec_parts.len()] == spec_parts[..]
-                {
-                    let tail = &rel_parts[spec_parts.len()..];
-                    if !acdd_core::file_roles::has_archive_segment(&tail.join("/")) {
-                        return true;
-                    }
-                }
-            } else {
-                let dir_pat = variant.trim_end_matches("/**").trim_end_matches('/');
-                if acdd_core::path_policy::glob_matches(&format!("{dir_pat}/**"), &relative)
-                    && !acdd_core::file_roles::has_archive_segment(&relative)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    spec_paths
+        .iter()
+        .filter_map(|raw| normalize_rel_path(raw))
+        .flat_map(|spec_norm| acdd_core::path_policy::expand_glob_braces(&spec_norm))
+        .any(|variant| matches_spec_variant(&variant, &relative, &rel_parts))
 }
 
 /// Returns the default `doc_type` inferred from path and configured `specs.*.path` when frontmatter omits `doc_type`.
@@ -600,6 +623,39 @@ pub(crate) fn line_anchor(target: &str) -> Option<(String, usize, usize)> {
     (first > 0 && last >= first && !path.is_empty()).then(|| (path.to_owned(), first, last))
 }
 
+fn split_workspace_prefix(source_path: &str) -> Option<(&str, &str)> {
+    if source_path.starts_with('[') {
+        let close = source_path.find("]/")? + 2;
+        Some((&source_path[..close], &source_path[close..]))
+    } else {
+        Some(("", source_path))
+    }
+}
+
+fn apply_target_segment(normalized: &mut String, prefix_len: usize, component: &str) -> Option<()> {
+    match component {
+        "" | "." => {}
+        ".." => {
+            if normalized.len() <= prefix_len {
+                return None;
+            }
+            if let Some(separator) = normalized.rfind('/').filter(|&index| index >= prefix_len) {
+                normalized.truncate(separator);
+            } else {
+                normalized.truncate(prefix_len);
+            }
+        }
+        value if value.contains(':') => return None,
+        value => {
+            if !normalized.is_empty() && !normalized.ends_with('/') {
+                normalized.push('/');
+            }
+            normalized.push_str(value);
+        }
+    }
+    Some(())
+}
+
 pub(crate) fn resolve_document_target<'a>(
     source_path: &'a str,
     target: &str,
@@ -608,12 +664,7 @@ pub(crate) fn resolve_document_target<'a>(
         return None;
     }
     let (target_path, anchor) = target.split_once('#').unwrap_or((target, ""));
-    let (workspace_prefix, source_relative) = if source_path.starts_with('[') {
-        let close = source_path.find("]/")? + 2;
-        (&source_path[..close], &source_path[close..])
-    } else {
-        ("", source_path)
-    };
+    let (workspace_prefix, source_relative) = split_workspace_prefix(source_path)?;
     if target_path.is_empty() {
         return Some((Cow::Borrowed(source_path), markdown_slug(anchor)));
     }
@@ -630,27 +681,7 @@ pub(crate) fn resolve_document_target<'a>(
         normalized.push_str(component);
     }
     for component in target_path.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                if normalized.len() <= prefix_len {
-                    return None;
-                }
-                if let Some(separator) = normalized.rfind('/').filter(|&index| index >= prefix_len)
-                {
-                    normalized.truncate(separator);
-                } else {
-                    normalized.truncate(prefix_len);
-                }
-            }
-            value if value.contains(':') => return None,
-            value => {
-                if !normalized.is_empty() && !normalized.ends_with('/') {
-                    normalized.push('/');
-                }
-                normalized.push_str(value);
-            }
-        }
+        apply_target_segment(&mut normalized, prefix_len, component)?;
     }
     if normalized.len() == prefix_len {
         return None;
@@ -687,12 +718,7 @@ fn normalize_claim_path(source_path: &str, target_path: &str) -> Option<String> 
     {
         return None;
     }
-    let (workspace_prefix, source_relative) = if source_path.starts_with('[') {
-        let close = source_path.find("]/")? + 2;
-        (&source_path[..close], &source_path[close..])
-    } else {
-        ("", source_path)
-    };
+    let (workspace_prefix, source_relative) = split_workspace_prefix(source_path)?;
     let mut components = std::path::Path::new(source_relative)
         .parent()?
         .components()

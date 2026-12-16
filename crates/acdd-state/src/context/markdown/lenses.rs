@@ -264,91 +264,97 @@ pub(super) fn render_context_lenses_markdown(out: &mut String, lenses: &Map<Stri
             other if other.starts_with("specs.") => render_specs_lens(out, other, val),
             "docs.workspace_config" => render_workspace_config_lens(out, val),
             "docs.invariants" => render_docs_invariants_lens(out, val),
-            "code.symbols" => {
-                out.push_str("\n## Scoped Symbols\n\n");
-                for item in val
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let qn = item
-                        .get("qualname")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let line = item.get("line").and_then(Value::as_u64).unwrap_or(0);
-                    let end = item.get("end_line").and_then(Value::as_u64).unwrap_or(line);
-                    let sig = item
-                        .get("signature")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    out.push_str(&format!("- `{qn}` : {line}:{end} : `{sig}`\n"));
-                }
-            }
-            "code.tests" => {
-                out.push_str("\n## Scoped Tests\n\n");
-                for item in val
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let qn = item
-                        .get("qualname")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
-                    let line = item.get("line").and_then(Value::as_u64).unwrap_or(0);
-                    out.push_str(&format!("- `{qn}` (`{path}:{line}`)\n"));
-                }
-            }
-            "code.external_callers" => {
-                out.push_str("\n## External Callers\n\n");
-                let items = val
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                for item in items {
-                    let sym = item
-                        .get("symbol")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
-                    let sig_chg = item
-                        .get("signature_changed")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let callers = join_json_str_list(item.get("external_callers"));
-                    let shown_callers = item
-                        .get("external_callers")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    let total_callers = item
-                        .get("external_callers_total")
-                        .and_then(Value::as_u64)
-                        .map_or(shown_callers, |t| usize::try_from(t).unwrap_or(usize::MAX));
-                    let caller_overflow = total_callers.saturating_sub(shown_callers);
-                    let flag = if sig_chg { " [SIG CHANGED]" } else { "" };
-                    if caller_overflow > 0 {
-                        out.push_str(&format!(
-                            "- `{sym}` (`{path}`{flag}) -> {callers} (+{caller_overflow} more)\n"
-                        ));
-                    } else {
-                        out.push_str(&format!("- `{sym}` (`{path}`{flag}) -> {callers}\n"));
-                    }
-                }
-                let total = val
-                    .get("total")
-                    .and_then(Value::as_u64)
-                    .map_or(items.len(), |t| usize::try_from(t).unwrap_or(usize::MAX));
-                let overflow = total.saturating_sub(items.len());
-                if overflow > 0 {
-                    out.push_str(&format!("- ... (+{overflow} more)\n"));
-                }
-            }
+            "code.symbols" => render_code_symbols_lens(out, val),
+            "code.tests" => render_code_tests_lens(out, val),
+            "code.external_callers" => render_code_external_callers_lens(out, val),
             other => render_generic_context_lens(out, other, val),
         }
+    }
+}
+
+fn render_code_symbols_lens(out: &mut String, val: &Value) {
+    out.push_str("\n## Scoped Symbols\n\n");
+    for item in val
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let qn = item
+            .get("qualname")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let line = item.get("line").and_then(Value::as_u64).unwrap_or(0);
+        let end = item.get("end_line").and_then(Value::as_u64).unwrap_or(line);
+        let sig = item
+            .get("signature")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        out.push_str(&format!("- `{qn}` : {line}:{end} : `{sig}`\n"));
+    }
+}
+
+fn render_code_tests_lens(out: &mut String, val: &Value) {
+    out.push_str("\n## Scoped Tests\n\n");
+    for item in val
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let qn = item
+            .get("qualname")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
+        let line = item.get("line").and_then(Value::as_u64).unwrap_or(0);
+        out.push_str(&format!("- `{qn}` (`{path}:{line}`)\n"));
+    }
+}
+
+fn render_code_external_callers_lens(out: &mut String, val: &Value) {
+    out.push_str("\n## External Callers\n\n");
+    let items = val
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for item in items {
+        let sym = item
+            .get("symbol")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
+        let sig_chg = item
+            .get("signature_changed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let callers = join_json_str_list(item.get("external_callers"));
+        let shown_callers = item
+            .get("external_callers")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let total_callers = item
+            .get("external_callers_total")
+            .and_then(Value::as_u64)
+            .map_or(shown_callers, |t| usize::try_from(t).unwrap_or(usize::MAX));
+        let caller_overflow = total_callers.saturating_sub(shown_callers);
+        let flag = if sig_chg { " [SIG CHANGED]" } else { "" };
+        if caller_overflow > 0 {
+            out.push_str(&format!(
+                "- `{sym}` (`{path}`{flag}) -> {callers} (+{caller_overflow} more)\n"
+            ));
+        } else {
+            out.push_str(&format!("- `{sym}` (`{path}`{flag}) -> {callers}\n"));
+        }
+    }
+    let total = val
+        .get("total")
+        .and_then(Value::as_u64)
+        .map_or(items.len(), |t| usize::try_from(t).unwrap_or(usize::MAX));
+    let overflow = total.saturating_sub(items.len());
+    if overflow > 0 {
+        out.push_str(&format!("- ... (+{overflow} more)\n"));
     }
 }
 

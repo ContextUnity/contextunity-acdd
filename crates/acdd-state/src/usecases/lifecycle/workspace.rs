@@ -217,6 +217,43 @@ fn push_run_managed_paths(config: &StateEngineConfig, run: &RunRecord, managed: 
 
 /// Build [`WorkspacePathPolicy`] scoped to `current_run` and `target_worktree`.
 ///
+fn collect_shared_checkout_managed_paths(
+    config: &StateEngineConfig,
+    reader: &dyn StateReader,
+    current_run: Option<&RunRecord>,
+    target_canon: Option<&Path>,
+    managed: &mut Vec<String>,
+) -> Result<(), AcddError> {
+    let mut offset = 0usize;
+    loop {
+        let page = reader.list_runs(&ListRunsReq {
+            workspace: None,
+            status: Some(RunStatus::Active),
+            include_tombstones: false,
+            limit: 100,
+            offset,
+            generation: None,
+        })?;
+        for run in &page.runs {
+            let same_run = current_run.is_some_and(|cur| cur.run_id == run.run_id);
+            let same_checkout = target_canon.is_none_or(|target| {
+                let run_checkout = run.worktree.as_deref().unwrap_or(&run.workspace);
+                canonicalize_macos_var(Path::new(run_checkout)) == target
+            });
+            if same_run || same_checkout {
+                push_run_managed_paths(config, run, managed);
+            }
+        }
+        offset += page.runs.len();
+        if offset >= page.total_runs || page.runs.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Build a `WorkspacePathPolicy` from config and active-run managed paths.
+///
 /// When `current_run` has [`IsolationMode::Worktree`] and `target_worktree` is not the primary
 /// checkout, `managed` is computed directly from `current_run` with zero SQLite `list_runs`
 /// queries. Shared checkouts (`in_place`, `target_worktree == primary`, or `current_run == None`)
@@ -240,35 +277,13 @@ pub fn build_path_policy(
     if let Some(run) = fast_isolated {
         push_run_managed_paths(config, run, &mut managed);
     } else {
-        let mut offset = 0usize;
-        loop {
-            let page = reader.list_runs(&ListRunsReq {
-                workspace: None,
-                status: Some(RunStatus::Active),
-                include_tombstones: false,
-                limit: 100,
-                offset,
-                generation: None,
-            })?;
-            for run in &page.runs {
-                let same_run = current_run.is_some_and(|cur| cur.run_id == run.run_id);
-                let same_checkout = match &target_canon {
-                    None => true,
-                    Some(target) => {
-                        let run_checkout = run.worktree.as_deref().unwrap_or(&run.workspace);
-                        canonicalize_macos_var(Path::new(run_checkout)) == *target
-                    }
-                };
-                if !(same_run || same_checkout) {
-                    continue;
-                }
-                push_run_managed_paths(config, run, &mut managed);
-            }
-            offset += page.runs.len();
-            if offset >= page.total_runs || page.runs.is_empty() {
-                break;
-            }
-        }
+        collect_shared_checkout_managed_paths(
+            config,
+            reader,
+            current_run,
+            target_canon.as_deref(),
+            &mut managed,
+        )?;
     }
 
     let (state_db_abs, _) = config.resolved_state_db_path();

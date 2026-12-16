@@ -137,23 +137,15 @@ fn push_duplicate_advisories(
     }
 }
 
-/// Evaluates confined live files strictly in RAM + optional read-only SQLite snapshot `conn`; the
-/// facade's `evaluate_edit_pulse` admits that snapshot.
-pub(crate) fn evaluate(
-    conn: Option<&Connection>,
+fn admit_live_files(
     request: &EditPulseRequest<'_>,
-) -> Result<EditPulseReport> {
-    let canonical_root = request.workspace_root.canonicalize()?;
-    let mut report = EditPulseReport::default();
+    canonical_root: &Path,
+    roles: &FileRoleClassifier,
+    report: &mut EditPulseReport,
+) -> (Vec<(String, String)>, HashSet<String>) {
     let mut seen_paths = HashSet::new();
     let mut suppressed_paths = HashSet::new();
     let mut admitted_files: Vec<(String, String)> = Vec::new();
-    let roles = request
-        .adapter
-        .map_or_else(FileRoleClassifier::default, |adapter| {
-            crate::pipeline::effective_file_role_classifier(&canonical_root, adapter)
-        });
-
     for raw in request.paths {
         let Some(rel) = normalize_rel_path(raw) else {
             report.skipped_paths.push(raw.clone());
@@ -164,19 +156,19 @@ pub(crate) fn evaluate(
         }
         if !request.policy.is_candidate_included(&rel)
             || roles.classify(&rel).is_archive()
-            || crate::scanner::is_rel_path_ignored(&canonical_root, &rel, request.adapter)
+            || crate::scanner::is_rel_path_ignored(canonical_root, &rel, request.adapter)
         {
             report.skipped_paths.push(rel);
             continue;
         }
-        match acdd_core::fs::read_confined_regular_utf8(&canonical_root, Path::new(&rel)) {
+        match acdd_core::fs::read_confined_regular_utf8(canonical_root, Path::new(&rel)) {
             Ok(source) => {
                 report.checked_paths.push(rel.clone());
                 admitted_files.push((rel, source));
             }
             Err(err) => {
                 if err.kind() == std::io::ErrorKind::NotFound
-                    && acdd_core::fs::checked_child(&canonical_root, Path::new(&rel)).is_ok()
+                    && acdd_core::fs::checked_child(canonical_root, Path::new(&rel)).is_ok()
                 {
                     suppressed_paths.insert(rel.clone());
                 }
@@ -184,6 +176,99 @@ pub(crate) fn evaluate(
             }
         }
     }
+    (admitted_files, suppressed_paths)
+}
+
+type ExtractedLiveFiles = (Vec<LiveCodeFile>, Vec<Option<TypedFacts>>, Vec<LiveDocFile>);
+
+fn extract_live_files(
+    admitted_files: Vec<(String, String)>,
+    baselines: &HashMap<String, String>,
+    roles: &FileRoleClassifier,
+    known_zones: &std::collections::BTreeSet<String>,
+    parse_priority: Option<u8>,
+    findings: &mut Vec<EditPulseFinding>,
+) -> Result<ExtractedLiveFiles> {
+    let mut live_code: Vec<LiveCodeFile> = Vec::new();
+    let mut base_typed_by_idx: Vec<Option<TypedFacts>> = Vec::new();
+    let mut live_docs: Vec<LiveDocFile> = Vec::new();
+
+    for (rel, source) in admitted_files {
+        if baselines.get(&rel).is_some_and(|base| base == &source) {
+            continue;
+        }
+        if rel.ends_with(".md") || rel.ends_with(".mdx") {
+            let sections = crate::docs::extract_with_details_with_zones(
+                &rel,
+                &source,
+                0.0,
+                &[],
+                Some(known_zones),
+            )?;
+            let anchors = sections
+                .iter()
+                .map(|(sec, _)| crate::docs::markdown_slug(&sec.section_title))
+                .filter(|slug| !slug.is_empty())
+                .collect();
+            live_docs.push(LiveDocFile {
+                path: rel,
+                sections,
+                anchors,
+            });
+            continue;
+        }
+        let Some(lang) = crate::languages::for_path(Path::new(&rel)).map(|p| p.id()) else {
+            continue;
+        };
+        let typed =
+            match crate::ast::extract_typed_with_role(&rel, lang, &source, roles.classify(&rel)) {
+                Ok(typed) => {
+                    findings.extend(typed.facts.errors.iter().filter_map(|err| {
+                        parse_finding(parse_priority, &rel, err.line, err.message.clone())
+                    }));
+                    typed
+                }
+                Err(err) => {
+                    let message = format!("parse error while extracting live AST: {err}");
+                    findings.extend(parse_finding(parse_priority, &rel, 1, message));
+                    continue;
+                }
+            };
+        let (file_is_test, test_spans) = compute_test_scope(&typed);
+        let file_is_test = file_is_test || roles.classify(&rel).is_test();
+        let base_typed = baselines.get(&rel).and_then(|base_src| {
+            crate::ast::extract_typed_with_role(&rel, lang, base_src, roles.classify(&rel)).ok()
+        });
+        let unchanged_callables = base_typed.as_ref().map(callable_baseline_set);
+        base_typed_by_idx.push(base_typed);
+        live_code.push(LiveCodeFile {
+            path: rel,
+            lang,
+            source,
+            typed,
+            file_is_test,
+            test_spans,
+            unchanged_callables,
+        });
+    }
+    Ok((live_code, base_typed_by_idx, live_docs))
+}
+
+/// Evaluates confined live files strictly in RAM + optional read-only SQLite snapshot `conn`; the
+/// facade's `evaluate_edit_pulse` admits that snapshot.
+pub(crate) fn evaluate(
+    conn: Option<&Connection>,
+    request: &EditPulseRequest<'_>,
+) -> Result<EditPulseReport> {
+    let canonical_root = request.workspace_root.canonicalize()?;
+    let mut report = EditPulseReport::default();
+    let roles = request
+        .adapter
+        .map_or_else(FileRoleClassifier::default, |adapter| {
+            crate::pipeline::effective_file_role_classifier(&canonical_root, adapter)
+        });
+    let (admitted_files, suppressed_paths) =
+        admit_live_files(request, &canonical_root, &roles, &mut report);
     if admitted_files.is_empty() {
         return Ok(report);
     }
@@ -211,73 +296,14 @@ pub(crate) fn evaluate(
     let parse_priority = parse
         .enabled()
         .then(|| severity_priority(parse.severity(), PRIORITY_WARN_RULE));
-
-    let mut live_code: Vec<LiveCodeFile> = Vec::new();
-    let mut base_typed_by_idx: Vec<Option<TypedFacts>> = Vec::new();
-    let mut live_docs: Vec<LiveDocFile> = Vec::new();
-
-    for (rel, source) in admitted_files {
-        if baselines.get(&rel).is_some_and(|base| base == &source) {
-            continue;
-        }
-        if rel.ends_with(".md") || rel.ends_with(".mdx") {
-            let sections = crate::docs::extract_with_details_with_zones(
-                &rel,
-                &source,
-                0.0,
-                &[],
-                Some(&known_zones),
-            )?;
-            let anchors = sections
-                .iter()
-                .map(|(sec, _)| crate::docs::markdown_slug(&sec.section_title))
-                .filter(|slug| !slug.is_empty())
-                .collect();
-            live_docs.push(LiveDocFile {
-                path: rel,
-                sections,
-                anchors,
-            });
-            continue;
-        }
-        let Some(lang) = crate::languages::for_path(Path::new(&rel)).map(|p| p.id()) else {
-            continue;
-        };
-        let typed =
-            match crate::ast::extract_typed_with_role(&rel, lang, &source, roles.classify(&rel)) {
-                Ok(typed) => {
-                    report
-                        .findings
-                        .extend(typed.facts.errors.iter().filter_map(|err| {
-                            parse_finding(parse_priority, &rel, err.line, err.message.clone())
-                        }));
-                    typed
-                }
-                Err(err) => {
-                    let message = format!("parse error while extracting live AST: {err}");
-                    report
-                        .findings
-                        .extend(parse_finding(parse_priority, &rel, 1, message));
-                    continue;
-                }
-            };
-        let (file_is_test, test_spans) = compute_test_scope(&typed);
-        let file_is_test = file_is_test || roles.classify(&rel).is_test();
-        let base_typed = baselines.get(&rel).and_then(|base_src| {
-            crate::ast::extract_typed_with_role(&rel, lang, base_src, roles.classify(&rel)).ok()
-        });
-        let unchanged_callables = base_typed.as_ref().map(callable_baseline_set);
-        base_typed_by_idx.push(base_typed);
-        live_code.push(LiveCodeFile {
-            path: rel,
-            lang,
-            source,
-            typed,
-            file_is_test,
-            test_spans,
-            unchanged_callables,
-        });
-    }
+    let (live_code, base_typed_by_idx, live_docs) = extract_live_files(
+        admitted_files,
+        &baselines,
+        &roles,
+        &known_zones,
+        parse_priority,
+        &mut report.findings,
+    )?;
 
     if !live_code.is_empty() {
         rules::evaluate_live_rules(

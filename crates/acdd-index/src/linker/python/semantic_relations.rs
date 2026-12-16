@@ -144,10 +144,11 @@ pub(in crate::linker) fn compose_file_relations<'a>(
                             },
                         )
                 });
-        if eligible {
-            if let Some(targets) = semantic_targets.get(&fact.identity) {
-                entry.1.extend(targets.iter().cloned());
-            }
+        if let Some(targets) = eligible
+            .then(|| semantic_targets.get(&fact.identity))
+            .flatten()
+        {
+            entry.1.extend(targets.iter().cloned());
         }
     }
     occurrences.emit_all(
@@ -696,37 +697,7 @@ pub(crate) fn compose_symbol_relations<'a>(
             line: fact.occurrence.line,
             column: fact.occurrence.column,
         };
-        let is_python = |target: &&Node| target.language == crate::models::tags::LanguageId::Python;
-        match semantic_context.resolve_symbol(caller, expression, at, SymbolRole::Type) {
-            Symbol::Type(TypeTarget::Local(target)) if is_python(&target) => {
-                entry
-                    .1
-                    .insert(interner.lookup_symbol(&target.id).expect("catalog target"));
-            }
-            Symbol::Type(TypeTarget::Candidates {
-                targets,
-                complete,
-                exhausted,
-            }) => match targets[..] {
-                _ if !targets.iter().all(is_python) => entry.3 = true,
-                [_, _, ..] => entry.2 = true,
-                [target] if complete && !exhausted => {
-                    entry
-                        .1
-                        .insert(interner.lookup_symbol(&target.id).expect("catalog target"));
-                }
-                _ => entry.3 = true,
-            },
-            Symbol::Type(TypeTarget::Unknown) | Symbol::Unknown => {
-                match file.imported_type_targets(caller, expression, at) {
-                    Some(targets) if targets.len() > 1 => entry.2 = true,
-                    Some(targets) => entry.1.extend(targets),
-                    None => entry.3 = true,
-                }
-            }
-            Symbol::Type(TypeTarget::Ambiguous) | Symbol::Ambiguous => entry.2 = true,
-            Symbol::Type(_) | Symbol::Callable(_) => entry.3 = true,
-        }
+        record_python_model_symbol(&file, caller, expression, at, entry, interner);
     }
     model_occurrences.emit_all(
         graph,
@@ -736,6 +707,50 @@ pub(crate) fn compose_symbol_relations<'a>(
         },
         interner,
     );
+}
+
+fn record_python_model_symbol<'a>(
+    file: &PythonFile<'_, 'a>,
+    caller: &'a Node,
+    expression: &str,
+    at: SourcePosition,
+    entry: &mut (SymbolId, BTreeSet<SymbolId>, bool, bool),
+    interner: &crate::interner::LinkerInterner<'a>,
+) {
+    let is_python = |target: &&Node| target.language == crate::models::tags::LanguageId::Python;
+    match file
+        .semantic_context
+        .resolve_symbol(caller, expression, at, SymbolRole::Type)
+    {
+        Symbol::Type(TypeTarget::Local(target)) if is_python(&target) => {
+            entry
+                .1
+                .insert(interner.lookup_symbol(&target.id).expect("catalog target"));
+        }
+        Symbol::Type(TypeTarget::Candidates {
+            targets,
+            complete,
+            exhausted,
+        }) => match targets[..] {
+            _ if !targets.iter().all(is_python) => entry.3 = true,
+            [_, _, ..] => entry.2 = true,
+            [target] if complete && !exhausted => {
+                entry
+                    .1
+                    .insert(interner.lookup_symbol(&target.id).expect("catalog target"));
+            }
+            _ => entry.3 = true,
+        },
+        Symbol::Type(TypeTarget::Unknown) | Symbol::Unknown => {
+            match file.imported_type_targets(caller, expression, at) {
+                Some(targets) if targets.len() > 1 => entry.2 = true,
+                Some(targets) => entry.1.extend(targets),
+                None => entry.3 = true,
+            }
+        }
+        Symbol::Type(TypeTarget::Ambiguous) | Symbol::Ambiguous => entry.2 = true,
+        Symbol::Type(_) | Symbol::Callable(_) => entry.3 = true,
+    }
 }
 
 /// Whether `expression` is a dotted chain of ASCII Python identifiers.

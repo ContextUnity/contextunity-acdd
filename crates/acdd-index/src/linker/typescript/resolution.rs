@@ -217,54 +217,8 @@ pub(in crate::linker) fn lexical_this_member<'a>(
         return false;
     };
 
-    let mut scope = owner
-        .qualname
-        .rsplit_once('.')
-        .map_or("", |(parent, _)| parent);
-    let mut class = None;
-    while !scope.is_empty() {
-        if let Some(candidates) = input.by_qual.get(scope) {
-            let mut local = candidates.iter().copied().filter(|candidate| {
-                candidate.path == *path
-                    && candidate.kind == crate::models::tags::NodeKind::Class
-                    && candidate.name == receiver_type
-            });
-            if let Some(candidate) = local.next().filter(|_| local.next().is_none()) {
-                class = Some(candidate);
-                break;
-            }
-        }
-        scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
-    }
-    if class.is_none()
-        && owner.language == crate::models::tags::LanguageId::Javascript
-        && (*owner.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_VALID) == true
-            || *owner.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_LEXICAL_THIS)
-                == true)
-    {
-        let at = reference.position();
-        if let Symbol::Type(TypeTarget::Local(candidate)) =
-            value_flow::SemanticResolver::resolve_symbol(
-                input.semantic_context,
-                owner,
-                receiver_type,
-                at,
-                SymbolRole::Constructor,
-            )
-        {
-            if candidate.path == *path
-                && candidate.name == receiver_type
-                && (candidate.kind == crate::models::tags::NodeKind::Class
-                    || candidate.kind == crate::models::tags::NodeKind::Function
-                        && *candidate.detail_entry(
-                            crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR,
-                        ) == true)
-            {
-                class = Some(candidate);
-            }
-        }
-    }
-    let Some(class) = class else {
+    let Some(class) = resolve_lexical_this_class(input, path, owner, receiver_type, reference)
+    else {
         return false;
     };
 
@@ -365,6 +319,55 @@ pub(in crate::linker) fn lexical_this_member<'a>(
         "lexical this has no matching class member in this file and static mode".into(),
     );
     true
+}
+
+#[cfg(feature = "lang-typescript")]
+fn resolve_lexical_this_class<'a>(
+    input: &ResolutionInput<'a>,
+    path: &str,
+    owner: &'a Node,
+    receiver_type: &str,
+    reference: &Reference,
+) -> Option<&'a Node> {
+    let mut scope = owner
+        .qualname
+        .rsplit_once('.')
+        .map_or("", |(parent, _)| parent);
+    while !scope.is_empty() {
+        if let Some(candidates) = input.by_qual.get(scope) {
+            let mut local = candidates.iter().copied().filter(|candidate| {
+                candidate.path == *path
+                    && candidate.kind == crate::models::tags::NodeKind::Class
+                    && candidate.name == receiver_type
+            });
+            if let Some(candidate) = local.next().filter(|_| local.next().is_none()) {
+                return Some(candidate);
+            }
+        }
+        scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
+    }
+    if owner.language != crate::models::tags::LanguageId::Javascript
+        || (*owner.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_VALID) != true
+            && *owner.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_LEXICAL_THIS)
+                != true)
+    {
+        return None;
+    }
+    let Symbol::Type(TypeTarget::Local(candidate)) = value_flow::SemanticResolver::resolve_symbol(
+        input.semantic_context,
+        owner,
+        receiver_type,
+        reference.position(),
+        SymbolRole::Constructor,
+    ) else {
+        return None;
+    };
+    let valid_kind = candidate.kind == crate::models::tags::NodeKind::Class
+        || (candidate.kind == crate::models::tags::NodeKind::Function
+            && *candidate
+                .detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR)
+                == true);
+    (candidate.path == *path && candidate.name == receiver_type && valid_kind).then_some(candidate)
 }
 
 pub(in crate::linker) fn has_indexed_name(

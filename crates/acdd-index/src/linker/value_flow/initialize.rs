@@ -35,30 +35,7 @@ fn initialize_scope<'a>(
     resolver: &impl SemanticResolver<'a>,
     limits: SemanticLimits,
 ) -> InitializedScope<'a> {
-    let encoded = &node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW);
-    let typed = resolver.value_flow(node);
-    let oversized = typed
-        .is_some_and(|facts| crate::typed_facts::scope_fact_count(facts) > limits.facts_per_scope)
-        || crate::typed_facts::encoded_scope_fact_count(encoded) > limits.facts_per_scope;
-    let decoded = if oversized {
-        Ok(ScopeFacts::Borrowed(&EMPTY_SCOPE_FACTS))
-    } else if let Some(facts) = typed {
-        Ok(ScopeFacts::Borrowed(facts))
-    } else if resolver.has_typed_flows() || encoded.is_null() || oversized {
-        Ok(ScopeFacts::Borrowed(&EMPTY_SCOPE_FACTS))
-    } else {
-        ValueFlowFacts::deserialize_for_scope(
-            encoded,
-            crate::languages::by_id(node.language.as_str())
-                .is_some_and(|profile| profile.linker().classic_global_scope(node)),
-        )
-        .map(|facts| ScopeFacts::Decoded(Box::new(facts)))
-    };
-    let (facts, mut invalid) = match decoded {
-        Ok(facts) => (facts, false),
-        Err(_) => (ScopeFacts::Borrowed(&EMPTY_SCOPE_FACTS), true),
-    };
-    invalid |= oversized || resolver.invalid_value_flow(node) || !valid_scope(node, &facts, limits);
+    let (facts, mut invalid) = decode_scope_facts(node, resolver, limits);
     let mut parents = Vec::new();
     let mut parent = node
         .qualname
@@ -126,33 +103,7 @@ fn initialize_scope<'a>(
             }),
         );
     }
-    let returned = if invalid {
-        TypeTarget::Unknown
-    } else if crate::languages::by_id(node.language.as_str())
-        .is_some_and(|profile| profile.linker().returns_parent_enum(node))
-    {
-        node.qualname
-            .rsplit_once('.')
-            .and_then(|(enum_qual, _)| by_name.get(&(node.path.as_str(), enum_qual)))
-            .and_then(|nodes| {
-                let mut enums = nodes
-                    .iter()
-                    .copied()
-                    .filter(|cand| cand.kind == crate::models::tags::NodeKind::Enum);
-                let first = enums.next()?;
-                enums.next().is_none().then_some(TypeTarget::Local(first))
-            })
-            .unwrap_or(TypeTarget::Unknown)
-    } else {
-        let ty = if node.kind == crate::models::tags::NodeKind::Constant {
-            facts.alias_type.as_ref()
-        } else {
-            facts.return_type.as_ref()
-        };
-        ty.map_or(TypeTarget::Unknown, |ty| {
-            resolve_type(node, ty, node_position(node), resolver, limits)
-        })
-    };
+    let returned = resolve_scope_return_type(node, &facts, by_name, invalid, resolver, limits);
     (
         node,
         facts,
@@ -164,6 +115,76 @@ fn initialize_scope<'a>(
         },
         returned,
     )
+}
+
+fn decode_scope_facts<'a>(
+    node: &'a Node,
+    resolver: &impl SemanticResolver<'a>,
+    limits: SemanticLimits,
+) -> (ScopeFacts<'a>, bool) {
+    let encoded = &node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW);
+    let typed = resolver.value_flow(node);
+    let oversized = typed
+        .is_some_and(|facts| crate::typed_facts::scope_fact_count(facts) > limits.facts_per_scope)
+        || crate::typed_facts::encoded_scope_fact_count(encoded) > limits.facts_per_scope;
+    let decoded = if oversized {
+        Ok(ScopeFacts::Borrowed(&EMPTY_SCOPE_FACTS))
+    } else if let Some(facts) = typed {
+        Ok(ScopeFacts::Borrowed(facts))
+    } else if resolver.has_typed_flows() || encoded.is_null() {
+        Ok(ScopeFacts::Borrowed(&EMPTY_SCOPE_FACTS))
+    } else {
+        ValueFlowFacts::deserialize_for_scope(
+            encoded,
+            crate::languages::by_id(node.language.as_str())
+                .is_some_and(|profile| profile.linker().classic_global_scope(node)),
+        )
+        .map(|facts| ScopeFacts::Decoded(Box::new(facts)))
+    };
+    let (facts, mut invalid) = match decoded {
+        Ok(facts) => (facts, false),
+        Err(_) => (ScopeFacts::Borrowed(&EMPTY_SCOPE_FACTS), true),
+    };
+    invalid |= oversized || resolver.invalid_value_flow(node) || !valid_scope(node, &facts, limits);
+    (facts, invalid)
+}
+
+fn resolve_scope_return_type<'a>(
+    node: &'a Node,
+    facts: &ValueFlowFacts,
+    by_name: &NamedNodes<'a>,
+    invalid: bool,
+    resolver: &impl SemanticResolver<'a>,
+    limits: SemanticLimits,
+) -> TypeTarget<'a> {
+    if invalid {
+        return TypeTarget::Unknown;
+    }
+    if crate::languages::by_id(node.language.as_str())
+        .is_some_and(|profile| profile.linker().returns_parent_enum(node))
+    {
+        return node
+            .qualname
+            .rsplit_once('.')
+            .and_then(|(enum_qual, _)| by_name.get(&(node.path.as_str(), enum_qual)))
+            .and_then(|nodes| {
+                let mut enums = nodes
+                    .iter()
+                    .copied()
+                    .filter(|cand| cand.kind == crate::models::tags::NodeKind::Enum);
+                let first = enums.next()?;
+                enums.next().is_none().then_some(TypeTarget::Local(first))
+            })
+            .unwrap_or(TypeTarget::Unknown);
+    }
+    let ty = if node.kind == crate::models::tags::NodeKind::Constant {
+        facts.alias_type.as_ref()
+    } else {
+        facts.return_type.as_ref()
+    };
+    ty.map_or(TypeTarget::Unknown, |ty| {
+        resolve_type(node, ty, node_position(node), resolver, limits)
+    })
 }
 
 fn field_owner<'a>(

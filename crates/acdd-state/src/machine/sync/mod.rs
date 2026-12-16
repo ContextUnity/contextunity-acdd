@@ -26,6 +26,72 @@ use acdd_spec::InvariantsState;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+fn rebind_root_nodes_in_sync<'a>(
+    sync: &mut SyncPlanBuilder<'a>,
+    snapshot: &'a RunGraphSnapshot,
+    target: &RunGraphSnapshot,
+    (current_profile, effective_profile): (&MachineProfileInput, &MachineProfileInput),
+    now_utc: &str,
+    target_first_tasks_seq: Option<u32>,
+) -> Result<bool, AcddError> {
+    for node in &snapshot.nodes {
+        if node.task_ref.is_none()
+            && !matches!(node.status, NodeStatus::Completed | NodeStatus::Cancelled)
+        {
+            rebind_root_node(
+                sync,
+                snapshot,
+                target,
+                current_profile,
+                effective_profile,
+                now_utc,
+                node,
+            )?;
+        }
+    }
+    let mut pre_task_added = false;
+    for t_node in target.nodes.iter().filter(|t| {
+        t.task_ref.is_none()
+            && !sync.existing_by_id.contains_key(t.node_id.as_str())
+            && !sync.acc.has_completed_or_cancelled_ancestor(
+                snapshot,
+                &sync.target_by_id,
+                t.parent_id.as_deref(),
+            )
+    }) {
+        pre_task_added |= target_first_tasks_seq.is_some_and(|ts| t_node.seq_order < ts)
+            && !is_swarm_container_node(target, t_node);
+        let mut inserted = t_node.clone();
+        if !is_target_precompleted_skip(t_node) {
+            inserted.status = NodeStatus::Pending;
+        }
+        sync.added_nodes.push(inserted);
+    }
+    Ok(pre_task_added)
+}
+
+fn compute_sync_pre_ok(
+    snapshot: &RunGraphSnapshot,
+    sync: &SyncPlanBuilder<'_>,
+    rebind_workflow: bool,
+    pre_task_added: bool,
+) -> bool {
+    if !rebind_workflow {
+        return pre_task_barrier_satisfied(snapshot);
+    }
+    !pre_task_added
+        && snapshot
+            .nodes
+            .iter()
+            .filter(|n| is_pre_task_root_node(snapshot, n))
+            .all(|n| {
+                matches!(
+                    sync.acc.effective_status(n),
+                    NodeStatus::Completed | NodeStatus::Cancelled
+                )
+            })
+}
+
 /// Plan a pure `sync` or `sync --rebind-workflow` update against `snapshot`.
 pub(crate) fn plan_sync(
     snapshot: &RunGraphSnapshot,
@@ -113,57 +179,19 @@ pub(crate) fn plan_sync(
         .map(|n| n.seq_order);
 
     // 1. Reconcile root gates/containers and `tasks#N` containers on `rebind_workflow`.
-    let mut pre_task_added = false;
-    if input.rebind_workflow {
-        for node in &snapshot.nodes {
-            if node.task_ref.is_none()
-                && !matches!(node.status, NodeStatus::Completed | NodeStatus::Cancelled)
-            {
-                rebind_root_node(
-                    &mut sync,
-                    snapshot,
-                    &target,
-                    current_profile,
-                    effective_profile,
-                    &obs.now_utc,
-                    node,
-                )?;
-            }
-        }
-        for t_node in target.nodes.iter().filter(|t| {
-            t.task_ref.is_none()
-                && !sync.existing_by_id.contains_key(t.node_id.as_str())
-                && !sync.acc.has_completed_or_cancelled_ancestor(
-                    snapshot,
-                    &sync.target_by_id,
-                    t.parent_id.as_deref(),
-                )
-        }) {
-            pre_task_added |= target_first_tasks_seq.is_some_and(|ts| t_node.seq_order < ts)
-                && !is_swarm_container_node(&target, t_node);
-            let mut inserted = t_node.clone();
-            if !is_target_precompleted_skip(t_node) {
-                inserted.status = NodeStatus::Pending;
-            }
-            sync.added_nodes.push(inserted);
-        }
-    }
-
-    let pre_ok = if input.rebind_workflow {
-        !pre_task_added
-            && snapshot
-                .nodes
-                .iter()
-                .filter(|n| is_pre_task_root_node(snapshot, n))
-                .all(|n| {
-                    matches!(
-                        sync.acc.effective_status(n),
-                        NodeStatus::Completed | NodeStatus::Cancelled
-                    )
-                })
+    let pre_task_added = if input.rebind_workflow {
+        rebind_root_nodes_in_sync(
+            &mut sync,
+            snapshot,
+            &target,
+            (current_profile, effective_profile),
+            &obs.now_utc,
+            target_first_tasks_seq,
+        )?
     } else {
-        pre_task_barrier_satisfied(snapshot)
+        false
     };
+    let pre_ok = compute_sync_pre_ok(snapshot, &sync, input.rebind_workflow, pre_task_added);
 
     // 2. Reconcile existing tasks (`INV-SYNC-COMPLETED-IMMUTABLE`: never mutate Completed/Cancelled).
     for existing_task in existing_tasks {

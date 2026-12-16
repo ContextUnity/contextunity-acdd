@@ -117,6 +117,80 @@ fn merge_classic_island(
     }
 }
 
+fn namespace_island_facts(
+    facts: &mut Facts,
+    island_flows: &mut crate::typed_facts::FlowStore,
+    owner: &str,
+    start: usize,
+    kind: &str,
+) -> std::collections::HashMap<String, String> {
+    let mut ids = std::collections::HashMap::new();
+    for node in facts.nodes_mut() {
+        if node.id != owner {
+            let previous = std::mem::take(&mut node.id);
+            node.id = format!("{previous}:html:{start}:{kind}");
+            island_flows.rename(&previous, node.id.clone());
+            ids.insert(previous, node.id.clone());
+        }
+    }
+    island_flows.remap_nodes(&ids);
+    for reference in facts.references_mut() {
+        if let Some(id) = ids.get(&reference.source) {
+            reference.source.clone_from(id);
+        }
+    }
+    for edge in &mut facts.edges {
+        if let Some(id) = ids.get(&edge.src) {
+            edge.src.clone_from(id);
+        }
+        if let Some(id) = ids.get(&edge.dst) {
+            edge.dst.clone_from(id);
+        }
+    }
+    ids
+}
+
+fn materialize_embedded_flows(facts: &mut Facts, island_flows: &crate::typed_facts::FlowStore) {
+    for node in facts.nodes_mut() {
+        if let Some(state) = island_flows.state(node) {
+            *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
+                serde_json::to_value(state.view()).expect("parser-owned embedded flow");
+        }
+    }
+}
+
+fn build_island_node_mapping(
+    facts: &Facts,
+    kind: &str,
+    global_index: usize,
+    offset: usize,
+) -> std::collections::HashMap<usize, usize> {
+    facts
+        .pending_flow_nodes
+        .iter()
+        .copied()
+        .chain(facts.semantic.entries().map(|(index, _)| *index))
+        .map(|index| {
+            let target = if kind == "classic" && index == 0 {
+                global_index
+            } else {
+                offset + index
+            };
+            (index, target)
+        })
+        .collect()
+}
+
+fn add_handler_event_binding(facts: &mut Facts, owner: &str) {
+    if let Some(scope) = facts.nodes.iter_mut().find(|node| node.id == owner) {
+        let mut bindings: std::collections::BTreeSet<String> =
+            scope.binding_names().map(str::to_owned).collect();
+        bindings.insert("event".into());
+        let rebindings = scope.rebinding_names().map(str::to_owned).collect();
+        scope.set_bindings(bindings.into_iter().collect(), rebindings);
+    }
+}
+
 pub(super) fn extract_island(
     context: &mut ScriptExtraction<'_>,
     island: Island<'_>,
@@ -223,57 +297,16 @@ pub(super) fn extract_island(
         );
     }
     if kind == "handler" {
-        if let Some(scope) = facts.nodes.iter_mut().find(|node| node.id == owner) {
-            let mut bindings: std::collections::BTreeSet<String> =
-                scope.binding_names().map(str::to_owned).collect();
-            bindings.insert("event".into());
-            let rebindings = scope.rebinding_names().map(str::to_owned).collect();
-            scope.set_bindings(bindings.into_iter().collect(), rebindings);
-        }
+        add_handler_event_binding(facts, &owner);
     }
-    let mut ids = std::collections::HashMap::new();
-    for node in facts.nodes_mut() {
-        if node.id != owner {
-            let previous = std::mem::take(&mut node.id);
-            node.id = format!("{previous}:html:{start}:{kind}");
-            island_flows.rename(&previous, node.id.clone());
-            ids.insert(previous, node.id.clone());
-        }
-    }
-    island_flows.remap_nodes(&ids);
-    for reference in facts.references_mut() {
-        if let Some(id) = ids.get(&reference.source) {
-            reference.source.clone_from(id);
-        }
-    }
-    for edge in &mut facts.edges {
-        if let Some(id) = ids.get(&edge.src) {
-            edge.src.clone_from(id);
-        }
-        if let Some(id) = ids.get(&edge.dst) {
-            edge.dst.clone_from(id);
-        }
-    }
+    let ids = namespace_island_facts(facts, &mut island_flows, &owner, start, kind);
     let offset = context.facts.nodes.len();
     let scope_node_index = if kind == "classic" {
         global_index
     } else {
         offset
     };
-    let node_mapping: std::collections::HashMap<usize, usize> = facts
-        .pending_flow_nodes
-        .iter()
-        .copied()
-        .chain(facts.semantic.entries().map(|(index, _)| *index))
-        .map(|index| {
-            let target = if kind == "classic" && index == 0 {
-                global_index
-            } else {
-                offset + index
-            };
-            (index, target)
-        })
-        .collect();
+    let node_mapping = build_island_node_mapping(facts, kind, global_index, offset);
     if kind == "classic" {
         let mut destination = context.take_facts();
         merge_classic_island(
@@ -286,12 +319,7 @@ pub(super) fn extract_island(
         context.put_facts(destination);
     }
     if context.flows.is_none() {
-        for node in facts.nodes_mut() {
-            if let Some(state) = island_flows.state(node) {
-                *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
-                    serde_json::to_value(state.view()).expect("parser-owned embedded flow");
-            }
-        }
+        materialize_embedded_flows(facts, &island_flows);
     }
     context.facts.append_remapped(facts, &node_mapping, &ids);
     if let Some(flows) = context.flows_mut() {
@@ -651,6 +679,90 @@ fn ensure_global_scope(
     next
 }
 
+fn rewrite_shadowed_require_imports(facts: &mut Facts) {
+    let positions: std::collections::HashMap<_, _> = facts
+        .nodes
+        .iter()
+        .flat_map(|node| {
+            node.detail_entry(crate::models::details::NodeDetailKey::REQUIRE_IMPORTS)
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|position| {
+            Some((
+                (
+                    json_usize(position[0].as_u64()?),
+                    json_usize(position[1].as_u64()?),
+                ),
+                (
+                    json_usize(position[2].as_u64()?),
+                    json_usize(position[3].as_u64()?),
+                ),
+            ))
+        })
+        .collect();
+    let mut calls = std::collections::HashSet::new();
+    facts.references.retain_mut(|reference| {
+        if reference.kind != "imports" {
+            return true;
+        }
+        match positions.get(&(reference.line, reference.column)) {
+            Some(&(line, column)) => {
+                reference.kind = "calls".into();
+                reference.expression = "require".into();
+                reference.line = line;
+                reference.column = column;
+                reference.alias = None;
+                reference.module = None;
+                calls.insert((reference.source.clone(), line, column))
+            }
+            None => true,
+        }
+    });
+}
+
+fn sort_classic_global_details(node: &mut crate::models::Node) {
+    for key in ["bindings", "rebindings"] {
+        if let Some(values) = node.detail_entry_mut(key).as_array_mut() {
+            values.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
+            values.dedup();
+        }
+    }
+    for key in ["bindings", "fields"] {
+        if let Some(values) = node
+            .detail_get_mut(crate::models::details::NodeDetailKey::VALUE_FLOW)
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|flow| flow.get_mut(key))
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            values.sort_by(|left, right| {
+                (
+                    left["position"]["line"].as_u64(),
+                    left["position"]["column"].as_u64(),
+                    left["name"].as_str(),
+                )
+                    .cmp(&(
+                        right["position"]["line"].as_u64(),
+                        right["position"]["column"].as_u64(),
+                        right["name"].as_str(),
+                    ))
+            });
+        }
+    }
+    if let Some(values) = node
+        .detail_get_mut(crate::models::details::NodeDetailKey::VALUE_FLOW)
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|flow| flow.get_mut("immutable_initializers"))
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        values.sort_by(|left, right| {
+            (left["line"].as_u64(), left["column"].as_u64())
+                .cmp(&(right["line"].as_u64(), right["column"].as_u64()))
+        });
+    }
+}
+
 pub(super) fn finish(facts: &mut Facts) {
     let globals: std::collections::HashSet<_> = facts
         .nodes
@@ -675,46 +787,7 @@ pub(super) fn finish(facts: &mut Facts) {
             && require_declarations.contains(edge.dst.as_str())
     });
     if shadowed_require {
-        let positions: std::collections::HashMap<_, _> = facts
-            .nodes
-            .iter()
-            .flat_map(|node| {
-                node.detail_entry(crate::models::details::NodeDetailKey::REQUIRE_IMPORTS)
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-            })
-            .filter_map(|position| {
-                Some((
-                    (
-                        json_usize(position[0].as_u64()?),
-                        json_usize(position[1].as_u64()?),
-                    ),
-                    (
-                        json_usize(position[2].as_u64()?),
-                        json_usize(position[3].as_u64()?),
-                    ),
-                ))
-            })
-            .collect();
-        let mut calls = std::collections::HashSet::new();
-        facts.references.retain_mut(|reference| {
-            if reference.kind != "imports" {
-                return true;
-            }
-            match positions.get(&(reference.line, reference.column)) {
-                Some(&(line, column)) => {
-                    reference.kind = "calls".into();
-                    reference.expression = "require".into();
-                    reference.line = line;
-                    reference.column = column;
-                    reference.alias = None;
-                    reference.module = None;
-                    calls.insert((reference.source.clone(), line, column))
-                }
-                None => true,
-            }
-        });
+        rewrite_shadowed_require_imports(facts);
     }
     for node in facts.nodes_mut() {
         node.take_detail("require_imports");
@@ -722,44 +795,7 @@ pub(super) fn finish(facts: &mut Facts) {
     for node in facts.nodes.iter_mut().filter(|node| {
         *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true
     }) {
-        for key in ["bindings", "rebindings"] {
-            if let Some(values) = node.detail_entry_mut(key).as_array_mut() {
-                values.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
-                values.dedup();
-            }
-        }
-        for key in ["bindings", "fields"] {
-            if let Some(values) = node
-                .detail_get_mut(crate::models::details::NodeDetailKey::VALUE_FLOW)
-                .and_then(serde_json::Value::as_object_mut)
-                .and_then(|flow| flow.get_mut(key))
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                values.sort_by(|left, right| {
-                    (
-                        left["position"]["line"].as_u64(),
-                        left["position"]["column"].as_u64(),
-                        left["name"].as_str(),
-                    )
-                        .cmp(&(
-                            right["position"]["line"].as_u64(),
-                            right["position"]["column"].as_u64(),
-                            right["name"].as_str(),
-                        ))
-                });
-            }
-        }
-        if let Some(values) = node
-            .detail_get_mut(crate::models::details::NodeDetailKey::VALUE_FLOW)
-            .and_then(serde_json::Value::as_object_mut)
-            .and_then(|flow| flow.get_mut("immutable_initializers"))
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            values.sort_by(|left, right| {
-                (left["line"].as_u64(), left["column"].as_u64())
-                    .cmp(&(right["line"].as_u64(), right["column"].as_u64()))
-            });
-        }
+        sort_classic_global_details(node);
     }
 }
 

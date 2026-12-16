@@ -222,60 +222,20 @@ impl<'a> Context<'a> {
         let mut scope = owner.qualname.as_str();
         let mut lookup_key = String::with_capacity(128);
         loop {
-            let scope_nodes = self.index.by_qual.get(scope);
-            if let Some(nodes) = scope_nodes {
-                for node in nodes.iter().copied().filter(|node| node.path == owner.path) {
-                    if let Some(symbol) = self.resolve_symbol_in_node(
-                        owner,
-                        node,
-                        &NameQuery {
-                            scope,
-                            name: &name,
-                            head,
-                            member,
-                            at,
-                            role,
-                        },
-                        &mut lookup_key,
-                    ) {
-                        return symbol;
-                    }
-                }
-            }
-            if !member.is_empty() && matches!(role, SymbolRole::Callable) {
-                if let Symbol::Type(TypeTarget::Local(receiver)) = Self::classify(
-                    self.index
-                        .by_qual
-                        .get(super::super::qualified(&mut lookup_key, scope, head))
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                        .filter(|node| {
-                            node.path == owner.path && Self::visible(owner, node, at, role)
-                        }),
-                    SymbolRole::Type,
-                ) {
-                    return self.member(receiver, member, true, owner);
-                }
-            }
-            let local = self
-                .index
-                .by_qual
-                .get(super::super::qualified(&mut lookup_key, scope, &name))
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|node| node.path == owner.path && Self::visible(owner, node, at, role));
-            if local.clone().next().is_some() {
-                return Self::classify(local, role);
-            }
-            if let Some(symbol) =
-                self.resolve_submodule_member(owner, scope, head, member, role, &mut lookup_key)
-            {
+            if let Some(symbol) = self.resolve_symbol_in_lexical_scope(
+                owner,
+                &NameQuery {
+                    scope,
+                    name: &name,
+                    head,
+                    member,
+                    at,
+                    role,
+                },
+                raw_name,
+                &mut lookup_key,
+            ) {
                 return symbol;
-            }
-            if scope_nodes_shadow_value(owner, raw_name, head, role, scope_nodes) {
-                return Symbol::Unknown;
             }
             let Some((parent, _)) = scope.rsplit_once('.') else {
                 break;
@@ -302,6 +262,64 @@ impl<'a> Context<'a> {
         } else {
             Symbol::Unknown
         }
+    }
+
+    fn resolve_symbol_in_lexical_scope(
+        &self,
+        owner: &'a Node,
+        query: &NameQuery<'_>,
+        raw_name: &str,
+        lookup_key: &mut String,
+    ) -> Option<Symbol<'a>> {
+        let scope_nodes = self.index.by_qual.get(query.scope);
+        if let Some(nodes) = scope_nodes {
+            for node in nodes.iter().copied().filter(|node| node.path == owner.path) {
+                if let Some(symbol) = self.resolve_symbol_in_node(owner, node, query, lookup_key) {
+                    return Some(symbol);
+                }
+            }
+        }
+        if !query.member.is_empty() && matches!(query.role, SymbolRole::Callable) {
+            if let Symbol::Type(TypeTarget::Local(receiver)) = Self::classify(
+                self.index
+                    .by_qual
+                    .get(super::super::qualified(lookup_key, query.scope, query.head))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|node| {
+                        node.path == owner.path && Self::visible(owner, node, query.at, query.role)
+                    }),
+                SymbolRole::Type,
+            ) {
+                return Some(self.member(receiver, query.member, true, owner));
+            }
+        }
+        let local = self
+            .index
+            .by_qual
+            .get(super::super::qualified(lookup_key, query.scope, query.name))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|node| {
+                node.path == owner.path && Self::visible(owner, node, query.at, query.role)
+            });
+        if local.clone().next().is_some() {
+            return Some(Self::classify(local, query.role));
+        }
+        if let Some(symbol) = self.resolve_submodule_member(
+            owner,
+            query.scope,
+            query.head,
+            query.member,
+            query.role,
+            lookup_key,
+        ) {
+            return Some(symbol);
+        }
+        scope_nodes_shadow_value(owner, raw_name, query.head, query.role, scope_nodes)
+            .then_some(Symbol::Unknown)
     }
 
     /// Resolves `head.member` through same-workspace modules (or inline module declarations) named `head` in `scope`.

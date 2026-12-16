@@ -249,6 +249,73 @@ impl DependencyRegistry {
     }
 }
 
+fn apply_parsed_manifest(
+    prefix: &str,
+    directory: &Path,
+    scope: &str,
+    origin: &str,
+    parsed: super::parser::ParsedManifest,
+    parsed_families: &mut Vec<crate::languages::types::LanguageFamily>,
+    registry: &mut DependencyRegistry,
+) {
+    if !parsed.own_packages.is_empty() {
+        registry
+            .own_packages
+            .entry(scope.to_owned())
+            .or_default()
+            .extend(parsed.own_packages);
+    }
+    for entry in parsed.entrypoints {
+        registry.manifest_entrypoints.push(ManifestEntrypoint {
+            origin: origin.to_owned(),
+            scope: scope.to_owned(),
+            name: entry.name,
+            target: entry.target,
+            python: entry.python,
+        });
+    }
+    let rust_info = parsed.rust_info.unwrap_or_default();
+    if let Some(lib_name) = rust_info.package_library {
+        registry
+            .rust_package_libraries
+            .insert(scope.to_owned(), lib_name.clone());
+        if scope == prefix.trim_end_matches('/') {
+            registry.rust_libraries.insert(scope.to_owned(), lib_name);
+        }
+    }
+    #[cfg(feature = "lang-rust")]
+    if let Some(crate_name) = rust_info
+        .root_crate
+        .filter(|_| directory.as_os_str().is_empty())
+    {
+        registry
+            .rust_root_crates
+            .insert(scope.to_owned(), crate_name);
+    }
+    for mut prefix_entry in parsed.module_prefixes {
+        prefix_entry.source_root = join_workspace_root(scope, &prefix_entry.source_root);
+        prefix_entry.origin = origin.to_owned();
+        for &family in parsed.ecosystem.families() {
+            registry
+                .module_prefixes
+                .entry(family)
+                .or_default()
+                .entry(scope.to_owned())
+                .or_default()
+                .push(prefix_entry.clone());
+        }
+    }
+    if parsed.skip_dependency_recording {
+        return;
+    }
+    for &family in parsed.ecosystem.families() {
+        if !parsed_families.contains(&family) {
+            parsed_families.push(family);
+            registry.record_family_dependencies(family, scope, origin, &parsed.dependencies);
+        }
+    }
+}
+
 fn record_dependency_manifest(
     prefix: &str,
     relative_path: &Path,
@@ -292,61 +359,15 @@ fn record_dependency_manifest(
         .filter(|parser| parser.matches_filename(filename))
     {
         let parsed = parser.parse(filename, content);
-        if !parsed.own_packages.is_empty() {
-            registry
-                .own_packages
-                .entry(scope.clone())
-                .or_default()
-                .extend(parsed.own_packages);
-        }
-        for entry in parsed.entrypoints {
-            registry.manifest_entrypoints.push(ManifestEntrypoint {
-                origin: origin.clone(),
-                scope: scope.clone(),
-                name: entry.name,
-                target: entry.target,
-                python: entry.python,
-            });
-        }
-        let rust_info = parsed.rust_info.unwrap_or_default();
-        if let Some(lib_name) = rust_info.package_library {
-            registry
-                .rust_package_libraries
-                .insert(scope.clone(), lib_name.clone());
-            if scope == prefix.trim_end_matches('/') {
-                registry.rust_libraries.insert(scope.clone(), lib_name);
-            }
-        }
-        #[cfg(feature = "lang-rust")]
-        if let Some(crate_name) = rust_info
-            .root_crate
-            .filter(|_| directory.as_os_str().is_empty())
-        {
-            registry.rust_root_crates.insert(scope.clone(), crate_name);
-        }
-        for mut prefix_entry in parsed.module_prefixes {
-            prefix_entry.source_root = join_workspace_root(&scope, &prefix_entry.source_root);
-            prefix_entry.origin = origin.clone();
-            for &family in parsed.ecosystem.families() {
-                registry
-                    .module_prefixes
-                    .entry(family)
-                    .or_default()
-                    .entry(scope.clone())
-                    .or_default()
-                    .push(prefix_entry.clone());
-            }
-        }
-        if parsed.skip_dependency_recording {
-            continue;
-        }
-        for &family in parsed.ecosystem.families() {
-            if parsed_families.contains(&family) {
-                continue;
-            }
-            parsed_families.push(family);
-            registry.record_family_dependencies(family, &scope, &origin, &parsed.dependencies);
-        }
+        apply_parsed_manifest(
+            prefix,
+            directory,
+            &scope,
+            &origin,
+            parsed,
+            &mut parsed_families,
+            registry,
+        );
     }
 }
 

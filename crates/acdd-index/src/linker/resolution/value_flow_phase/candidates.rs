@@ -80,59 +80,7 @@ fn filter_candidates<'a, 'file, 'res>(
             );
         }
     }
-    candidates.retain(|n| {
-        let macro_reference = q
-            .active_profile
-            .is_some_and(|profile| profile.linker().macro_reference_candidate(q.owner, n));
-        match q.r.kind.as_str() {
-            k if k == EdgeKind::Inherits.as_str() || k == EdgeKind::Bases.as_str() => {
-                matches!(
-                    n.kind.as_str(),
-                    nk if nk == NodeKind::Class.as_str()
-                        || nk == NodeKind::Interface.as_str()
-                        || nk == NodeKind::Struct.as_str()
-                )
-            }
-            k if k == EdgeKind::Implements.as_str() => matches!(
-                n.kind.as_str(),
-                nk if nk == NodeKind::Trait.as_str() || nk == NodeKind::Interface.as_str()
-            ),
-            k if k == EdgeKind::Mutates.as_str() => n.kind == NodeKind::Field,
-            k if k == EdgeKind::References.as_str() => {
-                matches!(
-                    n.kind.as_str(),
-                    nk if nk == NodeKind::Class.as_str()
-                        || nk == NodeKind::Enum.as_str()
-                        || nk == NodeKind::Type.as_str()
-                        || nk == NodeKind::Struct.as_str()
-                        || nk == NodeKind::Trait.as_str()
-                        || nk == NodeKind::Interface.as_str()
-                        || nk == NodeKind::Field.as_str()
-                        || nk == NodeKind::Constant.as_str()
-                ) || (n.kind == NodeKind::Function
-                    && (!q.tail.is_empty()
-                        || (state.imported.is_some()
-                            && !ctx.is_type_only(q.first, q.owner, state.definition_scope)
-                            && ctx.input.interner.lookup_symbol(&q.r.source).is_some_and(
-                                |source| {
-                                    ctx.value_queries.contains(&(
-                                        source,
-                                        q.r.expression.as_str(),
-                                        q.r.line,
-                                        q.r.column,
-                                    ))
-                                },
-                            ))))
-                    || macro_reference
-                    || crate::languages::by_id(n.language.as_str())
-                        .is_some_and(|profile| profile.linker().component_default_export(n))
-            }
-            _ => admits_call_target(
-                n,
-                matches!(q.r.receiver_hint, Some(ReceiverHint::CallableArg)),
-            ),
-        }
-    });
+    candidates.retain(|n| candidate_matches_reference_kind(ctx, q, state, n));
     if matches!(
         q.r.kind.as_str(),
         k if k == EdgeKind::Calls.as_str() || k == EdgeKind::Handles.as_str()
@@ -267,8 +215,11 @@ fn determine_external_origin_and_evidence<'a, 'file, 'res>(
     is_builtin: bool,
     source_present: bool,
     source_heuristic: bool,
-) -> (&'static str, Cow<'static, str>) {
-    let r = q.r;
+) -> (&'static str, Cow<'static, str>)
+where
+    'a: 'file,
+    'file: 'res,
+{
     let base_status = if matches!(state.typed_receiver, Some(ReceiverType::Ambiguous))
         || matches!(
             &state.receiver_member,
@@ -291,39 +242,17 @@ fn determine_external_origin_and_evidence<'a, 'file, 'res>(
             ctx.input.dependency_registry,
         )
     });
-    let external_origin = if let Some(LanguageMemberResult::External {
-        module,
-        import_line,
-        ..
-    }) = &state.receiver_member
-    {
-        Some((Cow::Borrowed(*module), *import_line))
-    } else if let Some(ReceiverType::External(module, import_line)) = state.typed_receiver {
-        (import_line <= r.line).then_some((Cow::Borrowed(module), import_line))
-    } else if let Some((origin, _)) = &builtin_classified {
-        Some((origin.clone(), 0))
-    } else if base_status == CoverageStatus::Unresolved.as_str()
-        && !state.shadowed
-        && candidates.is_empty()
-        && (state.imported.is_some_and(|targets| targets.is_empty())
-            || external_import
-            || ctx
-                .external_call_for(q.first, q.owner, r.position())
-                .is_some())
-    {
-        if let Some(target) = ctx
-            .external_call_for(q.first, q.owner, r.position())
-            .filter(|(_, import_line)| *import_line <= r.line)
-        {
-            Some((Cow::Borrowed(target.0.as_str()), target.1))
-        } else if external_import {
-            Some((Cow::Borrowed(q.first), 0))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let external_origin = resolve_external_origin(
+        ctx,
+        q,
+        state,
+        candidates,
+        base_status,
+        builtin_classified
+            .as_ref()
+            .map(|(origin, _)| origin.as_ref()),
+        external_import,
+    );
     let framework_provider = match &state.receiver_member {
         Some(LanguageMemberResult::External { provider, .. }) => *provider,
         _ => None,
@@ -503,53 +432,165 @@ fn emit_resolution_outcome<'a, 'file, 'res>(
     if !unbound_write {
         graph.reference_coverage(ctx.path, r, status, evidence);
     }
-    if let (Some(source), [candidate]) = (source, candidates) {
-        let exact_same_class_member_reference = r.kind == EdgeKind::References.as_str()
-            && matches!(
-                &state.receiver_member,
-                Some(LanguageMemberResult::Local(member))
-                    if matches!(
-                        member.kind.as_str(),
-                        k if k == NodeKind::Field.as_str() || k == NodeKind::Class.as_str()
-                    )
-            );
-        let target = candidate.id.as_str();
-        let (src, dst) = if r.kind == EdgeKind::Decorates.as_str() {
-            (target, source.as_str())
+    let (Some(source), [candidate]) = (source, candidates) else {
+        return;
+    };
+    let exact_same_class_member_reference = r.kind == EdgeKind::References.as_str()
+        && matches!(
+            &state.receiver_member,
+            Some(LanguageMemberResult::Local(member))
+                if matches!(
+                    member.kind.as_str(),
+                    k if k == NodeKind::Field.as_str() || k == NodeKind::Class.as_str()
+                )
+        );
+    let target = candidate.id.as_str();
+    let (src, dst) = if r.kind == EdgeKind::Decorates.as_str() {
+        (target, source.as_str())
+    } else {
+        (source.as_str(), target)
+    };
+    let Some(kind) = resolved_edge_kind(r, candidate, q.owner) else {
+        return;
+    };
+    let confidence = if source_heuristic {
+        EdgeConfidence::Heuristic
+    } else if state.typed_receiver.is_some()
+        || (state.receiver_member.is_some() && !exact_same_class_member_reference)
+    {
+        EdgeConfidence::Inferred
+    } else {
+        EdgeConfidence::Exact
+    };
+    if let Some(edge) = graph.push_edge(ctx.path, src, dst, kind, r.line, r.expression.as_str()) {
+        edge.confidence(confidence);
+    }
+    if (kind == EdgeKind::Implements || kind == EdgeKind::Inherits)
+        && r.kind != EdgeKind::Decorates.as_str()
+    {
+        let source_container_id = if q.owner.is_some_and(|n| n.kind == NodeKind::Impl) {
+            r.source.as_str()
         } else {
-            (source.as_str(), target)
+            src
         };
-        let Some(kind) = resolved_edge_kind(r, candidate, q.owner) else {
-            return;
-        };
-        let confidence = if source_heuristic {
-            EdgeConfidence::Heuristic
-        } else if state.typed_receiver.is_some()
-            || (state.receiver_member.is_some() && !exact_same_class_member_reference)
-        {
-            EdgeConfidence::Inferred
-        } else {
-            EdgeConfidence::Exact
-        };
-        if let Some(edge) = graph.push_edge(ctx.path, src, dst, kind, r.line, r.expression.as_str())
-        {
-            edge.confidence(confidence);
+        relation_edges::emit_inherited_method_edges(
+            ctx.input,
+            graph,
+            ctx.path,
+            candidate,
+            source_container_id,
+        );
+    }
+}
+
+fn candidate_matches_reference_kind<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    state: &ReferenceState<'res>,
+    n: &Node,
+) -> bool
+where
+    'a: 'file,
+    'file: 'res,
+{
+    let macro_reference = q
+        .active_profile
+        .is_some_and(|profile| profile.linker().macro_reference_candidate(q.owner, n));
+    match q.r.kind.as_str() {
+        k if k == EdgeKind::Inherits.as_str() || k == EdgeKind::Bases.as_str() => matches!(
+            n.kind.as_str(),
+            nk if nk == NodeKind::Class.as_str()
+                || nk == NodeKind::Interface.as_str()
+                || nk == NodeKind::Struct.as_str()
+        ),
+        k if k == EdgeKind::Implements.as_str() => matches!(
+            n.kind.as_str(),
+            nk if nk == NodeKind::Trait.as_str() || nk == NodeKind::Interface.as_str()
+        ),
+        k if k == EdgeKind::Mutates.as_str() => n.kind == NodeKind::Field,
+        k if k == EdgeKind::References.as_str() => {
+            matches!(
+                n.kind.as_str(),
+                nk if nk == NodeKind::Class.as_str()
+                    || nk == NodeKind::Enum.as_str()
+                    || nk == NodeKind::Type.as_str()
+                    || nk == NodeKind::Struct.as_str()
+                    || nk == NodeKind::Trait.as_str()
+                    || nk == NodeKind::Interface.as_str()
+                    || nk == NodeKind::Field.as_str()
+                    || nk == NodeKind::Constant.as_str()
+            ) || (n.kind == NodeKind::Function
+                && (!q.tail.is_empty()
+                    || (state.imported.is_some()
+                        && !ctx.is_type_only(q.first, q.owner, state.definition_scope)
+                        && ctx
+                            .input
+                            .interner
+                            .lookup_symbol(&q.r.source)
+                            .is_some_and(|source| {
+                                ctx.value_queries.contains(&(
+                                    source,
+                                    q.r.expression.as_str(),
+                                    q.r.line,
+                                    q.r.column,
+                                ))
+                            }))))
+                || macro_reference
+                || crate::languages::by_id(n.language.as_str())
+                    .is_some_and(|profile| profile.linker().component_default_export(n))
         }
-        if (kind == EdgeKind::Implements || kind == EdgeKind::Inherits)
-            && r.kind != EdgeKind::Decorates.as_str()
-        {
-            let source_container_id = if q.owner.is_some_and(|n| n.kind == NodeKind::Impl) {
-                r.source.as_str()
-            } else {
-                src
-            };
-            relation_edges::emit_inherited_method_edges(
-                ctx.input,
-                graph,
-                ctx.path,
-                candidate,
-                source_container_id,
-            );
-        }
+        _ => admits_call_target(
+            n,
+            matches!(q.r.receiver_hint, Some(ReceiverHint::CallableArg)),
+        ),
+    }
+}
+
+fn resolve_external_origin<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    state: &ReferenceState<'res>,
+    candidates: &[&'res Node],
+    base_status: &str,
+    builtin_origin: Option<&str>,
+    external_import: bool,
+) -> Option<(String, usize)>
+where
+    'a: 'file,
+    'file: 'res,
+{
+    if let Some(LanguageMemberResult::External {
+        module,
+        import_line,
+        ..
+    }) = &state.receiver_member
+    {
+        return Some(((*module).to_owned(), *import_line));
+    }
+    if let Some(ReceiverType::External(module, import_line)) = state.typed_receiver {
+        return (import_line <= q.r.line).then_some((module.to_owned(), import_line));
+    }
+    if let Some(origin) = builtin_origin {
+        return Some((origin.to_owned(), 0));
+    }
+    if base_status != CoverageStatus::Unresolved.as_str()
+        || state.shadowed
+        || !candidates.is_empty()
+    {
+        return None;
+    }
+    let external_call = ctx.external_call_for(q.first, q.owner, q.r.position());
+    if !(state.imported.is_some_and(|targets| targets.is_empty())
+        || external_import
+        || external_call.is_some())
+    {
+        return None;
+    }
+    if let Some(target) = external_call.filter(|(_, import_line)| *import_line <= q.r.line) {
+        Some((target.0.clone(), target.1))
+    } else if external_import {
+        Some((q.first.to_owned(), 0))
+    } else {
+        None
     }
 }

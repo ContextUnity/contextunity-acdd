@@ -679,12 +679,6 @@ fn project_deref_wrapper<'a>(
     mutable: bool,
     resolver: &dyn SemanticResolver<'a>,
 ) -> Option<TypeTarget<'a>> {
-    let opt = opt_wrap;
-    let res = |ok: TypeTarget<'a>| TypeTarget::RustWrapper {
-        wrapper: RustWrapperKind::Result,
-        ok: Box::new(ok),
-        err: None,
-    };
     if is_deref_smart_pointer(wrapper) {
         return match member {
             "into_owned" if wrapper == "Cow" => Some(match target {
@@ -710,65 +704,7 @@ fn project_deref_wrapper<'a>(
             _ => project(target, member, resolver),
         },
         "HashMap" | "BTreeMap" | "IndexMap" => {
-            let TypeTarget::RustTuple(pair) = target else {
-                return None;
-            };
-            let (k, v) = (pair.first()?, pair.get(1)?);
-            match member {
-                "get" => Some(opt(reference(v, false))),
-                "get_mut" if !borrowed || mutable => Some(opt(reference(v, true))),
-                "get_key_value" => Some(opt(TypeTarget::RustTuple(vec![
-                    reference(k, false),
-                    reference(v, false),
-                ]))),
-                "insert" | "remove" | "swap_remove" | "shift_remove" if !borrowed || mutable => {
-                    Some(opt(v.clone()))
-                }
-                "iter" | "par_iter" => Some(TypeTarget::RustIterator {
-                    item: Box::new(TypeTarget::RustTuple(vec![
-                        reference(k, false),
-                        reference(v, false),
-                    ])),
-                }),
-                "iter_mut" | "par_iter_mut" if !borrowed || mutable => {
-                    Some(TypeTarget::RustIterator {
-                        item: Box::new(TypeTarget::RustTuple(vec![
-                            reference(k, false),
-                            reference(v, true),
-                        ])),
-                    })
-                }
-                "into_iter" => {
-                    let item = if borrowed {
-                        TypeTarget::RustTuple(vec![reference(k, false), reference(v, mutable)])
-                    } else {
-                        TypeTarget::RustTuple(vec![k.clone(), v.clone()])
-                    };
-                    Some(TypeTarget::RustIterator {
-                        item: Box::new(item),
-                    })
-                }
-                "keys" => Some(TypeTarget::RustIterator {
-                    item: Box::new(reference(k, false)),
-                }),
-                "into_keys" if !borrowed => Some(TypeTarget::RustIterator {
-                    item: Box::new(k.clone()),
-                }),
-                "values" => Some(TypeTarget::RustIterator {
-                    item: Box::new(reference(v, false)),
-                }),
-                "values_mut" if !borrowed || mutable => Some(TypeTarget::RustIterator {
-                    item: Box::new(reference(v, true)),
-                }),
-                "into_values" if !borrowed => Some(TypeTarget::RustIterator {
-                    item: Box::new(v.clone()),
-                }),
-                "entry" if !borrowed || mutable => Some(TypeTarget::RustDeref {
-                    wrapper: "MapEntry",
-                    target: Box::new(TypeTarget::RustTuple(vec![v.clone(), k.clone()])),
-                }),
-                _ => None,
-            }
+            project_map_wrapper(target, member, borrowed, mutable)
         }
         "MapEntry" => {
             let TypeTarget::RustTuple(items) = target else {
@@ -789,66 +725,154 @@ fn project_deref_wrapper<'a>(
                 _ => None,
             }
         }
-        "OnceLock" => {
-            let TypeTarget::RustTuple(items) = target else {
-                return None;
-            };
-            let inner = items.first()?;
-            match member {
-                "get" => Some(opt(reference(inner, false))),
-                "get_mut" if !borrowed || mutable => Some(opt(reference(inner, true))),
-                "get_or_init" => Some(reference(inner, false)),
-                "get_or_try_init" => Some(res(reference(inner, false))),
-                "take" | "into_inner" => Some(opt(inner.clone())),
-                _ => None,
-            }
-        }
+        "OnceLock" => project_once_lock_wrapper(target, member, borrowed, mutable),
         "Mutex" | "RwLock" | "RefCell" | "JoinHandle" => {
-            let TypeTarget::RustTuple(items) = target else {
-                return None;
-            };
-            let inner = items.first()?;
-            match (wrapper, member) {
-                ("Mutex", "lock" | "try_lock") => Some(res(TypeTarget::RustDeref {
-                    wrapper: "MutexGuard",
-                    target: Box::new(reference(inner, true)),
-                })),
-                ("RwLock", "read" | "try_read") => Some(res(TypeTarget::RustDeref {
-                    wrapper: "RwLockReadGuard",
-                    target: Box::new(reference(inner, false)),
-                })),
-                ("RwLock", "write" | "try_write") => Some(res(TypeTarget::RustDeref {
-                    wrapper: "RwLockWriteGuard",
-                    target: Box::new(reference(inner, true)),
-                })),
-                ("Mutex" | "RwLock", "into_inner") | ("JoinHandle", "join") => {
-                    Some(res(inner.clone()))
-                }
-                ("Mutex" | "RwLock", "get_mut") if !borrowed || mutable => {
-                    Some(res(reference(inner, true)))
-                }
-                ("RefCell", "borrow") => Some(TypeTarget::RustDeref {
-                    wrapper: "Ref",
-                    target: Box::new(reference(inner, false)),
-                }),
-                ("RefCell", "try_borrow") => Some(res(TypeTarget::RustDeref {
-                    wrapper: "Ref",
-                    target: Box::new(reference(inner, false)),
-                })),
-                ("RefCell", "borrow_mut") => Some(TypeTarget::RustDeref {
-                    wrapper: "RefMut",
-                    target: Box::new(reference(inner, true)),
-                }),
-                ("RefCell", "try_borrow_mut") => Some(res(TypeTarget::RustDeref {
-                    wrapper: "RefMut",
-                    target: Box::new(reference(inner, true)),
-                })),
-                ("RefCell", "into_inner" | "take" | "replace" | "replace_with") => {
-                    Some(inner.clone())
-                }
-                _ => None,
-            }
+            project_sync_wrapper(wrapper, target, member, borrowed, mutable)
         }
+        _ => None,
+    }
+}
+
+fn project_once_lock_wrapper<'a>(
+    target: &TypeTarget<'a>,
+    member: &str,
+    borrowed: bool,
+    mutable: bool,
+) -> Option<TypeTarget<'a>> {
+    let TypeTarget::RustTuple(items) = target else {
+        return None;
+    };
+    let inner = items.first()?;
+    match member {
+        "get" => Some(opt_wrap(reference(inner, false))),
+        "get_mut" if !borrowed || mutable => Some(opt_wrap(reference(inner, true))),
+        "get_or_init" => Some(reference(inner, false)),
+        "get_or_try_init" => Some(TypeTarget::RustWrapper {
+            wrapper: RustWrapperKind::Result,
+            ok: Box::new(reference(inner, false)),
+            err: None,
+        }),
+        "take" | "into_inner" => Some(opt_wrap(inner.clone())),
+        _ => None,
+    }
+}
+
+fn project_map_wrapper<'a>(
+    target: &TypeTarget<'a>,
+    member: &str,
+    borrowed: bool,
+    mutable: bool,
+) -> Option<TypeTarget<'a>> {
+    let TypeTarget::RustTuple(pair) = target else {
+        return None;
+    };
+    let (k, v) = (pair.first()?, pair.get(1)?);
+    let can_mut = !borrowed || mutable;
+    match member {
+        "get" => Some(opt_wrap(reference(v, false))),
+        "get_mut" if can_mut => Some(opt_wrap(reference(v, true))),
+        "get_key_value" => Some(opt_wrap(TypeTarget::RustTuple(vec![
+            reference(k, false),
+            reference(v, false),
+        ]))),
+        "insert" | "remove" | "swap_remove" | "shift_remove" if can_mut => {
+            Some(opt_wrap(v.clone()))
+        }
+        "iter" | "par_iter" => Some(TypeTarget::RustIterator {
+            item: Box::new(TypeTarget::RustTuple(vec![
+                reference(k, false),
+                reference(v, false),
+            ])),
+        }),
+        "iter_mut" | "par_iter_mut" if can_mut => Some(TypeTarget::RustIterator {
+            item: Box::new(TypeTarget::RustTuple(vec![
+                reference(k, false),
+                reference(v, true),
+            ])),
+        }),
+        "into_iter" => {
+            let item = if borrowed {
+                TypeTarget::RustTuple(vec![reference(k, false), reference(v, mutable)])
+            } else {
+                TypeTarget::RustTuple(vec![k.clone(), v.clone()])
+            };
+            Some(TypeTarget::RustIterator {
+                item: Box::new(item),
+            })
+        }
+        "keys" => Some(TypeTarget::RustIterator {
+            item: Box::new(reference(k, false)),
+        }),
+        "into_keys" if !borrowed => Some(TypeTarget::RustIterator {
+            item: Box::new(k.clone()),
+        }),
+        "values" => Some(TypeTarget::RustIterator {
+            item: Box::new(reference(v, false)),
+        }),
+        "values_mut" if can_mut => Some(TypeTarget::RustIterator {
+            item: Box::new(reference(v, true)),
+        }),
+        "into_values" if !borrowed => Some(TypeTarget::RustIterator {
+            item: Box::new(v.clone()),
+        }),
+        "entry" if can_mut => Some(TypeTarget::RustDeref {
+            wrapper: "MapEntry",
+            target: Box::new(TypeTarget::RustTuple(vec![v.clone(), k.clone()])),
+        }),
+        _ => None,
+    }
+}
+
+fn project_sync_wrapper<'a>(
+    wrapper: &str,
+    target: &TypeTarget<'a>,
+    member: &str,
+    borrowed: bool,
+    mutable: bool,
+) -> Option<TypeTarget<'a>> {
+    let TypeTarget::RustTuple(items) = target else {
+        return None;
+    };
+    let inner = items.first()?;
+    let res = |ok: TypeTarget<'a>| TypeTarget::RustWrapper {
+        wrapper: RustWrapperKind::Result,
+        ok: Box::new(ok),
+        err: None,
+    };
+    match (wrapper, member) {
+        ("Mutex", "lock" | "try_lock") => Some(res(TypeTarget::RustDeref {
+            wrapper: "MutexGuard",
+            target: Box::new(reference(inner, true)),
+        })),
+        ("RwLock", "read" | "try_read") => Some(res(TypeTarget::RustDeref {
+            wrapper: "RwLockReadGuard",
+            target: Box::new(reference(inner, false)),
+        })),
+        ("RwLock", "write" | "try_write") => Some(res(TypeTarget::RustDeref {
+            wrapper: "RwLockWriteGuard",
+            target: Box::new(reference(inner, true)),
+        })),
+        ("Mutex" | "RwLock", "into_inner") | ("JoinHandle", "join") => Some(res(inner.clone())),
+        ("Mutex" | "RwLock", "get_mut") if !borrowed || mutable => {
+            Some(res(reference(inner, true)))
+        }
+        ("RefCell", "borrow") => Some(TypeTarget::RustDeref {
+            wrapper: "Ref",
+            target: Box::new(reference(inner, false)),
+        }),
+        ("RefCell", "try_borrow") => Some(res(TypeTarget::RustDeref {
+            wrapper: "Ref",
+            target: Box::new(reference(inner, false)),
+        })),
+        ("RefCell", "borrow_mut") => Some(TypeTarget::RustDeref {
+            wrapper: "RefMut",
+            target: Box::new(reference(inner, true)),
+        }),
+        ("RefCell", "try_borrow_mut") => Some(res(TypeTarget::RustDeref {
+            wrapper: "RefMut",
+            target: Box::new(reference(inner, true)),
+        })),
+        ("RefCell", "into_inner" | "take" | "replace" | "replace_with") => Some(inner.clone()),
         _ => None,
     }
 }

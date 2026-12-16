@@ -109,38 +109,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             let parsed_detail = parse_cli_detail(detail.as_deref())?;
             let page =
                 QueryOptions::resolve(&ctx.adapter.response, None, 0, parsed_detail, generation)?;
-            let node_ctx = ctx.services.active_node_context().ok().flatten();
-            let run_read = |reader: Option<&CodeMapReader>| {
-                acdd_index::reader::acdd_read_tool(
-                    ctx.root,
-                    ctx.adapter,
-                    &request,
-                    &page,
-                    &source,
-                    reader,
-                    node_ctx.as_ref(),
-                )
-            };
-            if request.mode == acdd_core::contracts::model::ReadMode::Delta {
-                let locked = ctx.services.open_strict_readonly_codemap();
-                run_read(locked.as_ref().map(|s| s.reader()))?
-            } else if request.requires_index(ctx.adapter)? {
-                let session = ctx
-                    .services
-                    .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
-                run_read(Some(session.reader()))?
-            } else if ctx.db.is_file()
-                && (ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code)
-                    || ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
-            {
-                ctx.services
-                    .open_locked_codemap()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|session| run_read(Some(session.reader())))
-                    .or_else(|_| run_read(None))?
-            } else {
-                run_read(None)?
-            }
+            dispatch_read_with_session(ctx, &request, &page, &source)?
         }
         Command::Build {
             workspace_root: _,
@@ -326,6 +295,46 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         _ => unreachable!("non-code command routed to dispatch_code"),
     };
     Ok((val, None))
+}
+
+fn dispatch_read_with_session(
+    ctx: &CliCodeCtx<'_>,
+    request: &acdd_index::reader::ReadRequest,
+    page: &QueryOptions,
+    source: &SourceOptions,
+) -> Result<Value> {
+    let node_ctx = ctx.services.active_node_context().ok().flatten();
+    let run_read = |reader: Option<&CodeMapReader>| {
+        acdd_index::reader::acdd_read_tool(
+            ctx.root,
+            ctx.adapter,
+            request,
+            page,
+            source,
+            reader,
+            node_ctx.as_ref(),
+        )
+    };
+    if request.mode == acdd_core::contracts::model::ReadMode::Delta {
+        let locked = ctx.services.open_strict_readonly_codemap();
+        run_read(locked.as_ref().map(|s| s.reader()))
+    } else if request.requires_index(ctx.adapter)? {
+        let session = ctx
+            .services
+            .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
+        run_read(Some(session.reader()))
+    } else if ctx.db.is_file()
+        && (ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code)
+            || ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
+    {
+        ctx.services
+            .open_locked_codemap()
+            .map_err(anyhow::Error::from)
+            .and_then(|session| run_read(Some(session.reader())))
+            .or_else(|_| run_read(None))
+    } else {
+        run_read(None)
+    }
 }
 
 fn dispatch_query(

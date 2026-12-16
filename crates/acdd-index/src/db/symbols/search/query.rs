@@ -493,129 +493,147 @@ pub(super) fn search_typed_with_graph(
     } else if pattern.contains('*') {
         run_wildcard_search_query(conn, pattern, &exact_ctx)?
     } else {
-        let terms = quoted_fts_terms(&fts_tokens(pattern));
-        if terms.is_empty() {
-            bail!("pattern must contain a symbol fragment");
-        }
-        let prefix = format!("{}%", escape_like(pattern));
-        // Bound the scoring shortlist independently of the requested page.
-        // Keep all matching IDs in the domain that the final sort paginates.
-        let structural_candidates = "SELECT node_id FROM nodes WHERE name LIKE ?7 ESCAPE '\\' UNION SELECT node_id FROM nodes WHERE qualname=?6 COLLATE NOCASE";
-        let filters = scope_filter_sql(2, 3, 8, 11);
-        let match_rank_expr = "CASE WHEN n.name=?6 COLLATE NOCASE THEN 0 \
-            WHEN n.qualname=?6 COLLATE NOCASE THEN 2 \
-            WHEN n.name LIKE ?7 ESCAPE '\\' THEN 1 \
-            WHEN n.name LIKE '%' || ?7 ESCAPE '\\' THEN 3 ELSE 4 END";
-        let module_kind = NodeKind::Module.as_str();
-        let graph_ctes = graph_degree_ctes_sql(include_graph);
-        let sql = format!(
-            "WITH
-            fts_and_raw AS MATERIALIZED (
-                SELECT n.node_id,bm25(node_search) AS bm25_val
-                FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary pd ON pd.path_id=n.path_id
-                WHERE ?10=1 AND node_search MATCH ?9 AND {filters}
-                ORDER BY bm25_val ASC,pd.path ASC,n.line ASC,n.id ASC LIMIT {RRF_CANDIDATE_LIMIT}
-            ), fts_and_ranked AS MATERIALIZED (
-                SELECT node_id,RANK() OVER (ORDER BY bm25_val ASC) AS and_rank
-                FROM fts_and_raw
-            ), fts_matches AS MATERIALIZED (
-                SELECT n.node_id,bm25(node_search) AS bm25_val,pd.path,n.line,n.id
-                FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary pd ON pd.path_id=n.path_id
-                WHERE node_search MATCH ?1 AND {filters}
-            ), fts_raw AS MATERIALIZED (
-                SELECT node_id,bm25_val FROM fts_matches
-                ORDER BY bm25_val ASC,path ASC,line ASC,id ASC LIMIT {RRF_CANDIDATE_LIMIT}
-            ), fts_ranked AS MATERIALIZED (
-                SELECT node_id,RANK() OVER (ORDER BY bm25_val ASC) AS bm25_rank
-                FROM fts_raw
-            ), structural_all AS MATERIALIZED (
-                SELECT n.node_id,pd.path,n.line,n.id,{match_rank_expr} AS match_rank
-                FROM ({structural_candidates}) s JOIN nodes n ON n.node_id=s.node_id JOIN path_dictionary pd ON pd.path_id=n.path_id
-                WHERE {filters}
-            ), structural AS MATERIALIZED (
-                SELECT node_id FROM structural_all
-                ORDER BY match_rank ASC,path ASC,line ASC,id ASC LIMIT {RRF_CANDIDATE_LIMIT}
-            ), candidate_ids AS MATERIALIZED (
-                SELECT node_id FROM fts_raw UNION SELECT node_id FROM structural
-            ), matched_ids AS MATERIALIZED (
-                SELECT node_id FROM fts_matches UNION SELECT node_id FROM structural_all
-            ), result_total AS (
-                SELECT CASE WHEN (SELECT count(*) FROM (SELECT 1 FROM fts_matches LIMIT 1001))>=1001 THEN NULL
-                    ELSE (SELECT count(*) FROM matched_ids) END AS search_total
-            ), base_candidates AS MATERIALIZED (
-                SELECT n.node_id,n.node_hash,n.kind,pd.path,n.line,n.id,
-                       {match_rank_expr} AS match_rank,
-                       fr.bm25_rank,
-                       fa.and_rank
-                FROM candidate_ids c
-                JOIN nodes n ON n.node_id=c.node_id
-                JOIN path_dictionary pd ON pd.path_id=n.path_id
-                LEFT JOIN fts_ranked fr ON fr.node_id=c.node_id
-                LEFT JOIN fts_and_ranked fa ON fa.node_id=c.node_id
-            ), pre_scored AS MATERIALIZED (
-                SELECT node_id,node_hash,kind,path,line,id,match_rank,
-                        (match_rank=4 AND kind='{module_kind}') AS module_text,
-                       (CASE WHEN match_rank < 4 THEN {RRF_STRUCTURAL_WEIGHT} / ({RRF_K} + RANK() OVER (PARTITION BY (match_rank < 4) ORDER BY match_rank ASC)) ELSE 0.0 END
-                        + CASE WHEN bm25_rank IS NOT NULL THEN {RRF_BM25_WEIGHT} / ({RRF_K} + bm25_rank) ELSE 0.0 END
-                        + CASE WHEN and_rank IS NOT NULL THEN {RRF_AND_MATCH_WEIGHT} / ({RRF_K} + and_rank) ELSE 0.0 END) AS base_rrf
-                FROM base_candidates
-            ), graph_window AS MATERIALIZED (
-                SELECT node_id,node_hash FROM pre_scored
-                 ORDER BY module_text ASC,base_rrf DESC,
-                         match_rank ASC,path ASC,line ASC,id ASC
-                LIMIT {GRAPH_DEGREE_WINDOW}
-            ), {graph_ctes}, matched_ranks AS (
-                SELECT n.node_id,n.kind,{match_rank_expr} AS match_rank
-                FROM matched_ids m JOIN nodes n ON n.node_id=m.node_id
-            ), scored AS (
-                SELECT m.node_id,m.match_rank,
-                       (m.match_rank=4 AND m.kind='{module_kind}') AS module_text,
-                       (COALESCE(p.base_rrf,0.0) + CASE WHEN gr.graph_rank IS NOT NULL THEN {RRF_GRAPH_WEIGHT} / ({RRF_K} + gr.graph_rank) ELSE 0.0 END) AS rrf_score
-                FROM matched_ranks m
-                LEFT JOIN pre_scored p ON p.node_id=m.node_id
-                LEFT JOIN graph_ranked gr ON gr.node_id=m.node_id
-            ) SELECT {columns},c.match_rank,t.search_total
-            FROM scored c JOIN nodes n ON n.node_id=c.node_id JOIN path_dictionary pd ON pd.path_id=n.path_id
-            CROSS JOIN result_total t
-            ORDER BY c.module_text ASC,c.rrf_score DESC,c.match_rank ASC,pd.path ASC,n.line ASC,n.id ASC"
-        );
-        let and_query = terms.join(" AND ");
-        let or_query = terms.join(" OR ");
-        let is_natural_query =
-            !pattern.starts_with('@') && pattern.chars().any(char::is_whitespace);
-        let apply_and_bonus = i64::from(is_natural_query && terms.len() > 1);
-        let run_query = |query: &str, and_bonus: i64| {
-            query_typed_ranked_page(
-                conn,
-                &sql,
-                &[
-                    &query,
-                    &kind,
-                    &path,
-                    &path_start,
-                    &path_end,
-                    &pattern,
-                    &prefix,
-                    &include_docs,
-                    &and_query,
-                    &and_bonus,
-                    &classification_code,
-                ],
-                options,
-                SearchRowTrailer::Rank,
-            )
-        };
-        if is_natural_query {
-            run_query(&or_query, apply_and_bonus)?
-        } else {
-            let rows = run_query(&and_query, 0)?;
-            // An exhausted page must not switch a matching AND query to OR results.
-            if terms.len() > 1 && !pattern.starts_with('@') && rows.total == Some(0) {
-                run_query(&or_query, 0)?
-            } else {
-                rows
-            }
-        }
+        run_ranked_fts_search_query(conn, &exact_ctx)?
     };
     Ok((pattern.to_owned(), page))
+}
+
+fn run_ranked_fts_search_query(
+    conn: &Connection,
+    ctx: &ExactSearchContext<'_>,
+) -> Result<TypedSearchPage> {
+    let ExactSearchContext {
+        columns,
+        pattern,
+        kind,
+        classification_code,
+        path,
+        path_start,
+        path_end,
+        include_docs,
+        include_graph,
+        options,
+    } = *ctx;
+    let terms = quoted_fts_terms(&fts_tokens(pattern));
+    if terms.is_empty() {
+        bail!("pattern must contain a symbol fragment");
+    }
+    let prefix = format!("{}%", escape_like(pattern));
+    // Bound the scoring shortlist independently of the requested page.
+    // Keep all matching IDs in the domain that the final sort paginates.
+    let structural_candidates = "SELECT node_id FROM nodes WHERE name LIKE ?7 ESCAPE '\\' UNION SELECT node_id FROM nodes WHERE qualname=?6 COLLATE NOCASE";
+    let filters = scope_filter_sql(2, 3, 8, 11);
+    let match_rank_expr = "CASE WHEN n.name=?6 COLLATE NOCASE THEN 0 \
+        WHEN n.qualname=?6 COLLATE NOCASE THEN 2 \
+        WHEN n.name LIKE ?7 ESCAPE '\\' THEN 1 \
+        WHEN n.name LIKE '%' || ?7 ESCAPE '\\' THEN 3 ELSE 4 END";
+    let module_kind = NodeKind::Module.as_str();
+    let graph_ctes = graph_degree_ctes_sql(include_graph);
+    let sql = format!(
+        "WITH
+        fts_and_raw AS MATERIALIZED (
+            SELECT n.node_id,bm25(node_search) AS bm25_val
+            FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary pd ON pd.path_id=n.path_id
+            WHERE ?10=1 AND node_search MATCH ?9 AND {filters}
+            ORDER BY bm25_val ASC,pd.path ASC,n.line ASC,n.id ASC LIMIT {RRF_CANDIDATE_LIMIT}
+        ), fts_and_ranked AS MATERIALIZED (
+            SELECT node_id,RANK() OVER (ORDER BY bm25_val ASC) AS and_rank
+            FROM fts_and_raw
+        ), fts_matches AS MATERIALIZED (
+            SELECT n.node_id,bm25(node_search) AS bm25_val,pd.path,n.line,n.id
+            FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary pd ON pd.path_id=n.path_id
+            WHERE node_search MATCH ?1 AND {filters}
+        ), fts_raw AS MATERIALIZED (
+            SELECT node_id,bm25_val FROM fts_matches
+            ORDER BY bm25_val ASC,path ASC,line ASC,id ASC LIMIT {RRF_CANDIDATE_LIMIT}
+        ), fts_ranked AS MATERIALIZED (
+            SELECT node_id,RANK() OVER (ORDER BY bm25_val ASC) AS bm25_rank
+            FROM fts_raw
+        ), structural_all AS MATERIALIZED (
+            SELECT n.node_id,pd.path,n.line,n.id,{match_rank_expr} AS match_rank
+            FROM ({structural_candidates}) s JOIN nodes n ON n.node_id=s.node_id JOIN path_dictionary pd ON pd.path_id=n.path_id
+            WHERE {filters}
+        ), structural AS MATERIALIZED (
+            SELECT node_id FROM structural_all
+            ORDER BY match_rank ASC,path ASC,line ASC,id ASC LIMIT {RRF_CANDIDATE_LIMIT}
+        ), candidate_ids AS MATERIALIZED (
+            SELECT node_id FROM fts_raw UNION SELECT node_id FROM structural
+        ), matched_ids AS MATERIALIZED (
+            SELECT node_id FROM fts_matches UNION SELECT node_id FROM structural_all
+        ), result_total AS (
+            SELECT CASE WHEN (SELECT count(*) FROM (SELECT 1 FROM fts_matches LIMIT 1001))>=1001 THEN NULL
+                ELSE (SELECT count(*) FROM matched_ids) END AS search_total
+        ), base_candidates AS MATERIALIZED (
+            SELECT n.node_id,n.node_hash,n.kind,pd.path,n.line,n.id,
+                   {match_rank_expr} AS match_rank,
+                   fr.bm25_rank,
+                   fa.and_rank
+            FROM candidate_ids c
+            JOIN nodes n ON n.node_id=c.node_id
+            JOIN path_dictionary pd ON pd.path_id=n.path_id
+            LEFT JOIN fts_ranked fr ON fr.node_id=c.node_id
+            LEFT JOIN fts_and_ranked fa ON fa.node_id=c.node_id
+        ), pre_scored AS MATERIALIZED (
+            SELECT node_id,node_hash,kind,path,line,id,match_rank,
+                    (match_rank=4 AND kind='{module_kind}') AS module_text,
+                   (CASE WHEN match_rank < 4 THEN {RRF_STRUCTURAL_WEIGHT} / ({RRF_K} + RANK() OVER (PARTITION BY (match_rank < 4) ORDER BY match_rank ASC)) ELSE 0.0 END
+                    + CASE WHEN bm25_rank IS NOT NULL THEN {RRF_BM25_WEIGHT} / ({RRF_K} + bm25_rank) ELSE 0.0 END
+                    + CASE WHEN and_rank IS NOT NULL THEN {RRF_AND_MATCH_WEIGHT} / ({RRF_K} + and_rank) ELSE 0.0 END) AS base_rrf
+            FROM base_candidates
+        ), graph_window AS MATERIALIZED (
+            SELECT node_id,node_hash FROM pre_scored
+             ORDER BY module_text ASC,base_rrf DESC,
+                     match_rank ASC,path ASC,line ASC,id ASC
+            LIMIT {GRAPH_DEGREE_WINDOW}
+        ), {graph_ctes}, matched_ranks AS (
+            SELECT n.node_id,n.kind,{match_rank_expr} AS match_rank
+            FROM matched_ids m JOIN nodes n ON n.node_id=m.node_id
+        ), scored AS (
+            SELECT m.node_id,m.match_rank,
+                   (m.match_rank=4 AND m.kind='{module_kind}') AS module_text,
+                   (COALESCE(p.base_rrf,0.0) + CASE WHEN gr.graph_rank IS NOT NULL THEN {RRF_GRAPH_WEIGHT} / ({RRF_K} + gr.graph_rank) ELSE 0.0 END) AS rrf_score
+            FROM matched_ranks m
+            LEFT JOIN pre_scored p ON p.node_id=m.node_id
+            LEFT JOIN graph_ranked gr ON gr.node_id=m.node_id
+        ) SELECT {columns},c.match_rank,t.search_total
+        FROM scored c JOIN nodes n ON n.node_id=c.node_id JOIN path_dictionary pd ON pd.path_id=n.path_id
+        CROSS JOIN result_total t
+        ORDER BY c.module_text ASC,c.rrf_score DESC,c.match_rank ASC,pd.path ASC,n.line ASC,n.id ASC"
+    );
+    let and_query = terms.join(" AND ");
+    let or_query = terms.join(" OR ");
+    let is_natural_query = !pattern.starts_with('@') && pattern.chars().any(char::is_whitespace);
+    let apply_and_bonus = i64::from(is_natural_query && terms.len() > 1);
+    let run_query = |query: &str, and_bonus: i64| {
+        query_typed_ranked_page(
+            conn,
+            &sql,
+            &[
+                &query,
+                &kind,
+                &path,
+                &path_start,
+                &path_end,
+                &pattern,
+                &prefix,
+                &include_docs,
+                &and_query,
+                &and_bonus,
+                &classification_code,
+            ],
+            options,
+            SearchRowTrailer::Rank,
+        )
+    };
+    if is_natural_query {
+        run_query(&or_query, apply_and_bonus)
+    } else {
+        let rows = run_query(&and_query, 0)?;
+        // An exhausted page must not switch a matching AND query to OR results.
+        if terms.len() > 1 && !pattern.starts_with('@') && rows.total == Some(0) {
+            run_query(&or_query, 0)
+        } else {
+            Ok(rows)
+        }
+    }
 }

@@ -80,6 +80,55 @@ pub fn extract_typed_with_role(
     Ok(typed)
 }
 
+fn match_manifest_entrypoint_callable<'a>(
+    python: bool,
+    target: &'a str,
+    language: &str,
+    relative: &str,
+) -> Option<Option<&'a str>> {
+    if python && language == "python" {
+        let (module, callable) = target.split_once(':')?;
+        let is_ident =
+            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !module.split('.').all(is_ident) || !is_ident(callable) {
+            return None;
+        }
+        let module_path = module.replace('.', "/");
+        let source_path = relative.strip_prefix("src/").unwrap_or(relative);
+        if source_path != format!("{module_path}.py")
+            && source_path != format!("{module_path}/__init__.py")
+        {
+            return None;
+        }
+        return Some(Some(callable));
+    }
+    if !python && matches!(language, "typescript" | "javascript") {
+        let target = target.strip_prefix("./").unwrap_or(target);
+        return (target == relative && !target.split('/').any(|part| part == "..")).then_some(None);
+    }
+    None
+}
+
+fn is_direct_module_callable(facts: &Facts, callable: &str) -> bool {
+    let Some(module) = facts
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::Module)
+    else {
+        return false;
+    };
+    let qualified = format!("{}.{}", module.qualname, callable);
+    let mut targets = facts
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Function && node.qualname == qualified);
+    let Some(target) = targets.next() else {
+        return false;
+    };
+    target.detail_bool(NodeDetailKey::ENTRYPOINT_DIRECT_MODULE) == Some(true)
+        && targets.next().is_none()
+}
+
 fn manifest_entrypoint_candidates(
     path: &str,
     language: &str,
@@ -94,55 +143,12 @@ fn manifest_entrypoint_candidates(
                 .and_then(|rest| rest.strip_prefix('/'))
         };
         let Some(relative) = relative else { continue };
-        let callable = if entry.python && language == "python" {
-            let Some((module, callable)) = entry.target.split_once(':') else {
-                continue;
-            };
-            if module.is_empty()
-                || callable.is_empty()
-                || !module.split('.').all(|part| {
-                    !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_')
-                })
-                || !callable.chars().all(|c| c.is_alphanumeric() || c == '_')
-            {
-                continue;
-            }
-            let module_path = module.replace('.', "/");
-            let source_path = relative.strip_prefix("src/").unwrap_or(relative);
-            if source_path != format!("{module_path}.py")
-                && source_path != format!("{module_path}/__init__.py")
-            {
-                continue;
-            }
-            Some(callable)
-        } else if !entry.python && matches!(language, "typescript" | "javascript") {
-            let target = entry.target.strip_prefix("./").unwrap_or(&entry.target);
-            if target != relative || target.split('/').any(|part| part == "..") {
-                continue;
-            }
-            None
-        } else {
+        let Some(callable) =
+            match_manifest_entrypoint_callable(entry.python, &entry.target, language, relative)
+        else {
             continue;
         };
-        let direct_module = callable.is_some_and(|callable| {
-            let Some(module) = facts
-                .nodes
-                .iter()
-                .find(|node| node.kind == NodeKind::Module)
-            else {
-                return false;
-            };
-            let qualified = format!("{}.{}", module.qualname, callable);
-            let mut targets = facts
-                .nodes
-                .iter()
-                .filter(|node| node.kind == NodeKind::Function && node.qualname == qualified);
-            let Some(target) = targets.next() else {
-                return false;
-            };
-            target.detail_bool(NodeDetailKey::ENTRYPOINT_DIRECT_MODULE) == Some(true)
-                && targets.next().is_none()
-        });
+        let direct_module = callable.is_some_and(|name| is_direct_module_callable(facts, name));
         let id = format!("main-registration:{}:{}:{}", entry.origin, entry.name, path);
         let registration = Node {
             native_semantic: None,

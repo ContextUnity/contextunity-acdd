@@ -88,6 +88,40 @@ fn extract_candidate(
     Ok((file, facts, false, None, None, None, key))
 }
 
+fn produce_cold_candidates(
+    candidates: Vec<BuildCandidate>,
+    budget: &Arc<ByteBudget>,
+    control: &PipelineControl,
+    work_tx: &mpsc::SyncSender<PipelineWork>,
+    test_hooks: Option<&super::hooks::PipelineTestHooks>,
+    scan: crate::scanner::BuildStreamReport,
+    scan_ms: f64,
+) -> std::io::Result<(crate::scanner::BuildStreamReport, f64)> {
+    for (current_sequence, candidate) in candidates.into_iter().enumerate() {
+        let estimate = candidate
+            .bytes
+            .saturating_mul(EXTRACTION_MEMORY_MULTIPLIER)
+            .max(1);
+        let permit = budget
+            .acquire(estimate, &control.cancelled)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        work_tx
+            .send(PipelineWork {
+                sequence: current_sequence,
+                candidate,
+                permit,
+            })
+            .map_err(|error| {
+                std::io::Error::other(format!("cold pipeline worker channel closed: {error}"))
+            })?;
+        if let Some(hooks) = test_hooks.filter(|hooks| hooks.overlap && current_sequence == 2) {
+            hooks.overlap_participants.fetch_add(1, Ordering::AcqRel);
+            hooks.overlap_barrier.wait();
+        }
+    }
+    Ok((scan, scan_ms))
+}
+
 pub(super) fn run_cold_pipeline(
     inputs: ColdPipelineInputs<'_>,
 ) -> Result<(PipelineConsumerOutput, PipelineMetrics)> {
@@ -186,35 +220,15 @@ pub(super) fn run_cold_pipeline(
     let producer_hooks = test_hooks.clone();
     let producer = thread::spawn(move || {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            for (current_sequence, candidate) in candidates.into_iter().enumerate() {
-                let estimate = candidate
-                    .bytes
-                    .saturating_mul(EXTRACTION_MEMORY_MULTIPLIER)
-                    .max(1);
-                let permit = producer_budget
-                    .acquire(estimate, &producer_control.cancelled)
-                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                work_tx
-                    .send(PipelineWork {
-                        sequence: current_sequence,
-                        candidate,
-                        permit,
-                    })
-                    .map_err(|error| {
-                        std::io::Error::other(format!(
-                            "cold pipeline worker channel closed: {error}"
-                        ))
-                    })?;
-                if producer_hooks
-                    .as_deref()
-                    .is_some_and(|hooks| hooks.overlap && current_sequence == 2)
-                {
-                    let hooks = producer_hooks.as_deref().expect("checked above");
-                    hooks.overlap_participants.fetch_add(1, Ordering::AcqRel);
-                    hooks.overlap_barrier.wait();
-                }
-            }
-            Ok::<_, std::io::Error>((scan, scan_ms))
+            produce_cold_candidates(
+                candidates,
+                &producer_budget,
+                &producer_control,
+                &work_tx,
+                producer_hooks.as_deref(),
+                scan,
+                scan_ms,
+            )
         }));
         match outcome {
             Ok(Ok(report)) => Ok(report),
@@ -280,6 +294,43 @@ pub(super) fn run_cold_pipeline(
     Ok((output, metrics))
 }
 
+fn cached_component_edges_match(
+    file: &FileEntry,
+    facts: &TypedFacts,
+    previous: Option<&[crate::models::Edge]>,
+) -> bool {
+    if file.is_doc || !facts.docs.is_empty() {
+        return false;
+    }
+    let Some(previous) = previous else {
+        return false;
+    };
+    let current = facts
+        .edges
+        .iter()
+        .filter(|edge| edge.src.starts_with("component:"));
+    previous.len() == current.clone().count()
+        && previous.iter().zip(current).all(|(a, b)| {
+            (
+                &a.src,
+                &a.dst,
+                &a.kind,
+                &a.path,
+                a.line,
+                &a.evidence,
+                &a.confidence,
+            ) == (
+                &b.src,
+                &b.dst,
+                &b.kind,
+                &b.path,
+                b.line,
+                &b.evidence,
+                &b.confidence,
+            )
+        })
+}
+
 fn extraction_worker(context: ExtractionWorkerContext) {
     let ExtractionWorkerContext {
         extraction_cache,
@@ -322,38 +373,8 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             |(file, mut facts, cache_hit, cached, components, cached_skeletons, key)| {
                 assign_file_component(&file.path, &mut facts, None);
                 let storage_rows = db_writer::prepare_catalog_storage_with_facts(&file, &facts)?;
-                let cached = cached.filter(|_| {
-                    if file.is_doc || !facts.docs.is_empty() {
-                        return false;
-                    }
-                    let Some(previous) = &components else {
-                        return false;
-                    };
-                    let current = facts
-                        .edges
-                        .iter()
-                        .filter(|edge| edge.src.starts_with("component:"));
-                    previous.len() == current.clone().count()
-                        && previous.iter().zip(current).all(|(a, b)| {
-                            (
-                                &a.src,
-                                &a.dst,
-                                &a.kind,
-                                &a.path,
-                                a.line,
-                                &a.evidence,
-                                &a.confidence,
-                            ) == (
-                                &b.src,
-                                &b.dst,
-                                &b.kind,
-                                &b.path,
-                                b.line,
-                                &b.evidence,
-                                &b.confidence,
-                            )
-                        })
-                });
+                let cached = cached
+                    .filter(|_| cached_component_edges_match(&file, &facts, components.as_deref()));
                 let (encoded_facts, skeleton_blob) = match cached {
                     Some(encoded) => (encoded, cached_skeletons),
                     None => {

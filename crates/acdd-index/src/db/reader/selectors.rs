@@ -492,6 +492,62 @@ fn query_imported_symbol_candidates(
     )
 }
 
+fn refine_enriched_candidates(conn: &Connection, result: &[Value]) -> Result<Vec<Value>> {
+    let mut enriched_nodes = Vec::with_capacity(result.len());
+    for cand in result {
+        let id = cand["id"].as_str().context("invalid candidate node id")?;
+        let mut row_vals = rows(
+            conn,
+            "SELECT n.id,n.kind,n.name,n.qualname,p.path,n.line,n.end_line,n.details FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id=?1 LIMIT 1",
+            &[&id],
+            1,
+        )?;
+        enriched_nodes.push(
+            row_vals
+                .pop()
+                .context("candidate node disappeared during selector disambiguation")?,
+        );
+    }
+
+    let non_stubs: Vec<_> = enriched_nodes
+        .iter()
+        .filter(|v| {
+            let details_val = match &v["details"] {
+                Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+                other => other.clone(),
+            };
+            let flags = NodeDetailFlags::from_value(&details_val);
+            !flags.is_stub && !flags.is_overload
+        })
+        .cloned()
+        .collect();
+    if !non_stubs.is_empty() && non_stubs.len() < enriched_nodes.len() {
+        enriched_nodes = non_stubs;
+    }
+
+    if enriched_nodes.len() <= 1 {
+        return Ok(enriched_nodes);
+    }
+    let with_body: Vec<_> = enriched_nodes
+        .iter()
+        .filter(|v| v["end_line"].as_i64().unwrap_or(0) > v["line"].as_i64().unwrap_or(0))
+        .cloned()
+        .collect();
+    if with_body.len() == 1 {
+        return Ok(with_body);
+    }
+    if with_body.len() > 1 && same_parent_qualname(&enriched_nodes) {
+        if let Some(best) = with_body.into_iter().max_by_key(|v| {
+            let line = v["line"].as_i64().unwrap_or(0);
+            let end_line = v["end_line"].as_i64().unwrap_or(0);
+            (end_line - line, line)
+        }) {
+            return Ok(vec![best]);
+        }
+    }
+    Ok(enriched_nodes)
+}
+
 fn disambiguate_selector_candidates(
     conn: &Connection,
     normalized: &str,
@@ -539,57 +595,7 @@ fn disambiguate_selector_candidates(
         return Ok(result);
     }
 
-    let mut enriched_nodes = Vec::with_capacity(result.len());
-    for cand in &result {
-        let id = cand["id"].as_str().context("invalid candidate node id")?;
-        let mut row_vals = rows(
-            conn,
-            "SELECT n.id,n.kind,n.name,n.qualname,p.path,n.line,n.end_line,n.details FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id=?1 LIMIT 1",
-            &[&id],
-            1,
-        )?;
-        enriched_nodes.push(
-            row_vals
-                .pop()
-                .context("candidate node disappeared during selector disambiguation")?,
-        );
-    }
-
-    let non_stubs: Vec<_> = enriched_nodes
-        .iter()
-        .filter(|v| {
-            let details_val = match &v["details"] {
-                Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
-                other => other.clone(),
-            };
-            let flags = NodeDetailFlags::from_value(&details_val);
-            !flags.is_stub && !flags.is_overload
-        })
-        .cloned()
-        .collect();
-    if !non_stubs.is_empty() && non_stubs.len() < enriched_nodes.len() {
-        enriched_nodes = non_stubs;
-    }
-
-    if enriched_nodes.len() > 1 {
-        let with_body: Vec<_> = enriched_nodes
-            .iter()
-            .filter(|v| v["end_line"].as_i64().unwrap_or(0) > v["line"].as_i64().unwrap_or(0))
-            .cloned()
-            .collect();
-        if with_body.len() == 1 {
-            enriched_nodes = with_body;
-        } else if with_body.len() > 1 && same_parent_qualname(&enriched_nodes) {
-            if let Some(best) = with_body.into_iter().max_by_key(|v| {
-                let line = v["line"].as_i64().unwrap_or(0);
-                let end_line = v["end_line"].as_i64().unwrap_or(0);
-                (end_line - line, line)
-            }) {
-                enriched_nodes = vec![best];
-            }
-        }
-    }
-
+    let enriched_nodes = refine_enriched_candidates(conn, &result)?;
     Ok(if enriched_nodes.is_empty() {
         result
     } else {

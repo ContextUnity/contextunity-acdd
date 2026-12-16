@@ -73,6 +73,64 @@ impl<'a> SyncPlanBuilder<'a> {
 }
 
 impl<'a> SyncPlanBuilder<'a> {
+    fn sync_missing_task_subtasks(&mut self, node_id: &str) {
+        for sub in self.target.subtasks.iter().filter(|s| s.node_id == node_id) {
+            if !self
+                .snapshot
+                .subtasks
+                .iter()
+                .any(|s| s.node_id == node_id && s.subtask_ref == sub.subtask_ref)
+            {
+                let mut inserted = sub.clone();
+                inserted.status = SubtaskStatus::Pending;
+                inserted.evidence = None;
+                self.new_subtasks.push(inserted);
+            }
+        }
+    }
+
+    fn reconcile_existing_task_children(
+        &mut self,
+        (current_profile, target_profile): (&MachineProfileInput, &MachineProfileInput),
+        now_utc: &str,
+        (rebind_profile, new_task_status): (bool, NodeStatus),
+        (t_task, inv): (&GateNodeRecord, &InvariantsState),
+        existing_descendants: &[&'a GateNodeRecord],
+    ) -> Result<(), AcddError> {
+        for &child in existing_descendants {
+            if matches!(child.status, NodeStatus::Completed | NodeStatus::Cancelled) {
+                continue;
+            }
+            let demoted = if new_task_status == NodeStatus::Pending
+                && child.status == NodeStatus::Ready
+                && child.claim_revision == 0
+            {
+                NodeStatus::Pending
+            } else {
+                child.status
+            };
+            if rebind_profile {
+                self.rebind_shard_child(
+                    current_profile,
+                    target_profile,
+                    now_utc,
+                    child,
+                    demoted,
+                    (&t_task.tags, &t_task.scope, inv),
+                )?;
+            } else {
+                let gate_template = self
+                    .target_by_id
+                    .get(child.node_id.as_str())
+                    .copied()
+                    .unwrap_or(t_task);
+                self.acc
+                    .upsert_reconciled_node(child, demoted, gate_template, inv);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn reconcile_existing_task(
         &mut self,
         current_profile: &MachineProfileInput,
@@ -106,24 +164,7 @@ impl<'a> SyncPlanBuilder<'a> {
             return Ok(());
         }
 
-        for sub in self
-            .target
-            .subtasks
-            .iter()
-            .filter(|s| s.node_id == existing_task.node_id)
-        {
-            if !self
-                .snapshot
-                .subtasks
-                .iter()
-                .any(|s| s.node_id == existing_task.node_id && s.subtask_ref == sub.subtask_ref)
-            {
-                let mut inserted = sub.clone();
-                inserted.status = SubtaskStatus::Pending;
-                inserted.evidence = None;
-                self.new_subtasks.push(inserted);
-            }
-        }
+        self.sync_missing_task_subtasks(&existing_task.node_id);
 
         let remaining_deps_satisfied = reconcile_task_dependencies(
             self.snapshot,
@@ -173,37 +214,13 @@ impl<'a> SyncPlanBuilder<'a> {
                 .set_status(self.snapshot, &mut self.added_nodes, pid, NodeStatus::Ready);
         }
 
-        for &child in &existing_descendants {
-            if matches!(child.status, NodeStatus::Completed | NodeStatus::Cancelled) {
-                continue;
-            }
-            let demoted = if new_task_status == NodeStatus::Pending
-                && child.status == NodeStatus::Ready
-                && child.claim_revision == 0
-            {
-                NodeStatus::Pending
-            } else {
-                child.status
-            };
-            if rebind_profile {
-                self.rebind_shard_child(
-                    current_profile,
-                    target_profile,
-                    &obs.now_utc,
-                    child,
-                    demoted,
-                    (&t_task.tags, &t_task.scope, &inv),
-                )?;
-            } else {
-                let gate_template = self
-                    .target_by_id
-                    .get(child.node_id.as_str())
-                    .copied()
-                    .unwrap_or(t_task);
-                self.acc
-                    .upsert_reconciled_node(child, demoted, gate_template, &inv);
-            }
-        }
+        self.reconcile_existing_task_children(
+            (current_profile, target_profile),
+            &obs.now_utc,
+            (rebind_profile, new_task_status),
+            (t_task, &inv),
+            &existing_descendants,
+        )?;
 
         let mut task_added_gates = if rebind_profile {
             self.rebound_shard_added_gates(target_profile, existing_task, &inv)?
@@ -391,6 +408,35 @@ impl<'a> SyncPlanBuilder<'a> {
         Ok(())
     }
 
+    fn ensure_parent_block_for_new_task(&mut self, parent_id: Option<&str>, pre_ok: bool) {
+        let Some(block_id) = parent_id else {
+            return;
+        };
+        let is_missing = !self.existing_by_id.contains_key(block_id)
+            && !self.added_nodes.iter().any(|n| n.node_id == block_id);
+        if is_missing {
+            if let Some(t_block) = self.target_by_id.get(block_id) {
+                let mut block = (*t_block).clone();
+                block.status = if pre_ok {
+                    NodeStatus::Ready
+                } else {
+                    NodeStatus::Pending
+                };
+                self.added_nodes.push(block);
+            }
+        } else if pre_ok
+            && self.acc.status(self.snapshot, &self.added_nodes, block_id)
+                == Some(NodeStatus::Pending)
+        {
+            self.acc.set_status(
+                self.snapshot,
+                &mut self.added_nodes,
+                block_id,
+                NodeStatus::Ready,
+            );
+        }
+    }
+
     pub(super) fn instantiate_new_task(
         &mut self,
         profile: &MachineProfileInput,
@@ -406,31 +452,7 @@ impl<'a> SyncPlanBuilder<'a> {
             return;
         }
         let tref = t_task.task_ref.as_ref().expect("task nodes have task_ref");
-        if let Some(ref block_id) = t_task.parent_id {
-            if !self.existing_by_id.contains_key(block_id.as_str())
-                && !self.added_nodes.iter().any(|n| &n.node_id == block_id)
-            {
-                if let Some(t_block) = self.target_by_id.get(block_id.as_str()) {
-                    let mut block = (*t_block).clone();
-                    block.status = if pre_ok {
-                        NodeStatus::Ready
-                    } else {
-                        NodeStatus::Pending
-                    };
-                    self.added_nodes.push(block);
-                }
-            } else if pre_ok
-                && self.acc.status(self.snapshot, &self.added_nodes, block_id)
-                    == Some(NodeStatus::Pending)
-            {
-                self.acc.set_status(
-                    self.snapshot,
-                    &mut self.added_nodes,
-                    block_id,
-                    NodeStatus::Ready,
-                );
-            }
-        }
+        self.ensure_parent_block_for_new_task(t_task.parent_id.as_deref(), pre_ok);
         let task_deps: Vec<&TaskDependencyRecord> = self
             .target
             .dependencies

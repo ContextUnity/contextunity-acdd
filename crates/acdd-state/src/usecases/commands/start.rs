@@ -33,7 +33,7 @@ use acdd_spec::{
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::common::{
     build_machine_spec_input, derive_run_name, ensure_no_managed_worktree_collision,
@@ -222,128 +222,25 @@ fn start_holding_repo_lock(
     let created_at = acdd_core::platform::telemetry::now_utc_iso_ms();
     let trace_id = TraceId::new().to_string();
 
-    let run_id;
-    let run_name;
-    let collection;
-    let spec_path_rel;
-    let is_ephemeral;
-    let spec_doc;
-    let attached_specs: Vec<AttachedSpecRecord>;
-    let mut resolved_profile;
-    let materialized_spec_path;
-    let ephemeral_spec_to_write;
-    if !requested_specs.is_empty() {
-        let collections = acdd_spec::effective_spec_collections(&checkout.spec_collections);
-        let parsed_specs =
-            parse_attached_specs(source, &checkout, backend, &collections, &requested_specs)?;
-        let records: Vec<_> = parsed_specs
-            .iter()
-            .map(|(rel, col, doc)| build_attached_spec_record(rel, col.clone(), doc))
-            .collect();
-        let Some((norm_rel, col, doc)) = parsed_specs.into_iter().next() else {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "start requires at least one spec",
-            ));
-        };
-        let col_profile = col
-            .as_deref()
-            .and_then(|key| collections.get(key))
-            .and_then(|value| value.workflow.as_deref());
-        let profile_ref = req
-            .workflow
-            .as_deref()
-            .map(|reference| {
-                Path::new(reference)
-                    .strip_prefix(source)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .unwrap_or(reference)
-            })
-            .or(doc.workflow.as_deref())
-            .or(col_profile);
-        let resolved = resolve_optional_workflow_ref_with_dirs(
-            profile_ref,
-            Some(source),
-            Some(&config.modules),
-            Some(&checkout.workflows_dirs),
-        )?;
-        validate_profile_fail_closed(config, &resolved, provider, true)?;
-        run_id = generate_run_id(&doc.id)?;
-        run_name = req
-            .run_name
-            .map_or_else(|| derive_run_name(&doc.id, run_id.as_str()), Ok)?;
-        collection = col;
-        spec_path_rel = Some(norm_rel.clone());
-        is_ephemeral = false;
-        spec_doc = doc;
-        attached_specs = records;
-        resolved_profile = resolved;
-        materialized_spec_path = Some(norm_rel);
-        ephemeral_spec_to_write = None;
-    } else {
-        attached_specs = Vec::new();
-        let requested_scope = req.scope;
-        let goal_text = req.goal.as_deref().unwrap_or("");
-        let mut resolved = resolve_optional_workflow_ref_with_dirs(
-            req.workflow.as_deref(),
-            Some(primary),
-            Some(&config.modules),
-            Some(&config.workflows_dirs),
-        )?;
-        validate_profile_fail_closed(config, &resolved, provider, true)?;
-        run_id = generate_run_id("goal")?;
-        run_name = req
-            .run_name
-            .map_or_else(|| RunName::new(run_id.as_str()), Ok)?;
-        let has_tasks_block = resolved
-            .gates
-            .iter()
-            .any(|gate| gate.swarm.as_ref().is_some_and(|sw| !sw.gates.is_empty()));
-        let effective_scope = if has_tasks_block {
-            requested_scope
-        } else {
-            let scope = resolve_goal_scope(
-                primary,
-                &checkout,
-                source_override,
-                &resolved,
-                requested_scope,
-            )?;
-            assign_root_gate_scopes(&mut resolved.gates, &scope);
-            scope
-        };
-        let rendered_spec = materialize_ephemeral_goal_spec_with_options(
-            &run_id,
-            &run_name,
-            goal_text,
-            &resolved.workflow_id,
-            &effective_scope,
-            &[],
-            has_tasks_block,
-        )?;
-        let ephemeral_path = format!("{ACDD_DIR}/run/{}/spec.md", run_id);
-        let ephemeral_abs = checked_child(primary, Path::new(&ephemeral_path)).map_err(|err| {
-            AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("invalid ephemeral spec path '{ephemeral_path}': {err}"),
-            )
-        })?;
-        spec_doc = parse_spec(&rendered_spec)?;
-        collection = None;
-        spec_path_rel = None;
-        is_ephemeral = true;
-        resolved_profile = resolved;
-        materialized_spec_path = Some(ephemeral_path);
-        ephemeral_spec_to_write = Some((ephemeral_abs, rendered_spec));
-    }
+    let start_ctx = StartCtx {
+        config,
+        checkout: &checkout,
+        backend,
+        provider,
+        layout,
+        primary,
+        source,
+        spec_source,
+        source_override,
+    };
+    let mut prepared = prepare_start_spec(&start_ctx, &requested_specs, &mut req)?;
 
     crate::validate::validate_spec_for_run(
         &checkout,
         backend,
         provider,
-        &spec_doc,
-        &resolved_profile,
+        &prepared.spec_doc,
+        &prepared.resolved_profile,
     )?;
 
     let requested_worktree = req.worktree || req.worktree_path.is_some();
@@ -351,23 +248,26 @@ fn start_holding_repo_lock(
         (true, _) => (IsolationMode::InPlace, WorktreeLifecycle::Manual),
         (false, true) => (IsolationMode::Worktree, WorktreeLifecycle::Managed),
         (false, false) => (
-            resolved_profile.git.isolation,
-            resolved_profile.git.worktrees,
+            prepared.resolved_profile.git.isolation,
+            prepared.resolved_profile.git.worktrees,
         ),
     };
-    apply_effective_isolation(&mut resolved_profile, isolation, worktrees);
+    apply_effective_isolation(&mut prepared.resolved_profile, isolation, worktrees);
     let (effective_isolation, effective_worktrees) = (
-        resolved_profile.git.isolation,
-        resolved_profile.git.worktrees,
+        prepared.resolved_profile.git.isolation,
+        prepared.resolved_profile.git.worktrees,
     );
 
-    let resolved_yaml = serde_yaml::to_string(&resolved_profile).map_err(|err| {
+    let resolved_yaml = serde_yaml::to_string(&prepared.resolved_profile).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("failed to serialize profile.resolved.yaml: {err}"),
         )
     })?;
-    let profile_snapshot_rel = format!("{ACDD_DIR}/run/{}/profile.resolved.yaml", run_id.as_str());
+    let profile_snapshot_rel = format!(
+        "{ACDD_DIR}/run/{}/profile.resolved.yaml",
+        prepared.run_id.as_str()
+    );
     let profile_snapshot_path =
         checked_child(primary, Path::new(&profile_snapshot_rel)).map_err(|err| {
             AcddError::new(
@@ -386,62 +286,25 @@ fn start_holding_repo_lock(
     let worktree_base = target_base
         .as_deref()
         .or(target_base_commit.as_ref().map(|commit| commit.as_str()));
-    let (planned_worktree, planned_branch, mut managed_wt_req) = if effective_isolation
-        == IsolationMode::Worktree
-        && effective_worktrees == WorktreeLifecycle::Managed
-        && layout.is_some()
-        && explicit.as_deref() != Some(source)
-    {
-        let wt_path = explicit.as_deref().map_or_else(
-            || primary.join(WORKTREES_DIR).join(run_name.as_str()),
-            Path::to_path_buf,
-        );
-        let canon_wt = canonicalize_macos_var(&wt_path);
-        let branch_name = format!("run/{run_name}");
-        let base_ref = worktree_base.unwrap_or("HEAD").to_owned();
-        let copy_paths = attached_specs.iter().map(|s| s.path.clone()).collect();
-        (
-            Some(canon_wt.to_string_lossy().into_owned()),
-            Some(branch_name.clone()),
-            Some(CreateWorktreeReq {
-                primary_worktree: primary.to_path_buf(),
-                worktree_path: wt_path,
-                branch_name,
-                base_ref,
-                copy_uncommitted_paths: copy_paths,
-            }),
-        )
-    } else {
-        let branch = layout
-            .map(|_| current_branch_name(source))
-            .transpose()?
-            .flatten();
-        if explicit.is_some() && effective_worktrees == WorktreeLifecycle::Managed {
-            ensure_no_managed_worktree_collision(
-                primary,
-                run_name.as_str(),
-                source,
-                branch.as_deref(),
-                None,
-            )?;
-        }
-        (Some(source.to_string_lossy().into_owned()), branch, None)
-    };
-    if let Some(worktree) = managed_wt_req.as_mut().filter(|_| !is_ephemeral) {
-        let copy_paths = &mut worktree.copy_uncommitted_paths;
-        copy_paths.extend(crate::workflow::inherit::workflow_lineage_paths(
-            spec_source,
-            &resolved_profile.workflow_id,
-            &checkout.workflows_dirs,
-        )?);
-        copy_paths.extend((source != primary).then(|| ACDD_CONFIG_FILE.to_owned()));
-    }
+    let (planned_worktree, planned_branch, managed_wt_req) = plan_start_worktree(
+        &start_ctx,
+        explicit.as_deref(),
+        &prepared,
+        worktree_base,
+        effective_isolation,
+        effective_worktrees,
+    )?;
 
     let primary_str = primary.to_string_lossy().into_owned();
-    let machine_spec = build_machine_spec_input(&spec_doc, &primary_str, &run_id, &checkout)?;
+    let machine_spec = build_machine_spec_input(
+        &prepared.spec_doc,
+        &primary_str,
+        &prepared.run_id,
+        &checkout,
+    )?;
     let spec_cols = acdd_spec::effective_spec_collections(&checkout.spec_collections);
-    let machine_profile = to_machine_profile(&resolved_profile, Some(&spec_cols))?;
-    let spec_json = crate::machine::swarm::spec_to_json(&spec_doc);
+    let machine_profile = to_machine_profile(&prepared.resolved_profile, Some(&spec_cols))?;
+    let spec_json = crate::machine::swarm::spec_to_json(&prepared.spec_doc);
     let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
         spec_json: Some(&spec_json),
         spec_tasks: Some(&machine_spec.tasks),
@@ -456,12 +319,12 @@ fn start_holding_repo_lock(
         crate::machine::graph::build_initial_run_graph_with_context(
             &machine_profile,
             &BuildGraphInput {
-                run_id: run_id.clone(),
-                run_name,
-                collection,
+                run_id: prepared.run_id.clone(),
+                run_name: prepared.run_name.clone(),
+                collection: prepared.collection.clone(),
                 workspace: primary_str.clone(),
-                spec_path: spec_path_rel,
-                is_ephemeral,
+                spec_path: prepared.spec_path_rel.clone(),
+                is_ephemeral: prepared.is_ephemeral,
                 target_base,
                 target_base_commit,
                 branch: planned_branch,
@@ -472,7 +335,10 @@ fn start_holding_repo_lock(
             },
             &swarm_ctx,
         )?;
-    graph.run.bind_specs(spec_doc.id.clone(), attached_specs);
+    graph.run.bind_specs(
+        prepared.spec_doc.id.clone(),
+        prepared.attached_specs.clone(),
+    );
 
     let ext_satisfied = collect_external_satisfied_deps(&checkout, &graph)?;
     apply_initial_external_dep_satisfaction(&mut graph, &ext_satisfied);
@@ -492,41 +358,15 @@ fn start_holding_repo_lock(
             created.worktree.to_string_lossy().into_owned(),
             created.branch.clone(),
         );
-        let checked = (|| {
-            if graph.run.is_ephemeral {
-                return Ok(());
-            }
-            let (destination, dest_profile) = resolve_managed_checkout_workflow(
-                config,
-                primary,
-                &created.worktree,
-                source_override,
-                &resolved_profile,
-                &machine_profile.profile_json,
-            )?;
-            verify_managed_spec_bindings(
-                &destination,
-                &dest_profile,
-                backend,
-                provider,
-                &created.worktree,
-                &graph,
-                &build_machine_spec_input(&spec_doc, &primary_str, &graph.run.run_id, &checkout)?,
-            )?;
-            let satisfied_before_check: Vec<bool> =
-                graph.dependencies.iter().map(|dep| dep.satisfied).collect();
-            graph.restore_dependency_satisfaction(std::iter::repeat(false));
-            let dest_satisfied = collect_external_satisfied_deps(&destination, &graph)?;
-            graph.restore_dependency_satisfaction(satisfied_before_check);
-            if dest_satisfied != obs.external_satisfied_deps {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    "managed checkout dependency satisfaction differs from source",
-                ));
-            }
-            Ok::<(), AcddError>(())
-        })();
-        if let Err(err) = checked {
+        if let Err(err) = verify_created_managed_worktree(
+            &start_ctx,
+            &created.worktree,
+            &prepared,
+            &machine_profile.profile_json,
+            &mut graph,
+            &primary_str,
+            &obs.external_satisfied_deps,
+        ) {
             remove_worktree_and_branch(
                 primary,
                 Some(&created.worktree),
@@ -557,7 +397,7 @@ fn start_holding_repo_lock(
         return Err(err);
     }
 
-    if let Some((eph_abs, rendered_spec)) = ephemeral_spec_to_write {
+    if let Some((eph_abs, rendered_spec)) = prepared.ephemeral_spec_to_write {
         atomic_write(&eph_abs, rendered_spec.as_bytes(), false).map_err(|err| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -582,10 +422,10 @@ fn start_holding_repo_lock(
     let _ = append_trace_event(
         layout,
         primary,
-        &run_id,
+        &prepared.run_id,
         &json!({
             "kind": "run_start",
-            "run_id": run_id.as_str(),
+            "run_id": prepared.run_id.as_str(),
             "run_name": graph.run.run_name.as_str(),
             "profile_id": graph.run.profile_id,
             "isolation": graph.run.isolation.as_str(),
@@ -594,13 +434,286 @@ fn start_holding_repo_lock(
         }),
     );
 
-    let gate_plan = ResolvedWorkflow::dispatch_plan(&resolved_profile);
+    let gate_plan = ResolvedWorkflow::dispatch_plan(&prepared.resolved_profile);
     Ok(StartResp {
         run: graph.run,
         ready_nodes,
-        materialized_spec_path,
+        materialized_spec_path: prepared.materialized_spec_path,
         gate_plan,
     })
+}
+
+struct StartCtx<'a> {
+    config: &'a StateEngineConfig,
+    checkout: &'a StateEngineConfig,
+    backend: &'a dyn StateBackend,
+    provider: &'a CompositeDomainProvider,
+    layout: Option<&'a RepoWorktreeLayout>,
+    primary: &'a Path,
+    source: &'a Path,
+    spec_source: &'a Path,
+    source_override: Option<&'a Adapter>,
+}
+
+struct PreparedStartSpec {
+    run_id: RunId,
+    run_name: RunName,
+    collection: Option<String>,
+    spec_path_rel: Option<String>,
+    is_ephemeral: bool,
+    spec_doc: acdd_spec::SpecDocument,
+    attached_specs: Vec<AttachedSpecRecord>,
+    resolved_profile: ResolvedWorkflow,
+    materialized_spec_path: Option<String>,
+    ephemeral_spec_to_write: Option<(PathBuf, String)>,
+}
+
+fn prepare_start_spec(
+    ctx: &StartCtx<'_>,
+    requested_specs: &[String],
+    req: &mut StartReq,
+) -> Result<PreparedStartSpec, AcddError> {
+    if !requested_specs.is_empty() {
+        let collections = acdd_spec::effective_spec_collections(&ctx.checkout.spec_collections);
+        let parsed_specs = parse_attached_specs(
+            ctx.source,
+            ctx.checkout,
+            ctx.backend,
+            &collections,
+            requested_specs,
+        )?;
+        let attached_specs: Vec<_> = parsed_specs
+            .iter()
+            .map(|(rel, col, doc)| build_attached_spec_record(rel, col.clone(), doc))
+            .collect();
+        let Some((norm_rel, col, doc)) = parsed_specs.into_iter().next() else {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "start requires at least one spec",
+            ));
+        };
+        let col_profile = col
+            .as_deref()
+            .and_then(|key| collections.get(key))
+            .and_then(|value| value.workflow.as_deref());
+        let profile_ref = req
+            .workflow
+            .as_deref()
+            .map(|reference| {
+                Path::new(reference)
+                    .strip_prefix(ctx.source)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .unwrap_or(reference)
+            })
+            .or(doc.workflow.as_deref())
+            .or(col_profile);
+        let resolved_profile = resolve_optional_workflow_ref_with_dirs(
+            profile_ref,
+            Some(ctx.source),
+            Some(&ctx.config.modules),
+            Some(&ctx.checkout.workflows_dirs),
+        )?;
+        validate_profile_fail_closed(ctx.config, &resolved_profile, ctx.provider, true)?;
+        let run_id = generate_run_id(&doc.id)?;
+        let run_name = req
+            .run_name
+            .take()
+            .map_or_else(|| derive_run_name(&doc.id, run_id.as_str()), Ok)?;
+        return Ok(PreparedStartSpec {
+            run_id,
+            run_name,
+            collection: col,
+            spec_path_rel: Some(norm_rel.clone()),
+            is_ephemeral: false,
+            spec_doc: doc,
+            attached_specs,
+            resolved_profile,
+            materialized_spec_path: Some(norm_rel),
+            ephemeral_spec_to_write: None,
+        });
+    }
+
+    let requested_scope = std::mem::take(&mut req.scope);
+    let goal_text = req.goal.as_deref().unwrap_or("");
+    let mut resolved = resolve_optional_workflow_ref_with_dirs(
+        req.workflow.as_deref(),
+        Some(ctx.primary),
+        Some(&ctx.config.modules),
+        Some(&ctx.config.workflows_dirs),
+    )?;
+    validate_profile_fail_closed(ctx.config, &resolved, ctx.provider, true)?;
+    let run_id = generate_run_id("goal")?;
+    let run_name = req
+        .run_name
+        .take()
+        .map_or_else(|| RunName::new(run_id.as_str()), Ok)?;
+    let has_tasks_block = resolved
+        .gates
+        .iter()
+        .any(|gate| gate.swarm.as_ref().is_some_and(|sw| !sw.gates.is_empty()));
+    let effective_scope = if has_tasks_block {
+        requested_scope
+    } else {
+        let scope = resolve_goal_scope(
+            ctx.primary,
+            ctx.checkout,
+            ctx.source_override,
+            &resolved,
+            requested_scope,
+        )?;
+        assign_root_gate_scopes(&mut resolved.gates, &scope);
+        scope
+    };
+    let rendered_spec = materialize_ephemeral_goal_spec_with_options(
+        &run_id,
+        &run_name,
+        goal_text,
+        &resolved.workflow_id,
+        &effective_scope,
+        &[],
+        has_tasks_block,
+    )?;
+    let ephemeral_path = format!("{ACDD_DIR}/run/{}/spec.md", run_id);
+    let ephemeral_abs = checked_child(ctx.primary, Path::new(&ephemeral_path)).map_err(|err| {
+        AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!("invalid ephemeral spec path '{ephemeral_path}': {err}"),
+        )
+    })?;
+    let spec_doc = parse_spec(&rendered_spec)?;
+    Ok(PreparedStartSpec {
+        run_id,
+        run_name,
+        collection: None,
+        spec_path_rel: None,
+        is_ephemeral: true,
+        spec_doc,
+        attached_specs: Vec::new(),
+        resolved_profile: resolved,
+        materialized_spec_path: Some(ephemeral_path),
+        ephemeral_spec_to_write: Some((ephemeral_abs, rendered_spec)),
+    })
+}
+
+type PlannedStartWorktree = (Option<String>, Option<String>, Option<CreateWorktreeReq>);
+
+fn plan_start_worktree(
+    ctx: &StartCtx<'_>,
+    explicit: Option<&Path>,
+    prepared: &PreparedStartSpec,
+    worktree_base: Option<&str>,
+    effective_isolation: IsolationMode,
+    effective_worktrees: WorktreeLifecycle,
+) -> Result<PlannedStartWorktree, AcddError> {
+    if effective_isolation == IsolationMode::Worktree
+        && effective_worktrees == WorktreeLifecycle::Managed
+        && ctx.layout.is_some()
+        && explicit != Some(ctx.source)
+    {
+        let wt_path = explicit.map_or_else(
+            || {
+                ctx.primary
+                    .join(WORKTREES_DIR)
+                    .join(prepared.run_name.as_str())
+            },
+            Path::to_path_buf,
+        );
+        let canon_wt = canonicalize_macos_var(&wt_path);
+        let branch_name = format!("run/{}", prepared.run_name);
+        let base_ref = worktree_base.unwrap_or("HEAD").to_owned();
+        let mut copy_paths: Vec<String> = prepared
+            .attached_specs
+            .iter()
+            .map(|s| s.path.clone())
+            .collect();
+        if !prepared.is_ephemeral {
+            copy_paths.extend(crate::workflow::inherit::workflow_lineage_paths(
+                ctx.spec_source,
+                &prepared.resolved_profile.workflow_id,
+                &ctx.checkout.workflows_dirs,
+            )?);
+            copy_paths.extend((ctx.source != ctx.primary).then(|| ACDD_CONFIG_FILE.to_owned()));
+        }
+        return Ok((
+            Some(canon_wt.to_string_lossy().into_owned()),
+            Some(branch_name.clone()),
+            Some(CreateWorktreeReq {
+                primary_worktree: ctx.primary.to_path_buf(),
+                worktree_path: wt_path,
+                branch_name,
+                base_ref,
+                copy_uncommitted_paths: copy_paths,
+            }),
+        ));
+    }
+    let branch = ctx
+        .layout
+        .map(|_| current_branch_name(ctx.source))
+        .transpose()?
+        .flatten();
+    if explicit.is_some() && effective_worktrees == WorktreeLifecycle::Managed {
+        ensure_no_managed_worktree_collision(
+            ctx.primary,
+            prepared.run_name.as_str(),
+            ctx.source,
+            branch.as_deref(),
+            None,
+        )?;
+    }
+    Ok((
+        Some(ctx.source.to_string_lossy().into_owned()),
+        branch,
+        None,
+    ))
+}
+
+fn verify_created_managed_worktree(
+    ctx: &StartCtx<'_>,
+    created_worktree: &Path,
+    prepared: &PreparedStartSpec,
+    profile_json: &str,
+    graph: &mut RunGraphSnapshot,
+    primary_str: &str,
+    source_satisfied_deps: &[(String, RunId, TaskRef)],
+) -> Result<(), AcddError> {
+    if graph.run.is_ephemeral {
+        return Ok(());
+    }
+    let (destination, dest_profile) = resolve_managed_checkout_workflow(
+        ctx.config,
+        ctx.primary,
+        created_worktree,
+        ctx.source_override,
+        &prepared.resolved_profile,
+        profile_json,
+    )?;
+    verify_managed_spec_bindings(
+        &destination,
+        &dest_profile,
+        ctx.backend,
+        ctx.provider,
+        created_worktree,
+        graph,
+        &build_machine_spec_input(
+            &prepared.spec_doc,
+            primary_str,
+            &graph.run.run_id,
+            ctx.checkout,
+        )?,
+    )?;
+    let satisfied_before_check: Vec<bool> =
+        graph.dependencies.iter().map(|dep| dep.satisfied).collect();
+    graph.restore_dependency_satisfaction(std::iter::repeat(false));
+    let dest_satisfied = collect_external_satisfied_deps(&destination, graph)?;
+    graph.restore_dependency_satisfaction(satisfied_before_check);
+    if dest_satisfied != source_satisfied_deps {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            "managed checkout dependency satisfaction differs from source",
+        ));
+    }
+    Ok(())
 }
 
 fn apply_initial_external_dep_satisfaction(

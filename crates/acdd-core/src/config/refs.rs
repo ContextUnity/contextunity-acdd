@@ -295,44 +295,7 @@ pub fn collect_confined_yaml_files(
                 by_rel_path.insert(norm);
             }
             Ok(meta) if meta.is_dir() => {
-                let rd = fs::read_dir(&abs).map_err(|err| {
-                    AcddError::new(
-                        error_code,
-                        format!("failed to read {kind_label} directory '{norm}': {err}"),
-                    )
-                })?;
-                for dir_entry in rd {
-                    let dir_entry = dir_entry.map_err(|err| {
-                        AcddError::new(
-                            error_code,
-                            format!("failed to enumerate {kind_label} directory '{norm}': {err}"),
-                        )
-                    })?;
-                    let ft = dir_entry.file_type().map_err(|err| {
-                        AcddError::new(
-                            error_code,
-                            format!("failed to inspect entry in '{norm}': {err}"),
-                        )
-                    })?;
-                    if ft.is_symlink() {
-                        return Err(AcddError::new(
-                            error_code,
-                            format!(
-                                "{kind_label} file '{norm}/{}' must not be a symlink",
-                                dir_entry.file_name().to_string_lossy()
-                            ),
-                        ));
-                    }
-                    if !ft.is_file() {
-                        continue;
-                    }
-                    let Some(file_name) = dir_entry.file_name().to_str().map(str::to_owned) else {
-                        continue;
-                    };
-                    if file_name.ends_with(".yaml") || file_name.ends_with(".yml") {
-                        by_rel_path.insert(format!("{norm}/{file_name}"));
-                    }
-                }
+                collect_yaml_files_in_dir(&abs, &norm, error_code, kind_label, &mut by_rel_path)?;
             }
             Ok(_) => {}
         }
@@ -348,6 +311,54 @@ pub fn collect_confined_yaml_files(
         }
     }
     Ok(out)
+}
+
+fn collect_yaml_files_in_dir(
+    abs: &Path,
+    norm: &str,
+    error_code: ErrorCode,
+    kind_label: &str,
+    by_rel_path: &mut BTreeSet<String>,
+) -> Result<(), AcddError> {
+    let rd = fs::read_dir(abs).map_err(|err| {
+        AcddError::new(
+            error_code,
+            format!("failed to read {kind_label} directory '{norm}': {err}"),
+        )
+    })?;
+    for dir_entry in rd {
+        let dir_entry = dir_entry.map_err(|err| {
+            AcddError::new(
+                error_code,
+                format!("failed to enumerate {kind_label} directory '{norm}': {err}"),
+            )
+        })?;
+        let ft = dir_entry.file_type().map_err(|err| {
+            AcddError::new(
+                error_code,
+                format!("failed to inspect entry in '{norm}': {err}"),
+            )
+        })?;
+        if ft.is_symlink() {
+            return Err(AcddError::new(
+                error_code,
+                format!(
+                    "{kind_label} file '{norm}/{}' must not be a symlink",
+                    dir_entry.file_name().to_string_lossy()
+                ),
+            ));
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        let Some(file_name) = dir_entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if file_name.ends_with(".yaml") || file_name.ends_with(".yml") {
+            by_rel_path.insert(format!("{norm}/{file_name}"));
+        }
+    }
+    Ok(())
 }
 
 impl super::schema::SpecConfig {
@@ -381,87 +392,95 @@ fn expand_spec_dir_segments(
     segs: &[&str],
     out: &mut BTreeSet<std::path::PathBuf>,
 ) -> std::io::Result<()> {
-    if segs.is_empty() {
-        if current_rel.as_os_str().is_empty()
-            || crate::file_roles::has_archive_segment(&current_rel.to_string_lossy())
-        {
-            return Ok(());
-        }
-        let candidate = checked_child(root, current_rel)?;
-        match fs::symlink_metadata(&candidate) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!(
-                        "spec collection '{}' must not be a symlink",
-                        current_rel.to_string_lossy()
-                    ),
-                ));
-            }
-            Ok(meta) if meta.is_dir() => {
-                out.insert(candidate);
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
+    let Some((&first, rest)) = segs.split_first() else {
+        return record_spec_dir_leaf(root, current_rel, out);
+    };
+    if first == "**" || first.contains('*') || first.contains('?') {
+        expand_wildcard_spec_segment(spec_cfg, root, current_rel, first, segs, rest, out)
+    } else {
+        expand_spec_dir_segments(spec_cfg, root, &current_rel.join(first), rest, out)
+    }
+}
+
+fn record_spec_dir_leaf(
+    root: &Path,
+    current_rel: &Path,
+    out: &mut BTreeSet<std::path::PathBuf>,
+) -> std::io::Result<()> {
+    if current_rel.as_os_str().is_empty()
+        || crate::file_roles::has_archive_segment(&current_rel.to_string_lossy())
+    {
         return Ok(());
     }
-
-    let (first, rest) = (segs[0], &segs[1..]);
-    if first == "**" || first.contains('*') || first.contains('?') {
-        if first == "**" {
-            expand_spec_dir_segments(spec_cfg, root, current_rel, rest, out)?;
+    let candidate = checked_child(root, current_rel)?;
+    match fs::symlink_metadata(&candidate) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "spec collection '{}' must not be a symlink",
+                current_rel.to_string_lossy()
+            ),
+        )),
+        Ok(meta) if meta.is_dir() => {
+            out.insert(candidate);
+            Ok(())
         }
-        let base = if current_rel.as_os_str().is_empty() {
-            root.to_path_buf()
-        } else {
-            checked_child(root, current_rel)?
-        };
-        let entries = match fs::read_dir(&base) {
-            Ok(rd) => rd,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err),
-        };
-        let next_segs = if first == "**" { segs } else { rest };
-        for entry in entries {
-            let entry = entry?;
-            if entry
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn expand_wildcard_spec_segment(
+    spec_cfg: &super::schema::SpecConfig,
+    root: &Path,
+    current_rel: &Path,
+    first: &str,
+    segs: &[&str],
+    rest: &[&str],
+    out: &mut BTreeSet<std::path::PathBuf>,
+) -> std::io::Result<()> {
+    if first == "**" {
+        expand_spec_dir_segments(spec_cfg, root, current_rel, rest, out)?;
+    }
+    let base = if current_rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        checked_child(root, current_rel)?
+    };
+    let entries = match fs::read_dir(&base) {
+        Ok(rd) => rd,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let next_segs = if first == "**" { segs } else { rest };
+    for entry in entries {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| spec_cfg.is_ignored_dir_name(name))
+        {
+            continue;
+        }
+        let ft = entry.file_type()?;
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let matches = first == "**"
+            || entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| spec_cfg.is_ignored_dir_name(name))
-            {
-                continue;
-            }
-            let ft = entry.file_type()?;
-            if ft.is_symlink() || !ft.is_dir() {
-                continue;
-            }
-            if first == "**" {
-                expand_spec_dir_segments(
-                    spec_cfg,
-                    root,
-                    &current_rel.join(entry.file_name()),
-                    next_segs,
-                    out,
-                )?;
-            } else {
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                if crate::path_policy::glob_matches(first, &name) {
-                    expand_spec_dir_segments(
-                        spec_cfg,
-                        root,
-                        &current_rel.join(name),
-                        next_segs,
-                        out,
-                    )?;
-                }
-            }
+                .is_some_and(|name| crate::path_policy::glob_matches(first, name));
+        if matches {
+            expand_spec_dir_segments(
+                spec_cfg,
+                root,
+                &current_rel.join(entry.file_name()),
+                next_segs,
+                out,
+            )?;
         }
-    } else {
-        expand_spec_dir_segments(spec_cfg, root, &current_rel.join(first), rest, out)?;
     }
     Ok(())
 }

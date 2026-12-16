@@ -5,6 +5,57 @@ use super::context::{
 use crate::languages::profile::ProfileLinker;
 
 impl<'a> Context<'a> {
+    fn resolve_lexical_factory_result(
+        &self,
+        owner: &'a Node,
+        callee: &str,
+        callee_id: crate::interner::SymbolId,
+        at: SourcePosition,
+    ) -> Option<Option<TypeTarget<'a>>> {
+        let mut scope = owner.qualname.as_str();
+        loop {
+            for lexical in self.nodes_in_path(scope, &owner.path) {
+                if let Some(found) =
+                    self.resolve_lexical_factory_at(owner, lexical, callee, callee_id, at)
+                {
+                    return Some(found);
+                }
+            }
+            scope = scope.rsplit_once('.')?.0;
+        }
+    }
+
+    fn resolve_lexical_factory_at(
+        &self,
+        owner: &'a Node,
+        lexical: &'a Node,
+        callee: &str,
+        callee_id: crate::interner::SymbolId,
+        at: SourcePosition,
+    ) -> Option<Option<TypeTarget<'a>>> {
+        let Some(lexical_id) = self.lookup_symbol(&lexical.id) else {
+            return Some(Some(TypeTarget::Unknown));
+        };
+        let imported = self.factory_imports.get(&(lexical_id, callee_id));
+        if matches!(imported, Some(None))
+            || (imported.is_some() && self.factory_bindings.contains_key(&(lexical_id, callee_id)))
+        {
+            return Some(Some(TypeTarget::Unknown));
+        }
+        let (provider, binding) = if let Some(Some((provider, binding, position))) = imported {
+            if *position >= at {
+                return Some(Some(TypeTarget::Unknown));
+            }
+            (*provider, *binding)
+        } else {
+            (lexical, callee_id)
+        };
+        if let Some(value) = self.factory_value(provider, binding, owner) {
+            return Some(Some(value));
+        }
+        (imported.is_some() || self.factory_declares(lexical, callee)).then_some(None)
+    }
+
     fn resolve_receiver_rule_member(
         &self,
         owner: &'a Node,
@@ -298,41 +349,8 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         if !self.factory_callees.contains(&callee_id) {
             return None;
         }
-        let mut scope = owner.qualname.as_str();
-        loop {
-            for lexical in self.nodes_in_path(scope, &owner.path) {
-                let Some(lexical_id) = self.lookup_symbol(&lexical.id) else {
-                    return Some(TypeTarget::Unknown);
-                };
-                let imported = self.factory_imports.get(&(lexical_id, callee_id));
-                if imported.is_some()
-                    && self.factory_bindings.contains_key(&(lexical_id, callee_id))
-                {
-                    return Some(TypeTarget::Unknown);
-                }
-                if matches!(imported, Some(None)) {
-                    return Some(TypeTarget::Unknown);
-                }
-                let (provider, binding) =
-                    if let Some(Some((provider, binding, position))) = imported {
-                        if *position >= at {
-                            return Some(TypeTarget::Unknown);
-                        }
-                        (*provider, *binding)
-                    } else {
-                        (lexical, callee_id)
-                    };
-                if let Some(value) = self.factory_value(provider, binding, owner) {
-                    return Some(value);
-                }
-                if imported.is_some() || self.factory_declares(lexical, callee) {
-                    return None;
-                }
-            }
-            let Some((parent, _)) = scope.rsplit_once('.') else {
-                break;
-            };
-            scope = parent;
+        if let Some(resolved) = self.resolve_lexical_factory_result(owner, callee, callee_id, at) {
+            return resolved;
         }
         if let Some(result) = self.implicit_factory_result(owner, callee) {
             return Some(result);
@@ -354,6 +372,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         }
         Some(TypeTarget::ResultObject(result.clone()))
     }
+
     fn deref_target(&self, receiver: &'a Node) -> Option<&'a Node> {
         LanguageMemberLookup::new(self).deref_target(receiver.language.as_str(), receiver)
     }
@@ -519,31 +538,32 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         at: SourcePosition,
     ) -> Option<&'a Node> {
         let (head, _) = name.split_once('.').unwrap_or((name, ""));
+        let allow_before = languages::by_id(owner.language.as_str())
+            .is_some_and(|profile| profile.linker().import_visible_before_position(owner));
+        let head_id = self.lookup_symbol(head)?;
         let mut scope = owner.qualname.as_str();
         loop {
             for node in self.nodes_in_path(scope, &owner.path) {
-                if let Some(Imported::Nodes(targets, position, _)) = self
+                let Some(Imported::Nodes(targets, position, _)) = self
                     .lookup_symbol(&node.id)
                     .and_then(|node_id| self.imports.get(&node_id))
-                    .and_then(|aliases| aliases.get(&self.lookup_symbol(head)?))
-                {
-                    if *position <= at
-                        || languages::by_id(owner.language.as_str()).is_some_and(|profile| {
-                            profile.linker().import_visible_before_position(owner)
-                        })
-                    {
-                        if let [target] = targets.as_slice() {
-                            if target.kind == crate::models::tags::NodeKind::Module {
-                                return Some(*target);
-                            }
-                        }
+                    .and_then(|aliases| aliases.get(&head_id))
+                else {
+                    continue;
+                };
+                if *position > at && !allow_before {
+                    continue;
+                }
+                if let [target] = targets.as_slice() {
+                    if target.kind == crate::models::tags::NodeKind::Module {
+                        return Some(*target);
                     }
                 }
             }
-            match scope.rsplit_once('.') {
-                Some((parent, _)) => scope = parent,
-                None => break,
-            }
+            let Some((parent, _)) = scope.rsplit_once('.') else {
+                break;
+            };
+            scope = parent;
         }
         None
     }

@@ -281,6 +281,37 @@ pub fn compute_schedule(
     compute_schedule_with_profile(snapshot, decoded.as_ref(), obs)
 }
 
+fn collect_ready_root_nodes(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    post_task_ready: bool,
+    any_active_in_place: bool,
+) -> Vec<String> {
+    let mut ready_root_nodes = Vec::new();
+    for node in &snapshot.nodes {
+        if node.kind != NodeKind::Gate
+            || node.task_ref.is_some()
+            || node.status != NodeStatus::Ready
+            || has_settled_ancestor(snapshot, node)
+        {
+            continue;
+        }
+        if is_post_task_root_node(snapshot, node) && !post_task_ready {
+            continue;
+        }
+        let blocked_by_in_place = any_active_in_place
+            && !snapshot.nodes.iter().any(|other| {
+                other.node_id != node.node_id
+                    && other.status == NodeStatus::InProgress
+                    && profile.is_some_and(|p| shares_parallel_ancestor(snapshot, p, node, other))
+            });
+        if !blocked_by_in_place {
+            ready_root_nodes.push(node.node_id.clone());
+        }
+    }
+    ready_root_nodes
+}
+
 /// Compute ready nodes, post-task barrier status, and topological execution waves
 /// using an already-decoded [`MachineProfileInput`] when available.
 pub(crate) fn compute_schedule_with_profile(
@@ -301,33 +332,9 @@ pub(crate) fn compute_schedule_with_profile(
 
     let any_active_in_place =
         snapshot.run.isolation == IsolationMode::InPlace && has_any_in_progress_node(snapshot);
-
-    let mut ready_root_nodes = Vec::new();
-    for node in &snapshot.nodes {
-        if node.kind != NodeKind::Gate || node.task_ref.is_some() {
-            continue;
-        }
-        if is_post_task_root_node(snapshot, node)
-            && (!all_tasks_completed || post_task_blocked_reason.is_some())
-        {
-            continue;
-        }
-        if node.status == NodeStatus::Ready {
-            if has_settled_ancestor(snapshot, node) {
-                continue;
-            }
-            let blocked_by_in_place = any_active_in_place
-                && !snapshot.nodes.iter().any(|other| {
-                    other.node_id != node.node_id
-                        && other.status == NodeStatus::InProgress
-                        && profile
-                            .is_some_and(|p| shares_parallel_ancestor(snapshot, p, node, other))
-                });
-            if !blocked_by_in_place {
-                ready_root_nodes.push(node.node_id.clone());
-            }
-        }
-    }
+    let post_task_ready = all_tasks_completed && post_task_blocked_reason.is_none();
+    let ready_root_nodes =
+        collect_ready_root_nodes(snapshot, profile, post_task_ready, any_active_in_place);
 
     let task_nodes: Vec<&GateNodeRecord> = snapshot
         .nodes
@@ -486,6 +493,82 @@ fn task_next_ready_gate_is_mutating(
     })
 }
 
+fn collect_wave_eligible_tasks(
+    snapshot: &RunGraphSnapshot,
+    remaining: &BTreeMap<TaskRef, &GateNodeRecord>,
+    completed: &BTreeSet<TaskRef>,
+    obs: &ValidatedObservations,
+) -> Vec<TaskRef> {
+    remaining
+        .keys()
+        .filter(|tref| {
+            snapshot
+                .dependencies
+                .iter()
+                .filter(|d| &d.task_ref == *tref)
+                .all(|dep| {
+                    is_dep_satisfied_against_statuses(
+                        &snapshot.run.run_id,
+                        dep,
+                        |ref_id| completed.contains(ref_id),
+                        obs,
+                    )
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+fn has_blocked_external_dep(
+    snapshot: &RunGraphSnapshot,
+    remaining: &BTreeMap<TaskRef, &GateNodeRecord>,
+    completed: &BTreeSet<TaskRef>,
+    obs: &ValidatedObservations,
+) -> bool {
+    remaining.keys().any(|tref| {
+        snapshot.dependencies.iter().any(|dep| {
+            &dep.task_ref == tref
+                && dep.depends_on_run_id != snapshot.run.run_id
+                && !is_dep_satisfied_against_statuses(
+                    &snapshot.run.run_id,
+                    dep,
+                    |ref_id| completed.contains(ref_id),
+                    obs,
+                )
+        })
+    })
+}
+
+fn select_conflict_free_wave(
+    isolation: IsolationMode,
+    eligible: Vec<TaskRef>,
+    scope_map: &BTreeMap<TaskRef, Vec<String>>,
+    claimed_unfinished_scopes: &[(TaskRef, Vec<String>)],
+    wave_index: usize,
+) -> Vec<TaskRef> {
+    let mut wave: Vec<TaskRef> = Vec::new();
+    let mut wave_scopes: Vec<Vec<String>> = Vec::new();
+
+    for tref in eligible {
+        if isolation == IsolationMode::InPlace && !wave.is_empty() {
+            break;
+        }
+        let my_scope = scope_map.get(&tref).cloned().unwrap_or_default();
+        if wave_index == 0
+            && claimed_unfinished_scopes
+                .iter()
+                .any(|(ct, cscope)| ct != &tref && scopes_overlap(&my_scope, cscope))
+        {
+            continue;
+        }
+        if !wave_scopes.iter().any(|ws| scopes_overlap(&my_scope, ws)) {
+            wave.push(tref);
+            wave_scopes.push(my_scope);
+        }
+    }
+    wave
+}
+
 fn compute_task_waves(
     snapshot: &RunGraphSnapshot,
     task_nodes: &[&GateNodeRecord],
@@ -510,48 +593,18 @@ fn compute_task_waves(
         }
     }
 
-    let mut scope_map: BTreeMap<TaskRef, Vec<String>> = BTreeMap::new();
-    for (tref, node) in &remaining {
-        scope_map.insert(tref.clone(), container_scope(snapshot, node));
-    }
+    let scope_map: BTreeMap<TaskRef, Vec<String>> = remaining
+        .iter()
+        .map(|(tref, node)| (tref.clone(), container_scope(snapshot, node)))
+        .collect();
 
     let mut waves: Vec<Vec<TaskRef>> = Vec::new();
     let mut wave_index = 0usize;
 
     while !remaining.is_empty() {
-        let mut eligible: Vec<TaskRef> = Vec::new();
-        for tref in remaining.keys() {
-            let deps_ok = snapshot
-                .dependencies
-                .iter()
-                .filter(|d| &d.task_ref == tref)
-                .all(|dep| {
-                    is_dep_satisfied_against_statuses(
-                        &snapshot.run.run_id,
-                        dep,
-                        |ref_id| completed.contains(ref_id),
-                        obs,
-                    )
-                });
-            if deps_ok {
-                eligible.push(tref.clone());
-            }
-        }
-
+        let mut eligible = collect_wave_eligible_tasks(snapshot, &remaining, &completed, obs);
         if eligible.is_empty() {
-            let blocked_on_external = remaining.keys().any(|tref| {
-                snapshot.dependencies.iter().any(|dep| {
-                    &dep.task_ref == tref
-                        && dep.depends_on_run_id != snapshot.run.run_id
-                        && !is_dep_satisfied_against_statuses(
-                            &snapshot.run.run_id,
-                            dep,
-                            |ref_id| completed.contains(ref_id),
-                            obs,
-                        )
-                })
-            });
-            if blocked_on_external {
+            if has_blocked_external_dep(snapshot, &remaining, &completed, obs) {
                 break;
             }
             return Err(AcddError::new(
@@ -567,32 +620,14 @@ fn compute_task_waves(
             (!is_claimed, tref.clone())
         });
 
-        let mut wave: Vec<TaskRef> = Vec::new();
-        let mut wave_scopes: Vec<Vec<String>> = Vec::new();
-
-        for tref in eligible {
-            if snapshot.run.isolation == IsolationMode::InPlace && !wave.is_empty() {
-                break;
-            }
-            let my_scope = scope_map.get(&tref).cloned().unwrap_or_default();
-            if wave_index == 0 {
-                let blocked_by_claimed = claimed_unfinished_scopes
-                    .iter()
-                    .any(|(ct, cscope)| ct != &tref && scopes_overlap(&my_scope, cscope));
-                if blocked_by_claimed {
-                    continue;
-                }
-            }
-            let conflicts_wave = wave_scopes.iter().any(|ws| scopes_overlap(&my_scope, ws));
-            if !conflicts_wave {
-                wave.push(tref);
-                wave_scopes.push(my_scope);
-            }
-        }
-
+        let wave = select_conflict_free_wave(
+            snapshot.run.isolation,
+            eligible,
+            &scope_map,
+            claimed_unfinished_scopes,
+            wave_index,
+        );
         if wave.is_empty() {
-            // If all eligible tasks in wave 0 were blocked by already-claimed unfinished tasks,
-            // fall back to scheduling the claimed unfinished tasks first, or break tie on wave >= 1.
             return Err(AcddError::new(
                 ErrorCode::TaskScopeConflict,
                 "eligible tasks are all blocked by overlapping active task scopes",

@@ -369,6 +369,133 @@ fn evaluate_ast_pattern_rules(
     )
 }
 
+fn check_dep_rule_edge(
+    arch: &ArchitectureConfig,
+    spec: &ArchRuleSpec,
+    src: &IndexedNode,
+    src_lang: Option<&str>,
+    dst: &IndexedNode,
+    dst_lang: Option<&str>,
+) -> Option<String> {
+    match spec.kind {
+        ArchRuleKind::ForbidDependency | ArchRuleKind::AllowOnlyDependencies => {
+            let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
+            check_dependency_edge_violation(arch, spec, allow_only, src, src_lang, dst, dst_lang)
+        }
+        ArchRuleKind::SingleOwner
+            if spec.to.as_ref().is_some_and(selector_has_internal_criteria) =>
+        {
+            check_single_owner_edge_violation(arch, spec, src, src_lang, dst, dst_lang)
+        }
+        _ => None,
+    }
+}
+
+fn evaluate_live_dependency_edges(
+    arch: &ArchitectureConfig,
+    dep_rules: &[&LoadedRule],
+    edges: &[crate::models::compact_graph::CompactEdge],
+    nodes_by_id: &HashMap<&str, IndexedNode>,
+    lang_by_path: &HashMap<&str, &str>,
+    live_by_path: &HashMap<&str, &LiveCodeFile>,
+    out: &mut Vec<EditPulseFinding>,
+) {
+    let is_test_loc = |path: &str, line: usize| -> bool {
+        live_by_path
+            .get(path)
+            .is_some_and(|live| is_test_line(&live.test_spans, live.file_is_test, line))
+    };
+    for edge in edges {
+        let (Some(src), Some(dst)) = (
+            nodes_by_id.get(edge.src.as_ref() as &str),
+            nodes_by_id.get(edge.dst.as_ref() as &str),
+        ) else {
+            continue;
+        };
+        if !live_by_path.contains_key(src.path.as_str()) {
+            continue;
+        }
+        let src_lang = lang_by_path.get(src.path.as_str()).copied();
+        let dst_lang = lang_by_path.get(dst.path.as_str()).copied();
+        let edge_in_tests = src.is_test
+            || dst.is_test
+            || is_test_loc(&src.path, src.line)
+            || is_test_loc(&dst.path, dst.line)
+            || is_test_loc(edge.path.as_ref(), edge.line);
+
+        for loaded in dep_rules {
+            let spec = &loaded.spec;
+            if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec)
+                || (!spec.include_tests && edge_in_tests)
+            {
+                continue;
+            }
+            if let Some(detail) = check_dep_rule_edge(arch, spec, src, src_lang, dst, dst_lang) {
+                out.push(rule_finding(
+                    spec,
+                    src.path.clone(),
+                    edge.line.max(1),
+                    &detail,
+                ));
+            }
+        }
+    }
+}
+
+fn evaluate_live_external_coverage(
+    arch: &ArchitectureConfig,
+    dep_rules: &[&LoadedRule],
+    coverage: &[crate::models::compact_graph::CompactCoverage],
+    nodes_by_id: &HashMap<&str, IndexedNode>,
+    lang_by_path: &HashMap<&str, &str>,
+    live_by_path: &HashMap<&str, &LiveCodeFile>,
+    out: &mut Vec<EditPulseFinding>,
+) {
+    for cov in coverage {
+        let cov_path: &str = cov.path.as_ref();
+        if cov.status != CoverageStatus::External.as_str() || !live_by_path.contains_key(cov_path) {
+            continue;
+        }
+        let line = cov.line.max(1);
+        let ext = ExternalOccurrence {
+            path: cov_path.to_owned(),
+            line: Some(line),
+            symbol: cov.expression.clone(),
+            module_symbol: extract_external_module_from_evidence(&cov.evidence)
+                .filter(|m| m != &cov.expression),
+        };
+        let src_lang = lang_by_path.get(cov_path).copied();
+        let cov_in_tests = live_by_path
+            .get(cov_path)
+            .is_some_and(|live| is_test_line(&live.test_spans, live.file_is_test, line));
+
+        for loaded in dep_rules {
+            let spec = &loaded.spec;
+            let source_excluded = spec.from.as_ref().is_some_and(|from_sel| {
+                let path_nodes = nodes_by_id.values().filter(|n| n.path == cov_path);
+                !external_source_matches_selector(
+                    from_sel,
+                    arch,
+                    cov_path,
+                    src_lang,
+                    Some(line),
+                    path_nodes,
+                )
+            });
+            if (!spec.include_tests && cov_in_tests) || source_excluded {
+                continue;
+            }
+            let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
+            let single_owner = spec.kind == ArchRuleKind::SingleOwner;
+            if let Some((detail, _display)) =
+                check_external_rule_violation(spec, allow_only, single_owner, &ext)
+            {
+                out.push(rule_finding(spec, cov_path, line, &detail));
+            }
+        }
+    }
+}
+
 fn evaluate_dependency_and_owner_rules(
     ctx: &LiveRuleContext<'_>,
     out: &mut Vec<EditPulseFinding>,
@@ -420,103 +547,23 @@ fn evaluate_dependency_and_owner_rules(
         }
     }
 
-    let is_test_loc = |path: &str, line: usize| -> bool {
-        live_by_path
-            .get(path)
-            .is_some_and(|live| is_test_line(&live.test_spans, live.file_is_test, line))
-    };
-
-    for edge in &graph.edges {
-        let (Some(src), Some(dst)) = (
-            nodes_by_id.get(edge.src.as_ref() as &str),
-            nodes_by_id.get(edge.dst.as_ref() as &str),
-        ) else {
-            continue;
-        };
-        if !live_by_path.contains_key(src.path.as_str()) {
-            continue;
-        }
-        let src_lang = lang_by_path.get(src.path.as_str()).copied();
-        let dst_lang = lang_by_path.get(dst.path.as_str()).copied();
-        let edge_in_tests = src.is_test
-            || dst.is_test
-            || is_test_loc(&src.path, src.line)
-            || is_test_loc(&dst.path, dst.line)
-            || is_test_loc(edge.path.as_ref(), edge.line);
-
-        for loaded in &dep_rules {
-            let spec = &loaded.spec;
-            if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec)
-                || (!spec.include_tests && edge_in_tests)
-            {
-                continue;
-            }
-            let detail = match spec.kind {
-                ArchRuleKind::ForbidDependency | ArchRuleKind::AllowOnlyDependencies => {
-                    let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
-                    check_dependency_edge_violation(
-                        arch, spec, allow_only, src, src_lang, dst, dst_lang,
-                    )
-                }
-                ArchRuleKind::SingleOwner
-                    if spec.to.as_ref().is_some_and(selector_has_internal_criteria) =>
-                {
-                    check_single_owner_edge_violation(arch, spec, src, src_lang, dst, dst_lang)
-                }
-                _ => None,
-            };
-            if let Some(detail) = detail {
-                out.push(rule_finding(
-                    spec,
-                    src.path.clone(),
-                    edge.line.max(1),
-                    &detail,
-                ));
-            }
-        }
-    }
-
-    for cov in &graph.coverage {
-        let cov_path: &str = cov.path.as_ref();
-        if cov.status != CoverageStatus::External.as_str() || !live_by_path.contains_key(cov_path) {
-            continue;
-        }
-        let line = cov.line.max(1);
-        let ext = ExternalOccurrence {
-            path: cov_path.to_owned(),
-            line: Some(line),
-            symbol: cov.expression.clone(),
-            module_symbol: extract_external_module_from_evidence(&cov.evidence)
-                .filter(|m| m != &cov.expression),
-        };
-        let src_lang = lang_by_path.get(cov_path).copied();
-        let cov_in_tests = is_test_loc(cov_path, line);
-
-        for loaded in &dep_rules {
-            let spec = &loaded.spec;
-            let source_excluded = spec.from.as_ref().is_some_and(|from_sel| {
-                let path_nodes = nodes_by_id.values().filter(|n| n.path == cov_path);
-                !external_source_matches_selector(
-                    from_sel,
-                    arch,
-                    cov_path,
-                    src_lang,
-                    Some(line),
-                    path_nodes,
-                )
-            });
-            if (!spec.include_tests && cov_in_tests) || source_excluded {
-                continue;
-            }
-            let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
-            let single_owner = spec.kind == ArchRuleKind::SingleOwner;
-            if let Some((detail, _display)) =
-                check_external_rule_violation(spec, allow_only, single_owner, &ext)
-            {
-                out.push(rule_finding(spec, cov_path, line, &detail));
-            }
-        }
-    }
-
+    evaluate_live_dependency_edges(
+        arch,
+        &dep_rules,
+        &graph.edges,
+        &nodes_by_id,
+        &lang_by_path,
+        &live_by_path,
+        out,
+    );
+    evaluate_live_external_coverage(
+        arch,
+        &dep_rules,
+        &graph.coverage,
+        &nodes_by_id,
+        &lang_by_path,
+        &live_by_path,
+        out,
+    );
     Ok(())
 }

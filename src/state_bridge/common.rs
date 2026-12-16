@@ -551,27 +551,8 @@ pub(super) fn compute_specs_digest(
             adapter.ignored_names.clone(),
         );
         for path in walked.chain(gitignored.iter().filter(|p| p.starts_with(dir)).cloned()) {
-            let in_ignored_dir = path.strip_prefix(dir).ok().is_some_and(|below| {
-                below.parent().is_some_and(|parent| {
-                    parent.iter().any(|part| {
-                        part.to_str()
-                            .is_some_and(|name| col.is_ignored_dir_name(name))
-                    })
-                })
-            });
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if path.extension().and_then(|e| e.to_str()) == Some("md")
-                && !in_ignored_dir
-                && !col.is_ignored_entry_name(name)
-            {
-                if let Ok(rel) = path.strip_prefix(worktree) {
-                    let rel_str = rel.to_string_lossy().replace('\\', "/");
-                    if is_active_collection_spec_rel(&rel_str, col) {
-                        record_file(&rel_str);
-                    }
-                }
+            if let Some(rel_str) = active_spec_rel_in_dir(worktree, dir, &path, col) {
+                record_file(&rel_str);
             }
         }
     }
@@ -582,6 +563,35 @@ pub(super) fn compute_specs_digest(
     });
     digests.insert(meta_key.to_owned(), sha256_hex(meta.to_string().as_bytes()));
     combine_file_hashes(&digests)
+}
+
+fn active_spec_rel_in_dir(
+    worktree: &Path,
+    dir: &Path,
+    path: &Path,
+    col: &SpecConfig,
+) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    if path.extension().and_then(|e| e.to_str()) != Some("md") || col.is_ignored_entry_name(name) {
+        return None;
+    }
+    let in_ignored_dir = path.strip_prefix(dir).ok().is_some_and(|below| {
+        below.parent().is_some_and(|parent| {
+            parent.iter().any(|part| {
+                part.to_str()
+                    .is_some_and(|seg| col.is_ignored_dir_name(seg))
+            })
+        })
+    });
+    if in_ignored_dir {
+        return None;
+    }
+    let rel_str = path
+        .strip_prefix(worktree)
+        .ok()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    is_active_collection_spec_rel(&rel_str, col).then_some(rel_str)
 }
 
 #[derive(Default)]

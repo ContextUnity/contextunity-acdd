@@ -88,14 +88,16 @@ pub(super) fn collect_scoped_worktree_files(
                 needs_walk = true;
                 continue;
             }
-            if let Some(norm) = normalize_rel_path(&expanded) {
-                if let Ok(abs) = checked_child(worktree, Path::new(&norm)) {
-                    if abs.is_dir() {
-                        needs_walk = true;
-                    } else if policy.is_candidate_included(&norm) && abs.is_file() {
-                        found.insert(norm);
-                    }
-                }
+            let Some(norm) = normalize_rel_path(&expanded) else {
+                continue;
+            };
+            let Ok(abs) = checked_child(worktree, Path::new(&norm)) else {
+                continue;
+            };
+            if abs.is_dir() {
+                needs_walk = true;
+            } else if policy.is_candidate_included(&norm) && abs.is_file() {
+                found.insert(norm);
             }
         }
     }

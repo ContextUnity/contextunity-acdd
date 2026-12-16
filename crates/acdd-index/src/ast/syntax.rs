@@ -226,6 +226,32 @@ fn walk_in_order_impl<'tree>(
         moved
     }
 
+    fn ascend_to_next_sibling<'tree>(
+        cursor: &mut tree_sitter::TreeCursor<'tree>,
+        root_id: usize,
+        reversed: bool,
+        track_ancestors: bool,
+        ancestors: &mut Vec<Syntax<'tree>>,
+        visitor: &mut impl FnMut(Syntax<'tree>, &[Syntax<'tree>], bool),
+    ) -> bool {
+        loop {
+            if next_named_sibling(cursor, reversed) {
+                return true;
+            }
+            if !cursor.goto_parent() {
+                return false;
+            }
+            if track_ancestors {
+                ancestors.pop();
+            }
+            let parent = cursor.node();
+            visitor(parent, ancestors, false);
+            if parent.id() == root_id {
+                return false;
+            }
+        }
+    }
+
     let mut ancestors: Vec<Syntax<'tree>> = Vec::new();
     if track_ancestors {
         if let Some(parent) = root.parent() {
@@ -254,23 +280,16 @@ fn walk_in_order_impl<'tree>(
             }
             continue;
         }
-
         visitor(node, &ancestors, false);
-        loop {
-            if next_named_sibling(&mut cursor, reversed) {
-                break;
-            }
-            if !cursor.goto_parent() {
-                return;
-            }
-            if track_ancestors {
-                ancestors.pop();
-            }
-            let parent = cursor.node();
-            visitor(parent, &ancestors, false);
-            if parent.id() == root.id() {
-                return;
-            }
+        if !ascend_to_next_sibling(
+            &mut cursor,
+            root.id(),
+            reversed,
+            track_ancestors,
+            &mut ancestors,
+            visitor,
+        ) {
+            return;
         }
     }
 }
@@ -391,6 +410,29 @@ pub(crate) struct BindingCollector<'source, 'tree> {
     names: HashSet<&'source str>,
 }
 
+fn collect_parameter_bindings<'a>(node: Syntax<'_>, source: &'a str, out: &mut HashSet<&'a str>) {
+    let mut found = false;
+    for field in ["name", "pattern", "declarator"] {
+        let mut c = node.walk();
+        for child in node.children_by_field_name(field, &mut c) {
+            found = true;
+            binding_names(child, source, out);
+        }
+    }
+    if found {
+        return;
+    }
+    let mut c = node.walk();
+    if let Some(child) = node.named_children(&mut c).find(|child| {
+        matches!(
+            child.kind(),
+            "identifier" | "simple_identifier" | "variable_name"
+        )
+    }) {
+        out.insert(text(child, source));
+    };
+}
+
 pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut HashSet<&'a str>) {
     match node.kind() {
         #[cfg(feature = "lang-rust")]
@@ -423,28 +465,7 @@ pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut Has
         | "block_parameter"
         | "parameter_declaration"
         | "optional_parameter_declaration"
-        | "variadic_parameter_declaration" => {
-            let mut found = false;
-            for field in ["name", "pattern", "declarator"] {
-                let mut c = node.walk();
-                for child in node.children_by_field_name(field, &mut c) {
-                    found = true;
-                    binding_names(child, source, out);
-                }
-            }
-            if !found {
-                let mut c = node.walk();
-                for child in node.named_children(&mut c) {
-                    if matches!(
-                        child.kind(),
-                        "identifier" | "simple_identifier" | "variable_name"
-                    ) {
-                        out.insert(text(child, source));
-                        break;
-                    }
-                }
-            }
-        }
+        | "variadic_parameter_declaration" => collect_parameter_bindings(node, source, out),
         "pointer_declarator"
         | "reference_declarator"
         | "array_declarator"
@@ -470,10 +491,11 @@ pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut Has
             }
         }
         "typed_parameter" => {
-            if let Some(n) = node.named_child(0) {
-                if Some(n) != node.child_by_field_name("type") {
-                    binding_names(n, source, out);
-                }
+            if let Some(n) = node
+                .named_child(0)
+                .filter(|&n| Some(n) != node.child_by_field_name("type"))
+            {
+                binding_names(n, source, out);
             }
         }
         "parameters"
@@ -506,6 +528,37 @@ pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut Has
     }
 }
 
+fn collect_callable_param_names<'source>(
+    node: Syntax<'_>,
+    source: &'source str,
+    kind: &str,
+) -> HashSet<&'source str> {
+    let mut param_names = HashSet::new();
+    for field in ["parameters", "parameter"] {
+        if let Some(parameters) = node.child_by_field_name(field) {
+            binding_names(parameters, source, &mut param_names);
+        }
+    }
+    let mut decl = node.child_by_field_name("declarator");
+    while let Some(current) = decl {
+        if let Some(parameters) = current.child_by_field_name("parameters") {
+            binding_names(parameters, source, &mut param_names);
+            break;
+        }
+        decl = current.child_by_field_name("declarator");
+    }
+    if kind == "function_declaration" {
+        let mut c = node.walk();
+        for child in node
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "function_value_parameters")
+        {
+            binding_names(child, source, &mut param_names);
+        }
+    }
+    param_names
+}
+
 impl<'source, 'tree> BindingCollector<'source, 'tree> {
     pub(crate) fn new_with_kind(node: Syntax<'tree>, source: &'source str, kind: &str) -> Self {
         let is_callable = callable_scope_kind(kind);
@@ -522,35 +575,11 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
                 names: Default::default(),
             };
         }
-        let mut param_names = HashSet::new();
-        if is_callable {
-            for field in ["parameters", "parameter"] {
-                if let Some(parameters) = node.child_by_field_name(field) {
-                    binding_names(parameters, source, &mut param_names);
-                }
-            }
-            if let Some(mut decl) = node.child_by_field_name("declarator") {
-                loop {
-                    if let Some(parameters) = decl.child_by_field_name("parameters") {
-                        binding_names(parameters, source, &mut param_names);
-                        break;
-                    }
-                    let Some(inner) = decl.child_by_field_name("declarator") else {
-                        break;
-                    };
-                    decl = inner;
-                }
-            }
-            if kind == "function_declaration" {
-                let mut c = node.walk();
-                for child in node
-                    .named_children(&mut c)
-                    .filter(|n| n.kind() == "function_value_parameters")
-                {
-                    binding_names(child, source, &mut param_names);
-                }
-            }
-        }
+        let params = if is_callable {
+            collect_callable_param_names(node, source, kind)
+        } else {
+            HashSet::new()
+        };
         let body = node
             .child_by_field_name("body")
             .or_else(|| is_module.then_some(node));
@@ -558,7 +587,7 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
             source,
             body,
             states: BitStack::new(),
-            params: param_names,
+            params,
             names: Default::default(),
         }
     }

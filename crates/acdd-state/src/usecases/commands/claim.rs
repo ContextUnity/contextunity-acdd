@@ -13,8 +13,9 @@ use crate::machine::{
 };
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, NodeVersionExpectation,
-    RunRecord, StoragePreconditions, TransitionPlan, ValidatedObservations, WorktreeLifecycle,
+    ClaimInsertInput, GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch,
+    NodeVersionExpectation, RunGraphSnapshot, RunRecord, StoragePreconditions, TransitionPlan,
+    ValidatedObservations, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
@@ -26,8 +27,9 @@ use crate::usecases::lifecycle::{
     with_repo_lock_and_maintenance, LoadedRunGraph,
 };
 use crate::usecases::queries::find_profile_gate_def_for_node;
+use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::WORKTREES_DIR;
-use acdd_core::contracts::ids::TreeOid;
+use acdd_core::contracts::ids::{NodeCursor, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::platform::telemetry::SpanId;
@@ -265,181 +267,30 @@ fn claim_with_loaded(
         (canonicalize_macos_var(&planned_wt), planned_branch, None)
     };
 
-    let result = (|| -> Result<crate::context::ClaimResp, AcddError> {
-        ensure_claimed_spec_matches_run(&loaded.snapshot.run, &target_worktree)?;
-        let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
-        let skip_git_tree = crate::usecases::verify::find_machine_gate(
-            &loaded.snapshot,
-            &loaded.machine_profile,
+    let result = execute_claim_in_worktree(
+        ClaimExecCtx {
+            config,
+            backend,
+            provider,
+            repo,
+            loaded: &loaded,
             node,
-        )
-        .is_ok_and(|g| loaded.machine_profile.save_none_skips_git_tree(g));
-        let claim_tree = if skip_git_tree {
-            TreeOid::new("0".repeat(40))?
-        } else {
-            current_scope_tree(&target_worktree, None, &policy)?
-        };
-        let baseline_commit = if !skip_git_tree && repo.has_git {
-            current_head_commit(&target_worktree).ok()
-        } else {
-            None
-        };
-
-        let claim_input = ClaimInput {
-            node_cursor: cursor.clone(),
-            worker_id: req.worker_id.clone(),
-            session_fingerprint: session_fp,
-            worktree: target_worktree.to_string_lossy().into_owned(),
-            branch: target_branch,
-            baseline_commit,
-            claim_tree,
-            span_id,
+            gate_def: &gate_def,
+            sched_obs: &sched_obs,
+        },
+        ClaimExecutionInput {
+            cursor,
+            worker_id: req.worker_id,
+            detail: req.detail,
             force: req.force,
             steal_remote: req.steal_remote,
+            session_fp,
+            span_id,
             previous_local_pid_alive,
-        };
-
-        let decision = evaluate_transition(
-            &loaded.snapshot,
-            &loaded.machine_profile,
-            &sched_obs,
-            &TransitionInput::Claim(claim_input),
-        )?;
-        let TransitionOutcome::Claim(decision) = decision else {
-            unreachable!("Claim input always yields Claim outcome");
-        };
-
-        match *decision {
-            ClaimDecision::Idempotent(existing) => {
-                let ctx_req =
-                    GateContextAssembler::build_request_from_snapshot(SnapshotContextInput {
-                        config,
-                        reader: backend,
-                        snapshot: &loaded.snapshot,
-                        node,
-                        gate: &gate_def,
-                        profile: &loaded.profile,
-                        claim_revision: existing.claim_revision,
-                        worker_id: req.worker_id,
-                        worktree: target_worktree,
-                        candidate_tree: existing.claim_tree,
-                        path_policy: policy,
-                        primary: repo.primary,
-                        detail: req.detail,
-                    })?;
-                let swarm_state = backend.load_swarm_runtime_state(&loaded.snapshot.run.run_id)?;
-                let inputs = swarm_state
-                    .node_inputs
-                    .get(&node.node_id)
-                    .or(swarm_state.run_inputs.as_ref());
-                GateContextAssembler::assemble_with_envelope_budget(
-                    &ctx_req,
-                    provider,
-                    inputs,
-                    config.claim_envelope_budget.as_ref(),
-                )
-            }
-            ClaimDecision::Admit { claim, transition } => {
-                // Assemble full gate context BEFORE committing irreversible claim state so
-                // budget/provider failures leave SQLite untouched and trigger worktree rollback.
-                let mut candidate_node = (*node).clone();
-                candidate_node.status = NodeStatus::InProgress;
-                candidate_node.claim_revision = claim.claim_revision;
-                candidate_node.worker_id = Some(claim.worker_id.clone());
-                candidate_node.session_fingerprint = claim.session_fingerprint.clone();
-                candidate_node.worktree = Some(claim.worktree.clone());
-                candidate_node.branch = claim.branch.clone();
-                candidate_node.baseline_commit = claim.baseline_commit.clone();
-                candidate_node.claim_tree = Some(claim.claim_tree.clone());
-                candidate_node.active_span_id = Some(claim.span_id.clone());
-
-                let ctx_req =
-                    GateContextAssembler::build_request_from_snapshot(SnapshotContextInput {
-                        config,
-                        reader: backend,
-                        snapshot: &loaded.snapshot,
-                        node: &candidate_node,
-                        gate: &gate_def,
-                        profile: &loaded.profile,
-                        claim_revision: claim.claim_revision,
-                        worker_id: req.worker_id,
-                        worktree: target_worktree,
-                        candidate_tree: claim.claim_tree.clone(),
-                        path_policy: policy,
-                        primary: repo.primary,
-                        detail: req.detail,
-                    })?;
-                let swarm_state = backend.load_swarm_runtime_state(&loaded.snapshot.run.run_id)?;
-                let inputs = swarm_state
-                    .node_inputs
-                    .get(&candidate_node.node_id)
-                    .or(swarm_state.run_inputs.as_ref());
-                let claim_resp = GateContextAssembler::assemble_with_envelope_budget(
-                    &ctx_req,
-                    provider,
-                    inputs,
-                    config.claim_envelope_budget.as_ref(),
-                )?;
-
-                let parent_patches: Vec<NodeStatusPatch> = transition
-                    .node_patches
-                    .iter()
-                    .filter(|p| p.node_id != claim.node_id)
-                    .cloned()
-                    .collect();
-
-                exec_tx_with(backend, |tx| {
-                    tx.admit_claim(
-                        &loaded.snapshot.run.run_id,
-                        &transition.preconditions,
-                        &claim,
-                    )?;
-                    if !parent_patches.is_empty() {
-                        let parent_versions: Vec<NodeVersionExpectation> = parent_patches
-                            .iter()
-                            .filter_map(|p| {
-                                loaded
-                                    .snapshot
-                                    .nodes
-                                    .iter()
-                                    .find(|n| n.node_id == p.node_id)
-                                    .map(|n| NodeVersionExpectation {
-                                        node_id: n.node_id.clone(),
-                                        expected_version: n.node_version,
-                                    })
-                            })
-                            .collect();
-                        let parent_plan = TransitionPlan {
-                            preconditions: StoragePreconditions {
-                                expected_run_generation: loaded.snapshot.run.generation + 1,
-                                expected_node_versions: parent_versions,
-                                expected_claim_revision: None,
-                                expected_contract_revision: None,
-                                expected_worker_id: None,
-                                required_predecessor_trees: Vec::new(),
-                            },
-                            bump_run_generation: false,
-                            new_run_status: None,
-                            new_root_cycle_count: None,
-                            completed_at: None,
-                            node_patches: parent_patches,
-                            dependency_patches: Vec::new(),
-                            claim_patches: Vec::new(),
-                            new_artifacts: Vec::new(),
-                            new_blackboard: Vec::new(),
-                            blackboard_patches: Vec::new(),
-                            new_subtasks: Vec::new(),
-                            significant_transition: true,
-                        };
-                        tx.apply_transition_plan(&loaded.snapshot.run.run_id, &parent_plan)?;
-                    }
-                    Ok(())
-                })?;
-
-                Ok(claim_resp)
-            }
-        }
-    })();
+            target_worktree,
+            target_branch,
+        },
+    );
 
     let claim_resp = match result {
         Ok(resp) => resp,
@@ -499,6 +350,310 @@ fn ensure_claimed_spec_matches_run(run: &RunRecord, worktree: &Path) -> Result<(
     .with_hint("rebase the task branch onto the run branch (which carries the synced spec), or amend the spec in the run worktree and run `acdd sync`"))
 }
 
+struct ClaimExecCtx<'a> {
+    config: &'a StateEngineConfig,
+    backend: &'a dyn StateBackend,
+    provider: &'a CompositeDomainProvider,
+    repo: ClaimRepo<'a>,
+    loaded: &'a LoadedRunGraph,
+    node: &'a GateNodeRecord,
+    gate_def: &'a crate::workflow::GateDef,
+    sched_obs: &'a ValidatedObservations,
+}
+
+struct ClaimExecutionInput {
+    cursor: NodeCursor,
+    worker_id: WorkerId,
+    detail: acdd_core::response::Detail,
+    force: bool,
+    steal_remote: bool,
+    session_fp: Option<String>,
+    span_id: String,
+    previous_local_pid_alive: Option<bool>,
+    target_worktree: PathBuf,
+    target_branch: Option<String>,
+}
+
+fn execute_claim_in_worktree(
+    ctx: ClaimExecCtx<'_>,
+    input: ClaimExecutionInput,
+) -> Result<crate::context::ClaimResp, AcddError> {
+    let ClaimExecCtx {
+        config,
+        backend,
+        provider,
+        repo,
+        loaded,
+        node,
+        gate_def,
+        sched_obs,
+    } = ctx;
+    ensure_claimed_spec_matches_run(&loaded.snapshot.run, &input.target_worktree)?;
+    let policy = loaded.path_policy(config, backend, Some(&input.target_worktree))?;
+    let skip_git_tree =
+        crate::usecases::verify::find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node)
+            .is_ok_and(|g| loaded.machine_profile.save_none_skips_git_tree(g));
+    let claim_tree = if skip_git_tree {
+        TreeOid::new("0".repeat(40))?
+    } else {
+        current_scope_tree(&input.target_worktree, None, &policy)?
+    };
+    let baseline_commit = (!skip_git_tree && repo.has_git)
+        .then(|| current_head_commit(&input.target_worktree).ok())
+        .flatten();
+
+    let claim_input = ClaimInput {
+        node_cursor: input.cursor,
+        worker_id: input.worker_id.clone(),
+        session_fingerprint: input.session_fp,
+        worktree: input.target_worktree.to_string_lossy().into_owned(),
+        branch: input.target_branch,
+        baseline_commit,
+        claim_tree,
+        span_id: input.span_id,
+        force: input.force,
+        steal_remote: input.steal_remote,
+        previous_local_pid_alive: input.previous_local_pid_alive,
+    };
+
+    let decision = evaluate_transition(
+        &loaded.snapshot,
+        &loaded.machine_profile,
+        sched_obs,
+        &TransitionInput::Claim(claim_input),
+    )?;
+    let TransitionOutcome::Claim(decision) = decision else {
+        unreachable!("Claim input always yields Claim outcome");
+    };
+
+    match *decision {
+        ClaimDecision::Idempotent(existing) => assemble_claim_response(
+            config,
+            backend,
+            provider,
+            SnapshotContextInput {
+                config,
+                reader: backend,
+                snapshot: &loaded.snapshot,
+                node,
+                gate: gate_def,
+                profile: &loaded.profile,
+                claim_revision: existing.claim_revision,
+                worker_id: input.worker_id,
+                worktree: input.target_worktree,
+                candidate_tree: existing.claim_tree,
+                path_policy: policy,
+                primary: repo.primary,
+                detail: input.detail,
+            },
+        ),
+        ClaimDecision::Admit { claim, transition } => {
+            let mut candidate_node = (*node).clone();
+            candidate_node.status = NodeStatus::InProgress;
+            candidate_node.claim_revision = claim.claim_revision;
+            candidate_node.worker_id = Some(claim.worker_id.clone());
+            candidate_node.session_fingerprint = claim.session_fingerprint.clone();
+            candidate_node.worktree = Some(claim.worktree.clone());
+            candidate_node.branch = claim.branch.clone();
+            candidate_node.baseline_commit = claim.baseline_commit.clone();
+            candidate_node.claim_tree = Some(claim.claim_tree.clone());
+            candidate_node.active_span_id = Some(claim.span_id.clone());
+
+            let claim_resp = assemble_claim_response(
+                config,
+                backend,
+                provider,
+                SnapshotContextInput {
+                    config,
+                    reader: backend,
+                    snapshot: &loaded.snapshot,
+                    node: &candidate_node,
+                    gate: gate_def,
+                    profile: &loaded.profile,
+                    claim_revision: claim.claim_revision,
+                    worker_id: input.worker_id,
+                    worktree: input.target_worktree,
+                    candidate_tree: claim.claim_tree.clone(),
+                    path_policy: policy,
+                    primary: repo.primary,
+                    detail: input.detail,
+                },
+            )?;
+            commit_admitted_claim(backend, &loaded.snapshot, &claim, &transition)?;
+            Ok(claim_resp)
+        }
+    }
+}
+
+fn assemble_claim_response(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    input: SnapshotContextInput<'_>,
+) -> Result<crate::context::ClaimResp, AcddError> {
+    let run_id = &input.snapshot.run.run_id;
+    let node_id = input.node.node_id.clone();
+    let ctx_req = GateContextAssembler::build_request_from_snapshot(input)?;
+    let swarm_state = backend.load_swarm_runtime_state(run_id)?;
+    let inputs = swarm_state
+        .node_inputs
+        .get(&node_id)
+        .or(swarm_state.run_inputs.as_ref());
+    GateContextAssembler::assemble_with_envelope_budget(
+        &ctx_req,
+        provider,
+        inputs,
+        config.claim_envelope_budget.as_ref(),
+    )
+}
+
+fn commit_admitted_claim(
+    backend: &dyn StateBackend,
+    snapshot: &RunGraphSnapshot,
+    claim: &ClaimInsertInput,
+    transition: &TransitionPlan,
+) -> Result<(), AcddError> {
+    let parent_patches: Vec<NodeStatusPatch> = transition
+        .node_patches
+        .iter()
+        .filter(|p| p.node_id != claim.node_id)
+        .cloned()
+        .collect();
+    exec_tx_with(backend, |tx| {
+        tx.admit_claim(&snapshot.run.run_id, &transition.preconditions, claim)?;
+        if parent_patches.is_empty() {
+            return Ok(());
+        }
+        let parent_versions: Vec<NodeVersionExpectation> = parent_patches
+            .iter()
+            .filter_map(|p| {
+                snapshot
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_id == p.node_id)
+                    .map(|n| NodeVersionExpectation {
+                        node_id: n.node_id.clone(),
+                        expected_version: n.node_version,
+                    })
+            })
+            .collect();
+        let parent_plan = TransitionPlan {
+            preconditions: StoragePreconditions {
+                expected_run_generation: snapshot.run.generation + 1,
+                expected_node_versions: parent_versions,
+                expected_claim_revision: None,
+                expected_contract_revision: None,
+                expected_worker_id: None,
+                required_predecessor_trees: Vec::new(),
+            },
+            bump_run_generation: false,
+            new_run_status: None,
+            new_root_cycle_count: None,
+            completed_at: None,
+            node_patches: parent_patches,
+            dependency_patches: Vec::new(),
+            claim_patches: Vec::new(),
+            new_artifacts: Vec::new(),
+            new_blackboard: Vec::new(),
+            blackboard_patches: Vec::new(),
+            new_subtasks: Vec::new(),
+            significant_transition: true,
+        };
+        tx.apply_transition_plan(&snapshot.run.run_id, &parent_plan)
+    })
+}
+
+fn plan_override_worktree(
+    repo: ClaimRepo<'_>,
+    snapshot: &RunGraphSnapshot,
+    profile: &ResolvedWorkflow,
+    node: &GateNodeRecord,
+    wt: &Path,
+) -> Result<(PathBuf, Option<String>, Option<CreateWorktreeReq>), AcddError> {
+    let canon = canonicalize_macos_var(wt);
+    let branch = if repo.has_git && canon.exists() {
+        current_branch_name(&canon)?
+    } else {
+        node.branch.clone()
+    };
+    if profile.git.worktrees == WorktreeLifecycle::Managed {
+        let parent_wt = node.parent_id.as_deref().and_then(|pid| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|n| n.node_id == pid)
+                .and_then(|p| p.worktree.as_deref())
+        });
+        let existing = node
+            .worktree
+            .as_deref()
+            .or(parent_wt)
+            .or(snapshot.run.worktree.as_deref());
+        ensure_no_managed_worktree_collision(
+            repo.primary,
+            snapshot.run.run_name.as_str(),
+            &canon,
+            branch.as_deref(),
+            existing,
+        )?;
+    }
+    Ok((canon, branch, None))
+}
+
+fn plan_task_gate_worktree(
+    repo: ClaimRepo<'_>,
+    snapshot: &RunGraphSnapshot,
+    profile: &ResolvedWorkflow,
+    node: &GateNodeRecord,
+) -> Option<(PathBuf, Option<String>, Option<CreateWorktreeReq>)> {
+    if node.kind != NodeKind::Gate || node.task_ref.is_none() {
+        return None;
+    }
+    let parent_task = crate::machine::graph::find_shard_root(snapshot, node)?;
+    if let Some(ref pwt) = parent_task.worktree {
+        return Some((
+            canonicalize_macos_var(Path::new(pwt)),
+            parent_task.branch.clone(),
+            None,
+        ));
+    }
+    let is_mutating_gate = find_profile_gate_def_for_node(snapshot, profile, node)
+        .is_some_and(|g| g.save != crate::workflow::SavePolicy::None);
+    if !repo.has_git
+        || !is_mutating_gate
+        || snapshot.run.isolation != IsolationMode::Worktree
+        || profile.git.worktrees != WorktreeLifecycle::Managed
+    {
+        return None;
+    }
+    let tref = parent_task.task_ref.as_ref()?;
+    let wt_path = repo
+        .primary
+        .join(WORKTREES_DIR)
+        .join(format!("{}-{tref}", snapshot.run.run_name));
+    let canon_wt = canonicalize_macos_var(&wt_path);
+    let branch_name = format!("task/{}-{tref}", snapshot.run.run_name);
+    let base_ref = snapshot
+        .run
+        .branch
+        .as_deref()
+        .or(snapshot.run.target_base.as_deref())
+        .unwrap_or("HEAD")
+        .to_owned();
+    let copy_paths: Vec<String> = snapshot.run.spec_path.iter().cloned().collect();
+    Some((
+        canon_wt,
+        Some(branch_name.clone()),
+        Some(CreateWorktreeReq {
+            primary_worktree: repo.primary.to_path_buf(),
+            worktree_path: wt_path,
+            branch_name,
+            base_ref,
+            copy_uncommitted_paths: copy_paths,
+        }),
+    ))
+}
+
 fn plan_claim_worktree(
     config: &StateEngineConfig,
     repo: ClaimRepo<'_>,
@@ -509,85 +664,18 @@ fn plan_claim_worktree(
     let snapshot = &loaded.snapshot;
     let profile = &loaded.profile;
     if let Some(wt) = override_wt {
-        let canon = canonicalize_macos_var(wt);
-        let branch = if repo.has_git && canon.exists() {
-            current_branch_name(&canon)?
-        } else {
-            node.branch.clone()
-        };
-        if profile.git.worktrees == WorktreeLifecycle::Managed {
-            let parent_wt = node.parent_id.as_deref().and_then(|pid| {
-                snapshot
-                    .nodes
-                    .iter()
-                    .find(|n| n.node_id == pid)
-                    .and_then(|p| p.worktree.as_deref())
-            });
-            let existing = node
-                .worktree
-                .as_deref()
-                .or(parent_wt)
-                .or(snapshot.run.worktree.as_deref());
-            ensure_no_managed_worktree_collision(
-                repo.primary,
-                snapshot.run.run_name.as_str(),
-                &canon,
-                branch.as_deref(),
-                existing,
-            )?;
-        }
-        return Ok((canon, branch, None));
+        return plan_override_worktree(repo, snapshot, profile, node, wt);
     }
-
     if let Some(ref wt) = node.worktree {
-        let p = canonicalize_macos_var(Path::new(wt));
-        return Ok((p, node.branch.clone(), None));
+        return Ok((
+            canonicalize_macos_var(Path::new(wt)),
+            node.branch.clone(),
+            None,
+        ));
     }
-
-    if node.kind == NodeKind::Gate && node.task_ref.is_some() {
-        if let Some(parent_task) = crate::machine::graph::find_shard_root(snapshot, node) {
-            if let Some(ref pwt) = parent_task.worktree {
-                let p = canonicalize_macos_var(Path::new(pwt));
-                return Ok((p, parent_task.branch.clone(), None));
-            }
-            let is_mutating_gate = find_profile_gate_def_for_node(snapshot, profile, node)
-                .is_some_and(|g| g.save != crate::workflow::SavePolicy::None);
-            if repo.has_git
-                && is_mutating_gate
-                && snapshot.run.isolation == IsolationMode::Worktree
-                && profile.git.worktrees == WorktreeLifecycle::Managed
-            {
-                if let Some(ref tref) = parent_task.task_ref {
-                    let wt_path = repo
-                        .primary
-                        .join(WORKTREES_DIR)
-                        .join(format!("{}-{tref}", snapshot.run.run_name));
-                    let canon_wt = canonicalize_macos_var(&wt_path);
-                    let branch_name = format!("task/{}-{tref}", snapshot.run.run_name);
-                    let base_ref = snapshot
-                        .run
-                        .branch
-                        .as_deref()
-                        .or(snapshot.run.target_base.as_deref())
-                        .unwrap_or("HEAD")
-                        .to_owned();
-                    let copy_paths: Vec<String> = snapshot.run.spec_path.iter().cloned().collect();
-                    return Ok((
-                        canon_wt,
-                        Some(branch_name.clone()),
-                        Some(CreateWorktreeReq {
-                            primary_worktree: repo.primary.to_path_buf(),
-                            worktree_path: wt_path,
-                            branch_name,
-                            base_ref,
-                            copy_uncommitted_paths: copy_paths,
-                        }),
-                    ));
-                }
-            }
-        }
+    if let Some(planned) = plan_task_gate_worktree(repo, snapshot, profile, node) {
+        return Ok(planned);
     }
-
     let wt = resolve_node_worktree(config, &snapshot.run, node, None);
     let branch = if repo.has_git && wt.exists() {
         current_branch_name(&wt)?

@@ -164,12 +164,12 @@ pub(super) fn changed_rust_impl_methods(
     Ok(changed_methods)
 }
 
-pub(super) fn route_include_closure(
+fn collect_python_module_paths(
     session: &PipelineDbSession,
     facts: &BTreeMap<String, TypedFacts>,
     modified: &BTreeSet<String>,
     inventory: &BTreeMap<&str, &FileEntry>,
-) -> Result<BTreeSet<String>> {
+) -> Result<std::collections::HashMap<(String, String), String>> {
     let mut module_paths = std::collections::HashMap::new();
     for (path, module) in delta_queries::load_python_module_paths(session)? {
         if modified.contains(&path) || inventory.contains_key(path.as_str()) {
@@ -185,7 +185,15 @@ pub(super) fn route_include_closure(
             module_paths.insert((workspace.clone(), module.qualname.clone()), path.clone());
         }
     }
+    Ok(module_paths)
+}
 
+fn collect_route_include_rows(
+    session: &PipelineDbSession,
+    facts: &BTreeMap<String, TypedFacts>,
+    modified: &BTreeSet<String>,
+    inventory: &BTreeMap<&str, &FileEntry>,
+) -> Result<Vec<(String, String)>> {
     let mut include_rows = Vec::new();
     for (owner, details) in delta_queries::load_route_include_details(session)? {
         if modified.contains(&owner) || !inventory.contains_key(owner.as_str()) {
@@ -211,7 +219,17 @@ pub(super) fn route_include_closure(
             }
         }
     }
+    Ok(include_rows)
+}
 
+pub(super) fn route_include_closure(
+    session: &PipelineDbSession,
+    facts: &BTreeMap<String, TypedFacts>,
+    modified: &BTreeSet<String>,
+    inventory: &BTreeMap<&str, &FileEntry>,
+) -> Result<BTreeSet<String>> {
+    let module_paths = collect_python_module_paths(session, facts, modified, inventory)?;
+    let include_rows = collect_route_include_rows(session, facts, modified, inventory)?;
     let mut relations = BTreeSet::new();
     for (parent, module) in include_rows {
         let workspace = config::workspace_path(&parent).0.to_owned();
@@ -235,6 +253,32 @@ pub(super) fn route_include_closure(
     Ok(closure)
 }
 
+fn collect_file_semantic_keys(typed: &TypedFacts, keys: &mut BTreeSet<String>) -> Result<()> {
+    for (_, entry) in typed.facts.semantic.entries() {
+        let crate::typed_facts::SemanticState::Valid { facts: values, .. } = &entry.state else {
+            if let crate::typed_facts::SemanticState::Invalid { error, .. } = &entry.state {
+                anyhow::bail!("{error}");
+            }
+            unreachable!();
+        };
+        for fact in values {
+            keys.insert(fact.identity.dependency_key());
+        }
+    }
+    if typed.facts.semantic.is_complete() {
+        return Ok(());
+    }
+    for (index, node) in typed.facts.nodes.iter().enumerate() {
+        if typed.facts.semantic.state(index).is_some() {
+            continue;
+        }
+        for fact in languages::semantic::decode(node)? {
+            keys.insert(fact.identity.dependency_key());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn semantic_fact_owners(
     session: &PipelineDbSession,
     facts: &BTreeMap<String, TypedFacts>,
@@ -243,28 +287,7 @@ pub(super) fn semantic_fact_owners(
 ) -> Result<BTreeSet<String>> {
     let mut keys = BTreeSet::new();
     for (_, typed) in facts.iter().filter(|(path, _)| seeds.contains(*path)) {
-        for (_, entry) in typed.facts.semantic.entries() {
-            let crate::typed_facts::SemanticState::Valid { facts: values, .. } = &entry.state
-            else {
-                if let crate::typed_facts::SemanticState::Invalid { error, .. } = &entry.state {
-                    anyhow::bail!("{error}");
-                }
-                unreachable!();
-            };
-            for fact in values {
-                keys.insert(fact.identity.dependency_key());
-            }
-        }
-        if !typed.facts.semantic.is_complete() {
-            for (index, node) in typed.facts.nodes.iter().enumerate() {
-                if typed.facts.semantic.state(index).is_some() {
-                    continue;
-                }
-                for fact in languages::semantic::decode(node)? {
-                    keys.insert(fact.identity.dependency_key());
-                }
-            }
-        }
+        collect_file_semantic_keys(typed, &mut keys)?;
     }
     if !seeds.is_empty() {
         keys.extend(delta_queries::load_old_semantic_keys(session, seeds)?);
@@ -277,6 +300,29 @@ pub(super) fn semantic_fact_owners(
         .into_iter()
         .filter(|path| inventory.contains_key(path.as_str()))
         .collect())
+}
+
+fn select_unavailable_scope_owners(
+    inventory: &BTreeMap<&str, &FileEntry>,
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+    unavailable_scopes: &BTreeSet<String>,
+    unavailable_owners: &BTreeSet<String>,
+    selected: &mut BTreeSet<String>,
+) {
+    for path in inventory.keys() {
+        let admitted = unavailable_scopes
+            .contains(languages::dependency_registry::named_binding_project(
+                path,
+                dependencies,
+            ))
+            || dependencies.language_context_for_path(path).syntax_rules.iter().any(|rule| {
+                matches!(&rule.operation, languages::manifests::syntax::SyntaxOperation::NamedBinding { domain, .. }
+                    if unavailable_owners.iter().any(|owner| dependencies.named_scope_admits(path, owner, domain)))
+            });
+        if admitted {
+            selected.insert((*path).to_owned());
+        }
+    }
 }
 
 pub(super) fn named_projection_candidates(
@@ -299,20 +345,21 @@ pub(super) fn named_projection_candidates(
             );
             unavailable_owners.insert(path.to_owned());
         }
-        for reference in file.references.iter().filter(|reference| {
-            reference.kind == "semantic_named_reference"
-                || (reference.kind == "semantic_named_definition"
-                    && changed_resolution.contains(path))
-        }) {
-            if let Some(domain) = &reference.module {
-                selectors.insert((
-                    path.to_owned(),
-                    domain.clone(),
-                    reference.expression.clone(),
-                    reference.kind == "semantic_named_definition",
-                ));
-            }
-        }
+        selectors.extend(file.references.iter().filter_map(|reference| {
+            let is_def = reference.kind == "semantic_named_definition";
+            let keep = reference.kind == "semantic_named_reference"
+                || (is_def && changed_resolution.contains(path));
+            keep.then_some(reference.module.as_ref())
+                .flatten()
+                .map(|domain| {
+                    (
+                        path.to_owned(),
+                        domain.clone(),
+                        reference.expression.clone(),
+                        is_def,
+                    )
+                })
+        }));
     };
     for (path, file) in facts.iter().filter(|(path, _)| seeds.contains(*path)) {
         collect(path, file);
@@ -338,20 +385,13 @@ pub(super) fn named_projection_candidates(
     // for its project without enumerating every affected domain. Revisit that same
     // scope on both appearance and removal, including consumers previously unknown.
     if !unavailable_scopes.is_empty() {
-        for path in inventory.keys() {
-            let admitted = unavailable_scopes
-                .contains(languages::dependency_registry::named_binding_project(
-                    path,
-                    dependencies,
-                ))
-                || dependencies.language_context_for_path(path).syntax_rules.iter().any(|rule| {
-                    matches!(&rule.operation, languages::manifests::syntax::SyntaxOperation::NamedBinding { domain, .. }
-                        if unavailable_owners.iter().any(|owner| dependencies.named_scope_admits(path, owner, domain)))
-                });
-            if admitted {
-                selected.insert((*path).to_owned());
-            }
-        }
+        select_unavailable_scope_owners(
+            inventory,
+            dependencies,
+            &unavailable_scopes,
+            &unavailable_owners,
+            &mut selected,
+        );
     }
     let selectors_vec: Vec<_> = selectors.into_iter().collect();
     delta_queries::query_named_domain_owners(
@@ -449,6 +489,92 @@ pub(super) struct ImportTargetKinds {
     pub(super) unknown: bool,
 }
 
+struct ProviderImports {
+    imported_names: BTreeSet<String>,
+    qualified_aliases: BTreeSet<String>,
+    imported_modules: BTreeSet<String>,
+}
+
+fn collect_provider_imports(
+    typed: &TypedFacts,
+    module: &crate::models::Node,
+    import_edges: &BTreeMap<(usize, String), ImportTargetKinds>,
+) -> Option<ProviderImports> {
+    let mut imports = ProviderImports {
+        imported_names: BTreeSet::new(),
+        qualified_aliases: BTreeSet::new(),
+        imported_modules: BTreeSet::new(),
+    };
+    let mut matched_import_edges = BTreeSet::new();
+    for reference in typed
+        .facts
+        .references
+        .iter()
+        .filter(|reference| reference.kind == "imports" && reference.source == module.id)
+    {
+        let Some(targets) = import_edges.get(&(reference.line, reference.expression.clone()))
+        else {
+            continue;
+        };
+        if targets.unknown || (targets.module && targets.non_module) {
+            return None;
+        }
+        let import_module = reference.module.as_deref()?;
+        let alias = reference.alias.as_deref().unwrap_or(&reference.expression);
+        imports.imported_names.insert(alias.to_owned());
+        let is_typescript_namespace_import =
+            reference.expression == "*" && alias != "*" && targets.module && !targets.non_module;
+        let is_python_module_import = module.language == crate::models::tags::LanguageId::Python
+            && targets.module
+            && !targets.non_module;
+        if is_typescript_namespace_import || is_python_module_import {
+            imports.qualified_aliases.insert(alias.to_owned());
+        }
+        imports.imported_modules.insert(import_module.to_owned());
+        matched_import_edges.insert((reference.line, reference.expression.clone()));
+    }
+    (matched_import_edges.len() == import_edges.len()).then_some(imports)
+}
+
+fn has_exported_provider_contract(
+    typed: &TypedFacts,
+    module: &crate::models::Node,
+    exports: &[Value],
+    imports: &ProviderImports,
+) -> bool {
+    let contracts = linker::model::contracts::Contracts::new_typed(typed);
+    for node in typed
+        .facts
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind.as_str(), "function" | "method"))
+    {
+        let exported = if module.language == crate::models::tags::LanguageId::Python {
+            !node.name.starts_with('_')
+        } else {
+            exports.iter().any(|export| {
+                export["local"].as_str() == Some(node.name.as_str())
+                    || export["name"].as_str() == Some(node.name.as_str())
+            })
+        };
+        if !exported {
+            continue;
+        }
+        let details = contracts.details(node, None);
+        let return_contract = &details["value_flow"]["return_contract"];
+        if return_contract.is_null()
+            || contract_mentions_import(
+                return_contract,
+                &imports.imported_names,
+                &imports.qualified_aliases,
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn module_exposes_provider_contract(
     session: &PipelineDbSession,
     owner: &str,
@@ -477,54 +603,18 @@ pub(super) fn module_exposes_provider_contract(
         delta_queries::load_import_edges_for_owner_pair(session, owner, upstream)?
     {
         let targets = import_edges.entry((line, expression)).or_default();
-        if target_kind == "module" {
-            targets.module = true;
-        } else if target_kind == "unknown" || target_kind.is_empty() {
-            targets.unknown = true;
-        } else {
-            targets.non_module = true;
+        match target_kind.as_str() {
+            "module" => targets.module = true,
+            "unknown" | "" => targets.unknown = true,
+            _ => targets.non_module = true,
         }
     }
     if import_edges.is_empty() {
         return Ok(true);
     }
-    let mut imported_names = BTreeSet::new();
-    let mut qualified_aliases = BTreeSet::new();
-    let mut imported_modules = BTreeSet::new();
-    let mut matched_import_edges = BTreeSet::new();
-    for reference in typed
-        .facts
-        .references
-        .iter()
-        .filter(|reference| reference.kind == "imports" && reference.source == module.id)
-    {
-        let Some(targets) = import_edges.get(&(reference.line, reference.expression.clone()))
-        else {
-            continue;
-        };
-        if targets.unknown || (targets.module && targets.non_module) {
-            return Ok(true);
-        }
-        let Some(import_module) = reference.module.as_deref() else {
-            return Ok(true);
-        };
-        let alias = reference.alias.as_deref().unwrap_or(&reference.expression);
-        imported_names.insert(alias.to_owned());
-        let is_typescript_namespace_import =
-            reference.expression == "*" && alias != "*" && targets.module && !targets.non_module;
-        let is_python_module_import = module.language == crate::models::tags::LanguageId::Python
-            && targets.module
-            && !targets.non_module;
-        if is_typescript_namespace_import || is_python_module_import {
-            qualified_aliases.insert(alias.to_owned());
-        }
-        imported_modules.insert(import_module.to_owned());
-        matched_import_edges.insert((reference.line, reference.expression.clone()));
-    }
-    if matched_import_edges.len() != import_edges.len() {
+    let Some(imports) = collect_provider_imports(typed, module, &import_edges) else {
         return Ok(true);
-    }
-
+    };
     let Some(exports) = module
         .detail_get(NodeDetailKey::EXPORTS)
         .and_then(Value::as_array)
@@ -534,41 +624,16 @@ pub(super) fn module_exposes_provider_contract(
     let explicit_reexport = exports.iter().any(|export| {
         let export_module = export["module"].as_str();
         let local = export["local"].as_str();
-        export_module.is_some_and(|source| imported_modules.contains(source))
+        export_module.is_some_and(|source| imports.imported_modules.contains(source))
             || (export_module.is_none()
-                && local.is_some_and(|local| imported_names.contains(local)))
+                && local.is_some_and(|local| imports.imported_names.contains(local)))
     });
     if explicit_reexport {
         return Ok(true);
     }
-
-    let contracts = linker::model::contracts::Contracts::new_typed(typed);
-    for node in typed
-        .facts
-        .nodes
-        .iter()
-        .filter(|node| matches!(node.kind.as_str(), "function" | "method"))
-    {
-        let exported = if module.language == crate::models::tags::LanguageId::Python {
-            !node.name.starts_with('_')
-        } else {
-            exports.iter().any(|export| {
-                export["local"].as_str() == Some(node.name.as_str())
-                    || export["name"].as_str() == Some(node.name.as_str())
-            })
-        };
-        if !exported {
-            continue;
-        }
-        let details = contracts.details(node, None);
-        let return_contract = &details["value_flow"]["return_contract"];
-        if return_contract.is_null()
-            || contract_mentions_import(return_contract, &imported_names, &qualified_aliases)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(has_exported_provider_contract(
+        typed, module, exports, &imports,
+    ))
 }
 
 pub(super) fn resolution_identity_changed_facts(

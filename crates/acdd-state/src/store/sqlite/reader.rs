@@ -335,28 +335,37 @@ pub(crate) fn load_swarm_runtime_state_with_version(
         for item in rows {
             let (node_id, inputs_raw, event_raw, sup_count) = item
                 .map_err(|err| map_sql_err(err, "read load_swarm_runtime_state(swarm_inputs)"))?;
-            if node_id.is_empty() {
-                out.run_inputs = inputs_raw
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok());
-                out.run_event = event_raw
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str(s).ok());
-            } else {
-                if let Some(raw) = inputs_raw {
-                    if let Ok(val) = serde_json::from_str(&raw) {
-                        out.node_inputs.insert(node_id.clone(), val);
-                    }
-                }
-                if sup_count > 0 {
-                    if let Ok(c) = u32::try_from(sup_count) {
-                        out.supervisor_interventions.insert(node_id, c);
-                    }
-                }
-            }
+            apply_swarm_input_row(&mut out, node_id, inputs_raw, event_raw, sup_count);
         }
         Ok(out)
     })
+}
+
+fn apply_swarm_input_row(
+    out: &mut crate::store::traits::SwarmRuntimeState,
+    node_id: String,
+    inputs_raw: Option<String>,
+    event_raw: Option<String>,
+    sup_count: i64,
+) {
+    if node_id.is_empty() {
+        out.run_inputs = inputs_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok());
+        out.run_event = event_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok());
+        return;
+    }
+    if let Some(val) = inputs_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+    {
+        out.node_inputs.insert(node_id.clone(), val);
+    }
+    if let Some(c) = u32::try_from(sup_count).ok().filter(|&c| c > 0) {
+        out.supervisor_interventions.insert(node_id, c);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

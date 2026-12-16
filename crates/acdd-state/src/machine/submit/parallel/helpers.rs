@@ -156,6 +156,75 @@ pub(crate) fn activate_node_and_parallel_children<'a>(
     true
 }
 
+fn resolve_next_pass_node<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    node_patches: &[NodeStatusPatch],
+    cur_node: &'a GateNodeRecord,
+    cur_pass: Option<&str>,
+) -> Result<Option<&'a GateNodeRecord>, AcddError> {
+    if let Some(pid) = cur_pass {
+        let Some(next) = resolve_relative_gate_target(snapshot, cur_node, pid) else {
+            let msg = format!(
+                "pass target '{pid}' not found in container of '{}'",
+                cur_node.node_id
+            );
+            return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg));
+        };
+        return Ok(Some(next));
+    }
+    Ok(find_next_linear_sibling(
+        snapshot,
+        profile,
+        node_patches,
+        cur_node,
+    ))
+}
+
+fn prepare_backward_pass_jump<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    next_node: &'a GateNodeRecord,
+    cur_node: &GateNodeRecord,
+    eff: Option<NodeStatus>,
+    skip: bool,
+    watch_ids: &mut Vec<&'a str>,
+    plan: &mut TransitionPlan,
+) -> bool {
+    if eff == Some(NodeStatus::Cancelled) {
+        return false;
+    }
+    if skip {
+        return true;
+    }
+    reset_subtree(
+        snapshot,
+        next_node,
+        NodeStatus::Pending,
+        true,
+        None,
+        watch_ids,
+        plan,
+    );
+    for mid in &snapshot.nodes {
+        if mid.parent_id == next_node.parent_id
+            && mid.seq_order > next_node.seq_order
+            && mid.seq_order < cur_node.seq_order
+            && mid.node_id != cur_node.node_id
+        {
+            reset_subtree(
+                snapshot,
+                mid,
+                NodeStatus::Pending,
+                true,
+                None,
+                watch_ids,
+                plan,
+            );
+        }
+    }
+    true
+}
+
 pub(crate) fn activate_pass_chain<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -168,20 +237,14 @@ pub(crate) fn activate_pass_chain<'a>(
     let mut cur_pass: Option<String> = initial_pass.map(str::to_owned);
     let mut seen: BTreeSet<&str> = BTreeSet::from([start_node.node_id.as_str()]);
     loop {
-        let next_node = if let Some(pid) = cur_pass.as_deref() {
-            let Some(next) = resolve_relative_gate_target(snapshot, cur_node, pid) else {
-                let msg = format!(
-                    "pass target '{pid}' not found in container of '{}'",
-                    cur_node.node_id
-                );
-                return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg));
-            };
-            next
-        } else if let Some(n) =
-            find_next_linear_sibling(snapshot, profile, &plan.node_patches, cur_node)
-        {
-            n
-        } else {
+        let Some(next_node) = resolve_next_pass_node(
+            snapshot,
+            profile,
+            &plan.node_patches,
+            cur_node,
+            cur_pass.as_deref(),
+        )?
+        else {
             let tail = (cur_node.node_id != start_node.node_id).then_some(cur_node);
             return Ok(PassChainOutcome::Exhausted(tail));
         };
@@ -191,40 +254,12 @@ pub(crate) fn activate_pass_chain<'a>(
         let eff = effective_node_status(snapshot, &plan.node_patches, &next_node.node_id);
         let skip = is_precompleted_skip(snapshot, &plan.node_patches, next_node);
         let backward = next_node.seq_order <= cur_node.seq_order;
-        if backward {
-            if eff == Some(NodeStatus::Cancelled) {
-                return Ok(PassChainOutcome::Exhausted(None));
-            }
-            if !skip {
-                reset_subtree(
-                    snapshot,
-                    next_node,
-                    NodeStatus::Pending,
-                    true,
-                    None,
-                    watch_ids,
-                    plan,
-                );
-                for mid in &snapshot.nodes {
-                    if mid.parent_id == next_node.parent_id
-                        && mid.seq_order > next_node.seq_order
-                        && mid.seq_order < cur_node.seq_order
-                        && mid.node_id != cur_node.node_id
-                    {
-                        reset_subtree(
-                            snapshot,
-                            mid,
-                            NodeStatus::Pending,
-                            true,
-                            None,
-                            watch_ids,
-                            plan,
-                        );
-                    }
-                }
-            }
-        }
-        if !backward && !skip && !matches!(eff, Some(NodeStatus::Pending | NodeStatus::Stale)) {
+        let can_advance = if backward {
+            prepare_backward_pass_jump(snapshot, next_node, cur_node, eff, skip, watch_ids, plan)
+        } else {
+            skip || matches!(eff, Some(NodeStatus::Pending | NodeStatus::Stale))
+        };
+        if !can_advance {
             return Ok(PassChainOutcome::Exhausted(None));
         }
         if !skip

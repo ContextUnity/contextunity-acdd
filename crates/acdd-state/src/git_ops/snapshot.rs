@@ -269,17 +269,44 @@ fn current_scope_tree_in(
     path_policy: &WorkspacePathPolicy,
     object_dir: Option<(&Path, &Path)>,
 ) -> Result<TreeOid, AcddError> {
+    let candidates = collect_scope_candidates(worktree, scope, path_policy)?;
+    let mut existing_paths = Vec::new();
+    for (norm, index_mode) in candidates {
+        if !path_policy.is_candidate_included(&norm)
+            || scope.is_some_and(|s| !path_policy.is_scope_admitted(&norm, s))
+        {
+            continue;
+        }
+        guard_candidate_path(worktree, &norm, index_mode.as_deref(), path_policy)?;
+        if fs::symlink_metadata(worktree.join(&norm)).is_ok_and(|meta| !meta.is_dir()) {
+            existing_paths.push(norm);
+        }
+    }
+
+    let (mut temp_index, _dir) = TemporaryGitIndex::create_temp(worktree)?;
+    if let Some((o, a)) = object_dir {
+        temp_index = temp_index.with_object_dir(o, a);
+    }
+    temp_index.read_tree("--empty")?;
+    temp_index.update_paths(&["add", "-f", "--"], &existing_paths)?;
+    temp_index.write_tree()
+}
+
+fn collect_scope_candidates(
+    worktree: &Path,
+    scope: Option<&[String]>,
+    path_policy: &WorkspacePathPolicy,
+) -> Result<BTreeMap<String, Option<String>>, AcddError> {
     let staged = list_stage_entries(worktree, None)?;
     let untracked = list_untracked_entries(worktree)?;
 
-    let mut candidates: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for (path, (mode, _oid)) in staged {
-        candidates.insert(path, Some(mode));
-    }
+    let mut candidates: BTreeMap<String, Option<String>> = staged
+        .into_iter()
+        .map(|(path, (mode, _oid))| (path, Some(mode)))
+        .collect();
     for raw in untracked {
         let is_dir_entry = raw.ends_with('/');
-        let trimmed = raw.trim_end_matches('/');
-        let Some(norm) = normalize_rel_path(trimmed) else {
+        let Some(norm) = normalize_rel_path(raw.trim_end_matches('/')) else {
             continue;
         };
         if is_dir_entry && worktree.join(&norm).join(".git").exists() {
@@ -300,32 +327,7 @@ fn current_scope_tree_in(
     if let Some(scope_patterns) = scope {
         collect_literal_scope_paths(worktree, scope_patterns, &mut candidates);
     }
-
-    let mut existing_paths = Vec::new();
-    for (norm, index_mode) in candidates {
-        if !path_policy.is_candidate_included(&norm) {
-            continue;
-        }
-        if let Some(scope_patterns) = scope {
-            if !path_policy.is_scope_admitted(&norm, scope_patterns) {
-                continue;
-            }
-        }
-        guard_candidate_path(worktree, &norm, index_mode.as_deref(), path_policy)?;
-        if let Ok(meta) = fs::symlink_metadata(worktree.join(&norm)) {
-            if !meta.is_dir() {
-                existing_paths.push(norm);
-            }
-        }
-    }
-
-    let (mut temp_index, _dir) = TemporaryGitIndex::create_temp(worktree)?;
-    if let Some((o, a)) = object_dir {
-        temp_index = temp_index.with_object_dir(o, a);
-    }
-    temp_index.read_tree("--empty")?;
-    temp_index.update_paths(&["add", "-f", "--"], &existing_paths)?;
-    temp_index.write_tree()
+    Ok(candidates)
 }
 
 /// Format a single path for `GIT_ALTERNATE_OBJECT_DIRECTORIES` per `git(1)` quoting rules.
@@ -390,93 +392,16 @@ pub fn preview_scope_tree(
     let obj_dir = temp_dir.path().join("objects");
     fs::create_dir_all(&obj_dir).map_err(|e| snapshot_path_error(obj_dir.display(), e))?;
     let (tree, baseline) = if let Some(base) = pending_base {
-        let oid = run_git_stdout(
+        let (tree, commit) = preview_pending_base_tree(
             git_cwd,
-            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
-            None,
-            ErrorCode::ExternalGitDrift,
+            real_objects,
+            copy_src,
+            spec_path,
+            base,
+            path_policy,
+            temp_dir.path(),
         )?;
-        let commit = CommitOid::new(oid)?;
-        let idx = TemporaryGitIndex::new(git_cwd, temp_dir.path().join("index"))
-            .with_object_dir(&obj_dir, real_objects);
-        let tree_ref = format!("{}^{{tree}}", commit.as_str());
-        idx.read_tree(&tree_ref)?;
-        let tree_list = idx.git_checked(&["ls-tree", "-r", "-l", "-z", &tree_ref], None)?;
-        let spec_copy = match spec_path
-            .and_then(normalize_rel_path)
-            .filter(|n| path_policy.is_candidate_included(n))
-        {
-            Some(n) => match fs::symlink_metadata(copy_src.join(&n)) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    return Err(AcddError::new(
-                        ErrorCode::ExternalGitDrift,
-                        format!("refusing to copy symlink '{n}' into managed worktree"),
-                    ))
-                }
-                Ok(m) if m.is_file() => Some(n),
-                Ok(_) => None,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(snapshot_path_error(&n, e)),
-            },
-            None => None,
-        };
-        let mut excl = Vec::new();
-        let mut sniff_blobs = Vec::new();
-        for rec in tree_list
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|r| !r.is_empty())
-        {
-            let Some(tab) = rec.iter().position(|&b| b == b'\t') else {
-                continue;
-            };
-            let mut parts = std::str::from_utf8(&rec[..tab])
-                .unwrap_or("")
-                .split_whitespace();
-            let (Some(mode), Some(_kind), Some(oid), Some(size_s)) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            let raw = &rec[tab + 1..];
-            match std::str::from_utf8(raw).ok().and_then(normalize_rel_path) {
-                Some(n) if path_policy.is_candidate_included(&n) => {
-                    if mode == "160000" {
-                        return Err(candidate_drift(&n, "submodule gitlink is not permitted"));
-                    }
-                    if mode.starts_with("100") && spec_copy.as_deref() != Some(n.as_str()) {
-                        let size = size_s.parse::<u64>().unwrap_or(0);
-                        check_blob_size(&n, size, path_policy)?;
-                        if size > 0 && !path_policy.is_binary_extension_allowed(&n) {
-                            sniff_blobs.push((oid.to_owned(), n));
-                        }
-                    }
-                }
-                _ => {
-                    excl.extend_from_slice(b":(literal)");
-                    excl.extend_from_slice(raw);
-                    excl.push(0);
-                }
-            }
-        }
-        sniff_pending_base_binaries(&idx, &sniff_blobs)?;
-        if !excl.is_empty() {
-            let rm_args = [
-                "rm",
-                "--cached",
-                "--quiet",
-                "--ignore-unmatch",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ];
-            idx.git_checked(&rm_args, Some(&excl))?;
-        }
-        if let Some(norm) = spec_copy {
-            guard_candidate_path(copy_src, &norm, None, path_policy)?;
-            let wt_arg = format!("--work-tree={}", copy_src.display());
-            idx.update_paths(&[&wt_arg, "add", "-f", "--"], &[norm])?;
-        }
-        (idx.write_tree()?, Some(commit))
+        (tree, Some(commit))
     } else {
         (
             current_scope_tree_in(git_cwd, None, path_policy, Some((&obj_dir, real_objects)))?,
@@ -484,6 +409,111 @@ pub fn preview_scope_tree(
         )
     };
     Ok((tree, baseline, temp_dir))
+}
+
+fn resolve_spec_copy_path(
+    copy_src: &Path,
+    spec_path: Option<&str>,
+    path_policy: &WorkspacePathPolicy,
+) -> Result<Option<String>, AcddError> {
+    let Some(n) = spec_path
+        .and_then(normalize_rel_path)
+        .filter(|n| path_policy.is_candidate_included(n))
+    else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(copy_src.join(&n)) {
+        Ok(m) if m.file_type().is_symlink() => Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!("refusing to copy symlink '{n}' into managed worktree"),
+        )),
+        Ok(m) if m.is_file() => Ok(Some(n)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(snapshot_path_error(&n, e)),
+    }
+}
+
+fn parse_ls_tree_record(rec: &[u8]) -> Option<(&str, &str, &str, &[u8])> {
+    let tab = rec.iter().position(|&b| b == b'\t')?;
+    let mut parts = std::str::from_utf8(&rec[..tab]).ok()?.split_whitespace();
+    let (mode, _kind, oid, size_s) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    Some((mode, oid, size_s, &rec[tab + 1..]))
+}
+
+fn preview_pending_base_tree(
+    git_cwd: &Path,
+    real_objects: &Path,
+    copy_src: &Path,
+    spec_path: Option<&str>,
+    base: &str,
+    path_policy: &WorkspacePathPolicy,
+    temp_root: &Path,
+) -> Result<(TreeOid, CommitOid), AcddError> {
+    let oid = run_git_stdout(
+        git_cwd,
+        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    let commit = CommitOid::new(oid)?;
+    let obj_dir = temp_root.join("objects");
+    let idx = TemporaryGitIndex::new(git_cwd, temp_root.join("index"))
+        .with_object_dir(&obj_dir, real_objects);
+    let tree_ref = format!("{}^{{tree}}", commit.as_str());
+    idx.read_tree(&tree_ref)?;
+    let tree_list = idx.git_checked(&["ls-tree", "-r", "-l", "-z", &tree_ref], None)?;
+    let spec_copy = resolve_spec_copy_path(copy_src, spec_path, path_policy)?;
+    let mut excl = Vec::new();
+    let mut sniff_blobs = Vec::new();
+    for rec in tree_list
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+    {
+        let Some((mode, oid, size_s, raw)) = parse_ls_tree_record(rec) else {
+            continue;
+        };
+        let Some(n) = std::str::from_utf8(raw)
+            .ok()
+            .and_then(normalize_rel_path)
+            .filter(|n| path_policy.is_candidate_included(n))
+        else {
+            excl.extend_from_slice(b":(literal)");
+            excl.extend_from_slice(raw);
+            excl.push(0);
+            continue;
+        };
+        if mode == "160000" {
+            return Err(candidate_drift(&n, "submodule gitlink is not permitted"));
+        }
+        if !mode.starts_with("100") || spec_copy.as_deref() == Some(n.as_str()) {
+            continue;
+        }
+        let size = size_s.parse::<u64>().unwrap_or(0);
+        check_blob_size(&n, size, path_policy)?;
+        if size > 0 && !path_policy.is_binary_extension_allowed(&n) {
+            sniff_blobs.push((oid.to_owned(), n));
+        }
+    }
+    sniff_pending_base_binaries(&idx, &sniff_blobs)?;
+    if !excl.is_empty() {
+        let rm_args = [
+            "rm",
+            "--cached",
+            "--quiet",
+            "--ignore-unmatch",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
+        idx.git_checked(&rm_args, Some(&excl))?;
+    }
+    if let Some(norm) = spec_copy {
+        guard_candidate_path(copy_src, &norm, None, path_policy)?;
+        let wt_arg = format!("--work-tree={}", copy_src.display());
+        idx.update_paths(&[&wt_arg, "add", "-f", "--"], &[norm])?;
+    }
+    Ok((idx.write_tree()?, commit))
 }
 
 pub(crate) fn snapshot_prefix(run: &RunId, task: Option<&TaskRef>) -> String {
@@ -642,10 +672,7 @@ pub(crate) fn restore_task_snapshot(
     let diff = run_git_checked(worktree, &args, None, None, code)?;
     let (index, backup_dir) = TemporaryGitIndex::create_temp(worktree)?;
     index.read_tree(&tree)?;
-    let mut writes = Vec::new();
-    let mut removals = Vec::new();
-    let mut originals = Vec::new();
-    let mut absent_dirs = BTreeSet::new();
+    let mut plan = SnapshotRestorePlan::default();
     let mut records = diff
         .stdout
         .split(|b| *b == 0)
@@ -655,62 +682,17 @@ pub(crate) fn restore_task_snapshot(
             .next()
             .and_then(|p| std::str::from_utf8(p).ok())
             .ok_or_else(|| AcddError::new(code, "snapshot path must be UTF-8"))?;
-        if normalize_rel_path(raw).as_deref() != Some(raw) {
-            return Err(AcddError::new(
-                code,
-                format!("snapshot path '{raw}' is not normalized"),
-            ));
-        }
-        if !policy.is_candidate_included(raw)
-            || is_under_dir_case_insensitive(raw, ".acdd")
-            || scope.is_some_and(|scope| !policy.is_scope_admitted(raw, scope))
-        {
-            continue;
-        }
-        let path =
-            checked_child(worktree, Path::new(raw)).map_err(|err| snapshot_path_error(raw, err))?;
-        guard_candidate_path(worktree, raw, None, policy)?;
-        let dest_meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => Some(meta),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => return Err(snapshot_path_error(raw, err)),
-        };
-        if dest_meta.as_ref().is_some_and(|m| !m.is_file()) {
-            return Err(AcddError::new(
-                code,
-                format!("snapshot destination '{raw}' is not a regular file"),
-            ));
-        }
-        match header.split(|b| *b == b' ').nth(1) {
-            Some(b"000000") if dest_meta.is_some() => removals.push(raw.to_owned()),
-            Some(b"000000") => continue,
-            Some(b"100644" | b"100755") => {
-                writes.extend_from_slice(raw.as_bytes());
-                writes.push(0);
-            }
-            _ => {
-                return Err(AcddError::new(
-                    code,
-                    format!("snapshot entry '{raw}' is not a regular file"),
-                ))
-            }
-        }
-        let backup = if dest_meta.is_some() {
-            let backup = backup_dir.path().join(originals.len().to_string());
-            fs::copy(&path, &backup).map_err(|err| snapshot_path_error(raw, err))?;
-            Some(backup)
-        } else {
-            absent_dirs.extend(
-                path.ancestors()
-                    .skip(1)
-                    .take_while(|p| !p.exists())
-                    .map(Path::to_path_buf),
-            );
-            None
-        };
-        originals.push((raw, backup));
+        stage_snapshot_restore_entry(
+            worktree,
+            scope,
+            policy,
+            backup_dir.path(),
+            header,
+            raw,
+            &mut plan,
+        )?;
     }
-    let result = if writes.is_empty() {
+    let result = if plan.writes.is_empty() {
         Ok(())
     } else {
         let args = ["checkout-index", "--force", "-z", "--stdin"];
@@ -718,34 +700,118 @@ pub(crate) fn restore_task_snapshot(
             worktree,
             &args,
             Some(&index.index_path),
-            Some(&writes),
+            Some(&plan.writes),
             code,
         )
         .map(|_| ())
     }
     .and_then(|()| {
-        removals
+        plan.removals
             .iter()
             .try_for_each(|rel| remove_confined_file(worktree, rel))
     });
     if let Err(mut error) = result {
-        for (raw, backup) in originals {
-            if let Err(err) = rollback_snapshot_path(worktree, raw, backup.as_deref()) {
-                error
-                    .message
-                    .push_str(&format!(". Rollback of '{raw}' failed: {err}"));
-            }
-        }
-        for dir in absent_dirs.iter().rev().filter(|dir| dir.exists()) {
-            if let Err(err) = fs::remove_dir(dir) {
-                error
-                    .message
-                    .push_str(&format!(". Rollback of '{}' failed: {err}", dir.display()));
-            }
-        }
+        rollback_snapshot_restore(worktree, plan.originals, &plan.absent_dirs, &mut error);
         return Err(error);
     }
     Ok(reference)
+}
+
+#[derive(Default)]
+struct SnapshotRestorePlan<'a> {
+    writes: Vec<u8>,
+    removals: Vec<String>,
+    originals: Vec<(&'a str, Option<PathBuf>)>,
+    absent_dirs: BTreeSet<PathBuf>,
+}
+
+fn stage_snapshot_restore_entry<'a>(
+    worktree: &Path,
+    scope: Option<&[String]>,
+    policy: &WorkspacePathPolicy,
+    backup_dir: &Path,
+    header: &[u8],
+    raw: &'a str,
+    plan: &mut SnapshotRestorePlan<'a>,
+) -> Result<(), AcddError> {
+    let code = ErrorCode::ExternalGitDrift;
+    if normalize_rel_path(raw).as_deref() != Some(raw) {
+        return Err(AcddError::new(
+            code,
+            format!("snapshot path '{raw}' is not normalized"),
+        ));
+    }
+    if !policy.is_candidate_included(raw)
+        || is_under_dir_case_insensitive(raw, ".acdd")
+        || scope.is_some_and(|scope| !policy.is_scope_admitted(raw, scope))
+    {
+        return Ok(());
+    }
+    let path =
+        checked_child(worktree, Path::new(raw)).map_err(|err| snapshot_path_error(raw, err))?;
+    guard_candidate_path(worktree, raw, None, policy)?;
+    let dest_meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => Some(meta),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(snapshot_path_error(raw, err)),
+    };
+    if dest_meta.as_ref().is_some_and(|m| !m.is_file()) {
+        return Err(AcddError::new(
+            code,
+            format!("snapshot destination '{raw}' is not a regular file"),
+        ));
+    }
+    match header.split(|b| *b == b' ').nth(1) {
+        Some(b"000000") if dest_meta.is_some() => plan.removals.push(raw.to_owned()),
+        Some(b"000000") => return Ok(()),
+        Some(b"100644" | b"100755") => {
+            plan.writes.extend_from_slice(raw.as_bytes());
+            plan.writes.push(0);
+        }
+        _ => {
+            return Err(AcddError::new(
+                code,
+                format!("snapshot entry '{raw}' is not a regular file"),
+            ))
+        }
+    }
+    let backup = if dest_meta.is_some() {
+        let backup = backup_dir.join(plan.originals.len().to_string());
+        fs::copy(&path, &backup).map_err(|err| snapshot_path_error(raw, err))?;
+        Some(backup)
+    } else {
+        plan.absent_dirs.extend(
+            path.ancestors()
+                .skip(1)
+                .take_while(|p| !p.exists())
+                .map(Path::to_path_buf),
+        );
+        None
+    };
+    plan.originals.push((raw, backup));
+    Ok(())
+}
+
+fn rollback_snapshot_restore(
+    worktree: &Path,
+    originals: Vec<(&str, Option<PathBuf>)>,
+    absent_dirs: &BTreeSet<PathBuf>,
+    error: &mut AcddError,
+) {
+    for (raw, backup) in originals {
+        if let Err(err) = rollback_snapshot_path(worktree, raw, backup.as_deref()) {
+            error
+                .message
+                .push_str(&format!(". Rollback of '{raw}' failed: {err}"));
+        }
+    }
+    for dir in absent_dirs.iter().rev().filter(|dir| dir.exists()) {
+        if let Err(err) = fs::remove_dir(dir) {
+            error
+                .message
+                .push_str(&format!(". Rollback of '{}' failed: {err}", dir.display()));
+        }
+    }
 }
 
 fn rollback_snapshot_path(worktree: &Path, raw: &str, backup: Option<&Path>) -> anyhow::Result<()> {

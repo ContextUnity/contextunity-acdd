@@ -156,6 +156,47 @@ pub(super) fn frame_unique_import<'f>(
     targets.iter().all(|t| t == first).then_some(first)
 }
 
+fn resolve_imported_prefix<'a>(
+    frames: &[RegistrationScopeFrame],
+    active: &'a [RegistrationScopeFrame],
+    head: &str,
+) -> Option<Option<&'a str>> {
+    for f in active.iter().rev() {
+        if f.has_local(head, NS_MOD) {
+            return None;
+        }
+        if f.imports.contains_key(head) {
+            let target = frame_unique_import(f, head)?;
+            if !target.starts_with("::") && scope_crate_shadowed(frames, target) {
+                return None;
+            }
+            return Some(Some(target));
+        }
+    }
+    Some(None)
+}
+
+fn wildcards_match_modules(
+    frames: &[RegistrationScopeFrame],
+    active: &[RegistrationScopeFrame],
+    mods: &[String],
+) -> bool {
+    let mut saw_wc = false;
+    for f in active.iter().rev().filter(|f| !f.wildcards.is_empty()) {
+        saw_wc = true;
+        let ok = f.wildcards.iter().all(|w| {
+            let (c, abs) = w
+                .strip_prefix("::")
+                .map_or((w.as_str(), false), |x| (x, true));
+            mods.iter().any(|m| m == c) && (abs || !scope_crate_shadowed(frames, c))
+        });
+        if !ok {
+            return false;
+        }
+    }
+    saw_wc
+}
+
 pub(super) fn resolve_scope_member<'b>(
     frames: &[RegistrationScopeFrame],
     raw: &str,
@@ -176,20 +217,7 @@ pub(super) fn resolve_scope_member<'b>(
     }
     let active = scope_active(frames);
     if let Some((head, rest)) = s.split_once("::") {
-        let mut base = None;
-        for f in active.iter().rev() {
-            if f.has_local(head, NS_MOD) {
-                return None;
-            }
-            if f.imports.contains_key(head) {
-                let target = frame_unique_import(f, head)?;
-                if !target.starts_with("::") && scope_crate_shadowed(frames, target) {
-                    return None;
-                }
-                base = Some(target);
-                break;
-            }
-        }
+        let base = resolve_imported_prefix(frames, active, head)?;
         let exp = base.map_or_else(|| s.to_owned(), |b| format!("{b}::{rest}"));
         return match_path(&exp);
     }
@@ -202,20 +230,9 @@ pub(super) fn resolve_scope_member<'b>(
             return match_path(frame_unique_import(f, s)?);
         }
     }
-    let mut saw_wc = false;
-    for f in active.iter().rev().filter(|f| !f.wildcards.is_empty()) {
-        saw_wc = true;
-        let ok = f.wildcards.iter().all(|w| {
-            let (c, abs) = w
-                .strip_prefix("::")
-                .map_or((w.as_str(), false), |x| (x, true));
-            mods.iter().any(|m| m == c) && (abs || !scope_crate_shadowed(frames, c))
-        });
-        if !ok {
-            return None;
-        }
-    }
-    saw_wc.then(|| allowed(s)).flatten()
+    wildcards_match_modules(frames, active, mods)
+        .then(|| allowed(s))
+        .flatten()
 }
 
 impl<'a> FileAnalyzer<'a> {

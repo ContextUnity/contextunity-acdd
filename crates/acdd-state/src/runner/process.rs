@@ -502,35 +502,16 @@ fn drain_pipe_events(
             timed_out = true;
             break;
         };
-        match rx.recv_timeout(remaining.min(Duration::from_millis(5))) {
-            Ok(PipeEvent::Data(kind, bytes)) => {
-                let acc = match kind {
-                    StreamKind::Stdout => &mut stdout_acc,
-                    StreamKind::Stderr => &mut stderr_acc,
-                };
-                acc.push_chunk(&bytes, &mut |line| {
-                    if callback_err.is_none() {
-                        if let Err(err) = on_line(kind, line) {
-                            callback_err = Some(err);
-                        }
-                    }
-                });
-                if callback_err.is_some() {
-                    break;
-                }
-            }
-            Ok(PipeEvent::End(res)) => {
-                if let Err(err) = res {
-                    callback_err = Some(AcddError::new(
-                        ErrorCode::GateVerificationFailed,
-                        format!("pipe read failed: {err}"),
-                    ));
-                    break;
-                }
-                ended_streams += 1;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        let event = rx.recv_timeout(remaining.min(Duration::from_millis(5)));
+        if !handle_pipe_event(
+            event,
+            &mut stdout_acc,
+            &mut stderr_acc,
+            &mut ended_streams,
+            &mut callback_err,
+            on_line,
+        ) {
+            break;
         }
     }
 
@@ -549,6 +530,44 @@ fn drain_pipe_events(
         );
     }
     (timed_out, callback_err)
+}
+
+#[cfg(unix)]
+fn handle_pipe_event(
+    event: Result<PipeEvent, mpsc::RecvTimeoutError>,
+    stdout_acc: &mut LineAccumulator,
+    stderr_acc: &mut LineAccumulator,
+    ended_streams: &mut u8,
+    callback_err: &mut Option<AcddError>,
+    on_line: &mut dyn FnMut(StreamKind, &str) -> Result<(), AcddError>,
+) -> bool {
+    match event {
+        Ok(PipeEvent::Data(kind, bytes)) => {
+            let acc = match kind {
+                StreamKind::Stdout => stdout_acc,
+                StreamKind::Stderr => stderr_acc,
+            };
+            acc.push_chunk(&bytes, &mut |line| {
+                if callback_err.is_none() {
+                    *callback_err = on_line(kind, line).err();
+                }
+            });
+            callback_err.is_none()
+        }
+        Ok(PipeEvent::End(Err(err))) => {
+            *callback_err = Some(AcddError::new(
+                ErrorCode::GateVerificationFailed,
+                format!("pipe read failed: {err}"),
+            ));
+            false
+        }
+        Ok(PipeEvent::End(Ok(()))) => {
+            *ended_streams += 1;
+            true
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => true,
+        Err(mpsc::RecvTimeoutError::Disconnected) => false,
+    }
 }
 
 #[cfg(unix)]

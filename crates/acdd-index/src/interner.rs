@@ -292,6 +292,36 @@ impl<'a> LinkerInterner<'a> {
         self.id_to_symbol.is_empty() && self.id_to_path.is_empty()
     }
 
+    fn intern_node_detail_symbols(&mut self, node: &'a Node, include_semantic_facts: bool) {
+        if include_semantic_facts {
+            for fact in node
+                .detail_entry(NodeDetailKey::SEMANTIC_FACTS)
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(expression) = fact["expression"].as_str() {
+                    self.intern_symbol(expression);
+                }
+                if let Some(owner) = fact["occurrence"]["owner_id"].as_str() {
+                    self.intern_symbol(owner);
+                }
+            }
+        }
+        for export in node
+            .detail_entry(NodeDetailKey::EXPORTS)
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for key in ["name", "local", "module"] {
+                if let Some(value) = export.get(key).and_then(serde_json::Value::as_str) {
+                    self.intern_symbol(value);
+                }
+            }
+        }
+    }
+
     fn intern_file_node_symbols(
         &mut self,
         file_path: &'a str,
@@ -326,33 +356,9 @@ impl<'a> LinkerInterner<'a> {
             for name in node.binding_names().chain(node.rebinding_names()) {
                 self.intern_symbol(name);
             }
-            if !facts.semantic.is_complete() && facts.semantic.state(index).is_none() {
-                for fact in node
-                    .detail_entry(NodeDetailKey::SEMANTIC_FACTS)
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(expression) = fact["expression"].as_str() {
-                        self.intern_symbol(expression);
-                    }
-                    if let Some(owner) = fact["occurrence"]["owner_id"].as_str() {
-                        self.intern_symbol(owner);
-                    }
-                }
-            }
-            for export in node
-                .detail_entry(NodeDetailKey::EXPORTS)
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                for key in ["name", "local", "module"] {
-                    if let Some(value) = export.get(key).and_then(serde_json::Value::as_str) {
-                        self.intern_symbol(value);
-                    }
-                }
-            }
+            let include_semantic =
+                !facts.semantic.is_complete() && facts.semantic.state(index).is_none();
+            self.intern_node_detail_symbols(node, include_semantic);
         }
     }
 

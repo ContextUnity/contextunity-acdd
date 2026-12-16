@@ -156,6 +156,25 @@ fn parse_package_json(content: &str, parsed: &mut ParsedManifest) {
     parsed.extend_dependencies(dependencies);
 }
 
+fn collect_lock_dependencies_tree(
+    entries: &serde_json::Map<String, serde_json::Value>,
+    deps: &mut Vec<String>,
+) {
+    let mut pending: Vec<&serde_json::Value> = entries.values().collect();
+    while let Some(entry) = pending.pop() {
+        if is_local_json_entry(entry) {
+            continue;
+        }
+        collect_json_sections(entry, &LOCK_DEPENDENCY_SECTIONS, deps);
+        if let Some(nested) = entry
+            .get("dependencies")
+            .and_then(serde_json::Value::as_object)
+        {
+            pending.extend(nested.values());
+        }
+    }
+}
+
 fn parse_package_lock(content: &str) -> Vec<String> {
     let Ok(lock) = serde_json::from_str::<serde_json::Value>(content) else {
         return Vec::new();
@@ -166,29 +185,18 @@ fn parse_package_lock(content: &str) -> Vec<String> {
         .get("dependencies")
         .and_then(serde_json::Value::as_object)
     {
-        let mut pending: Vec<&serde_json::Value> = entries.values().collect();
-        while let Some(entry) = pending.pop() {
-            if is_local_json_entry(entry) {
-                continue;
-            }
-            collect_json_sections(entry, &LOCK_DEPENDENCY_SECTIONS, &mut deps);
-            if let Some(nested) = entry
-                .get("dependencies")
-                .and_then(serde_json::Value::as_object)
-            {
-                pending.extend(nested.values());
-            }
-        }
+        collect_lock_dependencies_tree(entries, &mut deps);
     }
     if let Some(packages) = lock.get("packages").and_then(serde_json::Value::as_object) {
         for (path, package) in packages {
             if is_local_json_entry(package) {
                 continue;
             }
-            if let Some((_, name)) = path.rsplit_once("node_modules/") {
-                if !name.is_empty() {
-                    deps.push(name.to_owned());
-                }
+            if let Some((_, name)) = path
+                .rsplit_once("node_modules/")
+                .filter(|(_, n)| !n.is_empty())
+            {
+                deps.push(name.to_owned());
             }
             collect_json_sections(package, &LOCK_DEPENDENCY_SECTIONS, &mut deps);
         }

@@ -429,6 +429,169 @@ impl StaticPath {
     }
 }
 
+fn static_identifier_path(
+    node: Node<'_>,
+    root: Node<'_>,
+    local_function: Option<Node<'_>>,
+    source: &str,
+    owner: &str,
+    depth: usize,
+) -> Option<StaticPath> {
+    let name = text(node, source);
+    if name == "__file__" {
+        return (binding_count(root, source, "__file__") == 0
+            && unshadowed_in_function(local_function, source, "__file__"))
+        .then(|| StaticPath::Text(owner.to_owned()));
+    }
+    if binding_count(root, source, name) != 1
+        || !unshadowed_in_function(local_function, source, name)
+    {
+        return None;
+    }
+    let mut cursor = root.walk();
+    let found = root
+        .named_children(&mut cursor)
+        .map(statement)
+        .find(|item| {
+            item.kind() == "assignment"
+                && item
+                    .child_by_field_name("left")
+                    .is_some_and(|left| left.kind() == "identifier" && text(left, source) == name)
+        })
+        .and_then(|assignment| assignment.child_by_field_name("right"))
+        .filter(|value| value.end_byte() < node.start_byte())
+        .and_then(|value| static_path(value, root, local_function, source, owner, depth - 1));
+    found
+}
+
+fn static_parents_subscript_path(
+    node: Node<'_>,
+    root: Node<'_>,
+    local_function: Option<Node<'_>>,
+    source: &str,
+    owner: &str,
+    depth: usize,
+) -> Option<StaticPath> {
+    let collection = node.child_by_field_name("value")?;
+    if collection.kind() != "attribute" || field(collection, source, "attribute") != Some("parents")
+    {
+        return None;
+    }
+    let index = node.child_by_field_name("subscript")?;
+    if index.kind() != "integer" {
+        return None;
+    }
+    let hops = text(index, source).parse::<usize>().ok()?.checked_add(1)?;
+    if hops > 16 {
+        return None;
+    }
+    let object = collection.child_by_field_name("object")?;
+    let path = static_path(object, root, local_function, source, owner, depth - 1)?.path()?;
+    let mut parent = Path::new(&path);
+    for _ in 0..hops {
+        parent = parent.parent()?;
+    }
+    Some(StaticPath::Path(parent.to_string_lossy().into_owned()))
+}
+
+fn static_join_path(
+    node: Node<'_>,
+    root: Node<'_>,
+    local_function: Option<Node<'_>>,
+    source: &str,
+    owner: &str,
+    depth: usize,
+) -> Option<StaticPath> {
+    let left = static_path(
+        node.child_by_field_name("left")?,
+        root,
+        local_function,
+        source,
+        owner,
+        depth - 1,
+    )?
+    .path()?;
+    let right = literal(node.child_by_field_name("right")?, source)?;
+    let relative = Path::new(right);
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(StaticPath::Path(
+        Path::new(&left)
+            .join(relative)
+            .to_string_lossy()
+            .replace('\\', "/"),
+    ))
+}
+
+fn static_call_path(
+    node: Node<'_>,
+    root: Node<'_>,
+    local_function: Option<Node<'_>>,
+    source: &str,
+    owner: &str,
+    depth: usize,
+) -> Option<StaticPath> {
+    let function = node.child_by_field_name("function")?;
+    if function.kind() == "identifier"
+        && imported(
+            root,
+            source,
+            text(function, source),
+            "pathlib",
+            "Path",
+            node.start_byte(),
+        )
+        && unshadowed_in_function(local_function, source, text(function, source))
+    {
+        let argument = single_argument(node)?;
+        return (argument.kind() == "identifier" && text(argument, source) == "__file__")
+            .then(|| {
+                static_path(argument, root, local_function, source, owner, depth - 1).and_then(
+                    |value| match value {
+                        StaticPath::Text(path) => Some(StaticPath::Path(path)),
+                        StaticPath::Path(_) => None,
+                    },
+                )
+            })
+            .flatten();
+    }
+    if function.kind() == "attribute"
+        && field(function, source, "attribute") == Some("resolve")
+        && node.child_by_field_name("arguments")?.named_child_count() == 0
+    {
+        return static_path(
+            function.child_by_field_name("object")?,
+            root,
+            local_function,
+            source,
+            owner,
+            depth - 1,
+        )
+        .and_then(|value| value.path().map(StaticPath::Path));
+    }
+    if function.kind() == "identifier"
+        && text(function, source) == "str"
+        && binding_count(root, source, "str") == 0
+        && unshadowed_in_function(local_function, source, "str")
+    {
+        return static_path(
+            single_argument(node)?,
+            root,
+            local_function,
+            source,
+            owner,
+            depth - 1,
+        )
+        .and_then(|value| value.path().map(StaticPath::Text));
+    }
+    None
+}
+
 fn static_path(
     node: Node<'_>,
     root: Node<'_>,
@@ -441,35 +604,7 @@ fn static_path(
         return None;
     }
     match node.kind() {
-        "identifier" if text(node, source) != "__file__" => {
-            let name = text(node, source);
-            if binding_count(root, source, name) != 1
-                || !unshadowed_in_function(local_function, source, name)
-            {
-                return None;
-            }
-            let mut cursor = root.walk();
-            let path = root
-                .named_children(&mut cursor)
-                .map(statement)
-                .find(|item| {
-                    item.kind() == "assignment"
-                        && item.child_by_field_name("left").is_some_and(|left| {
-                            left.kind() == "identifier" && text(left, source) == name
-                        })
-                })
-                .and_then(|assignment| assignment.child_by_field_name("right"))
-                .filter(|value| value.end_byte() < node.start_byte())
-                .and_then(|value| {
-                    static_path(value, root, local_function, source, owner, depth - 1)
-                });
-            path
-        }
-        "identifier" if text(node, source) == "__file__" => {
-            (binding_count(root, source, "__file__") == 0
-                && unshadowed_in_function(local_function, source, "__file__"))
-            .then(|| StaticPath::Text(owner.to_owned()))
-        }
+        "identifier" => static_identifier_path(node, root, local_function, source, owner, depth),
         "attribute" if field(node, source, "attribute") == Some("parent") => {
             let object = node.child_by_field_name("object")?;
             let path =
@@ -479,109 +614,12 @@ fn static_path(
             ))
         }
         "subscript" => {
-            let collection = node.child_by_field_name("value")?;
-            if collection.kind() != "attribute"
-                || field(collection, source, "attribute") != Some("parents")
-            {
-                return None;
-            }
-            let index = node.child_by_field_name("subscript")?;
-            if index.kind() != "integer" {
-                return None;
-            }
-            let hops = text(index, source).parse::<usize>().ok()?.checked_add(1)?;
-            if hops > 16 {
-                return None;
-            }
-            let object = collection.child_by_field_name("object")?;
-            let path =
-                static_path(object, root, local_function, source, owner, depth - 1)?.path()?;
-            let mut parent = Path::new(&path);
-            for _ in 0..hops {
-                parent = parent.parent()?;
-            }
-            Some(StaticPath::Path(parent.to_string_lossy().into_owned()))
+            static_parents_subscript_path(node, root, local_function, source, owner, depth)
         }
         "binary_operator" if field(node, source, "operator") == Some("/") => {
-            let left = static_path(
-                node.child_by_field_name("left")?,
-                root,
-                local_function,
-                source,
-                owner,
-                depth - 1,
-            )?
-            .path()?;
-            let right = literal(node.child_by_field_name("right")?, source)?;
-            let relative = Path::new(right);
-            if relative.as_os_str().is_empty()
-                || !relative
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_)))
-            {
-                return None;
-            }
-            Some(StaticPath::Path(
-                Path::new(&left)
-                    .join(relative)
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            ))
+            static_join_path(node, root, local_function, source, owner, depth)
         }
-        "call" => {
-            let function = node.child_by_field_name("function")?;
-            if function.kind() == "identifier"
-                && imported(
-                    root,
-                    source,
-                    text(function, source),
-                    "pathlib",
-                    "Path",
-                    node.start_byte(),
-                )
-                && unshadowed_in_function(local_function, source, text(function, source))
-            {
-                let argument = single_argument(node)?;
-                (argument.kind() == "identifier" && text(argument, source) == "__file__")
-                    .then(|| {
-                        static_path(argument, root, local_function, source, owner, depth - 1)
-                            .and_then(|value| match value {
-                                StaticPath::Text(path) => Some(StaticPath::Path(path)),
-                                StaticPath::Path(_) => None,
-                            })
-                    })
-                    .flatten()
-            } else if function.kind() == "attribute"
-                && field(function, source, "attribute") == Some("resolve")
-                && node.child_by_field_name("arguments")?.named_child_count() == 0
-            {
-                static_path(
-                    function.child_by_field_name("object")?,
-                    root,
-                    local_function,
-                    source,
-                    owner,
-                    depth - 1,
-                )
-                .and_then(|value| value.path().map(StaticPath::Path))
-            } else if function.kind() == "identifier"
-                && text(function, source) == "str"
-                && binding_count(root, source, "str") == 0
-                && unshadowed_in_function(local_function, source, "str")
-            {
-                static_path(
-                    single_argument(node)?,
-                    root,
-                    local_function,
-                    source,
-                    owner,
-                    depth - 1,
-                )
-                .and_then(|value| value.path().map(StaticPath::Text))
-            } else {
-                None
-            }
-        }
+        "call" => static_call_path(node, root, local_function, source, owner, depth),
         _ => None,
     }
 }
@@ -603,6 +641,59 @@ pub(super) fn extract(
     });
 }
 
+fn resolve_loader_root_path(
+    argument: Node<'_>,
+    ctx: &SyntaxContext<'_, '_>,
+    root: Node<'_>,
+    local_function: Option<Node<'_>>,
+    module_path: &str,
+    loader_rule: (&str, &str, &str),
+) -> Option<String> {
+    let (provider_module, loader_export, loader_keyword) = loader_rule;
+    if argument.kind() != "keyword_argument"
+        || field(argument, ctx.source, "name") != Some(loader_keyword)
+    {
+        return None;
+    }
+    let loader = argument.child_by_field_name("value")?;
+    let loader = if loader.kind() == "identifier" {
+        local_loader(
+            local_function?,
+            ctx.source,
+            text(loader, ctx.source),
+            ctx.node.start_byte(),
+        )?
+    } else {
+        loader
+    };
+    if loader.kind() != "call" {
+        return None;
+    }
+    let provider = loader.child_by_field_name("function")?;
+    if provider.kind() != "identifier"
+        || !imported(
+            root,
+            ctx.source,
+            text(provider, ctx.source),
+            provider_module,
+            loader_export,
+            loader.start_byte(),
+        )
+        || !unshadowed_in_function(local_function, ctx.source, text(provider, ctx.source))
+    {
+        return None;
+    }
+    static_path(
+        single_argument(loader)?,
+        root,
+        local_function,
+        ctx.source,
+        module_path,
+        16,
+    )
+    .map(StaticPath::into_string)
+}
+
 fn extract_configured(
     ctx: &SyntaxContext<'_, '_>,
     facts: &mut Facts,
@@ -619,12 +710,13 @@ fn extract_configured(
         return;
     };
     let (pack, rule) = (&syntax_rule.pack, &syntax_rule.id);
-    let Some(function) = ctx.node.child_by_field_name("function") else {
+    let Some(function) = ctx
+        .node
+        .child_by_field_name("function")
+        .filter(|node| node.kind() == "identifier")
+    else {
         return;
     };
-    if function.kind() != "identifier" {
-        return;
-    }
     let Some(arguments) = ctx.node.child_by_field_name("arguments") else {
         return;
     };
@@ -645,10 +737,11 @@ fn extract_configured(
         let Some(body) = function_scope.child_by_field_name("body") else {
             return;
         };
-        let Some(return_statement) = ctx.parent() else {
-            return;
-        };
-        if return_statement.kind() != "return_statement" || ctx.ancestor(2) != Some(body) {
+        if ctx
+            .parent()
+            .is_none_or(|ret| ret.kind() != "return_statement")
+            || ctx.ancestor(2) != Some(body)
+        {
             return;
         }
     }
@@ -659,62 +752,29 @@ fn extract_configured(
         provider_module,
         environment,
         ctx.node.start_byte(),
-    ) {
+    ) || !unshadowed_in_function(local_function, ctx.source, text(function, ctx.source))
+    {
         return;
     }
-    if !unshadowed_in_function(local_function, ctx.source, text(function, ctx.source)) {
+    let Some(module) = facts.nodes.iter().find(|node| {
+        node.kind == crate::models::tags::NodeKind::Module
+            && node.language == crate::models::tags::LanguageId::Python
+    }) else {
         return;
-    }
+    };
+    let (module_path, module_qualname) = (module.path.clone(), module.qualname.clone());
     let mut cursor = arguments.walk();
     let mut roots = arguments
         .named_children(&mut cursor)
         .filter_map(|argument| {
-            if argument.kind() != "keyword_argument"
-                || field(argument, ctx.source, "name") != Some(loader_keyword)
-            {
-                return None;
-            }
-            let loader = argument.child_by_field_name("value")?;
-            let loader = if loader.kind() == "identifier" {
-                local_loader(
-                    local_function?,
-                    ctx.source,
-                    text(loader, ctx.source),
-                    ctx.node.start_byte(),
-                )?
-            } else {
-                loader
-            };
-            if loader.kind() != "call" {
-                return None;
-            }
-            let provider = loader.child_by_field_name("function")?;
-            if provider.kind() != "identifier"
-                || !imported(
-                    root,
-                    ctx.source,
-                    text(provider, ctx.source),
-                    provider_module,
-                    loader_export,
-                    loader.start_byte(),
-                )
-                || !unshadowed_in_function(local_function, ctx.source, text(provider, ctx.source))
-            {
-                return None;
-            }
-            let module = facts.nodes.iter().find(|node| {
-                node.kind == crate::models::tags::NodeKind::Module
-                    && node.language == crate::models::tags::LanguageId::Python
-            })?;
-            static_path(
-                single_argument(loader)?,
+            resolve_loader_root_path(
+                argument,
+                ctx,
                 root,
                 local_function,
-                ctx.source,
-                &module.path,
-                16,
+                &module_path,
+                (provider_module, loader_export, loader_keyword),
             )
-            .map(StaticPath::into_string)
         });
     let Some(path) = roots.next() else {
         return;
@@ -723,19 +783,13 @@ fn extract_configured(
         return;
     }
     drop(roots);
-    let Some(module) = facts.nodes.iter().find(|node| {
-        node.kind == crate::models::tags::NodeKind::Module
-            && node.language == crate::models::tags::LanguageId::Python
-    }) else {
-        return;
-    };
     facts.push_deferred_node(IndexedNode {
         native_semantic: None,
-        id: format!("py:{}:{}:template_loader_root:{}", module.path, ctx.line(), path),
+        id: format!("py:{}:{}:template_loader_root:{}", module_path, ctx.line(), path),
         kind: crate::models::tags::NodeKind::TemplateLoaderRoot,
         name: path.clone(),
-        qualname: format!("{}.template_loader_root", module.qualname),
-        path: module.path.clone(),
+        qualname: format!("{module_qualname}.template_loader_root"),
+        path: module_path,
         line: ctx.line(),
         end_line: ctx.line(),
         is_test: false,

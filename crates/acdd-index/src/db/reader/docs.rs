@@ -53,6 +53,35 @@ pub fn document_contents_by_ids(
     Ok(contents)
 }
 
+fn resolve_adapter_owner_prefix(conn: &Connection, comp: &str) -> Option<String> {
+    let raw = read_metadata_optional(conn, MetadataKey::Adapter)
+        .ok()
+        .flatten()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let owners_map = val.get("owners")?.as_object()?;
+    let target_owner = val
+        .get("aliases")
+        .and_then(Value::as_object)
+        .and_then(|a| a.get(comp))
+        .and_then(Value::as_str)
+        .unwrap_or(comp);
+
+    for (owner_path, owner_name) in owners_map {
+        if owner_name.as_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case(target_owner) || name.eq_ignore_ascii_case(comp)
+        }) {
+            return Some(owner_path.trim_end_matches('/').to_string());
+        }
+    }
+    let suffix = format!("/{comp}");
+    for owner_path in owners_map.keys() {
+        if owner_path.eq_ignore_ascii_case(comp) || owner_path.ends_with(&suffix) {
+            return Some(owner_path.trim_end_matches('/').to_string());
+        }
+    }
+    None
+}
+
 /// Resolves component prefix.
 fn resolve_component_prefix(conn: &Connection, component: &str) -> String {
     let comp = component.trim().trim_end_matches('/');
@@ -72,50 +101,24 @@ fn resolve_component_prefix(conn: &Connection, component: &str) -> String {
     }
 
     // 2. Check metadata adapter JSON for aliases and owners
-    if let Ok(Some(raw)) = read_metadata_optional(conn, MetadataKey::Adapter) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            let aliases = val.get("aliases").and_then(|v| v.as_object());
-            let owners = val.get("owners").and_then(|v| v.as_object());
-
-            // Target name: either alias resolution or component itself
-            let target_owner = aliases
-                .and_then(|a| a.get(comp))
-                .and_then(|v| v.as_str())
-                .unwrap_or(comp);
-
-            // Find matching path in owners
-            if let Some(owners_map) = owners {
-                for (owner_path, owner_name) in owners_map {
-                    if let Some(name_str) = owner_name.as_str() {
-                        if name_str.eq_ignore_ascii_case(target_owner)
-                            || name_str.eq_ignore_ascii_case(comp)
-                        {
-                            return owner_path.trim_end_matches('/').to_string();
-                        }
-                    }
-                }
-                // Also check if comp matches an owner path directly or ends with /{comp}
-                for owner_path in owners_map.keys() {
-                    if owner_path.eq_ignore_ascii_case(comp)
-                        || owner_path.ends_with(&format!("/{comp}"))
-                    {
-                        return owner_path.trim_end_matches('/').to_string();
-                    }
-                }
-            }
-        }
+    if let Some(owner_prefix) = resolve_adapter_owner_prefix(conn, comp) {
+        return owner_prefix;
     }
 
     // 3. Fallback: check if any doc_sections path contains `/{comp}/`
     let pattern = format!("%/{comp}/%");
-    if let Ok(matched_path) = conn.query_row::<String, _, _>(
-        "SELECT path FROM doc_sections WHERE path LIKE ?1 ORDER BY path LIMIT 1",
-        [&pattern],
-        |r| r.get(0),
-    ) {
-        if let Some((prefix, _)) = matched_path.split_once(&format!("/{comp}/")) {
-            return format!("{prefix}/{comp}");
-        }
+    let matched_path = conn
+        .query_row::<String, _, _>(
+            "SELECT path FROM doc_sections WHERE path LIKE ?1 ORDER BY path LIMIT 1",
+            [&pattern],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some((prefix, _)) = matched_path
+        .as_deref()
+        .and_then(|p| p.split_once(&format!("/{comp}/")))
+    {
+        return format!("{prefix}/{comp}");
     }
 
     comp.to_string()
@@ -340,6 +343,58 @@ ORDER BY winner.source_path,winner.source_line,winner.source_doc_id,winner.claim
          winner.target_path,winner.target_line,winner.target_id
 "#;
 
+fn collect_section_reference_claims(
+    section: &Value,
+    claims: &mut Vec<Value>,
+    fts_terms: &mut BTreeSet<String>,
+    has_tokenless_claim: &mut bool,
+) {
+    let (Some(doc_id), Some(source_path)) = (section["doc_id"].as_str(), section["path"].as_str())
+    else {
+        return;
+    };
+    let source_line = section["node_line"].as_u64().unwrap_or(1);
+    let mut append_claim =
+        |name: &str, line: u64, explicit_path: bool, target_path: Option<&str>| {
+            let normalized_name = name.replace("::", ".");
+            let suffix_indexed = normalized_name.chars().any(char::is_alphanumeric);
+            if suffix_indexed {
+                fts_terms.insert(normalized_name.clone());
+            } else {
+                *has_tokenless_claim = true;
+            }
+            claims.push(json!({
+                "doc_id":doc_id,
+                "source_path":source_path,
+                "name":name,
+                "normalized_name":normalized_name,
+                "line":line,
+                "explicit_path":explicit_path,
+                "target_path":target_path,
+                "suffix_indexed":suffix_indexed,
+            }));
+        };
+    if let Some(detailed_claims) = section["details"]["symbol_claims"]
+        .as_array()
+        .filter(|claims| !claims.is_empty())
+    {
+        for claim in detailed_claims {
+            if let Some(name) = claim["name"].as_str() {
+                append_claim(
+                    name,
+                    claim["line"].as_u64().unwrap_or(source_line),
+                    claim["explicit_path"].as_bool().unwrap_or(false),
+                    claim["target_path"].as_str(),
+                );
+            }
+        }
+    } else if let Some(fallback_claims) = section["referenced_symbols"].as_array() {
+        for name in fallback_claims.iter().filter_map(Value::as_str) {
+            append_claim(name, source_line, false, None);
+        }
+    }
+}
+
 fn document_reference_candidate_page(
     conn: &Connection,
     selected_sections: &[Value],
@@ -350,51 +405,12 @@ fn document_reference_candidate_page(
     let mut fts_terms = BTreeSet::new();
     let mut has_tokenless_claim = false;
     for section in selected_sections {
-        let (Some(doc_id), Some(source_path)) =
-            (section["doc_id"].as_str(), section["path"].as_str())
-        else {
-            continue;
-        };
-        let detailed_claims = section["details"]["symbol_claims"]
-            .as_array()
-            .filter(|claims| !claims.is_empty());
-        let source_line = section["node_line"].as_u64().unwrap_or(1);
-        let mut append_claim =
-            |name: &str, line: u64, explicit_path: bool, target_path: Option<&str>| {
-                let normalized_name = name.replace("::", ".");
-                let suffix_indexed = normalized_name.chars().any(char::is_alphanumeric);
-                if suffix_indexed {
-                    fts_terms.insert(normalized_name.clone());
-                } else {
-                    has_tokenless_claim = true;
-                }
-                claims.push(json!({
-                    "doc_id":doc_id,
-                    "source_path":source_path,
-                    "name":name,
-                    "normalized_name":normalized_name,
-                    "line":line,
-                    "explicit_path":explicit_path,
-                    "target_path":target_path,
-                    "suffix_indexed":suffix_indexed,
-                }));
-            };
-        if let Some(detailed_claims) = detailed_claims {
-            for claim in detailed_claims {
-                if let Some(name) = claim["name"].as_str() {
-                    append_claim(
-                        name,
-                        claim["line"].as_u64().unwrap_or(source_line),
-                        claim["explicit_path"].as_bool().unwrap_or(false),
-                        claim["target_path"].as_str(),
-                    );
-                }
-            }
-        } else if let Some(fallback_claims) = section["referenced_symbols"].as_array() {
-            for name in fallback_claims.iter().filter_map(Value::as_str) {
-                append_claim(name, source_line, false, None);
-            }
-        }
+        collect_section_reference_claims(
+            section,
+            &mut claims,
+            &mut fts_terms,
+            &mut has_tokenless_claim,
+        );
     }
 
     if claims.is_empty() {

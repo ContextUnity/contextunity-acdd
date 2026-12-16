@@ -203,6 +203,20 @@ fn iterator_item_node<'t>(child: Node<'t>, source: &str) -> Option<Node<'t>> {
     None
 }
 
+fn unwrap_trait_bound_type(child: Node<'_>) -> Option<Node<'_>> {
+    if child.kind() != "trait_bounds" {
+        return Some(child);
+    }
+    let mut tc = child.walk();
+    let found = child.named_children(&mut tc).find(|c| {
+        matches!(
+            c.kind(),
+            "generic_type" | "type_identifier" | "scoped_type_identifier"
+        )
+    });
+    found
+}
+
 fn abstract_or_dynamic_type_expr(
     node: Node<'_>,
     source: &str,
@@ -210,18 +224,8 @@ fn abstract_or_dynamic_type_expr(
     depth: usize,
 ) -> TypeExpr {
     let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        let check = if child.kind() == "trait_bounds" {
-            let mut tc = child.walk();
-            let found = child.named_children(&mut tc).find(|c| {
-                c.kind() == "generic_type"
-                    || matches!(c.kind(), "type_identifier" | "scoped_type_identifier")
-            });
-            found
-        } else {
-            Some(child)
-        };
-        let Some(child) = check else {
+    for raw_child in node.named_children(&mut cursor) {
+        let Some(child) = unwrap_trait_bound_type(raw_child) else {
             continue;
         };
         if child.kind() == "generic_type" {
@@ -318,6 +322,23 @@ pub(in super::super) fn is_async(node: Node<'_>, source: &str) -> bool {
     is_async
 }
 
+fn type_parameter_name<'a>(parameter: Node<'_>, source: &'a str) -> Option<&'a str> {
+    let raw = match parameter.kind() {
+        "type_identifier" => Some(parameter),
+        "type_parameter" | "const_parameter" => parameter.child_by_field_name("name"),
+        "constrained_type_parameter" | "optional_type_parameter" => parameter
+            .child_by_field_name("left")
+            .or_else(|| parameter.child_by_field_name("name")),
+        _ => None,
+    }?;
+    let name = if raw.kind() == "constrained_type_parameter" {
+        raw.child_by_field_name("left")?
+    } else {
+        raw
+    };
+    Some(text(name, source))
+}
+
 pub(super) fn generic_names<'a>(node: Node<'_>, source: &'a str) -> HashSet<&'a str> {
     let mut generic_names = HashSet::new();
     let mut ancestor = Some(node);
@@ -325,23 +346,8 @@ pub(super) fn generic_names<'a>(node: Node<'_>, source: &'a str) -> HashSet<&'a 
         if let Some(parameters) = scope.child_by_field_name("type_parameters") {
             let mut cursor = parameters.walk();
             for parameter in parameters.named_children(&mut cursor) {
-                let name = match parameter.kind() {
-                    "type_identifier" => Some(parameter),
-                    "type_parameter" | "const_parameter" => parameter.child_by_field_name("name"),
-                    "constrained_type_parameter" | "optional_type_parameter" => parameter
-                        .child_by_field_name("left")
-                        .or_else(|| parameter.child_by_field_name("name")),
-                    _ => None,
-                };
-                if let Some(name) = name {
-                    let name = if name.kind() == "constrained_type_parameter" {
-                        name.child_by_field_name("left")
-                    } else {
-                        Some(name)
-                    };
-                    if let Some(name) = name {
-                        generic_names.insert(text(name, source));
-                    }
+                if let Some(name) = type_parameter_name(parameter, source) {
+                    generic_names.insert(name);
                 }
             }
         }
@@ -392,44 +398,49 @@ pub(in super::super) fn type_references(
     }
 }
 
-/// Scans generic trait bounds declared on `param_name` across `type_parameters`
-/// and `where_clause` of `fn_node`.
-fn find_generic_param_trait_bounds<'a, R>(
-    fn_node: Node<'a>,
+fn find_bounds_in_type_parameters<'a, R>(
+    params: Node<'a>,
     param_name: &str,
     source: &str,
-    mut visit: impl FnMut(Node<'a>) -> Option<R>,
+    visit: &mut impl FnMut(Node<'a>) -> Option<R>,
 ) -> Option<R> {
-    if let Some(params) = fn_node.child_by_field_name("type_parameters") {
-        let mut cursor = params.walk();
-        for mut param in params.named_children(&mut cursor) {
-            if param.kind() == "type_parameter" {
-                if let Some(inner) = param
-                    .child_by_field_name("name")
-                    .or_else(|| param.named_child(0))
-                    .filter(|n| n.kind() == "constrained_type_parameter")
-                {
-                    param = inner;
-                }
+    let mut cursor = params.walk();
+    for mut param in params.named_children(&mut cursor) {
+        if param.kind() == "type_parameter" {
+            if let Some(inner) = param
+                .child_by_field_name("name")
+                .or_else(|| param.named_child(0))
+                .filter(|n| n.kind() == "constrained_type_parameter")
+            {
+                param = inner;
             }
-            let name = param
-                .child_by_field_name("left")
-                .or_else(|| param.child_by_field_name("name"))
-                .or_else(|| {
-                    let mut c = param.walk();
-                    let found = param
-                        .named_children(&mut c)
-                        .find(|n| n.kind() == "type_identifier");
-                    found
-                })
-                .map(|n| text(n, source).trim());
-            if name == Some(param_name) {
-                if let Some(res) = visit_bounds_container(param, &mut visit) {
-                    return Some(res);
-                }
+        }
+        let name = param
+            .child_by_field_name("left")
+            .or_else(|| param.child_by_field_name("name"))
+            .or_else(|| {
+                let mut c = param.walk();
+                let found = param
+                    .named_children(&mut c)
+                    .find(|n| n.kind() == "type_identifier");
+                found
+            })
+            .map(|n| text(n, source).trim());
+        if name == Some(param_name) {
+            if let Some(res) = visit_bounds_container(param, visit) {
+                return Some(res);
             }
         }
     }
+    None
+}
+
+fn find_bounds_in_where_clauses<'a, R>(
+    fn_node: Node<'a>,
+    param_name: &str,
+    source: &str,
+    visit: &mut impl FnMut(Node<'a>) -> Option<R>,
+) -> Option<R> {
     let mut cursor = fn_node.walk();
     for child in fn_node.named_children(&mut cursor) {
         if child.kind() != "where_clause" {
@@ -441,13 +452,29 @@ fn find_generic_param_trait_bounds<'a, R>(
                 .child_by_field_name("left")
                 .or_else(|| pred.named_child(0));
             if left.is_some_and(|l| text(l, source).trim() == param_name) {
-                if let Some(res) = visit_bounds_container(pred, &mut visit) {
+                if let Some(res) = visit_bounds_container(pred, visit) {
                     return Some(res);
                 }
             }
         }
     }
     None
+}
+
+/// Scans generic trait bounds declared on `param_name` across `type_parameters`
+/// and `where_clause` of `fn_node`.
+fn find_generic_param_trait_bounds<'a, R>(
+    fn_node: Node<'a>,
+    param_name: &str,
+    source: &str,
+    mut visit: impl FnMut(Node<'a>) -> Option<R>,
+) -> Option<R> {
+    if let Some(params) = fn_node.child_by_field_name("type_parameters") {
+        if let Some(res) = find_bounds_in_type_parameters(params, param_name, source, &mut visit) {
+            return Some(res);
+        }
+    }
+    find_bounds_in_where_clauses(fn_node, param_name, source, &mut visit)
 }
 
 fn visit_bounds_container<'a, R>(
@@ -651,6 +678,22 @@ pub(super) fn extract_callable_signature(
     sig.valid().then_some(sig)
 }
 
+fn parse_reference_type_text(raw_inner: &str, depth: usize) -> TypeExpr {
+    let mut inner = raw_inner.trim_start();
+    if let Some(rest) = inner.strip_prefix('\'') {
+        inner = rest
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, tail)| tail)
+            .trim_start();
+    }
+    let mutable = inner.starts_with("mut ");
+    let inner = inner.strip_prefix("mut ").unwrap_or(inner).trim_start();
+    TypeExpr::Applied {
+        base: if mutable { "&mut" } else { "&" }.to_owned(),
+        args: vec![parse_rust_type_text(inner, depth + 1)],
+    }
+}
+
 pub(crate) fn parse_rust_type_text(raw: &str, depth: usize) -> TypeExpr {
     if depth >= 6 {
         return TypeExpr::Unknown;
@@ -660,19 +703,7 @@ pub(crate) fn parse_rust_type_text(raw: &str, depth: usize) -> TypeExpr {
         return TypeExpr::Unknown;
     }
     if let Some(inner) = s.strip_prefix('&') {
-        let mut inner = inner.trim_start();
-        if let Some(rest) = inner.strip_prefix('\'') {
-            inner = rest
-                .split_once(char::is_whitespace)
-                .map_or("", |(_, tail)| tail)
-                .trim_start();
-        }
-        let mutable = inner.starts_with("mut ");
-        let inner = inner.strip_prefix("mut ").unwrap_or(inner).trim_start();
-        return TypeExpr::Applied {
-            base: if mutable { "&mut" } else { "&" }.to_owned(),
-            args: vec![parse_rust_type_text(inner, depth + 1)],
-        };
+        return parse_reference_type_text(inner, depth);
     }
     if let Some((base, rest)) = s.split_once('<') {
         if let Some(inner) = rest.strip_suffix('>') {

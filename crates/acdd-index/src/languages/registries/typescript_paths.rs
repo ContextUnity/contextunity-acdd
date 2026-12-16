@@ -54,29 +54,28 @@ impl TypeScriptPathsRegistry {
         let mut directory = owner
             .rsplit_once('/')
             .map_or("", |(directory, _)| directory);
-        let mut out = Vec::new();
-        loop {
+        let paths = loop {
             if let Some(paths) = self.paths.get(directory) {
-                for (pattern, targets) in &paths.mappings {
-                    if let Some(capture) = match_mapping(pattern, module) {
-                        for target in targets {
-                            let target = target.replace('*', capture);
-                            if let Some(path) = joined_scope(
-                                &paths.base,
-                                &target,
-                                usize::from(!workspace.is_empty()),
-                            ) {
-                                out.push(path);
-                            }
-                        }
-                    }
-                }
-                break;
+                break paths;
             }
             if directory.is_empty() || (!workspace.is_empty() && directory == workspace) {
-                break;
+                return Vec::new();
             }
             directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
+        };
+        let mut out = Vec::new();
+        for (pattern, targets) in &paths.mappings {
+            let Some(capture) = match_mapping(pattern, module) else {
+                continue;
+            };
+            for target in targets {
+                let target = target.replace('*', capture);
+                if let Some(path) =
+                    joined_scope(&paths.base, &target, usize::from(!workspace.is_empty()))
+                {
+                    out.push(path);
+                }
+            }
         }
         out
     }
@@ -202,7 +201,12 @@ fn parse_jsonc(content: &str) -> Option<serde_json::Value> {
     if let Ok(value) = serde_json::from_str(content) {
         return Some(value);
     }
-    let bytes = content.as_bytes();
+    let cleaned = strip_jsonc_comments(content.as_bytes())?;
+    let without_trailing = strip_trailing_commas(&cleaned);
+    serde_json::from_slice(&without_trailing).ok()
+}
+
+fn strip_jsonc_comments(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut cleaned = Vec::with_capacity(bytes.len());
     let mut index = 0;
     let mut quoted = false;
@@ -216,31 +220,35 @@ fn parse_jsonc(content: &str) -> Option<serde_json::Value> {
         }
         if byte == b'"' {
             quoted = true;
-        } else if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+        } else if bytes[index..].starts_with(b"//") {
             cleaned.push(b' ');
             index += 2;
             while index < bytes.len() && bytes[index] != b'\n' {
                 index += 1;
             }
             continue;
-        } else if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+        } else if bytes[index..].starts_with(b"/*") {
             cleaned.push(b' ');
-            index += 2;
-            while index + 1 < bytes.len() && (bytes[index], bytes[index + 1]) != (b'*', b'/') {
-                if bytes[index] == b'\n' {
-                    cleaned.push(b'\n');
-                }
-                index += 1;
-            }
-            if index + 1 >= bytes.len() {
-                return None;
-            }
-            index += 2;
+            index = skip_block_comment(bytes, index + 2, &mut cleaned)?;
             continue;
         }
         cleaned.push(byte);
         index += 1;
     }
+    Some(cleaned)
+}
+
+fn skip_block_comment(bytes: &[u8], mut index: usize, cleaned: &mut Vec<u8>) -> Option<usize> {
+    while index + 1 < bytes.len() && (bytes[index], bytes[index + 1]) != (b'*', b'/') {
+        if bytes[index] == b'\n' {
+            cleaned.push(b'\n');
+        }
+        index += 1;
+    }
+    (index + 1 < bytes.len()).then_some(index + 2)
+}
+
+fn strip_trailing_commas(cleaned: &[u8]) -> Vec<u8> {
     let mut without_trailing = Vec::with_capacity(cleaned.len());
     let mut quoted = false;
     let mut escaped = false;
@@ -262,5 +270,5 @@ fn parse_jsonc(content: &str) -> Option<serde_json::Value> {
         }
         without_trailing.push(byte);
     }
-    serde_json::from_slice(&without_trailing).ok()
+    without_trailing
 }

@@ -409,75 +409,111 @@ fn call_field_expression_expr(
     })
 }
 
+fn extract_generic_call_args<'a>(
+    function: Node<'a>,
+    source: &str,
+) -> Option<(Node<'a>, Option<TypeExpr>)> {
+    if function.kind() != "generic_function" {
+        return Some((function, None));
+    }
+    let generic_result = function
+        .child_by_field_name("type_arguments")
+        .filter(|arguments| (1..=4).contains(&arguments.named_child_count()))
+        .map(|arguments| {
+            let mut cursor = arguments.walk();
+            TypeExpr::RustCallArguments {
+                args: arguments
+                    .named_children(&mut cursor)
+                    .map(|argument| type_expr(argument, source))
+                    .collect(),
+            }
+        });
+    Some((function.child_by_field_name("function")?, generic_result))
+}
+
+fn option_or_result_constructor_expr(
+    node: Node<'_>,
+    callee: &str,
+    kid: &dyn Fn(Node<'_>) -> ValueExpr,
+) -> Option<ValueExpr> {
+    let operation = match callee {
+        "Some" | "std::option::Option::Some" | "core::option::Option::Some" => RustProjection::Some,
+        "Ok" | "std::result::Result::Ok" | "core::result::Result::Ok" => RustProjection::Ok,
+        _ => return None,
+    };
+    let inner = kid(single_arg_node(node)?);
+    (!matches!(inner, ValueExpr::Unknown)).then(|| ValueExpr::RustProject {
+        value: Box::new(inner),
+        operation,
+    })
+}
+
+fn is_deserializer_callee(callee: &str) -> bool {
+    callee.ends_with("from_str")
+        || callee.ends_with("from_slice")
+        || callee.ends_with("from_reader")
+        || callee.ends_with("from_value")
+        || callee.contains("yaml")
+        || callee.contains("json")
+        || callee.contains("serde")
+}
+
+fn fallback_field_call_expr(
+    node: Node<'_>,
+    function: Node<'_>,
+    source: &str,
+    kid: &dyn Fn(Node<'_>) -> ValueExpr,
+) -> ValueExpr {
+    let (Some(receiver), Some(member)) = (
+        function.child_by_field_name("value"),
+        function.child_by_field_name("field"),
+    ) else {
+        return ValueExpr::Unknown;
+    };
+    let inner = kid(receiver);
+    if matches!(inner, ValueExpr::Unknown) {
+        return ValueExpr::Unknown;
+    }
+    let pos = node.start_position();
+    ValueExpr::Call {
+        callee: text(member, source).to_owned(),
+        site: Some(CallSiteEvidence {
+            position: SourcePosition {
+                line: pos.row + 1,
+                column: pos.column,
+            },
+            receiver: Some(Box::new(inner)),
+            arguments: Vec::new(),
+        }),
+    }
+}
+
 pub(super) fn call_expression_expr(
     node: Node<'_>,
     source: &str,
     kid: &dyn Fn(Node<'_>) -> ValueExpr,
 ) -> ValueExpr {
-    let Some(mut function) = node.child_by_field_name("function") else {
+    let Some(raw_function) = node.child_by_field_name("function") else {
         return ValueExpr::Unknown;
     };
-    let mut generic_result = None;
-    if function.kind() == "generic_function" {
-        generic_result = function
-            .child_by_field_name("type_arguments")
-            .filter(|arguments| (1..=4).contains(&arguments.named_child_count()))
-            .map(|arguments| {
-                let mut cursor = arguments.walk();
-                TypeExpr::RustCallArguments {
-                    args: arguments
-                        .named_children(&mut cursor)
-                        .map(|argument| type_expr(argument, source))
-                        .collect(),
-                }
-            });
-        let Some(inner) = function.child_by_field_name("function") else {
-            return ValueExpr::Unknown;
-        };
-        function = inner;
-    }
+    let Some((function, generic_result)) = extract_generic_call_args(raw_function, source) else {
+        return ValueExpr::Unknown;
+    };
     if function.kind() == "field_expression" {
         if let Some(expr) = call_field_expression_expr(node, function, source, kid) {
             return expr;
         }
     }
     if let Some(callee) = callee_name(function, source) {
-        if matches!(
-            callee.as_ref(),
-            "Some"
-                | "std::option::Option::Some"
-                | "core::option::Option::Some"
-                | "Ok"
-                | "std::result::Result::Ok"
-                | "core::result::Result::Ok"
-        ) {
-            if let Some(arg) = single_arg_node(node) {
-                let inner = kid(arg);
-                if !matches!(inner, ValueExpr::Unknown) {
-                    return ValueExpr::RustProject {
-                        value: Box::new(inner),
-                        operation: if callee.ends_with("Some") {
-                            RustProjection::Some
-                        } else {
-                            RustProjection::Ok
-                        },
-                    };
-                }
-            }
+        if let Some(expr) = option_or_result_constructor_expr(node, callee.as_ref(), kid) {
+            return expr;
         }
         let call = ValueExpr::Call {
             callee: callee.to_string(),
             site: None,
         };
-        let is_deserializer = callee.ends_with("from_str")
-            || callee.ends_with("from_slice")
-            || callee.ends_with("from_reader")
-            || callee.ends_with("from_value")
-            || callee.contains("yaml")
-            || callee.contains("json")
-            || callee.contains("serde");
         return match generic_result {
-            Some(type_expr) if is_deserializer => ValueExpr::RustProject {
+            Some(type_expr) if is_deserializer_callee(callee.as_ref()) => ValueExpr::RustProject {
                 value: Box::new(ValueExpr::BranchJoin {
                     alternatives: vec![call, ValueExpr::Annotated { type_expr }],
                 }),
@@ -487,26 +523,7 @@ pub(super) fn call_expression_expr(
         };
     }
     if function.kind() == "field_expression" {
-        if let (Some(receiver), Some(member)) = (
-            function.child_by_field_name("value"),
-            function.child_by_field_name("field"),
-        ) {
-            let inner = kid(receiver);
-            if !matches!(inner, ValueExpr::Unknown) {
-                let pos = node.start_position();
-                return ValueExpr::Call {
-                    callee: text(member, source).to_owned(),
-                    site: Some(CallSiteEvidence {
-                        position: SourcePosition {
-                            line: pos.row + 1,
-                            column: pos.column,
-                        },
-                        receiver: Some(Box::new(inner)),
-                        arguments: Vec::new(),
-                    }),
-                };
-            }
-        }
+        return fallback_field_call_expr(node, function, source, kid);
     }
     ValueExpr::Unknown
 }

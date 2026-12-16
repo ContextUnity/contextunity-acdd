@@ -303,6 +303,59 @@ fn insert_changed_symbol_names(
     }
 }
 
+fn collect_current_resolution_names(
+    admitted: &PipelineDbSession,
+    facts: &BTreeMap<String, TypedFacts>,
+    dependencies: &DependencyRegistry,
+    path: &str,
+    names: &mut BTreeSet<String>,
+) -> Result<()> {
+    let mod_name = module_name(path);
+    names.insert(mod_name.clone());
+    let (_, local_path) = config::workspace_path(path);
+    let local_module = module_name(local_path);
+    names.insert(local_module.clone());
+    let src_module = local_path
+        .split_once("/src/")
+        .map(|(_, r)| module_name(r))
+        .or_else(|| local_path.strip_prefix("src/").map(module_name));
+    if let Some(src_mod) = &src_module {
+        names.insert(src_mod.clone());
+    }
+    let mut stable_module = false;
+    if let Some(f) = facts.get(path) {
+        names.extend(linker::configured_result_names(f, dependencies));
+        let previous_module = delta_queries::load_previous_module_identity(admitted, path)?;
+        stable_module = previous_module
+            .as_ref()
+            .is_some_and(|(id, qualname, language)| {
+                f.nodes.iter().any(|n| {
+                    n.kind == crate::models::tags::NodeKind::Module
+                        && &n.id == id
+                        && &n.qualname == qualname
+                        && n.language.as_str() == language
+                })
+            });
+        for n in &f.nodes {
+            insert_changed_symbol_names(
+                names,
+                &n.name,
+                &n.qualname,
+                n.kind.as_str(),
+                &mod_name,
+                &local_module,
+                src_module.as_deref(),
+            );
+        }
+    }
+    if !stable_module {
+        if let Some((_, last)) = local_module.rsplit_once('.') {
+            names.insert(last.to_owned());
+        }
+    }
+    Ok(())
+}
+
 fn collect_changed_resolution_names(
     admission: &DeltaAdmission,
     facts: &BTreeMap<String, TypedFacts>,
@@ -350,73 +403,27 @@ fn collect_changed_resolution_names(
             src_module.as_deref(),
         );
     }
-    if !changed_resolution.is_empty() {
-        let mut missing_old_resolution = Vec::new();
-        for path in changed_resolution {
-            if let Some(old) = old_modified_facts.get(path) {
-                names.extend(linker::configured_result_names(old, dependencies));
-            } else {
-                missing_old_resolution.push(path.as_str());
-            }
+    let mut missing_old_resolution = Vec::new();
+    for path in changed_resolution {
+        if let Some(old) = old_modified_facts.get(path) {
+            names.extend(linker::configured_result_names(old, dependencies));
+        } else {
+            missing_old_resolution.push(path.as_str());
         }
-        if !missing_old_resolution.is_empty() {
-            let raw_blobs = delta_queries::load_frontier_local_facts_only_blobs(
-                admitted,
-                &missing_old_resolution,
-            )?;
-            let decoded: Vec<TypedFacts> = raw_blobs
-                .into_par_iter()
-                .map(|blob| decode_facts(&blob))
-                .collect::<Result<_>>()?;
-            for old in &decoded {
-                names.extend(linker::configured_result_names(old, dependencies));
-            }
+    }
+    if !missing_old_resolution.is_empty() {
+        let raw_blobs =
+            delta_queries::load_frontier_local_facts_only_blobs(admitted, &missing_old_resolution)?;
+        let decoded: Vec<TypedFacts> = raw_blobs
+            .into_par_iter()
+            .map(|blob| decode_facts(&blob))
+            .collect::<Result<_>>()?;
+        for old in &decoded {
+            names.extend(linker::configured_result_names(old, dependencies));
         }
     }
     for path in changed_resolution {
-        let mod_name = module_name(path);
-        names.insert(mod_name.clone());
-        let (_, local_path) = config::workspace_path(path);
-        let local_module = module_name(local_path);
-        names.insert(local_module.clone());
-        let src_module = local_path
-            .split_once("/src/")
-            .map(|(_, r)| module_name(r))
-            .or_else(|| local_path.strip_prefix("src/").map(module_name));
-        if let Some(src_mod) = &src_module {
-            names.insert(src_mod.clone());
-        }
-        let mut stable_module = false;
-        if let Some(f) = facts.get(path) {
-            names.extend(linker::configured_result_names(f, dependencies));
-            let previous_module = delta_queries::load_previous_module_identity(admitted, path)?;
-            stable_module = previous_module
-                .as_ref()
-                .is_some_and(|(id, qualname, language)| {
-                    f.nodes.iter().any(|n| {
-                        n.kind == crate::models::tags::NodeKind::Module
-                            && &n.id == id
-                            && &n.qualname == qualname
-                            && n.language.as_str() == language
-                    })
-                });
-            for n in &f.nodes {
-                insert_changed_symbol_names(
-                    &mut names,
-                    &n.name,
-                    &n.qualname,
-                    n.kind.as_str(),
-                    &mod_name,
-                    &local_module,
-                    src_module.as_deref(),
-                );
-            }
-        }
-        if !stable_module {
-            if let Some((_, last)) = local_module.rsplit_once('.') {
-                names.insert(last.to_owned());
-            }
-        }
+        collect_current_resolution_names(admitted, facts, dependencies, path, &mut names)?;
     }
     Ok(names)
 }
@@ -592,16 +599,48 @@ fn initial_html_frontier(
 }
 
 #[cfg(feature = "lang-html")]
-fn expand_html_include_targets(
+fn collect_python_template_targets(
+    provider: &str,
+    provider_facts: &TypedFacts,
+    dependencies: &DependencyRegistry,
+    inventory: &BTreeMap<&str, &FileEntry>,
+    affected: &mut BTreeSet<String>,
+) {
+    let family = languages::LanguageFamily("python");
+    let scope = dependencies.nearest_manifest_scope_for_path(family, provider);
+    let workspace = config::workspace_path(provider).0;
+    for node in provider_facts
+        .nodes
+        .iter()
+        .filter(|node| node.language == crate::models::tags::LanguageId::Python)
+    {
+        let Some(flow) = provider_facts.flows.get(node) else {
+            continue;
+        };
+        for context in flow.template_contexts() {
+            let Some(target) = context.target_path.clone() else {
+                continue;
+            };
+            if inventory
+                .get(target.as_str())
+                .is_some_and(|file| file.language == "html")
+                && config::workspace_path(&target).0 == workspace
+                && dependencies.nearest_manifest_scope_for_path(family, &target) == scope
+            {
+                affected.insert(target);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "lang-html")]
+fn seed_html_targets_from_modified_python(
     admission: &DeltaAdmission,
     facts: &BTreeMap<String, TypedFacts>,
     inventory: &BTreeMap<&str, &FileEntry>,
     previous: &BTreeMap<&str, &FileEntry>,
     affected: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let admitted = &admission.admitted;
-    let dependencies = &admission.dependencies;
-    let family = languages::LanguageFamily("python");
     let modified_python: Vec<_> = admission
         .modified
         .iter()
@@ -613,45 +652,67 @@ fn expand_html_include_targets(
         })
         .map(String::as_str)
         .collect();
-    if !modified_python.is_empty() {
-        for target in delta_queries::load_rendered_targets(admitted, &modified_python)? {
-            if inventory
-                .get(target.as_str())
-                .is_some_and(|file| file.language == "html")
-            {
-                affected.insert(target);
-            }
-        }
-        for provider in modified_python {
-            let Some(provider_facts) = facts.get(provider) else {
-                continue;
-            };
-            let scope = dependencies.nearest_manifest_scope_for_path(family, provider);
-            let workspace = config::workspace_path(provider).0;
-            for node in provider_facts
-                .nodes
-                .iter()
-                .filter(|node| node.language == crate::models::tags::LanguageId::Python)
-            {
-                let Some(flow) = provider_facts.flows.get(node) else {
-                    continue;
-                };
-                for context in flow.template_contexts() {
-                    let Some(target) = context.target_path.clone() else {
-                        continue;
-                    };
-                    if inventory
-                        .get(target.as_str())
-                        .is_some_and(|file| file.language == "html")
-                        && config::workspace_path(&target).0 == workspace
-                        && dependencies.nearest_manifest_scope_for_path(family, &target) == scope
-                    {
-                        affected.insert(target);
-                    }
-                }
-            }
+    if modified_python.is_empty() {
+        return Ok(());
+    }
+    for target in delta_queries::load_rendered_targets(&admission.admitted, &modified_python)? {
+        if inventory
+            .get(target.as_str())
+            .is_some_and(|file| file.language == "html")
+        {
+            affected.insert(target);
         }
     }
+    for provider in modified_python {
+        if let Some(provider_facts) = facts.get(provider) {
+            collect_python_template_targets(
+                provider,
+                provider_facts,
+                &admission.dependencies,
+                inventory,
+                affected,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-html")]
+fn collect_local_html_includes(
+    owner: &str,
+    facts: &BTreeMap<String, TypedFacts>,
+    dependencies: &DependencyRegistry,
+    record_target: &mut impl FnMut(&str, String),
+) {
+    let Some(file_facts) = facts.get(owner) else {
+        return;
+    };
+    let context = dependencies.language_context_for_path(owner);
+    for reference in file_facts
+        .references
+        .iter()
+        .filter(|reference| reference.kind == "includes")
+    {
+        if let Some(target) =
+            languages::html::local_template_target(owner, &reference.expression, &context)
+        {
+            record_target(owner, target);
+        }
+    }
+}
+
+#[cfg(feature = "lang-html")]
+fn expand_html_include_targets(
+    admission: &DeltaAdmission,
+    facts: &BTreeMap<String, TypedFacts>,
+    inventory: &BTreeMap<&str, &FileEntry>,
+    previous: &BTreeMap<&str, &FileEntry>,
+    affected: &mut BTreeSet<String>,
+) -> Result<()> {
+    let admitted = &admission.admitted;
+    let dependencies = &admission.dependencies;
+    let family = languages::LanguageFamily("python");
+    seed_html_targets_from_modified_python(admission, facts, inventory, previous, affected)?;
     let (mut frontier, mut visited) = initial_html_frontier(affected, inventory);
     for _ in 0..16 {
         if frontier.is_empty() {
@@ -674,23 +735,7 @@ fn expand_html_include_targets(
             record_target(&owner, target);
         }
         for owner in &frontier {
-            let Some(file_facts) = facts.get(owner.as_str()) else {
-                continue;
-            };
-            for reference in file_facts
-                .references
-                .iter()
-                .filter(|reference| reference.kind == "includes")
-            {
-                let Some(target) = languages::html::local_template_target(
-                    owner,
-                    &reference.expression,
-                    &dependencies.language_context_for_path(owner),
-                ) else {
-                    continue;
-                };
-                record_target(owner, target);
-            }
+            collect_local_html_includes(owner, facts, dependencies, &mut record_target);
         }
         frontier = next;
     }

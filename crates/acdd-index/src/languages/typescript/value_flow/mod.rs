@@ -76,6 +76,43 @@ pub(super) fn computed_member_hint(
     }
 }
 
+fn object_member_entry<'a, 't>(
+    item: Syntax<'t>,
+    source: &'a str,
+    definitions: Option<&hashbrown::HashMap<&str, Syntax<'t>>>,
+) -> Option<(&'a str, Syntax<'t>)> {
+    match item.kind() {
+        "method_definition" => {
+            let trimmed = text(item, source).trim_start();
+            if trimmed.starts_with("get ") || trimmed.starts_with("set ") {
+                return None;
+            }
+            let name = item
+                .child_by_field_name("name")
+                .filter(|name| matches!(name.kind(), "property_identifier" | "identifier"))?;
+            Some((text(name, source), item))
+        }
+        "pair" => {
+            let name = item
+                .child_by_field_name("key")
+                .filter(|name| matches!(name.kind(), "property_identifier" | "identifier"))?;
+            let declaration = item.child_by_field_name("value")?;
+            let target = if matches!(declaration.kind(), "arrow_function" | "function_expression") {
+                declaration
+            } else {
+                item
+            };
+            Some((text(name, source), target))
+        }
+        "shorthand_property_identifier" => {
+            let name = text(item, source);
+            let declaration = definitions?.get(name)?;
+            Some((name, *declaration))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn object_value(
     node: Syntax<'_>,
     source: &str,
@@ -87,45 +124,7 @@ pub(super) fn object_value(
     let mut members = Vec::new();
     let mut names = hashbrown::HashSet::new();
     for item in node.named_children(&mut node.walk()) {
-        let (name, declaration) = if item.kind() == "method_definition" {
-            if text(item, source).trim_start().starts_with("get ")
-                || text(item, source).trim_start().starts_with("set ")
-            {
-                return ValueExpr::Unknown;
-            }
-            let Some(name) = item
-                .child_by_field_name("name")
-                .filter(|name| matches!(name.kind(), "property_identifier" | "identifier"))
-            else {
-                return ValueExpr::Unknown;
-            };
-            (text(name, source), item)
-        } else if item.kind() == "pair" {
-            let (Some(name), Some(declaration)) = (
-                item.child_by_field_name("key"),
-                item.child_by_field_name("value"),
-            ) else {
-                return ValueExpr::Unknown;
-            };
-            if !matches!(name.kind(), "property_identifier" | "identifier") {
-                return ValueExpr::Unknown;
-            }
-            (
-                text(name, source),
-                if matches!(declaration.kind(), "arrow_function" | "function_expression") {
-                    declaration
-                } else {
-                    item
-                },
-            )
-        } else if item.kind() == "shorthand_property_identifier" {
-            let name = text(item, source);
-            let Some(declaration) = definitions.and_then(|definitions| definitions.get(name))
-            else {
-                return ValueExpr::Unknown;
-            };
-            (name, *declaration)
-        } else {
+        let Some((name, declaration)) = object_member_entry(item, source, definitions) else {
             return ValueExpr::Unknown;
         };
         if !names.insert(name) {
@@ -253,8 +252,73 @@ pub(super) fn call_value(node: Syntax<'_>, source: &str, offset: usize) -> Value
     call_value_at(node, source, offset, 0)
 }
 
+fn chained_call_receiver<'a>(
+    function: Syntax<'_>,
+    source: &'a str,
+    offset: usize,
+    depth: usize,
+) -> Option<(&'a str, Box<ValueExpr>)> {
+    if function.kind() != "member_expression" {
+        return None;
+    }
+    let object = function
+        .child_by_field_name("object")
+        .filter(|object| object.kind() == "call_expression")?;
+    let nested = call_value_at(object, source, offset, depth + 1);
+    if !matches!(nested, ValueExpr::Call { .. }) {
+        return None;
+    }
+    let member = function
+        .child_by_field_name("property")
+        .filter(|member| member.kind() == "property_identifier")?;
+    Some((text(member, source), Box::new(nested)))
+}
+
+fn static_string_literal<'a>(argument: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    let raw = text(argument, source);
+    let quote = raw.as_bytes().first().copied()?;
+    let inner =
+        (raw.len() >= 2 && matches!(quote, b'\'' | b'"') && raw.as_bytes().last() == Some(&quote))
+            .then(|| &raw[1..raw.len() - 1])?;
+    (inner.len() <= 256 && !inner.contains('\\') && !inner.chars().any(char::is_control))
+        .then_some(inner)
+}
+
+fn collect_static_call_arguments(
+    values: Syntax<'_>,
+    source: &str,
+    has_receiver: bool,
+) -> Option<(Vec<crate::semantic::StaticArgument>, bool)> {
+    use crate::semantic::StaticArgument;
+    let mut arguments = Vec::new();
+    let mut useful = has_receiver;
+    let mut slots = 0;
+    let mut bytes = 0;
+    for argument in values.named_children(&mut values.walk()) {
+        if argument.kind() == "comment" {
+            continue;
+        }
+        if slots == 4 || argument.kind() == "spread_element" {
+            return None;
+        }
+        if argument.kind() == "string" {
+            let literal = static_string_literal(argument, source)?;
+            bytes += literal.len();
+            useful = true;
+            arguments.resize(slots, StaticArgument::Unknown);
+            arguments.push(StaticArgument::String {
+                value: literal.to_owned(),
+            });
+        } else if useful {
+            arguments.push(StaticArgument::Unknown);
+        }
+        slots += 1;
+    }
+    (bytes <= 1024).then_some((arguments, useful))
+}
+
 fn call_value_at(node: Syntax<'_>, source: &str, offset: usize, depth: usize) -> ValueExpr {
-    use crate::semantic::{CallSiteEvidence, StaticArgument};
+    use crate::semantic::CallSiteEvidence;
     if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH
         || node.kind() != "call_expression"
     {
@@ -263,89 +327,38 @@ fn call_value_at(node: Syntax<'_>, source: &str, offset: usize, depth: usize) ->
     let Some(function) = node.child_by_field_name("function") else {
         return ValueExpr::Unknown;
     };
-    let mut callee = text(function, source);
-    let mut receiver = None;
-    if function.kind() == "member_expression" {
-        if let Some(object) = function
-            .child_by_field_name("object")
-            .filter(|object| object.kind() == "call_expression")
-        {
-            let nested = call_value_at(object, source, offset, depth + 1);
-            if matches!(nested, ValueExpr::Call { .. }) {
-                if let Some(member) = function
-                    .child_by_field_name("property")
-                    .filter(|member| member.kind() == "property_identifier")
-                {
-                    callee = text(member, source);
-                    receiver = Some(Box::new(nested));
-                }
-            }
-        }
-    }
-    let mut arguments = Vec::new();
-    let mut useful = receiver.is_some();
-    let mut slots = 0;
-    let mut bytes = 0;
-    let mut valid = function.child_by_field_name("optional_chain").is_none()
-        && node.child_by_field_name("optional_chain").is_none();
-    if !valid {
+    if function.child_by_field_name("optional_chain").is_some()
+        || node.child_by_field_name("optional_chain").is_some()
+    {
         return ValueExpr::Call {
             callee: text(function, source).to_owned(),
             site: None,
         };
     }
-    if let Some(values) = node.child_by_field_name("arguments") {
-        for argument in values.named_children(&mut values.walk()) {
-            if argument.kind() == "comment" {
-                continue;
+    let (callee, receiver) = match chained_call_receiver(function, source, offset, depth) {
+        Some((member, nested)) => (member, Some(nested)),
+        None => (text(function, source), None),
+    };
+    let collected = match node.child_by_field_name("arguments") {
+        Some(values) => collect_static_call_arguments(values, source, receiver.is_some()),
+        None => Some((Vec::new(), receiver.is_some())),
+    };
+    let site = collected.and_then(|(arguments, useful)| {
+        useful.then(|| {
+            let mut at = crate::languages::types::source_start(node);
+            at.line += offset;
+            CallSiteEvidence {
+                position: at,
+                receiver,
+                arguments,
             }
-            if slots == 4 || argument.kind() == "spread_element" {
-                valid = false;
-                break;
-            }
-            let literal = (argument.kind() == "string")
-                .then(|| text(argument, source))
-                .and_then(|raw| {
-                    let quote = raw.as_bytes().first().copied()?;
-                    (raw.len() >= 2
-                        && matches!(quote, b'\'' | b'"')
-                        && raw.as_bytes().last() == Some(&quote))
-                    .then(|| &raw[1..raw.len() - 1])
-                })
-                .filter(|value| {
-                    value.len() <= 256
-                        && !value.contains('\\')
-                        && !value.chars().any(char::is_control)
-                });
-            if argument.kind() == "string" && literal.is_none() {
-                valid = false;
-                break;
-            }
-            if let Some(literal) = literal {
-                bytes += literal.len();
-                useful = true;
-                arguments.resize(slots, StaticArgument::Unknown);
-                arguments.push(StaticArgument::String {
-                    value: literal.to_owned(),
-                });
-            } else if useful {
-                arguments.push(StaticArgument::Unknown);
-            }
-            slots += 1;
-        }
-    }
-    let site = (valid && useful && bytes <= 1024).then(|| {
-        let mut at = crate::languages::types::source_start(node);
-        at.line += offset;
-        CallSiteEvidence {
-            position: at,
-            receiver,
-            arguments,
-        }
+        })
     });
-    if site.is_none() {
-        callee = text(function, source);
-    }
+    let callee = if site.is_some() {
+        callee
+    } else {
+        text(function, source)
+    };
     ValueExpr::Call {
         callee: callee.to_owned(),
         site,
@@ -561,6 +574,93 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         }
     }
 
+    fn record_identifier_declarator(
+        &mut self,
+        node: Syntax<'tree>,
+        name: Syntax<'tree>,
+        immutable: bool,
+        binding_conditional: bool,
+        scope_end: Option<crate::semantic::SourcePosition>,
+    ) {
+        let source = self.source;
+        let expression = node
+            .child_by_field_name("value")
+            .map(|initializer| {
+                node.child_by_field_name("type")
+                    .map(|ty| named_type(ty, source))
+                    .or_else(|| jsdoc(node, source).2)
+                    .map(|type_expr| ValueExpr::Annotated { type_expr })
+                    .unwrap_or_else(|| value(initializer, source))
+            })
+            .unwrap_or(ValueExpr::Unknown);
+        let local = text(name, source);
+        self.object_aliases.remove(local);
+        if matches!(
+            &expression,
+            ValueExpr::Object { .. } | ValueExpr::Alias { .. }
+        ) {
+            self.object_aliases.insert(local);
+        }
+        self.core.push_binding(
+            local.to_owned(),
+            crate::languages::types::source_start(node),
+            scope_value(ValueExpr::Unknown, scope_end),
+            binding_conditional,
+        );
+        if matches!(&expression, ValueExpr::Unknown) {
+            return;
+        }
+        if immutable && !binding_conditional {
+            self.core
+                .facts_mut()
+                .immutable_initializers
+                .push(crate::languages::types::source_end(node));
+        }
+        self.core.push_binding(
+            local.to_owned(),
+            crate::languages::types::source_end(node),
+            scope_value(expression, scope_end),
+            binding_conditional,
+        );
+    }
+
+    fn record_destructuring_declarator(
+        &mut self,
+        node: Syntax<'tree>,
+        pattern: Syntax<'tree>,
+        initializer: Syntax<'tree>,
+        immutable: bool,
+        binding_conditional: bool,
+        scope_end: Option<crate::semantic::SourcePosition>,
+    ) {
+        if !matches!(pattern.kind(), "object_pattern" | "array_pattern")
+            || pattern.named_child_count() > 32
+        {
+            return;
+        }
+        let source_value = value(initializer, self.source);
+        let mut bindings = Vec::new();
+        ValueFlowCollectorCore::collect_destructuring_bindings(
+            pattern,
+            source_value,
+            self.source,
+            &mut bindings,
+        );
+        let projected = self.core.push_destructured_bindings(
+            bindings,
+            crate::languages::types::source_end(node),
+            Some(crate::languages::types::source_start(node)),
+            binding_conditional,
+            |expr| scope_value(expr, scope_end),
+        );
+        if immutable && !binding_conditional && projected {
+            self.core
+                .facts_mut()
+                .immutable_initializers
+                .push(crate::languages::types::source_end(node));
+        }
+    }
+
     fn record_variable_declarator_flow(
         &mut self,
         node: Syntax<'tree>,
@@ -568,106 +668,41 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         try_conditional: bool,
     ) {
         let source = self.source;
-        let lexical = node
-            .parent()
-            .is_some_and(|parent| parent.kind() == "lexical_declaration");
-        let immutable = node.parent().is_some_and(|parent| {
-            parent.kind() == "lexical_declaration"
-                && parent
-                    .child_by_field_name("kind")
+        let parent = node.parent();
+        let lexical = parent.is_some_and(|p| p.kind() == "lexical_declaration");
+        let immutable = lexical
+            && parent.is_some_and(|p| {
+                p.child_by_field_name("kind")
                     .is_some_and(|keyword| text(keyword, source) == "const")
-        });
+            });
         let binding_conditional = branch_conditional || (try_conditional && !lexical);
         let scope_end = (try_conditional && lexical && !branch_conditional)
             .then(|| {
-                let mut parent = node.parent();
-                while let Some(ancestor) = parent {
-                    if ancestor.kind() == "statement_block" {
-                        return Some(crate::languages::types::source_end(ancestor));
-                    }
-                    parent = ancestor.parent();
-                }
-                None
+                std::iter::successors(node.parent(), |ancestor| ancestor.parent())
+                    .find(|ancestor| ancestor.kind() == "statement_block")
+                    .map(crate::languages::types::source_end)
             })
             .flatten();
-        let scoped = |value| match scope_end {
-            Some(body_end) => ValueExpr::Scoped {
-                value: Box::new(value),
-                body_end,
-            },
-            None => value,
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
         };
-        if let Some(name) = node
-            .child_by_field_name("name")
-            .filter(|name| name.kind() == "identifier")
-        {
-            let initializer = node.child_by_field_name("value");
-            let expression = initializer
-                .map(|initializer| {
-                    node.child_by_field_name("type")
-                        .map(|ty| named_type(ty, source))
-                        .or_else(|| jsdoc(node, source).2)
-                        .map(|type_expr| ValueExpr::Annotated { type_expr })
-                        .unwrap_or_else(|| value(initializer, source))
-                })
-                .unwrap_or(ValueExpr::Unknown);
-            let local = text(name, source);
-            self.object_aliases.remove(local);
-            if matches!(
-                &expression,
-                ValueExpr::Object { .. } | ValueExpr::Alias { .. }
-            ) {
-                self.object_aliases.insert(local);
-            }
-            self.core.push_binding(
-                local.to_owned(),
-                crate::languages::types::source_start(node),
-                scoped(ValueExpr::Unknown),
+        if name.kind() == "identifier" {
+            self.record_identifier_declarator(
+                node,
+                name,
+                immutable,
                 binding_conditional,
+                scope_end,
             );
-            if !matches!(&expression, ValueExpr::Unknown) {
-                if immutable && !binding_conditional {
-                    self.core
-                        .facts_mut()
-                        .immutable_initializers
-                        .push(crate::languages::types::source_end(node));
-                }
-                self.core.push_binding(
-                    local.to_owned(),
-                    crate::languages::types::source_end(node),
-                    scoped(expression),
-                    binding_conditional,
-                );
-            }
-        } else if let (Some(pattern), Some(initializer)) = (
-            node.child_by_field_name("name"),
-            node.child_by_field_name("value"),
-        ) {
-            if matches!(pattern.kind(), "object_pattern" | "array_pattern")
-                && pattern.named_child_count() <= 32
-            {
-                let source_value = value(initializer, source);
-                let mut bindings = Vec::new();
-                ValueFlowCollectorCore::collect_destructuring_bindings(
-                    pattern,
-                    source_value,
-                    source,
-                    &mut bindings,
-                );
-                let projected = self.core.push_destructured_bindings(
-                    bindings,
-                    crate::languages::types::source_end(node),
-                    Some(crate::languages::types::source_start(node)),
-                    binding_conditional,
-                    scoped,
-                );
-                if immutable && !binding_conditional && projected {
-                    self.core
-                        .facts_mut()
-                        .immutable_initializers
-                        .push(crate::languages::types::source_end(node));
-                }
-            }
+        } else if let Some(initializer) = node.child_by_field_name("value") {
+            self.record_destructuring_declarator(
+                node,
+                name,
+                initializer,
+                immutable,
+                binding_conditional,
+                scope_end,
+            );
         }
     }
 
@@ -848,45 +883,69 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         if self.terminal {
             return self.core.finish();
         }
-        let (source, asynchronous, generator) = (self.source, self.asynchronous, self.generator);
         let definitions = (!self.duplicate_definition
             && !self
                 .writes
                 .iter()
                 .any(|name| self.definitions.contains_key(name)))
         .then_some(&self.definitions);
-        if !asynchronous && !generator {
+        if !self.asynchronous && !self.generator {
             if let (Some(definitions), Some(expression)) =
                 (definitions, self.returned.expression(true))
             {
-                setup_summaries::complete_setup(self.root, expression, source, definitions);
+                setup_summaries::complete_setup(self.root, expression, self.source, definitions);
             }
         }
-        if asynchronous && !generator && self.core.facts().async_return_type.is_none() {
-            if let Some(expression) = self.returned.expression(false) {
-                if let ValueExpr::Construct { callee } = value(expression, source) {
-                    self.core.facts_mut().async_return_type =
-                        Some(TypeExpr::Named { name: callee });
-                }
-            }
-        }
-        if self.core.facts().return_type.is_none() {
-            if let Some(expression) = self.returned.expression(false) {
-                let returned = if expression.kind() == "object" {
-                    object_value(expression, source, definitions)
-                } else {
-                    value(expression, source)
-                };
-                if !matches!(returned, ValueExpr::Unknown) {
-                    self.core.facts_mut().return_value = Some(returned);
-                    self.core
-                        .facts_mut()
-                        .set_return_position(crate::languages::types::source_start(expression));
-                }
-            }
+        if let Some(expression) = self.returned.expression(false) {
+            record_inferred_return_facts(
+                &mut self.core,
+                expression,
+                self.source,
+                self.asynchronous,
+                self.generator,
+                definitions,
+            );
         }
         self.core.facts_mut().immutable_initializers.sort_unstable();
         self.core.finish()
+    }
+}
+
+fn scope_value(value: ValueExpr, scope_end: Option<crate::semantic::SourcePosition>) -> ValueExpr {
+    match scope_end {
+        Some(body_end) => ValueExpr::Scoped {
+            value: Box::new(value),
+            body_end,
+        },
+        None => value,
+    }
+}
+
+fn record_inferred_return_facts(
+    core: &mut ValueFlowCollectorCore,
+    expression: Syntax<'_>,
+    source: &str,
+    asynchronous: bool,
+    generator: bool,
+    definitions: Option<&hashbrown::HashMap<&str, Syntax<'_>>>,
+) {
+    if asynchronous && !generator && core.facts().async_return_type.is_none() {
+        if let ValueExpr::Construct { callee } = value(expression, source) {
+            core.facts_mut().async_return_type = Some(TypeExpr::Named { name: callee });
+        }
+    }
+    if core.facts().return_type.is_some() {
+        return;
+    }
+    let returned = if expression.kind() == "object" {
+        object_value(expression, source, definitions)
+    } else {
+        value(expression, source)
+    };
+    if !matches!(returned, ValueExpr::Unknown) {
+        core.facts_mut().return_value = Some(returned);
+        core.facts_mut()
+            .set_return_position(crate::languages::types::source_start(expression));
     }
 }
 

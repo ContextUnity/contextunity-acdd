@@ -12,6 +12,62 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::{path::Path, time::Instant};
 
+fn try_recover_delta_receipt(
+    db: &Path,
+    root: &Path,
+    expected: &str,
+    admitted_identity: &cache::Identity,
+    test_hooks: Option<&PipelineTestHooks>,
+) -> Result<()> {
+    let after = cache::identity(db)?;
+    if after == *admitted_identity {
+        return cache::matches_with_reason(db, root, expected, &after);
+    }
+    cache::matches_with_reason(db, root, expected, admitted_identity)?;
+    pipeline_session::verify_rollback_receipt(db, expected)?;
+    if let Some(hook) = test_hooks.and_then(|hooks| hooks.during_delta_verification.as_ref()) {
+        hook(db);
+    }
+    let stable = cache::identity(db)?;
+    anyhow::ensure!(
+        after == stable,
+        "database changed during rollback verification ({})",
+        cache::describe_diff(&after, &stable)
+    );
+    if let Some(hook) = test_hooks.and_then(|hooks| hooks.before_delta_receipt_publish.as_ref()) {
+        hook(db);
+    }
+    anyhow::ensure!(
+        cache::publish_verified_identity(db, root, expected, &stable)?,
+        "rollback receipt publication refused"
+    );
+    Ok(())
+}
+
+fn recover_delta_receipt_on_failure(
+    db: &Path,
+    root: &Path,
+    expected: &str,
+    admitted_identity: &cache::Identity,
+    test_hooks: Option<&PipelineTestHooks>,
+) {
+    let Err(recovery_error) =
+        try_recover_delta_receipt(db, root, expected, admitted_identity, test_hooks)
+    else {
+        return;
+    };
+    if let Err(invalidation_error) = cache::invalidate_checked(db) {
+        eprintln!(
+            "delta receipt invalidation failed for {}: {invalidation_error:#}",
+            db.display()
+        );
+    }
+    eprintln!(
+        "delta receipt recovery failed for {}: {recovery_error:#}",
+        db.display()
+    );
+}
+
 pub(super) fn persist_and_report_delta(
     admission: DeltaAdmission,
     hydration: DeltaHydrationAndLink,
@@ -97,47 +153,13 @@ pub(super) fn persist_and_report_delta(
                 hook(db);
             }
             if trusted_receipt {
-                let recovery = (|| -> anyhow::Result<()> {
-                    let after = cache::identity(db)?;
-                    if after == admitted_identity {
-                        return cache::matches_with_reason(db, &root, &expected, &after);
-                    }
-                    cache::matches_with_reason(db, &root, &expected, &admitted_identity)?;
-                    pipeline_session::verify_rollback_receipt(db, &expected)?;
-                    if let Some(hook) =
-                        test_hooks.and_then(|hooks| hooks.during_delta_verification.as_ref())
-                    {
-                        hook(db);
-                    }
-                    let stable = cache::identity(db)?;
-                    anyhow::ensure!(
-                        after == stable,
-                        "database changed during rollback verification ({})",
-                        cache::describe_diff(&after, &stable)
-                    );
-                    if let Some(hook) =
-                        test_hooks.and_then(|hooks| hooks.before_delta_receipt_publish.as_ref())
-                    {
-                        hook(db);
-                    }
-                    anyhow::ensure!(
-                        cache::publish_verified_identity(db, &root, &expected, &stable)?,
-                        "rollback receipt publication refused"
-                    );
-                    Ok(())
-                })();
-                if let Err(recovery_error) = recovery {
-                    if let Err(invalidation_error) = cache::invalidate_checked(db) {
-                        eprintln!(
-                            "delta receipt invalidation failed for {}: {invalidation_error:#}",
-                            db.display()
-                        );
-                    }
-                    eprintln!(
-                        "delta receipt recovery failed for {}: {recovery_error:#}",
-                        db.display()
-                    );
-                }
+                recover_delta_receipt_on_failure(
+                    db,
+                    &root,
+                    &expected,
+                    &admitted_identity,
+                    test_hooks,
+                );
             }
             return Err(error);
         }

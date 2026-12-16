@@ -241,73 +241,92 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
         out.push_str("\n## Pre-Task Architectural Slice\n\n");
         render_slice_markdown(&mut out, slice);
     }
-    if !claim.dependency_receipts.is_empty() {
-        out.push_str("\n## Dependency Receipts\n\n");
-        for r in &claim.dependency_receipts {
-            let cursor = r
-                .get("node_cursor")
-                .map(format_cursor_value)
-                .unwrap_or_default();
-            let tree = r
-                .get("candidate_tree")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let oid = r
-                .get("committed_oid")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && *s != "-");
-            let ts = r
-                .get("accepted_at")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            match oid {
-                Some(oid) => {
-                    out.push_str(&format!("- `{cursor}` @ `{tree}` (commit `{oid}`, {ts})\n"))
-                }
-                None => out.push_str(&format!("- `{cursor}` @ `{tree}` ({ts})\n")),
-            }
-        }
-    }
-    if !claim.blackboard.is_empty() {
-        out.push_str("\n## Blackboard\n\n");
-        for item in &claim.blackboard {
-            let id = item
-                .get("id")
-                .and_then(Value::as_i64)
-                .map(|v| format!("#{v}"))
-                .unwrap_or_default();
-            let topic = item.get("topic").and_then(Value::as_str).unwrap_or("notes");
-            let author = item.get("author").and_then(Value::as_str).unwrap_or("-");
-            let payload = item
-                .get("payload")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            out.push_str(&format!("- {id} [{topic} | {author}]: {payload}\n"));
-        }
-    }
+    render_dependency_receipts_markdown(&mut out, &claim.dependency_receipts);
+    render_blackboard_markdown(&mut out, &claim.blackboard);
     if !claim.context_lenses.is_empty() {
         render_context_lenses_markdown(&mut out, &claim.context_lenses);
     }
+    render_omitted_sections_markdown(&mut out, claim);
+    out
+}
+
+fn render_dependency_receipts_markdown(out: &mut String, receipts: &[Value]) {
+    if receipts.is_empty() {
+        return;
+    }
+    out.push_str("\n## Dependency Receipts\n\n");
+    for r in receipts {
+        let cursor = r
+            .get("node_cursor")
+            .map(format_cursor_value)
+            .unwrap_or_default();
+        let tree = r
+            .get("candidate_tree")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let oid = r
+            .get("committed_oid")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && *s != "-");
+        let ts = r
+            .get("accepted_at")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match oid {
+            Some(oid) => out.push_str(&format!("- `{cursor}` @ `{tree}` (commit `{oid}`, {ts})\n")),
+            None => out.push_str(&format!("- `{cursor}` @ `{tree}` ({ts})\n")),
+        }
+    }
+}
+
+fn render_blackboard_markdown(out: &mut String, items: &[Value]) {
+    if items.is_empty() {
+        return;
+    }
+    out.push_str("\n## Blackboard\n\n");
+    for item in items {
+        let id = item
+            .get("id")
+            .and_then(Value::as_i64)
+            .map(|v| format!("#{v}"))
+            .unwrap_or_default();
+        let topic = item.get("topic").and_then(Value::as_str).unwrap_or("notes");
+        let author = item.get("author").and_then(Value::as_str).unwrap_or("-");
+        let payload = item
+            .get("payload")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        out.push_str(&format!("- {id} [{topic} | {author}]: {payload}\n"));
+    }
+}
+
+fn render_omitted_sections_markdown(out: &mut String, claim: &ClaimResp) {
     let has_truncated_lens = claim
         .context_lenses
         .values()
         .any(|v| v.get("truncated").and_then(Value::as_bool) == Some(true));
-    let mut emitted_expand_hint = false;
-    if !claim.omitted_sections.is_empty() {
-        out.push_str("\n## Omitted Sections\n\n");
-        let mut needs_expand_hint = false;
-        for section in &claim.omitted_sections {
-            if section == "blackboard" || section.starts_with("blackboard ") {
-                out.push_str(&format!(
-                    "- {section} — inspect via `acdd blackboard --action read --limit 20 --run {}` / `acdd_blackboard`\n",
-                    claim.run_id
-                ));
-            } else if section == "unresolved_findings" {
-                out.push_str(&format!(
-                    "- {section} — inspect via `{}` / `acdd blackboard --action read --topic findings --run {}`\n",
-                    claim.inspect_cmd, claim.run_id
-                ));
-            } else if section == "pre_task_slice" && !claim.omitted_proof_pointers.is_empty() {
+    if claim.omitted_sections.is_empty() {
+        if has_truncated_lens {
+            out.push_str(&format!(
+                "\n> [!NOTE]\n> {}\n",
+                format_omitted_expand_hint(claim)
+            ));
+        }
+        return;
+    }
+    out.push_str("\n## Omitted Sections\n\n");
+    let mut needs_expand_hint = false;
+    for section in &claim.omitted_sections {
+        match section.as_str() {
+            s if s == "blackboard" || s.starts_with("blackboard ") => out.push_str(&format!(
+                "- {section} — inspect via `acdd blackboard --action read --limit 20 --run {}` / `acdd_blackboard`\n",
+                claim.run_id
+            )),
+            "unresolved_findings" => out.push_str(&format!(
+                "- {section} — inspect via `{}` / `acdd blackboard --action read --topic findings --run {}`\n",
+                claim.inspect_cmd, claim.run_id
+            )),
+            "pre_task_slice" if !claim.omitted_proof_pointers.is_empty() => {
                 let ptrs = claim
                     .omitted_proof_pointers
                     .iter()
@@ -315,29 +334,17 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
                     .collect::<Vec<_>>()
                     .join(", ");
                 out.push_str(&format!("- {section} — inspect proof via {ptrs}\n"));
-            } else {
-                out.push_str("- ");
-                out.push_str(section);
-                out.push('\n');
-                if matches!(section.as_str(), "pre_task_slice" | "dependency_receipts")
-                    || section.starts_with("context:")
-                {
-                    needs_expand_hint = true;
-                }
+            }
+            other => {
+                out.push_str(&format!("- {other}\n"));
+                needs_expand_hint |= matches!(other, "pre_task_slice" | "dependency_receipts")
+                    || other.starts_with("context:");
             }
         }
-        if needs_expand_hint || has_truncated_lens {
-            emitted_expand_hint = true;
-            out.push_str(&format!("- {}\n", format_omitted_expand_hint(claim)));
-        }
     }
-    if has_truncated_lens && !emitted_expand_hint {
-        out.push_str(&format!(
-            "\n> [!NOTE]\n> {}\n",
-            format_omitted_expand_hint(claim)
-        ));
+    if needs_expand_hint || has_truncated_lens {
+        out.push_str(&format!("- {}\n", format_omitted_expand_hint(claim)));
     }
-    out
 }
 
 fn format_omitted_expand_hint(claim: &ClaimResp) -> String {

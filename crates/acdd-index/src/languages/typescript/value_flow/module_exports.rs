@@ -19,6 +19,27 @@ fn binding(
     }
 }
 
+fn is_nested_commonjs_mutation(node: Syntax<'_>, root: Syntax<'_>, source: &str) -> bool {
+    node.kind() == "assignment_expression"
+        && field(node, source, "left").is_some_and(|left| {
+            left == "module.exports"
+                || left.starts_with("exports.")
+                || left.starts_with("module.exports.")
+        })
+        && !node
+            .parent()
+            .and_then(|parent| parent.parent())
+            .is_some_and(|parent| parent.id() == root.id())
+}
+
+fn is_type_only_import_node(node: Syntax<'_>, source: &str) -> bool {
+    match node.kind() {
+        "import_statement" => text(node, source).trim_start().starts_with("import type "),
+        "import_specifier" => text(node, source).trim_start().starts_with("type "),
+        _ => false,
+    }
+}
+
 fn scan_export_imports_and_mutations<'a>(
     root: Syntax<'_>,
     source: &'a str,
@@ -27,26 +48,11 @@ fn scan_export_imports_and_mutations<'a>(
     let mut type_imports = HashSet::new();
     let mut pending = vec![(root, true, true, false)];
     while let Some((node, scan_mutations, scan_imports, inherited_type_only)) = pending.pop() {
-        if scan_mutations
-            && node.kind() == "assignment_expression"
-            && field(node, source, "left").is_some_and(|left| {
-                left == "module.exports"
-                    || left.starts_with("exports.")
-                    || left.starts_with("module.exports.")
-            })
-            && !node
-                .parent()
-                .and_then(|parent| parent.parent())
-                .is_some_and(|parent| parent.id() == root.id())
-        {
+        if scan_mutations && is_nested_commonjs_mutation(node, root, source) {
             commonjs_invalidated = true;
         }
-        let type_only = scan_imports
-            && (inherited_type_only
-                || (node.kind() == "import_statement"
-                    && text(node, source).trim_start().starts_with("import type "))
-                || (node.kind() == "import_specifier"
-                    && text(node, source).trim_start().starts_with("type ")));
+        let type_only =
+            scan_imports && (inherited_type_only || is_type_only_import_node(node, source));
         if type_only && node.kind() == "import_specifier" {
             if let Some(name) = field(node, source, "alias").or_else(|| field(node, source, "name"))
             {
@@ -77,12 +83,51 @@ fn scan_export_imports_and_mutations<'a>(
     (commonjs_invalidated, type_imports)
 }
 
+fn collect_es_export_clause(
+    clause: Syntax<'_>,
+    source: &str,
+    module: Option<&str>,
+    type_only: bool,
+    result: &mut Vec<ExportBinding>,
+) {
+    let mut cursor = clause.walk();
+    for item in clause.named_children(&mut cursor) {
+        let Some(local) = field(item, source, "name") else {
+            continue;
+        };
+        result.push(binding(
+            field(item, source, "alias").unwrap_or(local),
+            Some(local),
+            module,
+            type_only || text(item, source).trim_start().starts_with("type "),
+            false,
+        ));
+    }
+}
+
+fn collect_es_variable_exports(
+    decl: Syntax<'_>,
+    source: &str,
+    type_only: bool,
+    result: &mut Vec<ExportBinding>,
+) {
+    let mut cursor = decl.walk();
+    for declaration in decl.named_children(&mut cursor) {
+        if let Some(name) = declaration
+            .child_by_field_name("name")
+            .filter(|name| name.kind() == "identifier")
+        {
+            let name = text(name, source);
+            result.push(binding(name, Some(name), None, type_only, false));
+        }
+    }
+}
+
 fn collect_es_export_statement(node: Syntax<'_>, source: &str, result: &mut Vec<ExportBinding>) {
     let module = field(node, source, "source").map(|module| module.trim_matches(['\'', '"']));
-    let type_only = text(node, source).trim_start().starts_with("export type ");
-    let default = text(node, source)
-        .trim_start()
-        .starts_with("export default ");
+    let trimmed = text(node, source).trim_start();
+    let type_only = trimmed.starts_with("export type ");
+    let default = trimmed.starts_with("export default ");
     if default {
         if let Some(local) = node
             .child_by_field_name("value")
@@ -100,20 +145,7 @@ fn collect_es_export_statement(node: Syntax<'_>, source: &str, result: &mut Vec<
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match child.kind() {
-            "export_clause" => {
-                let mut cursor = child.walk();
-                for item in child.named_children(&mut cursor) {
-                    if let Some(local) = field(item, source, "name") {
-                        result.push(binding(
-                            field(item, source, "alias").unwrap_or(local),
-                            Some(local),
-                            module,
-                            type_only || text(item, source).trim_start().starts_with("type "),
-                            false,
-                        ));
-                    }
-                }
-            }
+            "export_clause" => collect_es_export_clause(child, source, module, type_only, result),
             "namespace_export" => {
                 if let Some(name) = child.named_child(0) {
                     result.push(binding(text(name, source), None, module, type_only, false));
@@ -125,40 +157,27 @@ fn collect_es_export_statement(node: Syntax<'_>, source: &str, result: &mut Vec<
             | "interface_declaration"
             | "type_alias_declaration" => {
                 if let Some(name) = field(child, source, "name") {
+                    let is_type = type_only
+                        || matches!(
+                            child.kind(),
+                            "interface_declaration" | "type_alias_declaration"
+                        );
                     result.push(binding(
                         if default { "default" } else { name },
                         Some(name),
                         None,
-                        type_only
-                            || matches!(
-                                child.kind(),
-                                "interface_declaration" | "type_alias_declaration"
-                            ),
+                        is_type,
                         false,
                     ));
                 }
             }
             "lexical_declaration" | "variable_declaration" => {
-                let mut cursor = child.walk();
-                for declaration in child.named_children(&mut cursor) {
-                    if let Some(name) = declaration
-                        .child_by_field_name("name")
-                        .filter(|name| name.kind() == "identifier")
-                    {
-                        result.push(binding(
-                            text(name, source),
-                            Some(text(name, source)),
-                            None,
-                            type_only,
-                            false,
-                        ));
-                    }
-                }
+                collect_es_variable_exports(child, source, type_only, result);
             }
             _ => {}
         }
     }
-    if module.is_some() && text(node, source).trim_start().starts_with("export * from") {
+    if module.is_some() && trimmed.starts_with("export * from") {
         result.push(binding("*", None, module, type_only, true));
     }
 }

@@ -336,44 +336,48 @@ fn render_dead_tails(out: &mut String, value: &Value) {
             out.push_str(&format!("\n## {}\n\n", escape_text(heading)));
             write_page_stats(out, page, items);
             for item in items.into_iter().flatten() {
-                match field {
-                    "phantom_tested" => {
-                        let base = format_dead_tail_symbol(item);
-                        let callers: Vec<String> = item
-                            .get("test_callers")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .map(|c| {
-                                let name = text_field(c, "name").unwrap_or("test");
-                                match format_repo_location(c) {
-                                    Some(l) => format!("{name} (`{l}`)"),
-                                    None => name.to_owned(),
-                                }
-                            })
-                            .collect();
-                        if callers.is_empty() {
-                            out.push_str(&format!("- {base}\n"));
-                        } else {
-                            out.push_str(&format!("- {base} — tests: {}\n", callers.join(", ")));
-                        }
-                    }
-                    "dangling_calls" => {
-                        let sym = text_field(item, "symbol").unwrap_or("unknown symbol");
-                        let kind = text_field(item, "kind").unwrap_or("unknown");
-                        let res = text_field(item, "resolution").unwrap_or("unresolved");
-                        let loc = format_repo_location(item)
-                            .map(|l| format!(" — {}", inline_code(&l)))
-                            .unwrap_or_default();
-                        out.push_str(&format!("- {} ({kind}, {res}){loc}\n", inline_code(sym)));
-                    }
-                    _ => out.push_str(&format!("- {}\n", format_dead_tail_symbol(item))),
-                }
+                render_dead_tail_entry(out, field, item);
             }
             consumed.push(field);
         }
     }
     render_markdown_fields(out, value, 0, &consumed);
+}
+
+fn render_dead_tail_entry(out: &mut String, field: &str, item: &Value) {
+    match field {
+        "phantom_tested" => {
+            let base = format_dead_tail_symbol(item);
+            let callers: Vec<String> = item
+                .get("test_callers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|c| {
+                    let name = text_field(c, "name").unwrap_or("test");
+                    match format_repo_location(c) {
+                        Some(l) => format!("{name} (`{l}`)"),
+                        None => name.to_owned(),
+                    }
+                })
+                .collect();
+            if callers.is_empty() {
+                out.push_str(&format!("- {base}\n"));
+            } else {
+                out.push_str(&format!("- {base} — tests: {}\n", callers.join(", ")));
+            }
+        }
+        "dangling_calls" => {
+            let sym = text_field(item, "symbol").unwrap_or("unknown symbol");
+            let kind = text_field(item, "kind").unwrap_or("unknown");
+            let res = text_field(item, "resolution").unwrap_or("unresolved");
+            let loc = format_repo_location(item)
+                .map(|l| format!(" — {}", inline_code(&l)))
+                .unwrap_or_default();
+            out.push_str(&format!("- {} ({kind}, {res}){loc}\n", inline_code(sym)));
+        }
+        _ => out.push_str(&format!("- {}\n", format_dead_tail_symbol(item))),
+    }
 }
 
 fn render_name(out: &mut String, name: &str, uri: Option<&str>, bold: bool) {

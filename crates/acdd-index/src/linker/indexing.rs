@@ -37,37 +37,7 @@ impl<'a> NamespaceIndexes<'a> {
             let Some(profile) = profiles.get(node.path.as_str()) else {
                 continue;
             };
-            let (workspace, local_path) = languages::workspace_path(&node.path);
-            let mut namespaces = vec![node.qualname.clone()];
-            if !workspace.is_empty() && node.qualname.starts_with(&format!("{workspace}.")) {
-                namespaces.push(node.qualname[workspace.len() + 1..].to_string());
-            }
-            if node.kind == NodeKind::Module {
-                let local_module = profile.module_name(local_path);
-                if !namespaces.contains(&local_module) {
-                    namespaces.push(local_module);
-                }
-            }
-            profile.linker().module_namespaces(
-                *profile,
-                node,
-                dependency_registry,
-                &mut namespaces,
-            );
-            if node.kind == NodeKind::Module {
-                if let Some((_, source_relative)) = local_path.split_once("/src/") {
-                    let source_module = profile.module_name(source_relative);
-                    if !namespaces.contains(&source_module) {
-                        namespaces.push(source_module);
-                    }
-                } else if let Some(source_relative) = local_path.strip_prefix("src/") {
-                    let source_module = profile.module_name(source_relative);
-                    if !namespaces.contains(&source_module) {
-                        namespaces.push(source_module);
-                    }
-                }
-            }
-            for namespace in namespaces {
+            for namespace in collect_node_namespaces(node, *profile, dependency_registry) {
                 let modules = modules_by_namespace
                     .entry(profile.family())
                     .or_default()
@@ -151,6 +121,40 @@ impl<'a> NamespaceIndexes<'a> {
             modules_by_namespace,
         }
     }
+}
+
+fn collect_node_namespaces(
+    node: &Node,
+    profile: &'static dyn LanguageProfile,
+    dependency_registry: &DependencyRegistry,
+) -> Vec<String> {
+    let (workspace, local_path) = languages::workspace_path(&node.path);
+    let mut namespaces = vec![node.qualname.clone()];
+    if !workspace.is_empty() && node.qualname.starts_with(&format!("{workspace}.")) {
+        namespaces.push(node.qualname[workspace.len() + 1..].to_string());
+    }
+    if node.kind == NodeKind::Module {
+        let local_module = profile.module_name(local_path);
+        if !namespaces.contains(&local_module) {
+            namespaces.push(local_module);
+        }
+    }
+    profile
+        .linker()
+        .module_namespaces(profile, node, dependency_registry, &mut namespaces);
+    if node.kind == NodeKind::Module {
+        if let Some(source_relative) = local_path
+            .split_once("/src/")
+            .map(|(_, relative)| relative)
+            .or_else(|| local_path.strip_prefix("src/"))
+        {
+            let source_module = profile.module_name(source_relative);
+            if !namespaces.contains(&source_module) {
+                namespaces.push(source_module);
+            }
+        }
+    }
+    namespaces
 }
 
 pub(super) fn package_exports<'index, 'a>(

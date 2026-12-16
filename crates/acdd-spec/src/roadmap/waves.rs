@@ -155,35 +155,40 @@ pub(super) fn compute_spec_waves(
         .cloned()
         .collect();
     if !non_cyclic.is_empty() {
-        let non_cyclic_set: BTreeSet<&str> = non_cyclic.iter().map(String::as_str).collect();
-        let mut res_in_deg: BTreeMap<String, usize> =
-            non_cyclic.iter().map(|id| (id.clone(), 0usize)).collect();
-        let mut res_adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let res_base_wave: BTreeMap<String, usize> = non_cyclic
-            .iter()
-            .map(|id| {
-                let lb = final_wave.get(id).copied().unwrap_or(1).max(1);
-                (id.clone(), lb)
-            })
-            .collect();
-        for src in &non_cyclic {
-            if let Some(nexts) = adj.get(src) {
-                for dst in nexts {
-                    if non_cyclic_set.contains(dst.as_str()) {
-                        *res_in_deg.entry(dst.clone()).or_default() += 1;
-                        res_adj.entry(src.clone()).or_default().push(dst.clone());
-                    }
-                }
-            }
-        }
-        let (res_waves, _, _) =
-            kahn_propagate_waves(&non_cyclic, res_in_deg, &res_adj, res_base_wave);
-        for (w, ids) in res_waves {
-            waves_by_idx.entry(w).or_default().extend(ids);
-        }
+        propagate_residual_non_cyclic(&non_cyclic, &adj, &final_wave, &mut waves_by_idx);
     }
 
     (waves_by_idx.into_iter().collect(), cycles)
+}
+
+fn propagate_residual_non_cyclic(
+    non_cyclic: &[String],
+    adj: &BTreeMap<String, Vec<String>>,
+    final_wave: &BTreeMap<String, usize>,
+    waves_by_idx: &mut BTreeMap<usize, Vec<String>>,
+) {
+    let non_cyclic_set: BTreeSet<&str> = non_cyclic.iter().map(String::as_str).collect();
+    let mut res_in_deg: BTreeMap<String, usize> =
+        non_cyclic.iter().map(|id| (id.clone(), 0usize)).collect();
+    let mut res_adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let res_base_wave: BTreeMap<String, usize> = non_cyclic
+        .iter()
+        .map(|id| (id.clone(), final_wave.get(id).copied().unwrap_or(1).max(1)))
+        .collect();
+    for src in non_cyclic {
+        if let Some(nexts) = adj.get(src) {
+            for dst in nexts {
+                if non_cyclic_set.contains(dst.as_str()) {
+                    *res_in_deg.entry(dst.clone()).or_default() += 1;
+                    res_adj.entry(src.clone()).or_default().push(dst.clone());
+                }
+            }
+        }
+    }
+    let (res_waves, _, _) = kahn_propagate_waves(non_cyclic, res_in_deg, &res_adj, res_base_wave);
+    for (w, ids) in res_waves {
+        waves_by_idx.entry(w).or_default().extend(ids);
+    }
 }
 
 fn extract_true_cycles(
@@ -213,43 +218,46 @@ fn extract_true_cycles(
             self.on_stack.insert(v.to_owned());
 
             let mut self_loop = false;
-            if let Some(neighbors) = self.adj.get(v) {
-                for w in neighbors {
-                    if !self.remaining.contains(w) {
-                        continue;
-                    }
-                    if w == v {
-                        self_loop = true;
-                    }
-                    if !self.indices.contains_key(w) {
-                        self.strongconnect(w);
-                        let low_w = self.lowlink[w];
-                        if let Some(low_v) = self.lowlink.get_mut(v) {
-                            *low_v = (*low_v).min(low_w);
-                        }
-                    } else if self.on_stack.contains(w) {
-                        let idx_w = self.indices[w];
-                        if let Some(low_v) = self.lowlink.get_mut(v) {
-                            *low_v = (*low_v).min(idx_w);
-                        }
-                    }
+            for w in self.adj.get(v).into_iter().flatten() {
+                if !self.remaining.contains(w) {
+                    continue;
+                }
+                if w == v {
+                    self_loop = true;
+                }
+                let candidate = if !self.indices.contains_key(w) {
+                    self.strongconnect(w);
+                    Some(self.lowlink[w])
+                } else if self.on_stack.contains(w) {
+                    Some(self.indices[w])
+                } else {
+                    None
+                };
+                if let Some(val) = candidate {
+                    self.lowlink
+                        .entry(v.to_owned())
+                        .and_modify(|low_v| *low_v = (*low_v).min(val));
                 }
             }
 
             if self.lowlink[v] == v_idx {
-                let mut comp = Vec::new();
-                while let Some(w) = self.stack.pop() {
-                    self.on_stack.remove(&w);
-                    let done = w == v;
-                    comp.push(w);
-                    if done {
-                        break;
-                    }
+                self.pop_component(v, self_loop);
+            }
+        }
+
+        fn pop_component(&mut self, root: &str, self_loop: bool) {
+            let mut comp = Vec::new();
+            while let Some(w) = self.stack.pop() {
+                self.on_stack.remove(&w);
+                let done = w == root;
+                comp.push(w);
+                if done {
+                    break;
                 }
-                if comp.len() > 1 || self_loop {
-                    comp.sort();
-                    self.cycles.push(comp);
-                }
+            }
+            if comp.len() > 1 || self_loop {
+                comp.sort();
+                self.cycles.push(comp);
             }
         }
     }

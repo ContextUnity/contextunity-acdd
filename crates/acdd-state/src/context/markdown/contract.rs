@@ -116,6 +116,39 @@ pub(super) fn render_contract_markdown(out: &mut String, contract: &Value) {
             out.push_str(&format!("- **Checks**: {joined}\n"));
         }
     }
+    render_contract_scope_sections(out, obj);
+    if let Some(inv) = obj.get("invariants").and_then(Value::as_object) {
+        push_labeled_lists(
+            out,
+            inv,
+            &[
+                ("applicable", "Applicable Invariants"),
+                ("verified", "Verified Invariants"),
+            ],
+        );
+    }
+    for (key, label) in [("spec", "Spec Details"), ("task_spec", "Task Spec")] {
+        if let Some(s) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push_str(&format!("\n### {label}\n\n{}\n", s.trim()));
+        }
+    }
+    if let Some(arr) = obj
+        .get("acceptance_criteria")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        out.push('\n');
+        push_str_list(out, "Acceptance Criteria", arr);
+    }
+    render_contract_subtasks(out, obj);
+    render_contract_contours(out, obj);
+}
+
+fn render_contract_scope_sections(out: &mut String, obj: &Map<String, Value>) {
     if let Some(arr) = obj
         .get("attached_specs")
         .and_then(Value::as_array)
@@ -155,79 +188,60 @@ pub(super) fn render_contract_markdown(out: &mut String, contract: &Value) {
             }
         }
     }
-    if let Some(inv) = obj.get("invariants").and_then(Value::as_object) {
-        push_labeled_lists(
-            out,
-            inv,
-            &[
-                ("applicable", "Applicable Invariants"),
-                ("verified", "Verified Invariants"),
-            ],
-        );
-    }
-    for (key, label) in [("spec", "Spec Details"), ("task_spec", "Task Spec")] {
-        if let Some(s) = obj
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        {
-            out.push_str(&format!("\n### {label}\n\n{}\n", s.trim()));
-        }
-    }
-    if let Some(arr) = obj
-        .get("acceptance_criteria")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
-    {
-        out.push('\n');
-        push_str_list(out, "Acceptance Criteria", arr);
-    }
-    if let Some(arr) = obj
+}
+
+fn render_contract_subtasks(out: &mut String, obj: &Map<String, Value>) {
+    let Some(arr) = obj
         .get("subtasks")
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty())
-    {
-        out.push_str("\n### Subtasks\n\n");
-        for sub in arr {
-            let sref = sub
-                .get("subtask_ref")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let title = sub.get("title").and_then(Value::as_str).unwrap_or_default();
-            let status = sub
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("pending");
-            out.push_str(&format!("- [{status}] `{sref}`: {title}"));
-            if let Some(ev) = sub
-                .get("evidence")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                out.push_str(&format!(" — {ev}"));
-            }
-            out.push('\n');
+    else {
+        return;
+    };
+    out.push_str("\n### Subtasks\n\n");
+    for sub in arr {
+        let sref = sub
+            .get("subtask_ref")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let title = sub.get("title").and_then(Value::as_str).unwrap_or_default();
+        let status = sub
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending");
+        out.push_str(&format!("- [{status}] `{sref}`: {title}"));
+        if let Some(ev) = sub
+            .get("evidence")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str(&format!(" — {ev}"));
         }
+        out.push('\n');
     }
-    if let Some(contours) = obj
+}
+
+fn render_contract_contours(out: &mut String, obj: &Map<String, Value>) {
+    let Some(contours) = obj
         .get("contours")
         .and_then(Value::as_object)
         .filter(|c| !c.is_empty())
-    {
-        out.push_str("\n### Contours\n");
-        for (name, def) in contours {
-            let desc = def
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            out.push_str(&format!("\n#### `{name}`\n"));
-            if !desc.is_empty() {
-                out.push_str(&format!("{desc}\n"));
-            }
-            let criteria = def.get("criteria").and_then(Value::as_array);
-            for cs in criteria.into_iter().flatten().filter_map(Value::as_str) {
-                out.push_str(&format!("- {cs}\n"));
-            }
+    else {
+        return;
+    };
+    out.push_str("\n### Contours\n");
+    for (name, def) in contours {
+        let desc = def
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        out.push_str(&format!("\n#### `{name}`\n"));
+        if !desc.is_empty() {
+            out.push_str(&format!("{desc}\n"));
+        }
+        let criteria = def.get("criteria").and_then(Value::as_array);
+        for cs in criteria.into_iter().flatten().filter_map(Value::as_str) {
+            out.push_str(&format!("- {cs}\n"));
         }
     }
 }

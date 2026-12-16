@@ -15,6 +15,91 @@ use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
 use serde_json::json;
 
+fn count_active_shards_by_container<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    task_statuses: &std::collections::BTreeMap<&acdd_core::contracts::ids::TaskRef, NodeStatus>,
+) -> std::collections::BTreeMap<&'a str, usize> {
+    let mut active_by_container = std::collections::BTreeMap::new();
+    for n in &snapshot.nodes {
+        let Some(ref pid) = n.parent_id else {
+            continue;
+        };
+        if !n.is_shard_root() {
+            continue;
+        }
+        let effective = n
+            .task_ref
+            .as_ref()
+            .and_then(|tr| task_statuses.get(tr).copied())
+            .unwrap_or(n.status);
+        if matches!(effective, NodeStatus::Ready | NodeStatus::InProgress) {
+            *active_by_container.entry(pid.as_str()).or_insert(0) += 1;
+        }
+    }
+    active_by_container
+}
+
+fn try_reserve_swarm_slot<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    node_patches: &[NodeStatusPatch],
+    task_node: &'a GateNodeRecord,
+    active_by_container: &mut std::collections::BTreeMap<&'a str, usize>,
+) -> bool {
+    let Some(ref pid) = task_node.parent_id else {
+        return true;
+    };
+    let parent_container = snapshot.nodes.iter().find(|c| &c.node_id == pid);
+    if parent_container.is_some_and(|c| {
+        effective_node_status(snapshot, node_patches, &c.node_id) == Some(NodeStatus::Pending)
+    }) {
+        return false;
+    }
+    let max_conc = parent_container
+        .and_then(|c| resolve_gate_def_in_snapshot(snapshot, profile, c).ok())
+        .and_then(|g| g.swarm.as_ref())
+        .and_then(|sw| sw.max_concurrency);
+    if let Some(limit) = max_conc {
+        let active = active_by_container.get(pid.as_str()).copied().unwrap_or(0);
+        if active >= limit {
+            return false;
+        }
+        *active_by_container.entry(pid.as_str()).or_insert(0) += 1;
+    }
+    true
+}
+
+fn activate_first_task_gate<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    task_node: &GateNodeRecord,
+    watch_ids: &mut Vec<&'a str>,
+    plan: &mut TransitionPlan,
+) -> Result<(), AcddError> {
+    let Some(first_gate) = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.parent_id.as_deref() == Some(task_node.node_id.as_str()))
+        .min_by_key(|n| n.seq_order)
+    else {
+        return Ok(());
+    };
+    let skip = is_precompleted_skip(snapshot, &plan.node_patches, first_gate);
+    let need_chain = skip
+        || (effective_node_status(snapshot, &plan.node_patches, &first_gate.node_id)
+            == Some(NodeStatus::Pending)
+            && !activate_node_and_parallel_children(
+                snapshot, profile, first_gate, watch_ids, plan,
+            ));
+    if need_chain {
+        let first_pass = resolve_gate_def_in_snapshot(snapshot, profile, first_gate)
+            .ok()
+            .and_then(|d| d.pass.as_deref());
+        activate_pass_chain(snapshot, profile, first_gate, first_pass, watch_ids, plan)?;
+    }
+    Ok(())
+}
+
 fn unlock_eligible_pending_tasks<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -23,22 +108,7 @@ fn unlock_eligible_pending_tasks<'a>(
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
 ) -> Result<(), AcddError> {
-    let mut active_by_container: std::collections::BTreeMap<&str, usize> =
-        std::collections::BTreeMap::new();
-    for n in &snapshot.nodes {
-        if n.is_shard_root() {
-            if let Some(ref pid) = n.parent_id {
-                let effective = n
-                    .task_ref
-                    .as_ref()
-                    .and_then(|tr| task_statuses.get(tr).copied())
-                    .unwrap_or(n.status);
-                if matches!(effective, NodeStatus::Ready | NodeStatus::InProgress) {
-                    *active_by_container.entry(pid.as_str()).or_insert(0) += 1;
-                }
-            }
-        }
-    }
+    let mut active_by_container = count_active_shards_by_container(snapshot, task_statuses);
 
     for task_node in &snapshot.nodes {
         if !task_node.is_shard_root()
@@ -62,29 +132,16 @@ fn unlock_eligible_pending_tasks<'a>(
                     obs,
                 )
             });
-        if !all_deps_ok {
+        if !all_deps_ok
+            || !try_reserve_swarm_slot(
+                snapshot,
+                profile,
+                &plan.node_patches,
+                task_node,
+                &mut active_by_container,
+            )
+        {
             continue;
-        }
-
-        if let Some(ref pid) = task_node.parent_id {
-            let parent_container = snapshot.nodes.iter().find(|c| &c.node_id == pid);
-            if parent_container.is_some_and(|c| {
-                effective_node_status(snapshot, &plan.node_patches, &c.node_id)
-                    == Some(NodeStatus::Pending)
-            }) {
-                continue;
-            }
-            let max_conc = parent_container
-                .and_then(|c| resolve_gate_def_in_snapshot(snapshot, profile, c).ok())
-                .and_then(|g| g.swarm.as_ref())
-                .and_then(|sw| sw.max_concurrency);
-            if let Some(limit) = max_conc {
-                let active = active_by_container.get(pid.as_str()).copied().unwrap_or(0);
-                if active >= limit {
-                    continue;
-                }
-                *active_by_container.entry(pid.as_str()).or_insert(0) += 1;
-            }
         }
 
         watch_ids.push(task_node.node_id.as_str());
@@ -92,26 +149,7 @@ fn unlock_eligible_pending_tasks<'a>(
             &task_node.node_id,
             NodeStatus::Ready,
         ));
-        if let Some(first_gate) = snapshot
-            .nodes
-            .iter()
-            .filter(|n| n.parent_id.as_deref() == Some(task_node.node_id.as_str()))
-            .min_by_key(|n| n.seq_order)
-        {
-            let skip = is_precompleted_skip(snapshot, &plan.node_patches, first_gate);
-            let need_chain = skip
-                || (effective_node_status(snapshot, &plan.node_patches, &first_gate.node_id)
-                    == Some(NodeStatus::Pending)
-                    && !activate_node_and_parallel_children(
-                        snapshot, profile, first_gate, watch_ids, plan,
-                    ));
-            if need_chain {
-                let first_pass = resolve_gate_def_in_snapshot(snapshot, profile, first_gate)
-                    .ok()
-                    .and_then(|d| d.pass.as_deref());
-                activate_pass_chain(snapshot, profile, first_gate, first_pass, watch_ids, plan)?;
-            }
-        }
+        activate_first_task_gate(snapshot, profile, task_node, watch_ids, plan)?;
     }
     Ok(())
 }

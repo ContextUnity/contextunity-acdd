@@ -181,26 +181,9 @@ pub(in crate::linker) fn object_factory_this_member<'a>(
     }
     let expression = reference.expression.as_str();
     let profile = input.profiles.get(path).copied();
-    let tail = if expression.contains("::") {
-        expression
-            .strip_prefix("this::")
-            .or_else(|| expression.strip_prefix("this."))
-    } else if profile
-        .is_some_and(|profile| matches!(profile.id(), "javascript" | "typescript" | "vue" | "html"))
-        && expression.contains("?.")
-    {
-        expression
-            .strip_prefix("this?.")
-            .or_else(|| expression.strip_prefix("this."))
-    } else {
-        expression.strip_prefix("this.")
-    };
-    let Some(tail) = tail.filter(|tail| !tail.contains('.') && !tail.contains("::")) else {
+    let Some(tail) = strip_this_member_tail(expression, profile) else {
         return false;
     };
-    if tail.is_empty() {
-        return false;
-    }
     let Some((owner, marker, ownership)) = input
         .interner
         .lookup_node(input.by_id, reference.source.as_str())
@@ -301,6 +284,28 @@ pub(in crate::linker) fn object_factory_this_member<'a>(
         "object member has no unique unshadowed same-file provider".into(),
     );
     true
+}
+
+#[cfg(feature = "lang-typescript")]
+fn strip_this_member_tail<'a>(
+    expression: &'a str,
+    profile: Option<&dyn crate::languages::profile::LanguageProfile>,
+) -> Option<&'a str> {
+    let tail = if expression.contains("::") {
+        expression
+            .strip_prefix("this::")
+            .or_else(|| expression.strip_prefix("this."))
+    } else if profile
+        .is_some_and(|profile| matches!(profile.id(), "javascript" | "typescript" | "vue" | "html"))
+        && expression.contains("?.")
+    {
+        expression
+            .strip_prefix("this?.")
+            .or_else(|| expression.strip_prefix("this."))
+    } else {
+        expression.strip_prefix("this.")
+    };
+    tail.filter(|tail| !tail.is_empty() && !tail.contains('.') && !tail.contains("::"))
 }
 
 pub(crate) fn builtin_origin<'a>(

@@ -179,6 +179,37 @@ fn load_anchor_slugs(
     Ok(anchors_by_path)
 }
 
+fn verify_pending_anchors(
+    root: &Path,
+    conn: Option<&Connection>,
+    pending_anchors: &[PendingAnchorCheck<'_>],
+    out: &mut Vec<EditPulseFinding>,
+) -> Result<()> {
+    if pending_anchors.is_empty() {
+        return Ok(());
+    }
+    let anchor_paths: BTreeSet<&str> = pending_anchors
+        .iter()
+        .map(|p| p.resolved_path.as_str())
+        .collect();
+    let anchors_by_path = load_anchor_slugs(root, conn, &anchor_paths)?;
+    for pending in pending_anchors {
+        if anchors_by_path
+            .get(&pending.resolved_path)
+            .is_some_and(|set| !set.contains(&pending.anchor))
+        {
+            out.push(EditPulseFinding::new(
+                PRIORITY_DOC_LINK,
+                "doc_link",
+                pending.doc_path,
+                pending.line,
+                format!("broken doc anchor `{}`", pending.target),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_markdown_citations_and_claims(
     root: &Path,
     conn: Option<&Connection>,
@@ -237,27 +268,43 @@ fn check_markdown_citations_and_claims(
         }
     }
 
-    if !pending_anchors.is_empty() {
-        let anchor_paths: BTreeSet<&str> = pending_anchors
-            .iter()
-            .map(|p| p.resolved_path.as_str())
-            .collect();
-        let anchors_by_path = load_anchor_slugs(root, conn, &anchor_paths)?;
-        for pending in &pending_anchors {
-            if anchors_by_path
-                .get(&pending.resolved_path)
-                .is_some_and(|set| !set.contains(&pending.anchor))
-            {
-                out.push(link_finding(
-                    pending.doc_path,
-                    pending.line,
-                    format!("broken doc anchor `{}`", pending.target),
-                ));
-            }
+    verify_pending_anchors(root, conn, &pending_anchors, out)?;
+    check_live_symbol_claims(root, conn, &claims, live_code_map, suppressed_paths, out)
+}
+
+fn load_unindexed_disk_symbol_targets(
+    root: &Path,
+    missing_paths: &BTreeSet<&str>,
+    indexed_code_paths: &mut HashSet<String>,
+    candidates_by_path: &mut HashMap<String, Vec<TargetCandidateNode>>,
+    line_count_cache: &mut HashMap<String, Option<usize>>,
+) {
+    for &target_path in missing_paths {
+        if indexed_code_paths.contains(target_path) {
+            continue;
+        }
+        let Some(lang) = crate::languages::for_path(Path::new(target_path)) else {
+            continue;
+        };
+        let Ok(src) = acdd_core::fs::read_confined_regular_utf8(root, Path::new(target_path))
+        else {
+            continue;
+        };
+        indexed_code_paths.insert(target_path.to_owned());
+        line_count_cache.insert(target_path.to_owned(), Some(src.lines().count().max(1)));
+        if let Ok(typed) = crate::ast::extract_typed(target_path, lang.id(), &src) {
+            let fake = LiveCodeFile {
+                path: target_path.to_owned(),
+                lang: lang.id(),
+                source: src,
+                typed,
+                file_is_test: false,
+                test_spans: Vec::new(),
+                unchanged_callables: None,
+            };
+            candidates_by_path.insert(target_path.to_owned(), live_target_candidates(&fake));
         }
     }
-
-    check_live_symbol_claims(root, conn, &claims, live_code_map, suppressed_paths, out)
 }
 
 fn check_live_symbol_claims(
@@ -295,32 +342,13 @@ fn check_live_symbol_claims(
         candidates_by_path.extend(db_candidates);
     }
 
-    for target_path in missing_paths {
-        if !indexed_code_paths.contains(target_path) {
-            if let Some(lang) = crate::languages::for_path(Path::new(target_path)) {
-                if let Ok(src) =
-                    acdd_core::fs::read_confined_regular_utf8(root, Path::new(target_path))
-                {
-                    indexed_code_paths.insert(target_path.to_owned());
-                    line_count_cache
-                        .insert(target_path.to_owned(), Some(src.lines().count().max(1)));
-                    if let Ok(typed) = crate::ast::extract_typed(target_path, lang.id(), &src) {
-                        let fake = LiveCodeFile {
-                            path: target_path.to_owned(),
-                            lang: lang.id(),
-                            source: src,
-                            typed,
-                            file_is_test: false,
-                            test_spans: Vec::new(),
-                            unchanged_callables: None,
-                        };
-                        candidates_by_path
-                            .insert(target_path.to_owned(), live_target_candidates(&fake));
-                    }
-                }
-            }
-        }
-    }
+    load_unindexed_disk_symbol_targets(
+        root,
+        &missing_paths,
+        &mut indexed_code_paths,
+        &mut candidates_by_path,
+        &mut line_count_cache,
+    );
 
     for claim in claims {
         let cands = candidates_by_path

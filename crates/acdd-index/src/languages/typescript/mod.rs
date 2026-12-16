@@ -378,64 +378,8 @@ impl LanguageProfile for TypeScript {
             ..Default::default()
         };
         runner_detection::imported_test_runners(root, source, &mut file);
-        let scope_fact_needs =
-            scope_facts::classify_scope_fact_needs(root, source, self.javascript);
-        let needs_dom_scope_facts = scope_fact_needs.dom_scope_facts;
-        let needs_array_callback_scope_facts =
-            !self.javascript && scope_fact_needs.array_callback_scope_facts;
-        let needs_dom_array_receiver_facts =
-            needs_array_callback_scope_facts && scope_fact_needs.dom_array_receiver_facts;
-        let needs_full_scope_facts = needs_dom_scope_facts
-            || needs_dom_array_receiver_facts
-            || scope_fact_needs.commonjs_scope_facts;
-        if needs_full_scope_facts {
-            collect_scope_facts(root, source, &mut file, !self.javascript);
-        }
-        let needs_partial_scope_facts = (self.javascript
-            && (needs_dom_scope_facts || needs_array_callback_scope_facts))
-            || (!needs_full_scope_facts
-                && needs_array_callback_scope_facts
-                && !needs_dom_array_receiver_facts);
-        if needs_partial_scope_facts {
-            scope_facts::collect_array_callback_scope_facts(root, source, &mut file);
-        }
-        let mut c = root.walk();
-        for node in root
-            .named_children(&mut c)
-            .filter(|n| n.kind() == "export_statement" && n.child_by_field_name("source").is_none())
-        {
-            if text(node, source)
-                .trim_start()
-                .starts_with("export default")
-            {
-                if let Some(value) = node
-                    .child_by_field_name("value")
-                    .filter(|n| n.kind() == "identifier")
-                {
-                    file.state
-                        .typescript_mut()
-                        .default_exports
-                        .insert(text(value, source).into());
-                }
-            }
-            let mut c = node.walk();
-            for clause in node
-                .named_children(&mut c)
-                .filter(|n| n.kind() == "export_clause")
-            {
-                let mut c = clause.walk();
-                for specifier in clause.named_children(&mut c) {
-                    if field(specifier, source, "alias") == Some("default") {
-                        if let Some(name) = field(specifier, source, "name") {
-                            file.state
-                                .typescript_mut()
-                                .default_exports
-                                .insert(name.into());
-                        }
-                    }
-                }
-            }
-        }
+        collect_prepare_scope_facts(root, source, self.javascript, &mut file);
+        collect_default_exports(root, source, &mut file);
         file
     }
 
@@ -527,63 +471,9 @@ impl LanguageProfile for TypeScript {
     }
 
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        let mut c = ctx.node.walk();
-        for child in ctx.node.named_children(&mut c) {
-            match child.kind() {
-                "class_heritage" => relate_class_heritage(ctx, child, facts),
-                "extends_type_clause" => {
-                    let mut t = child.walk();
-                    for target in child.named_children(&mut t) {
-                        let name = relations::type_name(target, ctx.source);
-                        relations::reference(facts, ctx.owner, name, "inherits", ctx.line());
-                    }
-                }
-                _ => {}
-            }
-        }
-
+        relate_type_heritage(ctx, facts);
         relations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
-        let mut record_type = |ty| {
-            relations::type_references_with_value_queries(
-                facts,
-                ctx.owner,
-                ty,
-                ctx.source,
-                ctx.line(),
-                ctx.offset,
-            );
-        };
-        match ctx.kind() {
-            "function_declaration"
-            | "function_signature"
-            | "method_definition"
-            | "method_signature"
-            | "arrow_function"
-            | "function" => {
-                if let Some(params) = ctx.node.child_by_field_name("parameters") {
-                    let mut c = params.walk();
-                    for param in params.named_children(&mut c) {
-                        if let Some(ty) = param.child_by_field_name("type") {
-                            record_type(ty);
-                        }
-                    }
-                }
-                if let Some(ret) = ctx.node.child_by_field_name("return_type") {
-                    record_type(ret);
-                }
-            }
-            "property_signature" | "field_definition" => {
-                if let Some(ty) = ctx.node.child_by_field_name("type") {
-                    record_type(ty);
-                }
-            }
-            "type_alias_declaration" => {
-                if let Some(val) = ctx.node.child_by_field_name("value") {
-                    record_type(val);
-                }
-            }
-            _ => {}
-        }
+        relate_signature_types(ctx, facts);
     }
 
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -859,6 +749,139 @@ fn mark_static_ts_field(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                 serde_json::json!(true),
             );
         }
+    }
+}
+
+fn collect_prepare_scope_facts(
+    root: Syntax<'_>,
+    source: &str,
+    javascript: bool,
+    file: &mut FileContext,
+) {
+    let scope_fact_needs = scope_facts::classify_scope_fact_needs(root, source, javascript);
+    let needs_dom_scope_facts = scope_fact_needs.dom_scope_facts;
+    let needs_array_callback_scope_facts =
+        !javascript && scope_fact_needs.array_callback_scope_facts;
+    let needs_dom_array_receiver_facts =
+        needs_array_callback_scope_facts && scope_fact_needs.dom_array_receiver_facts;
+    let needs_full_scope_facts = needs_dom_scope_facts
+        || needs_dom_array_receiver_facts
+        || scope_fact_needs.commonjs_scope_facts;
+    if needs_full_scope_facts {
+        collect_scope_facts(root, source, file, !javascript);
+    }
+    let needs_partial_scope_facts = (javascript
+        && (needs_dom_scope_facts || needs_array_callback_scope_facts))
+        || (!needs_full_scope_facts
+            && needs_array_callback_scope_facts
+            && !needs_dom_array_receiver_facts);
+    if needs_partial_scope_facts {
+        scope_facts::collect_array_callback_scope_facts(root, source, file);
+    }
+}
+
+fn collect_clause_default_exports(clause: Syntax<'_>, source: &str, file: &mut FileContext) {
+    let mut spec_cursor = clause.walk();
+    for specifier in clause.named_children(&mut spec_cursor) {
+        if field(specifier, source, "alias") == Some("default") {
+            if let Some(name) = field(specifier, source, "name") {
+                file.state
+                    .typescript_mut()
+                    .default_exports
+                    .insert(name.into());
+            }
+        }
+    }
+}
+
+fn collect_default_exports(root: Syntax<'_>, source: &str, file: &mut FileContext) {
+    let mut c = root.walk();
+    for node in root
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "export_statement" && n.child_by_field_name("source").is_none())
+    {
+        if text(node, source)
+            .trim_start()
+            .starts_with("export default")
+        {
+            if let Some(value) = node
+                .child_by_field_name("value")
+                .filter(|n| n.kind() == "identifier")
+            {
+                file.state
+                    .typescript_mut()
+                    .default_exports
+                    .insert(text(value, source).into());
+            }
+        }
+        let mut clause_cursor = node.walk();
+        for clause in node
+            .named_children(&mut clause_cursor)
+            .filter(|n| n.kind() == "export_clause")
+        {
+            collect_clause_default_exports(clause, source, file);
+        }
+    }
+}
+
+fn relate_type_heritage(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    let mut c = ctx.node.walk();
+    for child in ctx.node.named_children(&mut c) {
+        match child.kind() {
+            "class_heritage" => relate_class_heritage(ctx, child, facts),
+            "extends_type_clause" => {
+                let mut t = child.walk();
+                for target in child.named_children(&mut t) {
+                    let name = relations::type_name(target, ctx.source);
+                    relations::reference(facts, ctx.owner, name, "inherits", ctx.line());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn relate_signature_types(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    let mut record_type = |ty| {
+        relations::type_references_with_value_queries(
+            facts,
+            ctx.owner,
+            ty,
+            ctx.source,
+            ctx.line(),
+            ctx.offset,
+        );
+    };
+    match ctx.kind() {
+        "function_declaration"
+        | "function_signature"
+        | "method_definition"
+        | "method_signature"
+        | "arrow_function"
+        | "function" => {
+            if let Some(params) = ctx.node.child_by_field_name("parameters") {
+                let mut c = params.walk();
+                for param in params.named_children(&mut c) {
+                    if let Some(ty) = param.child_by_field_name("type") {
+                        record_type(ty);
+                    }
+                }
+            }
+            if let Some(ret) = ctx.node.child_by_field_name("return_type") {
+                record_type(ret);
+            }
+        }
+        "property_signature" | "field_definition" => {
+            if let Some(ty) = ctx.node.child_by_field_name("type") {
+                record_type(ty);
+            }
+        }
+        "type_alias_declaration" => {
+            if let Some(val) = ctx.node.child_by_field_name("value") {
+                record_type(val);
+            }
+        }
+        _ => {}
     }
 }
 

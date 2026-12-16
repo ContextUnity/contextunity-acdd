@@ -315,65 +315,78 @@ pub fn verify_tasks_integrated_with_mode(
         };
 
         for path in &changed_paths {
-            let head_entry = tree_entry_at(run_worktree, "HEAD", path)?;
-            let accepted_entry = tree_entry_at(run_worktree, task.accepted_tree.as_str(), path)?;
-
-            // Rule (b): exact `(mode, blob_oid)` tree entry match (or both absent) in run_worktree HEAD.
-            if head_entry == accepted_entry {
-                continue;
+            if !is_task_path_integrated(
+                run_worktree,
+                task,
+                path,
+                &tasks_by_ref,
+                &policy,
+                integrated_commit.as_ref(),
+            )? {
+                missing.push(task.task_ref.clone());
+                break;
             }
-
-            // Rule (c): transitive downstream completed task owning `path` modified its `(mode, blob_oid)`
-            // and its accepted entry matches run_worktree HEAD.
-            let mut covered_by_downstream = false;
-            let downstream_owners = task
-                .downstream_tasks
-                .iter()
-                .filter_map(|downstream_ref| tasks_by_ref.get(downstream_ref))
-                .filter(|d| {
-                    !d.admitted_scope.is_empty()
-                        && policy.is_scope_admitted(path, &d.admitted_scope)
-                });
-            for downstream in downstream_owners {
-                let downstream_initial =
-                    tree_entry_at(run_worktree, downstream.initial_claim_tree.as_str(), path)?;
-                let downstream_accepted =
-                    tree_entry_at(run_worktree, downstream.accepted_tree.as_str(), path)?;
-                if downstream_initial != downstream_accepted && downstream_accepted == head_entry {
-                    covered_by_downstream = true;
-                    break;
-                }
-            }
-            if covered_by_downstream {
-                continue;
-            }
-
-            // Rule (a, lazy only): Acdd-Integrated or delivered Acdd-Claim trailer in HEAD history
-            // absorbs pre-handoff polish unless `path` was reverted to initial_claim_tree.
-            if let Some(ref int_oid) = integrated_commit {
-                let initial_entry =
-                    tree_entry_at(run_worktree, task.initial_claim_tree.as_str(), path)?;
-                let range = format!("{int_oid}..HEAD");
-                let later_commits = run_git_stdout(
-                    run_worktree,
-                    &["rev-list", &range, "--", path],
-                    None,
-                    ErrorCode::ExternalGitDrift,
-                )?;
-                let reverted_to_initial = !later_commits.trim().is_empty()
-                    && head_entry == initial_entry
-                    && initial_entry != accepted_entry;
-                if !reverted_to_initial {
-                    continue;
-                }
-            }
-
-            missing.push(task.task_ref.clone());
-            break;
         }
     }
 
     Ok(missing)
+}
+
+fn is_task_path_integrated(
+    run_worktree: &Path,
+    task: &TaskIntegrationCheckInput,
+    path: &str,
+    tasks_by_ref: &BTreeMap<&TaskRef, &TaskIntegrationCheckInput>,
+    policy: &WorkspacePathPolicy,
+    integrated_commit: Option<&CommitOid>,
+) -> Result<bool, AcddError> {
+    let head_entry = tree_entry_at(run_worktree, "HEAD", path)?;
+    let accepted_entry = tree_entry_at(run_worktree, task.accepted_tree.as_str(), path)?;
+
+    // Rule (b): exact `(mode, blob_oid)` tree entry match (or both absent) in run_worktree HEAD.
+    if head_entry == accepted_entry {
+        return Ok(true);
+    }
+
+    // Rule (c): transitive downstream completed task owning `path` modified its `(mode, blob_oid)`
+    // and its accepted entry matches run_worktree HEAD.
+    let downstream_owners = task
+        .downstream_tasks
+        .iter()
+        .filter_map(|downstream_ref| tasks_by_ref.get(downstream_ref))
+        .filter(|d| {
+            !d.admitted_scope.is_empty() && policy.is_scope_admitted(path, &d.admitted_scope)
+        });
+    for downstream in downstream_owners {
+        let downstream_initial =
+            tree_entry_at(run_worktree, downstream.initial_claim_tree.as_str(), path)?;
+        let downstream_accepted =
+            tree_entry_at(run_worktree, downstream.accepted_tree.as_str(), path)?;
+        if downstream_initial != downstream_accepted && downstream_accepted == head_entry {
+            return Ok(true);
+        }
+    }
+
+    // Rule (a, lazy only): Acdd-Integrated or delivered Acdd-Claim trailer in HEAD history
+    // absorbs pre-handoff polish unless `path` was reverted to initial_claim_tree.
+    if let Some(int_oid) = integrated_commit {
+        let initial_entry = tree_entry_at(run_worktree, task.initial_claim_tree.as_str(), path)?;
+        let range = format!("{int_oid}..HEAD");
+        let later_commits = run_git_stdout(
+            run_worktree,
+            &["rev-list", &range, "--", path],
+            None,
+            ErrorCode::ExternalGitDrift,
+        )?;
+        let reverted_to_initial = !later_commits.trim().is_empty()
+            && head_entry == initial_entry
+            && initial_entry != accepted_entry;
+        if !reverted_to_initial {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
 }
 
 fn find_task_integration_commit(
@@ -582,15 +595,7 @@ pub struct RepackWorktreeResp {
 /// preserving `T_final` tree equivalence and `Acdd-Integrated` trailers or failing closed.
 pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp, AcddError> {
     let head_before = current_head_commit(&req.worktree)?;
-    let tree_before = TreeOid::new(
-        run_git_stdout(
-            &req.worktree,
-            &["rev-parse", "--verify", "HEAD^{tree}"],
-            None,
-            ErrorCode::ExternalGitDrift,
-        )?
-        .trim(),
-    )?;
+    let tree_before = git_tree_oid(&req.worktree, "HEAD^{tree}")?;
     let commits_raw = run_git_stdout(
         &req.worktree,
         &[
@@ -616,74 +621,7 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
         });
     }
 
-    abort_in_progress_git_ops(&req.worktree)?;
-    let branch = current_branch_name(&req.worktree)?;
-    if !req.allow_main && is_protected_main_branch(branch.as_deref()) {
-        return Err(AcddError::new(
-            ErrorCode::MainBranchProtected,
-            format!(
-                "refusing to repack protected branch '{}'; pass --allow-main to override",
-                branch.as_deref().unwrap_or("main")
-            ),
-        ));
-    }
-    if !req.allow_main {
-        let dot_git = fs::symlink_metadata(req.worktree.join(".git")).map_err(|e| {
-            AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!("failed inspecting .git entry: {e}"),
-            )
-        })?;
-        let common = acdd_core::git::git_common_dir(&req.worktree).map_err(|e| {
-            AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!("failed resolving git common dir: {e:#}"),
-            )
-        })?;
-        if dot_git.file_type().is_symlink()
-            || !dot_git.file_type().is_file()
-            || git_dir_path(&req.worktree)? == common
-        {
-            return Err(AcddError::new(ErrorCode::ExternalGitDrift, "repack is only permitted inside an isolated linked worktree; pass --allow-main to override"));
-        }
-    }
-    if !run_git_stdout(
-        &req.worktree,
-        &["status", "--porcelain"],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?
-    .trim()
-    .is_empty()
-    {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            "refusing to repack dirty worktree; commit or clean changes first",
-        ));
-    }
-    if !run_git_raw(
-        &req.worktree,
-        &[
-            "merge-base",
-            "--is-ancestor",
-            req.base_commit.as_str(),
-            "HEAD",
-        ],
-        None,
-        &[],
-        None,
-    )?
-    .status
-    .success()
-    {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "repack base_commit '{}' is not an ancestor of HEAD",
-                req.base_commit
-            ),
-        ));
-    }
+    validate_repack_preconditions(req)?;
     if commits.is_empty() {
         return Ok(RepackWorktreeResp {
             head_before: head_before.clone(),
@@ -733,139 +671,17 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
             (current_head_commit(&req.worktree)?, cnt)
         }
         HandoffRepackMode::Squash | HandoffRepackMode::Last => {
-            let msgs: Vec<String> = commits
-                .iter()
-                .map(|o| {
-                    run_git_stdout(
-                        &req.worktree,
-                        &["show", "-s", "--format=%B", o.as_str()],
-                        None,
-                        ErrorCode::ExternalGitDrift,
-                    )
-                })
-                .collect::<Result<_, _>>()?;
-            let base_msg = match (&req.squash_message, req.mode) {
-                (Some(custom), _) => custom.clone(),
-                (None, HandoffRepackMode::Last) => msgs.last().cloned().unwrap_or_default(),
-                (None, _) => {
-                    let subjects: Vec<&str> = msgs
-                        .iter()
-                        .filter_map(|m| m.lines().next().map(str::trim).filter(|s| !s.is_empty()))
-                        .collect();
-                    if subjects.is_empty() {
-                        "acdd(repack): squash run commits".to_owned()
-                    } else {
-                        format!("acdd(repack): {}\n\n{}", subjects[0], subjects.join("\n"))
-                    }
-                }
-            };
-            let full_msg = append_missing_trailers(&base_msg, &msgs);
-            let new_oid = commit_tree_with_parent(
-                &req.worktree,
-                &tree_before,
-                &req.base_commit,
-                &full_msg,
-                &identity_env,
-            )?;
-            run_git_checked(
-                &req.worktree,
-                &["reset", "--hard", new_oid.as_str()],
-                None,
-                None,
-                ErrorCode::ExternalGitDrift,
-            )?;
-            (new_oid, 1)
+            repack_squash_or_last(req, &commits, &tree_before, &identity_env)?
         }
-        HandoffRepackMode::ByTask => {
-            let mut entries: Vec<(TreeOid, String)> = Vec::new();
-            for oid in &commits {
-                let msg = run_git_stdout(
-                    &req.worktree,
-                    &["show", "-s", "--format=%B", oid.as_str()],
-                    None,
-                    ErrorCode::ExternalGitDrift,
-                )?;
-                let tree = TreeOid::new(
-                    run_git_stdout(
-                        &req.worktree,
-                        &["rev-parse", "--verify", &format!("{oid}^{{tree}}")],
-                        None,
-                        ErrorCode::ExternalGitDrift,
-                    )?
-                    .trim(),
-                )?;
-                entries.push((tree, msg));
-            }
-            let keys: Vec<_> = entries
-                .iter()
-                .map(|(_, m)| extract_task_key_from_message(m))
-                .collect();
-            let mut groups: Vec<(TreeOid, Vec<String>)> = Vec::new();
-            for ((tree, msg), starts) in entries.into_iter().zip(by_task_group_starts(&keys)) {
-                match groups.last_mut() {
-                    Some((last_tree, msgs)) if !starts => {
-                        *last_tree = tree;
-                        msgs.push(msg);
-                    }
-                    _ => groups.push((tree, vec![msg])),
-                }
-            }
-            let mut parent = req.base_commit.clone();
-            let group_count = groups.len();
-            for (group_tree, msgs) in groups {
-                let full_msg = append_missing_trailers(
-                    msgs.iter()
-                        .rfind(|m| extract_task_key_from_message(m).is_some())
-                        .or(msgs.last())
-                        .map(String::as_str)
-                        .unwrap_or_default(),
-                    &msgs,
-                );
-                parent = commit_tree_with_parent(
-                    &req.worktree,
-                    &group_tree,
-                    &parent,
-                    &full_msg,
-                    &identity_env,
-                )?;
-            }
-            let cand_tree = TreeOid::new(
-                run_git_stdout(
-                    &req.worktree,
-                    &["rev-parse", "--verify", &format!("{parent}^{{tree}}")],
-                    None,
-                    ErrorCode::ExternalGitDrift,
-                )?
-                .trim(),
-            )?;
-            if cand_tree != tree_before {
-                return Err(AcddError::new(
-                    ErrorCode::ExternalGitDrift,
-                    format!("repack aborted before reset: {cand_tree} != {tree_before}"),
-                ));
-            }
-            run_git_checked(
-                &req.worktree,
-                &["reset", "--hard", parent.as_str()],
-                None,
-                None,
-                ErrorCode::ExternalGitDrift,
-            )?;
-            (parent, group_count)
-        }
+        HandoffRepackMode::ByTask => repack_by_task(req, &commits, &tree_before, &identity_env)?,
     };
 
-    let final_tree = TreeOid::new(
-        run_git_stdout(
-            &req.worktree,
-            &["rev-parse", "--verify", "HEAD^{tree}"],
-            None,
-            ErrorCode::ExternalGitDrift,
-        )?
-        .trim(),
-    )?;
+    let final_tree = git_tree_oid(&req.worktree, "HEAD^{tree}")?;
     if final_tree != tree_before {
-        return Err(AcddError::new(ErrorCode::ExternalGitDrift, format!("repack violated T_final tree equivalence: expected {tree_before}, got {final_tree}")));
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!("repack violated T_final tree equivalence: expected {tree_before}, got {final_tree}"),
+        ));
     }
     Ok(RepackWorktreeResp {
         head_before,
@@ -873,6 +689,200 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
         final_tree,
         commit_count,
     })
+}
+
+fn git_tree_oid(worktree: &Path, spec: &str) -> Result<TreeOid, AcddError> {
+    let out = run_git_stdout(
+        worktree,
+        &["rev-parse", "--verify", spec],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    TreeOid::new(out.trim()).map_err(AcddError::from)
+}
+
+fn git_commit_body(worktree: &Path, oid: &CommitOid) -> Result<String, AcddError> {
+    run_git_stdout(
+        worktree,
+        &["show", "-s", "--format=%B", oid.as_str()],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )
+}
+
+fn validate_repack_preconditions(req: &RepackWorktreeReq) -> Result<(), AcddError> {
+    abort_in_progress_git_ops(&req.worktree)?;
+    let branch = current_branch_name(&req.worktree)?;
+    if !req.allow_main && is_protected_main_branch(branch.as_deref()) {
+        return Err(AcddError::new(
+            ErrorCode::MainBranchProtected,
+            format!(
+                "refusing to repack protected branch '{}'; pass --allow-main to override",
+                branch.as_deref().unwrap_or("main")
+            ),
+        ));
+    }
+    if !req.allow_main {
+        let dot_git = fs::symlink_metadata(req.worktree.join(".git")).map_err(|e| {
+            AcddError::new(
+                ErrorCode::ExternalGitDrift,
+                format!("failed inspecting .git entry: {e}"),
+            )
+        })?;
+        let common = acdd_core::git::git_common_dir(&req.worktree).map_err(|e| {
+            AcddError::new(
+                ErrorCode::ExternalGitDrift,
+                format!("failed resolving git common dir: {e:#}"),
+            )
+        })?;
+        if dot_git.file_type().is_symlink()
+            || !dot_git.file_type().is_file()
+            || git_dir_path(&req.worktree)? == common
+        {
+            return Err(AcddError::new(
+                ErrorCode::ExternalGitDrift,
+                "repack is only permitted inside an isolated linked worktree; pass --allow-main to override",
+            ));
+        }
+    }
+    if !run_git_stdout(
+        &req.worktree,
+        &["status", "--porcelain"],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?
+    .trim()
+    .is_empty()
+    {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            "refusing to repack dirty worktree; commit or clean changes first",
+        ));
+    }
+    if !run_git_raw(
+        &req.worktree,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            req.base_commit.as_str(),
+            "HEAD",
+        ],
+        None,
+        &[],
+        None,
+    )?
+    .status
+    .success()
+    {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "repack base_commit '{}' is not an ancestor of HEAD",
+                req.base_commit
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn repack_squash_or_last(
+    req: &RepackWorktreeReq,
+    commits: &[CommitOid],
+    tree_before: &TreeOid,
+    identity_env: &[(&str, &str)],
+) -> Result<(CommitOid, usize), AcddError> {
+    let msgs: Vec<String> = commits
+        .iter()
+        .map(|o| git_commit_body(&req.worktree, o))
+        .collect::<Result<_, _>>()?;
+    let base_msg = match (&req.squash_message, req.mode) {
+        (Some(custom), _) => custom.clone(),
+        (None, HandoffRepackMode::Last) => msgs.last().cloned().unwrap_or_default(),
+        (None, _) => {
+            let subjects: Vec<&str> = msgs
+                .iter()
+                .filter_map(|m| m.lines().next().map(str::trim).filter(|s| !s.is_empty()))
+                .collect();
+            if subjects.is_empty() {
+                "acdd(repack): squash run commits".to_owned()
+            } else {
+                format!("acdd(repack): {}\n\n{}", subjects[0], subjects.join("\n"))
+            }
+        }
+    };
+    let full_msg = append_missing_trailers(&base_msg, &msgs);
+    let new_oid = commit_tree_with_parent(
+        &req.worktree,
+        tree_before,
+        &req.base_commit,
+        &full_msg,
+        identity_env,
+    )?;
+    run_git_checked(
+        &req.worktree,
+        &["reset", "--hard", new_oid.as_str()],
+        None,
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    Ok((new_oid, 1))
+}
+
+fn repack_by_task(
+    req: &RepackWorktreeReq,
+    commits: &[CommitOid],
+    tree_before: &TreeOid,
+    identity_env: &[(&str, &str)],
+) -> Result<(CommitOid, usize), AcddError> {
+    let mut entries: Vec<(TreeOid, String)> = Vec::new();
+    for oid in commits {
+        let msg = git_commit_body(&req.worktree, oid)?;
+        let tree = git_tree_oid(&req.worktree, &format!("{oid}^{{tree}}"))?;
+        entries.push((tree, msg));
+    }
+    let keys: Vec<_> = entries
+        .iter()
+        .map(|(_, m)| extract_task_key_from_message(m))
+        .collect();
+    let mut groups: Vec<(TreeOid, Vec<String>)> = Vec::new();
+    for ((tree, msg), starts) in entries.into_iter().zip(by_task_group_starts(&keys)) {
+        match groups.last_mut() {
+            Some((last_tree, msgs)) if !starts => {
+                *last_tree = tree;
+                msgs.push(msg);
+            }
+            _ => groups.push((tree, vec![msg])),
+        }
+    }
+    let mut parent = req.base_commit.clone();
+    let group_count = groups.len();
+    for (group_tree, msgs) in groups {
+        let full_msg = append_missing_trailers(
+            msgs.iter()
+                .rfind(|m| extract_task_key_from_message(m).is_some())
+                .or(msgs.last())
+                .map(String::as_str)
+                .unwrap_or_default(),
+            &msgs,
+        );
+        parent =
+            commit_tree_with_parent(&req.worktree, &group_tree, &parent, &full_msg, identity_env)?;
+    }
+    let cand_tree = git_tree_oid(&req.worktree, &format!("{parent}^{{tree}}"))?;
+    if cand_tree != *tree_before {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!("repack aborted before reset: {cand_tree} != {tree_before}"),
+        ));
+    }
+    run_git_checked(
+        &req.worktree,
+        &["reset", "--hard", parent.as_str()],
+        None,
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    Ok((parent, group_count))
 }
 
 fn append_missing_trailers(base_msg: &str, messages: &[String]) -> String {

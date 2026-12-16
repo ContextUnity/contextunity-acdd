@@ -506,6 +506,10 @@ impl<'a> Context<'a> {
                     .push(node);
             }
         }
+        self.populate_class_member_bases(all);
+    }
+
+    fn populate_class_member_bases(&mut self, all: &'a dyn crate::FactsLookup) {
         let mut classes_by_name: HashMap<&str, Vec<&Node>> = HashMap::new();
         for node in all.values_facts().flat_map(|facts| &facts.nodes) {
             if matches!(node.kind.as_str(), "class" | "struct" | "interface") {

@@ -187,84 +187,97 @@ fn has_command_dispatch_rules(rules: &LanguageContext) -> bool {
     })
 }
 
-pub(super) fn extract_nominal_metadata(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    registrations::with_rules(|rules| {
-        if !has_command_dispatch_rules(rules) {
-            return;
-        }
-        let derives = extract_derive_paths(ctx.node, ctx.source);
-        if derives.is_empty() {
-            return;
-        }
-        let Some(path) = facts.nodes.first().map(|n| n.path.clone()) else {
-            return;
+fn derives_include_target(
+    frames: &[RegistrationScopeFrame],
+    derives: &[String],
+    module: &str,
+    target: &str,
+) -> bool {
+    let mods = [module.to_owned()];
+    derives.iter().any(|d| {
+        registrations::resolve_scope_member(frames, d, &mods, NS_TYPE | NS_MACRO, |m| {
+            (m == target).then_some(target)
+        })
+        .is_some()
+    })
+}
+
+fn extract_nominal_metadata_with_rules(
+    rules: &LanguageContext,
+    ctx: &SyntaxContext<'_, '_>,
+    facts: &mut Facts,
+) {
+    if !has_command_dispatch_rules(rules) {
+        return;
+    }
+    let derives = extract_derive_paths(ctx.node, ctx.source);
+    if derives.is_empty() {
+        return;
+    }
+    let Some(path) = facts.nodes.first().map(|n| n.path.clone()) else {
+        return;
+    };
+    let frames = build_scope_frames(ctx.node, ctx.source);
+    let mut parsers = Vec::new();
+    let mut subcommands = Vec::new();
+    for rule in &rules.syntax_rules {
+        let SyntaxOperation::CommandDispatch {
+            module,
+            field_attribute,
+            field_marker,
+            parser_derive,
+            subcommand_derive,
+            parse_method,
+        } = &rule.operation
+        else {
+            continue;
         };
-        let frames = build_scope_frames(ctx.node, ctx.source);
-        let mut parsers = Vec::new();
-        let mut subcommands = Vec::new();
-        for rule in &rules.syntax_rules {
-            let SyntaxOperation::CommandDispatch {
-                module,
-                field_attribute,
-                field_marker,
-                parser_derive,
-                subcommand_derive,
-                parse_method,
-            } = &rule.operation
-            else {
-                continue;
-            };
-            if rule.language != "rust"
-                || !rules.is_syntax_rule_active(rule, &path, &facts.activation_signals)
+        if rule.language != "rust"
+            || !rules.is_syntax_rule_active(rule, &path, &facts.activation_signals)
+        {
+            continue;
+        }
+        if ctx.node.kind() == "struct_item"
+            && derives_include_target(&frames, &derives, module, parser_derive)
+        {
+            if let Some((subcommand_field, subcommand_type)) =
+                extract_subcommand_field(ctx.node, ctx.source, field_attribute, field_marker)
             {
-                continue;
-            }
-            let mods = [module.clone()];
-            let has_derive = |target: &str| {
-                derives.iter().any(|d| {
-                    registrations::resolve_scope_member(
-                        &frames,
-                        d,
-                        &mods,
-                        NS_TYPE | NS_MACRO,
-                        |m| (m == target).then_some(target),
-                    )
-                    .is_some()
-                })
-            };
-            if ctx.node.kind() == "struct_item" && has_derive(parser_derive) {
-                if let Some((subcommand_field, subcommand_type)) =
-                    extract_subcommand_field(ctx.node, ctx.source, field_attribute, field_marker)
-                {
-                    parsers.push(CliParserMetadata {
-                        pack: rule.pack.clone(),
-                        rule: rule.id.clone(),
-                        module: module.clone(),
-                        parse_method: parse_method.clone(),
-                        subcommand_field,
-                        subcommand_type,
-                    });
-                }
-            } else if ctx.node.kind() == "enum_item" && has_derive(subcommand_derive) {
-                subcommands.push(CliSubcommandMetadata {
+                parsers.push(CliParserMetadata {
                     pack: rule.pack.clone(),
                     rule: rule.id.clone(),
                     module: module.clone(),
+                    parse_method: parse_method.clone(),
+                    subcommand_field,
+                    subcommand_type,
                 });
             }
+        } else if ctx.node.kind() == "enum_item"
+            && derives_include_target(&frames, &derives, module, subcommand_derive)
+        {
+            subcommands.push(CliSubcommandMetadata {
+                pack: rule.pack.clone(),
+                rule: rule.id.clone(),
+                module: module.clone(),
+            });
         }
-        if parsers.is_empty() && subcommands.is_empty() {
-            return;
-        }
-        if let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
-            if !parsers.is_empty() {
-                owner.set_detail(NodeDetailKey::CLI_COMMAND_PARSER, json!(parsers));
-            }
-            if !subcommands.is_empty() {
-                owner.set_detail(NodeDetailKey::CLI_COMMAND_SUBCOMMAND, json!(subcommands));
-            }
-        }
-    });
+    }
+    if parsers.is_empty() && subcommands.is_empty() {
+        return;
+    }
+    let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) else {
+        return;
+    };
+    if !parsers.is_empty() {
+        owner.set_detail(NodeDetailKey::CLI_COMMAND_PARSER, json!(parsers));
+    }
+    if !subcommands.is_empty() {
+        owner.set_detail(NodeDetailKey::CLI_COMMAND_SUBCOMMAND, json!(subcommands));
+    }
+}
+
+pub(super) fn extract_nominal_metadata(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    registrations::with_rules(|rules| extract_nominal_metadata_with_rules(rules, ctx, facts));
 }
 
 fn dispatch_scope_shadowed(
@@ -329,6 +342,50 @@ struct BodyScan {
     local_types: HashSet<String>,
 }
 
+fn record_body_node(node: Syntax<'_>, source: &str, scan: &mut BodyScan) {
+    match node.kind() {
+        "let_declaration" => {
+            if let Some(pat) = node.child_by_field_name("pattern") {
+                let mut idents = HashSet::new();
+                collect_pattern_idents(pat, source, &mut idents);
+                for name in idents {
+                    *scan.let_counts.entry(name.clone()).or_default() += 1;
+                    scan.local_values.insert(name);
+                }
+            }
+        }
+        "assignment_expression" | "compound_assignment_expr" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                let raw = compact(text(left, source));
+                let root = raw.split('.').next().unwrap_or(&raw);
+                scan.mutated_bindings.insert(root.to_owned());
+            }
+        }
+        "reference_expression" => {
+            let mut c = node.walk();
+            let is_mut = node
+                .named_children(&mut c)
+                .any(|ch| ch.kind() == "mutable_specifier");
+            if is_mut {
+                if let Some(v) = node.child_by_field_name("value") {
+                    scan.mutated_bindings.insert(compact(text(v, source)));
+                }
+            }
+        }
+        "const_item" | "static_item" => {
+            if let Some(name) = field(node, source, "name") {
+                scan.local_values.insert(name.to_owned());
+            }
+        }
+        "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item" => {
+            if let Some(name) = field(node, source, "name") {
+                scan.local_types.insert(name.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
 fn scan_function_body(function: Syntax<'_>, body: Syntax<'_>, source: &str) -> BodyScan {
     let mut scan = BodyScan::default();
     if let Some(params) = function.child_by_field_name("parameters") {
@@ -341,47 +398,7 @@ fn scan_function_body(function: Syntax<'_>, body: Syntax<'_>, source: &str) -> B
     }
     let mut stack = vec![body];
     while let Some(node) = stack.pop() {
-        match node.kind() {
-            "let_declaration" => {
-                if let Some(pat) = node.child_by_field_name("pattern") {
-                    let mut idents = HashSet::new();
-                    collect_pattern_idents(pat, source, &mut idents);
-                    for name in idents {
-                        *scan.let_counts.entry(name.clone()).or_default() += 1;
-                        scan.local_values.insert(name);
-                    }
-                }
-            }
-            "assignment_expression" | "compound_assignment_expr" => {
-                if let Some(left) = node.child_by_field_name("left") {
-                    let raw = compact(text(left, source));
-                    let root = raw.split('.').next().unwrap_or(&raw);
-                    scan.mutated_bindings.insert(root.to_owned());
-                }
-            }
-            "reference_expression" => {
-                let mut c = node.walk();
-                if node
-                    .named_children(&mut c)
-                    .any(|ch| ch.kind() == "mutable_specifier")
-                {
-                    if let Some(v) = node.child_by_field_name("value") {
-                        scan.mutated_bindings.insert(compact(text(v, source)));
-                    }
-                }
-            }
-            "const_item" | "static_item" => {
-                if let Some(name) = field(node, source, "name") {
-                    scan.local_values.insert(name.to_owned());
-                }
-            }
-            "struct_item" | "enum_item" | "type_item" | "trait_item" | "mod_item" => {
-                if let Some(name) = field(node, source, "name") {
-                    scan.local_types.insert(name.to_owned());
-                }
-            }
-            _ => {}
-        }
+        record_body_node(node, source, &mut scan);
         let mut c = node.walk();
         stack.extend(node.named_children(&mut c));
     }
@@ -618,98 +635,133 @@ fn push_cli_command(facts: &mut Facts, framework: &str, col: usize, dispatch: Cl
     });
 }
 
-pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    registrations::with_rules(|rules| {
-        if !has_command_dispatch_rules(rules) {
-            return;
-        }
-        let Some(body) = ctx.node.child_by_field_name("body") else {
-            return;
-        };
-        let Some(module_node) = facts.nodes.iter().find(|n| n.kind == NodeKind::Module) else {
-            return;
-        };
-        let body_text = text(body, ctx.source);
-        let active_rules: Vec<_> = rules
-            .syntax_rules
-            .iter()
-            .filter_map(|rule| {
-                let SyntaxOperation::CommandDispatch {
-                    module,
-                    parser_derive,
-                    parse_method,
-                    ..
-                } = &rule.operation
-                else {
-                    return None;
-                };
-                (rule.language == "rust"
-                    && body_text.contains(parse_method.as_str())
-                    && rules.is_syntax_rule_active(
-                        rule,
-                        &module_node.path,
-                        &facts.activation_signals,
-                    ))
-                .then_some((
-                    rule,
-                    module.as_str(),
-                    parser_derive.as_str(),
-                    parse_method.as_str(),
-                ))
-            })
-            .collect();
-        if active_rules.is_empty() {
-            return;
-        }
-        let frames = build_scope_frames(ctx.node, ctx.source);
-        let scan = scan_function_body(ctx.node, body, ctx.source);
-        let mut body_cursor = body.walk();
-        let bindings: Vec<_> = body
-            .named_children(&mut body_cursor)
-            .filter(|n| n.kind() == "let_declaration")
-            .collect();
-        let outer_scopes = registrations::scope_active(&frames).get(1..).unwrap_or(&[]);
+struct DispatchRuleTarget<'a> {
+    pack: &'a str,
+    rule_id: &'a str,
+    module: &'a str,
+    parse_method: &'a str,
+}
 
-        for (rule, module, parser_derive, parse_method) in active_rules {
-            if dispatch_scope_shadowed(&frames, module, parser_derive) {
+fn emit_binding_dispatches(
+    ctx: &SyntaxContext<'_, '_>,
+    facts: &mut Facts,
+    body: Syntax<'_>,
+    scan: &BodyScan,
+    outer_scopes: &[RegistrationScopeFrame],
+    target: &DispatchRuleTarget<'_>,
+    binding: (&str, &str),
+) {
+    let (binding_name, parser_type) = binding;
+    for (match_node, subcommand_field) in subcommand_matches(body, ctx.source, binding_name) {
+        for arm in match_arms(match_node) {
+            let Some((handler, handler_row, variants)) =
+                arm_dispatch(arm, ctx.source, scan, outer_scopes)
+            else {
+                continue;
+            };
+            for (enum_type, variant) in variants {
+                let dispatch = CliDispatchMetadata {
+                    pack: target.pack.to_owned(),
+                    rule: target.rule_id.to_owned(),
+                    owner_id: ctx.owner.to_owned(),
+                    parser_type: parser_type.to_owned(),
+                    parse_method: target.parse_method.to_owned(),
+                    subcommand_field: subcommand_field.to_owned(),
+                    enum_type,
+                    variant,
+                    handler: handler.clone(),
+                    handler_line: handler_row + ctx.offset + 1,
+                };
+                push_cli_command(facts, target.module, arm.start_position().column, dispatch);
+            }
+        }
+    }
+}
+
+fn extract_dispatch_registrations_with_rules(
+    rules: &LanguageContext,
+    ctx: &SyntaxContext<'_, '_>,
+    facts: &mut Facts,
+) {
+    if !has_command_dispatch_rules(rules) {
+        return;
+    }
+    let Some(body) = ctx.node.child_by_field_name("body") else {
+        return;
+    };
+    let Some(module_node) = facts.nodes.iter().find(|n| n.kind == NodeKind::Module) else {
+        return;
+    };
+    let body_text = text(body, ctx.source);
+    let active_rules: Vec<_> = rules
+        .syntax_rules
+        .iter()
+        .filter_map(|rule| {
+            let SyntaxOperation::CommandDispatch {
+                module,
+                parser_derive,
+                parse_method,
+                ..
+            } = &rule.operation
+            else {
+                return None;
+            };
+            (rule.language == "rust"
+                && body_text.contains(parse_method.as_str())
+                && rules.is_syntax_rule_active(rule, &module_node.path, &facts.activation_signals))
+            .then_some((
+                rule,
+                module.as_str(),
+                parser_derive.as_str(),
+                parse_method.as_str(),
+            ))
+        })
+        .collect();
+    if active_rules.is_empty() {
+        return;
+    }
+    let frames = build_scope_frames(ctx.node, ctx.source);
+    let scan = scan_function_body(ctx.node, body, ctx.source);
+    let mut body_cursor = body.walk();
+    let bindings: Vec<_> = body
+        .named_children(&mut body_cursor)
+        .filter(|n| n.kind() == "let_declaration")
+        .collect();
+    let outer_scopes = registrations::scope_active(&frames).get(1..).unwrap_or(&[]);
+
+    for (rule, module, parser_derive, parse_method) in active_rules {
+        if dispatch_scope_shadowed(&frames, module, parser_derive) {
+            continue;
+        }
+        for (binding, parser_type) in bindings
+            .iter()
+            .filter_map(|decl| parsed_binding(*decl, ctx.source, parse_method))
+        {
+            if scan.let_counts.get(binding).copied().unwrap_or(0) > 1
+                || scan.mutated_bindings.contains(binding)
+                || scan.local_types.contains(path_head(&parser_type))
+            {
                 continue;
             }
-            for (binding, parser_type) in bindings
-                .iter()
-                .filter_map(|decl| parsed_binding(*decl, ctx.source, parse_method))
-            {
-                if scan.let_counts.get(binding).copied().unwrap_or(0) > 1
-                    || scan.mutated_bindings.contains(binding)
-                    || scan.local_types.contains(path_head(&parser_type))
-                {
-                    continue;
-                }
-                for (match_node, subcommand_field) in subcommand_matches(body, ctx.source, binding)
-                {
-                    for arm in match_arms(match_node) {
-                        let Some((handler, handler_row, variants)) =
-                            arm_dispatch(arm, ctx.source, &scan, outer_scopes)
-                        else {
-                            continue;
-                        };
-                        for (enum_type, variant) in variants {
-                            let dispatch = CliDispatchMetadata {
-                                pack: rule.pack.clone(),
-                                rule: rule.id.clone(),
-                                owner_id: ctx.owner.to_owned(),
-                                parser_type: parser_type.clone(),
-                                parse_method: parse_method.to_owned(),
-                                subcommand_field: subcommand_field.to_owned(),
-                                enum_type,
-                                variant,
-                                handler: handler.clone(),
-                                handler_line: handler_row + ctx.offset + 1,
-                            };
-                            push_cli_command(facts, module, arm.start_position().column, dispatch);
-                        }
-                    }
-                }
-            }
+            let target = DispatchRuleTarget {
+                pack: &rule.pack,
+                rule_id: &rule.id,
+                module,
+                parse_method,
+            };
+            emit_binding_dispatches(
+                ctx,
+                facts,
+                body,
+                &scan,
+                outer_scopes,
+                &target,
+                (binding, &parser_type),
+            );
         }
-    });
+    }
+}
+
+pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    registrations::with_rules(|rules| extract_dispatch_registrations_with_rules(rules, ctx, facts));
 }

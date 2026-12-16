@@ -105,63 +105,62 @@ pub fn resolve_file_path(
     adapter: &Adapter,
     file_path: &str,
 ) -> std::io::Result<PathBuf> {
-    if file_path.starts_with('[') {
-        if let Some((prefix, rest)) = file_path.split_once("]/") {
-            let ws_name = prefix.trim_start_matches('[');
-            if let Some(lw) = adapter.linked_workspaces.iter().find(|w| w.name == ws_name) {
-                let cleaned = rest.strip_prefix("./").unwrap_or(rest);
-                return checked_child(&lw.path, Path::new(cleaned));
-            }
+    if let Some((prefix, rest)) = file_path.strip_prefix('[').and_then(|s| s.split_once("]/")) {
+        if let Some(lw) = adapter.linked_workspaces.iter().find(|w| w.name == prefix) {
+            let cleaned = rest.strip_prefix("./").unwrap_or(rest);
+            return checked_child(&lw.path, Path::new(cleaned));
         }
     }
     let p = Path::new(file_path);
     if p.is_absolute() {
-        if p.components()
-            .any(|comp| matches!(comp, std::path::Component::ParentDir))
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "path must be a relative plain path without parent traversal",
-            ));
-        }
-        // Reject any absolute path that traverses a symlink before considering fallback.
-        let mut cur = PathBuf::new();
-        for comp in p.components() {
-            cur.push(comp);
-            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-                if meta.file_type().is_symlink() && !crate::fs::is_system_root_symlink(&cur) {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "path must not traverse a symlink",
-                    ));
-                }
-            }
-        }
-        if let Ok(rel) = p.strip_prefix(root) {
-            return checked_child(root, rel);
-        }
-        if let (Ok(can_p), Ok(can_root)) = (p.canonicalize(), root.canonicalize()) {
-            if let Ok(rel) = can_p.strip_prefix(&can_root) {
-                return checked_child(&can_root, rel);
-            }
-        }
-        for lw in &adapter.linked_workspaces {
-            if let Ok(rel) = p.strip_prefix(&lw.path) {
-                return checked_child(&lw.path, rel);
-            }
-            if let (Ok(can_p), Ok(can_lw)) = (p.canonicalize(), lw.path.canonicalize()) {
-                if let Ok(rel) = can_p.strip_prefix(&can_lw) {
-                    return checked_child(&can_lw, rel);
-                }
-            }
-        }
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "path must be a relative plain path",
-        ));
+        return resolve_absolute_file_path(root, adapter, p);
     }
     let cleaned = file_path.strip_prefix("./").unwrap_or(file_path);
     checked_child(root, Path::new(cleaned))
+}
+
+fn resolve_absolute_file_path(
+    root: &Path,
+    adapter: &Adapter,
+    p: &Path,
+) -> std::io::Result<PathBuf> {
+    if p.components()
+        .any(|comp| matches!(comp, std::path::Component::ParentDir))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path must be a relative plain path without parent traversal",
+        ));
+    }
+    // Reject any absolute path that traverses a symlink before considering fallback.
+    let mut cur = PathBuf::new();
+    for comp in p.components() {
+        cur.push(comp);
+        if std::fs::symlink_metadata(&cur)
+            .is_ok_and(|m| m.file_type().is_symlink() && !crate::fs::is_system_root_symlink(&cur))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "path must not traverse a symlink",
+            ));
+        }
+    }
+    for base in
+        std::iter::once(root).chain(adapter.linked_workspaces.iter().map(|w| w.path.as_path()))
+    {
+        if let Ok(rel) = p.strip_prefix(base) {
+            return checked_child(base, rel);
+        }
+        if let (Ok(can_p), Ok(can_base)) = (p.canonicalize(), base.canonicalize()) {
+            if let Ok(rel) = can_p.strip_prefix(&can_base) {
+                return checked_child(&can_base, rel);
+            }
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "path must be a relative plain path",
+    ))
 }
 
 fn check_system_or_home_dir(root: &Path) -> std::io::Result<()> {

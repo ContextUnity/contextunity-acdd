@@ -202,15 +202,12 @@ pub(in crate::db::lint) fn enabled_config_rules(arch: &ArchitectureConfig) -> Ve
     out.rules
 }
 
-pub(in crate::db::lint) fn load_all_rules(
+fn load_validated_doc_rules(
     conn: &Connection,
-    arch: &ArchitectureConfig,
-) -> Result<RuleLoadResult> {
-    let known_zones = arch.zone_names();
-    let mut seen_ids = SeenRuleIds::new();
-    let mut out = RuleLoadResult::default();
-    push_config_rules(arch, &mut seen_ids, &mut out);
-
+    known_zones: &BTreeSet<String>,
+    seen_ids: &mut SeenRuleIds,
+    out: &mut RuleLoadResult,
+) -> Result<()> {
     for (source, rule_val) in load_indexed_doc_rules(conn)? {
         let spec = match serde_json::from_value::<ArchRuleSpec>(rule_val) {
             Ok(spec) => spec,
@@ -224,7 +221,7 @@ pub(in crate::db::lint) fn load_all_rules(
                 continue;
             }
         };
-        if let Err(err) = spec.validate(Some(&known_zones)) {
+        if let Err(err) = spec.validate(Some(known_zones)) {
             out.violations.push(doc_rule_violation(
                 BuiltinRuleId::DocsInvalidArchRule,
                 source,
@@ -249,55 +246,75 @@ pub(in crate::db::lint) fn load_all_rules(
             ));
             continue;
         }
-        let source = Some(source);
-        out.push_repository(LoadedRule { spec, source }, &mut seen_ids);
+        out.push_repository(
+            LoadedRule {
+                spec,
+                source: Some(source),
+            },
+            seen_ids,
+        );
     }
+    Ok(())
+}
 
-    append_embedded_rules(arch, &mut seen_ids, &mut out.rules);
-
-    let mut referenced_zones: BTreeSet<&str> = BTreeSet::new();
-    referenced_zones.extend(arch.settings.zone_refs().map(|(_, _, zone)| zone));
-    for loaded in &out.rules {
-        for zone in &loaded.spec.zones {
-            referenced_zones.insert(zone.as_str());
-        }
+fn append_unused_zone_violations(
+    arch: &ArchitectureConfig,
+    known_zones: &BTreeSet<String>,
+    rules: &[LoadedRule],
+    violations: &mut Vec<LintViolation>,
+) {
+    let mut referenced_zones: BTreeSet<&str> =
+        arch.settings.zone_refs().map(|(_, _, zone)| zone).collect();
+    for loaded in rules {
+        referenced_zones.extend(loaded.spec.zones.iter().map(String::as_str));
         if let Some(from) = &loaded.spec.from {
-            for zone in &from.zones {
-                referenced_zones.insert(zone.as_str());
-            }
+            referenced_zones.extend(from.zones.iter().map(String::as_str));
         }
         if let Some(to) = &loaded.spec.to {
-            for zone in &to.zones {
-                referenced_zones.insert(zone.as_str());
-            }
+            referenced_zones.extend(to.zones.iter().map(String::as_str));
         }
     }
-    for zone in &known_zones {
-        if !referenced_zones.contains(zone.as_str()) {
-            let declared = arch.zone_sources.get(zone);
-            out.violations.push(LintViolation {
-                category: LintCategory::Docs,
-                rule_id: BuiltinRuleId::DocsUnusedArchZone.to_string(),
-                severity: LintSeverity::Warn,
-                path: declared.map_or(RuleSource::LINT_CONFIG, |s| s.path.as_str()).to_owned(),
-                line: declared.map(|s| s.line),
-                column: None,
-                message: format!(
-                    "declared architecture zone '{zone}' is not referenced by any lint configuration rule or indexed acdd-rule block"
-                ),
-                invariant: None,
-                rule_source: None,
-                symbol: None,
-                target: Some(zone.clone()),
-                suggestion: Some(format!(
-                    "Reference zone '{zone}' in a lint configuration or acdd-rule rule, or remove the unused zone."
-                )),
-                fix: None,
-                escalated: false,
-            });
+    for zone in known_zones {
+        if referenced_zones.contains(zone.as_str()) {
+            continue;
         }
+        let declared = arch.zone_sources.get(zone);
+        violations.push(LintViolation {
+            category: LintCategory::Docs,
+            rule_id: BuiltinRuleId::DocsUnusedArchZone.to_string(),
+            severity: LintSeverity::Warn,
+            path: declared
+                .map_or(RuleSource::LINT_CONFIG, |s| s.path.as_str())
+                .to_owned(),
+            line: declared.map(|s| s.line),
+            column: None,
+            message: format!(
+                "declared architecture zone '{zone}' is not referenced by any lint configuration rule or indexed acdd-rule block"
+            ),
+            invariant: None,
+            rule_source: None,
+            symbol: None,
+            target: Some(zone.clone()),
+            suggestion: Some(format!(
+                "Reference zone '{zone}' in a lint configuration or acdd-rule rule, or remove the unused zone."
+            )),
+            fix: None,
+            escalated: false,
+        });
     }
+}
 
+pub(in crate::db::lint) fn load_all_rules(
+    conn: &Connection,
+    arch: &ArchitectureConfig,
+) -> Result<RuleLoadResult> {
+    let known_zones = arch.zone_names();
+    let mut seen_ids = SeenRuleIds::new();
+    let mut out = RuleLoadResult::default();
+    push_config_rules(arch, &mut seen_ids, &mut out);
+    load_validated_doc_rules(conn, &known_zones, &mut seen_ids, &mut out)?;
+    append_embedded_rules(arch, &mut seen_ids, &mut out.rules);
+    append_unused_zone_violations(arch, &known_zones, &out.rules, &mut out.violations);
     Ok(out)
 }
 

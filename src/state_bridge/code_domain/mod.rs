@@ -134,7 +134,7 @@ impl DomainProvider for CodeDomainProvider {
             "tests" => self.provide_tests(req),
             "external_callers" => self.provide_external_callers(req),
             "edit_pulse" => self.provide_edit_pulse(req),
-            "review_signals" => self.provide_review_signals(req),
+            "review_signals" => Ok(self.provide_review_signals(req)),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code context lens 'code.{lens}'"),

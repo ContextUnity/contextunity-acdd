@@ -356,6 +356,30 @@ fn slug(text: &str) -> String {
         .collect()
 }
 
+fn register_heading_anchor(
+    title: &str,
+    explicit: Option<String>,
+    counts: &mut HashMap<String, usize>,
+    anchors: &mut HashSet<String>,
+) {
+    let base = slug(title);
+    let count = counts.entry(base.clone()).or_default();
+    let mut candidate = if *count == 0 {
+        base.clone()
+    } else {
+        format!("{base}-{count}")
+    };
+    while anchors.contains(&candidate) {
+        *count += 1;
+        candidate = format!("{base}-{count}");
+    }
+    *count += 1;
+    anchors.insert(candidate);
+    if let Some(id) = explicit {
+        anchors.insert(id);
+    }
+}
+
 fn parse(text: &str) -> MarkdownDocument {
     let parser = Parser::new_ext(text, Options::ENABLE_HEADING_ATTRIBUTES);
     let mut links: Vec<Link> = parser
@@ -376,30 +400,15 @@ fn parse(text: &str) -> MarkdownDocument {
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some((title, explicit)) = heading.take() {
-                    let base = slug(&title);
-                    let count = counts.entry(base.clone()).or_default();
-                    let mut candidate = if *count == 0 {
-                        base.clone()
-                    } else {
-                        format!("{base}-{count}")
-                    };
-                    while anchors.contains(&candidate) {
-                        *count += 1;
-                        candidate = format!("{base}-{count}");
-                    }
-                    *count += 1;
-                    anchors.insert(candidate);
-                    if let Some(id) = explicit {
-                        anchors.insert(id);
-                    }
+                    register_heading_anchor(&title, explicit, &mut counts, &mut anchors);
                 }
             }
-            Event::Text(value) | Event::Code(value) if heading.is_some() => {
+            Event::Text(value) | Event::Code(value) => {
                 if let Some((title, _)) = &mut heading {
                     title.push_str(&value);
                 }
             }
-            Event::SoftBreak | Event::HardBreak if heading.is_some() => {
+            Event::SoftBreak | Event::HardBreak => {
                 if let Some((title, _)) = &mut heading {
                     title.push(' ');
                 }

@@ -88,53 +88,76 @@ pub(super) fn rank_and_budget_candidates(
 
     let total = candidates.len();
     let mut scored = Vec::with_capacity(total);
+    let score_ctx = DocScoreContext {
+        admitted_scope: &req.admitted_scope,
+        diff_paths: &diff_paths_vec,
+        scope_linked_paths: &scope_linked_paths,
+        diff_linked_paths: &diff_linked_paths,
+        diff_symbol_sections: &diff_symbol_sections,
+        diff_symbols: &diff_symbols,
+        citation_lower: &citation_lower,
+    };
     for (idx, cand) in candidates.into_iter().enumerate() {
-        let non_global_scopes: Vec<String> = cand
-            .explicit_scopes
-            .iter()
-            .filter(|s| !is_global_wildcard(s))
-            .cloned()
-            .collect();
-        let diff_symbol_hit = (!diff_symbols.is_empty()
-            && candidate_matches_diff_symbols(&cand.explicit_symbols, &diff_symbols))
-            || cand.item_heading_ref.as_ref().is_some_and(|heading| {
-                diff_symbol_sections.contains(&(cand.rel_path.clone(), heading.clone()))
-            });
-        let diff_scope_hit = !diff_paths_vec.is_empty()
-            && !non_global_scopes.is_empty()
-            && scopes_overlap(&diff_paths_vec, &non_global_scopes);
-        let diff_edge_hit = diff_linked_paths.contains(&cand.rel_path);
-
-        let tier_base =
-            if !citation_lower.trim().is_empty() && is_direct_citation(&cand, &citation_lower) {
-                1_u64 << 56
-            } else if diff_symbol_hit || diff_scope_hit || diff_edge_hit {
-                let diff_subtier = if diff_symbol_hit {
-                    1_u64 << 44
-                } else if diff_scope_hit {
-                    1_u64 << 43
-                } else {
-                    0
-                };
-                (1_u64 << 48) + diff_subtier
-            } else if !req.admitted_scope.is_empty()
-                && !non_global_scopes.is_empty()
-                && scopes_overlap(&req.admitted_scope, &non_global_scopes)
-            {
-                1_u64 << 42
-            } else if scope_linked_paths.contains(&cand.rel_path) {
-                1_u64 << 28
-            } else if cand.is_global_fallback {
-                1_u64 << 14
-            } else {
-                continue;
-            };
+        let Some(tier_base) = score_doc_candidate_tier(&cand, &score_ctx) else {
+            continue;
+        };
         let tie_break = u64::try_from(total - idx).unwrap_or(1);
         scored.push((tier_base + cand.priority_bonus + tie_break, cand.payload));
     }
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     Ok(pack_json_lens([("kind", json!(kind))], scored.into_iter(), max_bytes).0)
+}
+
+struct DocScoreContext<'a> {
+    admitted_scope: &'a [String],
+    diff_paths: &'a [String],
+    scope_linked_paths: &'a BTreeSet<String>,
+    diff_linked_paths: &'a BTreeSet<String>,
+    diff_symbol_sections: &'a BTreeSet<(String, String)>,
+    diff_symbols: &'a BTreeSet<String>,
+    citation_lower: &'a str,
+}
+
+fn score_doc_candidate_tier(cand: &RankedDocCandidate, ctx: &DocScoreContext<'_>) -> Option<u64> {
+    if !ctx.citation_lower.trim().is_empty() && is_direct_citation(cand, ctx.citation_lower) {
+        return Some(1_u64 << 56);
+    }
+    let non_global_scopes: Vec<String> = cand
+        .explicit_scopes
+        .iter()
+        .filter(|s| !is_global_wildcard(s))
+        .cloned()
+        .collect();
+    let diff_symbol_hit = (!ctx.diff_symbols.is_empty()
+        && candidate_matches_diff_symbols(&cand.explicit_symbols, ctx.diff_symbols))
+        || cand.item_heading_ref.as_ref().is_some_and(|heading| {
+            ctx.diff_symbol_sections
+                .contains(&(cand.rel_path.clone(), heading.clone()))
+        });
+    let diff_scope_hit = !ctx.diff_paths.is_empty()
+        && !non_global_scopes.is_empty()
+        && scopes_overlap(ctx.diff_paths, &non_global_scopes);
+    if diff_symbol_hit || diff_scope_hit || ctx.diff_linked_paths.contains(&cand.rel_path) {
+        let diff_subtier = if diff_symbol_hit {
+            1_u64 << 44
+        } else if diff_scope_hit {
+            1_u64 << 43
+        } else {
+            0
+        };
+        return Some((1_u64 << 48) + diff_subtier);
+    }
+    if !ctx.admitted_scope.is_empty()
+        && !non_global_scopes.is_empty()
+        && scopes_overlap(ctx.admitted_scope, &non_global_scopes)
+    {
+        return Some(1_u64 << 42);
+    }
+    if ctx.scope_linked_paths.contains(&cand.rel_path) {
+        return Some(1_u64 << 28);
+    }
+    cand.is_global_fallback.then_some(1_u64 << 14)
 }
 
 pub(super) fn first_markdown_heading(markdown: &str) -> Option<String> {

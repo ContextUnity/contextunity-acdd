@@ -107,27 +107,12 @@ impl<'a> ExpressionRegistry<'a> {
             return Match::Missing;
         };
         if let Some(name) = reference.expression.strip_prefix("template.variable.") {
-            let Some(bindings) = file.variables.get(name) else {
-                return Match::Missing;
-            };
-            let mut latest: Option<&Node> = None;
-            for node in bindings
-                .iter()
-                .copied()
-                .filter(|node| node.line < reference.line)
-            {
-                if latest.is_some_and(|previous| previous.line == node.line) {
-                    return Match::Ambiguous;
-                }
-                if latest.is_none_or(|previous| previous.line < node.line) {
-                    latest = Some(node);
-                }
-            }
-            return latest.map_or(Match::Missing, |symbol| Match::Unique {
-                module: file.module,
-                symbol,
-                origin: None,
-            });
+            return Self::resolve_template_variable(
+                file.module,
+                &file.variables,
+                name,
+                reference.line,
+            );
         }
         let Some(callee) = reference.expression.strip_prefix("template.macro.") else {
             return Match::Missing;
@@ -183,6 +168,31 @@ impl<'a> ExpressionRegistry<'a> {
             selected = Some((provider.module, symbol));
         }
         selected.map_or(Match::Missing, |(module, symbol)| Match::Unique {
+            module,
+            symbol,
+            origin: None,
+        })
+    }
+
+    fn resolve_template_variable(
+        module: &'a Node,
+        variables: &HashMap<&'a str, Vec<&'a Node>>,
+        name: &str,
+        line: usize,
+    ) -> Match<'a> {
+        let Some(bindings) = variables.get(name) else {
+            return Match::Missing;
+        };
+        let mut latest: Option<&Node> = None;
+        for node in bindings.iter().copied().filter(|node| node.line < line) {
+            if latest.is_some_and(|previous| previous.line == node.line) {
+                return Match::Ambiguous;
+            }
+            if latest.is_none_or(|previous| previous.line < node.line) {
+                latest = Some(node);
+            }
+        }
+        latest.map_or(Match::Missing, |symbol| Match::Unique {
             module,
             symbol,
             origin: None,

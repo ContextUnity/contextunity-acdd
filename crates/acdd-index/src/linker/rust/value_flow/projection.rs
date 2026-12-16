@@ -73,6 +73,56 @@ pub(in crate::linker) fn project_structural<'a>(
             }
             _ => TypeTarget::Unknown,
         }),
+        RustProjection::FilterEntryItem
+        | RustProjection::IteratorItem
+        | RustProjection::LocalKey
+        | RustProjection::ErrorPayload
+        | RustProjection::IdentitySome => {
+            project_item_or_payload(receiver, target, operation, borrowed, resolver)
+        }
+        RustProjection::Index
+        | RustProjection::ElementIndex
+        | RustProjection::RangeSlice
+        | RustProjection::GetRange => project_index(target, operation),
+        RustProjection::Dereference => {
+            if let TypeTarget::RustReference { target, .. } = receiver {
+                Some((**target).clone())
+            } else {
+                deref_target(target, resolver)
+            }
+        }
+        _ => project_mapped(target, operation, borrowed, mutable),
+    }
+}
+
+fn project_iterator_item<'a>(
+    receiver: &TypeTarget<'a>,
+    target: &TypeTarget<'a>,
+    resolver: &dyn SemanticResolver<'a>,
+) -> Option<TypeTarget<'a>> {
+    match target {
+        TypeTarget::RustIterator { item } | TypeTarget::RustWrapper { ok: item, .. } => {
+            Some((**item).clone())
+        }
+        TypeTarget::RustCollection { item }
+        | TypeTarget::RustSlice { item }
+        | TypeTarget::RustTypedContainer { item, .. } => Some(reference(item, false)),
+        _ => match project(receiver, "into_iter", resolver) {
+            Some(TypeTarget::RustIterator { item }) => Some(*item),
+            _ => None,
+        },
+    }
+}
+
+fn project_item_or_payload<'a>(
+    receiver: &TypeTarget<'a>,
+    target: &TypeTarget<'a>,
+    operation: crate::semantic::types::RustProjection,
+    borrowed: bool,
+    resolver: &dyn SemanticResolver<'a>,
+) -> Option<TypeTarget<'a>> {
+    use crate::semantic::types::RustProjection;
+    match operation {
         RustProjection::FilterEntryItem => match target {
             TypeTarget::RustIterator { item } => Some(match item.as_ref() {
                 TypeTarget::RustWrapper { ok, .. } => (**ok).clone(),
@@ -84,17 +134,7 @@ pub(in crate::linker) fn project_structural<'a>(
             }),
             _ => None,
         },
-        RustProjection::IteratorItem => match target {
-            TypeTarget::RustIterator { item } => Some((**item).clone()),
-            TypeTarget::RustWrapper { ok, .. } => Some((**ok).clone()),
-            TypeTarget::RustCollection { item }
-            | TypeTarget::RustSlice { item }
-            | TypeTarget::RustTypedContainer { item, .. } => Some(reference(item, false)),
-            _ => match project(receiver, "into_iter", resolver) {
-                Some(TypeTarget::RustIterator { item }) => Some(*item),
-                _ => None,
-            },
-        },
+        RustProjection::IteratorItem => project_iterator_item(receiver, target, resolver),
         RustProjection::LocalKey => match target {
             TypeTarget::RustDeref {
                 wrapper: "LocalKey",
@@ -126,18 +166,7 @@ pub(in crate::linker) fn project_structural<'a>(
                 TypeTarget::Unknown
             },
         ),
-        RustProjection::Index
-        | RustProjection::ElementIndex
-        | RustProjection::RangeSlice
-        | RustProjection::GetRange => project_index(target, operation),
-        RustProjection::Dereference => {
-            if let TypeTarget::RustReference { target, .. } = receiver {
-                Some((**target).clone())
-            } else {
-                deref_target(target, resolver)
-            }
-        }
-        _ => project_mapped(target, operation, borrowed, mutable),
+        _ => None,
     }
 }
 

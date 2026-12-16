@@ -661,21 +661,23 @@ impl<'a> Context<'a> {
             if scope.incomplete {
                 return Vec::new();
             }
-            if let Some(found) = scope.names.get(&name_id) {
-                if found.incomplete {
+            let Some(found) = scope.names.get(&name_id) else {
+                continue;
+            };
+            if found.incomplete {
+                return Vec::new();
+            }
+            for node in &found.nodes {
+                if candidates
+                    .iter()
+                    .any(|previous: &&Node| previous.id == node.id)
+                {
+                    continue;
+                }
+                if candidates.len() == 8 {
                     return Vec::new();
                 }
-                for node in &found.nodes {
-                    if !candidates
-                        .iter()
-                        .any(|previous: &&Node| previous.id == node.id)
-                    {
-                        if candidates.len() == 8 {
-                            return Vec::new();
-                        }
-                        candidates.push(*node);
-                    }
-                }
+                candidates.push(*node);
             }
         }
         if !candidates.is_empty() && !self.configured_unshadowed(owner, name) {

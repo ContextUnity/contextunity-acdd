@@ -593,6 +593,27 @@ fn push_leaf_tokens<'a>(
     !matches!(raw, "{" | "}" | "(" | ")" | "[" | "]" | ";" | ",")
 }
 
+fn advance_statement_cursor(
+    cursor: &mut tree_sitter::TreeCursor<'_>,
+    stmt_id: usize,
+    parents: &mut Vec<(bool, Option<usize>)>,
+    masked_depth: &mut usize,
+) -> bool {
+    loop {
+        if cursor.node().id() == stmt_id {
+            return false;
+        }
+        if cursor.goto_next_sibling() {
+            return true;
+        }
+        if !cursor.goto_parent() {
+            return false;
+        }
+        parents.pop();
+        *masked_depth = masked_depth.saturating_sub(1);
+    }
+}
+
 fn normalize_statement_into(
     stmt: Syntax<'_>,
     source: &str,
@@ -643,18 +664,13 @@ fn normalize_statement_into(
             }
             inside_masked_literal_depth = inside_masked_literal_depth.saturating_sub(1);
         }
-        loop {
-            if cursor.node().id() == stmt_id {
-                return token_count;
-            }
-            if cursor.goto_next_sibling() {
-                break;
-            }
-            if !cursor.goto_parent() {
-                return token_count;
-            }
-            parents.pop();
-            inside_masked_literal_depth = inside_masked_literal_depth.saturating_sub(1);
+        if !advance_statement_cursor(
+            &mut cursor,
+            stmt_id,
+            parents,
+            &mut inside_masked_literal_depth,
+        ) {
+            return token_count;
         }
     }
 }

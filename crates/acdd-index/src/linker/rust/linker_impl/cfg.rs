@@ -72,41 +72,40 @@ fn parse_cfg_attribute(raw: &str) -> Option<CfgExpr> {
     parse_cfg_expr(body)
 }
 
+fn strip_cfg_call<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    s.strip_prefix(name)?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')
+}
+
 fn parse_cfg_expr(input: &str) -> Option<CfgExpr> {
     let s = input.trim();
     if s.is_empty() {
         return None;
     }
-    if let Some(rest) = s.strip_prefix("not").map(str::trim_start) {
-        if let Some(inner) = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
-            return Some(CfgExpr::Not(Box::new(parse_cfg_expr(inner)?)));
-        }
+    if let Some(inner) = strip_cfg_call(s, "not") {
+        return Some(CfgExpr::Not(Box::new(parse_cfg_expr(inner)?)));
     }
     for (prefix, is_all) in [("all", true), ("any", false)] {
-        if let Some(rest) = s.strip_prefix(prefix).map(str::trim_start) {
-            if let Some(inner) = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
-                let items = split_cfg_args(inner)
-                    .into_iter()
-                    .map(parse_cfg_expr)
-                    .collect::<Option<Vec<_>>>()?;
-                if items.is_empty() {
-                    return None;
-                }
-                return Some(if is_all {
-                    CfgExpr::All(items)
-                } else {
-                    CfgExpr::Any(items)
-                });
-            }
-        }
+        let Some(inner) = strip_cfg_call(s, prefix) else {
+            continue;
+        };
+        let items = split_cfg_args(inner)
+            .into_iter()
+            .map(parse_cfg_expr)
+            .collect::<Option<Vec<_>>>()?;
+        return (!items.is_empty()).then_some(if is_all {
+            CfgExpr::All(items)
+        } else {
+            CfgExpr::Any(items)
+        });
     }
     if let Some((key, value)) = s.split_once('=') {
         let key = key.trim();
         let value = value.trim().trim_matches('"');
-        if !key.is_empty() && !value.is_empty() {
-            return Some(CfgExpr::KeyValue(key.to_owned(), value.to_owned()));
-        }
-        return None;
+        return (!key.is_empty() && !value.is_empty())
+            .then(|| CfgExpr::KeyValue(key.to_owned(), value.to_owned()));
     }
     if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Some(match s {

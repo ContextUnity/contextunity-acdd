@@ -19,6 +19,23 @@ use std::{
 
 const INVENTORY_FRESHNESS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
+fn diff_inventory_paths<'a>(
+    previous: &BTreeMap<&'a str, &'a acdd_index::models::FileEntry>,
+    current: &BTreeMap<&'a str, &'a acdd_index::models::FileEntry>,
+) -> BTreeSet<&'a str> {
+    previous
+        .keys()
+        .chain(current.keys())
+        .filter(|path| match (previous.get(**path), current.get(**path)) {
+            (Some(old), Some(new)) => {
+                old.digest != new.digest || old.language != new.language || old.is_doc != new.is_doc
+            }
+            _ => true,
+        })
+        .copied()
+        .collect()
+}
+
 fn same_request_adapter(left: &scanner::Adapter, right: &scanner::Adapter) -> bool {
     left.digest == right.digest
         && left.adapter_path == right.adapter_path
@@ -153,16 +170,8 @@ impl Server {
     ) -> Result<Freshness> {
         let root = scanner::canonical_root(&self.root)?;
         let mut refresh = "none";
-        let mut reloaded_adapter = None;
         for attempt in 0..5 {
-            if attempt > 0 {
-                let latest = self.load_adapter(&root)?;
-                anyhow::ensure!(
-                    same_request_adapter(&latest, request_adapter),
-                    "adapter changed during source admission; retry against the current snapshot"
-                );
-                reloaded_adapter = Some(latest);
-            }
+            let reloaded_adapter = self.reload_adapter_on_retry(&root, request_adapter, attempt)?;
             let adapter = reloaded_adapter.as_ref().unwrap_or(request_adapter);
             let admitted_identity = self.matching_cached_identity(slot, &root, adapter);
             if admitted_identity.is_none() {
@@ -212,32 +221,18 @@ impl Server {
                 .iter()
                 .map(|entry| (entry.path.as_str(), entry))
                 .collect();
-            let changed: BTreeSet<_> = previous
-                .keys()
-                .chain(current.keys())
-                .filter(|path| match (previous.get(**path), current.get(**path)) {
-                    (Some(old), Some(new)) => {
-                        old.digest != new.digest
-                            || old.language != new.language
-                            || old.is_doc != new.is_doc
-                    }
-                    _ => true,
-                })
-                .copied()
-                .collect();
+            let changed = diff_inventory_paths(&previous, &current);
             let current_identity = cache::identity(&self.db)?;
-            if current_identity != identity {
-                anyhow::bail!(
-                    "generation changed during source admission ({}); retry against the current snapshot",
-                    cache::describe_diff(&identity, &current_identity)
-                );
-            }
+            anyhow::ensure!(
+                current_identity == identity,
+                "generation changed during source admission ({}); retry against the current snapshot",
+                cache::describe_diff(&identity, &current_identity)
+            );
             let latest_adapter = self.load_adapter(&root)?;
-            if !same_request_adapter(&latest_adapter, adapter) {
-                anyhow::bail!(
-                    "adapter changed during source admission; retry against the current snapshot"
-                );
-            }
+            anyhow::ensure!(
+                same_request_adapter(&latest_adapter, adapter),
+                "adapter changed during source admission; retry against the current snapshot"
+            );
             if changed.is_empty() {
                 let freshness = Freshness {
                     status: "source_inventory_matched",
@@ -255,41 +250,74 @@ impl Server {
                 }
                 return Ok(freshness);
             }
-            let has_excluded = changed
-                .iter()
-                .any(|path| !current.contains_key(path) && scan.matched_excluded.contains(*path));
-            let exact_unresolved = scanner::exact_paths_exist(
+            let current_keys: BTreeSet<&str> = current.keys().copied().collect();
+            *slot = None;
+            if let Some(next_refresh) = self.refresh_changed_inventory(
                 &root,
                 adapter,
-                changed.iter().copied().filter(|path| {
-                    !current.contains_key(path) && !scan.matched_excluded.contains(*path)
-                }),
-            )?;
-            let rebuild = has_excluded || !exact_unresolved.is_empty();
-            let modified: Vec<_> = changed.into_iter().map(PathBuf::from).collect();
-            *slot = None;
-            if rebuild {
-                self.rebuild(&root, None)?;
-                refresh = "rebuild";
-            } else {
-                match self.delta(&root, &modified) {
-                    Ok(_) => {
-                        refresh = "delta";
-                    }
-                    Err(error) if error.is::<SourceSnapshotMismatch>() => {
-                        let backoff_ms = (25 * (1 << attempt)).min(200);
-                        std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
-                        continue;
-                    }
-                    Err(error) => {
-                        return Err(error);
-                    }
-                }
+                &scan,
+                &current_keys,
+                changed,
+                attempt,
+            )? {
+                refresh = next_refresh;
             }
         }
         anyhow::bail!(
             "workspace changed repeatedly during source admission; retry against a stable snapshot"
         )
+    }
+
+    fn reload_adapter_on_retry(
+        &self,
+        root: &Path,
+        request_adapter: &scanner::Adapter,
+        attempt: usize,
+    ) -> Result<Option<scanner::Adapter>> {
+        if attempt == 0 {
+            return Ok(None);
+        }
+        let latest = self.load_adapter(root)?;
+        anyhow::ensure!(
+            same_request_adapter(&latest, request_adapter),
+            "adapter changed during source admission; retry against the current snapshot"
+        );
+        Ok(Some(latest))
+    }
+
+    fn refresh_changed_inventory(
+        &self,
+        root: &Path,
+        adapter: &scanner::Adapter,
+        scan: &scanner::ScanReport,
+        current_keys: &BTreeSet<&str>,
+        changed: BTreeSet<&str>,
+        attempt: usize,
+    ) -> Result<Option<&'static str>> {
+        let has_excluded = changed
+            .iter()
+            .any(|path| !current_keys.contains(path) && scan.matched_excluded.contains(*path));
+        let exact_unresolved = scanner::exact_paths_exist(
+            root,
+            adapter,
+            changed.iter().copied().filter(|path| {
+                !current_keys.contains(path) && !scan.matched_excluded.contains(*path)
+            }),
+        )?;
+        let modified: Vec<_> = changed.into_iter().map(PathBuf::from).collect();
+        if has_excluded || !exact_unresolved.is_empty() {
+            self.rebuild(root, None)?;
+            return Ok(Some("rebuild"));
+        }
+        match self.delta(root, &modified) {
+            Ok(_) => Ok(Some("delta")),
+            Err(error) if error.is::<SourceSnapshotMismatch>() => {
+                let backoff_ms = (25 * (1 << attempt)).min(200);
+                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Admits the current workspace index and runs a read-only query closure against it.

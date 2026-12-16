@@ -137,6 +137,26 @@ pub(crate) fn evaluate_submit_with_swarm(
     }
 }
 
+fn find_all_tasks_gate_nodes<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    gates: &[acdd_core::contracts::ids::GateId],
+) -> Vec<&'a GateNodeRecord> {
+    let suffix = gates
+        .iter()
+        .map(|g| g.as_str())
+        .collect::<Vec<_>>()
+        .join(".");
+    snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.is_shard_root() && n.status != NodeStatus::Cancelled)
+        .filter_map(|task_node| {
+            let nid = format!("task:{}:{suffix}", task_node.task_ref.as_ref()?);
+            snapshot.nodes.iter().find(|n| n.node_id == nid)
+        })
+        .collect()
+}
+
 fn enforce_independent_from(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
@@ -144,53 +164,19 @@ fn enforce_independent_from(
     worker_id: &WorkerId,
 ) -> Result<(), AcddError> {
     for selector in &gate.independent_from {
-        match selector {
-            GateSelector::Local(gates) => {
-                let target = resolve_local_selector(snapshot, node, gates)?;
-                if let Some(author) = latest_accepted_or_current_worker(snapshot, target) {
-                    if &author == worker_id {
-                        return Err(AcddError::new(
-                            ErrorCode::TaskReviewNotIndependent,
-                            format!(
-                                "worker '{worker_id}' cannot satisfy independent_from '{selector}' on '{}' because they authored '{}'",
-                                node.node_id, target.node_id
-                            ),
-                        ));
-                    }
-                }
-            }
-            GateSelector::AllTasksGate(gates) => {
-                let gate_suffix = gates
-                    .iter()
-                    .map(|g| g.as_str())
-                    .collect::<Vec<_>>()
-                    .join(".");
-                for task_node in &snapshot.nodes {
-                    if !task_node.is_shard_root() || task_node.status == NodeStatus::Cancelled {
-                        continue;
-                    }
-                    let Some(ref task_ref) = task_node.task_ref else {
-                        continue;
-                    };
-                    let expected_node_id = format!("task:{task_ref}:{gate_suffix}");
-                    if let Some(target) = snapshot
-                        .nodes
-                        .iter()
-                        .find(|n| n.node_id == expected_node_id)
-                    {
-                        if let Some(author) = latest_accepted_or_current_worker(snapshot, target) {
-                            if &author == worker_id {
-                                return Err(AcddError::new(
-                                    ErrorCode::TaskReviewNotIndependent,
-                                    format!(
-                                        "worker '{worker_id}' cannot satisfy independent_from '{selector}' on '{}' because they authored '{}'",
-                                        node.node_id, target.node_id
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                }
+        let targets = match selector {
+            GateSelector::Local(gates) => vec![resolve_local_selector(snapshot, node, gates)?],
+            GateSelector::AllTasksGate(gates) => find_all_tasks_gate_nodes(snapshot, gates),
+        };
+        for target in targets {
+            if latest_accepted_or_current_worker(snapshot, target).as_ref() == Some(worker_id) {
+                return Err(AcddError::new(
+                    ErrorCode::TaskReviewNotIndependent,
+                    format!(
+                        "worker '{worker_id}' cannot satisfy independent_from '{selector}' on '{}' because they authored '{}'",
+                        node.node_id, target.node_id
+                    ),
+                ));
             }
         }
     }
@@ -212,47 +198,56 @@ fn latest_accepted_or_current_worker(
     target.worker_id.clone()
 }
 
+fn scoped_selector_candidates(
+    cursor: NodeCursor,
+    gates: &[acdd_core::contracts::ids::GateId],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    match cursor {
+        NodeCursor::Task {
+            task,
+            gates: mut cur_gates,
+        } => {
+            cur_gates.pop();
+            if !cur_gates.is_empty() {
+                cur_gates.extend(gates.iter().cloned());
+                out.extend(NodeCursor::task(task.clone(), cur_gates).to_node_id().ok());
+            }
+            out.extend(NodeCursor::task(task, gates.to_vec()).to_node_id().ok());
+        }
+        NodeCursor::Root(mut cur_gates) => {
+            cur_gates.pop();
+            if !cur_gates.is_empty() {
+                cur_gates.extend(gates.iter().cloned());
+                out.extend(
+                    NodeCursor::root(cur_gates)
+                        .and_then(|c| c.to_node_id())
+                        .ok(),
+                );
+            }
+        }
+    }
+    out
+}
+
 fn resolve_local_selector<'a>(
     snapshot: &'a RunGraphSnapshot,
     node: &GateNodeRecord,
     gates: &[acdd_core::contracts::ids::GateId],
 ) -> Result<&'a GateNodeRecord, AcddError> {
-    let mut candidates = Vec::new();
-    if let Ok(cursor) = NodeCursor::from_node_id(&node.node_id) {
-        match cursor {
-            NodeCursor::Task {
-                task,
-                gates: mut cur_gates,
-            } => {
-                cur_gates.pop();
-                if !cur_gates.is_empty() {
-                    cur_gates.extend(gates.iter().cloned());
-                    if let Ok(nid) = NodeCursor::task(task.clone(), cur_gates).to_node_id() {
-                        candidates.push(nid);
-                    }
-                }
-                if let Ok(nid) = NodeCursor::task(task, gates.to_vec()).to_node_id() {
-                    candidates.push(nid);
-                }
-            }
-            NodeCursor::Root(mut cur_gates) => {
-                cur_gates.pop();
-                if !cur_gates.is_empty() {
-                    cur_gates.extend(gates.iter().cloned());
-                    if let Ok(nid) = NodeCursor::root(cur_gates).and_then(|c| c.to_node_id()) {
-                        candidates.push(nid);
-                    }
-                }
-            }
-        }
-    }
-    if let Ok(root_nid) = NodeCursor::root(gates.to_vec()).and_then(|c| c.to_node_id()) {
-        candidates.push(root_nid);
-    }
-    for nid in candidates {
-        if let Some(found) = snapshot.nodes.iter().find(|n| n.node_id == nid) {
-            return Ok(found);
-        }
+    let mut candidates = NodeCursor::from_node_id(&node.node_id)
+        .map(|cursor| scoped_selector_candidates(cursor, gates))
+        .unwrap_or_default();
+    candidates.extend(
+        NodeCursor::root(gates.to_vec())
+            .and_then(|c| c.to_node_id())
+            .ok(),
+    );
+    if let Some(found) = candidates
+        .into_iter()
+        .find_map(|nid| snapshot.nodes.iter().find(|n| n.node_id == nid))
+    {
+        return Ok(found);
     }
     let joined = gates
         .iter()
@@ -266,6 +261,90 @@ fn resolve_local_selector<'a>(
             node.node_id
         ),
     ))
+}
+
+enum NeedPredecessorCheck {
+    Ok(Vec<crate::types::PredecessorTreeExpectation>),
+    Stale(Box<SubmitEvaluation>),
+}
+
+fn check_need_predecessors(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    gate: &MachineGateDef,
+    current_tree: &TreeOid,
+    obs: &ValidatedObservations,
+) -> Result<NeedPredecessorCheck, AcddError> {
+    let mut required_predecessor_trees = Vec::new();
+    let mut stale_node_ids = Vec::new();
+    let mut stale_watch_ids = Vec::new();
+    let live_tree = if is_zero_tree(current_tree) {
+        obs.predecessor_live_tree.as_ref()
+    } else {
+        Some(current_tree)
+    };
+    for selector in &gate.need {
+        for pred in resolve_need_targets(snapshot, node, selector)? {
+            stale_watch_ids.push(pred.node_id.as_str());
+            match need_predecessor_expectation(pred, live_tree) {
+                Some(expectation) => required_predecessor_trees.push(expectation),
+                None => stale_node_ids.push(pred.node_id.clone()),
+            }
+        }
+    }
+    if stale_node_ids.is_empty() {
+        return Ok(NeedPredecessorCheck::Ok(required_predecessor_trees));
+    }
+    stale_node_ids.sort();
+    stale_node_ids.dedup();
+    let preconditions = build_preconditions(snapshot, &stale_watch_ids, None);
+    Ok(NeedPredecessorCheck::Stale(Box::new(
+        SubmitEvaluation::MarkStaleAndReject {
+            error: AcddError::new(
+                ErrorCode::TaskCandidateMismatch,
+                format!(
+                    "predecessor node(s) [{}] drifted from current tree '{}' and were marked stale",
+                    stale_node_ids.join(", "),
+                    current_tree
+                ),
+            ),
+            stale_node_ids,
+            preconditions,
+        },
+    )))
+}
+
+fn try_advance_pass_chain<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    node: &'a GateNodeRecord,
+    gate: &MachineGateDef,
+    closes_container: bool,
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<(bool, Option<&'a GateNodeRecord>), AcddError> {
+    let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
+    if is_leaf_swarm_gate || closes_container {
+        return Ok((false, None));
+    }
+    let in_linear_container = node.parent_id.as_deref().is_some_and(|pid| {
+        find_node(snapshot, pid)
+            .is_ok_and(|p| crate::machine::tree::is_linear_container(snapshot, profile, p))
+    });
+    if gate.pass.is_none() && !in_linear_container {
+        return Ok((false, None));
+    }
+    let (watch_ids, plan) = sink.split();
+    match activate_pass_chain(
+        snapshot,
+        profile,
+        node,
+        gate.pass.as_deref(),
+        watch_ids,
+        plan,
+    )? {
+        PassChainOutcome::Activated => Ok((true, None)),
+        PassChainOutcome::Exhausted(terminal) => Ok((false, terminal)),
+    }
 }
 
 fn evaluate_pass(
@@ -318,43 +397,12 @@ fn evaluate_pass(
         ));
     }
 
-    // 2. `need:` predecessor accepted_tree check (marks drifted predecessors stale BEFORE
-    // returning any immutable-gate mismatch so drifted `need:` predecessors do not stay Completed).
-    let mut required_predecessor_trees = Vec::new();
-    let mut stale_node_ids = Vec::new();
-    let mut stale_watch_ids = Vec::new();
-    let live_tree = if is_zero_tree(current_tree) {
-        obs.predecessor_live_tree.as_ref()
-    } else {
-        Some(current_tree)
-    };
-    for selector in &gate.need {
-        for pred in resolve_need_targets(snapshot, node, selector)? {
-            stale_watch_ids.push(pred.node_id.as_str());
-            match need_predecessor_expectation(pred, live_tree) {
-                Some(expectation) => required_predecessor_trees.push(expectation),
-                None => stale_node_ids.push(pred.node_id.clone()),
-            }
-        }
-    }
-
-    if !stale_node_ids.is_empty() {
-        stale_node_ids.sort();
-        stale_node_ids.dedup();
-        let preconditions = build_preconditions(snapshot, &stale_watch_ids, None);
-        return Ok(SubmitEvaluation::MarkStaleAndReject {
-            error: AcddError::new(
-                ErrorCode::TaskCandidateMismatch,
-                format!(
-                    "predecessor node(s) [{}] drifted from current tree '{}' and were marked stale",
-                    stale_node_ids.join(", "),
-                    current_tree
-                ),
-            ),
-            stale_node_ids,
-            preconditions,
-        });
-    }
+    // 2. `need:` predecessor accepted_tree check.
+    let required_predecessor_trees =
+        match check_need_predecessors(snapshot, node, gate, current_tree, obs)? {
+            NeedPredecessorCheck::Ok(reqs) => reqs,
+            NeedPredecessorCheck::Stale(eval) => return Ok(*eval),
+        };
 
     // 3. `save.immutable: true` check (`current_tree == claim_tree`).
     if gate.save.immutable() && node.claim_tree.as_ref() != Some(current_tree) {
@@ -401,29 +449,8 @@ fn evaluate_pass(
 
     let closes_container = profile.gate_closes_container(snapshot, node, gate);
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
-    // Advance `pass:` target or omitted-pass linear sibling inside the same container (skipping pre-completed nodes).
-    let mut activated_pass_target = false;
-    let mut pass_terminal: Option<&GateNodeRecord> = None;
-    if !is_leaf_swarm_gate && !closes_container {
-        let in_linear_container = node.parent_id.as_deref().is_some_and(|pid| {
-            find_node(snapshot, pid)
-                .is_ok_and(|p| crate::machine::tree::is_linear_container(snapshot, profile, p))
-        });
-        if gate.pass.is_some() || in_linear_container {
-            let (watch_ids, plan) = sink.split();
-            match activate_pass_chain(
-                snapshot,
-                profile,
-                node,
-                gate.pass.as_deref(),
-                watch_ids,
-                plan,
-            )? {
-                PassChainOutcome::Activated => activated_pass_target = true,
-                PassChainOutcome::Exhausted(terminal) => pass_terminal = terminal,
-            }
-        }
-    }
+    let (activated_pass_target, pass_terminal) =
+        try_advance_pass_chain(snapshot, profile, node, gate, closes_container, &mut sink)?;
 
     if let Some(eval) = settle_parallel_parent(ctx, attempt, &mut sink)? {
         return Ok(eval);
@@ -705,6 +732,44 @@ fn collect_pass_proof_artifacts(
     Ok(new_artifacts)
 }
 
+fn validate_task_proof_slice(
+    schema_name: &str,
+    tref: &str,
+    slice_val: &serde_json::Value,
+    expected_refs: &BTreeSet<&str>,
+) -> Result<(), AcddError> {
+    if let Some(loc_val) = slice_val.get("max_net_loc") {
+        if !loc_val.as_i64().is_some_and(|n| n >= 1) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("proof.{schema_name}.tasks.{tref}.max_net_loc must be >= 1"),
+            ));
+        }
+    }
+    for (arr_key, peer_key) in [
+        ("incoming_seams", "source_task"),
+        ("outgoing_seams", "target_task"),
+    ] {
+        let Some(seams) = slice_val.get(arr_key).and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for (idx, seam) in seams.iter().enumerate() {
+            let Some(peer) = seam.get(peer_key).and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if !expected_refs.contains(peer) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "proof.{schema_name}.tasks.{tref}.{arr_key}[{idx}].{peer_key} '{peer}' does not match any non-cancelled task_ref in {expected_refs:?}"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_pre_task_tasks_proof(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
@@ -747,37 +812,7 @@ fn validate_pre_task_tasks_proof(
         ));
     }
     for (tref, slice_val) in tasks_obj {
-        if let Some(loc_val) = slice_val.get("max_net_loc") {
-            if !loc_val.as_i64().is_some_and(|n| n >= 1) {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("proof.{schema_name}.tasks.{tref}.max_net_loc must be >= 1"),
-                ));
-            }
-        }
-        for (arr_key, peer_key) in [
-            ("incoming_seams", "source_task"),
-            ("outgoing_seams", "target_task"),
-        ] {
-            for (idx, seam) in slice_val
-                .get(arr_key)
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if let Some(peer) = seam.get(peer_key).and_then(serde_json::Value::as_str) {
-                    if !expected_refs.contains(peer) {
-                        return Err(AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
-                            format!(
-                                "proof.{schema_name}.tasks.{tref}.{arr_key}[{idx}].{peer_key} '{peer}' does not match any non-cancelled task_ref in {expected_refs:?}"
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
+        validate_task_proof_slice(schema_name, tref, slice_val, &expected_refs)?;
     }
     Ok(())
 }
@@ -946,23 +981,7 @@ pub(crate) fn resolve_need_targets<'a>(
     match selector {
         GateSelector::Local(gates) => Ok(vec![resolve_local_selector(snapshot, node, gates)?]),
         GateSelector::AllTasksGate(gates) => {
-            let suffix = gates
-                .iter()
-                .map(|g| g.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
-            let mut out = Vec::new();
-            for task_node in &snapshot.nodes {
-                if !task_node.is_shard_root() || task_node.status == NodeStatus::Cancelled {
-                    continue;
-                }
-                if let Some(ref task_ref) = task_node.task_ref {
-                    let nid = format!("task:{task_ref}:{suffix}");
-                    if let Some(found) = snapshot.nodes.iter().find(|n| n.node_id == nid) {
-                        out.push(found);
-                    }
-                }
-            }
+            let out = find_all_tasks_gate_nodes(snapshot, gates);
             if out.is_empty() {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,

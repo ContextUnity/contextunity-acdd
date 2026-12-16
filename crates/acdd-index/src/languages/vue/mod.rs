@@ -266,6 +266,31 @@ fn extract_file_impl(
     Ok(())
 }
 
+fn apply_vue_module_flow_facts(
+    flow: &mut ValueFlowFacts,
+    typed_slots: &mut Vec<crate::semantic::VueSlotFact>,
+    macro_calls: &[crate::semantic::ComponentMacroFact],
+) {
+    for fact in typed_slots.drain(..) {
+        flow.push(fact);
+    }
+    for fact in macro_calls {
+        flow.push(fact.clone());
+    }
+    for fact in macro_calls {
+        let (Some(binding), Some(annotation)) = (&fact.binding, &fact.annotation) else {
+            continue;
+        };
+        for value in &mut flow.bindings {
+            if value.name == *binding
+                && matches!(&value.value, crate::semantic::ValueExpr::Call { callee, .. } if *callee == fact.callee)
+            {
+                value.annotate(annotation.clone());
+            }
+        }
+    }
+}
+
 fn enrich_vue_module_flows(
     path: &str,
     facts: &mut Facts,
@@ -309,32 +334,13 @@ fn enrich_vue_module_flows(
     if macro_calls.is_empty() && typed_slots.is_empty() {
         return;
     }
-    let mut enrich = |flow: &mut ValueFlowFacts| {
-        for fact in typed_slots.drain(..) {
-            flow.push(fact);
-        }
-        for fact in macro_calls.iter().cloned() {
-            flow.push(fact);
-        }
-        for fact in macro_calls.iter() {
-            if let (Some(binding), Some(annotation)) = (&fact.binding, &fact.annotation) {
-                for value in &mut flow.bindings {
-                    if value.name == *binding
-                        && matches!(&value.value, crate::semantic::ValueExpr::Call { callee, .. } if *callee == fact.callee)
-                    {
-                        value.annotate(annotation.clone());
-                    }
-                }
-            }
-        }
-    };
     if let Some(store) = flows {
         if !matches!(
             store.state(module_node),
             Some(crate::typed_facts::FlowState::Invalid(_))
         ) {
             let mut flow = store.take(&module_node.id).unwrap_or_default();
-            enrich(&mut flow);
+            apply_vue_module_flow_facts(&mut flow, typed_slots, macro_calls);
             store.insert(module_node.id.clone(), flow);
             module_node.set_detail(
                 crate::models::details::NodeDetailKey::VALUE_FLOW,
@@ -346,7 +352,7 @@ fn enrich_vue_module_flows(
             .detail_get(crate::models::details::NodeDetailKey::VALUE_FLOW)
             .and_then(|value| serde_json::from_value::<ValueFlowFacts>(value.clone()).ok())
             .unwrap_or_default();
-        enrich(&mut flow);
+        apply_vue_module_flow_facts(&mut flow, typed_slots, macro_calls);
         module_node.set_detail(
             crate::models::details::NodeDetailKey::VALUE_FLOW,
             serde_json::to_value(flow).expect("valid component flow"),
@@ -409,6 +415,51 @@ fn retain_valid_vue_bindings(
     });
 }
 
+fn count_typed_prop_field_paths(
+    typed_props: &BTreeMap<String, BTreeMap<String, Position>>,
+) -> HashMap<(usize, &str), usize> {
+    let mut counts: HashMap<(usize, &str), usize> = HashMap::new();
+    for properties in typed_props.values() {
+        for (member_path, position) in properties {
+            if let Some(member) = member_path.rsplit('.').next() {
+                *counts.entry((position.line, member)).or_default() += 1;
+            }
+        }
+    }
+    counts
+}
+
+fn collect_binding_typed_prop_fields<'a>(
+    path: &str,
+    nodes: &'a [Node],
+    binding: &'a str,
+    properties: &'a BTreeMap<String, Position>,
+    origin: &'a crate::semantic::ExtractionRuleOrigin,
+    field_path_counts: &HashMap<(usize, &str), usize>,
+    typed_prop_fields: &mut BTreeMap<
+        (&'a str, &'a str),
+        (&'a str, &'a crate::semantic::ExtractionRuleOrigin),
+    >,
+) {
+    for (member_path, position) in properties {
+        let Some(member) = member_path.rsplit('.').next() else {
+            continue;
+        };
+        if field_path_counts.get(&(position.line, member)) != Some(&1) {
+            continue;
+        }
+        let mut matches = nodes.iter().filter(|node| {
+            node.path == path
+                && node.kind == crate::models::tags::NodeKind::Field
+                && node.name == member
+                && node.line == position.line
+        });
+        if let (Some(field), None) = (matches.next(), matches.next()) {
+            typed_prop_fields.insert((binding, member_path.as_str()), (field.id.as_str(), origin));
+        }
+    }
+}
+
 fn collect_typed_prop_fields<'a>(
     path: &str,
     nodes: &'a [Node],
@@ -420,16 +471,7 @@ fn collect_typed_prop_fields<'a>(
     // Synthetic type-literal fields carry a line and name, but no column or
     // parent path. Reject a repeated name on the same line rather than
     // assigning one indexed field to two different nested property paths.
-    let mut field_path_counts: HashMap<(usize, &str), usize> = HashMap::new();
-    for properties in typed_props.values() {
-        for (member_path, position) in properties {
-            if let Some(member) = member_path.rsplit('.').next() {
-                *field_path_counts
-                    .entry((position.line, member))
-                    .or_default() += 1;
-            }
-        }
-    }
+    let field_path_counts = count_typed_prop_field_paths(typed_props);
     let mut typed_prop_fields = BTreeMap::new();
     for (binding, properties) in typed_props {
         if duplicate_typed_props.contains(binding) || setup_reassignments.contains(binding) {
@@ -439,36 +481,93 @@ fn collect_typed_prop_fields<'a>(
             fact.role == crate::semantic::ComponentMacroRole::Props
                 && fact.binding.as_ref() == Some(binding)
         });
-        let Some(origin) = origins.next().map(|fact| &fact.origin) else {
+        let (Some(fact), None) = (origins.next(), origins.next()) else {
             continue;
         };
-        if origins.next().is_some() {
-            continue;
-        }
-        for (member_path, position) in properties {
-            let Some(member) = member_path.rsplit('.').next() else {
-                continue;
-            };
-            if field_path_counts.get(&(position.line, member)) != Some(&1) {
-                continue;
-            }
-            let mut matches = nodes.iter().filter(|node| {
-                node.path == path
-                    && node.kind == crate::models::tags::NodeKind::Field
-                    && node.name == member
-                    && node.line == position.line
-            });
-            if let Some(field) = matches.next() {
-                if matches.next().is_none() {
-                    typed_prop_fields.insert(
-                        (binding.as_str(), member_path.as_str()),
-                        (field.id.as_str(), origin),
-                    );
-                }
-            }
-        }
+        collect_binding_typed_prop_fields(
+            path,
+            nodes,
+            binding.as_str(),
+            properties,
+            &fact.origin,
+            &field_path_counts,
+            &mut typed_prop_fields,
+        );
     }
     typed_prop_fields
+}
+
+fn annotate_vue_setup_call_reference(
+    reference: &mut crate::models::Reference,
+    nodes: &[Node],
+    nodes_by_id: &HashMap<&str, &Node>,
+    setup_positions: &[(Position, Position)],
+    state: &VueSetupState,
+) {
+    let at = Position {
+        line: reference.line,
+        column: reference.column,
+    };
+    let owner = nodes_by_id.get(reference.source.as_str()).copied();
+    let in_template =
+        owner.is_some_and(|node| node.kind == crate::models::tags::NodeKind::TemplateScope);
+    let in_setup = setup_positions
+        .iter()
+        .any(|(start, end)| *start <= at && at < *end);
+    if !in_template && !in_setup {
+        return;
+    }
+    let expr = reference.expression.as_str();
+    let Some((hint, declaration)) = state.setup_callables.get(expr) else {
+        return;
+    };
+    let producer_valid = matches!(
+        hint,
+        ReceiverHint::ConfiguredMacroCallable { producer, .. }
+            if !state.shadowed_producers.contains(producer)
+                && !state.setup_reassignments.contains(producer)
+    );
+    if producer_valid
+        && !state.setup_reassignments.contains(expr)
+        && !state.duplicate_callables.contains(expr)
+        && (in_template || *declaration < at)
+        && !setup_callable_shadowed(owner, expr, nodes)
+    {
+        reference.receiver_hint = Some(hint.clone());
+    }
+}
+
+fn annotate_vue_template_reference(
+    reference: &mut crate::models::Reference,
+    nodes: &[Node],
+    nodes_by_id: &HashMap<&str, &Node>,
+    script_setup_bindings: &std::collections::BTreeSet<String>,
+    typed_prop_fields: &BTreeMap<(&str, &str), (&str, &crate::semantic::ExtractionRuleOrigin)>,
+) {
+    if script_setup_bindings.contains(reference.expression.as_str()) {
+        reference.receiver_hint = Some(ReceiverHint::VueSetupBinding);
+    }
+    let expression = if reference.expression.contains("?.") {
+        std::borrow::Cow::Owned(reference.expression.replace("?.", "."))
+    } else {
+        std::borrow::Cow::Borrowed(reference.expression.as_str())
+    };
+    let Some((binding, member_path)) = expression.split_once('.') else {
+        return;
+    };
+    if member_path.is_empty() {
+        return;
+    }
+    let Some((field_id, origin)) = typed_prop_fields.get(&(binding, member_path)) else {
+        return;
+    };
+    let owner = nodes_by_id.get(reference.source.as_str()).copied();
+    if !setup_callable_shadowed(owner, binding, nodes) {
+        reference.receiver_hint = Some(ReceiverHint::ConfiguredTypedMember {
+            origin: (*origin).clone(),
+            field_id: (*field_id).to_owned(),
+        });
+    }
 }
 
 fn annotate_vue_setup_references(
@@ -478,24 +577,14 @@ fn annotate_vue_setup_references(
     script_setup_bindings: &std::collections::BTreeSet<String>,
     state: &VueSetupState,
 ) {
-    let VueSetupState {
-        setup_callables,
-        duplicate_callables,
-        typed_props,
-        duplicate_typed_props,
-        macro_calls,
-        shadowed_producers,
-        setup_reassignments,
-        ..
-    } = state;
     let (nodes, _, references) = facts.rows_mut();
     let typed_prop_fields = collect_typed_prop_fields(
         path,
         nodes,
-        typed_props,
-        duplicate_typed_props,
-        macro_calls,
-        setup_reassignments,
+        &state.typed_props,
+        &state.duplicate_typed_props,
+        &state.macro_calls,
+        &state.setup_reassignments,
     );
     let nodes_by_id: HashMap<&str, &Node> =
         nodes.iter().map(|node| (node.id.as_str(), node)).collect();
@@ -506,59 +595,23 @@ fn annotate_vue_setup_references(
         .collect();
     for reference in references {
         if reference.kind == "calls" {
-            let at = Position {
-                line: reference.line,
-                column: reference.column,
-            };
-            let owner = nodes_by_id.get(reference.source.as_str()).copied();
-            let in_template =
-                owner.is_some_and(|node| node.kind == crate::models::tags::NodeKind::TemplateScope);
-            let in_setup = setup_positions
-                .iter()
-                .any(|(start, end)| *start <= at && at < *end);
-            let eligible = (in_template || in_setup)
-                && setup_callables
-                    .get(reference.expression.as_str())
-                    .is_some_and(|(hint, declaration)| {
-                        !setup_reassignments.contains(reference.expression.as_str())
-                            && !duplicate_callables.contains(reference.expression.as_str())
-                            && matches!(hint, ReceiverHint::ConfiguredMacroCallable { producer, .. }
-                                if !shadowed_producers.contains(producer) && !setup_reassignments.contains(producer))
-                            && (in_template || *declaration < at)
-                    })
-                && !setup_callable_shadowed(owner, reference.expression.as_str(), nodes);
-            if eligible {
-                reference.receiver_hint = setup_callables
-                    .get(reference.expression.as_str())
-                    .map(|(hint, _)| hint.clone());
-            }
+            annotate_vue_setup_call_reference(
+                reference,
+                nodes,
+                &nodes_by_id,
+                setup_positions,
+                state,
+            );
         } else if reference.kind == "references"
             && template_scopes.contains(reference.source.as_str())
         {
-            if script_setup_bindings.contains(reference.expression.as_str()) {
-                reference.receiver_hint = Some(ReceiverHint::VueSetupBinding);
-            }
-            let expression = if reference.expression.contains("?.") {
-                std::borrow::Cow::Owned(reference.expression.replace("?.", "."))
-            } else {
-                std::borrow::Cow::Borrowed(reference.expression.as_str())
-            };
-            let Some((binding, member_path)) = expression.split_once('.') else {
-                continue;
-            };
-            if member_path.is_empty() {
-                continue;
-            }
-            let Some((field_id, origin)) = typed_prop_fields.get(&(binding, member_path)) else {
-                continue;
-            };
-            let owner = nodes_by_id.get(reference.source.as_str()).copied();
-            if !setup_callable_shadowed(owner, binding, nodes) {
-                reference.receiver_hint = Some(ReceiverHint::ConfiguredTypedMember {
-                    origin: (*origin).clone(),
-                    field_id: (*field_id).to_owned(),
-                });
-            }
+            annotate_vue_template_reference(
+                reference,
+                nodes,
+                &nodes_by_id,
+                script_setup_bindings,
+                &typed_prop_fields,
+            );
         }
     }
 }

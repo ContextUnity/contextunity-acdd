@@ -48,7 +48,63 @@ struct ScopeTraversal<'scope, 'a> {
     deferred: Vec<PythonAction<'a>>,
 }
 
-impl SinglePassExtractor<'_> {
+impl<'src> SinglePassExtractor<'src> {
+    #[cfg(feature = "lang-python")]
+    fn init_python_class_bindings<'tree>(
+        &mut self,
+        node: Syntax<'tree>,
+        deferred_python: bool,
+    ) -> Option<routes::PythonClassBindings<'tree, 'tree>>
+    where
+        'src: 'tree,
+    {
+        let has_class = self.profile.id() == "python" && self.source.contains("class");
+        if !has_class || node.kind() != "module" || node.has_error() || deferred_python {
+            return None;
+        }
+        let registration = crate::languages::python::has_class_registration_import();
+        let orm = self.language_context.semantic_rules.iter().any(|rule| {
+            rule.active
+                && matches!(
+                    &rule.rule.operation,
+                    crate::languages::manifests::SemanticOperation::ClassDefaultTable { language, .. }
+                        if language == "python"
+                )
+        });
+        if !(registration || orm) {
+            return None;
+        }
+        self.route_context.set_defer_python_orm();
+        Some(routes::PythonClassBindings::new(
+            node,
+            self.source,
+            registration,
+        ))
+    }
+
+    #[cfg(feature = "lang-python")]
+    fn finalize_python_visit<'a>(
+        context: &VisitContext<'a>,
+        state: &mut VisitState<'_, '_>,
+        facts: &mut Facts,
+        deferred: Vec<PythonAction<'a>>,
+        lexical: Option<routes::RouteContext>,
+        main_guards: Option<crate::languages::python::lexical::MainGuardTracker>,
+    ) {
+        if let Some(lexical) = lexical {
+            finish_python_actions(context, state, facts, deferred, &lexical);
+            crate::languages::python::extract_class_method_registrations(facts, &lexical);
+        } else if context.language == "python" {
+            crate::languages::python::extract_class_method_registrations(
+                facts,
+                context.route_context,
+            );
+        }
+        if let (Some(tracker), Some(bindings)) = (main_guards, state.root_summary.as_ref()) {
+            tracker.finish(context.module, bindings, facts);
+        }
+    }
+
     pub(super) fn visit(
         &mut self,
         node: Syntax<'_>,
@@ -61,27 +117,7 @@ impl SinglePassExtractor<'_> {
             routes::RouteContextBuilder::for_main_walk(node, self.source, self.language_context)
         });
         #[cfg(feature = "lang-python")]
-        let mut class_bindings = {
-            let has_class = self.profile.id() == "python" && self.source.contains("class");
-            let registration =
-                has_class && crate::languages::python::has_class_registration_import();
-            let orm = has_class && self.language_context.semantic_rules.iter().any(|rule| rule.active && matches!(&rule.rule.operation, crate::languages::manifests::SemanticOperation::ClassDefaultTable { language, .. } if language == "python"));
-            if has_class
-                && node.kind() == "module"
-                && !node.has_error()
-                && !deferred_python
-                && (registration || orm)
-            {
-                self.route_context.set_defer_python_orm();
-                Some(routes::PythonClassBindings::new(
-                    node,
-                    self.source,
-                    registration,
-                ))
-            } else {
-                None
-            }
-        };
+        let mut class_bindings = self.init_python_class_bindings(node, deferred_python);
         let prepared_root_bindings = self
             .file
             .take_root_bindings()
@@ -140,9 +176,9 @@ impl SinglePassExtractor<'_> {
             if let Some(builder) = &mut summary_builder {
                 let prepared_bindings = builder.observe_with_kind(node, node_kind, entering);
                 if !entering && prepared_bindings {
-                    if let Some(bindings) = builder.take_bindings(node) {
-                        state.prepared_scope_bindings.insert(node.id(), bindings);
-                    }
+                    state
+                        .prepared_scope_bindings
+                        .extend(builder.take_bindings(node).map(|b| (node.id(), b)));
                 }
             }
             #[cfg(feature = "lang-python")]
@@ -164,35 +200,18 @@ impl SinglePassExtractor<'_> {
             );
         });
         #[cfg(feature = "lang-python")]
-        if let Some(builder) = summary_builder {
-            let lexical = builder.finish();
-            finish_python_actions(
+        {
+            let lexical = summary_builder
+                .map(routes::RouteContextBuilder::finish)
+                .or_else(|| class_bindings.map(routes::PythonClassBindings::finish));
+            Self::finalize_python_visit(
                 &context,
                 &mut state,
                 facts,
                 scope_traversal.deferred,
-                &lexical,
+                lexical,
+                main_guards,
             );
-            crate::languages::python::extract_class_method_registrations(facts, &lexical);
-        } else if let Some(builder) = class_bindings {
-            let lexical = builder.finish();
-            finish_python_actions(
-                &context,
-                &mut state,
-                facts,
-                scope_traversal.deferred,
-                &lexical,
-            );
-            crate::languages::python::extract_class_method_registrations(facts, &lexical);
-        } else if context.language == "python" {
-            crate::languages::python::extract_class_method_registrations(
-                facts,
-                context.route_context,
-            );
-        }
-        #[cfg(feature = "lang-python")]
-        if let (Some(tracker), Some(bindings)) = (main_guards, state.root_summary.as_ref()) {
-            tracker.finish(context.module, bindings, facts);
         }
         #[cfg(feature = "lang-typescript")]
         if matches!(context.language, "typescript" | "javascript") {
@@ -446,6 +465,66 @@ impl SinglePassExtractor<'_> {
         }
     }
 
+    fn build_declaration_details(
+        context: &VisitContext<'_>,
+        node: Syntax<'_>,
+        (kind, name): (&str, &str),
+        metadata: &mut crate::languages::types::SymbolMetadata,
+        test_role: Option<TestRole>,
+        (has_prototype_owner, has_flows): (bool, bool),
+    ) -> (
+        serde_json::Value,
+        Option<Box<crate::typed_facts::NodeSemanticEntry>>,
+    ) {
+        let source = context.source;
+        let mut details = serde_json::Map::new();
+        symbol_metadata_details(metadata, kind, &mut details);
+        let doc = syntax_doc(context, node);
+        if !doc.is_empty() {
+            details.insert("doc".into(), json!(doc));
+        }
+        if let Some(signature) = declaration_signature_if_informative(node, source) {
+            details.insert("signature".into(), json!(signature));
+        }
+        if let Some(test_role) = test_role {
+            details.insert(NodeDetailKey::TEST_ROLE.into(), json!(test_role));
+        }
+        let entrypoint = if test_role == Some(TestRole::TestCase) {
+            Some(EntrypointCategory::Test.into())
+        } else {
+            context
+                .profile
+                .entrypoint_role(node, source, name, context.file)
+        };
+        if let Some(entrypoint) = entrypoint {
+            details.insert("entrypoint_base".into(), json!(entrypoint.as_str()));
+        }
+        if has_prototype_owner {
+            details.insert("prototype".into(), json!(true));
+        }
+        #[cfg(feature = "lang-typescript")]
+        if context.language == "javascript"
+            && crate::languages::typescript::commonjs_default_callable(node, source)
+        {
+            details.insert("commonjs_default_callable".into(), json!(true));
+        }
+        let native_semantic = if metadata.param_types.is_empty() {
+            None
+        } else if has_flows {
+            details.insert("param_types".into(), serde_json::Value::Null);
+            Some(Box::new(
+                crate::typed_facts::NodeSemanticEntry::with_parameters(std::mem::take(
+                    &mut metadata.param_types,
+                )),
+            ))
+        } else {
+            details.insert("param_types".into(), json!(metadata.param_types));
+            None
+        };
+        details.insert("column".into(), json!(node.start_position().column));
+        (serde_json::Value::Object(details), native_semantic)
+    }
+
     fn enter_declaration_node<'a>(
         context: &VisitContext<'a>,
         state: &mut VisitState<'_, '_>,
@@ -532,57 +611,14 @@ impl SinglePassExtractor<'_> {
             Some(receiver) => qualified(module, traversal.scopes, &format!("{receiver}.{name}")),
             None => qualified(module, traversal.scopes, &name),
         };
-        let mut details = serde_json::Map::new();
-        symbol_metadata_details(&metadata, kind, &mut details);
-        let doc = syntax_doc(context, node);
-        if !doc.is_empty() {
-            details.insert("doc".into(), json!(doc));
-        }
-        if let Some(signature) = declaration_signature_if_informative(node, source) {
-            details.insert("signature".into(), json!(signature));
-        }
-        if let Some(test_role) = test_role {
-            details.insert(NodeDetailKey::TEST_ROLE.into(), json!(test_role));
-        }
-        if let Some(entrypoint) = if test_role == Some(TestRole::TestCase) {
-            Some(EntrypointCategory::Test.into())
-        } else {
-            context
-                .profile
-                .entrypoint_role(node, source, &name, context.file)
-        } {
-            details.insert("entrypoint_base".into(), json!(entrypoint.as_str()));
-        }
-        if prototype_owner.is_some() {
-            details.insert("prototype".into(), json!(true));
-        }
-        #[cfg(feature = "lang-typescript")]
-        if language == "javascript"
-            && crate::languages::typescript::commonjs_default_callable(node, source)
-        {
-            details.insert("commonjs_default_callable".into(), json!(true));
-        }
-        let native_semantic = if !metadata.param_types.is_empty() {
-            if state.flows.is_some() {
-                details.insert("param_types".into(), serde_json::Value::Null);
-                Some(Box::new(
-                    crate::typed_facts::NodeSemanticEntry::with_parameters(std::mem::take(
-                        &mut metadata.param_types,
-                    )),
-                ))
-            } else {
-                details.insert("param_types".into(), json!(metadata.param_types));
-                None
-            }
-        } else {
-            None
-        };
-        details.insert("column".into(), json!(node.start_position().column));
-        let details = if details.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::Value::Object(details)
-        };
+        let (details, native_semantic) = Self::build_declaration_details(
+            context,
+            node,
+            (kind, &name),
+            &mut metadata,
+            test_role,
+            (prototype_owner.is_some(), state.flows.is_some()),
+        );
         let node_index = facts.nodes.len();
         facts.push_node(Node {
             native_semantic,
@@ -698,6 +734,35 @@ impl SinglePassExtractor<'_> {
         }
     }
 
+    fn classify_declaration_kind(
+        context: &VisitContext<'_>,
+        event: VisitedNode<'_, '_>,
+        syntax_kind: Option<CompiledSyntaxKind>,
+    ) -> Option<&'static str> {
+        let (node, node_kind) = (event.node, event.kind);
+        if context.syntax.is_none() {
+            return context.profile.symbol_with_ancestors(
+                node,
+                node_kind,
+                event.ancestors,
+                context.source,
+                context.file,
+            );
+        }
+        let decl = syntax_kind.and_then(CompiledSyntaxKind::declaration)?;
+        if context.profile.symbol_kind(node_kind).is_some() {
+            context.profile.symbol_with_ancestors(
+                node,
+                node_kind,
+                event.ancestors,
+                context.source,
+                context.file,
+            )
+        } else {
+            Some(decl)
+        }
+    }
+
     fn visit_event<'a>(
         context: &VisitContext<'a>,
         state: &mut VisitState<'_, '_>,
@@ -750,30 +815,7 @@ impl SinglePassExtractor<'_> {
         if node.is_error() || node.is_missing() {
             Self::record_syntax_diagnostic(context, node, facts);
         }
-        let kind = match context.syntax.as_ref() {
-            Some(_) => syntax_kind
-                .and_then(CompiledSyntaxKind::declaration)
-                .and_then(|decl| {
-                    if context.profile.symbol_kind(node_kind).is_some() {
-                        context.profile.symbol_with_ancestors(
-                            node,
-                            node_kind,
-                            event.ancestors,
-                            context.source,
-                            context.file,
-                        )
-                    } else {
-                        Some(decl)
-                    }
-                }),
-            None => context.profile.symbol_with_ancestors(
-                node,
-                node_kind,
-                event.ancestors,
-                context.source,
-                context.file,
-            ),
-        };
+        let kind = Self::classify_declaration_kind(context, event, syntax_kind);
         if let Some(kind) = kind {
             Self::enter_declaration_node(
                 context,
@@ -1033,48 +1075,58 @@ impl<'a> ScopeFrame<'a> {
             analysis.visit(ScopeEvent::Exit(node));
         }
     }
-    fn prepare_publication(
-        self,
+    fn resolve_publication_bindings(
+        &mut self,
         context: &VisitContext<'_>,
         state: &mut VisitState<'_, '_>,
-    ) -> ScopePublication<'a> {
-        let collected_bindings = state
+    ) -> ScopeBindings {
+        let collected = state
             .prepared_scope_bindings
             .remove(&self.root.id())
-            .or(self.prepared_bindings);
-        let prepared_bindings = if self.name.is_none() {
-            state.prepared_root_bindings.take().or(collected_bindings)
+            .or_else(|| self.prepared_bindings.take());
+        let prepared = if self.name.is_none() {
+            state.prepared_root_bindings.take().or(collected)
         } else {
-            collected_bindings
+            collected
         };
-        let mut bindings = if let Some(bindings) = prepared_bindings {
-            bindings
-        } else if context.syntax.as_ref().is_some_and(|syntax| {
+        if let Some(bindings) = prepared {
+            return bindings;
+        }
+        let non_scope = context.syntax.as_ref().is_some_and(|syntax| {
             !syntax
                 .classify(self.root.kind_id())
                 .is_some_and(|kind| kind.is_scope())
-        }) {
-            ScopeBindings {
+        });
+        if non_scope {
+            return ScopeBindings {
                 all: Vec::new(),
                 rebindings: Vec::new(),
-            }
-        } else if self.analysis.is_some() || context.syntax.is_some() {
+            };
+        }
+        if self.analysis.is_some() || context.syntax.is_some() {
             self.bindings
+                .take()
                 .expect("unprepared scope collects bindings")
                 .finish()
         } else {
             context.profile.bindings(self.root, context.source)
-        };
+        }
+    }
+
+    fn prepare_publication(
+        mut self,
+        context: &VisitContext<'_>,
+        state: &mut VisitState<'_, '_>,
+    ) -> ScopePublication<'a> {
+        let mut bindings = self.resolve_publication_bindings(context, state);
         let mut module_outputs = None;
         let mut flow = if let Some(analysis) = self.analysis {
             if self.name.is_none() {
                 module_outputs = analysis.module_exports(&bindings);
             }
             let (flow, aliases) = analysis.finish(self.root.kind() == "module");
-            if self.root.kind() == "module" {
-                if let Some(aliases) = aliases {
-                    bindings.rebindings.retain(|name| !aliases.contains(name));
-                }
+            if let Some(aliases) = aliases.filter(|_| self.root.kind() == "module") {
+                bindings.rebindings.retain(|name| !aliases.contains(name));
             }
             flow
         } else if let Some(flow) = self.legacy_flow {

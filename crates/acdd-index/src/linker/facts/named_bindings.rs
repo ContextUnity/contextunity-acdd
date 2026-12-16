@@ -326,43 +326,7 @@ impl<'a> NamedBindings<'a> {
         interner: &LinkerInterner<'a>,
         nodes: &HashMap<SymbolId, &'a Node>,
     ) {
-        let mut position_paths = HashSet::<PathId>::new();
-        for ((owner, _), definition) in &self.factories {
-            if let [fact] = definition.facts.as_slice() {
-                if !fact.members.is_empty() {
-                    if let Some(owner) = nodes.get(owner).copied() {
-                        position_paths
-                            .insert(interner.lookup_path(&owner.path).expect("catalog path"));
-                    }
-                }
-            }
-        }
-        for definition in self.definitions.values().flatten() {
-            let NamedBindingRole::Definition {
-                target: SymbolOperand::Node { id },
-                target_kind,
-            } = &definition.fact.role
-            else {
-                continue;
-            };
-            let Some(target_id) = interner.lookup_symbol(id) else {
-                continue;
-            };
-            if let Some(target) = nodes.get(&target_id).copied().filter(|target| {
-                target.path == definition.owner.path
-                    && match target_kind {
-                        NamedTargetKind::Object => {
-                            target.kind == crate::models::tags::NodeKind::Object
-                        }
-                        NamedTargetKind::ListenerScope => {
-                            target.kind == crate::models::tags::NodeKind::TemplateScope
-                        }
-                        NamedTargetKind::Callable => false,
-                    }
-            }) {
-                position_paths.insert(interner.lookup_path(&target.path).expect("catalog path"));
-            }
-        }
+        let position_paths = self.collect_position_paths(interner, nodes);
         if !position_paths.is_empty() {
             // Keep every competing node at a demanded path, including duplicate
             // positions and nodes stored under a different inventory key.
@@ -383,41 +347,57 @@ impl<'a> NamedBindings<'a> {
             }
         }
         for ((owner, _), definition) in &mut self.factories {
-            use crate::linker::value_flow::TypeTarget;
             let [fact] = definition.facts.as_slice() else {
-                definition.value = TypeTarget::Ambiguous;
+                definition.value = crate::linker::value_flow::TypeTarget::Ambiguous;
                 continue;
             };
             let Some(owner) = nodes.get(owner) else {
                 continue;
             };
-            let mut members = HashMap::new();
-            let mut value = None;
-            for member in &fact.members {
-                let mut candidates = self
-                    .positions
-                    .get(&(
-                        interner.lookup_path(&owner.path).expect("catalog path"),
-                        member.position,
-                    ))
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|node| node.name == member.declaration_name());
-                let Some(node) = candidates.next() else {
-                    value = Some(TypeTarget::Unknown);
-                    break;
-                };
-                if candidates.next().is_some()
-                    || members.insert(member.name.clone(), node).is_some()
-                {
-                    value = Some(TypeTarget::Ambiguous);
-                    break;
+            definition.value = resolve_factory_value(&self.positions, interner, owner, fact);
+        }
+    }
+
+    fn collect_position_paths(
+        &self,
+        interner: &LinkerInterner<'a>,
+        nodes: &HashMap<SymbolId, &'a Node>,
+    ) -> HashSet<PathId> {
+        let mut position_paths = HashSet::<PathId>::new();
+        for ((owner, _), definition) in &self.factories {
+            let [fact] = definition.facts.as_slice() else {
+                continue;
+            };
+            if !fact.members.is_empty() {
+                if let Some(owner) = nodes.get(owner).copied() {
+                    position_paths.insert(interner.lookup_path(&owner.path).expect("catalog path"));
                 }
             }
-            definition.value =
-                value.unwrap_or_else(|| TypeTarget::Object(std::sync::Arc::new(members)));
         }
+        for definition in self.definitions.values().flatten() {
+            let NamedBindingRole::Definition {
+                target: SymbolOperand::Node { id },
+                target_kind,
+            } = &definition.fact.role
+            else {
+                continue;
+            };
+            let Some(target) = interner
+                .lookup_symbol(id)
+                .and_then(|target_id| nodes.get(&target_id).copied())
+            else {
+                continue;
+            };
+            let expected_kind = match target_kind {
+                NamedTargetKind::Object => crate::models::tags::NodeKind::Object,
+                NamedTargetKind::ListenerScope => crate::models::tags::NodeKind::TemplateScope,
+                NamedTargetKind::Callable => continue,
+            };
+            if target.path == definition.owner.path && target.kind == expected_kind {
+                position_paths.insert(interner.lookup_path(&target.path).expect("catalog path"));
+            }
+        }
+        position_paths
     }
 
     pub(crate) fn build_lookup(
@@ -517,4 +497,30 @@ impl<'a> NamedBindings<'a> {
                     })
                 })
     }
+}
+
+fn resolve_factory_value<'a>(
+    positions: &HashMap<(PathId, crate::semantic::SourcePosition), Vec<&'a Node>>,
+    interner: &LinkerInterner<'a>,
+    owner: &Node,
+    fact: &crate::semantic::FactoryResultFact,
+) -> crate::linker::value_flow::TypeTarget<'a> {
+    use crate::linker::value_flow::TypeTarget;
+    let owner_path = interner.lookup_path(&owner.path).expect("catalog path");
+    let mut members = HashMap::new();
+    for member in &fact.members {
+        let mut candidates = positions
+            .get(&(owner_path, member.position))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|node| node.name == member.declaration_name());
+        let Some(node) = candidates.next() else {
+            return TypeTarget::Unknown;
+        };
+        if candidates.next().is_some() || members.insert(member.name.clone(), node).is_some() {
+            return TypeTarget::Ambiguous;
+        }
+    }
+    TypeTarget::Object(std::sync::Arc::new(members))
 }

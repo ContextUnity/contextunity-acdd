@@ -117,35 +117,7 @@ fn render_overview(resp: &RoadmapResp, options: &RoadmapRenderOptions) -> String
     };
 
     if use_groups {
-        if groups.is_empty() {
-            out.push_str("\n_no matching specs_\n");
-        } else {
-            let axis_prefix = effective_axis.unwrap_or("group");
-            for group in groups {
-                let heading = format!("## {axis_prefix}: {}", group.group);
-                out.push_str(&format!("\n{}\n\n", paint(ansi, "1;36", &heading)));
-                let mut planned_num = 0usize;
-                for spec in &group.specs {
-                    if spec.status == "in_progress" {
-                        out.push_str(&render_in_progress_spec(spec, ansi));
-                        out.push('\n');
-                    } else {
-                        planned_num += 1;
-                        let show_waiting = !spec.depends_on.iter().all(|d| d.satisfied);
-                        out.push_str(&render_planned_line(
-                            spec,
-                            usize::from(show_waiting),
-                            Some(planned_num),
-                            ansi,
-                        ));
-                        if !spec.tasks.is_empty() {
-                            out.push_str(&render_task_waves(&spec.tasks, ansi));
-                        }
-                        out.push('\n');
-                    }
-                }
-            }
-        }
+        render_grouped_roadmap(&mut out, groups, effective_axis.unwrap_or("group"), ansi);
         append_warnings_and_cycles(&mut out, resp, ansi);
         return out;
     }
@@ -172,6 +144,42 @@ fn render_overview(resp: &RoadmapResp, options: &RoadmapRenderOptions) -> String
 
     append_warnings_and_cycles(&mut out, resp, ansi);
     out
+}
+
+fn render_grouped_roadmap(
+    out: &mut String,
+    groups: &[RoadmapGroup],
+    axis_prefix: &str,
+    ansi: bool,
+) {
+    if groups.is_empty() {
+        out.push_str("\n_no matching specs_\n");
+        return;
+    }
+    for group in groups {
+        let heading = format!("## {axis_prefix}: {}", group.group);
+        out.push_str(&format!("\n{}\n\n", paint(ansi, "1;36", &heading)));
+        let mut planned_num = 0usize;
+        for spec in &group.specs {
+            if spec.status == "in_progress" {
+                out.push_str(&render_in_progress_spec(spec, ansi));
+                out.push('\n');
+            } else {
+                planned_num += 1;
+                let show_waiting = !spec.depends_on.iter().all(|d| d.satisfied);
+                out.push_str(&render_planned_line(
+                    spec,
+                    usize::from(show_waiting),
+                    Some(planned_num),
+                    ansi,
+                ));
+                if !spec.tasks.is_empty() {
+                    out.push_str(&render_task_waves(&spec.tasks, ansi));
+                }
+                out.push('\n');
+            }
+        }
+    }
 }
 
 fn render_detail(resp: &RoadmapResp, ansi: bool) -> String {

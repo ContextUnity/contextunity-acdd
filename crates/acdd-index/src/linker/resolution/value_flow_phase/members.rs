@@ -36,79 +36,13 @@ pub(super) fn resolve_computed_call(
         | ReceiverHint::TypedCallResult { member, .. },
     ) = &reference.receiver_hint
     {
-        if let Some(receiver) = input
-            .value_flow
-            .computed_receiver(reference)
-            .filter(|receiver| !matches!(receiver, value_flow::TypeTarget::Unknown))
-        {
-            let (fields, final_member) = member.rsplit_once('.').unwrap_or(("", member));
-            if let Some(nested_receiver) = chained_member_receiver(
-                receiver,
-                fields,
-                owner,
-                path,
-                reference.position(),
-                input,
-                active_profile,
-            ) {
-                let resolved_receiver = nested_receiver.as_ref();
-                let result =
-                    input
-                        .semantic_context
-                        .lookup_member(resolved_receiver, final_member, owner);
-                let result = if reference.kind == "references"
-                    && matches!(result, semantic_context::Member::Unknown)
-                {
-                    input
-                        .semantic_context
-                        .lookup_property(resolved_receiver, final_member, owner)
-                } else {
-                    result
-                };
-                if let (Some(profile), semantic_context::Member::Local(node)) =
-                    (active_profile, &result)
-                {
-                    if !profile.linker().admits_dynamic_member(
-                        input.semantic_context.member_state(profile.id()),
-                        reference.dynamic,
-                        node,
-                    ) {
-                        return false;
-                    }
-                }
-                let result = match result {
-                    semantic_context::Member::Local(node)
-                        if crate::languages::by_id(node.language.as_str()).is_some_and(
-                            |profile| {
-                                !profile.linker().member_visible_at(
-                                    node,
-                                    path,
-                                    reference.line,
-                                    reference.column,
-                                )
-                            },
-                        ) =>
-                    {
-                        semantic_context::Member::Unknown
-                    }
-                    other => other,
-                };
-                let origin = active_profile.map_or(builtin_origin, |profile| {
-                    profile
-                        .linker()
-                        .builtin_member_origin(resolved_receiver, builtin_origin, true)
-                });
-                super::inferred::emit_resolved_with_polymorphism(
-                    graph,
-                    path,
-                    reference,
-                    (resolved_receiver, final_member),
-                    result,
-                    origin,
-                    input.semantic_context,
-                );
-                return true;
-            }
+        if emit_computed_receiver_member(
+            input,
+            (path, reference, owner, active_profile, builtin_origin),
+            member,
+            graph,
+        ) {
+            return true;
         }
     }
     if let Some(ReceiverHint::StringLiteral { member }) = &reference.receiver_hint {
@@ -128,6 +62,87 @@ pub(super) fn resolve_computed_call(
         }
     }
     false
+}
+
+fn emit_computed_receiver_member(
+    input: &ResolutionInput<'_>,
+    (path, reference, owner, active_profile, builtin_origin): (
+        &str,
+        &Reference,
+        &Node,
+        Option<&dyn LanguageProfile>,
+        Option<&'static str>,
+    ),
+    member: &str,
+    graph: &mut Graph,
+) -> bool {
+    let Some(receiver) = input
+        .value_flow
+        .computed_receiver(reference)
+        .filter(|receiver| !matches!(receiver, value_flow::TypeTarget::Unknown))
+    else {
+        return false;
+    };
+    let (fields, final_member) = member.rsplit_once('.').unwrap_or(("", member));
+    let Some(nested_receiver) = chained_member_receiver(
+        receiver,
+        fields,
+        owner,
+        path,
+        reference.position(),
+        input,
+        active_profile,
+    ) else {
+        return false;
+    };
+    let resolved_receiver = nested_receiver.as_ref();
+    let result = input
+        .semantic_context
+        .lookup_member(resolved_receiver, final_member, owner);
+    let result =
+        if reference.kind == "references" && matches!(result, semantic_context::Member::Unknown) {
+            input
+                .semantic_context
+                .lookup_property(resolved_receiver, final_member, owner)
+        } else {
+            result
+        };
+    if let (Some(profile), semantic_context::Member::Local(node)) = (active_profile, &result) {
+        if !profile.linker().admits_dynamic_member(
+            input.semantic_context.member_state(profile.id()),
+            reference.dynamic,
+            node,
+        ) {
+            return false;
+        }
+    }
+    let result = match result {
+        semantic_context::Member::Local(node)
+            if crate::languages::by_id(node.language.as_str()).is_some_and(|profile| {
+                !profile
+                    .linker()
+                    .member_visible_at(node, path, reference.line, reference.column)
+            }) =>
+        {
+            semantic_context::Member::Unknown
+        }
+        other => other,
+    };
+    let origin = active_profile.map_or(builtin_origin, |profile| {
+        profile
+            .linker()
+            .builtin_member_origin(resolved_receiver, builtin_origin, true)
+    });
+    super::inferred::emit_resolved_with_polymorphism(
+        graph,
+        path,
+        reference,
+        (resolved_receiver, final_member),
+        result,
+        origin,
+        input.semantic_context,
+    );
+    true
 }
 
 pub(super) fn resolve_candidate_join(

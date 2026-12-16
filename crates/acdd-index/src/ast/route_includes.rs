@@ -173,11 +173,10 @@ fn apply_composed_route_addition(
     }
 }
 
-/// Materializes configured include prefixes from extracted route facts without rereading source.
-pub fn compose_route_includes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSet<String> {
-    const MAX_INCLUDE_DEPTH: usize = 16;
-    const MAX_COMPOSED_ROUTES: usize = 10_000;
+const MAX_INCLUDE_DEPTH: usize = 16;
+const MAX_COMPOSED_ROUTES: usize = 10_000;
 
+fn purge_composed_routes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSet<String> {
     let mut removed: HashSet<String> = all
         .values()
         .flat_map(|typed| {
@@ -220,7 +219,70 @@ pub fn compose_route_includes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSe
             changed_paths.insert(path.clone());
         }
     }
+    changed_paths
+}
 
+struct ComposeState {
+    processed: HashSet<(String, String)>,
+    route_ancestry: HashMap<String, HashSet<String>>,
+    composed_count: usize,
+}
+
+fn collect_include_child_additions(
+    all: &BTreeMap<String, TypedFacts>,
+    owner_path: &str,
+    include: &Node,
+    include_path: &str,
+    child_path: &str,
+    state: &mut ComposeState,
+    additions: &mut Vec<(String, Node, Node, Node)>,
+) {
+    let child_routes: Vec<Node> = all
+        .get(child_path)
+        .into_iter()
+        .flat_map(|typed| typed.facts.nodes.iter())
+        .filter(|node| {
+            node.kind == crate::models::tags::NodeKind::Route
+                && node.detail_str(NodeDetailKey::INCLUDE_MODULE).is_none()
+        })
+        .cloned()
+        .collect();
+    for child in child_routes {
+        let ancestors = state.route_ancestry.get(&child.id);
+        if ancestors.is_some_and(|ancestors| {
+            ancestors.len() >= MAX_INCLUDE_DEPTH || ancestors.contains(&include.id)
+        }) || !state
+            .processed
+            .insert((include.id.clone(), child.id.clone()))
+        {
+            continue;
+        }
+        if state.composed_count >= MAX_COMPOSED_ROUTES {
+            break;
+        }
+        let Some(child_path_value) = child.detail_str(NodeDetailKey::ROUTE_PATH) else {
+            continue;
+        };
+        let id = format!("route:{owner_path}:included:{}:{}", include.id, child.id);
+        if all
+            .get(owner_path)
+            .is_some_and(|typed| typed.facts.nodes.iter().any(|node| node.id == id))
+        {
+            continue;
+        }
+        let route_path = prefixed_path(Some(include_path), child_path_value);
+        let route = materialize_composed_route(all, owner_path, include, &child, &route_path, &id);
+        let mut ancestry = ancestors.cloned().unwrap_or_default();
+        ancestry.insert(include.id.clone());
+        state.route_ancestry.insert(id, ancestry);
+        additions.push((owner_path.to_owned(), route, include.clone(), child));
+        state.composed_count += 1;
+    }
+}
+
+/// Materializes configured include prefixes from extracted route facts without rereading source.
+pub fn compose_route_includes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSet<String> {
+    let mut changed_paths = purge_composed_routes(all);
     let module_paths: HashMap<(String, String), String> = all
         .iter()
         .flat_map(|(path, typed)| {
@@ -237,9 +299,11 @@ pub fn compose_route_includes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSe
         })
         .collect();
 
-    let mut processed = HashSet::new();
-    let mut route_ancestry: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut composed_count = 0;
+    let mut state = ComposeState {
+        processed: HashSet::new(),
+        route_ancestry: HashMap::new(),
+        composed_count: 0,
+    };
     loop {
         let include_nodes: Vec<(String, Node)> = all
             .iter()
@@ -269,54 +333,15 @@ pub fn compose_route_includes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSe
             let Some(include_path) = include.detail_str(NodeDetailKey::ROUTE_PATH) else {
                 continue;
             };
-            let child_routes: Vec<Node> = all
-                .get(child_path)
-                .into_iter()
-                .flat_map(|typed| typed.facts.nodes.iter())
-                .filter(|node| {
-                    node.kind == crate::models::tags::NodeKind::Route
-                        && node.detail_str(NodeDetailKey::INCLUDE_MODULE).is_none()
-                })
-                .cloned()
-                .collect();
-            for child in child_routes {
-                let ancestors = route_ancestry.get(&child.id);
-                if ancestors.is_some_and(|ancestors| {
-                    ancestors.len() >= MAX_INCLUDE_DEPTH || ancestors.contains(&include.id)
-                }) {
-                    continue;
-                }
-                if !processed.insert((include.id.clone(), child.id.clone())) {
-                    continue;
-                }
-                if composed_count >= MAX_COMPOSED_ROUTES {
-                    break;
-                }
-                let Some(child_path_value) = child.detail_str(NodeDetailKey::ROUTE_PATH) else {
-                    continue;
-                };
-                let id = format!("route:{owner_path}:included:{}:{}", include.id, child.id);
-                if all
-                    .get(&owner_path)
-                    .is_some_and(|typed| typed.facts.nodes.iter().any(|node| node.id == id))
-                {
-                    continue;
-                }
-                let route_path = prefixed_path(Some(include_path), child_path_value);
-                let route = materialize_composed_route(
-                    all,
-                    &owner_path,
-                    &include,
-                    &child,
-                    &route_path,
-                    &id,
-                );
-                let mut ancestry = ancestors.cloned().unwrap_or_default();
-                ancestry.insert(include.id.clone());
-                route_ancestry.insert(id, ancestry);
-                additions.push((owner_path.clone(), route, include.clone(), child));
-                composed_count += 1;
-            }
+            collect_include_child_additions(
+                all,
+                &owner_path,
+                &include,
+                include_path,
+                child_path,
+                &mut state,
+                &mut additions,
+            );
         }
         if additions.is_empty() {
             break;

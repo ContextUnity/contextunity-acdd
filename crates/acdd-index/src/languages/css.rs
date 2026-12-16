@@ -30,36 +30,36 @@ fn named_child<'tree>(node: Syntax<'tree>, kind: &str) -> Option<Syntax<'tree>> 
     found
 }
 
+fn url_call_target<'a>(call: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    let fn_node = named_child(call, "function_name")?;
+    if text(fn_node, source).trim() != "url" {
+        return None;
+    }
+    let args = named_child(call, "arguments")?;
+    let mut arg_cursor = args.walk();
+    let found = args
+        .named_children(&mut arg_cursor)
+        .filter(|arg| matches!(arg.kind(), "string_value" | "plain_value"))
+        .find_map(|arg| {
+            let raw = text(arg, source).trim().trim_matches(['"', '\'']);
+            (!raw.is_empty()).then_some(raw)
+        });
+    found
+}
+
 fn import_target<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        match child.kind() {
+    let found = node
+        .named_children(&mut cursor)
+        .find_map(|child| match child.kind() {
             "string_value" => {
                 let raw = text(child, source).trim().trim_matches(['"', '\'']);
-                if !raw.is_empty() {
-                    return Some(raw);
-                }
+                (!raw.is_empty()).then_some(raw)
             }
-            "call_expression"
-                if named_child(child, "function_name")
-                    .is_some_and(|fn_node| text(fn_node, source).trim() == "url") =>
-            {
-                if let Some(args) = named_child(child, "arguments") {
-                    let mut arg_cursor = args.walk();
-                    for arg in args.named_children(&mut arg_cursor) {
-                        if matches!(arg.kind(), "string_value" | "plain_value") {
-                            let raw = text(arg, source).trim().trim_matches(['"', '\'']);
-                            if !raw.is_empty() {
-                                return Some(raw);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+            "call_expression" => url_call_target(child, source),
+            _ => None,
+        });
+    found
 }
 
 impl LanguageProfile for Css {

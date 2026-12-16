@@ -74,6 +74,59 @@ enum AdmissionResult {
     Admitted(Box<DeltaAdmission>),
 }
 
+fn ensure_any_module_enabled(adapter: &config::Adapter) -> Result<()> {
+    if !adapter.modules.is_enabled("code") && !adapter.modules.is_enabled("docs") {
+        return Err(AcddError::new(
+            ErrorCode::FeatureDisabled,
+            "FEATURE_DISABLED: both 'code' and 'docs' modules are disabled",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn validate_delta_inventory(
+    root: &Path,
+    adapter: &config::Adapter,
+    scan: &scanner::ScanReport,
+    inventory: &BTreeMap<&str, &FileEntry>,
+    previous: &BTreeMap<&str, &FileEntry>,
+    modified: &BTreeSet<String>,
+) -> Result<()> {
+    for (path, old) in previous {
+        if !modified.contains(*path) && inventory.get(path).is_none_or(|f| f.digest != old.digest) {
+            return Err(SourceSnapshotMismatch(format!("unlisted source change: {path}")).into());
+        }
+    }
+    for path in inventory.keys() {
+        if !previous.contains_key(path) && !modified.contains(*path) {
+            return Err(SourceSnapshotMismatch(format!("unlisted source addition: {path}")).into());
+        }
+    }
+    let existing = scanner::exact_paths_exist(
+        root,
+        adapter,
+        modified
+            .iter()
+            .filter(|path| {
+                !inventory.contains_key(path.as_str()) && !scan.matched_excluded.contains(*path)
+            })
+            .map(String::as_str),
+    )?;
+    for path in modified {
+        if inventory.contains_key(path.as_str()) {
+            continue;
+        }
+        if scan.matched_excluded.contains(path) || existing.contains(path) {
+            bail!("modified path outside admitted inventory: {path}");
+        }
+        if !previous.contains_key(path.as_str()) {
+            bail!("deletion was not in previous inventory: {path}");
+        }
+    }
+    Ok(())
+}
+
 fn admit_delta_generation(
     root: &Path,
     db: &Path,
@@ -88,14 +141,8 @@ fn admit_delta_generation(
     let selected_adapter = selected_adapter
         .map(|path| load_adapter(&root, Some(path)))
         .transpose()?;
-    if selected_adapter.as_ref().is_some_and(|adapter| {
-        !adapter.modules.is_enabled("code") && !adapter.modules.is_enabled("docs")
-    }) {
-        return Err(AcddError::new(
-            ErrorCode::FeatureDisabled,
-            "FEATURE_DISABLED: both 'code' and 'docs' modules are disabled",
-        )
-        .into());
+    if let Some(adapter) = selected_adapter.as_ref() {
+        ensure_any_module_enabled(adapter)?;
     }
     let generation_lock = cache::exclusive_lock(db)?;
     let _idle_readers_guard = cache::release_idle_readers(db)?;
@@ -118,13 +165,7 @@ fn admit_delta_generation(
         Some(adapter) => adapter,
         None => load_adapter(&root, adapter.adapter_path.as_deref())?,
     };
-    if !current_adapter.modules.is_enabled("code") && !current_adapter.modules.is_enabled("docs") {
-        return Err(AcddError::new(
-            ErrorCode::FeatureDisabled,
-            "FEATURE_DISABLED: both 'code' and 'docs' modules are disabled",
-        )
-        .into());
-    }
+    ensure_any_module_enabled(&current_adapter)?;
     config::check_root_scope(&root, current_adapter.limits.allow_broad_root)?;
     for path in modified {
         checked_child(&root, path).with_context(|| format!("inspect {}", path.display()))?;
@@ -195,36 +236,7 @@ fn admit_delta_generation(
         .iter()
         .map(|f| (f.path.as_str(), f))
         .collect();
-    for (path, old) in &previous {
-        if !modified.contains(*path) && inventory.get(path).is_none_or(|f| f.digest != old.digest) {
-            return Err(SourceSnapshotMismatch(format!("unlisted source change: {path}")).into());
-        }
-    }
-    for path in inventory.keys() {
-        if !previous.contains_key(path) && !modified.contains(*path) {
-            return Err(SourceSnapshotMismatch(format!("unlisted source addition: {path}")).into());
-        }
-    }
-    let existing = scanner::exact_paths_exist(
-        &root,
-        &adapter,
-        modified
-            .iter()
-            .filter(|path| {
-                !inventory.contains_key(path.as_str()) && !scan.matched_excluded.contains(*path)
-            })
-            .map(String::as_str),
-    )?;
-    for path in &modified {
-        if !inventory.contains_key(path.as_str()) {
-            if scan.matched_excluded.contains(path) || existing.contains(path) {
-                bail!("modified path outside admitted inventory: {path}");
-            }
-            if !previous.contains_key(path.as_str()) {
-                bail!("deletion was not in previous inventory: {path}");
-            }
-        }
-    }
+    validate_delta_inventory(&root, &adapter, &scan, &inventory, &previous, &modified)?;
 
     Ok(AdmissionResult::Admitted(Box::new(DeltaAdmission {
         root,

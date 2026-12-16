@@ -20,6 +20,44 @@ use super::search::{
 
 const PRE_EDIT_SHIELD_MAX_BYTES: usize = 250;
 
+fn resolve_graph_counts(
+    db: &CodeMapReader,
+    path: &str,
+    id: &str,
+    adapter: &Adapter,
+    preloaded: Option<&PreloadedReadData>,
+) -> anyhow::Result<((u64, u64, u64, u64), u64)> {
+    if let Some(pre) = preloaded {
+        let stats = if !id.is_empty() {
+            pre.id_edge_stats.get(id).copied()
+        } else {
+            pre.edge_stats.get(path).copied()
+        }
+        .unwrap_or((0, 0, 0, 0));
+        let tests = pre
+            .gov
+            .as_ref()
+            .and_then(|g| g.cached_summary(path))
+            .map(|s| s.covering_tests.len() as u64)
+            .unwrap_or(0);
+        return Ok((stats, tests));
+    }
+    let stats = edge_stats_for_path_or_id(db, id, path)?;
+    let page = super::QueryOptions::resolve(&adapter.response, Some(1), 0, None, None)?;
+    let tests = tests_paged_for_read(
+        db,
+        if id.is_empty() { path } else { id },
+        None,
+        "inbound",
+        &page,
+    )
+    .ok()
+    .filter(|v| v["discovery_method"] == "graph")
+    .and_then(|v| v["nodes"]["total"].as_u64())
+    .unwrap_or(0);
+    Ok((stats, tests))
+}
+
 pub(super) fn graph_signals(
     db: &CodeMapReader,
     path: &str,
@@ -29,34 +67,8 @@ pub(super) fn graph_signals(
 ) -> anyhow::Result<Value> {
     let preloaded_gov = preloaded.and_then(|p| p.gov.as_ref());
     let id = node.and_then(|n| n["id"].as_str()).unwrap_or("");
-    let ((edges, callers, implementations, invariants), tests) = if let Some(pre) = preloaded {
-        let stats = if !id.is_empty() {
-            pre.id_edge_stats.get(id).copied()
-        } else {
-            pre.edge_stats.get(path).copied()
-        }
-        .unwrap_or((0, 0, 0, 0));
-        let tests = preloaded_gov
-            .and_then(|g| g.cached_summary(path))
-            .map(|s| s.covering_tests.len() as u64)
-            .unwrap_or(0);
-        (stats, tests)
-    } else {
-        let stats = edge_stats_for_path_or_id(db, id, path)?;
-        let page = super::QueryOptions::resolve(&adapter.response, Some(1), 0, None, None)?;
-        let tests = tests_paged_for_read(
-            db,
-            if id.is_empty() { path } else { id },
-            None,
-            "inbound",
-            &page,
-        )
-        .ok()
-        .filter(|v| v["discovery_method"] == "graph")
-        .and_then(|v| v["nodes"]["total"].as_u64())
-        .unwrap_or(0);
-        (stats, tests)
-    };
+    let ((edges, callers, implementations, invariants), tests) =
+        resolve_graph_counts(db, path, id, adapter, preloaded)?;
     let mut pulse = serde_json::Map::new();
     for (key, val) in [
         ("edges", edges),
@@ -348,6 +360,33 @@ impl<R: std::io::Read> std::io::Read for HashingReader<R> {
     }
 }
 
+fn collect_missing_enclosing_paths<'a>(
+    hits: &'a [SearchHit],
+    default_path: &'a str,
+) -> Vec<&'a str> {
+    let mut missing = Vec::new();
+    for h in hits {
+        let p = h.path.as_deref().unwrap_or(default_path);
+        if !p.is_empty() && !missing.contains(&p) {
+            missing.push(p);
+        }
+    }
+    missing
+}
+
+fn append_search_hit_line(out: &mut String, h: &SearchHit, sym: Option<(bool, &str)>) {
+    if let Some((is_test, name)) = sym {
+        let text = h.text.trim_end_matches(['\r', '\n']);
+        let tag = if is_test { "[test]" } else { "[prod]" };
+        out.push_str(&format!("{}: {}  // {} {}\n", h.line, text, tag, name));
+    } else {
+        out.push_str(&format!("{}: {}", h.line, h.text));
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+}
+
 pub(super) fn render_search_hits(
     hits: &[SearchHit],
     default_path: &str,
@@ -360,47 +399,33 @@ pub(super) fn render_search_hits(
     let extra = if preloaded.is_some() {
         BTreeMap::new()
     } else {
-        let mut missing: Vec<&str> = Vec::new();
-        if db.is_some() {
-            for h in hits {
-                let p = h.path.as_deref().unwrap_or(default_path);
-                if !p.is_empty() && !missing.contains(&p) {
-                    missing.push(p);
-                }
-            }
-        }
-        db.filter(|_| !missing.is_empty())
-            .and_then(|c| batch_enclosing_for_paths_for_read(c, &missing).ok())
-            .unwrap_or_default()
+        db.and_then(|c| {
+            let missing = collect_missing_enclosing_paths(hits, default_path);
+            (!missing.is_empty())
+                .then(|| batch_enclosing_for_paths_for_read(c, &missing).ok())
+                .flatten()
+        })
+        .unwrap_or_default()
     };
     let mut out = String::new();
     let mut last_header: Option<&str> = None;
     for h in hits {
-        if let Some(p) = h.path.as_deref() {
-            if last_header != Some(p) {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(&format!("## {p}\n"));
-                last_header = Some(p);
+        if let Some(p) = h.path.as_deref().filter(|&p| last_header != Some(p)) {
+            if !out.is_empty() {
+                out.push('\n');
             }
+            out.push_str(&format!("## {p}\n"));
+            last_header = Some(p);
         }
         let file_path = h.path.as_deref().unwrap_or(default_path);
         let syms = preloaded
             .and_then(|pre| pre.enclosing_symbols.get(file_path))
             .or_else(|| extra.get(file_path));
         let line_u64 = h.line as u64;
-        let sym = syms.and_then(|list| find_enclosing_range(list, line_u64, line_u64));
-        if let Some(s) = sym {
-            let text = h.text.trim_end_matches(['\r', '\n']);
-            let tag = if s.is_test { "[test]" } else { "[prod]" };
-            out.push_str(&format!("{}: {}  // {} {}\n", h.line, text, tag, s.name));
-        } else {
-            out.push_str(&format!("{}: {}", h.line, h.text));
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-        }
+        let sym = syms
+            .and_then(|list| find_enclosing_range(list, line_u64, line_u64))
+            .map(|s| (s.is_test, s.name.as_str()));
+        append_search_hit_line(&mut out, h, sym);
     }
     out
 }

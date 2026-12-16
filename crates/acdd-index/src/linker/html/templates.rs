@@ -59,23 +59,8 @@ pub(crate) fn required_full_facts(
             continue;
         };
         let workspace = languages::workspace_path(owner).0;
-        let python_by_scope = python_catalog_by_scope.get_or_insert_with(|| {
-            let mut by_scope: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
-            for &(path, language) in catalog {
-                if language != "python" {
-                    continue;
-                }
-                if let Some(path_scope) =
-                    dependencies.nearest_manifest_scope_for_path(LanguageFamily("python"), path)
-                {
-                    by_scope
-                        .entry((languages::workspace_path(path).0, path_scope))
-                        .or_default()
-                        .push(path);
-                }
-            }
-            by_scope
-        });
+        let python_by_scope = python_catalog_by_scope
+            .get_or_insert_with(|| index_python_catalog_by_scope(catalog, dependencies));
         let Some(scoped_paths) = python_by_scope.get(&(workspace, scope)) else {
             continue;
         };
@@ -98,6 +83,27 @@ pub(crate) fn required_full_facts(
         }
     }
     required
+}
+
+fn index_python_catalog_by_scope<'a>(
+    catalog: &[(&'a str, &str)],
+    dependencies: &'a languages::dependency_registry::DependencyRegistry,
+) -> HashMap<(&'a str, &'a str), Vec<&'a str>> {
+    let mut by_scope: HashMap<(&'a str, &'a str), Vec<&'a str>> = HashMap::new();
+    for &(path, language) in catalog {
+        if language != "python" {
+            continue;
+        }
+        if let Some(path_scope) =
+            dependencies.nearest_manifest_scope_for_path(LanguageFamily("python"), path)
+        {
+            by_scope
+                .entry((languages::workspace_path(path).0, path_scope))
+                .or_default()
+                .push(path);
+        }
+    }
+    by_scope
 }
 
 struct Library<'a> {

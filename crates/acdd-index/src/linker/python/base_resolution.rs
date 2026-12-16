@@ -184,65 +184,13 @@ fn resolve_python_base<'a>(
         .map_or("", |(parent, _)| parent);
     let mut key = String::new();
     while !scope.is_empty() {
-        let imports = ctx
-            .inheritance_imports
-            .get(&(class.path.as_str(), scope, head))
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        if scope_has_binding(
-            ctx.index.by_qual,
-            ctx.interner,
-            ctx.index.node_rebindings,
-            &class.path,
-            scope,
-            head_id,
+        if let Some(resolved) = resolve_python_base_in_scope(
+            ctx,
+            class,
+            (scope, expression, head, head_id, tail),
+            &mut key,
         ) {
-            return Base::Unknown;
-        }
-        let local: Vec<_> =
-            nodes_by_qualname(ctx.index.by_qual, qualified(&mut key, scope, expression))
-                .filter(|node| node.path == class.path && node.kind == NodeKind::Class)
-                .collect();
-        if local.len() == 1 {
-            if imports
-                .iter()
-                .any(|import| import.line > local[0].line && import.line <= class.line)
-            {
-                return Base::Unknown;
-            }
-            return Base::Local(&local[0].id);
-        }
-        if local.len() > 1 {
-            return Base::Unknown;
-        }
-        if !imports.is_empty() {
-            if imports.len() != 1 {
-                return Base::Unknown;
-            }
-            let import = imports[0];
-            if import.line > class.line
-                || scope_has_binding(
-                    ctx.index.by_qual,
-                    ctx.interner,
-                    ctx.index.node_rebindings,
-                    &class.path,
-                    scope,
-                    head_id,
-                )
-            {
-                return Base::Unknown;
-            }
-            return resolve_python_imported_base(ctx, class, import, tail, &mut key);
-        }
-        if scope_has_binding(
-            ctx.index.by_qual,
-            ctx.interner,
-            ctx.index.node_bindings,
-            &class.path,
-            scope,
-            head_id,
-        ) {
-            return Base::Unknown;
+            return resolved;
         }
         scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
     }
@@ -251,6 +199,64 @@ fn resolve_python_base<'a>(
     } else {
         Base::Unknown
     }
+}
+
+fn resolve_python_base_in_scope<'a>(
+    ctx: &PythonBaseLookupCtx<'_, 'a>,
+    class: &Node,
+    (scope, expression, head, head_id, tail): (&str, &str, &str, crate::interner::SymbolId, &str),
+    key: &mut String,
+) -> Option<crate::linker::python::receivers::Base<'a>> {
+    use crate::linker::python::receivers::Base;
+    let imports = ctx
+        .inheritance_imports
+        .get(&(class.path.as_str(), scope, head))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if scope_has_binding(
+        ctx.index.by_qual,
+        ctx.interner,
+        ctx.index.node_rebindings,
+        &class.path,
+        scope,
+        head_id,
+    ) {
+        return Some(Base::Unknown);
+    }
+    let local: Vec<_> = nodes_by_qualname(ctx.index.by_qual, qualified(key, scope, expression))
+        .filter(|node| node.path == class.path && node.kind == NodeKind::Class)
+        .collect();
+    if local.len() == 1 {
+        let shadowed = imports
+            .iter()
+            .any(|import| import.line > local[0].line && import.line <= class.line);
+        return Some(if shadowed {
+            Base::Unknown
+        } else {
+            Base::Local(&local[0].id)
+        });
+    }
+    if local.len() > 1 {
+        return Some(Base::Unknown);
+    }
+    if !imports.is_empty() {
+        let [import] = imports else {
+            return Some(Base::Unknown);
+        };
+        if import.line > class.line {
+            return Some(Base::Unknown);
+        }
+        return Some(resolve_python_imported_base(ctx, class, import, tail, key));
+    }
+    scope_has_binding(
+        ctx.index.by_qual,
+        ctx.interner,
+        ctx.index.node_bindings,
+        &class.path,
+        scope,
+        head_id,
+    )
+    .then_some(Base::Unknown)
 }
 
 /// Builds Python class-hierarchy receiver lookups using indexed imports and workspace bindings.

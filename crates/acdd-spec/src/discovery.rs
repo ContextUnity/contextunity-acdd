@@ -170,19 +170,21 @@ fn max_spec_num_in_dir(
         if p.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
-        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-            if let Some(num) = extract_spec_number(stem, prefix) {
-                *max_num = Some(max_num.map_or(num, |cur| cur.max(num)));
-            }
+        if let Some(num) = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|stem| extract_spec_number(stem, prefix))
+        {
+            *max_num = Some(max_num.map_or(num, |cur| cur.max(num)));
         }
-        if let Ok(rel) = p.strip_prefix(primary) {
-            if let Ok(raw) = read_confined_utf8(primary, &rel.to_string_lossy()) {
-                if let Ok(doc) = parse_spec_with_schema(&raw, schema) {
-                    if let Some(num) = extract_spec_number(&doc.id, prefix) {
-                        *max_num = Some(max_num.map_or(num, |cur| cur.max(num)));
-                    }
-                }
-            }
+        let doc_num = p
+            .strip_prefix(primary)
+            .ok()
+            .and_then(|rel| read_confined_utf8(primary, &rel.to_string_lossy()).ok())
+            .and_then(|raw| parse_spec_with_schema(&raw, schema).ok())
+            .and_then(|doc| extract_spec_number(&doc.id, prefix));
+        if let Some(num) = doc_num {
+            *max_num = Some(max_num.map_or(num, |cur| cur.max(num)));
         }
     }
 }
@@ -583,21 +585,31 @@ pub fn visit_archived_specs<T>(
         }
     }
     if !git_entries.is_empty() {
-        let oids: Vec<_> = git_entries.iter().map(|(_, _, oid)| oid.as_str()).collect();
-        let blobs = read_git_blobs_utf8_batch(ws_path, &oids)
-            .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
-        for ((col, path, oid), blob) in git_entries.into_iter().zip(blobs) {
-            match blob {
-                Ok(Some(raw)) => {
-                    if let Some(res) = visitor(&col, path, &raw) {
-                        return Ok(Some(res));
-                    }
+        return visit_git_archive_blobs(ws_path, git_entries, warnings, &mut visitor);
+    }
+    Ok(None)
+}
+
+fn visit_git_archive_blobs<T>(
+    ws_path: &Path,
+    git_entries: Vec<(String, String, String)>,
+    warnings: &mut Vec<String>,
+    visitor: &mut impl FnMut(&str, String, &str) -> Option<T>,
+) -> Result<Option<T>, AcddError> {
+    let oids: Vec<_> = git_entries.iter().map(|(_, _, oid)| oid.as_str()).collect();
+    let blobs = read_git_blobs_utf8_batch(ws_path, &oids)
+        .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
+    for ((col, path, oid), blob) in git_entries.into_iter().zip(blobs) {
+        match blob {
+            Ok(Some(raw)) => {
+                if let Some(res) = visitor(&col, path, &raw) {
+                    return Ok(Some(res));
                 }
-                Ok(None) => warnings.push(format!(
-                    "enumerated committed archive '{path}' blob '{oid}' disappeared from HEAD"
-                )),
-                Err(err) => warnings.push(format!("{path}: failed reading git blob: {err}")),
             }
+            Ok(None) => warnings.push(format!(
+                "enumerated committed archive '{path}' blob '{oid}' disappeared from HEAD"
+            )),
+            Err(err) => warnings.push(format!("{path}: failed reading git blob: {err}")),
         }
     }
     Ok(None)
@@ -675,6 +687,75 @@ fn collect_workspace_specs_cached_inner(
         gitignored: &'a BTreeSet<String>,
     }
 
+    fn scan_spec_file_entry(
+        ctx: &SpecWalkCtx<'_>,
+        rel_str: String,
+        found: &mut BTreeMap<String, CollectedWorkspaceSpec>,
+        errors: &mut Vec<WorkspaceSpecScanError>,
+        parsed: &mut BTreeMap<[u8; 32], Result<SpecDocument, AcddError>>,
+    ) {
+        let content = match read_confined_utf8(ctx.root, &rel_str) {
+            Ok(content) => content,
+            Err(err) => {
+                errors.push(WorkspaceSpecScanError {
+                    code: ErrorCode::SpecSchemaInvalid,
+                    diag_code: match static_diag_code(&err) {
+                        DIAG_SPEC_CONFINEMENT => DIAG_SPEC_CONFINEMENT,
+                        _ => "VALIDATION_IO",
+                    },
+                    path: rel_str,
+                    message: format!("unable to read spec manifest: {err}"),
+                });
+                return;
+            }
+        };
+        let content_hash = sha256_bytes(content.as_bytes());
+        let mut combined = [0u8; 64];
+        combined[..32].copy_from_slice(&content_hash);
+        combined[32..].copy_from_slice(ctx.schema_digest);
+        let cache_key = sha256_bytes(&combined);
+        let doc_res = parsed
+            .entry(cache_key)
+            .or_insert_with(|| {
+                if ctx.strict_dep_syntax {
+                    parse_spec_with_collections(
+                        &content,
+                        Some((ctx.col_name, ctx.col)),
+                        ctx.collections,
+                    )
+                } else {
+                    parse_spec_for_roadmap(
+                        &content,
+                        None,
+                        Some((ctx.col_name, ctx.col)),
+                        ctx.collections,
+                    )
+                }
+            })
+            .clone();
+        match doc_res {
+            Ok(doc) => {
+                found.insert(
+                    rel_str.clone(),
+                    CollectedWorkspaceSpec {
+                        rel_path: rel_str,
+                        collection_key: Some(ctx.col_name.to_owned()),
+                        collection: Some(ctx.col.clone()),
+                        doc,
+                    },
+                );
+            }
+            Err(err) => {
+                errors.push(WorkspaceSpecScanError {
+                    code: err.code,
+                    diag_code: static_diag_code(&err),
+                    path: rel_str,
+                    message: err.to_string(),
+                });
+            }
+        }
+    }
+
     fn walk(
         ctx: &SpecWalkCtx<'_>,
         dir: &Path,
@@ -682,17 +763,18 @@ fn collect_workspace_specs_cached_inner(
         errors: &mut Vec<WorkspaceSpecScanError>,
         parsed: &mut BTreeMap<[u8; 32], Result<SpecDocument, AcddError>>,
     ) {
+        let dir_rel = || {
+            dir.strip_prefix(ctx.root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| dir.to_string_lossy().replace('\\', "/"))
+        };
         let entries_iter = match fs::read_dir(dir) {
             Ok(iter) => iter,
             Err(err) => {
-                let rel_str = dir
-                    .strip_prefix(ctx.root)
-                    .map(|r| r.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| dir.to_string_lossy().replace('\\', "/"));
                 errors.push(WorkspaceSpecScanError {
                     code: ErrorCode::SpecSchemaInvalid,
                     diag_code: "VALIDATION_IO",
-                    path: rel_str,
+                    path: dir_rel(),
                     message: format!("unable to read spec directory: {err}"),
                 });
                 return;
@@ -702,18 +784,12 @@ fn collect_workspace_specs_cached_inner(
         for item in entries_iter {
             match item {
                 Ok(entry) => entries.push(entry),
-                Err(err) => {
-                    let rel_str = dir
-                        .strip_prefix(ctx.root)
-                        .map(|r| r.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_else(|_| dir.to_string_lossy().replace('\\', "/"));
-                    errors.push(WorkspaceSpecScanError {
-                        code: ErrorCode::SpecSchemaInvalid,
-                        diag_code: "VALIDATION_IO",
-                        path: rel_str,
-                        message: format!("unable to read spec directory entry: {err}"),
-                    });
-                }
+                Err(err) => errors.push(WorkspaceSpecScanError {
+                    code: ErrorCode::SpecSchemaInvalid,
+                    diag_code: "VALIDATION_IO",
+                    path: dir_rel(),
+                    message: format!("unable to read spec directory entry: {err}"),
+                }),
             }
         }
         entries.sort_by_key(|e| e.file_name());
@@ -763,66 +839,7 @@ fn collect_workspace_specs_cached_inner(
             if !ft.is_file() || !name.ends_with(".md") || ctx.col.is_ignored_entry_name(&name) {
                 continue;
             }
-            match read_confined_utf8(ctx.root, &rel_str) {
-                Ok(content) => {
-                    let content_hash = sha256_bytes(content.as_bytes());
-                    let mut combined = [0u8; 64];
-                    combined[..32].copy_from_slice(&content_hash);
-                    combined[32..].copy_from_slice(ctx.schema_digest);
-                    let cache_key = sha256_bytes(&combined);
-                    match parsed
-                        .entry(cache_key)
-                        .or_insert_with(|| {
-                            if ctx.strict_dep_syntax {
-                                parse_spec_with_collections(
-                                    &content,
-                                    Some((ctx.col_name, ctx.col)),
-                                    ctx.collections,
-                                )
-                            } else {
-                                parse_spec_for_roadmap(
-                                    &content,
-                                    None,
-                                    Some((ctx.col_name, ctx.col)),
-                                    ctx.collections,
-                                )
-                            }
-                        })
-                        .clone()
-                    {
-                        Ok(doc) => {
-                            found.insert(
-                                rel_str.clone(),
-                                CollectedWorkspaceSpec {
-                                    rel_path: rel_str,
-                                    collection_key: Some(ctx.col_name.to_owned()),
-                                    collection: Some(ctx.col.clone()),
-                                    doc,
-                                },
-                            );
-                        }
-                        Err(err) => {
-                            errors.push(WorkspaceSpecScanError {
-                                code: err.code,
-                                diag_code: static_diag_code(&err),
-                                path: rel_str,
-                                message: err.to_string(),
-                            });
-                        }
-                    }
-                }
-                Err(err) => {
-                    errors.push(WorkspaceSpecScanError {
-                        code: ErrorCode::SpecSchemaInvalid,
-                        diag_code: match static_diag_code(&err) {
-                            DIAG_SPEC_CONFINEMENT => DIAG_SPEC_CONFINEMENT,
-                            _ => "VALIDATION_IO",
-                        },
-                        path: rel_str,
-                        message: format!("unable to read spec manifest: {err}"),
-                    });
-                }
-            }
+            scan_spec_file_entry(ctx, rel_str, found, errors, parsed);
         }
     }
 

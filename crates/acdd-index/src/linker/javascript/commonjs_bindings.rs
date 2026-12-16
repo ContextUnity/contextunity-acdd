@@ -60,31 +60,10 @@ impl<'a> ResolvedCommonJsBindings<'a> {
                     let Some(alias) = record["alias"].as_str() else {
                         continue;
                     };
-                    let key = (owner.id.as_str(), alias);
-                    let binding = (|| {
-                        if record.as_object()?.len() != 6 || record["invalidated"].as_bool()? {
-                            return None;
-                        }
-                        let module = record["module"].as_str()?;
-                        let declaration = position(&record["declaration"])?;
-                        let completed = position(&record["completed"])?;
-                        if declaration >= completed {
-                            return None;
-                        }
-                        let import = imports.get(alias).copied().flatten()?;
-                        if import.module.as_deref() != Some(module)
-                            || declaration != import.position()
-                        {
-                            return None;
-                        }
-                        Some(ResolvedCommonJsBinding {
-                            completed,
-                            captured_safe: record["captured_safe"].as_bool()?,
-                        })
-                    })();
+                    let binding = parse_commonjs_binding(record, alias, &imports);
                     result
                         .bindings
-                        .entry(key)
+                        .entry((owner.id.as_str(), alias))
                         .and_modify(|value| *value = None)
                         .or_insert(binding);
                 }
@@ -125,4 +104,28 @@ impl crate::languages::profile::LanguageImportState for ResolvedCommonJsBindings
     fn admits_binding(&self, scope: &Node, alias: &str, owner: &Node, at: SourcePosition) -> bool {
         self.admits(scope, alias, owner, at)
     }
+}
+
+fn parse_commonjs_binding(
+    record: &serde_json::Value,
+    alias: &str,
+    imports: &HashMap<&str, Option<&crate::models::Reference>>,
+) -> Option<ResolvedCommonJsBinding> {
+    if record.as_object()?.len() != 6 || record["invalidated"].as_bool()? {
+        return None;
+    }
+    let module = record["module"].as_str()?;
+    let declaration = position(&record["declaration"])?;
+    let completed = position(&record["completed"])?;
+    if declaration >= completed {
+        return None;
+    }
+    let import = imports.get(alias).copied().flatten()?;
+    if import.module.as_deref() != Some(module) || declaration != import.position() {
+        return None;
+    }
+    Some(ResolvedCommonJsBinding {
+        completed,
+        captured_safe: record["captured_safe"].as_bool()?,
+    })
 }

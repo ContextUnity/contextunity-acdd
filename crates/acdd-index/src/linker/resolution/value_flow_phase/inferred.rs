@@ -180,48 +180,52 @@ where
         })
         .flatten()
     {
-        match receiver {
-            value_flow::TypeTarget::ClassType(inner) => {
-                let result = match inner.as_ref() {
-                    value_flow::TypeTarget::Local(class) => {
-                        match ctx.input.semantic_context.lookup_member_mode(
-                            inner.as_ref(),
-                            constructor_member,
-                            owner,
-                            false,
-                        ) {
-                            semantic_context::Member::Unknown => {
-                                semantic_context::Member::Local(class)
-                            }
-                            init => init,
-                        }
-                    }
-                    value_flow::TypeTarget::External {
-                        module,
-                        import_line,
-                    } => semantic_context::Member::External(module, *import_line, None),
-                    value_flow::TypeTarget::Builtin(_) => semantic_context::Member::Builtin,
-                    _ => semantic_context::Member::Unknown,
-                };
-                if emit_resolved_member(graph, ctx, q, result) {
-                    return true;
-                }
-            }
-            value_flow::TypeTarget::Local(class) if class.kind == NodeKind::Class => {
-                let result = ctx.input.semantic_context.lookup_member_mode(
-                    receiver,
-                    call_member,
-                    owner,
-                    false,
-                );
-                if emit_resolved_member(graph, ctx, q, result) {
-                    return true;
-                }
-            }
-            _ => {}
+        let result =
+            resolve_callable_member_target(ctx, owner, receiver, constructor_member, call_member);
+        if emit_resolved_member(graph, ctx, q, result) {
+            return true;
         }
     }
     false
+}
+
+fn resolve_callable_member_target<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    owner: &'a Node,
+    receiver: &'res value_flow::TypeTarget<'a>,
+    constructor_member: &str,
+    call_member: &str,
+) -> semantic_context::Member<'res>
+where
+    'a: 'file,
+    'file: 'res,
+{
+    match receiver {
+        value_flow::TypeTarget::ClassType(inner) => match inner.as_ref() {
+            value_flow::TypeTarget::Local(class) => {
+                match ctx.input.semantic_context.lookup_member_mode(
+                    inner.as_ref(),
+                    constructor_member,
+                    owner,
+                    false,
+                ) {
+                    semantic_context::Member::Unknown => semantic_context::Member::Local(class),
+                    init => init,
+                }
+            }
+            value_flow::TypeTarget::External {
+                module,
+                import_line,
+            } => semantic_context::Member::External(module, *import_line, None),
+            value_flow::TypeTarget::Builtin(_) => semantic_context::Member::Builtin,
+            _ => semantic_context::Member::Unknown,
+        },
+        value_flow::TypeTarget::Local(class) if class.kind == NodeKind::Class => ctx
+            .input
+            .semantic_context
+            .lookup_member_mode(receiver, call_member, owner, false),
+        _ => semantic_context::Member::Unknown,
+    }
 }
 
 pub(super) fn resolve_inferred_receiver_member<'a, 'file, 'res>(
@@ -262,7 +266,6 @@ where
     let Some(owner) = q.owner else {
         return false;
     };
-    let at = q.r.position();
     if component_template_member
         && !q.tail.contains('.')
         && ctx.language_linker.component_slot_reference(
@@ -286,55 +289,19 @@ where
     } else {
         None
     };
-    let constant_receiver = (implicit_receiver.is_none()
-        && crate::languages::by_id(owner.language.as_str())
-            .is_some_and(|profile| profile.linker().supports_constant_receiver())
-        && !q.tail.is_empty()
-        && ctx.profile.is_none_or(|p| p.value_binding_applies(q.r))
-        && ctx
-            .input
-            .value_flow
-            .lookup(owner, q.first, at, None)
-            .is_none())
-    .then(|| {
-        use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole};
-        if let Symbol::Callable(node) =
-            ctx.input
-                .semantic_context
-                .resolve_symbol(owner, q.first, at, SymbolRole::Callable)
-        {
-            ctx.input.value_flow.constant_type(node)
-        } else {
-            None
-        }
-    })
-    .flatten();
-    // A write chain starts at the typed parameter the dispatcher already proved, not at a flow
-    // binding that may not know the parameter's type.
     let typed_parameter = match state.typed_receiver {
         Some(ReceiverType::Local(node)) if chained_write => {
             Some(value_flow::TypeTarget::Local(node))
         }
         _ => None,
     };
-    let inferred = implicit_receiver
-        .as_ref()
-        .or(typed_parameter.as_ref())
-        .or(constant_receiver)
-        .or_else(|| {
-            if !ctx.profile.is_none_or(|p| p.value_binding_applies(q.r)) {
-                return None;
-            }
-            let receiver = ctx.input.value_flow.lookup(owner, q.first, at, None)?;
-            let incomplete_reference = ctx.language_linker.incomplete_receiver(receiver);
-            if incomplete_reference
-                && matches!(state.typed_receiver, Some(ReceiverType::External(..)))
-            {
-                None
-            } else {
-                Some(receiver)
-            }
-        });
+    let inferred = resolve_inferred_receiver_target(
+        ctx,
+        q,
+        state,
+        owner,
+        implicit_receiver.as_ref().or(typed_parameter.as_ref()),
+    );
     if members::resolve_candidate_join(
         ctx.path,
         q.r,
@@ -384,6 +351,83 @@ where
         && receiver_language_requires_static(owner)
         && owner.detail_entry(crate::models::details::NodeDetailKey::IS_STATIC) == true;
     let property_access = q.r.kind == EdgeKind::References.as_str() || chained_write;
+    let result = lookup_resolved_receiver_member(
+        ctx,
+        q,
+        owner,
+        resolved_receiver,
+        member,
+        associated,
+        property_access,
+    );
+    let origin =
+        ctx.language_linker
+            .builtin_member_origin(resolved_receiver, q.builtin_origin, false);
+    emit_resolved_with_polymorphism(
+        graph,
+        ctx.path,
+        q.r,
+        (resolved_receiver, member),
+        result,
+        origin,
+        ctx.input.semantic_context,
+    );
+    true
+}
+
+fn resolve_inferred_receiver_target<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    state: &ReferenceState<'res>,
+    owner: &'a Node,
+    direct: Option<&'res value_flow::TypeTarget<'a>>,
+) -> Option<&'res value_flow::TypeTarget<'a>>
+where
+    'a: 'file,
+    'file: 'res,
+{
+    if direct.is_some() {
+        return direct;
+    }
+    if !ctx.profile.is_none_or(|p| p.value_binding_applies(q.r)) {
+        return None;
+    }
+    let at = q.r.position();
+    if let Some(receiver) = ctx.input.value_flow.lookup(owner, q.first, at, None) {
+        let incomplete = ctx.language_linker.incomplete_receiver(receiver);
+        return (!(incomplete && matches!(state.typed_receiver, Some(ReceiverType::External(..)))))
+            .then_some(receiver);
+    }
+    if q.tail.is_empty()
+        || !crate::languages::by_id(owner.language.as_str())
+            .is_some_and(|profile| profile.linker().supports_constant_receiver())
+    {
+        return None;
+    }
+    use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole};
+    let Symbol::Callable(node) =
+        ctx.input
+            .semantic_context
+            .resolve_symbol(owner, q.first, at, SymbolRole::Callable)
+    else {
+        return None;
+    };
+    ctx.input.value_flow.constant_type(node)
+}
+
+fn lookup_resolved_receiver_member<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    owner: &'a Node,
+    resolved_receiver: &'res value_flow::TypeTarget<'a>,
+    member: &str,
+    associated: bool,
+    property_access: bool,
+) -> semantic_context::Member<'res>
+where
+    'a: 'file,
+    'file: 'res,
+{
     let result = if property_access
         && crate::languages::by_id(owner.language.as_str())
             .is_some_and(|profile| profile.linker().property_before_member())
@@ -419,7 +463,7 @@ where
         }
         other => other,
     };
-    let result = match (q.r.kind.as_str(), &result) {
+    match (q.r.kind.as_str(), &result) {
         (k, semantic_context::Member::Local(node))
             if k == EdgeKind::Calls.as_str() && node.kind == NodeKind::Field =>
         {
@@ -431,20 +475,7 @@ where
             semantic_context::Member::Unknown
         }
         _ => result,
-    };
-    let origin =
-        ctx.language_linker
-            .builtin_member_origin(resolved_receiver, q.builtin_origin, false);
-    emit_resolved_with_polymorphism(
-        graph,
-        ctx.path,
-        q.r,
-        (resolved_receiver, member),
-        result,
-        origin,
-        ctx.input.semantic_context,
-    );
-    true
+    }
 }
 
 pub(super) fn resolve_lexical_or_imported_candidates<'a, 'file, 'res>(
@@ -593,63 +624,7 @@ where
         return true;
     }
     for n in imported {
-        let linker = crate::languages::by_id(n.language.as_str()).map(|profile| profile.linker());
-        if n.kind == NodeKind::Module && linker.is_some_and(|linker| linker.imported_module_first())
-        {
-            candidates.extend(ctx.language_linker.resolve_imported_member(
-                ctx.input.interner,
-                n,
-                q.tail,
-                &ctx.input.index,
-                ctx.language_package_exports(),
-                lookup_key,
-            ));
-            continue;
-        }
-        let associated = q
-            .owner
-            .filter(|_| {
-                !q.tail.contains('.')
-                    && linker.is_some_and(|linker| linker.associated_member_owner(n))
-            })
-            .map(|owner| {
-                ctx.linker
-                    .member_lookup
-                    .lookup_member(n.language.as_str(), n, q.tail, true, owner)
-                    .into_nodes()
-            })
-            .filter(|targets| !targets.is_empty());
-        if let Some(targets) = associated {
-            candidates.extend(targets);
-            continue;
-        }
-        let before_len = candidates.len();
-        candidates.extend(
-            ctx.lookup(qualified(lookup_key, &n.qualname, q.tail))
-                .iter()
-                .copied()
-                .filter(|target| target.path == n.path),
-        );
-        if candidates.len() != before_len
-            || !linker.is_some_and(|linker| linker.associated_module_owner(n))
-        {
-            continue;
-        }
-        let type_member = q
-            .tail
-            .split_once('.')
-            .filter(|(_, member_name)| !member_name.contains('.'))
-            .zip(q.owner);
-        if let Some(((ty_name, member_name), owner)) = type_member {
-            candidates.extend(lookup_associated_member(
-                ctx.lookup(qualified(lookup_key, &n.qualname, ty_name)),
-                n.path.as_str(),
-                member_name,
-                owner,
-                &ctx.linker.member_lookup,
-                ctx.language_linker,
-            ));
-        }
+        collect_imported_target_candidates(ctx, q, n, candidates, lookup_key);
     }
     if needs_explicit_reexport(candidates) {
         let phase = ctx.reference_phase(graph, q.r, q.owner, ctx.profile);
@@ -683,6 +658,73 @@ where
         }
     }
     false
+}
+
+fn collect_imported_target_candidates<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    n: &'a Node,
+    candidates: &mut Vec<&'res Node>,
+    lookup_key: &mut String,
+) where
+    'a: 'file,
+    'file: 'res,
+{
+    let linker = crate::languages::by_id(n.language.as_str()).map(|profile| profile.linker());
+    if n.kind == NodeKind::Module && linker.is_some_and(|linker| linker.imported_module_first()) {
+        candidates.extend(ctx.language_linker.resolve_imported_member(
+            ctx.input.interner,
+            n,
+            q.tail,
+            &ctx.input.index,
+            ctx.language_package_exports(),
+            lookup_key,
+        ));
+        return;
+    }
+    let associated = q
+        .owner
+        .filter(|_| {
+            !q.tail.contains('.') && linker.is_some_and(|linker| linker.associated_member_owner(n))
+        })
+        .map(|owner| {
+            ctx.linker
+                .member_lookup
+                .lookup_member(n.language.as_str(), n, q.tail, true, owner)
+                .into_nodes()
+        })
+        .filter(|targets| !targets.is_empty());
+    if let Some(targets) = associated {
+        candidates.extend(targets);
+        return;
+    }
+    let before_len = candidates.len();
+    candidates.extend(
+        ctx.lookup(qualified(lookup_key, &n.qualname, q.tail))
+            .iter()
+            .copied()
+            .filter(|target| target.path == n.path),
+    );
+    if candidates.len() != before_len
+        || !linker.is_some_and(|linker| linker.associated_module_owner(n))
+    {
+        return;
+    }
+    let type_member = q
+        .tail
+        .split_once('.')
+        .filter(|(_, member_name)| !member_name.contains('.'))
+        .zip(q.owner);
+    if let Some(((ty_name, member_name), owner)) = type_member {
+        candidates.extend(lookup_associated_member(
+            ctx.lookup(qualified(lookup_key, &n.qualname, ty_name)),
+            n.path.as_str(),
+            member_name,
+            owner,
+            &ctx.linker.member_lookup,
+            ctx.language_linker,
+        ));
+    }
 }
 
 fn resolve_imported_module_call<'a, 'file, 'res>(

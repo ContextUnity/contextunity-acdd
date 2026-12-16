@@ -242,6 +242,21 @@ pub fn auto_select_context_cursor(
     }
 }
 
+fn normalize_collection_dir(col_path: &str) -> String {
+    let normalized = col_path.trim().replace('\\', "/");
+    normalized
+        .strip_prefix("./")
+        .unwrap_or(&normalized)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn push_unique_candidate(candidates: &mut Vec<String>, rel: String) {
+    if !candidates.contains(&rel) {
+        candidates.push(rel);
+    }
+}
+
 fn candidate_archive_relpaths(spec_path: &str, spec_collection_paths: &[String]) -> Vec<String> {
     let mut candidates = Vec::new();
     let normalized = spec_path.trim().replace('\\', "/");
@@ -257,54 +272,28 @@ fn candidate_archive_relpaths(spec_path: &str, spec_collection_paths: &[String])
         .unwrap_or("")
         .trim_end_matches('/');
 
-    let mut matched_col: Option<String> = None;
-    let mut matched_len = 0usize;
-    for col_path in spec_collection_paths {
-        let trimmed = col_path.trim().replace('\\', "/");
-        let trimmed = trimmed
-            .strip_prefix("./")
-            .unwrap_or(&trimmed)
-            .trim_end_matches('/');
-        if !trimmed.is_empty()
-            && path.starts_with(Path::new(trimmed))
-            && trimmed.len() > matched_len
-        {
-            matched_len = trimmed.len();
-            matched_col = Some(trimmed.to_owned());
-        }
-    }
+    let matched_col = spec_collection_paths
+        .iter()
+        .map(|p| normalize_collection_dir(p))
+        .filter(|trimmed| !trimmed.is_empty() && path.starts_with(Path::new(trimmed)))
+        .max_by_key(String::len);
 
     if !parent.is_empty() && parent != "." && parent != "archive" && !parent.ends_with("/archive") {
         candidates.push(format!("{parent}/archive/{file_name}"));
-        if let Some(col) = matched_col {
-            if col != parent {
-                let col_rel = format!("{col}/archive/{file_name}");
-                if !candidates.contains(&col_rel) {
-                    candidates.push(col_rel);
-                }
-            }
+        if let Some(col) = matched_col.filter(|col| col != parent) {
+            push_unique_candidate(&mut candidates, format!("{col}/archive/{file_name}"));
         }
         return candidates;
     }
 
-    // Absent or non-standard parent fallback (e.g., bare filename or already under archive/).
-    for col_path in spec_collection_paths {
-        let trimmed = col_path.trim().replace('\\', "/");
-        let trimmed = trimmed
-            .strip_prefix("./")
-            .unwrap_or(&trimmed)
-            .trim_end_matches('/');
-        if !trimmed.is_empty() {
-            let rel = format!("{trimmed}/archive/{file_name}");
-            if !candidates.contains(&rel) {
-                candidates.push(rel);
-            }
-        }
+    for col in spec_collection_paths
+        .iter()
+        .map(|p| normalize_collection_dir(p))
+        .filter(|trimmed| !trimmed.is_empty())
+    {
+        push_unique_candidate(&mut candidates, format!("{col}/archive/{file_name}"));
     }
-    let root_rel = format!("archive/{file_name}");
-    if !candidates.contains(&root_rel) {
-        candidates.push(root_rel);
-    }
+    push_unique_candidate(&mut candidates, format!("archive/{file_name}"));
     candidates
 }
 

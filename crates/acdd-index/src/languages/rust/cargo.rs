@@ -1,91 +1,121 @@
-pub(crate) fn cargo_manifest_metadata(content: &str) -> (Option<String>, Vec<String>) {
-    let mut package_name = None;
-    let mut library_name = None;
-    let mut invalid_name = false;
-    let mut library_path = None;
-    let mut autolib = None;
-    let mut explicit_library = false;
-    let mut invalid_layout = false;
-    let mut dependencies = Vec::new();
-    crate::languages::toml_manifest::visit_toml_pairs(content, &mut |path, value| {
-        explicit_library |= path.starts_with("lib.");
-        if path == "lib.path" {
-            let declared = crate::languages::toml_manifest::toml_string(value, content);
-            invalid_layout |= library_path.is_some()
-                || !matches!(declared.as_deref(), Some("src/lib.rs" | "./src/lib.rs"));
-            library_path = declared;
-        } else if path == "package.autolib" {
-            let declared = match &content[value.byte_range()] {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => None,
-            };
-            invalid_layout |= autolib.is_some() || declared.is_none();
-            autolib = declared;
-            if declared == Some(false) {
-                let mut document = value;
-                while let Some(parent) = document.parent() {
-                    document = parent;
-                }
-                let mut cursor = document.walk();
-                explicit_library |= document.named_children(&mut cursor).any(|node| {
-                    node.kind() == "table"
-                        && node.named_child(0).is_some_and(|header| {
-                            matches!(&content[header.byte_range()], "lib" | "'lib'" | "\"lib\"")
-                        })
-                });
+#[derive(Default)]
+struct CargoManifestState {
+    package_name: Option<String>,
+    library_name: Option<String>,
+    invalid_name: bool,
+    library_path: Option<String>,
+    autolib: Option<bool>,
+    explicit_library: bool,
+    invalid_layout: bool,
+    dependencies: Vec<String>,
+}
+
+impl CargoManifestState {
+    fn record_pair(&mut self, path: &str, value: tree_sitter::Node<'_>, content: &str) {
+        self.explicit_library |= path.starts_with("lib.");
+        match path {
+            "lib.path" => {
+                let declared = crate::languages::toml_manifest::toml_string(value, content);
+                self.invalid_layout |= self.library_path.is_some()
+                    || !matches!(declared.as_deref(), Some("src/lib.rs" | "./src/lib.rs"));
+                self.library_path = declared;
+            }
+            "package.autolib" => self.record_autolib(value, content),
+            "package.name" | "lib.name" => self.record_name(path, value, content),
+            _ => {}
+        }
+        if let Some(name) = dependency_name_from_path(path) {
+            let normalized = name.replace('-', "_");
+            if !normalized.is_empty() {
+                self.dependencies.push(normalized);
             }
         }
-        if matches!(path, "package.name" | "lib.name") {
-            let name = crate::languages::toml_manifest::toml_string(value, content);
-            let slot = if path == "package.name" {
-                &mut package_name
-            } else {
-                &mut library_name
-            };
-            invalid_name |= slot.is_some()
-                || name.as_deref().is_none_or(|name| {
-                    name.is_empty()
-                        || !name
-                            .chars()
-                            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-                });
-            *slot = name;
-        }
-        let parts: Vec<_> = path.split('.').collect();
-        let is_dependency_section = |section: &str| {
-            matches!(
-                section,
-                "dependencies" | "dev-dependencies" | "build-dependencies"
-            )
-        };
-        let dependency_name = match parts.as_slice() {
-            [section, name, ..] if is_dependency_section(section) => Some(*name),
-            ["workspace", "dependencies", name, ..] => Some(*name),
-            ["target", _, section, name, ..] if is_dependency_section(section) => Some(*name),
+    }
+
+    fn record_autolib(&mut self, value: tree_sitter::Node<'_>, content: &str) {
+        let declared = match &content[value.byte_range()] {
+            "true" => Some(true),
+            "false" => Some(false),
             _ => None,
         };
-        if let Some(name) = dependency_name {
-            let name = name.replace('-', "_");
-            if !name.is_empty() {
-                dependencies.push(name);
-            }
+        self.invalid_layout |= self.autolib.is_some() || declared.is_none();
+        self.autolib = declared;
+        if declared == Some(false) {
+            self.explicit_library |= has_explicit_lib_table(value, content);
         }
+    }
+
+    fn record_name(&mut self, path: &str, value: tree_sitter::Node<'_>, content: &str) {
+        let name = crate::languages::toml_manifest::toml_string(value, content);
+        let slot = if path == "package.name" {
+            &mut self.package_name
+        } else {
+            &mut self.library_name
+        };
+        self.invalid_name |= slot.is_some()
+            || name.as_deref().is_none_or(|name| {
+                name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+            });
+        *slot = name;
+    }
+
+    fn finish(mut self) -> (Option<String>, Vec<String>) {
+        self.dependencies.sort();
+        self.dependencies.dedup();
+        let crate_name = if self.invalid_name
+            || self.invalid_layout
+            || (self.autolib == Some(false) && !self.explicit_library)
+            || self.package_name.is_none()
+        {
+            None
+        } else {
+            self.library_name
+                .or(self.package_name)
+                .map(|name| name.replace('-', "_"))
+        };
+        (crate_name, self.dependencies)
+    }
+}
+
+fn has_explicit_lib_table(mut document: tree_sitter::Node<'_>, content: &str) -> bool {
+    while let Some(parent) = document.parent() {
+        document = parent;
+    }
+    let mut cursor = document.walk();
+    let found = document.named_children(&mut cursor).any(|node| {
+        node.kind() == "table"
+            && node.named_child(0).is_some_and(|header| {
+                matches!(&content[header.byte_range()], "lib" | "'lib'" | "\"lib\"")
+            })
     });
-    dependencies.sort();
-    dependencies.dedup();
-    let crate_name = if invalid_name
-        || invalid_layout
-        || (autolib == Some(false) && !explicit_library)
-        || package_name.is_none()
-    {
-        None
-    } else {
-        library_name
-            .or(package_name)
-            .map(|name| name.replace('-', "_"))
+    found
+}
+
+fn dependency_name_from_path(path: &str) -> Option<&str> {
+    let parts: Vec<_> = path.split('.').collect();
+    let is_dep_section = |section: &str| {
+        matches!(
+            section,
+            "dependencies" | "dev-dependencies" | "build-dependencies"
+        )
     };
-    (crate_name, dependencies)
+    match parts.as_slice() {
+        [section, name, ..] if is_dep_section(section) => Some(*name),
+        ["workspace", "dependencies", name, ..] => Some(*name),
+        ["target", _, section, name, ..] if is_dep_section(section) => Some(*name),
+        _ => None,
+    }
+}
+
+pub(crate) fn cargo_manifest_metadata(content: &str) -> (Option<String>, Vec<String>) {
+    let mut state = CargoManifestState::default();
+    crate::languages::toml_manifest::visit_toml_pairs(content, &mut |path, value| {
+        state.record_pair(path, value, content);
+    });
+    state.finish()
 }
 
 static RUST_STD_MEMBERS: std::sync::OnceLock<

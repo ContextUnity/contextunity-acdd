@@ -93,6 +93,48 @@ pub(crate) struct CochangePairs {
     pub(crate) skipped_large_commits: usize,
 }
 
+fn collect_commit_exposed_files(
+    commit: &git::GitLogCommit,
+    is_large: bool,
+    rename_to_current: &mut HashMap<String, String>,
+    exposure: &PathExposureFilter,
+) -> Vec<String> {
+    let mut exposed_files = BTreeSet::new();
+    let mut commit_renames = Vec::new();
+    for change in &commit.changes {
+        let current = rename_to_current
+            .get(&change.path)
+            .cloned()
+            .unwrap_or_else(|| change.path.clone());
+        if let Some(old_path) = change
+            .old_path
+            .as_ref()
+            .filter(|_| change.status.starts_with('R'))
+        {
+            commit_renames.push((old_path.clone(), current.clone()));
+        }
+        if !is_large && exposure.is_allowed(&current) {
+            exposed_files.insert(current);
+        }
+    }
+    rename_to_current.extend(commit_renames);
+    exposed_files.into_iter().collect()
+}
+
+fn record_scoped_pairs(
+    files: &[String],
+    scope: &str,
+    pair_counts: &mut BTreeMap<(String, String), usize>,
+) {
+    for (i, a) in files.iter().enumerate() {
+        for b in &files[i + 1..] {
+            if scope.is_empty() || path_in_scope(a, scope) || path_in_scope(b, scope) {
+                *pair_counts.entry((a.clone(), b.clone())).or_insert(0) += 1;
+            }
+        }
+    }
+}
+
 /// Shared bounded Git co-change pair accumulator used by both `analyze_cochange` and `verify` Diff X-Ray.
 pub(crate) fn collect_cochange_pairs(
     snapshot: &git::GitLogSnapshot,
@@ -109,44 +151,17 @@ pub(crate) fn collect_cochange_pairs(
     for commit in &snapshot.commits {
         budget.check()?;
         let is_large = commit.changes.len() > MAX_COCHANGE_FILES_PER_COMMIT;
-        let mut exposed_files = BTreeSet::new();
-        let mut commit_renames = Vec::new();
-        for change in &commit.changes {
-            let current = rename_to_current
-                .get(&change.path)
-                .cloned()
-                .unwrap_or_else(|| change.path.clone());
-            if change.status.starts_with('R') {
-                if let Some(old_path) = &change.old_path {
-                    commit_renames.push((old_path.clone(), current.clone()));
-                }
-            }
-            if !is_large && exposure.is_allowed(&current) {
-                exposed_files.insert(current);
-            }
-        }
-        rename_to_current.extend(commit_renames);
+        let files =
+            collect_commit_exposed_files(commit, is_large, &mut rename_to_current, exposure);
         if is_large {
             skipped_large_commits += 1;
             continue;
         }
         scanned_commits += 1;
-        let files: Vec<String> = exposed_files.into_iter().collect();
         for f in &files {
             *file_commits.entry(f.clone()).or_insert(0) += 1;
         }
-        if files.len() < 2 {
-            continue;
-        }
-        for i in 0..files.len() {
-            for j in (i + 1)..files.len() {
-                let (a, b) = (&files[i], &files[j]);
-                if !scope.is_empty() && !path_in_scope(a, scope) && !path_in_scope(b, scope) {
-                    continue;
-                }
-                *pair_counts.entry((a.clone(), b.clone())).or_insert(0) += 1;
-            }
-        }
+        record_scoped_pairs(&files, scope, &mut pair_counts);
     }
     Ok(CochangePairs {
         file_commits,

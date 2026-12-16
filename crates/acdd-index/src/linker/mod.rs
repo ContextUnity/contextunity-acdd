@@ -76,58 +76,7 @@ pub fn required_full_typed_facts(
     let mut required = named_candidates.clone();
     let route_nodes: Vec<_> = route_catalog.iter().collect();
     let routes = framework::routes::RouteIndex::build(&route_nodes);
-    let target_contexts = framework::routes::HttpTargetContexts::build(
-        facts
-            .iter()
-            .filter(|(_, file)| {
-                file.references.iter().any(|reference| {
-                    reference.kind == "calls_endpoint"
-                        && matches!(
-                            reference.receiver_hint,
-                            Some(crate::models::ReceiverHint::ConfiguredReference { .. })
-                        )
-                })
-            })
-            .map(|(path, _)| path.as_str()),
-        dependencies,
-    );
-    for (path, file) in facts {
-        let rules = dependencies.language_context_for_path(path);
-        for reference in file
-            .references
-            .iter()
-            .filter(|reference| reference.kind == "calls_endpoint")
-        {
-            let Some(crate::models::ReceiverHint::ConfiguredReference { origin }) =
-                &reference.receiver_hint
-            else {
-                continue;
-            };
-            if !rules.syntax_rules.iter().any(|rule| {
-                rule.pack == origin.pack
-                    && rule.id == origin.rule
-                    && matches!(
-                        rule.operation,
-                        languages::manifests::syntax::SyntaxOperation::HttpClientCall { .. }
-                    )
-            }) {
-                continue;
-            }
-            let Some(context) = target_contexts.get(path, origin) else {
-                continue;
-            };
-            let (method, url) = reference
-                .expression
-                .split_once(' ')
-                .unwrap_or(("ANY", &reference.expression));
-            required.extend(
-                routes
-                    .matching_routes_in_context(method, url, Some(context), path)
-                    .into_iter()
-                    .map(|route| route.path.clone()),
-            );
-        }
-    }
+    collect_http_client_route_paths(facts, &routes, dependencies, &mut required);
     let mut projection_owners = affected.clone();
     for (path, file) in facts {
         for node in &file.nodes {
@@ -181,14 +130,73 @@ pub fn required_full_typed_facts(
         }
     }
     let mut seen = std::collections::BTreeSet::new();
-    for profile in languages::profiles() {
-        if seen.insert(profile.id()) {
-            let linker = profile.linker();
-            required.extend(linker.required_full_facts(facts, &projection_owners, catalog));
-            required.extend(linker.required_configuration_facts(facts, catalog, dependencies));
-        }
+    for profile in languages::profiles().filter(|profile| seen.insert(profile.id())) {
+        let linker = profile.linker();
+        required.extend(linker.required_full_facts(facts, &projection_owners, catalog));
+        required.extend(linker.required_configuration_facts(facts, catalog, dependencies));
     }
     required
+}
+
+fn collect_http_client_route_paths(
+    facts: &BTreeMap<String, crate::typed_facts::TypedFacts>,
+    routes: &framework::routes::RouteIndex<'_>,
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+    required: &mut std::collections::BTreeSet<String>,
+) {
+    let target_contexts = framework::routes::HttpTargetContexts::build(
+        facts
+            .iter()
+            .filter(|(_, file)| {
+                file.references.iter().any(|reference| {
+                    reference.kind == "calls_endpoint"
+                        && matches!(
+                            reference.receiver_hint,
+                            Some(crate::models::ReceiverHint::ConfiguredReference { .. })
+                        )
+                })
+            })
+            .map(|(path, _)| path.as_str()),
+        dependencies,
+    );
+    for (path, file) in facts {
+        let rules = dependencies.language_context_for_path(path);
+        for reference in file
+            .references
+            .iter()
+            .filter(|reference| reference.kind == "calls_endpoint")
+        {
+            let Some(crate::models::ReceiverHint::ConfiguredReference { origin }) =
+                &reference.receiver_hint
+            else {
+                continue;
+            };
+            let is_http_call = rules.syntax_rules.iter().any(|rule| {
+                rule.pack == origin.pack
+                    && rule.id == origin.rule
+                    && matches!(
+                        rule.operation,
+                        languages::manifests::syntax::SyntaxOperation::HttpClientCall { .. }
+                    )
+            });
+            let Some(context) = is_http_call
+                .then(|| target_contexts.get(path, origin))
+                .flatten()
+            else {
+                continue;
+            };
+            let (method, url) = reference
+                .expression
+                .split_once(' ')
+                .unwrap_or(("ANY", &reference.expression));
+            required.extend(
+                routes
+                    .matching_routes_in_context(method, url, Some(context), path)
+                    .into_iter()
+                    .map(|route| route.path.clone()),
+            );
+        }
+    }
 }
 
 /// Seeds shared-name invalidation from exports and configured factory results.
@@ -198,6 +206,36 @@ pub fn configured_callable_provider_paths<'a>(
     catalog: impl IntoIterator<Item = (&'a str, &'a str)>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
 ) -> std::collections::BTreeSet<String> {
+    let directories = collect_callable_provider_directories(changed, dependencies);
+    if directories.is_empty() {
+        return std::collections::BTreeSet::new();
+    }
+    catalog
+        .into_iter()
+        .filter_map(|(path, language)| {
+            if language != "typescript" {
+                return None;
+            }
+            let (directory, _) = path.rsplit_once('/').unwrap_or(("", path));
+            let selectors = directories.get(directory)?;
+            selectors
+                .iter()
+                .any(|(scope, extension)| {
+                    path.ends_with(extension)
+                        && dependencies.nearest_manifest_scope_for_path(
+                            languages::LanguageFamily("javascript"),
+                            path,
+                        ) == Some(scope.as_str())
+                })
+                .then(|| path.to_owned())
+        })
+        .collect()
+}
+
+fn collect_callable_provider_directories(
+    changed: &std::collections::BTreeSet<String>,
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<(String, String)>> {
     let mut directories =
         std::collections::BTreeMap::<String, std::collections::BTreeSet<(String, String)>>::new();
     for path in changed {
@@ -241,29 +279,7 @@ pub fn configured_callable_provider_paths<'a>(
             }
         }
     }
-    if directories.is_empty() {
-        return std::collections::BTreeSet::new();
-    }
-    catalog
-        .into_iter()
-        .filter_map(|(path, language)| {
-            if language != "typescript" {
-                return None;
-            }
-            let (directory, _) = path.rsplit_once('/').unwrap_or(("", path));
-            let selectors = directories.get(directory)?;
-            selectors
-                .iter()
-                .any(|(scope, extension)| {
-                    path.ends_with(extension)
-                        && dependencies.nearest_manifest_scope_for_path(
-                            languages::LanguageFamily("javascript"),
-                            path,
-                        ) == Some(scope.as_str())
-                })
-                .then(|| path.to_owned())
-        })
-        .collect()
+    directories
 }
 
 /// Seeds shared-name invalidation from exports and configured factory results.
@@ -292,29 +308,37 @@ pub fn configured_result_names(
         for factory in flow.factory_results() {
             names.insert(factory.binding.clone());
         }
-        for rule in &dependencies
-            .language_context_for_path(&node.path)
-            .syntax_rules
+        extend_component_result_names(node, flow, dependencies, &mut names);
+    }
+    names
+}
+
+fn extend_component_result_names(
+    node: &Node,
+    flow: &crate::semantic::ValueFlowFacts,
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    for rule in &dependencies
+        .language_context_for_path(&node.path)
+        .syntax_rules
+    {
+        let languages::manifests::syntax::SyntaxOperation::ComponentEnvironment { modules, .. } =
+            &rule.operation
+        else {
+            continue;
+        };
+        for configuration in flow
+            .component_configurations()
+            .filter(|fact| fact.origin.pack == rule.pack && fact.origin.rule == rule.id)
         {
-            if let languages::manifests::syntax::SyntaxOperation::ComponentEnvironment {
-                modules,
-                ..
-            } = &rule.operation
-            {
-                for configuration in flow
-                    .component_configurations()
-                    .filter(|fact| fact.origin.pack == rule.pack && fact.origin.rule == rule.id)
-                {
-                    for module in &configuration.modules {
-                        if let Some(descriptor) = modules.get(module) {
-                            names.extend(descriptor.call_results.keys().cloned());
-                        }
-                    }
+            for module in &configuration.modules {
+                if let Some(descriptor) = modules.get(module) {
+                    names.extend(descriptor.call_results.keys().cloned());
                 }
             }
         }
     }
-    names
 }
 
 type InternedFlows<'a> = HashMap<interner::SymbolId, &'a crate::typed_facts::FlowState>;
@@ -556,14 +580,21 @@ fn intern_component_environment_rule(
     for (name, module) in modules {
         interner.intern_owned_symbol_str(name);
         interner.intern_owned_symbol_str(&module.package);
-        for component in &module.components {
-            interner.intern_owned_symbol_str(component);
-        }
-        for (callee, members) in &module.call_results {
-            interner.intern_owned_symbol_str(callee);
-            for member in members {
-                interner.intern_owned_symbol_str(member);
-            }
+        intern_component_module_members(module, interner);
+    }
+}
+
+fn intern_component_module_members(
+    module: &languages::manifests::syntax::ComponentModule,
+    interner: &mut interner::LinkerInterner<'_>,
+) {
+    for component in &module.components {
+        interner.intern_owned_symbol_str(component);
+    }
+    for (callee, members) in &module.call_results {
+        interner.intern_owned_symbol_str(callee);
+        for member in members {
+            interner.intern_owned_symbol_str(member);
         }
     }
 }
@@ -763,37 +794,40 @@ fn build_node_binding_indexes(
                     .collect(),
             );
         }
-        if let Some(profile) = languages::by_id(n.language.as_str()) {
-            let linker = profile.linker();
-            let collect_rebindings = linker.collects_module_flow_rebindings(n);
-            let collect_bindings = linker.collects_flow_bindings(n);
-            if collect_rebindings || collect_bindings {
-                if let Some(crate::typed_facts::FlowState::Valid { facts, .. }) =
-                    flows.and_then(|states| states.get(&node_id))
-                {
-                    if collect_rebindings {
-                        let rebindings = node_rebindings.entry(node_id).or_default();
-                        rebindings.extend(facts.bindings.iter().map(|binding| {
-                            interner
-                                .lookup_symbol(&binding.name)
-                                .expect("flow binding name is interned")
-                        }));
-                        rebindings.extend(facts.branch_joins.iter().map(|join| {
-                            interner
-                                .lookup_symbol(&join.name)
-                                .expect("branch join name is interned")
-                        }));
-                    }
-                    if collect_bindings {
-                        node_bindings.entry(node_id).or_default().extend(
-                            facts
-                                .bindings
-                                .iter()
-                                .filter_map(|binding| interner.lookup_symbol(&binding.name)),
-                        );
-                    }
-                }
-            }
+        let Some(profile) = languages::by_id(n.language.as_str()) else {
+            continue;
+        };
+        let linker = profile.linker();
+        let collect_rebindings = linker.collects_module_flow_rebindings(n);
+        let collect_bindings = linker.collects_flow_bindings(n);
+        if !collect_rebindings && !collect_bindings {
+            continue;
+        }
+        let Some(crate::typed_facts::FlowState::Valid { facts, .. }) =
+            flows.and_then(|states| states.get(&node_id))
+        else {
+            continue;
+        };
+        if collect_rebindings {
+            let rebindings = node_rebindings.entry(node_id).or_default();
+            rebindings.extend(facts.bindings.iter().map(|binding| {
+                interner
+                    .lookup_symbol(&binding.name)
+                    .expect("flow binding name is interned")
+            }));
+            rebindings.extend(facts.branch_joins.iter().map(|join| {
+                interner
+                    .lookup_symbol(&join.name)
+                    .expect("branch join name is interned")
+            }));
+        }
+        if collect_bindings {
+            node_bindings.entry(node_id).or_default().extend(
+                facts
+                    .bindings
+                    .iter()
+                    .filter_map(|binding| interner.lookup_symbol(&binding.name)),
+            );
         }
     }
     for names in node_bindings.values_mut() {
@@ -921,27 +955,8 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             }
             (by_name, by_qual)
         };
-        let build_lookup = || {
-            let mut by_suffix: HashMap<&str, Vec<&Node>> = HashMap::new();
-            let mut by_id: HashMap<interner::SymbolId, &Node> = HashMap::with_capacity(nodes.len());
-            let mut by_module: HashMap<&str, Vec<&Node>> = HashMap::with_capacity(all.len());
-            for &n in &nodes {
-                let node_id = interner.lookup_symbol(&n.id).expect("node id is interned");
-                by_id.insert(node_id, n);
-                by_module.entry(&n.path).or_default().push(n);
-                if !wanted_suffixes.is_empty()
-                    && !matches!(n.kind.as_str(), "document" | "invariant" | "component")
-                {
-                    for (i, _) in n.qualname.match_indices('.') {
-                        let suffix = &n.qualname[i + 1..];
-                        if wanted_suffixes.contains(suffix) {
-                            by_suffix.entry(suffix).or_default().push(n);
-                        }
-                    }
-                }
-            }
-            (by_id, by_module, by_suffix)
-        };
+        let build_lookup =
+            || build_node_lookup_indexes(&nodes, all.len(), interner, &wanted_suffixes);
         let build_bindings = || build_node_binding_indexes(&nodes, interner, flows);
         let ((by_name, by_qual), ((by_id, by_module, by_suffix), (node_bindings, node_rebindings))) =
             if nodes.len() >= PARALLEL_LINKER_PREP_MIN_NODES {
@@ -949,22 +964,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             } else {
                 (build_names(), (build_lookup(), build_bindings()))
             };
-        let mut children_by_parent: HashMap<interner::SymbolId, Vec<&Node>> = HashMap::new();
-        for file in all.values_facts() {
-            for e in &file.edges {
-                if e.kind != "contains" {
-                    continue;
-                }
-                if let (Some(source), Some(target)) = (
-                    interner.lookup_symbol(&e.src),
-                    interner.lookup_symbol(&e.dst),
-                ) {
-                    if let Some(&child) = by_id.get(&target) {
-                        children_by_parent.entry(source).or_default().push(child);
-                    }
-                }
-            }
-        }
+        let children_by_parent = build_children_by_parent(all, interner, &by_id);
         let namespace_indexes =
             indexing::NamespaceIndexes::build(all, &nodes, root, dependency_registry);
         #[cfg(feature = "lang-rust")]
@@ -1112,6 +1112,65 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
     let result = merge_compact_graph_parts(all, owners, parts, occurrences, sort_per_file);
     mark("graph merge and sort");
     result
+}
+
+type NodeLookupIndexes<'a> = (
+    HashMap<interner::SymbolId, &'a Node>,
+    HashMap<&'a str, Vec<&'a Node>>,
+    HashMap<&'a str, Vec<&'a Node>>,
+);
+
+fn build_node_lookup_indexes<'a>(
+    nodes: &[&'a Node],
+    file_count: usize,
+    interner: &interner::LinkerInterner<'a>,
+    wanted_suffixes: &HashSet<String>,
+) -> NodeLookupIndexes<'a> {
+    let mut by_suffix: HashMap<&'a str, Vec<&'a Node>> = HashMap::new();
+    let mut by_id: HashMap<interner::SymbolId, &'a Node> = HashMap::with_capacity(nodes.len());
+    let mut by_module: HashMap<&'a str, Vec<&'a Node>> = HashMap::with_capacity(file_count);
+    for &n in nodes {
+        let node_id = interner.lookup_symbol(&n.id).expect("node id is interned");
+        by_id.insert(node_id, n);
+        by_module.entry(&n.path).or_default().push(n);
+        if wanted_suffixes.is_empty()
+            || matches!(n.kind.as_str(), "document" | "invariant" | "component")
+        {
+            continue;
+        }
+        for (i, _) in n.qualname.match_indices('.') {
+            let suffix = &n.qualname[i + 1..];
+            if wanted_suffixes.contains(suffix) {
+                by_suffix.entry(suffix).or_default().push(n);
+            }
+        }
+    }
+    (by_id, by_module, by_suffix)
+}
+
+fn build_children_by_parent<'a>(
+    all: &'a dyn crate::FactsLookup,
+    interner: &interner::LinkerInterner<'a>,
+    by_id: &HashMap<interner::SymbolId, &'a Node>,
+) -> HashMap<interner::SymbolId, Vec<&'a Node>> {
+    let mut children_by_parent: HashMap<interner::SymbolId, Vec<&'a Node>> = HashMap::new();
+    for file in all.values_facts() {
+        for e in &file.edges {
+            if e.kind != "contains" {
+                continue;
+            }
+            let (Some(source), Some(target)) = (
+                interner.lookup_symbol(&e.src),
+                interner.lookup_symbol(&e.dst),
+            ) else {
+                continue;
+            };
+            if let Some(&child) = by_id.get(&target) {
+                children_by_parent.entry(source).or_default().push(child);
+            }
+        }
+    }
+    children_by_parent
 }
 
 #[cfg(test)]

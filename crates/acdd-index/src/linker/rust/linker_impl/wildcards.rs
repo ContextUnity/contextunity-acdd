@@ -228,31 +228,41 @@ pub(super) fn apply_rust_module_star_reexports<'a, 'file>(
             }
         }
     }
+    apply_rust_module_external_aliases(state, module);
+}
+
+#[cfg(feature = "lang-rust")]
+fn apply_rust_module_external_aliases<'a, 'file>(
+    state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+    module: &'a Node,
+) where
+    'a: 'file,
+{
+    let input = state.input;
     let bindings = state.aliases.entry(module.qualname.as_str()).or_default();
-    if let Some(imports) = input
+    let Some(imports) = input
         .interner
         .lookup_symbol(&module.id)
         .and_then(|id| input.semantic_context.imports.get(&id))
-    {
-        for imported in imports.values() {
-            if let crate::linker::semantic_context::Imported::External(
-                origin,
-                position,
-                reference,
-                _,
-            ) = imported
-            {
-                if let Some(name) = reference.alias.as_deref() {
-                    if bindings.get(name).is_none_or(Vec::is_empty) {
-                        state
-                            .external_aliases
-                            .entry(module.qualname.as_str())
-                            .or_default()
-                            .entry(name)
-                            .or_insert_with(|| Some((origin.replace("::", "."), position.line)));
-                    }
-                }
-            }
+    else {
+        return;
+    };
+    for imported in imports.values() {
+        let crate::linker::semantic_context::Imported::External(origin, position, reference, _) =
+            imported
+        else {
+            continue;
+        };
+        let Some(name) = reference.alias.as_deref() else {
+            continue;
+        };
+        if bindings.get(name).is_none_or(Vec::is_empty) {
+            state
+                .external_aliases
+                .entry(module.qualname.as_str())
+                .or_default()
+                .entry(name)
+                .or_insert_with(|| Some((origin.replace("::", "."), position.line)));
         }
     }
 }

@@ -6,8 +6,8 @@ use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::observability::build_completed_run_digest;
 use crate::store::traits::exec_tx_with;
 use crate::types::{
-    NodeStatus, NodeVersionExpectation, RunTombstoneRecord, SaveAction, StoragePreconditions,
-    TerminalStatus, TransitionPlan,
+    GateNodeRecord, NodeStatus, NodeVersionExpectation, RunGraphSnapshot, RunTombstoneRecord,
+    SaveAction, StoragePreconditions, TerminalStatus, TransitionPlan,
 };
 use crate::usecases::archive_notes::{build_archive_render_input, build_provisional_receipt};
 use crate::usecases::dto::SubmitReq;
@@ -36,6 +36,233 @@ pub(super) struct RecoveredArchiveGitState {
     pub(super) committed_oid: Option<CommitOid>,
     pub(super) already_committed: bool,
     pub(super) current_tree: TreeOid,
+}
+
+fn load_and_validate_existing_archive(
+    collections: &std::collections::BTreeMap<String, SpecConfig>,
+    snapshot: &RunGraphSnapshot,
+    spec_rel: &str,
+    archive_abs: &Path,
+) -> Result<(acdd_spec::SpecDocument, String, String), AcddError> {
+    let existing_archive_bytes = fs::read(archive_abs).map_err(|err| {
+        AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "failed reading existing archive '{}': {err}",
+                archive_abs.display()
+            ),
+        )
+    })?;
+    let existing_digest = sha256_hex(&existing_archive_bytes);
+    let existing_str = String::from_utf8(existing_archive_bytes).map_err(|err| {
+        AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' is not valid UTF-8: {err}",
+                archive_abs.display()
+            ),
+        )
+    })?;
+    let existing_doc = parse_spec_in_collections(
+        &existing_str,
+        collections,
+        snapshot.run.collection.as_deref(),
+        Some(spec_rel),
+    )
+    .map_err(|err| {
+        AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' failed spec validation: {err}",
+                archive_abs.display()
+            ),
+        )
+    })?;
+    if existing_doc.status != SpecStatus::Completed {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' has non-completed status '{:?}'",
+                archive_abs.display(),
+                existing_doc.status
+            ),
+        ));
+    }
+    let Some(ref closure) = existing_doc.closure else {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' is missing required closure metadata",
+                archive_abs.display()
+            ),
+        ));
+    };
+    if closure.status != SpecStatus::Completed {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' closure status '{:?}' is not completed",
+                archive_abs.display(),
+                closure.status
+            ),
+        ));
+    }
+    if snapshot
+        .run
+        .spec_id
+        .as_ref()
+        .is_some_and(|expected| &existing_doc.id != expected)
+    {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' spec_id '{}' does not match active run spec_id '{}'",
+                archive_abs.display(),
+                existing_doc.id,
+                snapshot.run.spec_id.as_deref().unwrap_or("")
+            ),
+        ));
+    }
+    if closure.target_base != snapshot.run.target_base
+        || closure.target_base_commit != snapshot.run.target_base_commit
+    {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' closure target_base does not match active run '{}'",
+                archive_abs.display(),
+                snapshot.run.run_id
+            ),
+        ));
+    }
+    Ok((existing_doc, existing_str, existing_digest))
+}
+
+fn validate_archive_recovery_claim(
+    node: &GateNodeRecord,
+    req: &SubmitReq,
+) -> Result<(), AcddError> {
+    if node.status != NodeStatus::InProgress || node.claim_revision == 0 {
+        return Err(AcddError::new(
+            ErrorCode::StaleClaimRevision,
+            format!(
+                "node '{}' is not in_progress with an active claim (status: {})",
+                node.node_id, node.status
+            ),
+        ));
+    }
+    if req
+        .claim_revision
+        .is_some_and(|expected_rev| expected_rev != node.claim_revision)
+    {
+        return Err(AcddError::new(
+            ErrorCode::StaleClaimRevision,
+            format!(
+                "submit claim_revision {} does not match active claim_revision {} on '{}'",
+                req.claim_revision.unwrap_or(0),
+                node.claim_revision,
+                node.node_id
+            ),
+        ));
+    }
+    if node.worker_id.as_ref() != Some(&req.worker_id) {
+        return Err(AcddError::new(
+            ErrorCode::TaskAlreadyClaimed,
+            format!(
+                "worker '{}' does not hold the active claim on '{}'",
+                req.worker_id, node.node_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_uncommitted_archive_digest(
+    pf: &SubmitPreflight<'_>,
+    spec_rel: &str,
+    collections: &std::collections::BTreeMap<String, SpecConfig>,
+    render_input: &acdd_spec::ArchiveRenderInput,
+    archive_abs: &Path,
+    (existing_digest, receipts_empty): (&str, bool),
+) -> Result<(), AcddError> {
+    let target_worktree = &pf.target_worktree;
+    let snapshot = pf.snapshot;
+    let in_git = target_worktree.join(".git").exists()
+        || acdd_core::git::git_common_dir(target_worktree).is_ok();
+    let spec_raw_opt = match read_confined_utf8(target_worktree, spec_rel) {
+        Ok(raw) => Some(raw),
+        Err(_) if in_git => read_git_blob_utf8(target_worktree, "HEAD", spec_rel)
+            .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?,
+        Err(_) => None,
+    };
+    let Some(ref spec_raw) = spec_raw_opt else {
+        if receipts_empty {
+            return Err(AcddError::new(
+                ErrorCode::ExternalGitDrift,
+                format!(
+                    "cannot verify existing archive '{}' in no-commit mode without source spec '{}' or run-bound task receipts",
+                    archive_abs.display(),
+                    spec_rel
+                ),
+            ));
+        }
+        return Ok(());
+    };
+    let owning = owning_collection_for(
+        collections,
+        snapshot.run.collection.as_deref(),
+        Some(spec_rel),
+    );
+    let (_, expected_dig) =
+        render_archive_markdown_with_collections(spec_raw, render_input, owning, collections)?;
+    if expected_dig != existing_digest {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' digest '{}' does not match active run '{}'",
+                archive_abs.display(),
+                existing_digest,
+                snapshot.run.run_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_committed_archive_blob(
+    target_worktree: &Path,
+    spec_rel: &str,
+    archive_rel: &str,
+    archive_abs: &Path,
+    existing_str: &str,
+    has_claim_commit: Option<&CommitOid>,
+) -> Result<bool, AcddError> {
+    let Some(commit_oid) = has_claim_commit else {
+        if checked_child(target_worktree, Path::new(spec_rel)).is_ok_and(|p| p.is_file()) {
+            return Ok(false);
+        }
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' has no matching Acdd-Claim commit and source spec '{}' is missing",
+                archive_abs.display(),
+                spec_rel
+            ),
+        ));
+    };
+    let committed_blob = read_git_blob_utf8(target_worktree, commit_oid.as_str(), archive_rel)
+        .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
+    if committed_blob.as_deref() != Some(existing_str) {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!(
+                "existing archive '{}' does not match committed archive blob at '{}'",
+                archive_abs.display(),
+                commit_oid
+            ),
+        ));
+    }
+    Ok(true)
 }
 
 pub(super) fn probe_interrupted_archive(
@@ -67,127 +294,13 @@ pub(super) fn probe_interrupted_archive(
         return Ok(None);
     }
 
-    // Archive file already exists on disk; validate it strictly against run, claim, tree, and receipts.
-    let existing_archive_bytes = fs::read(&archive_abs).map_err(|err| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "failed reading existing archive '{}': {err}",
-                archive_abs.display()
-            ),
-        )
-    })?;
-    let existing_digest = sha256_hex(&existing_archive_bytes);
-    let existing_str = std::str::from_utf8(&existing_archive_bytes).map_err(|err| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "existing archive '{}' is not valid UTF-8: {err}",
-                archive_abs.display()
-            ),
-        )
-    })?;
     let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
-    let existing_doc = parse_spec_in_collections(
-        existing_str,
-        &collections,
-        snapshot.run.collection.as_deref(),
-        Some(spec_rel),
-    )
-    .map_err(|err| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "existing archive '{}' failed spec validation: {err}",
-                archive_abs.display()
-            ),
-        )
-    })?;
-
-    if existing_doc.status != SpecStatus::Completed {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "existing archive '{}' has non-completed status '{:?}'",
-                archive_abs.display(),
-                existing_doc.status
-            ),
-        ));
-    }
+    let (existing_doc, existing_str, existing_digest) =
+        load_and_validate_existing_archive(&collections, snapshot, spec_rel, &archive_abs)?;
     let Some(ref closure) = existing_doc.closure else {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "existing archive '{}' is missing required closure metadata",
-                archive_abs.display()
-            ),
-        ));
+        unreachable!("validated archive always has closure");
     };
-    if closure.status != SpecStatus::Completed {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "existing archive '{}' closure status '{:?}' is not completed",
-                archive_abs.display(),
-                closure.status
-            ),
-        ));
-    }
-    if let Some(ref expected_spec_id) = snapshot.run.spec_id {
-        if &existing_doc.id != expected_spec_id {
-            return Err(AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!(
-                    "existing archive '{}' spec_id '{}' does not match active run spec_id '{}'",
-                    archive_abs.display(),
-                    existing_doc.id,
-                    expected_spec_id
-                ),
-            ));
-        }
-    }
-    if closure.target_base != snapshot.run.target_base
-        || closure.target_base_commit != snapshot.run.target_base_commit
-    {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "existing archive '{}' closure target_base does not match active run '{}'",
-                archive_abs.display(),
-                snapshot.run.run_id
-            ),
-        ));
-    }
-
-    if node.status != NodeStatus::InProgress || node.claim_revision == 0 {
-        return Err(AcddError::new(
-            ErrorCode::StaleClaimRevision,
-            format!(
-                "node '{}' is not in_progress with an active claim (status: {})",
-                node.node_id, node.status
-            ),
-        ));
-    }
-    if let Some(expected_rev) = req.claim_revision {
-        if expected_rev != node.claim_revision {
-            return Err(AcddError::new(
-                ErrorCode::StaleClaimRevision,
-                format!(
-                    "submit claim_revision {expected_rev} does not match active claim_revision {} on '{}'",
-                    node.claim_revision, node.node_id
-                ),
-            ));
-        }
-    }
-    if node.worker_id.as_ref() != Some(&req.worker_id) {
-        return Err(AcddError::new(
-            ErrorCode::TaskAlreadyClaimed,
-            format!(
-                "worker '{}' does not hold the active claim on '{}'",
-                req.worker_id, node.node_id
-            ),
-        ));
-    }
+    validate_archive_recovery_claim(node, req)?;
 
     let current_tree = current_scope_tree(target_worktree, None, policy)?;
     if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&current_tree) {
@@ -211,32 +324,17 @@ pub(super) fn probe_interrupted_archive(
     )?;
 
     let should_commit = machine_gate.save.post_action() == SaveAction::Commit;
-    if should_commit {
-        let Some(ref commit_oid) = has_claim_commit else {
-            if checked_child(target_worktree, Path::new(spec_rel)).is_ok_and(|p| p.is_file()) {
-                return Ok(None);
-            }
-            return Err(AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!(
-                    "existing archive '{}' has no matching Acdd-Claim commit and source spec '{}' is missing",
-                    archive_abs.display(),
-                    spec_rel
-                ),
-            ));
-        };
-        let committed_blob = read_git_blob_utf8(target_worktree, commit_oid.as_str(), &archive_rel)
-            .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
-        if committed_blob.as_deref() != Some(existing_str) {
-            return Err(AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!(
-                    "existing archive '{}' does not match committed archive blob at '{}'",
-                    archive_abs.display(),
-                    commit_oid
-                ),
-            ));
-        }
+    if should_commit
+        && !verify_committed_archive_blob(
+            target_worktree,
+            spec_rel,
+            &archive_rel,
+            &archive_abs,
+            &existing_str,
+            has_claim_commit.as_ref(),
+        )?
+    {
+        return Ok(None);
     }
 
     let provisional =
@@ -271,47 +369,14 @@ pub(super) fn probe_interrupted_archive(
     }
 
     if !should_commit {
-        let in_git = target_worktree.join(".git").exists()
-            || acdd_core::git::git_common_dir(target_worktree).is_ok();
-        let spec_raw_opt = match read_confined_utf8(target_worktree, spec_rel) {
-            Ok(raw) => Some(raw),
-            Err(_) if in_git => read_git_blob_utf8(target_worktree, "HEAD", spec_rel)
-                .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?,
-            Err(_) => None,
-        };
-        if let Some(ref spec_raw) = spec_raw_opt {
-            let owning = owning_collection_for(
-                &collections,
-                snapshot.run.collection.as_deref(),
-                Some(spec_rel),
-            );
-            let (_, expected_dig) = render_archive_markdown_with_collections(
-                spec_raw,
-                &render_input,
-                owning,
-                &collections,
-            )?;
-            if expected_dig != existing_digest {
-                return Err(AcddError::new(
-                    ErrorCode::ExternalGitDrift,
-                    format!(
-                        "existing archive '{}' digest '{}' does not match active run '{}'",
-                        archive_abs.display(),
-                        existing_digest,
-                        snapshot.run.run_id
-                    ),
-                ));
-            }
-        } else if closure.task_receipts.is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::ExternalGitDrift,
-                format!(
-                    "cannot verify existing archive '{}' in no-commit mode without source spec '{}' or run-bound task receipts",
-                    archive_abs.display(),
-                    spec_rel
-                ),
-            ));
-        }
+        verify_uncommitted_archive_digest(
+            pf,
+            spec_rel,
+            &collections,
+            &render_input,
+            &archive_abs,
+            (&existing_digest, closure.task_receipts.is_empty()),
+        )?;
     }
 
     let already_committed = should_commit && has_claim_commit.is_some();
@@ -389,6 +454,69 @@ fn is_git_tracked(worktree: &Path, rel_path: &str) -> bool {
     .is_ok_and(|out| out.status.success())
 }
 
+fn build_prune_cleanup_manifest(
+    snapshot: &RunGraphSnapshot,
+    primary: &Path,
+    target_worktree: &Path,
+    archive_path: Option<&str>,
+    closed_commit: Option<&CommitOid>,
+) -> Vec<crate::types::ArchiveCleanupEntry> {
+    let mut cleanup_manifest = build_tombstone_cleanup_manifest_from_snapshot(snapshot, primary);
+    if archive_path.is_none() {
+        cleanup_manifest.retain(|e| e.kind != "spec_file");
+        return cleanup_manifest;
+    }
+    let Some(spec_rel) = snapshot.run.spec_path.as_deref() else {
+        return cleanup_manifest;
+    };
+    let canon_primary = acdd_core::fs::canonicalize_macos_var(primary);
+    let canon_target = acdd_core::fs::canonicalize_macos_var(target_worktree);
+    if closed_commit.is_some() && canon_target != canon_primary && is_git_tracked(primary, spec_rel)
+    {
+        cleanup_manifest.retain(|e| !(e.kind == "spec_file" && e.workspace.is_none()));
+    }
+    let mut extra_spec_entries: Vec<crate::types::ArchiveCleanupEntry> = Vec::new();
+    let mut candidate_wts: Vec<std::path::PathBuf> = cleanup_manifest
+        .iter()
+        .filter(|e| e.kind == "worktree")
+        .map(|e| std::path::PathBuf::from(&e.path_or_ref))
+        .collect();
+    if closed_commit.is_none() && canon_target != canon_primary {
+        candidate_wts.push(canon_target);
+    }
+    for wt_path in candidate_wts {
+        let should_remove = checked_child(&wt_path, Path::new(spec_rel)).is_ok_and(|p| p.exists())
+            && (closed_commit.is_none() || !is_git_tracked(&wt_path, spec_rel));
+        if !should_remove {
+            continue;
+        }
+        let canon_ws = acdd_core::fs::canonicalize_macos_var(&wt_path)
+            .to_string_lossy()
+            .into_owned();
+        let already_listed = cleanup_manifest
+            .iter()
+            .chain(extra_spec_entries.iter())
+            .any(|e| {
+                e.kind == "spec_file"
+                    && e.path_or_ref == *spec_rel
+                    && e.workspace.as_deref() == Some(canon_ws.as_str())
+            });
+        if !already_listed {
+            extra_spec_entries.push(crate::types::ArchiveCleanupEntry {
+                kind: "spec_file".to_owned(),
+                path_or_ref: spec_rel.to_owned(),
+                workspace: Some(canon_ws),
+                force: false,
+            });
+        }
+    }
+    if !extra_spec_entries.is_empty() {
+        extra_spec_entries.extend(cleanup_manifest);
+        return extra_spec_entries;
+    }
+    cleanup_manifest
+}
+
 pub(super) fn finalize_with_prune(
     pf: &SubmitPreflight<'_>,
     layout: Option<&RepoWorktreeLayout>,
@@ -405,64 +533,13 @@ pub(super) fn finalize_with_prune(
         snapshot,
         ..
     } = *pf;
-    let mut cleanup_manifest = build_tombstone_cleanup_manifest_from_snapshot(snapshot, primary);
-    if archive_path.is_none() {
-        cleanup_manifest.retain(|e| e.kind != "spec_file");
-    } else if let Some(ref spec_rel) = snapshot.run.spec_path {
-        let canon_primary = acdd_core::fs::canonicalize_macos_var(primary);
-        let canon_target = acdd_core::fs::canonicalize_macos_var(target_worktree);
-        // When an isolated worktree run archived via a commit (`closed_commit`), never delete a
-        // Git-tracked `spec_rel` from `primary` before the run branch is merged — doing so leaves
-        // `main` dirty with an unstaged deletion (`D <spec_rel>`).
-        if closed_commit.is_some()
-            && canon_target != canon_primary
-            && is_git_tracked(primary, spec_rel)
-        {
-            cleanup_manifest.retain(|e| !(e.kind == "spec_file" && e.workspace.is_none()));
-        }
-        // Only remove UNTRACKED `spec_rel` copies from managed worktrees before `git worktree remove`.
-        // Deleting a Git-tracked file inside a task worktree makes it dirty (`D <spec_rel>`) and
-        // causes non-force `git worktree remove` to fail.
-        let mut extra_spec_entries: Vec<crate::types::ArchiveCleanupEntry> = Vec::new();
-        let mut candidate_wts: Vec<std::path::PathBuf> = cleanup_manifest
-            .iter()
-            .filter(|e| e.kind == "worktree")
-            .map(|e| std::path::PathBuf::from(&e.path_or_ref))
-            .collect();
-        if closed_commit.is_none() && canon_target != canon_primary {
-            candidate_wts.push(canon_target);
-        }
-        for wt_path in candidate_wts {
-            let should_remove = checked_child(&wt_path, Path::new(spec_rel))
-                .is_ok_and(|p| p.exists())
-                && (closed_commit.is_none() || !is_git_tracked(&wt_path, spec_rel));
-            if should_remove {
-                let canon_ws = acdd_core::fs::canonicalize_macos_var(&wt_path)
-                    .to_string_lossy()
-                    .into_owned();
-                if !cleanup_manifest
-                    .iter()
-                    .chain(extra_spec_entries.iter())
-                    .any(|e| {
-                        e.kind == "spec_file"
-                            && e.path_or_ref == *spec_rel
-                            && e.workspace.as_deref() == Some(canon_ws.as_str())
-                    })
-                {
-                    extra_spec_entries.push(crate::types::ArchiveCleanupEntry {
-                        kind: "spec_file".to_owned(),
-                        path_or_ref: spec_rel.clone(),
-                        workspace: Some(canon_ws),
-                        force: false,
-                    });
-                }
-            }
-        }
-        if !extra_spec_entries.is_empty() {
-            extra_spec_entries.extend(cleanup_manifest);
-            cleanup_manifest = extra_spec_entries;
-        }
-    }
+    let cleanup_manifest = build_prune_cleanup_manifest(
+        snapshot,
+        primary,
+        target_worktree,
+        archive_path.as_deref(),
+        closed_commit.as_ref(),
+    );
     let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
     let spec_doc = load_spec_for_tombstone(
         primary,

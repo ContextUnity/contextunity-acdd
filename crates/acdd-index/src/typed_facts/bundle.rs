@@ -149,14 +149,6 @@ impl TypedFacts {
     /// Extracts semantic reference keys from typed facts, optionally including component declarations.
     pub fn collect_reference_keys<'a>(&'a self, include_components: bool) -> Vec<&'a str> {
         let mut keys = Vec::new();
-        let mut insert = |expression: &'a str| {
-            keys.push(expression);
-            for token in expression.split(['.', ':', '/']) {
-                if !token.is_empty() && token.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                    keys.push(token);
-                }
-            }
-        };
         for expression in self
             .facts
             .references
@@ -186,7 +178,7 @@ impl TypedFacts {
                     .flat_map(|d| d.referenced_symbols.iter().map(String::as_str)),
             )
         {
-            insert(expression);
+            push_reference_key_tokens(&mut keys, expression);
         }
         for hint in self
             .facts
@@ -194,25 +186,9 @@ impl TypedFacts {
             .iter()
             .filter_map(|r| r.receiver_hint.as_ref())
         {
-            match hint {
-                ReceiverHint::TypedCallResult { value, .. } => {
-                    let call_chain = std::iter::successors(Some(value), |current| match current {
-                        ValueExpr::Call { site, .. } => {
-                            site.as_ref().and_then(|site| site.receiver.as_deref())
-                        }
-                        _ => None,
-                    });
-                    for current in call_chain.take(9) {
-                        if let ValueExpr::Call { callee, .. } = current {
-                            insert(callee);
-                        }
-                    }
-                }
-                ReceiverHint::CallResult { callee, .. }
-                | ReceiverHint::ConstructorResult { callee, .. } => insert(callee),
-                _ => {}
-            }
+            push_receiver_hint_keys(&mut keys, hint);
         }
+        let mut insert = |expression: &'a str| push_reference_key_tokens(&mut keys, expression);
         for node in &self.facts.nodes {
             if let Some(flow) = self.flows.get(node) {
                 flow.reference_keys(&mut insert);
@@ -243,6 +219,38 @@ impl TypedFacts {
         }
         keys.dedup();
         keys
+    }
+}
+
+fn push_reference_key_tokens<'a>(keys: &mut Vec<&'a str>, expression: &'a str) {
+    keys.push(expression);
+    for token in expression.split(['.', ':', '/']) {
+        if !token.is_empty() && token.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            keys.push(token);
+        }
+    }
+}
+
+fn push_receiver_hint_keys<'a>(keys: &mut Vec<&'a str>, hint: &'a ReceiverHint) {
+    match hint {
+        ReceiverHint::TypedCallResult { value, .. } => {
+            let call_chain = std::iter::successors(Some(value), |current| match current {
+                ValueExpr::Call { site, .. } => {
+                    site.as_ref().and_then(|site| site.receiver.as_deref())
+                }
+                _ => None,
+            });
+            for current in call_chain.take(9) {
+                if let ValueExpr::Call { callee, .. } = current {
+                    push_reference_key_tokens(keys, callee);
+                }
+            }
+        }
+        ReceiverHint::CallResult { callee, .. }
+        | ReceiverHint::ConstructorResult { callee, .. } => {
+            push_reference_key_tokens(keys, callee);
+        }
+        _ => {}
     }
 }
 

@@ -130,6 +130,41 @@ pub(super) fn check_node_preconditions(
     primary_node_id: Option<&str>,
     skip_version_check_for: &HashSet<&str>,
 ) -> Result<(), AcddError> {
+    check_expected_node_versions(conn, run_id, preconditions, skip_version_check_for)?;
+    check_claim_contract_worker_preconditions(conn, run_id, preconditions, primary_node_id)?;
+
+    for pred in &preconditions.required_predecessor_trees {
+        let accepted_tree: Option<Option<String>> = conn
+            .query_row(
+                "SELECT accepted_tree FROM gate_nodes WHERE run_id = ?1 AND node_id = ?2",
+                params![run_id.as_str(), pred.node_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| map_write_err(err, "check required_predecessor_trees"))?;
+        match accepted_tree {
+            Some(Some(actual)) if actual == pred.expected_accepted_tree.as_str() => {}
+            _ => {
+                return Err(AcddError::new(
+                    ErrorCode::BackendConflict,
+                    format!(
+                        "predecessor '{}/{}' accepted_tree drifted from expected '{}'",
+                        run_id, pred.node_id, pred.expected_accepted_tree
+                    ),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn check_expected_node_versions(
+    conn: &Transaction<'_>,
+    run_id: &RunId,
+    preconditions: &StoragePreconditions,
+    skip_version_check_for: &HashSet<&str>,
+) -> Result<(), AcddError> {
     for exp in &preconditions.expected_node_versions {
         if skip_version_check_for.contains(exp.node_id.as_str()) {
             continue;
@@ -167,99 +202,84 @@ pub(super) fn check_node_preconditions(
             }
         }
     }
+    Ok(())
+}
 
-    if preconditions.expected_claim_revision.is_some()
-        || preconditions.expected_contract_revision.is_some()
-        || preconditions.expected_worker_id.is_some()
+fn check_claim_contract_worker_preconditions(
+    conn: &Transaction<'_>,
+    run_id: &RunId,
+    preconditions: &StoragePreconditions,
+    primary_node_id: Option<&str>,
+) -> Result<(), AcddError> {
+    if preconditions.expected_claim_revision.is_none()
+        && preconditions.expected_contract_revision.is_none()
+        && preconditions.expected_worker_id.is_none()
     {
-        let target_node = primary_node_id
-            .or_else(|| {
-                preconditions
-                    .expected_node_versions
-                    .first()
-                    .map(|e| e.node_id.as_str())
-            })
-            .ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::BackendConflict,
-                    "StoragePreconditions specifies claim/contract/worker check without a target node",
-                )
-            })?;
-
-        let row: Option<(i64, i64, Option<String>)> = conn
-            .query_row(
-                "SELECT claim_revision, contract_revision, worker_id
-                 FROM gate_nodes
-                 WHERE run_id = ?1 AND node_id = ?2",
-                params![run_id.as_str(), target_node],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        return Ok(());
+    }
+    let target_node = primary_node_id
+        .or_else(|| {
+            preconditions
+                .expected_node_versions
+                .first()
+                .map(|e| e.node_id.as_str())
+        })
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::BackendConflict,
+                "StoragePreconditions specifies claim/contract/worker check without a target node",
             )
-            .optional()
-            .map_err(|err| map_write_err(err, "check claim/contract/worker preconditions"))?;
+        })?;
 
-        let Some((actual_claim_rev, actual_contract_rev, actual_worker_id)) = row else {
+    let row: Option<(i64, i64, Option<String>)> = conn
+        .query_row(
+            "SELECT claim_revision, contract_revision, worker_id
+             FROM gate_nodes
+             WHERE run_id = ?1 AND node_id = ?2",
+            params![run_id.as_str(), target_node],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|err| map_write_err(err, "check claim/contract/worker preconditions"))?;
+
+    let Some((actual_claim_rev, actual_contract_rev, actual_worker_id)) = row else {
+        return Err(AcddError::new(
+            ErrorCode::BackendConflict,
+            format!("node '{run_id}/{target_node}' does not exist"),
+        ));
+    };
+
+    if let Some(expected_claim_rev) = preconditions.expected_claim_revision {
+        if actual_claim_rev != i64::from(expected_claim_rev) {
             return Err(AcddError::new(
                 ErrorCode::BackendConflict,
-                format!("node '{run_id}/{target_node}' does not exist"),
+                format!(
+                    "node '{run_id}/{target_node}' claim_revision mismatch: expected {expected_claim_rev}, observed {actual_claim_rev}"
+                ),
             ));
-        };
-
-        if let Some(expected_claim_rev) = preconditions.expected_claim_revision {
-            if actual_claim_rev != i64::from(expected_claim_rev) {
-                return Err(AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!(
-                        "node '{run_id}/{target_node}' claim_revision mismatch: expected {expected_claim_rev}, observed {actual_claim_rev}"
-                    ),
-                ));
-            }
-        }
-        if let Some(expected_contract_rev) = preconditions.expected_contract_revision {
-            if actual_contract_rev != i64::from(expected_contract_rev) {
-                return Err(AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!(
-                        "node '{run_id}/{target_node}' contract_revision mismatch: expected {expected_contract_rev}, observed {actual_contract_rev}"
-                    ),
-                ));
-            }
-        }
-        if let Some(ref expected_worker) = preconditions.expected_worker_id {
-            if actual_worker_id.as_deref() != Some(expected_worker.as_str()) {
-                return Err(AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!(
-                        "node '{run_id}/{target_node}' worker_id mismatch: expected '{}', observed {:?}",
-                        expected_worker, actual_worker_id
-                    ),
-                ));
-            }
         }
     }
-
-    for pred in &preconditions.required_predecessor_trees {
-        let accepted_tree: Option<Option<String>> = conn
-            .query_row(
-                "SELECT accepted_tree FROM gate_nodes WHERE run_id = ?1 AND node_id = ?2",
-                params![run_id.as_str(), pred.node_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|err| map_write_err(err, "check required_predecessor_trees"))?;
-        match accepted_tree {
-            Some(Some(actual)) if actual == pred.expected_accepted_tree.as_str() => {}
-            _ => {
-                return Err(AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!(
-                        "predecessor '{}/{}' accepted_tree drifted from expected '{}'",
-                        run_id, pred.node_id, pred.expected_accepted_tree
-                    ),
-                ));
-            }
+    if let Some(expected_contract_rev) = preconditions.expected_contract_revision {
+        if actual_contract_rev != i64::from(expected_contract_rev) {
+            return Err(AcddError::new(
+                ErrorCode::BackendConflict,
+                format!(
+                    "node '{run_id}/{target_node}' contract_revision mismatch: expected {expected_contract_rev}, observed {actual_contract_rev}"
+                ),
+            ));
         }
     }
-
+    if let Some(ref expected_worker) = preconditions.expected_worker_id {
+        if actual_worker_id.as_deref() != Some(expected_worker.as_str()) {
+            return Err(AcddError::new(
+                ErrorCode::BackendConflict,
+                format!(
+                    "node '{run_id}/{target_node}' worker_id mismatch: expected '{}', observed {:?}",
+                    expected_worker, actual_worker_id
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -494,95 +514,53 @@ pub(super) fn apply_node_patch(
     patch: &NodeStatusPatch,
     expected_version: Option<u64>,
 ) -> Result<(), AcddError> {
-    let mut sets: Vec<&'static str> = vec!["status = ?", "node_version = node_version + 1"];
-    let mut values: Vec<rusqlite::types::Value> = vec![patch.new_status.as_str().to_owned().into()];
-
-    if let Some(attempt) = patch.attempt {
-        sets.push("attempt = ?");
-        values.push(i64::from(attempt).into());
-    }
-    if let Some(cycle_count) = patch.cycle_count {
-        sets.push("cycle_count = ?");
-        values.push(i64::from(cycle_count).into());
-    }
-    if let Some(claim_rev) = patch.claim_revision {
-        sets.push("claim_revision = ?");
-        values.push(i64::from(claim_rev).into());
-    }
-    if let Some(contract_rev) = patch.contract_revision {
-        sets.push("contract_revision = ?");
-        values.push(i64::from(contract_rev).into());
-    }
-    if let Some(ref opt_worker) = patch.worker_id {
-        sets.push("worker_id = ?");
-        values.push(opt_worker.as_ref().map(|w| w.as_str().to_owned()).into());
-    }
-    if let Some(ref opt_fp) = patch.session_fingerprint {
-        sets.push("session_fingerprint = ?");
-        values.push(opt_fp.clone().into());
-    }
-    if let Some(ref opt_branch) = patch.branch {
-        sets.push("branch = ?");
-        values.push(opt_branch.clone().into());
-    }
-    if let Some(ref opt_wt) = patch.worktree {
-        sets.push("worktree = ?");
-        values.push(opt_wt.clone().into());
-    }
-    if let Some(ref opt_base) = patch.baseline_commit {
-        sets.push("baseline_commit = ?");
-        values.push(opt_base.as_ref().map(|c| c.as_str().to_owned()).into());
-    }
-    if let Some(ref opt_claim_tree) = patch.claim_tree {
-        sets.push("claim_tree = ?");
-        values.push(
-            opt_claim_tree
-                .as_ref()
-                .map(|t| t.as_str().to_owned())
-                .into(),
-        );
-    }
-    if let Some(ref opt_accepted_tree) = patch.accepted_tree {
-        sets.push("accepted_tree = ?");
-        values.push(
-            opt_accepted_tree
-                .as_ref()
-                .map(|t| t.as_str().to_owned())
-                .into(),
-        );
-    }
-    if let Some(ref opt_digest) = patch.accepted_definition_digest {
-        sets.push("accepted_definition_digest = ?");
-        values.push(opt_digest.clone().into());
-    }
-    if let Some(ref tags) = patch.tags {
-        sets.push("tags_json = ?");
-        values.push(serialize_json(tags, "gate_nodes.tags_json")?.into());
-    }
-    if let Some(ref inv) = patch.invariants {
-        sets.push("invariants_json = ?");
-        values.push(serialize_json(inv, "gate_nodes.invariants_json")?.into());
-    }
-    if let Some(ref scope) = patch.scope {
-        sets.push("scope_json = ?");
-        values.push(serialize_json(scope, "gate_nodes.scope_json")?.into());
-    }
-    if let Some(ref ext_scope) = patch.extended_scope {
-        sets.push("extended_scope_json = ?");
-        values.push(serialize_json(ext_scope, "gate_nodes.extended_scope_json")?.into());
-    }
-    if let Some(ref opt_span) = patch.active_span_id {
-        sets.push("active_span_id = ?");
-        values.push(opt_span.clone().into());
-    }
-    if let Some(ref opt_session) = patch.last_session_id {
-        sets.push("last_session_id = ?");
-        values.push(opt_session.clone().into());
-    }
-    if let Some(rc) = patch.reuse_count {
-        sets.push("reuse_count = ?");
-        values.push(i64::from(rc).into());
-    }
+    let mut b = SqlSetBuilder {
+        sets: vec!["status = ?", "node_version = node_version + 1"],
+        values: vec![patch.new_status.as_str().to_owned().into()],
+    };
+    b.set("attempt = ?", patch.attempt.map(i64::from));
+    b.set("cycle_count = ?", patch.cycle_count.map(i64::from));
+    b.set("claim_revision = ?", patch.claim_revision.map(i64::from));
+    b.set(
+        "contract_revision = ?",
+        patch.contract_revision.map(i64::from),
+    );
+    b.set("worker_id = ?", opt_str(&patch.worker_id, |w| w.as_str()));
+    b.set("session_fingerprint = ?", patch.session_fingerprint.clone());
+    b.set("branch = ?", patch.branch.clone());
+    b.set("worktree = ?", patch.worktree.clone());
+    b.set(
+        "baseline_commit = ?",
+        opt_str(&patch.baseline_commit, |c| c.as_str()),
+    );
+    b.set("claim_tree = ?", opt_str(&patch.claim_tree, |t| t.as_str()));
+    b.set(
+        "accepted_tree = ?",
+        opt_str(&patch.accepted_tree, |t| t.as_str()),
+    );
+    b.set(
+        "accepted_definition_digest = ?",
+        patch.accepted_definition_digest.clone(),
+    );
+    b.set_json("tags_json = ?", patch.tags.as_ref(), "gate_nodes.tags_json")?;
+    b.set_json(
+        "invariants_json = ?",
+        patch.invariants.as_ref(),
+        "gate_nodes.invariants_json",
+    )?;
+    b.set_json(
+        "scope_json = ?",
+        patch.scope.as_ref(),
+        "gate_nodes.scope_json",
+    )?;
+    b.set_json(
+        "extended_scope_json = ?",
+        patch.extended_scope.as_ref(),
+        "gate_nodes.extended_scope_json",
+    )?;
+    b.set("active_span_id = ?", patch.active_span_id.clone());
+    b.set("last_session_id = ?", patch.last_session_id.clone());
+    b.set("reuse_count = ?", patch.reuse_count.map(i64::from));
     if let Some(ref opt_tokens) = patch.last_context_tokens {
         let tok_i64 = opt_tokens
             .map(|v| {
@@ -594,9 +572,9 @@ pub(super) fn apply_node_patch(
                 })
             })
             .transpose()?;
-        sets.push("last_context_tokens = ?");
-        values.push(tok_i64.into());
+        b.set("last_context_tokens = ?", Some(tok_i64));
     }
+    let (sets, mut values) = (b.sets, b.values);
 
     let mut sql = format!(
         "UPDATE gate_nodes SET {} WHERE run_id = ? AND node_id = ?",
@@ -629,6 +607,37 @@ pub(super) fn apply_node_patch(
         ));
     }
     Ok(())
+}
+
+struct SqlSetBuilder {
+    sets: Vec<&'static str>,
+    values: Vec<rusqlite::types::Value>,
+}
+
+impl SqlSetBuilder {
+    fn set<V: Into<rusqlite::types::Value>>(&mut self, col: &'static str, val: Option<V>) {
+        if let Some(v) = val {
+            self.sets.push(col);
+            self.values.push(v.into());
+        }
+    }
+
+    fn set_json<T: serde::Serialize>(
+        &mut self,
+        col: &'static str,
+        val: Option<&T>,
+        field: &str,
+    ) -> Result<(), AcddError> {
+        if let Some(v) = val {
+            self.sets.push(col);
+            self.values.push(serialize_json(v, field)?.into());
+        }
+        Ok(())
+    }
+}
+
+fn opt_str<T>(val: &Option<Option<T>>, f: impl Fn(&T) -> &str) -> Option<Option<String>> {
+    val.as_ref().map(|o| o.as_ref().map(|v| f(v).to_owned()))
 }
 
 #[cfg(test)]
