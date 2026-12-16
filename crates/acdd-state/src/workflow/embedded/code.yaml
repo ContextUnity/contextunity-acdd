@@ -233,7 +233,7 @@ guidance:
     description: "ARCHITECTURAL BLUEPRINT SYNTHESIS"
     criteria:
       - "Audit canonical owners (`INV-SINGLE-OWNER`), crate/module layer boundaries, and ADRs/invariants first; map every `AC-*` in `ac_mapping` and `cited_invariants` at the architectural seam level without pseudocode, CLI flags, raw SQL, or code recipes."
-      - "Decompose tasks vertically by hidden knowledge (narrowest interface, normalizing edge cases at boundaries; weigh two designs in `blackboard_decision_id`), keeping `incoming_seams`/`outgoing_seams` consistent, same-wave `scope:` disjoint, `protected_paths` excluded, and realistic `max_net_loc` sized across all touched surfaces. Whenever a task would span multiple crates/packages or >15-20 files, split it into parallel same-wave tasks with disjoint `scope:` or declare explicit per-crate/per-module `subtasks` with disjoint write sub-scopes so builders can execute them cleanly."
+      - "Decompose vertically by hidden knowledge (narrow interface, weigh two designs in `blackboard_decision_id`), keeping seams consistent, same-wave `scope:` disjoint, `protected_paths` excluded, and realistic `max_net_loc`. Split multi-crate or >15-20-file work into parallel same-wave tasks or explicit disjoint-scope `subtasks`."
       - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns` per `contract-planning`) and include every affected consumer in some task's `scope:`."
   milestone.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
