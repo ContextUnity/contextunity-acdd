@@ -74,7 +74,11 @@ scope:
   - crates/acdd-spec/src/
   - crates/acdd-state/src/
   - src/
-  - .acdd/lint/zones.yaml
+  - .acdd/lint/
+  - docs/architecture/
+  - docs/adr/
+  - docs/memories/
+  - docs/reference/
   - tests/
 status: planned
 ```
@@ -96,7 +100,11 @@ scope:
   - crates/acdd-spec/src/
   - crates/acdd-state/src/
   - src/
-  - .acdd/lint/zones.yaml
+  - .acdd/lint/
+  - docs/architecture/
+  - docs/adr/
+  - docs/memories/
+  - docs/reference/
   - tests/
 status: planned
 ```

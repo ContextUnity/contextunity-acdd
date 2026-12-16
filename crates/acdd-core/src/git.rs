@@ -532,7 +532,7 @@ fn run_git_stdout_bounded(worktree: &Path, args: &[&str], max_bytes: usize) -> R
     })?;
     let status = child.wait()?;
     if overflowed {
-        bail!("Git history log exceeds the {max_bytes}-byte work budget");
+        bail!("Git output exceeds the {max_bytes}-byte work budget");
     }
     if !status.success() {
         let output = Output {
@@ -628,33 +628,7 @@ fn parse_log_name_status_z(bytes: &[u8]) -> Result<Vec<GitLogCommit>> {
         if status.is_empty() {
             continue;
         }
-        let first = iter
-            .next()
-            .context("Git log returned an incomplete NUL-delimited path entry")?;
-        let change = if status.starts_with('R') || status.starts_with('C') {
-            let second = iter
-                .next()
-                .context("Git log returned an incomplete NUL-delimited rename entry")?;
-            GitLogFileChange {
-                status: status.to_owned(),
-                old_path: Some(
-                    std::str::from_utf8(first)
-                        .context("Git log path must be valid UTF-8")?
-                        .to_owned(),
-                ),
-                path: std::str::from_utf8(second)
-                    .context("Git log path must be valid UTF-8")?
-                    .to_owned(),
-            }
-        } else {
-            GitLogFileChange {
-                status: status.to_owned(),
-                path: std::str::from_utf8(first)
-                    .context("Git log path must be valid UTF-8")?
-                    .to_owned(),
-                old_path: None,
-            }
-        };
+        let change = parse_name_status_entry(status, &mut iter)?;
         if let Some(commit) = current.as_mut() {
             commit.changes.push(change);
         }
@@ -665,17 +639,75 @@ fn parse_log_name_status_z(bytes: &[u8]) -> Result<Vec<GitLogCommit>> {
     Ok(commits)
 }
 
+/// Parses the literal (untrimmed) path fields of one `--name-status -z` entry after its `status` field.
+fn parse_name_status_entry<'a>(
+    status: &str,
+    fields: &mut impl Iterator<Item = &'a [u8]>,
+) -> Result<GitLogFileChange> {
+    let mut next_path = || -> Result<String> {
+        let raw = fields
+            .next()
+            .context("Git returned an incomplete NUL-delimited path entry")?;
+        Ok(std::str::from_utf8(raw)
+            .context("Git path must be valid UTF-8")?
+            .to_owned())
+    };
+    let first = next_path()?;
+    let (path, old_path) = if status.starts_with(['R', 'C']) {
+        (next_path()?, Some(first))
+    } else {
+        (first, None)
+    };
+    Ok(GitLogFileChange {
+        status: status.to_owned(),
+        path,
+        old_path,
+    })
+}
+
+/// Tracked changes from `rev` to the working tree with Git rename detection (`R*` entries carry `old_path`).
+pub fn git_diff_name_status(worktree: &Path, rev: &str) -> Result<Vec<GitLogFileChange>> {
+    let args = [
+        "diff",
+        "--name-status",
+        "-z",
+        "-M",
+        "--relative",
+        validate_git_rev(rev)?,
+        "--",
+    ];
+    let out = run_git_stdout_bounded(worktree, &args, 64 << 20)?;
+    let mut fields = out.split(|&b| b == 0).filter(|f| !f.is_empty());
+    let mut changes = Vec::new();
+    while let Some(status) = fields.next() {
+        let status = std::str::from_utf8(status).context("Git status must be valid UTF-8")?;
+        changes.push(parse_name_status_entry(status, &mut fields)?);
+    }
+    Ok(changes)
+}
+
 /// Reads a Git blob at `{rev}:{rel_path}` as UTF-8 text.
 ///
 /// Returns `Ok(None)` when the path is absent in `rev` or resolves to a non-blob object
 /// (such as a tree, commit, or submodule). Returns `Err` when `rev` or `rel_path` is invalid,
 /// `git` cannot run in `worktree`, or the blob bytes are not valid UTF-8.
 pub fn read_git_blob_utf8(worktree: &Path, rev: &str, rel_path: &str) -> Result<Option<String>> {
+    let spec = rev_path_spec(rev, rel_path)?;
+    if spec.contains('\n') {
+        bail!("invalid relative git path '{rel_path}'");
+    }
+    // Newline-delimited `cat-file --batch` (no `-Z`) keeps Git 2.30 compatibility.
+    let mut blobs = read_git_blob_specs_batch(worktree, &[&spec], false, &[])?;
+    let blob = blobs.pop().expect("one spec yields one result");
+    blob.with_context(|| format!("git blob '{spec}' is not valid UTF-8"))
+}
+
+/// `{rev}:./{path}` object spec for a validated revision and the literal (untrimmed) workspace-relative path.
+fn rev_path_spec(rev: &str, path: &str) -> Result<String> {
     let rev = validate_git_rev(rev)?;
-    let norm_rel = crate::path_policy::normalize_rel_path(rel_path)
-        .with_context(|| format!("invalid relative git path '{rel_path}'"))?;
-    let spec = format!("{rev}:./{norm_rel}");
-    read_git_blob_utf8_spec(worktree, &spec)
+    let path = crate::path_policy::normalize_rel_path_exact(path)
+        .with_context(|| format!("invalid relative git path '{path}'"))?;
+    Ok(format!("{rev}:./{path}"))
 }
 
 /// Reads Git blobs in input order, preserving UTF-8 errors for individual objects.
@@ -699,15 +731,7 @@ pub fn read_git_blobs_at_paths_batch(
 ) -> Result<Vec<Result<Option<String>>>> {
     let specs: Vec<Result<String>> = paths
         .iter()
-        .map(|&(rev, path)| {
-            let rev = validate_git_rev(rev)?;
-            if rev.contains(['\0', '\n']) {
-                bail!("invalid git revision '{rev}'");
-            }
-            let path = crate::path_policy::normalize_rel_path(path)
-                .with_context(|| format!("invalid relative git path '{path}'"))?;
-            Ok(format!("{rev}:./{path}"))
-        })
+        .map(|&(rev, path)| rev_path_spec(rev, path))
         .collect();
     let refs: Vec<_> = specs
         .iter()
@@ -757,13 +781,8 @@ pub fn git_object_ids_at_paths_batch(
     }
     let mut input = Vec::new();
     for &(rev, path) in paths {
-        let rev = validate_git_rev(rev)?;
-        if rev.contains(['\0', '\n']) {
-            bail!("invalid git revision '{rev}'");
-        }
-        let path =
-            crate::path_policy::normalize_rel_path(path).context("invalid relative Git path")?;
-        input.extend_from_slice(format!("{rev}:./{path}\0").as_bytes());
+        input.extend_from_slice(rev_path_spec(rev, path)?.as_bytes());
+        input.push(0);
     }
     let out = run_git_raw(
         worktree,
@@ -874,27 +893,6 @@ fn read_git_blob_specs_batch(
             .context("missing git batch object terminator")?;
     }
     Ok(results)
-}
-
-fn read_git_blob_utf8_spec(worktree: &Path, spec: &str) -> Result<Option<String>> {
-    let kind_out = run_git_raw(worktree, &["cat-file", "-t", spec], None, &[], None)?;
-    if !kind_out.status.success() {
-        return Ok(None);
-    }
-    if String::from_utf8_lossy(&kind_out.stdout).trim() != "blob" {
-        return Ok(None);
-    }
-    let show_out = run_git_raw(worktree, &["cat-file", "blob", spec], None, &[], None)?;
-    if !show_out.status.success() {
-        let stderr = String::from_utf8_lossy(&show_out.stderr).trim().to_owned();
-        bail!(
-            "git cat-file blob '{spec}' failed in '{}': {stderr}",
-            worktree.display()
-        );
-    }
-    let text = String::from_utf8(show_out.stdout)
-        .with_context(|| format!("git blob '{spec}' is not valid UTF-8"))?;
-    Ok(Some(text))
 }
 
 /// Computes a unified diff (`-U{context_lines}`) for a confined relative path against `baseline_rev`.
