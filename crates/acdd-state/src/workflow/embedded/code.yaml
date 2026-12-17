@@ -373,7 +373,7 @@ gates:
           proof: command
           checks:
             - code.seam
-            - check: code.lint
+            - check: lint.lint
               with:
                 categories:
                   - arch
@@ -467,7 +467,7 @@ gates:
     command: verify_all
     proof: command
     checks:
-      - check: code.lint
+      - check: lint.lint
         with:
           categories:
             - arch

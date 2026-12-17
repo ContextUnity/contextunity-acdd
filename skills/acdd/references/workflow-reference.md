@@ -11,8 +11,8 @@ and compiles via `acdd validate`. Repository defaults live in `.acdd/workflows/d
 - **`version: 2`** (required).
 - **`inherit`**:
   - `base`: domain-pure worktree-isolated baseline (`gates: []`, `save: commit`, `contours: [paths, claims, administration]`, 7 core tools).
-  - `code`: inherits `base`, adds full software lifecycle (`blueprint_synthesis` -> `tasks:` -> `run_tests` -> `polish` -> `integration_review` -> `handoff`), `tags: [default, docs]`, all 17 tools, `architecture`/`concurrency`/`project_isolation` contours, `code.seam` + `code.lint` checks, and automatic stripping of disabled `code.*`/`docs.*` hooks when `modules.code: false` or `modules.docs: false`.
-  - `documentation`: inherits `base`, sets `modules: { required: [docs, code] }`, and provides a compiler-free documentation/invariant lifecycle (`blueprint_synthesis` -> per-task `build`/`review`/`deliver` -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated on `docs.links` and `code.lint` (`[arch, docs]`).
+  - `code`: inherits `base`, adds full software lifecycle (`blueprint_synthesis` -> `tasks:` -> `run_tests` -> `polish` -> `integration_review` -> `handoff`), `tags: [default, docs]`, all 17 tools, `architecture`/`concurrency`/`project_isolation` contours, `code.seam` + `lint.lint` checks, and automatic stripping of disabled `code.*`/`docs.*` hooks when `modules.code: false` or `modules.docs: false`.
+  - `documentation`: inherits `base`, sets `modules: { required: [docs, code] }`, and provides a compiler-free documentation/invariant lifecycle (`blueprint_synthesis` -> per-task `build`/`review`/`deliver` -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated on `docs.links` and `lint.lint` (`[arch, docs]`).
   - `none`: standalone graph with zero inherited settings.
   - `<relpath>[:<sha256_prefix>]`: inherit from a repo-confined YAML file (optional min-7-hex SHA-256 content pin; ready-to-copy `audit.yaml`, `spec_planning.yaml`, and `hotfix.yaml` templates ship under `references/acdd-workflow-examples/`).
 
@@ -99,7 +99,7 @@ Inside `gates_patch`:
 - `when`: pure boolean expression (`!`, `&`, `+`, `|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*` (allowed on root, container, and shard gates).
 - `use`: expand named template from `gate_templates`.
 - `agent`, `command`, `call` (`"<domain>.<action>"`), `with` (JSON arguments strictly for `call:`/`check:`).
-- `checks`: list of `"<domain>.<check>"` or `{ check, with? }` (e.g. `code.seam`, `code.lint`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`).
+- `checks`: list of `"<domain>.<check>"` or `{ check, with? }` (e.g. `code.seam`, `lint.lint`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`).
 - `context`: list of domain context lenses as string shorthand (`"<ref>"`) or parameterized object (`{ context: "<ref>", with?: { ... } }`), e.g. `specs.memories`, `specs.memory` (base-agnostic), `paths.instructions`, `paths.adrs`, `docs.invariants`, `code.symbols`, `code.tests`, `code.external_callers`.
 - `proof`: `none` (default) | `command` | `call` | `<catalog_id>` (including inherited `review` from `base.yaml` requiring `agent` + non-empty `contours`) | `{ scheme: <JSON Schema>, rejection_kinds?: [...] }` (`code` enforces `proofs.blueprint` with non-empty `consumers`, `edge_cases`, and `reference_patterns` per task slice, and `proofs.blueprint_review` with `contours` and `spec_audit` verdict on `blueprint_synthesis.review`).
 - `tools` / `tools_add` / `tools_remove`: replace or adjust `default_tools` (validated fail-closed against static + registered `DomainProvider` plugin tools).

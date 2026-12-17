@@ -51,7 +51,7 @@ ContextUnity ACDD exposes **dual-surface parity**: every code-graph query, linte
 | **Worktree command wrapper** | *(N/A)* | `acdd exec [--run <id\|name>] [--worker <id>] -- <cmd>` | Execute build/test/git commands directly inside the resolved worktree (`ACDD_WORKTREE`, `ACDD_RUN`) |
 | **Headless wave runner** | `acdd_state(action="run")` | `acdd run [--jobs N]` | Automatically execute command gates and `agents.<id>.runner` CLIs |
 | **Claim a gate** | `acdd_claim` | `acdd claim [node] [--detail full]` | Lock ready node (`claim_revision`) and receive 6-tier `ClaimResp` (`<= 24 KiB` compact soft cap, `detail="full"` up to `48 KiB`, graceful `omitted_sections`) |
-| **Run gate checks** | `acdd_verify` | `acdd verify <node>` | Execute `command:`, `checks:` (`code.seam`, `code.lint`), and scope guard |
+| **Run gate checks** | `acdd_verify` | `acdd verify <node>` | Execute `command:`, `checks:` (`code.seam`, `lint.lint`), and scope guard |
 | **Pass or reject gate** | `acdd_submit` | `acdd submit <node>` | Submit `--action pass\|reject` with proofs/findings and run `save:` policy |
 | **Agent blackboard** | `acdd_blackboard` | `acdd blackboard` | Read, post, or wait (zero-token, `@mention`-scoped) on `notes`, `decisions`, `blockers`, `findings`, `deferred` |
 | **Domain plugin tools** | `<domain>_<name>` | `acdd tool <domain>_<name>` | Invoke custom tools registered by active `DomainProvider` plugins |

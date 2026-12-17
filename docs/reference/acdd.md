@@ -89,7 +89,7 @@ by `WorkflowDef` `git:` and `save:` policies:
 | --- | --- | --- | --- |
 | **`base`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Domain-pure baseline (`gates: []`) for custom overlays |
 | **`code`** (default) | `docs/milestones/*.md` or custom spec | `git.isolation: worktree`, `save: commit` | Multi-task milestones with `blueprint_synthesis`, task worktrees, and verified `handoff` |
-| **`documentation`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Compiler-free documentation and `acdd-rule` authoring gated on `docs.links` and `code.lint` (`[arch, docs]`) |
+| **`documentation`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Compiler-free documentation and `acdd-rule` authoring gated on `docs.links` and `lint.lint` (`[arch, docs]`) |
 | **Templates (`audit`, `spec_planning`, `hotfix`)** | Any spec or `--goal` | `in_place` / `worktree` (`skills/acdd/references/acdd-workflow-examples/`) | Copyable overlays for read-only audits, spec synthesis, or localized bugfixes |
 | **In-place / `--goal`** | Materialized `.acdd/run/<run_id>/spec.md` + `--scope` | Defaults to `code` (`worktree`) unless `--in-place` (`save: none`) or `--workflow` overlay | Taskless goal sweeps, autonomous QA, and single-branch runs |
 
@@ -111,14 +111,14 @@ gate uses one primary proof/execution contract:
   exit code `0` (plus any attached `checks:` such as `code.seam`).
 - **Domain action / check gate** (`call: <domain>.<action>`, `checks: [<domain>.<check>]`):
   Invokes `DomainProvider` capabilities registered in `src/state_bridge/` (such
-  as `code.seam` reachability, `code.lint` architectural/doc lint, and
+  as `code.seam` reachability, `lint.lint` architectural/doc lint, and
   `code.signature_scope` in `src/state_bridge/code_domain/`, `docs.links` and
   `docs.specs` in `src/state_bridge/docs_domain/`, or `spec.deltas_applied` in
   `SpecDomainProvider` (`src/state_bridge/spec_domain.rs`)).
   (`docs.invariants` stamps `"enforced": true` / `[ENFORCED]` on invariants backed
   by `acdd-rule`, `.acdd/lint/*.yaml` `rules`, or `.acdd/lint/*.yaml` `settings:` `invariant` entries,
   evaluated over the caller's whole resolved lint configuration.
-  `code.lint` proof freshness follows the live lint digest of `acdd.yaml`, `.acdd/lint/*.yaml`, and
+  `lint.lint` proof freshness follows the live lint digest of `acdd.yaml`, `.acdd/lint/*.yaml`, and
   `allow.yaml`, which is separate from the code-map index identity: a rule, setting, or allow edit makes
   the proof stale without reindexing, while only a zone edit rebuilds the index.)
 - **Container gate** (`mode: linear | parallel`, `gates: [...]`): Groups sequential
@@ -224,14 +224,14 @@ core contours `paths`, `claims`, and `administration`). Embedded
 built-in code-delivery fallback when `.acdd/workflows/default.yaml` is absent) inherits `base`, adds the three-phase
 milestone lifecycle (`commands: build_check` and `verify_all` are marked
 `unbound: true`), sets `tags: [default, docs]` (`docs`-tagged tasks skip
-`code.seam`), binds the 18 `default_tools`, attaches `code.seam` and `code.lint` checks and
+`code.seam`), binds the 18 `default_tools`, attaches `code.seam` and `lint.lint` checks and
 `paths.*` / `docs.invariants` / `code.*` context lenses, adds `code.principles` and `code.tools`, and
 automatically strips disabled `code.*` / `docs.*` tools, checks, and lenses when
 `modules.code: false` or `modules.docs: false`. Embedded [`documentation.yaml`](../../crates/acdd-state/src/workflow/embedded/documentation.yaml)
 inherits `base` with `modules: { required: [docs, code] }`, providing a
 compiler-free lifecycle (`blueprint_synthesis` -> tasks `build`/`review`/`deliver`
 -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated by
-`docs.links` and `code.lint` (`[arch, docs]`). Ready-to-copy `audit.yaml`,
+`docs.links` and `lint.lint` (`[arch, docs]`). Ready-to-copy `audit.yaml`,
 `spec_planning.yaml`, and `hotfix.yaml` templates live in
 [`skills/acdd/references/acdd-workflow-examples/`](../../skills/acdd/references/acdd-workflow-examples/README.md).
 

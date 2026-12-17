@@ -117,6 +117,12 @@ fn active_runs(root: &Path, adapter: Option<&Adapter>, page: &QueryOptions) -> V
                 ArchitectureConfig::default(),
                 None,
             )),
+            std::sync::Arc::new(super::lint_domain::LintDomainProvider::with_code_db(
+                root.to_path_buf(),
+                cfg.clone(),
+                ArchitectureConfig::default(),
+                None,
+            )),
             std::sync::Arc::new(super::docs_domain::DocsDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),

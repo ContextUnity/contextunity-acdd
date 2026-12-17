@@ -212,7 +212,7 @@ gates_patch:
                 - project_isolation
                 - administration
               checks:
-                - check: code.lint
+                - check: lint.lint
                   with:
                     categories:
                       - arch
@@ -233,7 +233,7 @@ gates_patch:
                 - code.external_callers
   - id: tasks.build
     checks:
-      - check: code.lint
+      - check: lint.lint
         with:
           categories:
             - arch
@@ -256,7 +256,7 @@ gates_patch:
   - id: run_tests
     command: check_full_repo
     checks:
-      - check: code.lint
+      - check: lint.lint
         with:
           categories:
             - arch

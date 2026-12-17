@@ -478,7 +478,8 @@ impl CompositeDomainProvider {
                 );
             }
 
-            let default_enabled = matches!(domain_id.as_str(), "code" | "docs" | "spec");
+            let default_enabled =
+                crate::subsystems::SubsystemId::for_provider_domain(&domain_id).is_some();
             let enabled = enabled_flags
                 .get(&domain_id)
                 .copied()

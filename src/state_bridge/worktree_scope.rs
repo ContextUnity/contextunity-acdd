@@ -1,0 +1,97 @@
+//! Worktree file enumeration and index-generation helpers shared by the `code` and `lint` providers.
+
+use acdd_core::fs::checked_child;
+use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
+use acdd_core::response::{Detail, QueryOptions};
+use acdd_index::db::CodeMapReader;
+use acdd_index::scanner::{workspace_files, WalkOptions};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Return the index generation token of `reader`, or `no-index` when no index exists.
+pub(super) fn index_generation(reader: Option<&CodeMapReader>) -> String {
+    let Some(reader) = reader else {
+        return "no-index".to_owned();
+    };
+    let opts = QueryOptions {
+        limit: 1,
+        offset: 0,
+        detail: Detail::Compact,
+        generation: None,
+    };
+    reader
+        .generation(&opts)
+        .unwrap_or_else(|_| "unknown".to_owned())
+}
+
+/// Expand `scope` entries (paths, directories, globs) into admitted candidate files of `worktree`.
+pub(super) fn collect_scoped_worktree_files(
+    worktree: &Path,
+    scope: &[String],
+    policy: &WorkspacePathPolicy,
+) -> Vec<String> {
+    if scope.is_empty() || !worktree.exists() {
+        return Vec::new();
+    }
+    let mut found = BTreeSet::new();
+    let mut needs_walk = false;
+    for entry in scope {
+        for expanded in expand_glob_braces(entry) {
+            if expanded.contains('*')
+                || expanded.contains('?')
+                || expanded.contains('[')
+                || expanded.ends_with('/')
+            {
+                needs_walk = true;
+                continue;
+            }
+            let Some(norm) = normalize_rel_path(&expanded) else {
+                continue;
+            };
+            let Ok(abs) = checked_child(worktree, Path::new(&norm)) else {
+                continue;
+            };
+            if abs.is_dir() {
+                needs_walk = true;
+            } else if policy.is_candidate_included(&norm) && abs.is_file() {
+                found.insert(norm);
+            }
+        }
+    }
+    if !needs_walk {
+        return found.into_iter().collect();
+    }
+    for_each_candidate_file(worktree, policy, false, |_, rel_str| {
+        if policy.is_scope_admitted(&rel_str, scope) {
+            found.insert(rel_str);
+        }
+    });
+    found.into_iter().collect()
+}
+
+/// Visit every policy-included candidate file of `worktree` with its absolute and relative path.
+pub(super) fn for_each_candidate_file(
+    worktree: &Path,
+    policy: &WorkspacePathPolicy,
+    skip_internal_artifacts: bool,
+    mut f: impl FnMut(&Path, String),
+) {
+    let options = WalkOptions {
+        ignore_requires_git: true,
+        ..WalkOptions::default()
+    };
+    let files = workspace_files(worktree, options, move |name| match name.to_str() {
+        Some(".git" | ".worktrees") => false,
+        Some("target" | ".acdd") => !skip_internal_artifacts,
+        _ => true,
+    });
+    for path in files {
+        let Ok(rel) = path.strip_prefix(worktree) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if policy.is_candidate_included(&rel_str) {
+            f(&path, rel_str);
+        }
+    }
+}

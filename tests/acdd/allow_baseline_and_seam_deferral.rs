@@ -217,7 +217,7 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         "allow.yaml must not enter adapter.digest or trigger cold index rebuilds"
     );
 
-    // 3. Normal lint suppresses listed findings (and code.lint/run_lint_with_diff never mutates allow.yaml).
+    // 3. Normal lint suppresses listed findings (and lint.lint/run_lint_with_diff never mutates allow.yaml).
     let allow_before_bytes = fs::read(root.join(DEFAULT_LINT_ALLOW_PATH)).unwrap();
     let suppressed_report = lint_all_dead_tails(root, &db_path, None);
     assert_eq!(
@@ -415,7 +415,7 @@ gates:
           proof: command
           command: ok_cmd
           checks:
-            - check: code.lint
+            - check: lint.lint
               with:
                 categories: [dead_tails]
           pass: review
@@ -433,7 +433,7 @@ gates:
     agent: independent_reviewer
     need: [tasks.deliver]
     checks:
-      - check: code.lint
+      - check: lint.lint
         with:
           categories: [dead_tails]
     proof: review
@@ -646,7 +646,7 @@ scope: [src/lib.rs]
         ..
     } = providers
         .observe_freshness(
-            "code.lint",
+            "lint.lint",
             &json!({"categories": ["dead_tails"]}),
             &task_req,
         )
@@ -659,7 +659,7 @@ scope: [src/lib.rs]
         ..
     } = providers
         .observe_freshness(
-            "code.lint",
+            "lint.lint",
             &json!({"categories": ["dead_tails"]}),
             &DomainCheckReq {
                 deferred_public_seams: Vec::new(),
@@ -756,7 +756,7 @@ scope: [src/lib.rs]
     // via CodeDomainProvider without exemption, and verify t2 completion via direct check on integration_review.
     let integration_outcome = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({"categories": ["dead_tails"]}),
             &DomainCheckReq {
                 node_cursor: "integration_review".parse().unwrap(),
@@ -820,7 +820,7 @@ gates:
           proof: command
           command: ok_cmd
           checks:
-            - check: code.lint
+            - check: lint.lint
               with:
                 categories: [syntax]
           pass: deliver

@@ -265,14 +265,14 @@ Built-in rules take examples too: declare `examples:` (the same `fail` / `pass` 
 Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, `list_rules`, `no_baseline`, and pagination (`limit`, `offset`, `generation`).
 
 ### Enforcing lint automatically in workflow gates
-Attach `code.lint` to any `build` or `verify` gate inside `.acdd/workflows/default.yaml`:
+Attach `lint.lint` to any `build` or `verify` gate inside `.acdd/workflows/default.yaml`:
 
 ```yaml
 gates_patch:
   - id: tasks.build
     checks:
       - code.seam
-      - check: code.lint
+      - check: lint.lint
         with:
           categories: [arch, syntax, docs]
 ```

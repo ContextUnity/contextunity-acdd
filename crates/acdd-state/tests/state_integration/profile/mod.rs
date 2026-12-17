@@ -41,12 +41,19 @@ mod embedded_and_schema;
 mod inherit_commands_and_docs;
 
 pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
-    let mut code_checks = empty_checks(&["seam", "signature_scope"]);
-    code_checks.push(CheckCapability {
-        name: "lint".to_owned(),
-        input_schema: SchemaDef::object(),
-        observes_changed_paths: true,
-    });
+    let code_checks = empty_checks(&["seam", "signature_scope"]);
+    let lint = StubDomainProvider::new(
+        "lint",
+        DomainCapabilities {
+            checks: vec![CheckCapability {
+                name: "lint".to_owned(),
+                input_schema: SchemaDef::object(),
+                observes_changed_paths: true,
+            }],
+            context: vec![ContextCapability::simple("edit_pulse")],
+            ..DomainCapabilities::default()
+        },
+    );
     let node_ctx = |name: &str| ContextCapability {
         name: name.to_owned(),
         scope_mode: ContextScopeMode::NodeOnly,
@@ -98,7 +105,12 @@ pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
         },
     );
     CompositeDomainProvider::with_module_flags(
-        vec![Arc::new(code), Arc::new(docs), Arc::new(http)],
+        vec![
+            Arc::new(code),
+            Arc::new(lint),
+            Arc::new(docs),
+            Arc::new(http),
+        ],
         BTreeMap::from([("http".to_owned(), true)]),
     )
     .expect("mock providers valid")

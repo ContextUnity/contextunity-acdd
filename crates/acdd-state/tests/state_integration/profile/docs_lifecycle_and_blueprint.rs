@@ -33,7 +33,7 @@ fn lint_checks(lint_ok: bool) -> Vec<CheckResultRecord> {
             execution_digest_salt: None,
         },
         CheckResultRecord {
-            domain: "code".to_owned(),
+            domain: "lint".to_owned(),
             check: "lint".to_owned(),
             passed: lint_ok,
             summary: if lint_ok {

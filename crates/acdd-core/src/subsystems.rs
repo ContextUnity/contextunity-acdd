@@ -21,6 +21,8 @@ pub enum SubsystemId {
     Blackboard,
     /// Reserved memory subsystem (`memory`), inactive unless explicitly enabled.
     Memory,
+    /// Architecture and documentation lint subsystem (`lint`); requires `code`.
+    Lint,
 }
 
 /// One built-in gate check a provider declares.
@@ -74,7 +76,7 @@ use SubsystemPreset::{Full, Index, Spec as SpecPreset, State as StatePreset};
 const CORE_TOOLS: [&str; 3] = ["acdd_search", "acdd_read", "acdd_guide"];
 
 /// The single subsystem declaration table.
-pub static SUBSYSTEMS: [SubsystemDecl; 6] = [
+pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
     SubsystemDecl {
         id: SubsystemId::Code,
         name: "code",
@@ -88,26 +90,12 @@ pub static SUBSYSTEMS: [SubsystemDecl; 6] = [
             "code_map_analyze",
             "code_map_explain",
             "code_map_query",
-            "code_map_lint",
             "ast_grep_search",
         ],
         provider_domain: Some("code"),
-        checks: &[
-            check("seam"),
-            check("signature_scope"),
-            CheckDecl {
-                name: "lint",
-                observes_changed_paths: true,
-            },
-        ],
-        lenses: &[
-            "symbols",
-            "tests",
-            "external_callers",
-            "edit_pulse",
-            "review_signals",
-        ],
-        retired_keys: &[],
+        checks: &[check("seam"), check("signature_scope")],
+        lenses: &["symbols", "tests", "external_callers", "review_signals"],
+        retired_keys: &["lint", "edit_pulse"],
         cli_groups: &["ast", "query"],
         cargo_feature: None,
     },
@@ -181,6 +169,23 @@ pub static SUBSYSTEMS: [SubsystemDecl; 6] = [
         cli_groups: &[],
         cargo_feature: None,
     },
+    SubsystemDecl {
+        id: SubsystemId::Lint,
+        name: "lint",
+        aliases: &[],
+        presets: &[Full, Index],
+        requires: &[SubsystemId::Code],
+        tools: &["code_map_lint"],
+        provider_domain: Some("lint"),
+        checks: &[CheckDecl {
+            name: "lint",
+            observes_changed_paths: true,
+        }],
+        lenses: &["edit_pulse"],
+        retired_keys: &[],
+        cli_groups: &["lint"],
+        cargo_feature: None,
+    },
 ];
 
 /// Iterate every built-in MCP tool name (core tools plus every subsystem-owned tool).
@@ -194,13 +199,14 @@ pub fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
 
 impl SubsystemId {
     /// All canonical built-in subsystem identifiers in stable declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Code,
         Self::Docs,
         Self::Spec,
         Self::State,
         Self::Blackboard,
         Self::Memory,
+        Self::Lint,
     ];
 
     /// The declaration row for this subsystem.
@@ -487,6 +493,7 @@ mod tests {
             ("acdd", Some(SubsystemId::State)),
             ("blackboard", Some(SubsystemId::Blackboard)),
             ("memory", Some(SubsystemId::Memory)),
+            ("lint", Some(SubsystemId::Lint)),
             ("", None),
             ("CODE", None),
             ("unknown", None),
@@ -552,7 +559,7 @@ mod tests {
             assert_eq!(SubsystemRegistry::subsystem_id_for_tool(tool), None);
         }
         assert!(
-            SubsystemRegistry::subsystem_id_for_tool("code_map_lint") == Some(SubsystemId::Code)
+            SubsystemRegistry::subsystem_id_for_tool("code_map_lint") == Some(SubsystemId::Lint)
         );
 
         // (enabled, disabled, required, preset, error fragment)
@@ -584,6 +591,12 @@ mod tests {
             ),
             ((&[], &["state"], &[]), SubsystemPreset::Full, None),
             (
+                (&["lint"], &[], &[]),
+                SubsystemPreset::Spec,
+                Some("'lint' is enabled but requires subsystem 'code'"),
+            ),
+            ((&[], &["code"], &[]), SubsystemPreset::Full, None),
+            (
                 (&["blackboard", "state"], &[], &[]),
                 SubsystemPreset::Minimal,
                 None,
@@ -591,7 +604,7 @@ mod tests {
             (
                 (&["bogus"], &[], &[]),
                 SubsystemPreset::Full,
-                Some("declared: code, docs, spec, state, blackboard, memory"),
+                Some("declared: code, docs, spec, state, blackboard, memory, lint"),
             ),
         ];
         for &((enabled, disabled, required), preset, expected) in rows {
@@ -662,15 +675,24 @@ mod tests {
         assert!(!reg.is_domain_enabled("sql"));
 
         // Three-layer presets matrix (`full`, `index`, `spec`, `state`, `minimal`).
-        let preset_cases: &[(SubsystemPreset, [bool; 5])] = &[
-            // [code, docs, spec, state, blackboard]
-            (SubsystemPreset::Full, [true, true, true, true, true]),
-            (SubsystemPreset::Index, [true, true, false, false, false]),
-            (SubsystemPreset::Spec, [false, true, true, false, false]),
-            (SubsystemPreset::State, [false, false, true, true, true]),
+        let preset_cases: &[(SubsystemPreset, [bool; 6])] = &[
+            // [code, docs, spec, state, blackboard, lint]
+            (SubsystemPreset::Full, [true, true, true, true, true, true]),
+            (
+                SubsystemPreset::Index,
+                [true, true, false, false, false, true],
+            ),
+            (
+                SubsystemPreset::Spec,
+                [false, true, true, false, false, false],
+            ),
+            (
+                SubsystemPreset::State,
+                [false, false, true, true, true, false],
+            ),
             (
                 SubsystemPreset::Minimal,
-                [false, false, false, false, false],
+                [false, false, false, false, false, false],
             ),
         ];
         for &(preset, expected) in preset_cases {
@@ -685,6 +707,7 @@ mod tests {
                 SubsystemId::Spec,
                 SubsystemId::State,
                 SubsystemId::Blackboard,
+                SubsystemId::Lint,
             ];
             assert_eq!(ids.map(|id| resolved.contains(id)), expected, "{preset:?}");
             assert_eq!(resolved.is_tool_enabled("code_map_overview"), expected[0]);

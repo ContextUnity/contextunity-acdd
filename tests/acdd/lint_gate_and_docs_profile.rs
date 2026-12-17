@@ -200,7 +200,7 @@ gates:
           proof: command
           command: ok_cmd
           checks:
-            - check: code.lint
+            - check: lint.lint
               with:
                 categories: [arch, syntax, docs]
           context: [docs.invariants]
@@ -218,7 +218,7 @@ gates:
           save: commit
   - id: verify_all
     checks:
-      - check: code.lint
+      - check: lint.lint
         with:
           categories: [arch, docs]
     pass: handoff
@@ -303,8 +303,8 @@ fn lint_gate_run() -> LintGateRun {
     )
     .unwrap();
     providers
-        .validate_check_ref("code.lint", &json!({"categories": ["arch", "docs"]}))
-        .expect("real CodeDomainProvider registers code.lint");
+        .validate_check_ref("lint.lint", &json!({"categories": ["arch", "docs"]}))
+        .expect("real CodeDomainProvider registers lint.lint");
 
     let engine = open_real_engine(&ws);
     let StateCommandOutput::Start(started) = engine
@@ -348,14 +348,14 @@ fn task_lint_params() -> Value {
     json!({"categories": ["arch", "syntax", "docs"]})
 }
 
-/// Observe `code.lint` freshness and return the execution digest salt.
+/// Observe `lint.lint` freshness and return the execution digest salt.
 fn observed_salt(fx: &LintGateRun, params: &Value, req: &DomainCheckReq, what: &str) -> String {
     let FreshnessObservation::Passed {
         execution_digest_salt: Some(salt),
         ..
     } = fx
         .providers
-        .observe_freshness("code.lint", params, req)
+        .observe_freshness("lint.lint", params, req)
         .unwrap()
     else {
         panic!("expected FreshnessObservation::Passed with salt for {what}");
@@ -368,10 +368,10 @@ fn lint_gate_capability_registration_and_no_index_invariants() {
     // 1. Capability registration & schema validation.
     let test_provider = TestProvider::full_composite();
     test_provider
-        .validate_check_ref("code.lint", &json!({"categories": ["arch", "docs"]}))
-        .expect("valid code.lint params pass");
+        .validate_check_ref("lint.lint", &json!({"categories": ["arch", "docs"]}))
+        .expect("valid lint.lint params pass");
     let err = test_provider
-        .validate_check_ref("code.lint", &json!({"categories": ["invalid"]}))
+        .validate_check_ref("lint.lint", &json!({"categories": ["invalid"]}))
         .expect_err("invalid category must fail closed");
     assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
 
@@ -468,7 +468,7 @@ fn lint_gate_task_scoping_enforced_badge_and_freshness_drift() {
         execution_digest_salt: Some(baseline_salt),
     } = fx
         .providers
-        .observe_freshness("code.lint", &params, &check_req)
+        .observe_freshness("lint.lint", &params, &check_req)
         .unwrap()
     else {
         panic!("expected FreshnessObservation::Passed with index_generation and salt");
@@ -489,7 +489,7 @@ fn lint_gate_task_scoping_enforced_badge_and_freshness_drift() {
     } = fx
         .providers
         .observe_freshness(
-            "code.lint",
+            "lint.lint",
             &params,
             &DomainCheckReq {
                 worktree: child_wt,
@@ -591,7 +591,7 @@ fn lint_gate_root_gate_workspace_scope_and_freshness_drift_matrix() {
         let db_before_obs = fs::read(ws.db()).unwrap();
         let obs = fx
             .providers
-            .observe_freshness("code.lint", &root_params, &root_req);
+            .observe_freshness("lint.lint", &root_params, &root_req);
         if expect_obs_err {
             assert!(
                 obs.is_err(),
@@ -746,7 +746,7 @@ scope: [docs/architecture/guide.md]
     let c_d1_del = claim_node(&engine, rid, "d1.deliver", &doc_r);
     submit_pass(&engine, rid, "d1.deliver", &doc_r, &c_d1_del).unwrap();
 
-    // `verify_docs` runs `docs.links` + `code.lint` ([arch, docs]).
+    // `verify_docs` runs `docs.links` + `lint.lint` ([arch, docs]).
     let c_vdocs = claim_node(&engine, rid, "verify_docs", &doc_r);
     verify_node(&engine, rid, "verify_docs", &doc_r, &c_vdocs).unwrap();
     submit_pass(&engine, rid, "verify_docs", &doc_r, &c_vdocs).unwrap();
@@ -976,7 +976,7 @@ fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
     .unwrap();
     let outcome = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["duplicates"] }),
             &check_req,
         )
@@ -1025,7 +1025,7 @@ fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
         .unwrap();
     let same_name_outcome = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["duplicates"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/baseline.rs".to_owned()],
@@ -1124,7 +1124,7 @@ fn lint_gate_duplicates_std_trait_resolution_and_crate_alias_shadowing_matrix() 
             fs::write(root.join(rel_path), code).unwrap();
             let res = providers
                 .run_check(
-                    "code.lint",
+                    "lint.lint",
                     &json!({ "categories": ["duplicates"] }),
                     &DomainCheckReq {
                         admitted_scope: vec![rel_path.to_owned()],
@@ -1166,7 +1166,7 @@ fn lint_gate_duplicates_std_trait_resolution_and_crate_alias_shadowing_matrix() 
         .unwrap();
     let cross_file_std = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["duplicates"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/std_display.rs".to_owned()],
@@ -1194,7 +1194,7 @@ fn lint_gate_duplicates_std_trait_resolution_and_crate_alias_shadowing_matrix() 
         .unwrap();
     let crate_alias_shadowed = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["duplicates"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/probe.rs".to_owned()],
@@ -1222,7 +1222,7 @@ fn lint_gate_duplicates_std_trait_resolution_and_crate_alias_shadowing_matrix() 
         .unwrap();
     let alloc_no_std = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["duplicates"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/alloc_no_std.rs".to_owned()],
@@ -1263,7 +1263,7 @@ pub fn partial_probe(x: i32) -> i32 {
     fs::write(root.join("src/partial_overlap.rs"), partial_overlap).unwrap();
     let hint_outcome = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["duplicates"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/partial_overlap.rs".to_owned()],
@@ -1315,7 +1315,7 @@ pub fn new_masked_clone(x: i32) -> i32 {
     fs::write(root.join("src/new_clone.rs"), masked_clone).unwrap();
     let masked_outcome = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["duplicates"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/new_clone.rs".to_owned()],
@@ -1344,7 +1344,7 @@ pub fn new_masked_clone(x: i32) -> i32 {
         .unwrap();
     let existing_monolith = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["syntax"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/eligible_ninth.rs".to_owned()],
@@ -1363,7 +1363,7 @@ pub fn new_masked_clone(x: i32) -> i32 {
     fs::write(root.join("src/big_new.rs"), big_new).unwrap();
     let new_monolith = providers
         .run_check(
-            "code.lint",
+            "lint.lint",
             &json!({ "categories": ["syntax"] }),
             &DomainCheckReq {
                 admitted_scope: vec!["src/big_new.rs".to_owned()],

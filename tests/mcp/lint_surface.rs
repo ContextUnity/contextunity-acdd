@@ -10,7 +10,7 @@ fn mcp_lint_surface_registration_parity_and_budgeting() {
     assert!(is_builtin_mcp_tool("code_map_lint"));
     assert_eq!(
         SubsystemRegistry::subsystem_id_for_tool("code_map_lint"),
-        Some(SubsystemId::Code)
+        Some(SubsystemId::Lint)
     );
 
     let ws = Workspace::with_files(&[
@@ -245,4 +245,136 @@ message: "avoid direct connect calls"
         "continuation line must not contain nested backticks: {paged_md}"
     );
     mcp.finish().expect("MCP cleanup");
+}
+
+#[test]
+fn lint_enablement_matrix_gates_cli_mcp_and_reports_skipped_docs_category() {
+    let ws = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src, docs]\n"),
+        ("src/lib.rs", "pub fn ok() -> i32 { 1 }\n"),
+        (".acdd/lint/zones.yaml", "zones:\n  core: [\"src/**\"]\n"),
+        (
+            "docs/guide.md",
+            "---\ntitle: Guide\ndoc_type: guide\n---\n# Guide\n",
+        ),
+    ]);
+    // (modules block, categories, expected skipped docs, expected failure fragment)
+    let rows: [(&str, &str, bool, Option<&str>); 5] = [
+        ("", "arch,docs", false, None),
+        ("modules:\n  docs: false\n", "arch,docs", true, None),
+        (
+            "modules:\n  docs: false\n",
+            "docs",
+            false,
+            Some("FEATURE_DISABLED: lint category 'docs'"),
+        ),
+        (
+            "modules:\n  lint: false\n",
+            "arch",
+            false,
+            Some("FEATURE_DISABLED"),
+        ),
+        (
+            "modules:\n  code: false\n  lint: true\n",
+            "arch",
+            false,
+            Some("requires subsystem 'code'"),
+        ),
+    ];
+    for (modules, categories, skipped, failure) in rows {
+        let label = format!("{modules:?} --categories {categories}");
+        ws.write("acdd.yaml", &format!("roots: [src, docs]\n{modules}"));
+        if failure.is_some_and(|f| f.starts_with("requires")) {
+            let cli = run_cli_json(&ws, &["lint", "--categories", categories]);
+            let cli_err = String::from_utf8_lossy(&cli.stderr);
+            assert!(cli_err.contains(failure.unwrap()), "{label}: CLI {cli_err}");
+            continue;
+        }
+        let mut mcp = McpTestHarness::new(&ws).expect("MCP harness");
+        let listed = mcp.request_value("tools/list", json!({})).unwrap();
+        let tool_listed = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "code_map_lint");
+        let cli = run_cli_json(&ws, &["lint", "--categories", categories]);
+        let mcp_args = json!({"categories": categories.split(',').collect::<Vec<_>>()});
+        let mcp_result = mcp.payload("code_map_lint", mcp_args);
+        // CLI and MCP overview share one lint gate: zones appear only while lint is enabled.
+        let lint_on = !modules.contains("lint: false");
+        let mcp_overview = mcp
+            .payload("code_map_overview", json!({}))
+            .unwrap_or_else(|e| panic!("{label}: overview must work: {e}"));
+        let cli_overview = run_cli_json(&ws, &["query", "overview"]);
+        assert!(cli_overview.status.success(), "{label}: CLI overview");
+        let cli_overview: Value = serde_json::from_slice(&cli_overview.stdout).unwrap();
+        for key in ["lint_zones", "active_rules"] {
+            assert_eq!(
+                cli_overview.get(key),
+                mcp_overview.get(key),
+                "{label}: {key}"
+            );
+            let value = &cli_overview[key];
+            let populated = value.as_array().is_some_and(|v| !v.is_empty())
+                || value.as_object().is_some_and(|m| !m.is_empty());
+            assert_eq!(populated, lint_on, "{label}: {key} {cli_overview}");
+        }
+        match failure {
+            Some(fragment) => {
+                let cli_err = String::from_utf8_lossy(&cli.stderr);
+                assert!(cli_err.contains(fragment), "{label}: CLI {cli_err}");
+                if fragment == "FEATURE_DISABLED" {
+                    assert!(!tool_listed, "{label}: disabled lint hides the MCP tool");
+                    let names: Vec<_> = listed["result"]["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| t["name"].as_str().unwrap_or_default())
+                        .collect();
+                    for tool in ["code_map_overview", "code_map_inspect"] {
+                        assert!(names.contains(&tool), "{label}: {tool} stays listed");
+                    }
+                    mcp.payload("code_map_inspect", json!({"selector": "ok"}))
+                        .unwrap_or_else(|e| panic!("{label}: inspect must work: {e}"));
+                } else {
+                    assert!(mcp_result.is_err(), "{label}: MCP must fail closed");
+                }
+            }
+            None => {
+                assert!(tool_listed, "{label}");
+                assert!(cli.status.success(), "{label}: {:?}", cli.stderr);
+                let cli_json: Value = serde_json::from_slice(&cli.stdout).unwrap();
+                let mcp_json = mcp_result.unwrap_or_else(|e| panic!("{label}: {e}"));
+                for report in [&cli_json, &mcp_json] {
+                    assert_eq!(
+                        report["skipped_categories"][0]["category"] == "docs",
+                        skipped,
+                        "{label}: {report}"
+                    );
+                    assert_eq!(
+                        report["categories"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("docs")),
+                        !skipped,
+                        "{label}: {report}"
+                    );
+                }
+            }
+        }
+        mcp.finish().expect("MCP cleanup");
+    }
+
+    // `docs check` keeps reporting documentation-catalog errors with lint enabled.
+    ws.write("acdd.yaml", "roots: [src, docs]\n");
+    ws.write(
+        "docs/rules.md",
+        "---\ntitle: Rules\ndoc_type: architecture\n---\n# Rules\n\n```acdd-rule\nid: BAD-RULE\nkind: not_a_kind\nseverity: error\n```\n",
+    );
+    let docs_check = run_cli(&ws, &["docs", "check"]);
+    assert!(!docs_check.status.success());
+    assert!(
+        String::from_utf8_lossy(&docs_check.stderr).contains("BAD-RULE")
+            || String::from_utf8_lossy(&docs_check.stderr).contains("not_a_kind")
+    );
 }

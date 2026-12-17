@@ -8,7 +8,7 @@ use acdd_core::path_policy::{
     is_valid_scope_glob, normalize_rel_path, should_skip_walk_dir, WorkspacePathPolicy,
 };
 use acdd_core::ports::{is_builtin_mcp_tool, CompositeDomainProvider, ContextRef};
-use acdd_core::subsystems::SubsystemRegistry;
+use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,19 +28,38 @@ const LEGACY_TOOL_NAMES: &[&str] = &[
     "check-write",
 ];
 
-fn reject_legacy_lens_or_scope(raw: &str, ctx: &str, field: &str) -> Result<(), AcddError> {
-    match raw {
-        "docs.instructions" => Err(AcddError::new(
+/// Removed check, lens, and scope names with their migration hint (no aliases are accepted).
+const REMOVED_REFS: &[(&str, &str)] = &[
+    (
+        "docs.instructions",
+        "Replace 'docs.instructions' with 'paths.instructions' and declare 'paths.instructions' (or inherit 'base')",
+    ),
+    (
+        "docs.adrs",
+        "Replace 'docs.adrs' with 'paths.adrs' and declare 'paths.adrs' (or inherit 'base')",
+    ),
+    (
+        "code.lint",
+        "Replace check 'code.lint' with 'lint.lint' (the lint subsystem owns lint checks)",
+    ),
+    (
+        "code.edit_pulse",
+        "Replace lens 'code.edit_pulse' with 'lint.edit_pulse' (the lint subsystem owns the edit-pulse lens)",
+    ),
+];
+
+pub(super) fn reject_legacy_lens_or_scope(
+    raw: &str,
+    ctx: &str,
+    field: &str,
+) -> Result<(), AcddError> {
+    match REMOVED_REFS.iter().find(|(name, _)| *name == raw) {
+        Some((_, hint)) => Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("{ctx}: legacy '{raw}' in {field} is no longer supported"),
         )
-        .with_hint("Replace 'docs.instructions' with 'paths.instructions' and declare 'paths.instructions' (or inherit 'base')")),
-        "docs.adrs" => Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("{ctx}: legacy '{raw}' in {field} is no longer supported"),
-        )
-        .with_hint("Replace 'docs.adrs' with 'paths.adrs' and declare 'paths.adrs' (or inherit 'base')")),
-        _ => Ok(()),
+        .with_hint(*hint)),
+        None => Ok(()),
     }
 }
 
@@ -464,7 +483,7 @@ pub(super) fn ensure_domain_enabled(
     acdd_modules: Option<&SubsystemRegistry>,
     ctx: &str,
 ) -> Result<(), AcddError> {
-    if matches!(domain, "code" | "docs" | "spec") {
+    if SubsystemId::for_provider_domain(domain).is_some() {
         if !is_subsystem_effectively_enabled(domain, profile_modules, acdd_modules) {
             return Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,

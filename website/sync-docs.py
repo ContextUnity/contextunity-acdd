@@ -89,7 +89,7 @@ BUILTIN_WORKFLOW_DOCS = [
         "workflows/builtin-documentation.md",
         50,
         "Built-in Workflow: documentation",
-        "Compiler-free embedded living documentation and invariant lifecycle (`blueprint_synthesis` -> per-task `build`/`review`/`deliver` -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated on `docs.links` and `code.lint` (`[arch, docs]`).",
+        "Compiler-free embedded living documentation and invariant lifecycle (`blueprint_synthesis` -> per-task `build`/`review`/`deliver` -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated on `docs.links` and `lint.lint` (`[arch, docs]`).",
     ),
 ]
 
@@ -106,7 +106,7 @@ WORKFLOW_EXAMPLE_DOCS = [
         "workflows/example-spec-planning.md",
         70,
         "Workflow Example: spec_planning",
-        "Reference in-place architectural planning template (`synthesize` -> `review`) validating `acdd.yaml` `specs.*` entries (`docs.specs`), `docs.links`, `code.lint` (`[arch, docs]`), and disjoint same-wave task scopes.",
+        "Reference in-place architectural planning template (`synthesize` -> `review`) validating `acdd.yaml` `specs.*` entries (`docs.specs`), `docs.links`, `lint.lint` (`[arch, docs]`), and disjoint same-wave task scopes.",
     ),
 ]
 

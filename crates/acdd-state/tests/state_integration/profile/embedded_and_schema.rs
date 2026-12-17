@@ -185,14 +185,14 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
     );
     assert_eq!(code_build.checks.len(), 2);
     assert_eq!(code_build.checks[0].check, "code.seam");
-    assert_eq!(code_build.checks[1].check, "code.lint");
+    assert_eq!(code_build.checks[1].check, "lint.lint");
     assert_eq!(
         code_build.checks[1].with,
         json!({ "categories": ["arch", "syntax", "docs", "duplicates"] })
     );
     let code_run_tests = code_p.gates.iter().find(|g| g.id == "run_tests").unwrap();
     assert_eq!(code_run_tests.checks.len(), 1);
-    assert_eq!(code_run_tests.checks[0].check, "code.lint");
+    assert_eq!(code_run_tests.checks[0].check, "lint.lint");
     assert_eq!(
         code_run_tests.checks[0].with,
         json!({ "categories": ["arch", "syntax", "docs"] })
@@ -452,7 +452,7 @@ fn embedded_documentation_profile_shape_and_inheritance() {
     );
     assert_eq!(doc_build.checks.len(), 2);
     assert_eq!(doc_build.checks[0].check, "docs.links");
-    assert_eq!(doc_build.checks[1].check, "code.lint");
+    assert_eq!(doc_build.checks[1].check, "lint.lint");
     assert_eq!(
         doc_build.checks[1].with,
         json!({ "categories": ["arch", "docs"] })
@@ -461,7 +461,7 @@ fn embedded_documentation_profile_shape_and_inheritance() {
     assert!(doc_verify.command.is_none());
     assert_eq!(doc_verify.checks.len(), 2);
     assert_eq!(doc_verify.checks[0].check, "docs.links");
-    assert_eq!(doc_verify.checks[1].check, "code.lint");
+    assert_eq!(doc_verify.checks[1].check, "lint.lint");
 
     let doc_child = resolve_workflow_from_str_with_dirs(
         "version: 2\ninherit: documentation\n",
@@ -495,7 +495,7 @@ agents:
 gates:
   - id: synthesize
     agent: architect
-    checks: [docs.specs, docs.links, code.lint]
+    checks: [docs.specs, docs.links, lint.lint]
     context: [docs.workspace_config, paths.instructions, paths.adrs, docs.invariants]
     save: none
     pass: review
@@ -521,7 +521,7 @@ gates:
             .iter()
             .map(|c| c.check.as_str())
             .collect::<Vec<_>>(),
-        vec!["docs.specs", "docs.links", "code.lint"]
+        vec!["docs.specs", "docs.links", "lint.lint"]
     );
     assert_eq!(
         sp_synth.context,

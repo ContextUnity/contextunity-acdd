@@ -317,7 +317,7 @@ gates:
           agent: builder
           proof: command
           command: build_check
-          context: [code.edit_pulse]
+          context: [lint.edit_pulse]
 "#,
     );
     ws.write(
@@ -393,7 +393,7 @@ status: planned
         String::from_utf8_lossy(&start.stderr)
     );
 
-    // 2. Claim clean-task -> code.edit_pulse omitted with zero tokens when clean.
+    // 2. Claim clean-task -> lint.edit_pulse omitted with zero tokens when clean.
     let claim_clean = run_acdd(
         ws.root(),
         &[
@@ -413,13 +413,13 @@ status: planned
     let clean_val: Value = serde_json::from_slice(&claim_clean.stdout).expect("valid JSON");
     assert!(
         clean_val["Claim"]["context_lenses"]
-            .get("code.edit_pulse")
+            .get("lint.edit_pulse")
             .is_none(),
-        "expected code.edit_pulse omitted when clean, got: {}",
+        "expected lint.edit_pulse omitted when clean, got: {}",
         clean_val["Claim"]["context_lenses"]
     );
 
-    // 3. Claim owned-task -> code.edit_pulse surfaces memory_overlap via bridge_common.
+    // 3. Claim owned-task -> lint.edit_pulse surfaces memory_overlap via bridge_common.
     let claim_owned = run_acdd(
         ws.root(),
         &[
@@ -437,7 +437,7 @@ status: planned
         String::from_utf8_lossy(&claim_owned.stderr)
     );
     let owned_val: Value = serde_json::from_slice(&claim_owned.stdout).expect("valid JSON");
-    let pulse = &owned_val["Claim"]["context_lenses"]["code.edit_pulse"];
+    let pulse = &owned_val["Claim"]["context_lenses"]["lint.edit_pulse"];
     let items = pulse["items"]
         .as_array()
         .unwrap_or_else(|| panic!("expected edit_pulse items, got owned_val={owned_val}"));

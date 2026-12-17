@@ -921,7 +921,7 @@ fn mcp_verify_diff_xray_cochange_and_reuse_hint_parity() {
             ".acdd/workflows/xray.yaml",
             "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\n\
              commands:\n  ok: { command: \"true\" }\n\
-             gates:\n  - id: execute\n    proof: command\n    command: ok\n    checks: [{ check: code.lint, with: { categories: [duplicates] } }]\n",
+             gates:\n  - id: execute\n    proof: command\n    command: ok\n    checks: [{ check: lint.lint, with: { categories: [duplicates] } }]\n",
         ),
     ]);
     let xray_git = |args: &[&str]| {

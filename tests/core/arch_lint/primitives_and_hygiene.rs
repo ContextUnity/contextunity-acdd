@@ -1271,3 +1271,69 @@ doc_type: architecture
         "INV-BOUNDED-STRUCTURAL-COMPLEXITY must not be flagged as orphan: {items:?}"
     );
 }
+
+#[test]
+fn must_implement_external_symbols_cannot_bypass_target_languages_or_decorators() {
+    let ws = eight_primitive_fixture();
+    let conn = ws.open();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    // Each row narrows `to` so the external-symbol match must not satisfy the rule.
+    let rows = [
+        acdd_lint::ZoneSelector {
+            external_symbols: vec!["DomainTrait".to_owned()],
+            languages: vec!["python".to_owned()],
+            ..Default::default()
+        },
+        acdd_lint::ZoneSelector {
+            external_symbols: vec!["DomainTrait".to_owned()],
+            decorators: vec!["never_applied".to_owned()],
+            ..Default::default()
+        },
+    ];
+    for (i, to) in rows.into_iter().enumerate() {
+        let id = format!("INV-MUST-IMPL-EXT-{i}");
+        let mut arch = lint.clone();
+        arch.rules.push(acdd_lint::ArchRuleSpec {
+            id: id.clone(),
+            common: acdd_lint::CommonSettings {
+                invariant: Some(id.clone()),
+                severity: Some(LintSeverity::Error),
+                ..Default::default()
+            },
+            kind: acdd_lint::ArchRuleKind::MustImplement,
+            from: Some(acdd_lint::ZoneSelector {
+                paths: vec!["src/providers/**".to_owned()],
+                ..Default::default()
+            }),
+            to: Some(to),
+            owner_paths: Vec::new(),
+            entrypoints: Vec::new(),
+            edge_kinds: Vec::new(),
+            confidences: Vec::new(),
+            ast_pattern: None,
+            zones: Vec::new(),
+            depth: None,
+            include_tests: false,
+            message: None,
+            fix: None,
+            examples: None,
+        });
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+            .target(Some("src/providers/impls.rs"))
+            .categories(&[LintCategory::Arch])
+            .rule_ids(&[id])
+            .arch(&arch)
+            .run()
+            .unwrap();
+        assert!(
+            res["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|it| it["symbol"]
+                    .as_str()
+                    .is_some_and(|s| s.ends_with("GoodProvider"))),
+            "row {i}: external_symbols must not bypass languages/decorators: {res}"
+        );
+    }
+}

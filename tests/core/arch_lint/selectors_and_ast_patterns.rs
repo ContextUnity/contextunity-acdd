@@ -534,10 +534,21 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
         yaml.push_str(&format!("  - id: SEL-{i}\n    kind: forbid_dependency\n    include_tests: true\n    from: {{ paths: [\"src/**\", \"tests/**\"], {selector} }}\n    to: {{ symbols: [\"callee\", \"helper\"] }}\n    examples:\n      fail:\n        - path: {path}\n          code: |\n{}      pass:\n        - path: {path}\n          code: |\n{}", indent(fail), indent(pass)));
     }
     yaml.push_str("  - id: SEL-EXT\n    kind: forbid_dependency\n    from: { paths: [\"src/**\"], node_kinds: [method] }\n    to: { external_symbols: [\"std::fs\"] }\n    examples:\n      fail:\n        - path: src/io.rs\n          code: \"struct S;\\nimpl S { fn m(&self) { let _ = std::fs::read(\\\"a\\\"); } }\\n\"\n      pass:\n        - path: src/io.rs\n          code: \"fn f() { let _ = std::fs::read(\\\"a\\\"); }\\n\"\n");
-    // must_implement applies the whole target selector: an unresolved trait satisfies a name-only target, never one with details_keys.
+    // must_implement applies the whole target selector: an unresolved trait satisfies a name-only target (or one whose languages match the impl file), never one with details_keys or decorators.
     let unresolved_impl = "pub struct Candidate;\nimpl Needed for Candidate {}\n";
     for (id, target, side) in [
         ("MI-NAME", "symbols: [Needed]", "pass"),
+        ("MI-LANG", "symbols: [Needed], languages: [rust]", "pass"),
+        (
+            "MI-OTHER-LANG",
+            "symbols: [Needed], languages: [python]",
+            "fail",
+        ),
+        (
+            "MI-DECORATORS",
+            "symbols: [Needed], decorators: [derive]",
+            "fail",
+        ),
         (
             "MI-KEYS",
             "symbols: [Needed], details_keys: [async]",
@@ -570,12 +581,12 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     .unwrap();
     assert_eq!(
         eval["summary"]["fixtures_total"],
-        2 * rows.len() + 9,
+        2 * rows.len() + 12,
         "{eval:#}"
     );
     assert_eq!(
         eval["summary"]["fixtures_passed"],
-        2 * rows.len() + 9,
+        2 * rows.len() + 12,
         "{eval:#}"
     );
 }

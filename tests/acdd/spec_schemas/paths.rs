@@ -154,6 +154,16 @@ gates:
             "paths.adrs",
         ),
         (
+            "removed_code_lint_check",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    checks: [{ check: code.lint }]\n",
+            "lint.lint",
+        ),
+        (
+            "removed_code_edit_pulse_lens",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    context: [code.edit_pulse]\n",
+            "lint.edit_pulse",
+        ),
+        (
             "unknown_paths_context",
             "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    context: [paths.nope]\n",
             "paths.nope",

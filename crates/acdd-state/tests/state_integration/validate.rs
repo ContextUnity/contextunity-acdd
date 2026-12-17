@@ -34,18 +34,11 @@ fn full_providers() -> CompositeDomainProvider {
     let code = StubDomainProvider::new(
         "code",
         DomainCapabilities {
-            checks: vec![
-                CheckCapability {
-                    name: "seam".to_owned(),
-                    input_schema: SchemaDef::object(),
-                    observes_changed_paths: false,
-                },
-                CheckCapability {
-                    name: "lint".to_owned(),
-                    input_schema: SchemaDef::object(),
-                    observes_changed_paths: true,
-                },
-            ],
+            checks: vec![CheckCapability {
+                name: "seam".to_owned(),
+                input_schema: SchemaDef::object(),
+                observes_changed_paths: false,
+            }],
             context: vec![
                 ContextCapability {
                     name: "symbols".to_owned(),
@@ -62,6 +55,18 @@ fn full_providers() -> CompositeDomainProvider {
                 ContextCapability::simple("external_callers"),
                 ContextCapability::simple("review_signals"),
             ],
+            ..DomainCapabilities::default()
+        },
+    );
+    let lint = StubDomainProvider::new(
+        "lint",
+        DomainCapabilities {
+            checks: vec![CheckCapability {
+                name: "lint".to_owned(),
+                input_schema: SchemaDef::object(),
+                observes_changed_paths: true,
+            }],
+            context: vec![ContextCapability::simple("edit_pulse")],
             ..DomainCapabilities::default()
         },
     );
@@ -94,7 +99,7 @@ fn full_providers() -> CompositeDomainProvider {
         },
     );
     CompositeDomainProvider::with_module_flags(
-        vec![Arc::new(code), Arc::new(docs)],
+        vec![Arc::new(code), Arc::new(lint), Arc::new(docs)],
         BTreeMap::new(),
     )
     .unwrap()

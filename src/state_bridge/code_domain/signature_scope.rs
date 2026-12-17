@@ -1,7 +1,7 @@
 use super::super::common::{combine_file_hashes, open_code_db_readonly, resolve_worktree_config};
+use super::super::worktree_scope::{collect_scoped_worktree_files, index_generation};
 use super::common::{
-    collect_deleted_scoped_files, collect_scoped_worktree_files, contains_identifier,
-    effective_baseline_ref, CodeDomainProvider,
+    collect_deleted_scoped_files, contains_identifier, effective_baseline_ref, CodeDomainProvider,
 };
 use acdd_core::config::Adapter;
 use acdd_core::fs::checked_child;
@@ -36,7 +36,7 @@ impl CodeDomainProvider {
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
         let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
-        let index_gen = Self::index_generation(reader.as_ref());
+        let index_gen = index_generation(reader.as_ref());
         let adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
         let mut scoped_set: BTreeSet<String> =
