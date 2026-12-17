@@ -25,7 +25,7 @@ Before terminal `handoff`, run the repository's `run_tests` gate (`acdd verify r
 0. `cargo fmt --all -- --check && bash -o pipefail -c "git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --"` (run under `pipefail` so a failing `git ls-files` fails the check; the per-file `rustfmt` pass covers modules `cargo fmt` never visits, such as build-script `include!` targets, and matches the pre-commit hook)
 1. `cargo test --test commitment_integrity`
 2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-3. `cargo test -p acdd-core --lib && cargo test -p acdd-spec --lib && cargo test -p acdd-state --lib` (and `cargo test --workspace --lib` covering all 4 library crates `acdd-core`, `acdd-spec`, `acdd-index`, `acdd-state`, and root `--lib`)
+3. `cargo test -p acdd-core --lib && cargo test -p acdd-spec --lib && cargo test -p acdd-state --lib` (and `cargo test --workspace --lib` covering all 5 library crates `acdd-core`, `acdd-lint`, `acdd-spec`, `acdd-index`, `acdd-state`, and root `--lib`)
 4. `cargo test --workspace --all-targets`
 5. `cargo run -- docs check && cargo run -- validate`
 6. `./scripts/test-macos-ssh.sh` (non-interactive remote macOS SSH verification on `ACDD_MACOS_SSH_HOST`, default `maxos`, syncing current `HEAD` + working tree into an isolated remote directory and running Clippy, `--workspace --all-targets`, and tempdir leak checks; supports `--scope <path> [--filter <pattern>] [--exact] [--no-clippy]` and `--target "<cargo_args>"` for fast targeted macOS test runs)
