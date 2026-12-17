@@ -136,6 +136,7 @@ fn coverage_owner_attribution() {
         &conn,
         &reader::OverviewOptions {
             aspects: Some(&["languages".into()]),
+            lint: None,
             page: &options,
         },
     )
@@ -230,6 +231,7 @@ fn coverage_owner_attribution() {
             conn,
             &reader::OverviewOptions {
                 aspects: Some(&["languages".into()]),
+                lint: None,
                 page: &options,
             },
         )

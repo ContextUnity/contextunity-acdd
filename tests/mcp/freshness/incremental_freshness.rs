@@ -473,6 +473,7 @@ fn assert_cold_rebuild_reader_coordination(active: bool) {
             )
             .unwrap();
             let opts = acdd_index::db::traversal::GraphQueryOptions {
+                lint: None,
                 depth: 1,
                 direction: acdd_index::db::traversal::ImpactDirection::Inbound,
                 coverage: acdd_core::response::CoverageOptions::default(),

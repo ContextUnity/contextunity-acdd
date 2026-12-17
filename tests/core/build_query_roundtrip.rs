@@ -49,6 +49,7 @@ See `ServiceClient`.
         &conn,
         &reader::OverviewOptions {
             aspects: None,
+            lint: None,
             page: &page,
         },
     )

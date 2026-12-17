@@ -351,6 +351,7 @@ fn workspace_coverage_keeps_published_scope_identity_across_restart_and_rebuild(
         &connection,
         &reader::OverviewOptions {
             aspects: None,
+            lint: None,
             page: &page,
         },
     )

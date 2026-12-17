@@ -85,6 +85,7 @@ linked_workspaces:
         .read(|conn| {
             let ov = conn.overview_with_options(&reader::OverviewOptions {
                 aspects: None,
+                lint: None,
                 page: &page(100),
             })?;
             Ok(ov)
@@ -188,6 +189,7 @@ linked_workspaces:
         .read(|conn| {
             let ov = conn.overview_with_options(&reader::OverviewOptions {
                 aspects: None,
+                lint: None,
                 page: &page(100),
             })?;
             Ok(ov)
@@ -307,6 +309,7 @@ linked_workspaces:
     let res = server.read(|conn| {
         let ov = conn.overview_with_options(&reader::OverviewOptions {
             aspects: None,
+            lint: None,
             page: &page(100),
         })?;
         Ok(ov)
@@ -373,6 +376,10 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
         ".acdd/lint/rules.yaml",
         "zones:\n  caller_zone: [\"**/caller.py\"]\n  callee_zone: [\"**/callee.py\"]\nrules:\n  - id: FORBID-CALLER-CALLEE\n    severity: warn\n    kind: forbid_dependency\n    from: { zones: [\"caller_zone\"] }\n    to: { zones: [\"callee_zone\"] }\n",
     );
+    // Hosts pass the live lint configuration; the code map no longer persists it.
+    let lint = acdd_core::config::load_adapter(ws_main.root(), None)
+        .unwrap()
+        .architecture;
 
     let write_cfg = |default_lint: Option<bool>, opt_in_lint: bool| {
         let default_line = match default_lint {
@@ -416,7 +423,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     categories: Some(LintCategory::ALL),
                     rule_ids: None,
                     minimum_severity: Some(LintSeverity::Warn),
-                    architecture: None,
+                    architecture: Some(&lint),
                     workspace_root: Some(ws_main.root()),
                     page: &page_100,
                 },
@@ -429,7 +436,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     categories: Some(LintCategory::ALL),
                     rule_ids: None,
                     minimum_severity: Some(LintSeverity::Warn),
-                    architecture: None,
+                    architecture: Some(&lint),
                     workspace_root: Some(ws_main.root()),
                     page: &page_100,
                 },
@@ -442,7 +449,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     categories: Some(LintCategory::ALL),
                     rule_ids: None,
                     minimum_severity: Some(LintSeverity::Warn),
-                    architecture: None,
+                    architecture: Some(&lint),
                     workspace_root: Some(ws_main.root()),
                     page: &page_100,
                 },
@@ -455,7 +462,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     categories: Some(LintCategory::ALL),
                     rule_ids: None,
                     minimum_severity: Some(LintSeverity::Warn),
-                    architecture: None,
+                    architecture: Some(&lint),
                     workspace_root: Some(ws_main.root()),
                     page: &page_100,
                 },
@@ -468,7 +475,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     categories: Some(LintCategory::ALL),
                     rule_ids: None,
                     minimum_severity: Some(LintSeverity::Warn),
-                    architecture: None,
+                    architecture: Some(&lint),
                     workspace_root: Some(ws_main.root()),
                     page: &page_100,
                 },
@@ -498,7 +505,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                 false,
                 false,
             )?;
-            let enforced = conn.enforced_invariant_ids(&[])?;
+            let enforced = conn.enforced_invariant_ids(&lint)?;
             Ok(json!({
                 "all_lint": all_lint,
                 "targeted_default_file_total": targeted_default_file["total"],
@@ -594,7 +601,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     categories: Some(LintCategory::ALL),
                     rule_ids: None,
                     minimum_severity: Some(LintSeverity::Warn),
-                    architecture: None,
+                    architecture: Some(&lint),
                     workspace_root: Some(ws_main.root()),
                     page: &page_100,
                 },

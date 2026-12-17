@@ -1,4 +1,5 @@
 use crate::db::reader::types as reader_types;
+use acdd_core::lint::ArchitectureConfig;
 use acdd_core::response::{CoverageOptions, QueryOptions, SourceOptions, SymbolClassification};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,18 @@ impl FromStr for SearchScope {
             other => bail!("unsupported search scope '{other}'; expected one of: all, code, docs, rules, config"),
         }
     }
+}
+
+/// Federated search selection: scope, output toggles, and the caller's lint configuration for rule/config buckets.
+pub struct FederatedSearch<'a> {
+    /// Search buckets to populate.
+    pub scope: SearchScope,
+    /// Whether code hits carry bounded source previews.
+    pub include_preview: bool,
+    /// Whether code hits carry live-edit pulse evidence.
+    pub include_pulse: bool,
+    /// Caller lint configuration; absent means governance-free rule/config buckets.
+    pub lint: Option<&'a ArchitectureConfig>,
 }
 
 /// Filters and paging for a symbol search.

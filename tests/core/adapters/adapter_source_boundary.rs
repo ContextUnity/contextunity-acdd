@@ -24,6 +24,7 @@ fn response_only_default_config_is_outside_source_inventory() {
     )
     .unwrap();
     let opts = acdd_index::db::traversal::GraphQueryOptions {
+        lint: None,
         depth: 1,
         direction: acdd_index::db::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),

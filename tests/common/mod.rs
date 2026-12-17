@@ -177,6 +177,7 @@ pub fn analyze_summary(
             root: None,
             base: None,
             policy: None,
+            lint: None,
         },
     )
 }

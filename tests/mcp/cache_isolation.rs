@@ -42,6 +42,7 @@ fn shared_server_constructor_keeps_cold_admission_in_the_workspace_cache() {
     )
     .unwrap();
     let opts = acdd_index::db::traversal::GraphQueryOptions {
+        lint: None,
         depth: 1,
         direction: acdd_index::db::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),

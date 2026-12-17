@@ -13,7 +13,9 @@ use crate::db::{
     paging::QueryBudget, reader::diagnostics::analyze_summary_paged,
     traversal::change_impact::diff_impact_with_options,
 };
-use acdd_core::{path_policy::WorkspacePathPolicy, response::QueryOptions};
+use acdd_core::{
+    lint::ArchitectureConfig, path_policy::WorkspacePathPolicy, response::QueryOptions,
+};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -96,6 +98,8 @@ pub struct AnalyzeRequest<'a> {
     pub root: Option<&'a Path>,
     pub base: Option<&'a str>,
     pub policy: Option<&'a WorkspacePathPolicy>,
+    /// Caller lint configuration for file-domain analysis; absent means no zone governance.
+    pub lint: Option<&'a ArchitectureConfig>,
 }
 
 /// Dispatches any read-only code-map analysis mode over already-indexed SQLite facts.
@@ -133,7 +137,7 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
             )
         }
         AnalyzeMode::FileDomains => {
-            file_domains::analyze_file_domains(conn, req.target, req.page, &budget)
+            file_domains::analyze_file_domains(conn, req.target, req.page, &budget, req.lint)
         }
     }?;
     budget.check()?;

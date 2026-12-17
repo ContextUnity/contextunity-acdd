@@ -6,6 +6,7 @@ use crate::db::reader::{
 };
 use acdd_core::config::Adapter;
 use acdd_core::contracts::model::ReadMode;
+use acdd_core::lint::ArchitectureConfig;
 use acdd_core::response::{QueryOptions, SourceOptions};
 use rusqlite::{params, Connection, Row};
 use serde_json::Value;
@@ -60,18 +61,27 @@ fn load_doc_hint_map(
 impl PreloadedReadData {
     pub(crate) fn load(
         reader: &CodeMapReader,
+        // Caller lint configuration; `Some` exactly when the code subsystem is enabled.
+        codemap_lint: Option<&ArchitectureConfig>,
         paths: &[String],
         snippet_ids: &[String],
         protected: &[String],
         mode: ReadMode,
-        codemap_enabled: bool,
         include_docs_hints: bool,
     ) -> Self {
         let conn = reader.conn();
+        let codemap_enabled = codemap_lint.is_some();
         let mut data = Self {
-            gov: codemap_enabled
-                .then(|| preload_governance(conn, paths, protected, mode == ReadMode::Outline).ok())
-                .flatten(),
+            gov: codemap_lint.and_then(|lint| {
+                preload_governance(
+                    conn,
+                    Some(lint),
+                    paths,
+                    protected,
+                    mode == ReadMode::Outline,
+                )
+                .ok()
+            }),
             edge_stats: BTreeMap::new(),
             id_edge_stats: BTreeMap::new(),
             id_siblings: BTreeMap::new(),

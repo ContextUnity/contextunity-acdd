@@ -374,11 +374,11 @@ pub fn acdd_read_tool_with_digest(
             conn.map(|c| {
                 shields::PreloadedReadData::load(
                     c,
+                    cm.then_some(&adapter.architecture),
                     &targets.gov_paths,
                     &targets.snippet_ids,
                     protected,
                     mode,
-                    cm,
                     dh,
                 )
             })

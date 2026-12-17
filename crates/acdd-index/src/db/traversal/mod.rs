@@ -56,6 +56,7 @@ pub fn query_with_path_options(
             conn,
             &reader::OverviewOptions {
                 aspects: None,
+                lint: request.lint,
                 page: options,
             },
         ),
@@ -260,6 +261,7 @@ mod traversal_seam_tests {
                 Some("contextunity/commerce/ingestion"),
                 None,
                 &GraphQueryOptions {
+                    lint: None,
                     depth: 1,
                     direction: ImpactDirection::Inbound,
                     coverage: CoverageOptions::default(),
@@ -323,6 +325,7 @@ mod traversal_seam_tests {
                     Some("contextunity/commerce/ingestion"),
                     None,
                     &GraphQueryOptions {
+                        lint: None,
                         depth: 1,
                         direction: ImpactDirection::Inbound,
                         coverage: CoverageOptions::default(),

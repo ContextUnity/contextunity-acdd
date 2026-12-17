@@ -342,7 +342,7 @@ impl DocsDomainProvider {
             open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
         {
             enforced_ids = reader
-                .enforced_invariant_ids(&worktree_adapter.architecture.rules)
+                .enforced_invariant_ids(&worktree_adapter.architecture)
                 .unwrap_or_default();
             if !req.admitted_scope.is_empty() {
                 collect_scoped_db_invariants(

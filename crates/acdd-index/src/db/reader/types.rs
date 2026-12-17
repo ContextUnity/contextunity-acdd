@@ -259,6 +259,8 @@ impl std::error::Error for IndexRebuildRequired {}
 pub struct OverviewOptions<'a> {
     /// Optional set of requested overview sections.
     pub aspects: Option<&'a [String]>,
+    /// Caller lint configuration for zone/rule governance; absent means governance-free output.
+    pub lint: Option<&'a acdd_core::lint::ArchitectureConfig>,
     /// Bounded page and generation contract.
     pub page: &'a acdd_core::response::QueryOptions,
 }

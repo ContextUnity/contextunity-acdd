@@ -113,6 +113,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         Some("contextunity/commerce/ingestion"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -215,6 +216,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
                 Some("contextunity/commerce/ingestion"),
                 None,
                 &traversal::GraphQueryOptions {
+                    lint: None,
                     depth: 1,
                     direction: traversal::ImpactDirection::Inbound,
                     coverage: CoverageOptions::default(),
@@ -255,6 +257,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
             Some("contextunity/commerce/ingestion"),
             None,
             &traversal::GraphQueryOptions {
+                lint: None,
                 depth: 1,
                 direction: traversal::ImpactDirection::Inbound,
                 coverage: CoverageOptions::default(),
@@ -276,6 +279,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         &conn,
         &reader::OverviewOptions {
             aspects: Some(&aspects),
+            lint: None,
             page: &options(100),
         },
     )
@@ -353,6 +357,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
             &conn,
             &reader::OverviewOptions {
                 aspects: Some(&aspects),
+                lint: None,
                 page: &options(100)
             }
         )
@@ -375,6 +380,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
                 &conn,
                 &reader::OverviewOptions {
                     aspects: Some(&aspects),
+                    lint: None,
                     page: &page,
                 },
             )
@@ -406,6 +412,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         &conn,
         &reader::OverviewOptions {
             aspects: Some(&aspects),
+            lint: None,
             page: &stale
         }
     )
@@ -416,6 +423,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         Some("contextunity/commerce/ingestion"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -444,6 +452,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
             Some(selector),
             None,
             &traversal::GraphQueryOptions {
+                lint: None,
                 depth: 1,
                 direction: traversal::ImpactDirection::Inbound,
                 coverage: CoverageOptions::default(),
@@ -460,6 +469,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         Some(file),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -529,6 +539,7 @@ fn duplicate_directory_suffix_requires_full_path_and_unknown_path_suggests_index
         Some("contextunity/commerce/ingestion"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -552,6 +563,7 @@ fn duplicate_directory_suffix_requires_full_path_and_unknown_path_suggests_index
         Some("extensions/commerce/src/contextunity/commerce/ingestion"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -566,6 +578,7 @@ fn duplicate_directory_suffix_requires_full_path_and_unknown_path_suggests_index
         Some("contextunity/commerce/ingest"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -595,6 +608,7 @@ fn large_directory_is_paged_without_graph_expansion() {
         Some("pkg/large"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 16,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -619,6 +633,7 @@ fn large_directory_is_paged_without_graph_expansion() {
         Some("pkg/large"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -644,6 +659,7 @@ fn large_directory_is_paged_without_graph_expansion() {
             Some(selector),
             None,
             &traversal::GraphQueryOptions {
+                lint: None,
                 depth: 2,
                 direction: traversal::ImpactDirection::Inbound,
                 coverage: CoverageOptions::default(),
@@ -659,6 +675,7 @@ fn large_directory_is_paged_without_graph_expansion() {
         Some("component:pkg"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),
@@ -677,6 +694,7 @@ fn large_directory_is_paged_without_graph_expansion() {
         Some("pkg/large"),
         None,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: traversal::ImpactDirection::Inbound,
             coverage: CoverageOptions::default(),

@@ -44,7 +44,7 @@ pub(super) fn resolve_live_rules(
         let loaded = super::super::catalog::rules::enabled_config_rules(&cfg);
         return Ok((cfg, loaded));
     };
-    let cfg = resolve_architecture(c, explicit)?.into_owned();
+    let cfg = resolve_architecture(explicit).into_owned();
     let loaded = load_all_rules(c, &cfg)?;
     Ok((cfg, loaded.rules))
 }

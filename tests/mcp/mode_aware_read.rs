@@ -2,17 +2,43 @@
 //! batched enclosing_symbol lookup, batched inbound_callers, and federated search.
 
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
+use acdd_core::{config::load_adapter, lint::ArchitectureConfig};
 use acdd_index::db::{
     reader::{
         self, batch_enclosing_ranges, overview_for_path, overview_with_options, preload_governance,
         OverviewOptions,
     },
     symbols::{
-        search_federated, search_results_with_navigation, search_with_options, SearchOptions,
+        search_results_with_navigation, search_with_options, FederatedSearch, SearchOptions,
         SearchScope,
     },
 };
-use serde_json::json;
+use serde_json::{json, Value};
+
+/// Lint configuration the host resolves live from the seeded workspace files.
+fn seeded_lint(root: &std::path::Path) -> ArchitectureConfig {
+    load_adapter(root, None).unwrap().architecture
+}
+
+/// Federated search with the seeded workspace lint configuration supplied by the caller.
+fn search_federated(
+    conn: &rusqlite::Connection,
+    root: &std::path::Path,
+    pattern: &str,
+    scope: SearchScope,
+    options: &SearchOptions<'_>,
+    include_preview: bool,
+    include_pulse: bool,
+) -> anyhow::Result<Value> {
+    let lint = seeded_lint(root);
+    let federated = FederatedSearch {
+        scope,
+        include_preview,
+        include_pulse,
+        lint: Some(&lint),
+    };
+    acdd_index::db::symbols::search_federated(conn, root, pattern, options, &federated)
+}
 
 fn page_at(limit: usize, offset: usize, generation: Option<&str>) -> QueryOptions {
     QueryOptions::resolve(
@@ -173,11 +199,13 @@ where
 fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     let ws = seeded_workspace();
     let conn = reader::open(&ws.root().join(".acdd/code-map.sqlite"), ws.root()).unwrap();
+    let lint = seeded_lint(ws.root());
 
     let protected_paths = vec!["Cargo.toml".to_string()];
     let (gov_stmts, preloaded) = count_executed_stmts(&conn, || {
         preload_governance(
             &conn,
+            Some(&lint),
             &[
                 "src/core/lib.rs".to_string(),
                 "src/core/excluded.rs".to_string(),
@@ -275,7 +303,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
 
     // Overview for directory prefix evaluates real indexed files (nested .py + .rs).
     let opts = page_at(10, 0, None);
-    let path_ov = overview_for_path(&conn, "src/core", &opts).unwrap();
+    let path_ov = overview_for_path(&conn, "src/core", &opts, Some(&lint)).unwrap();
     assert_eq!(
         path_ov["lint_zones"],
         serde_json::json!(["core_zone", "py_zone"])
@@ -290,6 +318,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         &conn,
         &OverviewOptions {
             aspects: Some(&aspects),
+            lint: Some(&lint),
             page: &opts,
         },
     )
@@ -311,7 +340,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     );
 
     // Empty directory scope returns empty zones and active_rules (no synthetic probe).
-    let empty_ov = overview_for_path(&conn, "src/missing", &opts).unwrap();
+    let empty_ov = overview_for_path(&conn, "src/missing", &opts, Some(&lint)).unwrap();
     assert_eq!(empty_ov["lint_zones"], serde_json::json!([]));
     assert_eq!(empty_ov["active_rules"], serde_json::json!([]));
 
@@ -356,7 +385,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     assert!(!enclosed.contains_key(&(99, 99)));
 
     // Live reader footer for nested spanning range (lines 2..=5) suggests core_outer.
-    let adapter = acdd_core::config::Adapter::default();
+    let adapter = load_adapter(ws.root(), None).unwrap();
     let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let source_opts = acdd_core::response::SourceOptions::resolve(
         &ResponsePolicy::default(),

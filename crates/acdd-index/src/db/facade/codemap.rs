@@ -15,12 +15,12 @@ use crate::db::reader::{
     self, governing_invariants_for_scope, DocSearchOptions, OverviewOptions, SymbolSelector,
 };
 use crate::db::symbols::{
-    self, InspectOptions, SearchOptions, SearchScope, SearchSignatureHit, SymbolExplainOptions,
+    self, FederatedSearch, InspectOptions, SearchOptions, SearchSignatureHit, SymbolExplainOptions,
 };
 use crate::db::traversal::{self, DbSeamEdge, GraphQueryOptions, SeamIndex, TraversalOptions};
 use crate::models::FileEntry;
 use acdd_core::config::Adapter;
-use acdd_core::lint::ArchRuleSpec;
+use acdd_core::lint::ArchitectureConfig;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::response::QueryOptions;
@@ -484,12 +484,12 @@ impl CodeMapReader {
         Ok(rows.flatten().collect())
     }
 
-    /// Collect invariant IDs referenced by active architecture rules.
+    /// Collect invariant IDs enforced by the caller's whole resolved lint configuration.
     pub fn enforced_invariant_ids(
         &self,
-        rules: &[ArchRuleSpec],
+        lint: &ArchitectureConfig,
     ) -> Result<BTreeSet<String>, IndexError> {
-        enforced_invariant_ids(self.conn(), rules).map_err(IndexError::from_anyhow)
+        enforced_invariant_ids(self.conn(), lint).map_err(IndexError::from_anyhow)
     }
 
     /// Resolve governing invariants for `scope`.
@@ -588,8 +588,9 @@ impl CodeMapReader {
         &self,
         scoped: &str,
         page: &QueryOptions,
+        lint: Option<&ArchitectureConfig>,
     ) -> Result<Value, IndexError> {
-        reader::overview_for_path(self.conn(), scoped, page).map_err(IndexError::from_anyhow)
+        reader::overview_for_path(self.conn(), scoped, page, lint).map_err(IndexError::from_anyhow)
     }
     /// Query workspace overview metrics with aspect filtering.
     pub fn overview_with_options(&self, opts: &OverviewOptions<'_>) -> Result<Value, IndexError> {
@@ -642,21 +643,11 @@ impl CodeMapReader {
         &self,
         root: &Path,
         query: &str,
-        scope: SearchScope,
         opts: &SearchOptions<'_>,
-        include_preview: bool,
-        include_pulse: bool,
+        federated: &FederatedSearch<'_>,
     ) -> Result<Value, IndexError> {
-        symbols::search_federated(
-            self.conn(),
-            root,
-            query,
-            scope,
-            opts,
-            include_preview,
-            include_pulse,
-        )
-        .map_err(IndexError::from_anyhow)
+        symbols::search_federated(self.conn(), root, query, opts, federated)
+            .map_err(IndexError::from_anyhow)
     }
     /// Symbol search with navigation metadata.
     pub fn search_results_with_navigation(

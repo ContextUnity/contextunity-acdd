@@ -167,6 +167,7 @@ fn untested_sql_counts_only_calls_and_inheritance_cycles_terminate() {
     )
     .unwrap();
     let query_options = traversal::GraphQueryOptions {
+        lint: None,
         depth: 1,
         direction: traversal::ImpactDirection::Inbound,
         coverage: Default::default(),

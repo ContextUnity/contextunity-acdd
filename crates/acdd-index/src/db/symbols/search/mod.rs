@@ -5,7 +5,7 @@ mod query;
 use crate::db::lint::{load_validated_architecture_and_rules, ValidatedArchitectureRules};
 use crate::db::reader::docs::search_docs_with_literal_path;
 use crate::db::reader::types::DocSearchOptions;
-use crate::db::symbols::types::{SearchOptions, SearchScope};
+use crate::db::symbols::types::{FederatedSearch, SearchOptions, SearchScope};
 use crate::models::details::NodeDetailKey;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
@@ -47,11 +47,15 @@ pub fn search_federated(
     conn: &Connection,
     root: &Path,
     pattern: &str,
-    scope: SearchScope,
     options: &SearchOptions<'_>,
-    include_preview: bool,
-    include_pulse: bool,
+    federated: &FederatedSearch<'_>,
 ) -> Result<Value> {
+    let FederatedSearch {
+        scope,
+        include_preview,
+        include_pulse,
+        lint,
+    } = *federated;
     let generation = crate::db::paging::generation(conn, options.page)?;
     let needle = pattern.trim().to_ascii_lowercase();
     let path_filter_owned = query::normalize_search_path(options.path)?;
@@ -97,7 +101,7 @@ pub fn search_federated(
         scope,
         SearchScope::Rules | SearchScope::Config | SearchScope::All
     )
-    .then(|| load_validated_architecture_and_rules(conn))
+    .then(|| load_validated_architecture_and_rules(conn, lint))
     .transpose()?;
     let scoped = match (&validated, path_filter) {
         (Some(v), Some(prefix)) => {
