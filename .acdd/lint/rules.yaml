@@ -939,3 +939,125 @@ rules:
             pub fn allowed(p: *const u8) -> u8 {
                 unsafe { *p }
             }
+
+  - id: TEST-NO-STATIC-TEMP-WORKSPACE
+    invariant: INV-TEST-ZERO-LEAK-TEARDOWN
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["tests/**", "crates/*/tests/**"]
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "static $N: OnceLock<Workspace> = $E;"
+        - "static $N: std::sync::OnceLock<Workspace> = $E;"
+        - "static $N: LazyLock<Workspace> = $E;"
+        - "static $N: std::sync::LazyLock<Workspace> = $E;"
+        - "static $N: OnceLock<TempDir> = $E;"
+        - "static $N: std::sync::OnceLock<TempDir> = $E;"
+        - "static $N: LazyLock<TempDir> = $E;"
+        - "static $N: std::sync::LazyLock<TempDir> = $E;"
+        - "static $N: OnceLock<ScopedTempDir> = $E;"
+        - "static $N: std::sync::OnceLock<ScopedTempDir> = $E;"
+        - "static $N: LazyLock<ScopedTempDir> = $E;"
+        - "static $N: std::sync::LazyLock<ScopedTempDir> = $E;"
+    message: "Tests must not park Workspace/TempDir/ScopedTempDir in OnceLock/LazyLock statics: statics are never dropped and /tmp/contextunity-test-* leaks"
+    fix: "Share a OnceLock<WorkspaceSnapshot>/PersistedSnapshot and materialize per-test workspaces that drop at end of scope."
+    examples:
+      fail:
+        - path: "tests/sample.rs"
+          code: |
+            static SHARED: std::sync::OnceLock<Workspace> = std::sync::OnceLock::new();
+      pass:
+        - path: "tests/sample.rs"
+          code: |
+            static SHARED: OnceLock<WorkspaceSnapshot> = OnceLock::new();
+        - name: unrelated_manually_drop_and_atexit
+          path: "tests/sample.rs"
+          code: |
+            fn fine() {
+                let _v = std::mem::ManuallyDrop::new(42_u32);
+                unsafe { libc::atexit(cleanup) };
+            }
+      skip:
+        - path: "src/sample.rs"
+          code: |
+            static SHARED: OnceLock<Workspace> = OnceLock::new();
+
+  - id: TEST-NO-PROCESS-GLOBAL-ENV-MUTATION
+    invariant: INV-TEST-ZERO-LEAK-TEARDOWN
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["tests/**", "crates/*/tests/**"]
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "std::env::set_current_dir($DIR)"
+        - "std::env::set_var($K, $V)"
+        - "std::env::remove_var($K)"
+    message: "Tests run in parallel; never mutate process-global cwd or environment"
+    fix: "Pass the path or env value explicitly (Command::current_dir/env, harness parameters) instead of mutating the process."
+    examples:
+      fail:
+        - path: "tests/sample.rs"
+          code: |
+            fn bad() {
+                std::env::set_var("KEY", "1");
+            }
+        - name: cwd
+          path: "tests/sample.rs"
+          code: |
+            fn bad() {
+                std::env::set_current_dir("/").unwrap();
+            }
+      pass:
+        - path: "tests/sample.rs"
+          code: |
+            fn good() -> Option<String> { std::env::var("KEY").ok() }
+      skip:
+        - path: "src/sample.rs"
+          code: |
+            fn prod() {
+                std::env::remove_var("KEY");
+            }
+
+  - id: TEST-ISOLATED-EXTRACTION-CACHE
+    invariant: INV-TEST-ZERO-LEAK-TEARDOWN
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["tests/**", "crates/*/tests/**"]
+      exclude_paths: ["tests/common/**"]
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "pipeline::build($A, $B, $C)"
+        - "acdd_index::pipeline::build($A, $B, $C)"
+    message: "pipeline::build(root, output, adapter_path) always writes to the shared default extraction cache; tests must use an isolated cache"
+    fix: "Use pipeline::build_with_cache_dir(.., &isolated_cache_dir) (see tests/common/workspace.rs)."
+    examples:
+      fail:
+        - path: "tests/sample.rs"
+          code: |
+            fn bad() {
+                pipeline::build(&ws, &opts, None).unwrap();
+            }
+        - name: some_adapter_path
+          path: "tests/sample.rs"
+          code: |
+            fn bad() {
+                acdd_index::pipeline::build(&ws, &opts, Some(adapter)).unwrap();
+            }
+      pass:
+        - path: "tests/sample.rs"
+          code: |
+            fn good() {
+                pipeline::build_with_cache_dir(&ws, &opts, &isolated_cache_dir).unwrap();
+            }
+      skip:
+        - path: "tests/common/mod.rs"
+          code: |
+            fn shared() {
+                pipeline::build(&ws, &opts, None).unwrap();
+            }

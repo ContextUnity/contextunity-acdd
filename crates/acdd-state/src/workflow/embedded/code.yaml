@@ -235,11 +235,12 @@ guidance:
       - "Audit canonical owners (`INV-SINGLE-OWNER`), crate/module layer boundaries, and ADRs/invariants first; map every `AC-*` in `ac_mapping` and `cited_invariants` at the architectural seam level without pseudocode, CLI flags, raw SQL, or code recipes."
       - "Decompose vertically by hidden knowledge (narrow interface, weigh two designs in `blackboard_decision_id`), keeping seams consistent, same-wave `scope:` disjoint, `protected_paths` excluded, and realistic `max_net_loc`. Split multi-crate or >15-20-file work into parallel same-wave tasks or explicit disjoint-scope `subtasks`."
       - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns` per `contract-planning`) and include every affected consumer in some task's `scope:`."
+      - "For refactor/optimization/consolidation tasks record a quantified measurable baseline and target (counts, LOC, duplicates, lint totals), never a vague qualitative goal."
   milestone.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
     criteria:
       - "Audit canonical-owner reuse (`INV-SINGLE-OWNER`), layer boundaries, 1:1 `AC-*` coverage, DAG/seams, disjoint same-wave `scope:`, `protected_paths`, vertical slices, realistic `max_net_loc`, and `blackboard_decision_id` — never demand pseudocode or code recipes."
-      - "Run independent census/edge-case verification per `contract-planning` and record `spec_audit` in `proofs.blueprint_review`: reject missing affected `scope:`, generic slices, or specs encoding mechanisms or wall-clock assertions."
+      - "Run independent census/edge-case verification per `contract-planning` and record `spec_audit` in `proofs.blueprint_review`: reject missing affected `scope:`, generic slices, or specs encoding mechanisms or wall-clock assertions. Audit the whole goal across the full scope: reject refactor/optimization slices lacking a quantified baseline and target, and cosmetic or partial plans that leave part of the stated goal unmet."
   task.code:
     description: "TASK BUILD & SEAM PROOF"
     criteria:
@@ -257,6 +258,7 @@ guidance:
     criteria:
       - "Gate 0 (before edge cases): the change must reuse canonical owners (`INV-SINGLE-OWNER`), including semantic equivalents outside the task scope; reject a parallel parser/resolver/walker/heuristic outright instead of patching it."
       - "Verify every `AC` 1:1, each slice `consumers` entry updated, each `edge_cases` entry handled and tested, `reference_patterns` followed, net LOC within the numeric budget, and `duplicates`/`dead_tails`/`phantom_tested`/`dangling_calls`; report missed cases or consumers as `blueprint_gap` findings."
+      - "WHOLE-TASK AUDIT: verify the entire stated goal and every AC are satisfied across the full admitted scope (not only the diff lines), re-measuring any quantified baseline/target; reject cosmetic or partial workarounds and report remaining gaps in the same round."
       - "Reject weakened assertions, foreign `scope:` writes, test-only branches, N+1 loops, `>= 5`-line clones, single-use micro-helpers, review-fix test bloat/sleeps, and disk/subprocess tests for pure logic."
       - "Route localized bugs, AC gaps, and test bloat as `kind: defect` (`fail.defect: build`); reserve `kind: architectural_drift` (`rearchitect`) strictly for blueprint/design violations."
   task.rearchitect:
