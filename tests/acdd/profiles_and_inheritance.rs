@@ -357,3 +357,60 @@ fn command_pattern_specificity_and_test_filter_quoting_matrix() {
     let no_filter = render_command_with_test_filter(&detailed.command, None, None).unwrap();
     assert_eq!(no_filter.trim(), "echo");
 }
+
+#[test]
+fn validate_config_is_routed_through_the_code_provider() {
+    let ws = Workspace::with_files(&[
+        (
+            "acdd.yaml",
+            "modules:\n  code: true\n  docs: true\n  state: false\n",
+        ),
+        ("src/lib.rs", "pub fn f() {}\n"),
+    ]);
+    // One lint file at a time: the adapter loads every file under `lint_dirs`.
+    let bad = "rules:\n  - id: 1\n";
+    for (path, content, valid, code) in [
+        (".acdd/lint/good.yaml", "rules: []\n", true, "LINT_VALID"),
+        (
+            ".acdd/lint/bad.yaml",
+            bad,
+            false,
+            "ACDD_WORKFLOW_SCHEMA_INVALID",
+        ),
+    ] {
+        ws.write(path, content);
+        let out = crate::common::cli::run_cli_json(&ws, &["validate", path]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            report["valid"],
+            serde_json::json!(valid),
+            "{path}: {report}"
+        );
+        assert_eq!(out.status.success(), valid, "{path}: {report}");
+        let diag = &report["diagnostics"][0];
+        assert_eq!(diag["path"], path, "{report}");
+        assert_eq!(diag["code"], code, "{report}");
+        std::fs::remove_file(ws.path(path)).unwrap();
+    }
+
+    // Workspace scope: provider counts plus the unmatched-selector warning, counted once.
+    ws.write(
+        ".acdd/lint/rules.yaml",
+        "rules:\n  - id: TEST-UNMATCHED\n    kind: forbid_dependency\n    from: { paths: [\"missing/**\"] }\n    to: { external_symbols: [std::env] }\n",
+    );
+    ws.build();
+    let out = crate::common::cli::run_cli_json(&ws, &["validate"]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["summary"]["warnings"], 1, "{report}");
+    let warnings = report["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{report}");
+    assert_eq!(warnings[0]["code"], "UNMATCHED_RULE_SELECTOR", "{report}");
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "LINT_CONFIG_VALID"),
+        "{report}"
+    );
+}

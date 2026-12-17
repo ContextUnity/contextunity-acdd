@@ -15,13 +15,11 @@ use crate::workflow::{
     resolve_workflow_from_str_with_dirs, resolve_workflow_ref_with_dirs, validate_workflow,
     ResolvedWorkflow, WorkflowValidationOptions,
 };
-use acdd_core::config::{
-    validate_external_spec_yaml, validate_lint_file_yaml, Adapter, ACDD_CONFIG_FILE, ACDD_DIR,
-};
+use acdd_core::config::{validate_external_spec_yaml, Adapter, ACDD_CONFIG_FILE, ACDD_DIR};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::path_policy::{is_valid_scope_glob, scopes_overlap};
-use acdd_core::ports::CompositeDomainProvider;
+use acdd_core::ports::{is_rel_under_dirs, CompositeDomainProvider, ConfigScope, ConfigValidation};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::discovery::{match_spec_collection, read_confined_utf8};
 use acdd_spec::overlay::{NoopRuntimeOverlay, SpecRuntimeOverlay};
@@ -85,10 +83,8 @@ pub fn validate_workspace(
             &config_path_label,
             "CONFIG_VALID",
             format!(
-                "validated {ACDD_CONFIG_FILE} ({} spec collections, {} lint zones, {} lint rules, {} linked workspaces)",
+                "validated {ACDD_CONFIG_FILE} ({} spec collections, {} linked workspaces)",
                 adapter.specs.len(),
-                adapter.architecture.zones.len(),
-                adapter.architecture.rules.len(),
                 adapter.linked_workspaces.len()
             ),
         ));
@@ -187,6 +183,13 @@ pub fn validate_workspace(
         );
     }
 
+    absorb_config_validation(
+        providers
+            .validate_config(&ConfigScope::Workspace)
+            .unwrap_or_default(),
+        &mut diagnostics,
+        &mut warnings,
+    );
     Ok(build_resp("workspace", diagnostics, warnings, docs_count))
 }
 
@@ -249,14 +252,6 @@ pub fn validate_document(
         return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
     }
 
-    let adapter = match load_strict_adapter(root, explicit_config) {
-        Ok(adapter) => adapter,
-        Err(diag) => {
-            diagnostics.push(diag);
-            return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
-        }
-    };
-
     let content = match read_confined_utf8(root, &rel_display) {
         Ok(c) => c,
         Err(err) => {
@@ -276,7 +271,26 @@ pub fn validate_document(
         abs_path.extension().and_then(|s| s.to_str()),
         Some("yaml" | "yml")
     );
-    if is_yaml && try_validate_aux_yaml(&rel_display, &content, &adapter, &mut diagnostics) {
+    if is_yaml {
+        let owned = providers.validate_config(&ConfigScope::File {
+            rel_path: &rel_display,
+            content: &content,
+        });
+        if let Some(owned) = owned {
+            absorb_config_validation(owned, &mut diagnostics, &mut warnings);
+            return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
+        }
+    }
+    // Provider-owned files are validated before the strict adapter load so their own findings
+    // (path, code, text) are never pre-empted by an acdd.yaml-attributed load failure.
+    let adapter = match load_strict_adapter(root, explicit_config) {
+        Ok(adapter) => adapter,
+        Err(diag) => {
+            diagnostics.push(diag);
+            return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
+        }
+    };
+    if is_yaml && try_validate_spec_yaml(&rel_display, &content, &adapter, &mut diagnostics) {
         return Ok(build_resp(&scope_label, diagnostics, warnings, 1));
     }
     match path_kind(&abs_path) {
@@ -316,32 +330,37 @@ pub fn validate_document(
     Ok(build_resp(&scope_label, diagnostics, warnings, 1))
 }
 
-fn try_validate_aux_yaml(
+/// Append provider-owned configuration findings to the validation outputs.
+fn absorb_config_validation(
+    found: ConfigValidation,
+    diagnostics: &mut Vec<ValidateDiagnostic>,
+    warnings: &mut Vec<Value>,
+) {
+    diagnostics.extend(found.diagnostics.into_iter().map(|d| {
+        if d.passed {
+            pass(&d.path, &d.code, d.message)
+        } else {
+            fail(&d.code, &d.path, 1, 1, d.message)
+        }
+    }));
+    warnings.extend(found.warnings);
+}
+
+fn try_validate_spec_yaml(
     rel_display: &str,
     content: &str,
     adapter: &Adapter,
     diagnostics: &mut Vec<ValidateDiagnostic>,
 ) -> bool {
-    let outcome = if is_rel_under_dirs(rel_display, &adapter.lint_dirs) {
-        Some((
-            "LINT_VALID",
-            format!("validated lint rules in {rel_display}"),
-            validate_lint_file_yaml(rel_display, content),
-        ))
-    } else if is_rel_under_dirs(rel_display, &adapter.specs_dirs) {
-        Some((
+    if !is_rel_under_dirs(rel_display, &adapter.specs_dirs) {
+        return false;
+    }
+    diagnostics.push(match validate_external_spec_yaml(rel_display, content) {
+        Ok(()) => pass(
+            rel_display,
             "SPEC_SCHEMA_VALID",
             format!("validated spec schema in {rel_display}"),
-            validate_external_spec_yaml(rel_display, content),
-        ))
-    } else {
-        None
-    };
-    let Some((code, msg, res)) = outcome else {
-        return false;
-    };
-    diagnostics.push(match res {
-        Ok(()) => pass(rel_display, code, msg),
+        ),
         Err(err) => fail_state_err(rel_display, &err, 1, 1),
     });
     true
@@ -491,12 +510,6 @@ pub fn validate_spec_for_run(
 enum DocumentKind {
     Spec,
     Profile,
-}
-
-fn is_rel_under_dirs(rel: &str, dirs: &[String]) -> bool {
-    dirs.iter()
-        .filter_map(|dir| acdd_core::path_policy::normalize_rel_path(dir))
-        .any(|norm| rel == norm || rel.starts_with(&format!("{norm}/")))
 }
 
 /// Active spec documents with `doc` substituted for (or appended to) the scanned entry at `rel_path`.
