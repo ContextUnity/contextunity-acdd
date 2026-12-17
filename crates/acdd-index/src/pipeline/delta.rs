@@ -11,6 +11,7 @@ use crate::languages::{self, dependency_registry::DependencyRegistry};
 use crate::models::FileEntry;
 use crate::models::SourceSnapshotMismatch;
 use crate::scanner;
+use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{self, checked_child, load_adapter, ENGINE_SCHEMA_VERSION},
     errors::{AcddError, ErrorCode},
@@ -75,7 +76,8 @@ enum AdmissionResult {
 }
 
 fn ensure_any_module_enabled(adapter: &config::Adapter) -> Result<()> {
-    if !adapter.modules.is_enabled("code") && !adapter.modules.is_enabled("docs") {
+    let resolved = adapter.modules.resolve();
+    if !resolved.contains(SubsystemId::Code) && !resolved.contains(SubsystemId::Docs) {
         return Err(AcddError::new(
             ErrorCode::FeatureDisabled,
             "FEATURE_DISABLED: both 'code' and 'docs' modules are disabled",
@@ -170,7 +172,9 @@ fn admit_delta_generation(
     for path in modified {
         checked_child(&root, path).with_context(|| format!("inspect {}", path.display()))?;
     }
-    let manifests_changed = current_adapter.modules.is_enabled("code")
+    let manifests_changed = current_adapter
+        .modules
+        .is_subsystem_enabled(SubsystemId::Code)
         && modified.iter().any(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())

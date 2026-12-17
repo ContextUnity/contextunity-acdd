@@ -30,39 +30,38 @@ impl DomainProvider for CodeDomainProvider {
     }
 
     fn capabilities(&self) -> DomainCapabilities {
+        let decl = SubsystemId::Code.decl();
         DomainCapabilities {
             actions: Vec::new(),
-            checks: vec![
-                CheckCapability {
-                    name: "seam".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-                CheckCapability {
-                    name: "signature_scope".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-                CheckCapability {
-                    name: "lint".to_owned(),
-                    input_schema: acdd_core::lint::lint_check_input_schema(),
-                },
-            ],
-            context: vec![
-                ContextCapability {
-                    name: "symbols".to_owned(),
-                    scope_mode: ContextScopeMode::NodeOnly,
-                    default_paths_key: None,
-                    input_schema: SchemaDef::object(),
-                },
-                ContextCapability {
-                    name: "tests".to_owned(),
-                    scope_mode: ContextScopeMode::NodeOnly,
-                    default_paths_key: None,
-                    input_schema: SchemaDef::object(),
-                },
-                ContextCapability::simple("external_callers"),
-                ContextCapability::simple("edit_pulse"),
-                ContextCapability::simple("review_signals"),
-            ],
+            checks: decl
+                .checks
+                .iter()
+                .map(|check| CheckCapability {
+                    name: check.name.to_owned(),
+                    input_schema: match check.name {
+                        "lint" => acdd_core::lint::lint_check_input_schema(),
+                        "seam" | "signature_scope" => SchemaDef::object(),
+                        other => unreachable!("code check '{other}' has no schema binding"),
+                    },
+                    observes_changed_paths: check.observes_changed_paths,
+                })
+                .collect(),
+            context: decl
+                .lenses
+                .iter()
+                .map(|&name| match name {
+                    "symbols" | "tests" => ContextCapability {
+                        name: name.to_owned(),
+                        scope_mode: ContextScopeMode::NodeOnly,
+                        default_paths_key: None,
+                        input_schema: SchemaDef::object(),
+                    },
+                    "external_callers" | "edit_pulse" | "review_signals" => {
+                        ContextCapability::simple(name)
+                    }
+                    other => unreachable!("code lens '{other}' has no scope binding"),
+                })
+                .collect(),
             supports_collection_context: false,
             tools: Vec::new(),
         }

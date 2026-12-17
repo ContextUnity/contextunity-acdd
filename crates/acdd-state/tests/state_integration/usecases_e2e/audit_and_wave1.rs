@@ -726,3 +726,57 @@ fn seam_wave1_multi_check_verify_submit_preserves_post_mutation_index_generation
     .unwrap();
     assert_eq!(mc_sub.new_node_status, NodeStatus::Completed);
 }
+
+#[test]
+fn seam_save_none_verify_observes_changed_paths_per_check_capability() {
+    // (check, declared observes_changed_paths; None = unresolved): only observing checks receive
+    // the save-none changed paths at verify and submit, so only their post-verify edits go stale.
+    for (check, observes) in [
+        ("scan", Some(true)),
+        ("headers", Some(false)),
+        ("missing", None),
+    ] {
+        let audit = audit_fixture();
+        let (mock, eng, _) = w1_engine(&audit);
+        let profile = write_profile(
+            &audit.root,
+            "observe.yaml",
+            &format!("version: 2\ninherit: none\ngit: {{ isolation: in_place, worktrees: manual }}\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          checks: [{{ check: http.{check} }}]\n          save: none\n"),
+        );
+        let start = start_run(
+            &eng,
+            StartReq {
+                spec_path: Some("docs/milestones/AC-W1.md".to_owned()),
+                workflow: Some(profile),
+                in_place: true,
+                ..StartReq::default()
+            },
+        );
+        let Some(observes) = observes else {
+            // Unresolved checks fail closed at start, before any changed-path scan.
+            let code = start.unwrap_err().code;
+            assert_eq!(code, ErrorCode::DomainCapabilityUnavailable);
+            assert_eq!(mock.seen_check_paths(check), None);
+            continue;
+        };
+        let start = start.unwrap();
+        let rid = start.run.run_id.as_str();
+        let claim = claim_node(&eng, rid, "t1.build", "w-obs", None, false, false, None).unwrap();
+        let rev = Some(claim.claim_revision);
+        let verify = || verify_node(&eng, rid, "t1.build", "w-obs", None, rev).unwrap();
+        let submit = || submit_req(&eng, pass_req(rid, "t1.build", "w-obs", rev, false));
+        fs::create_dir_all(audit.root.join("src")).unwrap();
+        fs::write(audit.root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+        assert!(verify().passed, "{check}");
+        let seen = mock.seen_check_paths(check).expect("check ran");
+        assert_eq!(seen.is_empty(), !observes, "{check}: {seen:?}");
+        fs::write(audit.root.join("src/lib.rs"), "pub fn edited() {}\n").unwrap();
+        if observes {
+            assert_eq!(submit().unwrap_err().code, ErrorCode::TaskProofUnobserved);
+            assert!(verify().passed, "{check}: re-verify after the edit");
+        }
+        assert_eq!(submit().unwrap().new_node_status, NodeStatus::Completed);
+        let seen = mock.seen_check_paths(check).expect("freshness observed");
+        assert_eq!(seen.is_empty(), !observes, "{check} submit: {seen:?}");
+    }
+}

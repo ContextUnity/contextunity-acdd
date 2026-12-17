@@ -412,8 +412,11 @@ fn minimal_subsystems_filter_tools_and_check_batch_outline_admission() {
         ..Default::default()
     };
     assert_eq!(
-        filter_subsystem_tools(["acdd_read", "get_doc", "code_map_explain"], &registry),
-        ["acdd_read"]
+        filter_subsystem_tools(
+            ["acdd_read", "acdd_search", "get_doc", "code_map_explain"],
+            &registry
+        ),
+        ["acdd_read", "acdd_search"]
     );
     let req = ReadRequest {
         mode: ReadMode::Outline,

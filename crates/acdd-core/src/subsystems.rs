@@ -23,6 +23,175 @@ pub enum SubsystemId {
     Memory,
 }
 
+/// One built-in gate check a provider declares.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckDecl {
+    /// Check name within the provider domain.
+    pub name: &'static str,
+    /// Whether the check result depends on changed paths, so freshness must observe them.
+    pub observes_changed_paths: bool,
+}
+
+const fn check(name: &'static str) -> CheckDecl {
+    CheckDecl {
+        name,
+        observes_changed_paths: false,
+    }
+}
+
+/// Static facts one built-in subsystem declares; every surface reads these and nothing else.
+#[derive(Debug, Clone, Copy)]
+pub struct SubsystemDecl {
+    /// Typed identifier (declaration order must match [`SubsystemId`] order).
+    pub id: SubsystemId,
+    /// Canonical lowercase identifier.
+    pub name: &'static str,
+    /// Accepted legacy or short aliases.
+    pub aliases: &'static [&'static str],
+    /// Presets that enable this subsystem; empty means explicit enablement only.
+    pub presets: &'static [SubsystemPreset],
+    /// Subsystems that must be enabled for this one to be active.
+    pub requires: &'static [SubsystemId],
+    /// Built-in MCP tools owned by this subsystem.
+    pub tools: &'static [&'static str],
+    /// `DomainProvider` id this subsystem contributes, if any.
+    pub provider_domain: Option<&'static str>,
+    /// Built-in `<domain>.<name>` gate checks the provider declares.
+    pub checks: &'static [CheckDecl],
+    /// Built-in `<domain>.<name>` context lens names the provider declares.
+    pub lenses: &'static [&'static str],
+    /// Retired `<domain>.<name>` keys that stay reserved so they never parse as rule ids.
+    pub retired_keys: &'static [&'static str],
+    /// CLI command groups guarded by this subsystem.
+    pub cli_groups: &'static [&'static str],
+    /// Cargo feature gating this subsystem at compile time (`None` = always compiled).
+    pub cargo_feature: Option<&'static str>,
+}
+
+use SubsystemPreset::{Full, Index, Spec as SpecPreset, State as StatePreset};
+
+/// Always-on core MCP tools that belong to no subsystem.
+const CORE_TOOLS: [&str; 3] = ["acdd_search", "acdd_read", "acdd_guide"];
+
+/// The single subsystem declaration table.
+pub static SUBSYSTEMS: [SubsystemDecl; 6] = [
+    SubsystemDecl {
+        id: SubsystemId::Code,
+        name: "code",
+        aliases: &["codemap"],
+        presets: &[Full, Index],
+        requires: &[],
+        tools: &[
+            "code_map_overview",
+            "code_map_inspect",
+            "code_map_impact",
+            "code_map_analyze",
+            "code_map_explain",
+            "code_map_query",
+            "code_map_lint",
+            "ast_grep_search",
+        ],
+        provider_domain: Some("code"),
+        checks: &[
+            check("seam"),
+            check("signature_scope"),
+            CheckDecl {
+                name: "lint",
+                observes_changed_paths: true,
+            },
+        ],
+        lenses: &[
+            "symbols",
+            "tests",
+            "external_callers",
+            "edit_pulse",
+            "review_signals",
+        ],
+        retired_keys: &[],
+        cli_groups: &["ast", "query"],
+        cargo_feature: None,
+    },
+    SubsystemDecl {
+        id: SubsystemId::Docs,
+        name: "docs",
+        aliases: &[],
+        presets: &[Full, Index, SpecPreset],
+        requires: &[],
+        tools: &["get_doc"],
+        provider_domain: Some("docs"),
+        checks: &[check("links"), check("specs")],
+        lenses: &["invariants", "workspace_config"],
+        retired_keys: &["adrs", "instructions"],
+        cli_groups: &["docs"],
+        cargo_feature: None,
+    },
+    SubsystemDecl {
+        id: SubsystemId::Spec,
+        name: "spec",
+        aliases: &[],
+        presets: &[Full, SpecPreset, StatePreset],
+        requires: &[],
+        tools: &[],
+        provider_domain: Some("spec"),
+        checks: &[check("deltas_applied")],
+        lenses: &[],
+        retired_keys: &[],
+        cli_groups: &[],
+        cargo_feature: None,
+    },
+    SubsystemDecl {
+        id: SubsystemId::State,
+        name: "state",
+        aliases: &["acdd"],
+        presets: &[Full, StatePreset],
+        requires: &[],
+        tools: &["acdd_state", "acdd_claim", "acdd_verify", "acdd_submit"],
+        provider_domain: None,
+        checks: &[],
+        lenses: &[],
+        retired_keys: &[],
+        cli_groups: &[],
+        cargo_feature: None,
+    },
+    SubsystemDecl {
+        id: SubsystemId::Blackboard,
+        name: "blackboard",
+        aliases: &[],
+        presets: &[Full, StatePreset],
+        requires: &[SubsystemId::State],
+        tools: &["acdd_blackboard"],
+        provider_domain: None,
+        checks: &[],
+        lenses: &[],
+        retired_keys: &[],
+        cli_groups: &[],
+        cargo_feature: None,
+    },
+    SubsystemDecl {
+        id: SubsystemId::Memory,
+        name: "memory",
+        aliases: &[],
+        presets: &[],
+        requires: &[],
+        tools: &[],
+        provider_domain: None,
+        checks: &[],
+        lenses: &[],
+        retired_keys: &[],
+        cli_groups: &[],
+        cargo_feature: None,
+    },
+];
+
+/// Iterate every built-in MCP tool name (core tools plus every subsystem-owned tool).
+pub fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+    CORE_TOOLS.into_iter().chain(
+        SUBSYSTEMS
+            .iter()
+            .flat_map(|decl| decl.tools.iter().copied()),
+    )
+}
+
 impl SubsystemId {
     /// All canonical built-in subsystem identifiers in stable declaration order.
     pub const ALL: [Self; 6] = [
@@ -34,30 +203,35 @@ impl SubsystemId {
         Self::Memory,
     ];
 
+    /// The declaration row for this subsystem.
+    pub const fn decl(self) -> &'static SubsystemDecl {
+        &SUBSYSTEMS[self as usize]
+    }
+
     /// Canonical lowercase identifier for this subsystem.
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Code => "code",
-            Self::Docs => "docs",
-            Self::Spec => "spec",
-            Self::State => "state",
-            Self::Blackboard => "blackboard",
-            Self::Memory => "memory",
-        }
+        self.decl().name
     }
 
     /// Accepted legacy or short aliases that resolve to this subsystem.
     pub const fn aliases(self) -> &'static [&'static str] {
-        match self {
-            Self::Code => &["codemap"],
-            Self::State => &["acdd"],
-            Self::Docs | Self::Spec | Self::Blackboard | Self::Memory => &[],
-        }
+        self.decl().aliases
     }
 
-    /// Return `true` for reserved subsystems that stay off unless explicitly enabled.
-    pub const fn is_reserved_default_off(self) -> bool {
-        matches!(self, Self::Memory)
+    /// Return the subsystem guarding the declared CLI command group `group`.
+    pub fn for_cli_group(group: &str) -> Option<Self> {
+        SUBSYSTEMS
+            .iter()
+            .find(|decl| decl.cli_groups.contains(&group))
+            .map(|decl| decl.id)
+    }
+
+    /// Return the subsystem whose declared provider domain is `domain`.
+    pub fn for_provider_domain(domain: &str) -> Option<Self> {
+        SUBSYSTEMS
+            .iter()
+            .find(|decl| decl.provider_domain == Some(domain))
+            .map(|decl| decl.id)
     }
 }
 
@@ -71,15 +245,17 @@ impl FromStr for SubsystemId {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "code" | "codemap" => Ok(Self::Code),
-            "docs" => Ok(Self::Docs),
-            "spec" => Ok(Self::Spec),
-            "state" | "acdd" => Ok(Self::State),
-            "blackboard" => Ok(Self::Blackboard),
-            "memory" => Ok(Self::Memory),
-            other => anyhow::bail!("unknown ACDD subsystem '{other}'"),
-        }
+        SUBSYSTEMS
+            .iter()
+            .find(|decl| decl.name == s || decl.aliases.contains(&s))
+            .map(|decl| decl.id)
+            .ok_or_else(|| {
+                let known = SUBSYSTEMS.iter().map(|decl| decl.name).collect::<Vec<_>>();
+                anyhow::anyhow!(
+                    "unknown ACDD subsystem '{s}' (declared: {})",
+                    known.join(", ")
+                )
+            })
     }
 }
 
@@ -96,7 +272,7 @@ pub enum SubsystemPreset {
     Spec,
     /// Enable task orchestration, blackboard, and specification tools (`state`, `blackboard`, `spec`).
     State,
-    /// Enable no module-owned tools; `acdd_read` and `acdd_guide` remain available as core tools.
+    /// Enable no module-owned tools; `acdd_search`, `acdd_read`, and `acdd_guide` remain available as core tools.
     Minimal,
 }
 
@@ -133,7 +309,7 @@ fn set_contains_subsystem(set: &BTreeSet<String>, id: SubsystemId) -> bool {
 }
 
 impl SubsystemRegistry {
-    /// Validate names and reject contradictory or unsatisfied requirements.
+    /// Validate names and fail closed on contradictory, unsatisfied, or dependency-less enablement.
     pub fn validate(&self) -> anyhow::Result<()> {
         for name in self
             .enabled
@@ -149,46 +325,53 @@ impl SubsystemRegistry {
                 anyhow::bail!("ACDD subsystem '{name}' cannot be both enabled and disabled");
             }
         }
-        if let Some(name) = self.required.iter().find(|name| !self.is_enabled(name)) {
-            anyhow::bail!(
-                "FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '{name}' is required but disabled"
-            );
+        let resolved = self.resolve();
+        for id in SubsystemId::ALL {
+            let required = set_contains_subsystem(&self.required, id);
+            if !(required || set_contains_subsystem(&self.enabled, id)) {
+                continue;
+            }
+            if let Some(missing) = id
+                .decl()
+                .requires
+                .iter()
+                .find(|&&dep| !resolved.contains(dep))
+            {
+                anyhow::bail!(
+                    "FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '{id}' is {} but requires subsystem '{missing}', which is disabled",
+                    if required { "required" } else { "enabled" }
+                );
+            }
+            if required && !resolved.contains(id) {
+                anyhow::bail!(
+                    "FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '{id}' is required but disabled"
+                );
+            }
         }
         Ok(())
     }
 
-    fn is_raw_subsystem_enabled(&self, id: SubsystemId) -> bool {
-        if set_contains_subsystem(&self.disabled, id) {
-            return false;
-        }
-        if set_contains_subsystem(&self.enabled, id) {
-            return true;
-        }
-        if id.is_reserved_default_off() {
-            // Reserved slot for AC-006; inactive unless explicitly enabled.
-            return false;
-        }
-        match self.preset {
-            SubsystemPreset::Full => true,
-            SubsystemPreset::Index => matches!(id, SubsystemId::Code | SubsystemId::Docs),
-            SubsystemPreset::Spec => matches!(id, SubsystemId::Spec | SubsystemId::Docs),
-            SubsystemPreset::State => {
-                matches!(
-                    id,
-                    SubsystemId::State | SubsystemId::Blackboard | SubsystemId::Spec
-                )
+    /// Resolve the enabled subsystem set once from presets, overrides, and declared requirements
+    /// over the compiled subsystems (every declared row until a cargo feature gates it out).
+    /// Declaration order guarantees a requirement is resolved before its dependents.
+    /// Consumers with several lookups resolve once and reuse the `Copy` result; the registry
+    /// keeps no cache because its public fields stay mutable after construction.
+    pub fn resolve(&self) -> ResolvedSubsystems {
+        let mut resolved = ResolvedSubsystems::default();
+        for decl in &SUBSYSTEMS {
+            let on = !set_contains_subsystem(&self.disabled, decl.id)
+                && (set_contains_subsystem(&self.enabled, decl.id)
+                    || decl.presets.contains(&self.preset));
+            if on && decl.requires.iter().all(|&dep| resolved.contains(dep)) {
+                resolved.0 |= ResolvedSubsystems::bit(decl.id);
             }
-            SubsystemPreset::Minimal => false,
         }
+        resolved
     }
 
-    /// Return whether a typed built-in subsystem is enabled by the preset and overrides.
+    /// Return whether a typed built-in subsystem is enabled by the preset, overrides, and requirements.
     pub fn is_subsystem_enabled(&self, id: SubsystemId) -> bool {
-        if id == SubsystemId::Blackboard && !self.is_raw_subsystem_enabled(SubsystemId::State) {
-            // Invariant: blackboard physically disables whenever state is disabled.
-            return false;
-        }
-        self.is_raw_subsystem_enabled(id)
+        self.resolve().contains(id)
     }
 
     /// Return whether a subsystem (or `domain:<name>`) is enabled by the preset and overrides.
@@ -205,18 +388,21 @@ impl SubsystemRegistry {
         self.domains.get(domain).copied().unwrap_or(false)
     }
 
+    /// Return whether the provider registered under `domain` is enabled: built-in provider
+    /// domains follow their subsystem, external domains follow `domains.<name>`.
+    pub fn is_provider_enabled(&self, domain: &str) -> bool {
+        SubsystemId::for_provider_domain(domain).map_or_else(
+            || self.is_domain_enabled(domain),
+            |id| self.is_subsystem_enabled(id),
+        )
+    }
+
     /// Return the typed subsystem assigned to an MCP tool, if it is registered here.
     pub fn subsystem_id_for_tool(tool: &str) -> Option<SubsystemId> {
-        match tool {
-            "acdd_read" | "acdd_guide" | "acdd_search" => None,
-            "acdd_blackboard" => Some(SubsystemId::Blackboard),
-            "get_doc" => Some(SubsystemId::Docs),
-            "acdd_state" | "acdd_claim" | "acdd_verify" | "acdd_submit" => Some(SubsystemId::State),
-            name if name.starts_with("code_map_") || name == "ast_grep_search" => {
-                Some(SubsystemId::Code)
-            }
-            _ => None,
-        }
+        SUBSYSTEMS
+            .iter()
+            .find(|decl| decl.tools.contains(&tool))
+            .map(|decl| decl.id)
     }
 
     /// Return the subsystem assigned to an MCP tool, if it is registered here.
@@ -225,18 +411,36 @@ impl SubsystemRegistry {
     }
 }
 
-/// Keep only tools whose owning subsystem is enabled. Unknown tools remain visible
-/// so adding a new tool cannot silently hide it before its owner is assigned.
+/// One resolved enablement set over the declared subsystems (one bit per `SubsystemId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResolvedSubsystems(u8);
+
+impl ResolvedSubsystems {
+    const fn bit(id: SubsystemId) -> u8 {
+        1 << id as u8
+    }
+
+    /// Return whether `id` is enabled in this resolved set.
+    pub fn contains(self, id: SubsystemId) -> bool {
+        self.0 & Self::bit(id) != 0
+    }
+
+    /// Return whether an MCP tool is visible: its owner is enabled or it has no registered owner,
+    /// so adding a new tool cannot silently hide it before its owner is assigned.
+    pub fn is_tool_enabled(self, tool: &str) -> bool {
+        SubsystemRegistry::subsystem_id_for_tool(tool).is_none_or(|id| self.contains(id))
+    }
+}
+
+/// Keep only tools whose owning subsystem is enabled, resolving enablement once for the batch.
 pub fn filter_subsystem_tools<'a>(
     tools: impl IntoIterator<Item = &'a str>,
     registry: &SubsystemRegistry,
 ) -> Vec<&'a str> {
+    let resolved = registry.resolve();
     tools
         .into_iter()
-        .filter(|tool| {
-            SubsystemRegistry::subsystem_id_for_tool(tool)
-                .is_none_or(|subsystem| registry.is_subsystem_enabled(subsystem))
-        })
+        .filter(|tool| resolved.is_tool_enabled(tool))
         .collect()
 }
 
@@ -299,11 +503,6 @@ mod tests {
             for &alias in id.aliases() {
                 assert_eq!(alias.parse::<SubsystemId>().unwrap(), id);
             }
-            assert_eq!(
-                id.is_reserved_default_off(),
-                id == SubsystemId::Memory,
-                "{id:?}"
-            );
         }
 
         let mut conflict = SubsystemRegistry::default();
@@ -337,6 +536,96 @@ mod tests {
         for &(tool, expected_id, expected_str) in tool_cases {
             assert_eq!(SubsystemRegistry::subsystem_id_for_tool(tool), expected_id);
             assert_eq!(SubsystemRegistry::subsystem_for_tool(tool), expected_str);
+        }
+    }
+
+    #[test]
+    fn declaration_table_owns_every_tool_once_and_requirements_fail_closed() {
+        for (idx, decl) in SUBSYSTEMS.iter().enumerate() {
+            assert_eq!(decl.id as usize, idx, "table order matches enum order");
+            assert_eq!(SubsystemId::ALL[idx], decl.id);
+        }
+        let tools: Vec<&str> = builtin_tool_names().collect();
+        let unique: BTreeSet<&str> = tools.iter().copied().collect();
+        assert_eq!((tools.len(), unique.len()), (17, 17), "one owner per tool");
+        for tool in CORE_TOOLS {
+            assert_eq!(SubsystemRegistry::subsystem_id_for_tool(tool), None);
+        }
+        assert!(
+            SubsystemRegistry::subsystem_id_for_tool("code_map_lint") == Some(SubsystemId::Code)
+        );
+
+        // (enabled, disabled, required, preset, error fragment)
+        type Row = (
+            &'static [&'static str],
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let rows: &[(Row, SubsystemPreset, Option<&str>)] = &[
+            (
+                (&["blackboard"], &["state"], &[]),
+                SubsystemPreset::Full,
+                Some("requires subsystem 'state'"),
+            ),
+            (
+                (&[], &["state"], &["blackboard"]),
+                SubsystemPreset::Full,
+                Some("'blackboard' is required but requires subsystem 'state'"),
+            ),
+            (
+                (&[], &["docs"], &["docs"]),
+                SubsystemPreset::Full,
+                Some("'docs' is required but disabled"),
+            ),
+            (
+                (&["blackboard"], &[], &[]),
+                SubsystemPreset::Spec,
+                Some("requires subsystem 'state'"),
+            ),
+            ((&[], &["state"], &[]), SubsystemPreset::Full, None),
+            (
+                (&["blackboard", "state"], &[], &[]),
+                SubsystemPreset::Minimal,
+                None,
+            ),
+            (
+                (&["bogus"], &[], &[]),
+                SubsystemPreset::Full,
+                Some("declared: code, docs, spec, state, blackboard, memory"),
+            ),
+        ];
+        for &((enabled, disabled, required), preset, expected) in rows {
+            let collect = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+            let reg = SubsystemRegistry {
+                preset,
+                enabled: collect(enabled),
+                disabled: collect(disabled),
+                required: collect(required),
+                ..Default::default()
+            };
+            match (reg.validate(), expected) {
+                (Ok(()), None) => {}
+                (Err(err), Some(fragment)) => assert!(err.to_string().contains(fragment), "{err}"),
+                (other, _) => panic!("{enabled:?}/{disabled:?}/{required:?}/{preset:?}: {other:?}"),
+            }
+        }
+        let silent = SubsystemRegistry {
+            disabled: ["state".to_owned()].into(),
+            ..Default::default()
+        };
+        assert!(!silent.is_subsystem_enabled(SubsystemId::Blackboard));
+
+        let mut providers = SubsystemRegistry::default();
+        providers.disabled.insert("docs".into());
+        providers.domains.insert("http".into(), true);
+        let provider_cases = [
+            ("code", true),
+            ("docs", false),
+            ("http", true),
+            ("sql", false),
+        ];
+        for (domain, expected) in provider_cases {
+            assert_eq!(providers.is_provider_enabled(domain), expected, "{domain}");
         }
     }
 
@@ -389,14 +678,17 @@ mod tests {
                 preset,
                 ..Default::default()
             };
-            let actual = [
-                r.is_subsystem_enabled(SubsystemId::Code),
-                r.is_subsystem_enabled(SubsystemId::Docs),
-                r.is_subsystem_enabled(SubsystemId::Spec),
-                r.is_subsystem_enabled(SubsystemId::State),
-                r.is_subsystem_enabled(SubsystemId::Blackboard),
+            let resolved = r.resolve();
+            let ids = [
+                SubsystemId::Code,
+                SubsystemId::Docs,
+                SubsystemId::Spec,
+                SubsystemId::State,
+                SubsystemId::Blackboard,
             ];
-            assert_eq!(actual, expected, "preset {preset:?}");
+            assert_eq!(ids.map(|id| resolved.contains(id)), expected, "{preset:?}");
+            assert_eq!(resolved.is_tool_enabled("code_map_overview"), expected[0]);
+            assert!(resolved.is_tool_enabled("unowned_future_tool"));
         }
     }
 }

@@ -6,7 +6,7 @@ title: MCP tool reference
 # MCP tool reference
 
 The server exposes **17 built-in static tools** over standard input and output
-(8 code tools, 1 docs tool, 3 core tools, 5 state tools), plus any dynamic
+(8 code tools, 1 docs tool, 3 core tools, 5 state tools; each tool is owned by exactly one subsystem in the `SUBSYSTEMS` table of `acdd-core`, or is an always-on core tool such as `acdd_search`), plus any dynamic
 `<domain>_<name>` plugin tools registered by active `DomainProvider`
 implementations. Start with `code_map_overview` to identify the indexed
 workspace. Search for a symbol, inspect its exact identifier, then use graph

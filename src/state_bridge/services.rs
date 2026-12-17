@@ -15,6 +15,7 @@ use acdd_core::config::{load_adapter_report, Adapter};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
 use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
+use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::{CodeMapReader, IndexError, LockedCodeMapSession};
 use acdd_index::pipeline as writer;
 use acdd_state::types::NodeStatus;
@@ -64,8 +65,9 @@ pub(super) fn build_state_engine_config(
 ) -> StateEngineConfig {
     let default_state_db = primary.join(".acdd/state.sqlite");
     let state_db_override = (state_db != default_state_db).then(|| state_db.to_path_buf());
-    let code_db_path = (adapter.modules.is_enabled("code") || adapter.modules.is_enabled("docs"))
-        .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
+    let code_db_path = (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
+        || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
+    .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
     StateEngineConfig {
         workspace_root: primary,
         worktree: root.to_path_buf(),
@@ -148,7 +150,7 @@ pub fn active_node_context(
     state_db: Option<&Path>,
     code_db: Option<&Path>,
 ) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
-    if !adapter.modules.is_enabled("state") {
+    if !adapter.modules.is_subsystem_enabled(SubsystemId::State) {
         return Ok(None);
     }
     let primary = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());

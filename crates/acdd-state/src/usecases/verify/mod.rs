@@ -116,16 +116,17 @@ struct ScopeObservation {
 
 /// `save: none` gates skip git tree capture and derive paths from their declared inputs.
 fn observe_scope(
+    provider: &CompositeDomainProvider,
     snapshot: &RunGraphSnapshot,
     machine_gate: &MachineGateDef,
     node: &GateNodeRecord,
     admitted_scope: &[String],
-    target_worktree: &Path,
-    policy: &WorkspacePathPolicy,
+    (target_worktree, policy): (&Path, &WorkspacePathPolicy),
     skip_git_tree: bool,
 ) -> Result<ScopeObservation, AcddError> {
     if skip_git_tree {
         let (changed_paths, lint_paths) = crate::usecases::submit::save_none_verify_paths(
+            provider,
             snapshot,
             node,
             machine_gate,
@@ -300,12 +301,12 @@ impl VerifyEnv<'_> {
         let policy = loaded.path_policy(self.config, self.backend, Some(&target_worktree))?;
         let started_at = acdd_core::platform::telemetry::now_utc_iso_ms();
         let before = observe_scope(
+            self.provider,
             &loaded.snapshot,
             machine_gate,
             node,
             &admitted_scope,
-            &target_worktree,
-            &policy,
+            (&target_worktree, &policy),
             skip_git_tree,
         )?;
         let obs = ValidatedObservations {
@@ -804,12 +805,12 @@ pub(crate) fn handle_verify_with_failure_return(
     })?;
     let latest_node = verify_active_node_cas(&latest_snapshot, &node_id, &req, Some(&captured))?;
     let after = observe_scope(
+        env.provider,
         &latest_snapshot,
         find_machine_gate(&latest_snapshot, &loaded.machine_profile, latest_node)?,
         latest_node,
         &scope.admitted_scope,
-        &scope.target_worktree,
-        &scope.policy,
+        (&scope.target_worktree, &scope.policy),
         scope.skip_git_tree,
     )?;
     let post_obs = ValidatedObservations {

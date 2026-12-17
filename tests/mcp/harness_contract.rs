@@ -552,6 +552,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
                 checks: vec![CheckCapability {
                     name: "ping".into(),
                     input_schema: acdd_core::contracts::schema::SchemaDef::object(),
+                    observes_changed_paths: false,
                 }],
                 context: vec![ContextCapability::simple("status")],
                 ..DomainCapabilities::default()

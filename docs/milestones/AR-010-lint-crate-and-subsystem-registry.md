@@ -109,11 +109,13 @@ depends_on: []
 tags: [default]
 scope:
   - crates/acdd-core/src/subsystems.rs
-  - crates/acdd-core/src/ports.rs
+  - crates/acdd-core/src/ports/
+  - crates/acdd-core/src/lint/settings.rs
   - crates/acdd-index/src/reader/mod.rs
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/scanner/
   - crates/acdd-state/src/usecases/submit/
+  - crates/acdd-state/src/usecases/verify/mod.rs
   - crates/acdd-state/tests/
   - src/mcp/tools/dispatch.rs
   - src/mcp/tools/mod.rs
@@ -126,6 +128,7 @@ scope:
   - src/state_bridge/docs_domain/
   - src/state_bridge/spec_domain.rs
   - src/engine/
+  - tests/acdd/support.rs
   - tests/mcp/
   - docs/adr/0004-domain-provider-spi-and-plugin-tools.md
   - docs/architecture/domain-extensions.md
@@ -142,15 +145,41 @@ status: planned
 task_ref: live-lint-config
 target: "Make lint evaluators, reader governance, and file-domain analysis take the lint configuration from their caller, delete the fallback to the configuration persisted in code-map metadata, and limit the lint part of the index identity to zone definitions so editing lint rules, settings, or allow entries no longer forces a cold reindex while the lint gate proof still goes stale"
 contract_revision: 1
-depends_on: []
+depends_on:
+  - subsystem-registry
 tags: [default]
 scope:
   - crates/acdd-core/src/config/
   - crates/acdd-index/src/db/
+  - crates/acdd-index/src/reader/mod.rs
   - src/state_bridge/code_domain/lint.rs
+  - src/state_bridge/mod.rs
+  - src/state_bridge/overview.rs
+  - src/state_bridge/docs_domain/mod.rs
   - src/cli/lint.rs
+  - src/cli/dispatch_code.rs
   - src/mcp/tools/code_tools.rs
   - tests/core/
+  - tests/core.rs
+  - tests/common/mod.rs
+  - tests/incremental/directory_slice.rs
+  - tests/languages/html/browser_templates/assets.rs
+  - tests/languages/python/frameworks/import_provenance.rs
+  - tests/mcp/mode_aware_read.rs
+  - tests/mcp/tool_evolution/mcp_boundaries/tasks_and_workspace.rs
+  - tests/mcp/cache_isolation.rs
+  - tests/mcp/harness_contract.rs
+  - tests/mcp/freshness.rs
+  - tests/mcp/freshness/incremental_freshness.rs
+  - tests/mcp/freshness/inventory_and_adapter_progression.rs
+  - tests/mcp/freshness/manifest_freshness.rs
+  - tests/mcp/context/entrypoints_and_delta.rs
+  - tests/query_context.rs
+  - tests/query_context/symbol_context.rs
+  - tests/query_context/diagnostics_and_source/analyze_modes.rs
+  - tests/query_context/diagnostics_and_source/overview_and_pagerank.rs
+  - tests/query_context/linked_workspaces.rs
+  - tests/query_context/selector_ergonomics.rs
   - docs/architecture/indexing.md
   - docs/reference/acdd.md
   - docs/reference/configuration.md
@@ -169,7 +198,7 @@ depends_on:
   - subsystem-registry
 tags: [default]
 scope:
-  - crates/acdd-core/src/ports.rs
+  - crates/acdd-core/src/ports/
   - crates/acdd-state/src/validate.rs
   - crates/acdd-state/src/usecases/
   - crates/acdd-state/tests/
@@ -205,6 +234,8 @@ scope:
   - crates/acdd-index/src/
   - crates/acdd-index/Cargo.toml
   - crates/acdd-index/AGENTS.md
+  - crates/acdd-spec/src/
+  - crates/acdd-state/tests/
   - src/
   - tests/
   - .acdd/lint/

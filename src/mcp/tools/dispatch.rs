@@ -431,14 +431,8 @@ pub(super) async fn list_tools(
             )
         })?;
         let mut tools = Server::tool_router().list_all();
-        let enabled = acdd_core::subsystems::filter_subsystem_tools(
-            tools.iter().map(|tool| tool.name.as_ref()),
-            &adapter.modules,
-        )
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<std::collections::BTreeSet<_>>();
-        tools.retain(|tool| enabled.contains(tool.name.as_ref()));
+        let resolved = adapter.modules.resolve();
+        tools.retain(|tool| resolved.is_tool_enabled(&tool.name));
 
         let providers = server.domain_providers(&adapter).map_err(|error| {
             rmcp::ErrorData::internal_error(

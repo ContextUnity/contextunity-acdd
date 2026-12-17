@@ -6,6 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub use acdd_core::format::sha256_hex as digest;
 pub use acdd_core::fs::{canonical_root, checked_child, safe_relative};
+use acdd_core::subsystems::SubsystemId;
 use rayon::prelude::*;
 
 use serde::Serialize;
@@ -450,8 +451,9 @@ fn stream_for_build_with_manifests(
     adapter: &Adapter,
     mut visit: impl FnMut(BuildCandidate) -> std::io::Result<()>,
 ) -> std::io::Result<(Vec<PathBuf>, BuildStreamReport)> {
-    let code_enabled = adapter.modules.is_enabled("code");
-    let docs_enabled = adapter.modules.is_enabled("docs");
+    let resolved = adapter.modules.resolve();
+    let code_enabled = resolved.contains(SubsystemId::Code);
+    let docs_enabled = resolved.contains(SubsystemId::Docs);
     if !code_enabled && !docs_enabled {
         return Ok((Vec::new(), BuildStreamReport { files: 0, bytes: 0 }));
     }

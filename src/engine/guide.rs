@@ -2,6 +2,7 @@
 
 use super::init;
 use acdd_core::lint::LintCategory;
+use acdd_core::subsystems::SubsystemId;
 use acdd_index::{
     db::{analyze::AnalyzeMode, CodeMapReader},
     scanner,
@@ -10,19 +11,19 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
 
-const TOPICS: &[(&str, Option<&str>)] = &[
+const TOPICS: &[(&str, Option<SubsystemId>)] = &[
     ("query", None),
     ("init", None),
     ("adapter", None),
     ("validate", None),
-    ("code", Some("code")),
-    ("ast", Some("code")),
-    ("lint", Some("code")),
-    ("docs", Some("docs")),
-    ("lifecycle", Some("state")),
-    ("acdd", Some("state")),
-    ("gates", Some("state")),
-    ("subtasks", Some("state")),
+    ("code", Some(SubsystemId::Code)),
+    ("ast", Some(SubsystemId::Code)),
+    ("lint", Some(SubsystemId::Code)),
+    ("docs", Some(SubsystemId::Docs)),
+    ("lifecycle", Some(SubsystemId::State)),
+    ("acdd", Some(SubsystemId::State)),
+    ("gates", Some(SubsystemId::State)),
+    ("subtasks", Some(SubsystemId::State)),
 ];
 
 /// Produce guide content using the invocation's selected configuration.
@@ -63,7 +64,9 @@ pub fn run_with_adapter_mode(
     if topic == "init" {
         return init::initialize(&root, force);
     }
-    let enabled = |module: Option<&str>| module.is_none_or(|m| adapter.modules.is_enabled(m));
+    let enabled = |module: Option<SubsystemId>| {
+        module.is_none_or(|m| adapter.modules.is_subsystem_enabled(m))
+    };
     if TOPICS
         .iter()
         .any(|(name, module)| *name == topic && !enabled(*module))
@@ -95,7 +98,9 @@ fn filter_guide_fields_for_modules(
     adapter: &scanner::Adapter,
     fields: &mut serde_json::Map<String, Value>,
 ) {
-    let enabled = |module: Option<&str>| module.is_none_or(|m| adapter.modules.is_enabled(m));
+    let enabled = |module: Option<SubsystemId>| {
+        module.is_none_or(|m| adapter.modules.is_subsystem_enabled(m))
+    };
     if topic == "query" {
         fields.insert(
             "topics".into(),
@@ -105,7 +110,7 @@ fn filter_guide_fields_for_modules(
                 .map(|(topic, _)| *topic)
                 .collect::<Vec<_>>()),
         );
-        if !adapter.modules.is_enabled("code") {
+        if !adapter.modules.is_subsystem_enabled(SubsystemId::Code) {
             for key in [
                 "start",
                 "sql_schema",
@@ -119,14 +124,19 @@ fn filter_guide_fields_for_modules(
                 fields.remove(key);
             }
         }
-        if !adapter.modules.is_enabled("docs") {
+        if !adapter.modules.is_subsystem_enabled(SubsystemId::Docs) {
             fields.remove("documents");
         }
-        if !adapter.modules.is_enabled("code") && !adapter.modules.is_enabled("docs") {
+        if !adapter.modules.is_subsystem_enabled(SubsystemId::Code)
+            && !adapter.modules.is_subsystem_enabled(SubsystemId::Docs)
+        {
             fields.remove("pages");
         }
     }
-    if !adapter.modules.is_enabled("blackboard") {
+    if !adapter
+        .modules
+        .is_subsystem_enabled(SubsystemId::Blackboard)
+    {
         for key in [
             "blackboard_topics",
             "blackboard_gate_targeting",

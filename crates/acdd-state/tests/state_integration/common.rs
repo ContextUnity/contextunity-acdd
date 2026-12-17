@@ -11,7 +11,7 @@ use acdd_core::ports::{
     DomainProvider, DomainToolDef, DomainToolOutput, DomainToolReq,
 };
 use acdd_core::response::ResponsePolicy;
-use acdd_core::subsystems::SubsystemRegistry;
+use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
 use acdd_spec::{materialize_ephemeral_goal_spec_with_options, InvariantsState, SubtaskStatus};
 use acdd_state::context::ClaimResp;
 use acdd_state::git_ops::commit::current_head_commit;
@@ -106,6 +106,7 @@ pub struct MockHttpProvider {
     fail_check: AtomicBool,
     index_gen: AtomicUsize,
     assert_repo_lock_free: std::sync::Mutex<Option<PathBuf>>,
+    seen_check_paths: std::sync::Mutex<BTreeMap<String, Vec<String>>>,
 }
 
 impl MockHttpProvider {
@@ -118,7 +119,13 @@ impl MockHttpProvider {
             fail_check: AtomicBool::new(false),
             index_gen: AtomicUsize::new(0),
             assert_repo_lock_free: std::sync::Mutex::new(None),
+            seen_check_paths: std::sync::Mutex::default(),
         }
+    }
+
+    /// Changed paths the engine handed to the last run of `check`, if it ran.
+    pub fn seen_check_paths(&self, check: &str) -> Option<Vec<String>> {
+        self.seen_check_paths.lock().unwrap().get(check).cloned()
     }
 
     pub fn set_assert_repo_lock_free(&self, lock_path: PathBuf) {
@@ -161,6 +168,29 @@ impl MockHttpProvider {
             execution_digest_salt: salt,
         }
     }
+
+    /// Record the handed paths; the observing `scan` check salts over their live contents.
+    fn observe_check(&self, check: &str, req: &DomainCheckReq) -> DomainCheckOutcome {
+        self.seen_check_paths
+            .lock()
+            .unwrap()
+            .insert(check.to_owned(), req.changed_paths.clone());
+        let mut outcome = self.evaluate_check();
+        if let (
+            "scan",
+            DomainCheckOutcome::Passed {
+                execution_digest_salt: Some(salt),
+                ..
+            },
+        ) = (check, &mut outcome)
+        {
+            for path in &req.changed_paths {
+                let body = fs::read_to_string(req.worktree.join(path)).unwrap_or_default();
+                salt.push_str(&format!(";{path}={body}"));
+            }
+        }
+        outcome
+    }
 }
 
 pub fn required_string_schema(field: &str) -> SchemaDef {
@@ -184,6 +214,7 @@ pub fn empty_checks(names: &[&str]) -> Vec<CheckCapability> {
         .map(|&name| CheckCapability {
             name: name.to_owned(),
             input_schema: SchemaDef::object(),
+            observes_changed_paths: false,
         })
         .collect()
 }
@@ -223,7 +254,11 @@ impl DomainProvider for MockHttpProvider {
                 action_cap("dispatch", dispatch_schema.clone(), true),
                 action_cap("blind_mutate", dispatch_schema, false),
             ],
-            checks: empty_checks(&["headers", "bump_gen"]),
+            checks: {
+                let mut checks = empty_checks(&["headers", "bump_gen", "scan"]);
+                checks[2].observes_changed_paths = true;
+                checks
+            },
             context: vec![ContextCapability::simple("endpoint_summary")],
             supports_collection_context: false,
             tools: vec![probe_tool("Probe HTTP endpoint metadata", probe_schema)],
@@ -272,23 +307,23 @@ impl DomainProvider for MockHttpProvider {
         &self,
         check: &str,
         _params: &Value,
-        _req: &DomainCheckReq,
+        req: &DomainCheckReq,
     ) -> Result<DomainCheckOutcome> {
         if check == "bump_gen" {
             self.index_gen.fetch_add(1, Ordering::SeqCst);
         }
-        Ok(self.evaluate_check())
+        Ok(self.observe_check(check, req))
     }
 
     fn observe_freshness(
         &self,
-        _check: &str,
+        check: &str,
         _params: &Value,
-        _req: &DomainCheckReq,
+        req: &DomainCheckReq,
     ) -> Result<acdd_core::ports::FreshnessObservation> {
         let idx = self.index_gen.load(Ordering::SeqCst);
         let index_generation = (idx > 0).then(|| format!("gen-{idx}"));
-        match self.evaluate_check() {
+        match self.observe_check(check, req) {
             DomainCheckOutcome::Passed {
                 execution_digest_salt,
                 ..
@@ -401,8 +436,14 @@ pub fn build_provider_with_budget_spans(
 ) -> (Arc<MockHttpProvider>, Arc<CompositeDomainProvider>) {
     let mock = Arc::new(MockHttpProvider::new());
     let mut flags = modules.domains.clone();
-    flags.insert("code".to_owned(), modules.is_enabled("code"));
-    flags.insert("docs".to_owned(), modules.is_enabled("docs"));
+    flags.insert(
+        "code".to_owned(),
+        modules.is_subsystem_enabled(SubsystemId::Code),
+    );
+    flags.insert(
+        "docs".to_owned(),
+        modules.is_subsystem_enabled(SubsystemId::Docs),
+    );
     flags.entry("http".to_owned()).or_insert(true);
     let composite = CompositeDomainProvider::with_module_flags(
         vec![mock.clone() as Arc<dyn DomainProvider>],

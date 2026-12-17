@@ -88,15 +88,7 @@ pub(super) fn build_composite_providers(
     let mut flags = BTreeMap::new();
     for provider in &providers {
         let id = provider.domain_id();
-        let enabled = if id == SubsystemId::Code.as_str()
-            || id == SubsystemId::Docs.as_str()
-            || id == SubsystemId::Spec.as_str()
-        {
-            config.modules.is_enabled(id)
-        } else {
-            config.modules.is_domain_enabled(id)
-        };
-        flags.insert(id.to_owned(), enabled);
+        flags.insert(id.to_owned(), config.modules.is_provider_enabled(id));
     }
     let composite = CompositeDomainProvider::with_module_flags(providers, flags)?
         .with_budget_spans(budget_spans);

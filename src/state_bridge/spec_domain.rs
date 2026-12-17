@@ -131,10 +131,19 @@ impl DomainProvider for SpecDomainProvider {
     fn capabilities(&self) -> DomainCapabilities {
         DomainCapabilities {
             actions: Vec::new(),
-            checks: vec![CheckCapability {
-                name: "deltas_applied".to_owned(),
-                input_schema: deltas_applied_input_schema(),
-            }],
+            checks: SubsystemId::Spec
+                .decl()
+                .checks
+                .iter()
+                .map(|check| CheckCapability {
+                    name: check.name.to_owned(),
+                    input_schema: match check.name {
+                        "deltas_applied" => deltas_applied_input_schema(),
+                        other => unreachable!("spec check '{other}' has no schema binding"),
+                    },
+                    observes_changed_paths: check.observes_changed_paths,
+                })
+                .collect(),
             context: Vec::new(),
             supports_collection_context: false,
             tools: Vec::new(),
