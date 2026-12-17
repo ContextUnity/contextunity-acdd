@@ -1,6 +1,6 @@
 use super::super::cache;
 use super::super::commitments::{
-    read_metadata, read_metadata_optional, MetadataKey, MAX_SQLITE_VALUE_BYTES,
+    compiled_capability, read_metadata, read_metadata_optional, MetadataKey, MAX_SQLITE_VALUE_BYTES,
 };
 use super::types::IndexRebuildRequired;
 use anyhow::{bail, ensure, Context, Result};
@@ -253,6 +253,11 @@ pub fn open_strict_readonly_snapshot(
         semantics.as_deref() == Some(crate::models::INDEX_SEMANTICS_VERSION),
         "incompatible index semantics"
     );
+    let capability = read_metadata_optional(&conn, MetadataKey::CompiledCapability)?;
+    ensure!(
+        capability.as_deref() == Some(compiled_capability().as_str()),
+        "index built with a different compiled capability"
+    );
     validate_workspace(&conn, root)?;
     if let Some(hook) = after_open {
         hook(&open_path);
@@ -319,6 +324,11 @@ pub fn open_with_diagnostics(
     if semantics.as_deref() != Some(crate::models::INDEX_SEMANTICS_VERSION) {
         validate_database_integrity(&conn)?;
         return Err(IndexRebuildRequired("incompatible index semantics; rebuild index").into());
+    }
+    let capability = read_metadata_optional(&conn, MetadataKey::CompiledCapability)?;
+    if capability.as_deref() != Some(compiled_capability().as_str()) {
+        validate_database_integrity(&conn)?;
+        return Err(IndexRebuildRequired("compiled capability changed; rebuild index").into());
     }
     let algorithm = read_metadata(&conn, MetadataKey::CommitmentAlgorithm)?;
     if algorithm != crate::db::commitments::ALGORITHM {

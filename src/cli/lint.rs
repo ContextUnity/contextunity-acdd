@@ -1,16 +1,21 @@
 //! `acdd lint` argument surface and dispatch (rule eval, live-edit pulse, rule catalog, and full lint runs).
 
-use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
-use crate::format::{self, OperationKind, OutputFormat};
-use crate::state_bridge::lint_domain::GatedCategories;
-use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::lint as db_lint;
-use acdd_lint::{LintCategory, LintSeverity};
+use super::ctx::CliCodeCtx;
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use std::path::PathBuf;
+#[cfg(feature = "lint")]
+use {
+    super::ctx::{parse_cli_detail, require_subsystem},
+    crate::format::{self, OperationKind, OutputFormat},
+    crate::state_bridge::lint_domain::GatedCategories,
+    acdd_core::response::{QueryOptions, ResponsePolicy},
+    acdd_core::subsystems::SubsystemId,
+    acdd_index::db::lint as db_lint,
+    acdd_lint::{LintCategory, LintSeverity},
+    serde_json::{json, Map},
+};
 
 type LintOutput = (Value, Option<String>);
 
@@ -70,6 +75,7 @@ pub struct LintArgs {
     pub no_baseline: bool,
 }
 
+#[cfg(feature = "lint")]
 fn rendered(ctx: &CliCodeCtx<'_>, val: Value) -> LintOutput {
     let rendered = (ctx.output_format != OutputFormat::Json).then(|| {
         format::render_for_operation(
@@ -83,6 +89,7 @@ fn rendered(ctx: &CliCodeCtx<'_>, val: Value) -> LintOutput {
     (val, rendered)
 }
 
+#[cfg(feature = "lint")]
 fn parse_categories(categories: Option<Vec<String>>) -> Result<Option<Vec<LintCategory>>> {
     let mut out = Vec::new();
     for item in categories.iter().flatten().map(|c| c.trim()) {
@@ -95,6 +102,7 @@ fn parse_categories(categories: Option<Vec<String>>) -> Result<Option<Vec<LintCa
     Ok((!out.is_empty()).then_some(out))
 }
 
+#[cfg(feature = "lint")]
 fn trimmed_rule_ids(rule: Option<Vec<String>>) -> Option<Vec<String>> {
     let ids: Vec<String> = rule
         .into_iter()
@@ -105,6 +113,7 @@ fn trimmed_rule_ids(rule: Option<Vec<String>>) -> Option<Vec<String>> {
     (!ids.is_empty()).then_some(ids)
 }
 
+#[cfg(feature = "lint")]
 pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     require_subsystem(ctx.adapter, SubsystemId::Lint)?;
     if let Some(LintCommand::Eval { rule }) = &args.subcommand {
@@ -266,6 +275,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     Ok((resp, None))
 }
 
+#[cfg(feature = "lint")]
 fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     anyhow::ensure!(
         !args.write_allow && args.allow_file.is_none(),
@@ -296,6 +306,12 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         },
     )?;
     Ok(rendered(ctx, serde_json::to_value(&report)?))
+}
+
+/// `acdd lint` stays visible in `--help` but fails at dispatch when the `lint` feature is not compiled.
+#[cfg(not(feature = "lint"))]
+pub(super) fn run(_: &CliCodeCtx<'_>, _: LintArgs) -> Result<LintOutput> {
+    Err(crate::state_bridge::lint_not_compiled().into())
 }
 
 /// Subcommands under `acdd lint`.

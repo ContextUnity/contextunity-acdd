@@ -1,6 +1,6 @@
-use super::super::dead_tails::DeadTailsNode;
 use super::emit::ModuleExport;
 use super::naming::{evidence_tail, pkg_scope_for_path};
+use crate::db::traversal::dead_tails::DeadTailsNode;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::typed_facts::decode_facts;

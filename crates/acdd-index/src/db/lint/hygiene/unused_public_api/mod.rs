@@ -2,9 +2,9 @@ mod emit;
 mod facts;
 mod naming;
 
-use super::dead_tails::DeadTailsNode;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{LintScope, LintViolation};
+use crate::db::traversal::dead_tails::DeadTailsNode;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::{CoverageStatus, NodeKind};
 use anyhow::Result;

@@ -4,8 +4,8 @@ pub(super) use super::super::common::{collect_git_diff_paths, effective_baseline
 use acdd_core::config::Adapter;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_index::db::LiveSourceOverlay;
+use acdd_index::lint_config::LintConfig;
 use acdd_index::models::tags::NodeKind;
-use acdd_lint::ArchitectureConfig;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +19,7 @@ pub(super) struct ScopedCodeSnapshot {
 pub struct CodeDomainProvider {
     pub(super) root: PathBuf,
     pub(super) config: Adapter,
-    pub(super) lint: ArchitectureConfig,
+    pub(super) lint: LintConfig,
     pub(super) code_db: Option<PathBuf>,
     pub(super) snapshot_cache: Mutex<Option<Arc<ScopedCodeSnapshot>>>,
 }
@@ -29,7 +29,7 @@ impl CodeDomainProvider {
     pub fn with_code_db(
         root: PathBuf,
         config: Adapter,
-        lint: ArchitectureConfig,
+        lint: LintConfig,
         code_db: Option<PathBuf>,
     ) -> Self {
         Self {

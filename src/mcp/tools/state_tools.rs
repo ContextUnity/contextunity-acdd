@@ -294,9 +294,9 @@ async fn run_state_blocking(
                 );
             }
         };
-        if let Some(message) = acdd_core::subsystems::disabled_tool_error(title, &adapter.modules) {
+        if let Some(err) = acdd_core::subsystems::disabled_tool_error(title, &adapter.modules) {
             return response::state_result(
-                Err(AcddError::new(ErrorCode::FeatureDisabled, message).into()),
+                Err(err.into()),
                 &adapter.response,
                 output_format,
                 title,

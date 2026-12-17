@@ -1,13 +1,21 @@
+//! Dead-tail reachability facts: unreachable and test-only production callables plus dangling internal calls.
+
+mod graph;
+mod reachability;
+mod types;
+
 use super::types::{normalize_scope, page_bounds};
-use crate::db::{
-    lint::{collect_dead_tails_with_root, DeadTailsNode},
-    paging,
-};
+use crate::db::{paging, reader::selectors as reader};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
+use graph::load_dead_tails_graph;
+use reachability::{collect_dangling_calls, collect_test_reachability, compute_prod_live};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
+use std::path::Path;
+pub(crate) use types::{DeadTailsNode, DeadTailsReport};
 
 #[derive(Serialize)]
 struct DeadTailNodeDto<'a> {
@@ -177,4 +185,66 @@ pub fn dead_tails_paged(
         dead_tails: dead_tails_page,
         dangling_calls: dangling_page,
     })?)
+}
+
+pub(crate) fn collect_dead_tails_with_root(
+    conn: &Connection,
+    scope: &str,
+    workspace_root: Option<&Path>,
+) -> Result<DeadTailsReport> {
+    let (lower, upper) = reader::path_bounds(scope);
+    let graph = load_dead_tails_graph(conn, workspace_root)?;
+    let prod_live = compute_prod_live(&graph);
+    let dead: HashSet<i64> = graph
+        .candidates
+        .iter()
+        .copied()
+        .filter(|nh| !prod_live.contains(nh))
+        .collect();
+    let test_callers = collect_test_reachability(&graph, &dead);
+
+    let in_scope = |p: &str| -> bool {
+        scope.is_empty() || p == scope || (p >= lower.as_str() && p < upper.as_str())
+    };
+
+    let mut phantom_nodes: Vec<(i64, i64)> = Vec::new();
+    let mut dead_tail_nodes: Vec<(i64, i64)> = Vec::new();
+
+    for &nh in &dead {
+        let Some(node) = graph.nodes.get(&nh) else {
+            continue;
+        };
+        if !in_scope(&node.path) {
+            continue;
+        }
+        let lines = (node.end_line - node.line + 1).max(1);
+        if test_callers.contains_key(&nh) {
+            phantom_nodes.push((nh, lines));
+        } else {
+            dead_tail_nodes.push((nh, lines));
+        }
+    }
+
+    let sort_nodes = |a: &(i64, i64), b: &(i64, i64)| {
+        let na = &graph.nodes[&a.0];
+        let nb = &graph.nodes[&b.0];
+        b.1.cmp(&a.1)
+            .then_with(|| na.path.cmp(&nb.path))
+            .then_with(|| na.line.cmp(&nb.line))
+            .then_with(|| na.id.cmp(&nb.id))
+    };
+    phantom_nodes.sort_by(sort_nodes);
+    dead_tail_nodes.sort_by(sort_nodes);
+
+    let dangling = collect_dangling_calls(conn, scope, &lower, &upper, &graph)?;
+
+    Ok(DeadTailsReport {
+        nodes: graph.nodes,
+        fwd: graph.fwd,
+        dead,
+        test_callers,
+        phantom_nodes,
+        dead_tail_nodes,
+        dangling,
+    })
 }

@@ -1,57 +1,15 @@
-mod baseline;
-mod provenance;
-mod similarity;
-mod types;
+//! Duplicate lint findings projected from the canonical duplicate scan in `db::traversal::duplicates`.
 
-use super::types::{FileRoles, LintScope, LintViolation};
-use crate::db::reader::selectors as reader;
-use acdd_core::contracts::facts::FileRole;
-use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
+use super::types::{LintDiffContext, LintScope, LintViolation};
+use crate::db::traversal::duplicates::{
+    changed_candidates_vs_baseline, collect_symbol_duplicates, format_duplicate_suggestion,
+    DuplicateLocation, DuplicateScanRequest, DuplicateThresholds, MatchType, ReuseHint,
+};
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity, RuleOption};
 use anyhow::Result;
 use rusqlite::Connection;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
-
-pub(in crate::db::lint) use baseline::{callable_baseline_set, BaselineCallableEntry};
-pub(crate) use similarity::collect_symbol_duplicates;
-pub(in crate::db::lint) use similarity::collect_symbol_duplicates_with_live;
-pub use types::LintDiffContext;
-pub(in crate::db::lint) use types::LiveDuplicateFile;
-pub(crate) use types::{
-    DuplicateCandidate, DuplicateLocation, DuplicateScanRequest, DuplicateThresholds,
-    FileDuplicateGroup, MatchType, ReuseHint,
-};
-
-pub(crate) fn format_duplicate_suggestion(
-    name: &str,
-    candidates: &[DuplicateCandidate],
-    locations: &[DuplicateLocation],
-) -> String {
-    let best_owner = locations
-        .iter()
-        .map(|l| &candidates[l.candidate_idx])
-        .max_by(|a, b| {
-            let a_pub = a.signature.trim_start().starts_with("pub");
-            let b_pub = b.signature.trim_start().starts_with("pub");
-            a.inbound_callers
-                .cmp(&b.inbound_callers)
-                .then_with(|| a_pub.cmp(&b_pub))
-                .then_with(|| b.path.cmp(&a.path))
-        });
-    if let Some(owner) = best_owner {
-        if owner.inbound_callers > 0 {
-            return format!(
-                "Reuse canonical owner '{}' at {}:{} ({} inbound callers) instead of duplicating '{name}'.",
-                owner.name, owner.path, owner.line, owner.inbound_callers
-            );
-        }
-        return format!(
-            "Consolidate duplicate '{name}' into a shared helper (e.g. alongside '{}:{}').",
-            owner.path, owner.line
-        );
-    }
-    format!("Consolidate duplicate '{name}' into a single shared helper.")
-}
 
 fn package_root_of(path: &str) -> &str {
     if let Some(rest) = path.strip_prefix("crates/") {
@@ -85,68 +43,6 @@ fn format_reuse_hint_message(hint: &ReuseHint, cross_package: bool) -> String {
     )
 }
 
-pub(crate) fn collect_file_duplicates(
-    conn: &Connection,
-    scope: &str,
-) -> Result<(Vec<FileDuplicateGroup>, u64)> {
-    let include_tests = FileRoles::load(conn)?.scope_is_test(scope);
-    let (lower, upper) = reader::path_bounds(scope);
-    let mut stmt = conn.prepare(
-        "SELECT f.digest, f.size, f.path, f.file_role
-         FROM files f
-         WHERE (?1 = '' OR f.path = ?1 OR (f.path >= ?2 AND f.path < ?3))
-           AND (?4 = 1 OR f.is_test = 0)
-           AND f.digest IN (
-               SELECT digest FROM files
-               WHERE (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
-                 AND (?4 = 1 OR is_test = 0)
-               GROUP BY digest HAVING count(*) > 1
-           )
-         ORDER BY f.size DESC, f.digest, f.path",
-    )?;
-    let mut groups: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
-    let mut rows = stmt.query(rusqlite::params![
-        scope,
-        lower,
-        upper,
-        i64::from(include_tests)
-    ])?;
-    while let Some(row) = rows.next()? {
-        let digest: String = row.get(0)?;
-        let size: u64 = row.get(1)?;
-        let p: String = row.get(2)?;
-        let role = FileRole::parse(&row.get::<_, String>(3)?).unwrap_or_default();
-        if role.is_archive() || (!include_tests && role.is_test()) {
-            continue;
-        }
-        groups.entry(digest).or_insert((size, Vec::new())).1.push(p);
-    }
-    drop(rows);
-    drop(stmt);
-
-    let mut file_groups = Vec::new();
-    let mut total_duplicated_bytes: u64 = 0;
-    for (digest, (size_bytes, mut locations)) in groups {
-        if locations.len() < 2 {
-            continue;
-        }
-        locations.sort();
-        total_duplicated_bytes += size_bytes * (locations.len() as u64 - 1);
-        file_groups.push(FileDuplicateGroup {
-            digest,
-            size_bytes,
-            locations,
-        });
-    }
-    file_groups.sort_by(|a, b| {
-        b.size_bytes
-            .cmp(&a.size_bytes)
-            .then_with(|| b.locations.len().cmp(&a.locations.len()))
-            .then_with(|| a.digest.cmp(&b.digest))
-    });
-    Ok((file_groups, total_duplicated_bytes))
-}
-
 pub(in crate::db::lint) fn collect_duplicate_violations(
     conn: &Connection,
     scope: &LintScope,
@@ -170,7 +66,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
         },
     )?;
     let changed_members: HashSet<usize> = match explicit_diff {
-        Some(d) => baseline::changed_candidates_vs_baseline(
+        Some(d) => changed_candidates_vs_baseline(
             &report,
             d.diff_paths,
             d.baseline_ref.unwrap_or("HEAD"),
@@ -212,7 +108,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
                 has_changed_member && matches!(g.match_type, MatchType::Exact | MatchType::Similar);
             violations.push(LintViolation {
                 category: LintCategory::Duplicates,
-                rule_id: g.match_type.rule_id().to_string(),
+                rule_id: match_rule_id(g.match_type).to_string(),
                 severity: if escalated {
                     LintSeverity::Error
                 } else {
@@ -280,4 +176,32 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
         });
     }
     Ok(diff_reuse_hints)
+}
+
+pub(super) const fn match_rule_id(match_type: MatchType) -> BuiltinRuleId {
+    match match_type {
+        MatchType::Exact => BuiltinRuleId::DuplicatesExact,
+        MatchType::Block => BuiltinRuleId::DuplicatesBlock,
+        MatchType::Similar => BuiltinRuleId::DuplicatesSimilar,
+    }
+}
+
+/// Effective duplicate thresholds after applying the repository's lint `settings:`.
+pub(crate) fn duplicate_thresholds(arch: &ArchitectureConfig) -> DuplicateThresholds {
+    let similar = arch.settings.rule(BuiltinRuleId::DuplicatesSimilar);
+    DuplicateThresholds {
+        min_lines: similar.limit(RuleOption::MinLines),
+        similar_percent: similar.limit(RuleOption::MinSimilarPercent),
+        hint_percent: arch
+            .settings
+            .rule(BuiltinRuleId::DuplicatesReuseHint)
+            .limit(RuleOption::MinSimilarPercent),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn index_complexity_default_matches_lint_rule_default() {
+    let limit = crate::db::analyze::file_domains::cognitive_complexity_limit;
+    assert_eq!(limit(Some(&ArchitectureConfig::default())), limit(None));
 }

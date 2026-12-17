@@ -1,9 +1,17 @@
 use crate::models::StatementFingerprint;
-use acdd_lint::{
-    ArchitectureConfig, BuiltinRuleId, RuleOption, DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES,
-    DUPLICATE_SIMILAR_PERCENT,
-};
 use std::collections::BTreeSet;
+
+#[cfg(feature = "lint")]
+pub(crate) use acdd_lint::DUPLICATE_MIN_LINES;
+#[cfg(feature = "lint")]
+use acdd_lint::{DUPLICATE_HINT_PERCENT, DUPLICATE_SIMILAR_PERCENT};
+// Lint rule defaults owned by `acdd_lint`; a binary without the `lint` feature keeps the same values.
+#[cfg(not(feature = "lint"))]
+pub(crate) const DUPLICATE_MIN_LINES: usize = 5;
+#[cfg(not(feature = "lint"))]
+const DUPLICATE_SIMILAR_PERCENT: usize = 80;
+#[cfg(not(feature = "lint"))]
+const DUPLICATE_HINT_PERCENT: usize = 45;
 
 pub(crate) struct FileDuplicateGroup {
     pub(crate) digest: String,
@@ -47,14 +55,6 @@ impl MatchType {
             Self::Similar => "similar",
         }
     }
-
-    pub(crate) const fn rule_id(self) -> BuiltinRuleId {
-        match self {
-            Self::Exact => BuiltinRuleId::DuplicatesExact,
-            Self::Block => BuiltinRuleId::DuplicatesBlock,
-            Self::Similar => BuiltinRuleId::DuplicatesSimilar,
-        }
-    }
 }
 
 pub(crate) struct DuplicateGroup {
@@ -79,23 +79,11 @@ pub(crate) struct ReuseHint {
     pub(crate) similarity: f64,
 }
 
-/// Explicit candidate diff provenance for diff-aware lint checks.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct LintDiffContext<'a> {
-    pub diff_paths: &'a [String],
-    pub baseline_ref: Option<&'a str>,
-    pub deferred_public_seams: &'a [String],
-    pub custom_allow_path: Option<&'a std::path::Path>,
-    pub bypass_allow: bool,
-    /// Skip Git baseline suppression for `syntax.cognitive_complexity_exceeded` so every callable above the limit is listed.
-    pub no_baseline: bool,
-}
-
 /// Live in-memory file overlay injected into canonical symbol duplicate scanning.
-pub(in crate::db::lint) struct LiveDuplicateFile<'a> {
-    pub(in crate::db::lint) path: &'a str,
-    pub(in crate::db::lint) typed: &'a crate::typed_facts::TypedFacts,
-    pub(in crate::db::lint) unchanged_callables:
+pub(crate) struct LiveDuplicateFile<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) typed: &'a crate::typed_facts::TypedFacts,
+    pub(crate) unchanged_callables:
         Option<&'a std::collections::HashSet<super::baseline::BaselineCallableEntry>>,
 }
 
@@ -106,7 +94,7 @@ pub(crate) struct DuplicateScanRequest<'a> {
     pub(crate) thresholds: DuplicateThresholds,
 }
 
-/// Named duplicate-detection thresholds; defaults live in `acdd_lint`, overrides in `.acdd/lint/zones.yaml`.
+/// Named duplicate-detection thresholds; lint `settings:` override the defaults when the `lint` feature is compiled.
 #[derive(Clone, Copy)]
 pub(crate) struct DuplicateThresholds {
     pub(crate) min_lines: usize,
@@ -120,21 +108,6 @@ impl Default for DuplicateThresholds {
             min_lines: DUPLICATE_MIN_LINES,
             similar_percent: DUPLICATE_SIMILAR_PERCENT,
             hint_percent: DUPLICATE_HINT_PERCENT,
-        }
-    }
-}
-
-impl DuplicateThresholds {
-    /// Effective thresholds after applying the repository's lint `settings:`.
-    pub(crate) fn from_arch(arch: &ArchitectureConfig) -> Self {
-        let similar = arch.settings.rule(BuiltinRuleId::DuplicatesSimilar);
-        Self {
-            min_lines: similar.limit(RuleOption::MinLines),
-            similar_percent: similar.limit(RuleOption::MinSimilarPercent),
-            hint_percent: arch
-                .settings
-                .rule(BuiltinRuleId::DuplicatesReuseHint)
-                .limit(RuleOption::MinSimilarPercent),
         }
     }
 }

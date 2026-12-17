@@ -9,17 +9,16 @@ use super::{
         state_engine_config,
     },
     docs_domain::DocsDomainProvider,
-    lint_domain::LintDomainProvider,
     spec_domain::SpecDomainProvider,
 };
 use acdd_core::config::{load_adapter_report, Adapter};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
 use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
-use acdd_core::subsystems::SubsystemId;
+use acdd_core::subsystems::{ResolvedSubsystems, SubsystemId};
 use acdd_index::db::{CodeMapReader, IndexError, LockedCodeMapSession};
+use acdd_index::lint_config::LintConfig;
 use acdd_index::pipeline as writer;
-use acdd_lint::ArchitectureConfig;
 use acdd_state::types::NodeStatus;
 use acdd_state::usecases::{
     ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
@@ -36,7 +35,7 @@ use std::sync::Arc;
 pub fn build_domain_providers(
     root: &Path,
     config: &Adapter,
-    lint: &ArchitectureConfig,
+    lint: &LintConfig,
     code_db: Option<&Path>,
     extra_providers: Vec<Arc<dyn DomainProvider>>,
 ) -> Result<Arc<CompositeDomainProvider>, AcddError> {
@@ -49,7 +48,8 @@ pub fn build_domain_providers(
     ));
     let mut providers: Vec<Arc<dyn DomainProvider>> = vec![
         code.clone(),
-        Arc::new(LintDomainProvider::with_code_db(
+        #[cfg(feature = "lint")]
+        Arc::new(super::lint_domain::LintDomainProvider::with_code_db(
             root.to_path_buf(),
             config.clone(),
             lint.clone(),
@@ -154,12 +154,21 @@ pub(super) fn resolve_worktree_active_run_node(
     Ok(active_node.map(|node| (run, graph, node)))
 }
 
+/// Subsystems this binary compiles: declared rows whose cargo feature is enabled (unknown features fail closed).
+pub fn compiled_subsystems() -> ResolvedSubsystems {
+    ResolvedSubsystems::with_features(|feature| feature == "lint" && cfg!(feature = "lint"))
+}
+
+/// Typed `FEATURE_NOT_COMPILED` error a lint surface returns from a binary built without the `lint` feature.
+#[cfg(not(feature = "lint"))]
+pub(crate) fn lint_not_compiled() -> AcddError {
+    let message = acdd_core::subsystems::not_compiled_message(SubsystemId::Lint);
+    AcddError::new(ErrorCode::FeatureNotCompiled, message)
+}
+
 /// Lint governance forwarded to code queries; shared by CLI and MCP so both
 /// surfaces omit lint zones and active rules while the lint subsystem is disabled.
-pub fn lint_if_enabled<'a>(
-    adapter: &Adapter,
-    lint: &'a ArchitectureConfig,
-) -> Option<&'a ArchitectureConfig> {
+pub fn lint_if_enabled<'a>(adapter: &Adapter, lint: &'a LintConfig) -> Option<&'a LintConfig> {
     adapter
         .modules
         .is_subsystem_enabled(SubsystemId::Lint)
@@ -238,7 +247,7 @@ pub struct WorkspaceServices {
     state_db: Option<PathBuf>,
     code_db: Option<PathBuf>,
     adapter: Arc<Adapter>,
-    lint: Arc<ArchitectureConfig>,
+    lint: Arc<LintConfig>,
     providers: Arc<CompositeDomainProvider>,
 }
 
@@ -250,7 +259,7 @@ impl WorkspaceServices {
         state_db: Option<PathBuf>,
         code_db: Option<PathBuf>,
         adapter: Arc<Adapter>,
-        lint: Arc<ArchitectureConfig>,
+        lint: Arc<LintConfig>,
     ) -> Result<Self, AcddError> {
         let providers = build_domain_providers(
             &workspace_root,
@@ -296,7 +305,7 @@ impl WorkspaceServices {
         state_db: Option<PathBuf>,
         code_db: Option<PathBuf>,
         adapter: Arc<Adapter>,
-        lint: Arc<ArchitectureConfig>,
+        lint: Arc<LintConfig>,
         providers: Arc<CompositeDomainProvider>,
     ) -> Self {
         Self {
@@ -326,12 +335,12 @@ impl WorkspaceServices {
     }
 
     /// Borrow the lint configuration loaded with the workspace adapter.
-    pub fn lint(&self) -> &ArchitectureConfig {
+    pub fn lint(&self) -> &LintConfig {
         &self.lint
     }
 
     /// Lint governance for code queries, absent while the lint subsystem is disabled.
-    pub fn lint_if_enabled(&self) -> Option<&ArchitectureConfig> {
+    pub fn lint_if_enabled(&self) -> Option<&LintConfig> {
         lint_if_enabled(&self.adapter, &self.lint)
     }
 
@@ -490,5 +499,36 @@ impl WorkspaceServices {
             self.state_db.as_deref(),
             self.code_db.as_deref(),
         )
+    }
+}
+
+#[cfg(all(test, not(feature = "lint")))]
+mod compiled_out_lint {
+    use super::*;
+    use acdd_core::subsystems::SubsystemRegistry;
+
+    /// A binary without the `lint` feature: presets report lint compiled out; explicit enablement, workflow
+    /// references, CLI dispatch, and MCP calls fail `FEATURE_NOT_COMPILED`.
+    #[test]
+    fn compiled_out_lint_fails_explicit_use_and_reports_presets() {
+        compiled_subsystems().install_compiled();
+        let mut modules = SubsystemRegistry::default();
+        assert!(!modules.is_subsystem_enabled(SubsystemId::Lint));
+        assert_eq!(modules.compiled_out_names(), Some(vec!["lint"]));
+        let tool = acdd_core::subsystems::disabled_tool_error("code_map_lint", &modules);
+        assert_eq!(
+            tool.map(|err| err.code),
+            Some(ErrorCode::FeatureNotCompiled)
+        );
+        assert_eq!(lint_not_compiled().code, ErrorCode::FeatureNotCompiled);
+        assert!(acdd_core::subsystems::not_compiled_error("lint").is_some());
+        // Enabling lint keeps the typed code through the anyhow chain CLI and MCP downcast.
+        modules.enabled.insert("lint".into());
+        let surfaced = anyhow::Error::from(modules.validate().unwrap_err());
+        let typed = AcddError::from_anyhow(&surfaced).unwrap();
+        assert_eq!(
+            (typed.code, typed.exit_code()),
+            (ErrorCode::FeatureNotCompiled, 2)
+        );
     }
 }

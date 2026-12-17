@@ -7,7 +7,7 @@ use crate::db::reader::{
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::persisted_detail_keys,
-    details::{NodeDetailFlags, NodeDetailKey},
+    details::NodeDetailKey,
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
 };
 use acdd_core::config::LinkedWorkspace;
@@ -265,116 +265,6 @@ impl LintScope {
     }
 }
 
-/// Inclusive line span of a node that is test code (`is_test` or `#[cfg(test)]`), starting at its outer attributes:
-/// the one test-span rule.
-pub(super) fn test_span(
-    is_test: bool,
-    details: &NodeDetailFlags,
-    line: usize,
-    end_line: usize,
-) -> Option<(usize, usize)> {
-    (is_test || details.has_cfg_test).then(|| {
-        let start = line.saturating_sub(details.attribute_lines).max(1);
-        (start, end_line.max(line).max(1))
-    })
-}
-
-/// Inclusive inline test spans of extracted `nodes`: the node rule shared by persisted and in-memory spans.
-pub(super) fn node_test_spans(nodes: &[crate::models::Node]) -> Vec<(usize, usize)> {
-    nodes
-        .iter()
-        .filter_map(|n| {
-            let flags = NodeDetailFlags::from_value(&n.details);
-            test_span(n.is_test, &flags, n.line, n.end_line)
-        })
-        .collect()
-}
-
-/// Syntax-intrinsic inline test line spans of one in-memory source; callers own the whole-file role, so the
-/// source is extracted as production and path conventions never mark it test.
-pub fn source_test_spans(path: &str, language: &str, source: &str) -> Result<Vec<(usize, usize)>> {
-    let registry =
-        crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules();
-    let typed = crate::ast::extract_typed_with_registry(
-        path,
-        language,
-        source,
-        acdd_core::contracts::facts::FileRole::Production,
-        &registry,
-    )?;
-    Ok(node_test_spans(&typed.facts.nodes))
-}
-
-/// Inclusive test line spans per path, loaded from the persisted nodes: the one span provider.
-pub(crate) fn load_test_line_spans(conn: &Connection) -> Result<TestLineSpans> {
-    let mut spans = TestLineSpans::new();
-    let mut stmt = conn.prepare(
-        "SELECT p.path, n.line, n.end_line, n.is_test, n.details
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.is_test != 0 OR n.details LIKE '%cfg(%test%'",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let flags = NodeDetailFlags::from_json(&row.get::<_, String>(4)?);
-        let (line, end_line) = (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?);
-        if let Some(span) = test_span(
-            row.get::<_, i64>(3)? != 0,
-            &flags,
-            crate::models::sql_usize(line, 0),
-            crate::models::sql_usize(end_line, 0),
-        ) {
-            spans.entry(path).or_default().push(span);
-        }
-    }
-    Ok(spans)
-}
-
-/// Persisted `files.file_role` per indexed path; paths absent from it are live files classified by `classify_path`.
-#[derive(Default)]
-pub(super) struct FileRoles(HashMap<String, FileRole>);
-
-impl FileRoles {
-    pub(super) fn load(conn: &Connection) -> Result<Self> {
-        let mut stmt = conn.prepare("SELECT path, file_role FROM files")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (path, role) = row?;
-            Ok((path, FileRole::parse(&role).unwrap_or_default()))
-        })
-        .collect::<Result<_>>()
-        .map(Self)
-    }
-
-    pub(super) fn role(&self, path: &str) -> FileRole {
-        self.0
-            .get(path)
-            .copied()
-            .unwrap_or_else(|| classify_path(path))
-    }
-
-    /// Whether a non-empty lint `scope` is test code: every indexed file under it has a test role; built-in path
-    /// conventions decide only when no indexed file matches.
-    pub(super) fn scope_is_test(&self, scope: &str) -> bool {
-        if scope.is_empty() {
-            return false;
-        }
-        let (lower, upper) = path_bounds(scope);
-        let mut under = self
-            .0
-            .iter()
-            .filter(|(path, _)| *path == scope || (**path >= lower && **path < upper))
-            .peekable();
-        if under.peek().is_none() {
-            return classify_path(scope).is_test();
-        }
-        under.all(|(_, role)| role.is_test())
-    }
-}
-
 pub(super) fn is_glob_pattern(pattern: &str) -> bool {
     pattern.contains(['*', '?', '{'])
 }
@@ -502,7 +392,7 @@ impl LintIndexData {
                 );
             }
         }
-        let test_line_spans = load_test_line_spans(conn)?;
+        let test_line_spans = crate::db::test_scope::load_test_line_spans(conn)?;
         Ok(Self {
             scope,
             files,
@@ -819,4 +709,16 @@ impl IndexedNode {
             Some(NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
         )
     }
+}
+
+/// Explicit candidate diff provenance for diff-aware lint checks.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LintDiffContext<'a> {
+    pub diff_paths: &'a [String],
+    pub baseline_ref: Option<&'a str>,
+    pub deferred_public_seams: &'a [String],
+    pub custom_allow_path: Option<&'a std::path::Path>,
+    pub bypass_allow: bool,
+    /// Skip Git baseline suppression for `syntax.cognitive_complexity_exceeded` so every callable above the limit is listed.
+    pub no_baseline: bool,
 }

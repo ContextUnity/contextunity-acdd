@@ -379,6 +379,10 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
                 crate::models::INDEX_SEMANTICS_VERSION.to_owned(),
             ),
             (
+                MetadataKey::CompiledCapability,
+                commitments::compiled_capability(),
+            ),
+            (
                 MetadataKey::IndexerEngine,
                 "contextunity-acdd-rust".to_owned(),
             ),

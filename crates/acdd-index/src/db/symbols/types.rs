@@ -1,6 +1,6 @@
 use crate::db::reader::types as reader_types;
+use crate::lint_config::LintConfig;
 use acdd_core::response::{CoverageOptions, QueryOptions, SourceOptions, SymbolClassification};
-use acdd_lint::ArchitectureConfig;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -52,7 +52,7 @@ pub struct FederatedSearch<'a> {
     /// Whether code hits carry live-edit pulse evidence.
     pub include_pulse: bool,
     /// Caller lint configuration; absent means governance-free rule/config buckets.
-    pub lint: Option<&'a ArchitectureConfig>,
+    pub lint: Option<&'a LintConfig>,
 }
 
 /// Filters and paging for a symbol search.

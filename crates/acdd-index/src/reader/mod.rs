@@ -12,6 +12,7 @@ use search::{
 
 use crate::db::facade::read_facade::{batch_enclosing_ranges_for_read, doc_hint_for_path_or_id};
 use crate::db::CodeMapReader;
+use crate::lint_config::LintConfig;
 use acdd_core::response::{Detail, QueryOptions, SourceOptions};
 use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
@@ -19,7 +20,6 @@ use acdd_core::{
     contracts::model::{ReadBounds, ReadMode, ReadResult},
     subsystems::disabled_read_mode_error,
 };
-use acdd_lint::ArchitectureConfig;
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -303,7 +303,7 @@ fn search_query(request: &ReadRequest) -> SearchQuery<'_> {
 #[derive(Clone, Copy)]
 pub struct ReadConfig<'a> {
     pub adapter: &'a Adapter,
-    pub lint: &'a ArchitectureConfig,
+    pub lint: &'a LintConfig,
 }
 
 /// Borrowed graph, scope, and preload state one read evaluates against.
@@ -311,7 +311,7 @@ pub struct ReadConfig<'a> {
 struct ReadEnv<'e> {
     root: &'e Path,
     adapter: &'e Adapter,
-    lint: &'e ArchitectureConfig,
+    lint: &'e LintConfig,
     conn: Option<&'e CodeMapReader>,
     node_ctx: Option<&'e ActiveNodeContext>,
     preloaded: Option<&'e shields::PreloadedReadData>,

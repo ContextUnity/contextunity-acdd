@@ -11,4 +11,6 @@
 | **`dead_tails`** | Unreachable symbols (`dead_tails.unreachable`), phantom-tested helpers (`dead_tails.phantom_tested`), unresolved calls (`dead_tails.dangling_call`), and opt-in `dead_tails.unused_public_api` | Full (`--categories all`) |
 | **`cycles`** | Multi-module import cycles (`cycles.scc`) | Full (`--categories all`) |
 
+Lint is a Cargo feature, on by default. A binary built with `--no-default-features --features lang-rust` (one language, no lint) keeps `acdd lint` in `--help`, but the command and `code_map_lint` return `FEATURE_NOT_COMPILED`. `code_map_overview` lists `lint` under `compiled_out`. Add `lint` to the feature list (`--features lang-rust,lint`) to keep it.
+
 Next: read **[Writing Docs, Linter Rules & Using `acdd lint`](/docs/lint/writing-docs-and-rules/)** for step-by-step instructions and the built-in rule pack, and **[Lint Rule Recipes & Anti-Pattern Guards](/docs/lint/rule-recipes/)** for noise-free `ast_pattern` and boundary guard recipes you can drop into any repository. Every built-in rule ID, default severity, and tuning key is listed in the **[built-in rule reference](/docs/state/mcp-tools/#built-in-lint-rule-ids)**.

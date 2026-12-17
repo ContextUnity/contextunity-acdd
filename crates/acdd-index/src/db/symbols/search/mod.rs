@@ -2,8 +2,8 @@ mod navigation;
 mod projection;
 mod query;
 
-use crate::db::lint::{load_validated_architecture_and_rules, ValidatedArchitectureRules};
 use crate::db::reader::docs::search_docs_with_literal_path;
+use crate::db::reader::inspect::{load_governance, ValidatedArchitectureRules};
 use crate::db::reader::types::DocSearchOptions;
 use crate::db::symbols::types::{FederatedSearch, SearchOptions, SearchScope};
 use crate::models::details::NodeDetailKey;
@@ -101,7 +101,7 @@ pub fn search_federated(
         scope,
         SearchScope::Rules | SearchScope::Config | SearchScope::All
     )
-    .then(|| load_validated_architecture_and_rules(conn, lint))
+    .then(|| load_governance(conn, lint))
     .transpose()?;
     let scoped = match (&validated, path_filter) {
         (Some(v), Some(prefix)) => {
@@ -181,6 +181,9 @@ fn search_rules_bucket(
     generation: &str,
 ) -> Result<Value> {
     let mut hits = Vec::new();
+    #[cfg(not(feature = "lint"))]
+    let _ = (validated, scoped_rules);
+    #[cfg(feature = "lint")]
     for rule in &validated.rules {
         if scoped_rules.is_some_and(|allowed| !allowed.contains(&rule.id)) {
             continue;
@@ -231,6 +234,9 @@ fn search_config_bucket(
     generation: &str,
 ) -> Result<Value> {
     let mut hits = Vec::new();
+    #[cfg(not(feature = "lint"))]
+    let _ = (validated, scoped_zones);
+    #[cfg(feature = "lint")]
     for (zone, globs) in &validated.arch.zones {
         if scoped_zones.is_some_and(|allowed| !allowed.contains(zone)) {
             continue;

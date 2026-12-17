@@ -6,8 +6,8 @@ mod specs_check;
 mod walk;
 
 use self::invariants::{
-    collect_configured_enforced_ids, collect_fallback_db_invariants, collect_filesystem_invariants,
-    collect_scoped_db_invariants, InvariantFilter,
+    collect_fallback_db_invariants, collect_filesystem_invariants, collect_scoped_db_invariants,
+    enforced_invariant_ids, InvariantFilter,
 };
 use self::ranking::{
     any_glob_matches, build_doc_id_tokens, classify_path_candidate, first_markdown_heading,
@@ -36,8 +36,8 @@ use acdd_core::ports::{
     FreshnessObservation,
 };
 use acdd_core::subsystems::SubsystemId;
+use acdd_index::lint_config::LintConfig;
 use acdd_index::pipeline::effective_file_role_classifier;
-use acdd_lint::ArchitectureConfig;
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -54,7 +54,7 @@ enum LinksScope {
 pub struct DocsDomainProvider {
     root: PathBuf,
     config: Adapter,
-    lint: ArchitectureConfig,
+    lint: LintConfig,
     code_db: Option<PathBuf>,
 }
 
@@ -63,7 +63,7 @@ impl DocsDomainProvider {
     pub fn with_code_db(
         root: PathBuf,
         config: Adapter,
-        lint: ArchitectureConfig,
+        lint: LintConfig,
         code_db: Option<PathBuf>,
     ) -> Self {
         Self {
@@ -350,12 +350,9 @@ impl DocsDomainProvider {
             effective_cols: &effective_cols,
             roles: &roles,
         };
-        let mut enforced_ids: BTreeSet<String> = BTreeSet::new();
-
-        if let Some(reader) =
-            open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
-        {
-            enforced_ids = reader.enforced_invariant_ids(&lint).unwrap_or_default();
+        let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let enforced_ids = enforced_invariant_ids(reader.as_ref(), &lint);
+        if let Some(reader) = reader {
             if !req.admitted_scope.is_empty() {
                 collect_scoped_db_invariants(
                     &reader,
@@ -375,8 +372,6 @@ impl DocsDomainProvider {
                     &mut items,
                 )?;
             }
-        } else {
-            collect_configured_enforced_ids(&lint, &mut enforced_ids);
         }
 
         if items.is_empty() {
@@ -492,7 +487,7 @@ impl DocsDomainProvider {
             "docs_roots": worktree_adapter.docs,
             "workflows_dirs": worktree_adapter.workflows_dirs,
             "available_workflows": available_workflows,
-            "architecture_zones": lint.zones,
+            "architecture_zones": lint_zones(&lint),
             "limits": {
                 "max_metadata_bytes": worktree_adapter.limits.max_metadata_bytes,
             },
@@ -649,4 +644,15 @@ fn unknown_docs_check(check: &str) -> anyhow::Error {
         format!("unknown docs check 'docs.{check}'"),
     )
     .into()
+}
+
+/// Configured lint zones for the context payload; none without the `lint` feature.
+#[cfg(feature = "lint")]
+fn lint_zones(lint: &LintConfig) -> Value {
+    json!(lint.zones)
+}
+
+#[cfg(not(feature = "lint"))]
+fn lint_zones(_: &LintConfig) -> Value {
+    json!({})
 }

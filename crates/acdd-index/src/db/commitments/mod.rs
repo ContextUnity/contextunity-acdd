@@ -17,11 +17,11 @@ pub use crate::commitments::{ALGORITHM, DOMAINS};
 pub use acdd_core::format::sha256_hex as hash;
 #[cfg(test)]
 pub(crate) use base::fts_digest_vocab;
-pub(crate) use base::{encode_blob, encode_int, encode_real, encode_text, new_leaf_hasher};
 pub use base::{
-    key, read_metadata, read_metadata_optional, write_metadata, MetadataKey,
+    compiled_capability, key, read_metadata, read_metadata_optional, write_metadata, MetadataKey,
     MAX_QUERY_RESULT_BYTES, MAX_SQLITE_VALUE_BYTES,
 };
+pub(crate) use base::{encode_blob, encode_int, encode_real, encode_text, new_leaf_hasher};
 pub(crate) use domain_leaves::{hash_shared_owner_leaves, SharedOwnerKind, SharedOwnerRow};
 pub(crate) use snapshot::{fts_commitment_digests, seal_snapshot_from_projection, SnapshotTimings};
 

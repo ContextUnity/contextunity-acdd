@@ -107,6 +107,12 @@ cargo install --path . --locked
 
 # Extended build with all supported languages (+ Go, Java, C#, Kotlin, PHP, Ruby, C, C++)
 cargo install --path . --locked --features all-languages
+
+# Minimal single-language build without the lint subsystem (`acdd lint` / `code_map_lint` answer FEATURE_NOT_COMPILED)
+cargo install --path . --locked --no-default-features --features lang-rust
+
+# The same single-language build with lint
+cargo install --path . --locked --no-default-features --features lang-rust,lint
 ```
 
 Ensure `~/.cargo/bin` is in your shell `PATH`:

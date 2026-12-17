@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Compile-time `lint` Cargo feature (default on)**: `cargo install --no-default-features --features lang-rust` builds a single-language binary without `acdd-lint`; add `lint` (`--features lang-rust,lint`) to keep it. Without the feature, presets leave `lint` off and `code_map_overview`, `acdd guide`, and `acdd validate` list it under `compiled_out`. Explicitly enabling or requiring it, or a workflow `lint.*` tool or check, fails with `FEATURE_NOT_COMPILED`. `acdd lint` stays in `--help` and `code_map_lint` stays callable; both return the new `FEATURE_NOT_COMPILED` error code (exit `2`). The code map records its `compiled_capability` (language profiles and compiled subsystems): the strict reader refuses a mismatched index and the writer rebuilds it, so the first build after switching binaries is a full rebuild. Single-language builds (`lang-rust`, `lang-python`) now compile; CI checks them with and without `lint`.
+- **`skipped_categories` in Markdown lint output**: `acdd lint` and `code_map_lint` Markdown now list each skipped category and the reason (for example `docs` while `modules.docs` is off).
+
 ### Changed
 
 - **`lint` subsystem and provider domain (breaking: `code.lint` -> `lint.lint`, `code.edit_pulse` -> `lint.edit_pulse`)**: Lint is now its own subsystem (`lint`, requires `code`, enabled by the `full` and `index` presets) owning the `code_map_lint` MCP tool, the `acdd lint` command group, the `lint.lint` gate check, and the `lint.edit_pulse` context lens through a dedicated `LintDomainProvider`. Migration: rename `code.lint` to `lint.lint` and `code.edit_pulse` to `lint.edit_pulse` in repository and external workflows; no aliases are accepted, and a workflow that still names either fails at load with a hint naming the replacement. `modules: { lint: false }` disables `acdd lint` and `code_map_lint` (`FEATURE_DISABLED`) while code tools keep working; explicitly enabling `lint` with `code` disabled fails closed naming the `code` requirement. With `docs` disabled, lint skips the `docs` category and reports it in `skipped_categories` on both CLI and MCP output (requesting only `docs` fails with `FEATURE_DISABLED`). `acdd docs check` keeps reporting documentation-catalog errors.

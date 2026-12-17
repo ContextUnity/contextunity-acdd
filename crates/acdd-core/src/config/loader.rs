@@ -371,9 +371,7 @@ fn load_adapter_inner(
     if let Some(preset) = raw.preset {
         modules.preset = preset;
     }
-    modules
-        .validate()
-        .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+    modules.validate()?;
     let specs_dirs = raw.specs_dirs.clone().unwrap_or_else(default_specs_dirs);
     validate_confined_search_dirs(&specs_dirs, "specs_dirs", ErrorCode::SpecSchemaInvalid)?;
     let workflows_dirs = raw

@@ -1,15 +1,18 @@
-use super::super::lint::{
-    load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
-};
+#[cfg(feature = "lint")]
+use super::super::lint::selector_matches_file;
+#[cfg(feature = "lint")]
+pub(crate) use super::super::lint::ValidatedArchitectureRules;
 use super::super::paging;
 use super::selectors::select_detail_with_path;
 use super::sql::rows;
 use super::types::{ExplainDirection, ExplainOptions};
+use crate::lint_config::LintConfig;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
-use acdd_core::path_policy::{glob_matches, WorkspacePathPolicy};
+#[cfg(feature = "lint")]
+use acdd_core::path_policy::glob_matches;
+use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::response::{Detail, QueryOptions};
-use acdd_lint::ArchitectureConfig;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, ToSql};
 use serde::{Deserialize, Serialize};
@@ -388,12 +391,12 @@ pub struct PreloadedGovernance {
 /// Loads validated architecture rules and precomputes governance summaries for `paths` once.
 pub fn preload_governance(
     conn: &Connection,
-    lint: Option<&ArchitectureConfig>,
+    lint: Option<&LintConfig>,
     paths: &[String],
     protected_paths: &[String],
     include_summaries: bool,
 ) -> Result<PreloadedGovernance> {
-    let arch_rules = load_validated_architecture_and_rules(conn, lint)?;
+    let arch_rules = load_governance(conn, lint)?;
     let norm_paths: Vec<String> = paths
         .iter()
         .filter_map(|p| acdd_core::path_policy::normalize_rel_path(p))
@@ -489,6 +492,40 @@ impl PreloadedGovernance {
     }
 }
 
+/// Governance of a binary built without the `lint` feature: no zones and no rules.
+#[cfg(not(feature = "lint"))]
+#[derive(Clone, Debug)]
+pub(crate) struct ValidatedArchitectureRules;
+
+/// Validated zones and rules a read evaluates; governance-free when the `lint` feature is not compiled.
+#[cfg_attr(
+    not(feature = "lint"),
+    expect(clippy::unnecessary_wraps, reason = "lint builds load fallibly")
+)]
+pub(crate) fn load_governance(
+    conn: &Connection,
+    lint: Option<&LintConfig>,
+) -> Result<ValidatedArchitectureRules> {
+    #[cfg(feature = "lint")]
+    let governance = super::super::lint::load_validated_architecture_and_rules(conn, lint)?;
+    #[cfg(not(feature = "lint"))]
+    let governance = {
+        let _ = (conn, lint);
+        ValidatedArchitectureRules
+    };
+    Ok(governance)
+}
+
+#[cfg(not(feature = "lint"))]
+pub(crate) fn zones_and_rules_for_file_inner(
+    _: &ValidatedArchitectureRules,
+    _: &str,
+    _: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
+    (Vec::new(), Vec::new())
+}
+
+#[cfg(feature = "lint")]
 pub(crate) fn zones_and_rules_for_file_inner(
     validated: &ValidatedArchitectureRules,
     rel_path: &str,

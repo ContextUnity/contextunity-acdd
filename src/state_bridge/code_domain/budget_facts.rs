@@ -49,7 +49,9 @@ impl CodeDomainProvider {
                 let found = blobs
                     .next()
                     .and_then(|blob| blob.ok().flatten())
-                    .and_then(|src| acdd_index::db::lint::source_test_spans(rel, lang, &src).ok())
+                    .and_then(|src| {
+                        acdd_index::db::test_scope::source_test_spans(rel, lang, &src).ok()
+                    })
                     .filter(|found| !found.is_empty());
                 if let Some(found) = found {
                     spans.insert(rel.clone(), found);

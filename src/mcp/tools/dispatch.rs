@@ -557,11 +557,10 @@ fn prepare_tool_call_blocking(
         ),
     };
     if let Some(ref arc) = loaded_adapter {
-        if let Some(message) =
-            acdd_core::subsystems::disabled_tool_error(tool_name_prep, &arc.modules)
+        if let Some(err) = acdd_core::subsystems::disabled_tool_error(tool_name_prep, &arc.modules)
         {
             let early_response = Some(response::result_for(
-                Err(AcddError::new(ErrorCode::FeatureDisabled, message).into()),
+                Err(err.into()),
                 &arc.response,
                 output_format,
                 operation,

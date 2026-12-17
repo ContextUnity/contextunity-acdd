@@ -2,12 +2,11 @@
 
 use super::init;
 use acdd_core::subsystems::SubsystemId;
+use acdd_index::lint_config::LintConfig;
 use acdd_index::{
     db::{analyze::AnalyzeMode, CodeMapReader},
     scanner,
 };
-use acdd_lint::ArchitectureConfig;
-use acdd_lint::LintCategory;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -45,7 +44,7 @@ pub fn run_with_adapter(
     topic: &str,
     force: bool,
     adapter: &scanner::Adapter,
-    lint: &ArchitectureConfig,
+    lint: &LintConfig,
     reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
     run_with_adapter_mode(root, topic, force, false, adapter, lint, reader)
@@ -58,7 +57,7 @@ pub fn run_with_adapter_mode(
     force: bool,
     cli_only: bool,
     adapter: &scanner::Adapter,
-    lint: &ArchitectureConfig,
+    lint: &LintConfig,
     reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
     let root = scanner::canonical_root(root)?;
@@ -77,8 +76,7 @@ pub fn run_with_adapter_mode(
         return Ok(json!({}));
     }
     let mut value = if topic == "lint" {
-        let catalog = acdd_index::db::lint::rule_catalog(reader, Some(lint), None, None, None)?;
-        serde_json::to_value(&catalog)?
+        lint_catalog(reader, lint)?
     } else if cli_only {
         topic_value_cli(&root, topic, adapter)?
     } else {
@@ -90,6 +88,18 @@ pub fn run_with_adapter_mode(
     Ok(value)
 }
 
+/// Rule catalog of the `lint` topic; the topic is disabled when the `lint` feature is not compiled.
+#[cfg(feature = "lint")]
+fn lint_catalog(reader: Option<&CodeMapReader>, lint: &LintConfig) -> Result<Value> {
+    let catalog = acdd_index::db::lint::rule_catalog(reader, Some(lint), None, None, None)?;
+    Ok(serde_json::to_value(&catalog)?)
+}
+
+#[cfg(not(feature = "lint"))]
+fn lint_catalog(_: Option<&CodeMapReader>, _: &LintConfig) -> Result<Value> {
+    Ok(json!({}))
+}
+
 fn filter_guide_fields_for_modules(
     topic: &str,
     adapter: &scanner::Adapter,
@@ -99,6 +109,9 @@ fn filter_guide_fields_for_modules(
         module.is_none_or(|m| adapter.modules.is_subsystem_enabled(m))
     };
     if topic == "query" {
+        if let Some(names) = adapter.modules.compiled_out_names() {
+            fields.insert("compiled_out".into(), json!(names));
+        }
         fields.insert(
             "topics".into(),
             json!(TOPICS
@@ -151,9 +164,15 @@ fn analyze_modes() -> String {
     all.join("|")
 }
 
-/// Canonical lint category list derived from [`LintCategory::ALL`].
+/// Canonical lint category list derived from `acdd_lint::LintCategory::ALL` (empty without the `lint` feature).
 fn lint_categories() -> String {
-    let all: Vec<&str> = LintCategory::ALL.iter().map(|c| c.as_str()).collect();
+    #[cfg(feature = "lint")]
+    let all: Vec<&str> = acdd_lint::LintCategory::ALL
+        .iter()
+        .map(|c| c.as_str())
+        .collect();
+    #[cfg(not(feature = "lint"))]
+    let all: Vec<&str> = Vec::new();
     all.join(",")
 }
 

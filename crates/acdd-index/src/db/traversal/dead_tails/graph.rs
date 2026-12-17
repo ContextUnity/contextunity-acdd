@@ -1,5 +1,4 @@
 use super::types::{DeadTailsGraph, DeadTailsNode};
-use crate::db::lint::types::is_test_line;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::NodeDetailFlags,
@@ -8,6 +7,7 @@ use crate::models::{
 };
 use crate::semantic::types::ValueExpr;
 use crate::typed_facts::{decode_facts, FlowState, TypedFacts};
+use acdd_core::file_roles::is_test_line;
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::Connection;

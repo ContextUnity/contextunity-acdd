@@ -1,5 +1,6 @@
 use acdd_core::response::QueryOptions;
 use acdd_core::subsystems::SubsystemId;
+use acdd_index::lint_config::LintConfig;
 use acdd_index::{
     db::{
         reader::{OverviewAspect, OverviewOptions},
@@ -7,7 +8,6 @@ use acdd_index::{
     },
     scanner::{self, Adapter},
 };
-use acdd_lint::ArchitectureConfig;
 use acdd_state::types::RunStatus;
 use acdd_state::usecases::{ListReq, StateQuery, StateQueryOutput};
 use anyhow::Result;
@@ -22,7 +22,7 @@ pub(crate) fn overview(
     reader: &CodeMapReader,
     root: &Path,
     adapter: Option<&Adapter>,
-    lint: Option<&ArchitectureConfig>,
+    lint: Option<&LintConfig>,
     aspects: Option<&[String]>,
     path: Option<&str>,
     page: &QueryOptions,
@@ -37,6 +37,9 @@ pub(crate) fn overview(
         lint,
         page,
     })?;
+    if let Some(names) = adapter.and_then(|a| a.modules.compiled_out_names()) {
+        result["compiled_out"] = json!(names);
+    }
     if !includes_discovery(aspects) {
         return Ok(result);
     }
@@ -114,19 +117,20 @@ fn active_runs(root: &Path, adapter: Option<&Adapter>, page: &QueryOptions) -> V
             std::sync::Arc::new(super::code_domain::CodeDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
-                ArchitectureConfig::default(),
+                LintConfig::default(),
                 None,
             )),
+            #[cfg(feature = "lint")]
             std::sync::Arc::new(super::lint_domain::LintDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
-                ArchitectureConfig::default(),
+                LintConfig::default(),
                 None,
             )),
             std::sync::Arc::new(super::docs_domain::DocsDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
-                ArchitectureConfig::default(),
+                LintConfig::default(),
                 None,
             )),
         ],

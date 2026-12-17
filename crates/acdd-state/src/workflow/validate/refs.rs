@@ -445,6 +445,7 @@ pub(super) fn validate_tool_name(
     }
     if is_builtin_mcp_tool(tool) {
         if let Some(subsystem) = SubsystemRegistry::subsystem_for_tool(tool) {
+            ensure_compiled(subsystem, ctx)?;
             if !is_subsystem_effectively_enabled(subsystem, profile_modules, acdd_modules) {
                 return Err(AcddError::new(
                     ErrorCode::DomainCapabilityUnavailable,
@@ -484,6 +485,7 @@ pub(super) fn ensure_domain_enabled(
     ctx: &str,
 ) -> Result<(), AcddError> {
     if SubsystemId::for_provider_domain(domain).is_some() {
+        ensure_compiled(domain, ctx)?;
         if !is_subsystem_effectively_enabled(domain, profile_modules, acdd_modules) {
             return Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
@@ -501,4 +503,14 @@ pub(super) fn ensure_domain_enabled(
         ));
     }
     Ok(())
+}
+
+/// Fails `FEATURE_NOT_COMPILED` when `subsystem` is not compiled into the running binary.
+pub(super) fn ensure_compiled(subsystem: &str, ctx: &str) -> Result<(), AcddError> {
+    acdd_core::subsystems::not_compiled_error(subsystem).map_or(Ok(()), |msg| {
+        Err(AcddError::new(
+            ErrorCode::FeatureNotCompiled,
+            format!("{ctx}: {msg}"),
+        ))
+    })
 }

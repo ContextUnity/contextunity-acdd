@@ -1,5 +1,5 @@
-use crate::db::lint::hygiene::dead_tails::DeadTailsNode;
 use crate::db::lint::types::{LintScope, LintViolation};
+use crate::db::traversal::dead_tails::DeadTailsNode;
 use crate::models::tags::NodeKind;
 use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use std::collections::{HashMap, HashSet};

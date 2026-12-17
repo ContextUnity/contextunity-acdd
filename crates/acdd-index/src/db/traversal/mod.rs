@@ -2,8 +2,8 @@
 
 pub(crate) mod change_impact;
 pub mod cycles;
-mod dead_tails;
-mod duplicates;
+pub(crate) mod dead_tails;
+pub(crate) mod duplicates;
 /// Graph impact and bounded traversal queries.
 pub mod impact;
 pub mod seam;

@@ -5,7 +5,9 @@
 
 use super::codemap_handle::IndexError;
 use crate::db::analyze::{analyze_with_mode, collect_untouched_cochange_siblings, AnalyzeRequest};
+#[cfg(feature = "lint")]
 use crate::db::lint::edit_pulse::{self, types::EditPulseReport, EditPulseRequest};
+#[cfg(feature = "lint")]
 use crate::db::lint::{
     enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintRequest,
 };
@@ -18,12 +20,12 @@ use crate::db::symbols::{
     self, FederatedSearch, InspectOptions, SearchOptions, SearchSignatureHit, SymbolExplainOptions,
 };
 use crate::db::traversal::{self, DbSeamEdge, GraphQueryOptions, SeamIndex, TraversalOptions};
+use crate::lint_config::LintConfig;
 use crate::models::FileEntry;
 use acdd_core::config::Adapter;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::response::QueryOptions;
-use acdd_lint::ArchitectureConfig;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -42,6 +44,7 @@ pub struct LockedCodeMapSession {
 
 /// Evaluates confined live files strictly in RAM, reading baselines and repository rules from the
 /// admitted `reader` snapshot when one is open.
+#[cfg(feature = "lint")]
 pub fn evaluate_edit_pulse(
     reader: Option<&CodeMapReader>,
     request: &EditPulseRequest<'_>,
@@ -237,6 +240,8 @@ impl CodeMapReader {
         if meta_req("schema_version")? != crate::scanner::ENGINE_SCHEMA_VERSION
             || meta_opt("index_semantics_version")?.as_deref()
                 != Some(crate::scanner::INDEX_SEMANTICS_VERSION)
+            || meta_opt("compiled_capability")?
+                != Some(crate::db::commitments::compiled_capability())
         {
             reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
             return Ok(true);
@@ -322,6 +327,7 @@ impl CodeMapReader {
     }
 
     /// Execute unified lint evaluation with optional diff context.
+    #[cfg(feature = "lint")]
     pub fn run_lint_with_diff(
         &self,
         req: &LintRequest<'_>,
@@ -485,9 +491,10 @@ impl CodeMapReader {
     }
 
     /// Collect invariant IDs enforced by the caller's whole resolved lint configuration.
+    #[cfg(feature = "lint")]
     pub fn enforced_invariant_ids(
         &self,
-        lint: &ArchitectureConfig,
+        lint: &LintConfig,
     ) -> Result<BTreeSet<String>, IndexError> {
         enforced_invariant_ids(self.conn(), lint).map_err(IndexError::from_anyhow)
     }
@@ -588,7 +595,7 @@ impl CodeMapReader {
         &self,
         scoped: &str,
         page: &QueryOptions,
-        lint: Option<&ArchitectureConfig>,
+        lint: Option<&LintConfig>,
     ) -> Result<Value, IndexError> {
         reader::overview_for_path(self.conn(), scoped, page, lint).map_err(IndexError::from_anyhow)
     }
@@ -610,6 +617,7 @@ impl CodeMapReader {
         analyze_with_mode(self.conn(), req).map_err(IndexError::from_anyhow)
     }
     /// Query stored syntax diagnostics paged by `page`.
+    #[cfg(feature = "lint")]
     pub fn syntax_paged(&self, target: &str, page: &QueryOptions) -> Result<Value, IndexError> {
         syntax_paged(self.conn(), target, page).map_err(IndexError::from_anyhow)
     }

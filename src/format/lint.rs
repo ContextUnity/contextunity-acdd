@@ -37,6 +37,7 @@ pub(super) fn render(value: &Value, title: &str) -> String {
             out.push_str(&format!("- **Categories:** {joined}\n"));
         }
     }
+    render_skipped_categories(&mut out, value);
     if let Some(sev) = text_field(value, "minimum_severity") {
         out.push_str(&format!("- **Minimum severity:** {}\n", inline_code(sev)));
     }
@@ -87,6 +88,20 @@ pub(super) fn render(value: &Value, title: &str) -> String {
     out
 }
 
+/// Lint categories a disabled subsystem removed from the run (for example `docs` with `modules.docs: false`).
+fn render_skipped_categories(out: &mut String, value: &Value) {
+    let skipped = value.get("skipped_categories").and_then(Value::as_array);
+    for entry in skipped.into_iter().flatten() {
+        let category = text_field(entry, "category").unwrap_or_default();
+        let reason = text_field(entry, "reason").unwrap_or_default();
+        out.push_str(&format!(
+            "- **Skipped category:** {} ({})\n",
+            inline_code(category),
+            escape_text(reason)
+        ));
+    }
+}
+
 fn render_violation(out: &mut String, item: &Value) {
     let sev = text_field(item, "severity")
         .unwrap_or("error")
@@ -132,6 +147,7 @@ fn render_catalog(value: &Value, title: &str) -> String {
     out.push_str(&format!(
         "- **Total:** `{total}` (`{repo}` repository, `{embedded}` embedded)\n"
     ));
+    render_skipped_categories(&mut out, value);
     if let Some(disabled) = value.get("disabled_rules").and_then(Value::as_array) {
         let ids: Vec<String> = disabled
             .iter()

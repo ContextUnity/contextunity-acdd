@@ -26,6 +26,7 @@ pub enum MetadataKey {
     InventorySnapshot,
     CorpusHash,
     ManifestDigest,
+    CompiledCapability,
 }
 
 impl MetadataKey {
@@ -45,8 +46,19 @@ impl MetadataKey {
             Self::InventorySnapshot => "inventory_snapshot",
             Self::CorpusHash => "corpus_hash",
             Self::ManifestDigest => "manifest_digest",
+            Self::CompiledCapability => "compiled_capability",
         }
     }
+}
+
+/// Compiled capability bound into a code map: the language profiles and feature-gated subsystems of the
+/// writing binary. A binary with a different capability refuses (strict reader) or rebuilds (writer) the index.
+pub fn compiled_capability() -> String {
+    let languages: std::collections::BTreeSet<&str> =
+        crate::languages::profiles().map(|p| p.id()).collect();
+    let subsystems = if cfg!(feature = "lint") { "lint" } else { "" };
+    let languages = languages.into_iter().collect::<Vec<_>>().join(",");
+    format!("languages={languages};subsystems={subsystems}")
 }
 
 impl ToSql for MetadataKey {

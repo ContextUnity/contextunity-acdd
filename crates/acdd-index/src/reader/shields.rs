@@ -2,14 +2,14 @@
 
 pub(super) use crate::db::facade::read_facade::PreloadedReadData;
 use crate::db::facade::read_facade::{
-    batch_enclosing_for_paths_for_read, edge_stats_for_path_or_id, evaluate_edit_pulse_for_read,
-    inspect_paged_for_read, snippet_paged_for_read, tests_paged_for_read, trait_siblings_for_id,
+    batch_enclosing_for_paths_for_read, edge_stats_for_path_or_id, inspect_paged_for_read,
+    snippet_paged_for_read, tests_paged_for_read, trait_siblings_for_id,
 };
 use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
 use crate::db::CodeMapReader;
+use crate::lint_config::LintConfig;
 use crate::scanner::Adapter;
 use acdd_core::contracts::model::ReadMode;
-use acdd_lint::ArchitectureConfig;
 use anyhow::Context as _;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -144,10 +144,24 @@ pub(super) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
     format!("{}...", &text[..end])
 }
 
+/// Edit pulse evaluates lint rules, so a binary built without the `lint` feature attaches none.
+#[cfg(not(feature = "lint"))]
+pub(super) fn attach_delta_edit_pulse(
+    _: &Path,
+    _: &Adapter,
+    _: &LintConfig,
+    _: Option<&CodeMapReader>,
+    _: &str,
+    _: &str,
+    _: &mut Value,
+) {
+}
+
+#[cfg(feature = "lint")]
 pub(super) fn attach_delta_edit_pulse(
     root: &Path,
     adapter: &Adapter,
-    lint: &ArchitectureConfig,
+    lint: &LintConfig,
     db: Option<&CodeMapReader>,
     path: &str,
     revision: &str,
@@ -156,7 +170,8 @@ pub(super) fn attach_delta_edit_pulse(
     if path.is_empty() {
         return;
     }
-    if let Ok(report) = evaluate_edit_pulse_for_read(db, root, adapter, lint, path, revision) {
+    let pulse = crate::db::facade::read_facade::evaluate_edit_pulse_for_read;
+    if let Ok(report) = pulse(db, root, adapter, lint, path, revision) {
         if !report.lines.is_empty() {
             value["edit_pulse"] = json!({
                 "lines": report.lines,

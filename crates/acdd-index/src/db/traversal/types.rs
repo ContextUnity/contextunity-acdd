@@ -1,7 +1,7 @@
 use super::super::{paging, reader::selectors::strip_selector_uri_prefix};
+use crate::lint_config::LintConfig;
 use crate::models::tags::EdgeKind;
 use acdd_core::response::{CoverageOptions, QueryOptions};
-use acdd_lint::ArchitectureConfig;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -210,7 +210,7 @@ pub struct GraphQueryOptions<'a> {
     /// Bounded page and generation contract.
     pub page: &'a QueryOptions,
     /// Caller lint configuration for overview governance; `None` yields governance-free output.
-    pub lint: Option<&'a ArchitectureConfig>,
+    pub lint: Option<&'a LintConfig>,
 }
 
 pub(super) fn normalize_scope(

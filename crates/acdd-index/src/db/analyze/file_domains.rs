@@ -10,9 +10,9 @@ use crate::db::{
     paging::{self, QueryBudget},
     reader::selectors::path_bounds,
 };
+use crate::lint_config::LintConfig;
 use crate::models::tags::EdgeKind;
 use acdd_core::response::QueryOptions;
-use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
 use petgraph::unionfind::UnionFind;
 use rusqlite::Connection;
@@ -315,18 +315,31 @@ fn split_plan(
     plan
 }
 
+/// Default cognitive-complexity limit; mirrors the `acdd_lint` rule default (parity-tested under `lint`).
+const DEFAULT_MAX_COGNITIVE_COMPLEXITY: usize = 20;
+
+/// The one effective cognitive-complexity limit shared by analyze and lint: the lint rule setting when the
+/// `lint` feature is compiled, otherwise the rule default.
+pub(crate) fn cognitive_complexity_limit(lint: Option<&LintConfig>) -> usize {
+    #[cfg(feature = "lint")]
+    if let Some(arch) = lint {
+        let rule = arch
+            .settings
+            .rule(acdd_lint::BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
+        return rule.limit(acdd_lint::RuleOption::MaxCognitiveComplexity);
+    }
+    #[cfg(not(feature = "lint"))]
+    let _ = lint;
+    DEFAULT_MAX_COGNITIVE_COMPLEXITY
+}
+
 /// Single batched entry point: loads nodes and intra-file edges for `paths` once and classifies each.
-/// Owns the effective cognitive-complexity limit so analyze and lint share one resolution.
 pub(crate) fn classify_files(
     conn: &Connection,
     paths: &[impl AsRef<str> + Serialize],
-    arch: &ArchitectureConfig,
+    complexity_limit: usize,
     budget: &QueryBudget<'_>,
 ) -> Result<BTreeMap<String, FileDomainReport>> {
-    let complexity_limit = arch
-        .settings
-        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded)
-        .limit(RuleOption::MaxCognitiveComplexity);
     let mut by_path: BTreeMap<String, Vec<NodeSummary>> = paths
         .iter()
         .map(|p| (p.as_ref().to_owned(), Vec::new()))
@@ -377,7 +390,7 @@ pub(super) fn analyze_file_domains(
     target: &str,
     options: &QueryOptions,
     budget: &QueryBudget<'_>,
-    lint: Option<&ArchitectureConfig>,
+    lint: Option<&LintConfig>,
 ) -> Result<Value> {
     budget.check()?;
     let generation = paging::generation(conn, options)?;
@@ -393,8 +406,8 @@ pub(super) fn analyze_file_domains(
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let arch = crate::db::lint::resolve_architecture(lint);
-    let reports = classify_files(conn, &paths, &arch, budget)?;
+    let limit = cognitive_complexity_limit(lint);
+    let reports = classify_files(conn, &paths, limit, budget)?;
     let exact_file = paths.len() == 1 && paths[0] == scope;
     let count = |c| reports.values().filter(|r| r.classification == c).count();
     let summary = json!({

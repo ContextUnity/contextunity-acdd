@@ -235,6 +235,8 @@ pub(crate) fn analyze_summary_paged(
             "Call code_map_analyze with an exact path from top_files to page its diagnostics."
         );
     }
+    // Document diagnostics project the lint document-integrity findings.
+    #[cfg(feature = "lint")]
     if exact_file && (path.ends_with(".md") || path.ends_with(".mdx")) {
         result["doc_diagnostics"] =
             super::super::lint::document_diagnostics_paged(conn, path, options, &generation)?;

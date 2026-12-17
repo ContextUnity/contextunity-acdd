@@ -4,10 +4,10 @@ use super::super::traversal::cycles;
 use super::diagnostics::{diagnostic_reason, is_query_budget_exhaustion, resolution_cause_sql};
 use super::sql::rows;
 use super::types::{OverviewAspect, OverviewOptions};
+use crate::lint_config::LintConfig;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{CoverageStatus, EdgeKind, EntrypointCategory, NodeKind};
 use acdd_core::response::QueryOptions;
-use acdd_lint::ArchitectureConfig;
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -150,6 +150,12 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
             )
         })
         .transpose()?;
+    #[cfg(not(feature = "lint"))]
+    let (lint_zones, active_rules) = {
+        let _ = lint; // zone/rule governance needs the `lint` feature
+        (None, None::<Vec<String>>)
+    };
+    #[cfg(feature = "lint")]
     let (lint_zones, active_rules) =
         if has_aspect(OverviewAspect::Topology) || has_aspect(OverviewAspect::Metadata) {
             let validated = crate::db::lint::load_validated_architecture_and_rules(conn, lint)?;
@@ -180,7 +186,7 @@ pub fn overview_for_path(
     conn: &Connection,
     raw_path: &str,
     options: &QueryOptions,
-    lint: Option<&ArchitectureConfig>,
+    lint: Option<&LintConfig>,
 ) -> Result<Value> {
     let norm = super::selectors::normalize_scope_path(Some(raw_path), raw_path)?;
     anyhow::ensure!(
@@ -202,7 +208,7 @@ pub fn overview_for_path(
     )?.remove(0);
     let languages = paging::query(conn, "SELECT language,count(*) files FROM files WHERE path=?1 OR (path>=?2 AND path<?3) GROUP BY language ORDER BY files DESC,language", &[&norm, &start, &end], options)?;
     let files = paging::query(conn, "SELECT f.path,f.language,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=f.path) symbols FROM files f WHERE f.path=?1 OR (f.path>=?2 AND f.path<?3) ORDER BY f.path", &[&norm, &start, &end], options)?;
-    let validated = crate::db::lint::load_validated_architecture_and_rules(conn, lint)?;
+    let validated = super::inspect::load_governance(conn, lint)?;
     let (lint_zones, active_rules) =
         super::inspect::zones_and_rules_for_scope(conn, &validated, &norm)?;
     Ok(

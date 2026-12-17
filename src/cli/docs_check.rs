@@ -41,16 +41,25 @@ pub(super) fn check(
 
 fn check_links(root: &Path) -> Result<usize> {
     let (files_checked, mut errors) = acdd_index::docs_check::collect_link_errors(root, None)?;
+    errors.extend(doc_catalog_errors(root)?);
+    if !errors.is_empty() {
+        bail!("{}", errors.join("\n"));
+    }
+    Ok(files_checked)
+}
+
+/// Lint rule-catalog documentation errors; the catalog exists only when the `lint` feature is compiled.
+#[cfg(feature = "lint")]
+fn doc_catalog_errors(root: &Path) -> Result<Vec<String>> {
     let (adapter, lint) = if root.join(acdd_core::config::ACDD_CONFIG_FILE).is_file() {
         acdd_index::scanner::load_workspace(root, None)?
     } else {
         Default::default()
     };
-    errors.extend(acdd_index::db::lint::collect_doc_catalog_errors(
-        root, &adapter, &lint,
-    )?);
-    if !errors.is_empty() {
-        bail!("{}", errors.join("\n"));
-    }
-    Ok(files_checked)
+    acdd_index::db::lint::collect_doc_catalog_errors(root, &adapter, &lint)
+}
+
+#[cfg(not(feature = "lint"))]
+fn doc_catalog_errors(_: &Path) -> Result<Vec<String>> {
+    Ok(Vec::new())
 }

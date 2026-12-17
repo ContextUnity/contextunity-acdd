@@ -1,7 +1,7 @@
 //! Confined CLI path and workflow resolution helpers (`ADR-0002`).
 
 use acdd_core::config::Adapter;
-use acdd_lint::ArchitectureConfig;
+use acdd_index::lint_config::LintConfig;
 use acdd_state::workflow::resolve_optional_workflow_ref_with_dirs;
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub(super) struct ResolvedPaths {
     pub config: Option<PathBuf>,
     pub adapter: Adapter,
-    pub lint: ArchitectureConfig,
+    pub lint: LintConfig,
     pub workflow_ref: Option<String>,
 }
 
