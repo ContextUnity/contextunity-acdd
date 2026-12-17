@@ -69,12 +69,11 @@ fn persisted_config_key_identity() {
     assert_eq!(ids.len(), ids.iter().collect::<BTreeSet<_>>().len());
     assert!(rows(&conn, "SELECT message FROM errors").is_empty());
     drop(conn);
-    for (case_id, path, source, _, _, old, new, _, _) in cases {
+    for (_case_id, path, source, _, _, old, new, _, _) in cases {
         w.write(path, &source.replace(old, new));
-        let parity = crate::languages::support::delta_cold(&w, path);
-        assert_eq!(parity.incremental_verification, Ok(()), "{case_id}");
-        assert_eq!(parity.cold_verification, Ok(()), "{case_id}");
-        assert_eq!(parity.incremental, parity.cold, "{case_id}");
+        crate::languages::harness::assert_cold_observations(crate::languages::support::delta_cold(
+            &w, path,
+        ));
     }
 }
 
@@ -130,15 +129,15 @@ fn config_syntax_errors_are_recorded_and_repaired_by_delta() {
     assert!(!rows(&conn, "SELECT message FROM errors WHERE path='broken.toml'").is_empty());
     drop(conn);
     w.write("broken.yaml", "key: [one, two]\n");
-    let parity = crate::languages::support::delta_cold(&w, "broken.yaml");
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_observations(crate::languages::support::delta_cold(
+        &w,
+        "broken.yaml",
+    ));
     w.write("broken.toml", "[server]\nport = 80\n");
-    let parity = crate::languages::support::delta_cold(&w, "broken.toml");
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_observations(crate::languages::support::delta_cold(
+        &w,
+        "broken.toml",
+    ));
     let conn = w.open();
     assert!(rows(&conn, "SELECT message FROM errors").is_empty());
     let adapter = scanner::load_adapter(w.root(), None).unwrap();

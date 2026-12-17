@@ -2,9 +2,20 @@ use super::*;
 
 #[test]
 fn custom_file_rules() {
+    run_custom_file_rules("toml");
+}
+
+#[test]
+fn custom_file_rules_yaml_extensions() {
+    for extension in ["yaml", "yml"] {
+        run_custom_file_rules(extension);
+    }
+}
+
+fn run_custom_file_rules(extension: &str) {
     // One persisted observation helper keeps every incremental state under
     // the same validation and edge assertions.
-    for extension in ["toml", "yaml", "yml"] {
+    {
         let workspace = HtmlWorkspaceHarness::new();
         workspace.write("pyproject.toml", "[project]\nname='custom-file-rules'\n");
         workspace.write("app/views.py", "from workshop.renderer import emit as paint\n\ndef page(request):\n    return paint('catalog/card.html', request)\n");
@@ -23,34 +34,14 @@ fn custom_file_rules() {
             workspace.write(&path, &source);
         };
         let assert_edges = |source_path: &str, target: Option<&str>| {
-            let observed = workspace.file_edge_observations(source_path);
-            observed.validity.assert_valid();
-            if let Some(target) = target {
-                assert_eq!(
-                    observed.page_ids.len(),
-                    1,
-                    "unique persisted page node at {source_path}: {:?}",
-                    observed.page_ids
-                );
-                assert_eq!(
-                    observed.edges,
-                    [(observed.page_ids[0].clone(), format!("module:{target}"), 4)],
-                    "persisted file edge at {source_path}"
-                );
-            } else {
-                assert!(
-                    observed.edges.is_empty(),
-                    "unexpected persisted file edges at {source_path}: {:?}",
-                    observed.edges
-                );
-            }
+            assert_rendered_template_edge(workspace.persisted(), source_path, target);
         };
 
         write_pack(&pack);
         workspace.build();
         assert_edges("app/views.py", Some(TARGET));
         if extension != "toml" {
-            continue;
+            return;
         }
 
         const OVERLAP: &str = "app/views/views/views/catalog/card.html";

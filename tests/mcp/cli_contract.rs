@@ -11,7 +11,7 @@ fn real_cli_preserves_captured_output_parser_errors_and_process_exit_status() {
         vec!["--format", "invalid", "read", "notes.txt"],
     ] {
         let captured = cli::run_cli(&workspace, &args);
-        let process = crate::common::mcp_client::run_cli(&workspace, &args);
+        let process = cli::run_cli_subprocess(&workspace, &args);
         assert_eq!(captured.status.code(), process.status.code(), "{args:?}");
         assert_eq!(captured.stdout, process.stdout, "{args:?}");
         assert_eq!(captured.stderr, process.stderr, "{args:?}");

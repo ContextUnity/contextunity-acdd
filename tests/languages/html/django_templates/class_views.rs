@@ -34,7 +34,7 @@ fn django_cbv_attributes_link_only_unique_templates_and_models() {
         .expect("unique DuplicateModelView definition");
     let product_model = node_id_observation(&conn, "app/models.py", "Product")
         .expect("unique Product model definition");
-    let route_observations = html_coverage_observations(&conn);
+    let route_observations = coverage_in(&conn);
 
     assert_eq!(
         edge_occurrence_rows(&conn, "app/views.py", "renders_template"),

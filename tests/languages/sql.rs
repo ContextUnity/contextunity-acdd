@@ -329,10 +329,10 @@ fn sql_impact_traversal_reaches_views_and_language_consumers() {
 fn schema_delta_matches_independent_fresh_cold_build() {
     let workspace = indexed_sql_workspace();
     workspace.write("schema.sql", "CREATE TABLE orders (id INTEGER PRIMARY KEY);\nCREATE TABLE shop_cart (id INTEGER);\nCREATE TABLE shop_fake (id INTEGER);\nCREATE TABLE item (id INTEGER, order_id INTEGER REFERENCES orders(id), PRIMARY KEY (id));\nCREATE VIEW order_view AS SELECT * FROM orders;\nCREATE TABLE customers (id INTEGER);\n");
-    let parity = super::support::delta_cold(&workspace, "schema.sql");
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let parity = crate::languages::harness::assert_cold_observations(super::support::delta_cold(
+        &workspace,
+        "schema.sql",
+    ));
     let cold = parity.cold_connection;
     let delta = parity.incremental_connection;
     let root = |conn: &rusqlite::Connection| -> String {

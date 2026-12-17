@@ -95,12 +95,11 @@ fn typed_receiver_linker_contract() {
 
 #[test]
 fn persisted_typed_receiver_contract() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for &(path, source, _) in CASES {
-        workspace.write(path, source);
-    }
-    workspace.build();
-    let conn = workspace.open();
+    let files: Vec<_> = CASES
+        .iter()
+        .map(|&(path, source, _)| (path, source))
+        .collect();
+    let conn = crate::languages::harness::index_in_memory(&files);
     for &(path, _, expectations) in CASES {
         for &(expression, expected) in expectations {
             let row = persisted_coverage(&conn, path, None, expression);

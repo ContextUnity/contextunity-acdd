@@ -6,11 +6,13 @@ const EXTRA_REQUIREMENTS: &str = "novel_library>=2\n";
 #[cfg(feature = "lang-python")]
 #[test]
 fn manifest_reclassification_matrix() {
-    let workspace = FrameworkHarness::published(&[
+    let workspace = crate::languages::PersistedWorkspaceHarness::new();
+    workspace.write_all(&[
         ("consumer.py", "def run(): return 1\n"),
         ("unchanged.py", CONSUMER),
     ]);
-    let cold_workspace = FrameworkHarness::persisted(&[]);
+    workspace.build();
+    let cold_workspace = crate::languages::PersistedWorkspaceHarness::new();
     for (name, listed, present, declared) in [
         (
             "manifest_addition_reclassifies_existing_import_and_matches_cold_graph",

@@ -394,8 +394,17 @@ impl ExtractionCache {
 
 /// Resolves the default root directory for the extraction cache.
 pub fn default_cache_root() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("ACDD_EXTRACTION_CACHE_DIR") {
+    cache_root_or(None)
+}
+
+/// Resolves the extraction cache root: a non-empty `ACDD_EXTRACTION_CACHE_DIR` wins, then
+/// `fallback`, then the platform default.
+pub fn cache_root_or(fallback: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("ACDD_EXTRACTION_CACHE_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(path));
+    }
+    if fallback.is_some() {
+        return fallback;
     }
     #[cfg(test)]
     return Some(acdd_core::fs::temp_dir_root().join(format!(

@@ -358,3 +358,53 @@ fn documentary_links_require_unique_candidates_and_keep_exact_precedence() {
             .id]
     );
 }
+
+#[test]
+fn package_scope_preparation_is_per_file_not_per_member_reference() {
+    use acdd_core::fs::ScopedTempDir;
+    use acdd_index::languages::dependency_registry::DependencyRegistry;
+    use acdd_index::linker::link_with_registry;
+
+    let dir = ScopedTempDir::create("contextunity-test-scope-alloc").unwrap();
+    let scope = format!("project_{}", "s".repeat(211));
+    std::fs::create_dir_all(dir.path().join(&scope)).unwrap();
+    std::fs::write(
+        dir.path().join(format!("{scope}/pyproject.toml")),
+        "[project]\nname = 'scope-probe'\nversion = '0.1.0'\n",
+    )
+    .unwrap();
+    let dependencies = DependencyRegistry::collect(Some(dir.path()));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let mut scope_copies = Vec::new();
+    for count in [1, 32] {
+        let path = format!("{scope}/service.py");
+        let source = format!(
+            "class ServiceClient:\n    def fetch(self, endpoint: str) -> dict:\n{}    def _send_request(self, endpoint: str) -> dict:\n        return {{'status': 'ok'}}\n",
+            "        self._send_request(endpoint)\n".repeat(count),
+        );
+        let facts = ast::extract(&path, "python", &source).unwrap();
+        let all = BTreeMap::from([(path, facts)]);
+        let (graph, copies) = pool.install(|| {
+            let _ = link_with_registry(&all, None, Some(dir.path()), &dependencies);
+            measured_lookup_allocations(scope.len(), || {
+                link_with_registry(&all, None, Some(dir.path()), &dependencies)
+            })
+        });
+        assert_eq!(
+            graph
+                .coverage
+                .iter()
+                .filter(|c| c.expression == "self._send_request" && c.status == "resolved")
+                .count(),
+            count,
+        );
+        scope_copies.push(copies);
+    }
+    assert!(
+        scope_copies[1] <= scope_copies[0],
+        "package-scope preparation must be per file, not per member reference: {scope_copies:?}",
+    );
+}

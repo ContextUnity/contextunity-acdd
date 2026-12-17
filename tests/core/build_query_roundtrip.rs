@@ -27,7 +27,8 @@ See `ServiceClient`.
     );
 
     let db_path = ws.root().join("code_map.sqlite");
-    let report = writer::build(ws.root(), &db_path, None).expect("cold build failed");
+    let report = writer::build_with_cache_dir(ws.root(), &db_path, None, &ws.path(".acdd/cache"))
+        .expect("cold build failed");
     assert!(report["nodes"].as_i64().unwrap_or(0) > 0);
     assert!(report["files"].as_i64().unwrap_or(0) >= 2);
     assert_eq!(
@@ -109,7 +110,7 @@ See `ServiceClient`.
             ws.root(),
             &output,
             None,
-            None,
+            Some(&ws.path(".acdd/cache")),
             Some(hooks),
             None,
         )
@@ -242,9 +243,15 @@ See `ServiceClient`.
         file.seek(SeekFrom::Start(100)).unwrap();
         file.write_all(&[0xff]).unwrap();
     }));
-    let error =
-        writer::build_with_selection_and_guard(ws.root(), &rejected, None, None, Some(hook), None)
-            .unwrap_err();
+    let error = writer::build_with_selection_and_guard(
+        ws.root(),
+        &rejected,
+        None,
+        Some(&ws.path(".acdd/cache")),
+        Some(hook),
+        None,
+    )
+    .unwrap_err();
     assert!(
         error
             .to_string()

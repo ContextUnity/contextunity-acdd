@@ -202,12 +202,14 @@ fn configured_syntax_rules_follow_effective_rules_and_delta() {
         pack["syntax_rules"][0]["operation"] = invalid;
         write(&pack);
         assert!(
-            acdd_index::pipeline::build_with_cache_dir(
-                workspace.root(),
-                &workspace.db(),
-                None,
-                &workspace.path(".acdd/extraction-cache"),
-            )
+            crate::languages::support::with_build_permit(|| {
+                acdd_index::pipeline::build_with_cache_dir(
+                    workspace.root(),
+                    &workspace.db(),
+                    None,
+                    &workspace.path(".acdd/extraction-cache"),
+                )
+            })
             .is_err(),
             "unknown operation/field must fail closed"
         );

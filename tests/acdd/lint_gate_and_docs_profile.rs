@@ -1,15 +1,20 @@
 use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider};
 use crate::common::Workspace;
-use acdd_core::contracts::ids::WorkerId;
-use acdd_core::errors::ErrorCode;
-use acdd_core::ports::{DomainCheckReq, FreshnessObservation};
-use acdd_state::context::render_claim_prompt_markdown;
+use acdd_core::contracts::ids::{GateId, RunId, WorkerId};
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::ports::{
+    CompositeDomainProvider, DomainCheckOutcome, DomainCheckReq, FreshnessObservation,
+};
+use acdd_index::db::analyze::collect_untouched_cochange_siblings;
+use acdd_index::db::reader;
+use acdd_state::context::{render_claim_prompt_markdown, ClaimResp};
 use acdd_state::types::{NodeStatus, RunStatus, SubmitAction};
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
 use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::fs;
+use std::sync::Arc;
 
 fn init_lint_repo(ws: &Workspace, branch: &str) {
     init_git_repo_on_branch(ws.root(), branch);
@@ -44,90 +49,102 @@ fn open_real_engine(ws: &Workspace) -> StateEngine {
     StateEngine::open(cfg, providers).unwrap()
 }
 
-fn claim_node(
+fn try_claim(
     engine: &StateEngine,
     rid: &str,
     node: &str,
     worker: &WorkerId,
-) -> acdd_state::context::ClaimResp {
-    let StateCommandOutput::Claim(resp) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.to_owned()),
-            node: Some(node.to_owned()),
-            worker_id: worker.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
+) -> Result<StateCommandOutput, AcddError> {
+    engine.execute(StateCommand::Claim(ClaimReq {
+        run: Some(rid.to_owned()),
+        node: Some(node.to_owned()),
+        worker_id: worker.clone(),
+        session_fingerprint: None,
+        force: false,
+        steal_remote: false,
+        worktree: None,
+        detail: Default::default(),
+    }))
+}
+
+fn claim_node(engine: &StateEngine, rid: &str, node: &str, worker: &WorkerId) -> ClaimResp {
+    let StateCommandOutput::Claim(resp) = try_claim(engine, rid, node, worker).unwrap() else {
         panic!("expected ClaimResp");
     };
     *resp
 }
 
-#[test]
-fn acdd_lint_gate_blocking_scoping_freshness_enforced_and_docs_profile() {
-    // 1. Capability registration & schema validation.
-    let test_provider = TestProvider::full_composite();
-    test_provider
-        .validate_check_ref("code.lint", &json!({"categories": ["arch", "docs"]}))
-        .expect("valid code.lint params pass");
-    let err = test_provider
-        .validate_check_ref("code.lint", &json!({"categories": ["invalid"]}))
-        .expect_err("invalid category must fail closed");
-    assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+fn verify_node(
+    engine: &StateEngine,
+    rid: &str,
+    node: &str,
+    worker: &WorkerId,
+    claim: &ClaimResp,
+) -> Result<StateCommandOutput, AcddError> {
+    engine.execute(StateCommand::Verify(VerifyReq {
+        run: Some(rid.to_owned()),
+        node: node.to_owned(),
+        worker_id: Some(worker.clone()),
+        test_target: None,
+        claim_revision: Some(claim.claim_revision),
+        worktree: None,
+    }))
+}
 
-    // 1b. No code index: docs.invariants derives [ENFORCED] from enabled `.acdd/lint` rules only.
-    let no_db = Workspace::with_files(&[
-        ("acdd.yaml", "roots: [src, docs]\n"),
-        (
-            ".acdd/lint/rules.yaml",
-            "rules:\n  - {id: INV-ON-LINT, kind: forbid_dependency, from: {paths: [src/a/**]}, to: {paths: [src/b/**]}}\n  - {id: INV-OFF-LINT, enabled: false, kind: forbid_dependency, from: {paths: [src/b/**]}, to: {paths: [src/a/**]}}\n",
-        ),
-        (
-            "docs/architecture/rules.md",
-            "# Rules\n\n> - INV-ON-LINT: a must not use b.\n> - INV-OFF-LINT: b must not use a.\n",
-        ),
-    ]);
-    let no_db_adapter = acdd_core::config::load_adapter(no_db.root(), None).unwrap();
-    let no_db_items = build_domain_providers(no_db.root(), &no_db_adapter, None, Vec::new())
-        .unwrap()
-        .provide_context(
-            "docs.invariants",
-            &acdd_core::ports::DomainContextReq {
-                run_id: acdd_core::contracts::ids::RunId::new("no-db").unwrap(),
-                node_cursor: "t1.build".parse().unwrap(),
-                gate_id: acdd_core::contracts::ids::GateId::new("build").unwrap(),
-                workspace_root: no_db.root().to_path_buf(),
-                worktree: no_db.root().to_path_buf(),
-                admitted_scope: Vec::new(),
-                target: None,
-                max_bytes: 16_384,
-                path_policy: Default::default(),
-                baseline_ref: None,
-                candidate_tree: None,
-                candidate_object_dir: None,
-                rejected_claim_trees: Vec::new(),
-                reserved_task_scopes: Vec::new(),
-                lens_globs: Vec::new(),
-                citation_text: None,
-                params: Value::Null,
-            },
-        )
-        .unwrap();
-    for (id, enforced) in [("INV-ON-LINT", true), ("INV-OFF-LINT", false)] {
-        let item = no_db_items["items"]
-            .as_array()
-            .and_then(|items| items.iter().find(|i| i["id"] == id))
-            .unwrap_or_else(|| panic!("{id} in no-index docs.invariants: {no_db_items}"));
-        assert_eq!(item["enforced"] == true, enforced, "{id}: {item}");
+fn pass_req(rid: &str, node: &str, worker: &WorkerId, claim: &ClaimResp) -> SubmitReq {
+    SubmitReq {
+        run: Some(rid.to_owned()),
+        node: node.to_owned(),
+        action: SubmitAction::Pass,
+        worker_id: worker.clone(),
+        claim_revision: Some(claim.claim_revision),
+        test_target: None,
+        rejection_findings: None,
+        custom_evidence: None,
+        verified_invariants: Vec::new(),
+        summary: None,
+        allow_main: false,
+        worktree: None,
     }
+}
 
-    // 2. Host CodeDomainProvider + DocsDomainProvider: task scoping, gate blocking, [ENFORCED], and freshness drift.
-    let ws = Workspace::with_files(&[
+fn submit(engine: &StateEngine, req: SubmitReq) -> Result<StateCommandOutput, AcddError> {
+    engine.execute(StateCommand::Submit(Box::new(req)))
+}
+
+fn submit_pass(
+    engine: &StateEngine,
+    rid: &str,
+    node: &str,
+    worker: &WorkerId,
+    claim: &ClaimResp,
+) -> Result<StateCommandOutput, AcddError> {
+    submit(engine, pass_req(rid, node, worker, claim))
+}
+
+fn submit_review_pass(
+    engine: &StateEngine,
+    rid: &str,
+    node: &str,
+    worker: &WorkerId,
+    claim: &ClaimResp,
+    contours: &[&str],
+    summary: &str,
+) {
+    submit(
+        engine,
+        SubmitReq {
+            custom_evidence: Some(pass_review_json(contours, summary)),
+            ..pass_req(rid, node, worker, claim)
+        },
+    )
+    .unwrap();
+}
+
+const DOCS_CONTOURS: &[&str] = &["paths", "claims", "architecture", "administration"];
+
+fn lint_gate_workspace() -> Workspace {
+    Workspace::with_files(&[
         (
             ".gitignore",
             ".acdd/code-map.sqlite*\n.acdd/state.sqlite*\n.acdd/extraction-cache/\n",
@@ -251,13 +268,27 @@ scope: [src/core/scoped.rs]
 ```
 "#,
         ),
-    ]);
+    ])
+}
+
+struct LintGateRun {
+    ws: Workspace,
+    engine: StateEngine,
+    providers: Arc<CompositeDomainProvider>,
+    run_id: RunId,
+    rid: String,
+    w_build: WorkerId,
+    w_rev: WorkerId,
+}
+
+fn lint_gate_run() -> LintGateRun {
+    let ws = lint_gate_workspace();
     init_lint_repo(&ws, "main");
     ws.build();
 
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let real_providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
-    real_providers
+    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+    providers
         .validate_check_ref("code.lint", &json!({"categories": ["arch", "docs"]}))
         .expect("real CodeDomainProvider registers code.lint");
 
@@ -271,12 +302,120 @@ scope: [src/core/scoped.rs]
     else {
         panic!("expected StartResp");
     };
-    let rid = started.run.run_id.to_string();
-    let w_build = WorkerId::new("b-1").unwrap();
-    let w_rev = WorkerId::new("r-1").unwrap();
+    LintGateRun {
+        ws,
+        engine,
+        providers,
+        run_id: started.run.run_id.clone(),
+        rid: started.run.run_id.to_string(),
+        w_build: WorkerId::new("b-1").unwrap(),
+        w_rev: WorkerId::new("r-1").unwrap(),
+    }
+}
+
+fn lint_gate_check_req(fx: &LintGateRun, node: &str, gate: &str, scope: &[&str]) -> DomainCheckReq {
+    DomainCheckReq {
+        run_id: fx.run_id.clone(),
+        node_cursor: node.parse().unwrap(),
+        gate_id: GateId::new(gate).unwrap(),
+        workspace_root: fx.ws.root().to_path_buf(),
+        worktree: fx.ws.root().to_path_buf(),
+        admitted_scope: scope.iter().map(|s| (*s).to_owned()).collect(),
+        changed_paths: Vec::new(),
+        test_target: None,
+        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
+        baseline_ref: None,
+        node_tags: vec![],
+        deferred_public_seams: vec![],
+    }
+}
+
+fn task_lint_params() -> Value {
+    json!({"categories": ["arch", "syntax", "docs"]})
+}
+
+/// Observe `code.lint` freshness and return the execution digest salt.
+fn observed_salt(fx: &LintGateRun, params: &Value, req: &DomainCheckReq, what: &str) -> String {
+    let FreshnessObservation::Passed {
+        execution_digest_salt: Some(salt),
+        ..
+    } = fx
+        .providers
+        .observe_freshness("code.lint", params, req)
+        .unwrap()
+    else {
+        panic!("expected FreshnessObservation::Passed with salt for {what}");
+    };
+    salt
+}
+
+#[test]
+fn lint_gate_capability_registration_and_no_index_invariants() {
+    // 1. Capability registration & schema validation.
+    let test_provider = TestProvider::full_composite();
+    test_provider
+        .validate_check_ref("code.lint", &json!({"categories": ["arch", "docs"]}))
+        .expect("valid code.lint params pass");
+    let err = test_provider
+        .validate_check_ref("code.lint", &json!({"categories": ["invalid"]}))
+        .expect_err("invalid category must fail closed");
+    assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+
+    // 1b. No code index: docs.invariants derives [ENFORCED] from enabled `.acdd/lint` rules only.
+    let no_db = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src, docs]\n"),
+        (
+            ".acdd/lint/rules.yaml",
+            "rules:\n  - {id: INV-ON-LINT, kind: forbid_dependency, from: {paths: [src/a/**]}, to: {paths: [src/b/**]}}\n  - {id: INV-OFF-LINT, enabled: false, kind: forbid_dependency, from: {paths: [src/b/**]}, to: {paths: [src/a/**]}}\n",
+        ),
+        (
+            "docs/architecture/rules.md",
+            "# Rules\n\n> - INV-ON-LINT: a must not use b.\n> - INV-OFF-LINT: b must not use a.\n",
+        ),
+    ]);
+    let no_db_adapter = acdd_core::config::load_adapter(no_db.root(), None).unwrap();
+    let no_db_items = build_domain_providers(no_db.root(), &no_db_adapter, None, Vec::new())
+        .unwrap()
+        .provide_context(
+            "docs.invariants",
+            &acdd_core::ports::DomainContextReq {
+                run_id: RunId::new("no-db").unwrap(),
+                node_cursor: "t1.build".parse().unwrap(),
+                gate_id: GateId::new("build").unwrap(),
+                workspace_root: no_db.root().to_path_buf(),
+                worktree: no_db.root().to_path_buf(),
+                admitted_scope: Vec::new(),
+                target: None,
+                max_bytes: 16_384,
+                path_policy: Default::default(),
+                baseline_ref: None,
+                candidate_tree: None,
+                candidate_object_dir: None,
+                rejected_claim_trees: Vec::new(),
+                reserved_task_scopes: Vec::new(),
+                lens_globs: Vec::new(),
+                citation_text: None,
+                params: Value::Null,
+            },
+        )
+        .unwrap();
+    for (id, enforced) in [("INV-ON-LINT", true), ("INV-OFF-LINT", false)] {
+        let item = no_db_items["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|i| i["id"] == id))
+            .unwrap_or_else(|| panic!("{id} in no-index docs.invariants: {no_db_items}"));
+        assert_eq!(item["enforced"] == true, enforced, "{id}: {item}");
+    }
+}
+
+#[test]
+fn lint_gate_task_scoping_enforced_badge_and_freshness_drift() {
+    // Host CodeDomainProvider + DocsDomainProvider: task scoping, gate blocking, [ENFORCED], and freshness drift.
+    let fx = lint_gate_run();
+    let (ws, engine, rid) = (&fx.ws, &fx.engine, fx.rid.as_str());
 
     // Claim t1.build -> DocsDomainProvider stamps enforced: true and ClaimResp renders [ENFORCED].
-    let c_build = claim_node(&engine, &rid, "t1.build", &w_build);
+    let c_build = claim_node(engine, rid, "t1.build", &fx.w_build);
     let inv_items = c_build.context_lenses["docs.invariants"]["items"]
         .as_array()
         .expect("docs.invariants items");
@@ -292,68 +431,24 @@ scope: [src/core/scoped.rs]
     );
 
     // Verify fails while scoped file violates INV-TEST-CORE; t1.review remains blocked.
-    let verify_fail = engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            worker_id: Some(w_build.clone()),
-            test_target: None,
-            claim_revision: Some(c_build.claim_revision),
-            worktree: None,
-        }))
-        .unwrap_err();
+    let verify_fail = verify_node(engine, rid, "t1.build", &fx.w_build, &c_build).unwrap_err();
     assert_eq!(verify_fail.code, ErrorCode::GateVerificationFailed);
-    let _rev_blocked = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.review".to_owned()),
-            worker_id: w_rev.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap_err();
+    let _rev_blocked = try_claim(engine, rid, "t1.review", &fx.w_rev).unwrap_err();
 
     // Fix ONLY scoped.rs (leaving out-of-scope other.rs violating) -> task gate Verify passes!
     ws.write("src/core/scoped.rs", "pub fn good() -> i32 { 1 }\n");
-    engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            worker_id: Some(w_build.clone()),
-            test_target: None,
-            claim_revision: Some(c_build.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
+    verify_node(engine, rid, "t1.build", &fx.w_build, &c_build).unwrap();
 
     // Freshness observation is strictly read-only (does not mutate SQLite bytes).
     let db_bytes_before = fs::read(ws.db()).unwrap();
-    let check_req = DomainCheckReq {
-        run_id: started.run.run_id.clone(),
-        node_cursor: c_build.node_cursor.clone(),
-        gate_id: acdd_core::contracts::ids::GateId::new("build").unwrap(),
-        workspace_root: ws.root().to_path_buf(),
-        worktree: ws.root().to_path_buf(),
-        admitted_scope: vec!["src/core/scoped.rs".to_owned()],
-        changed_paths: Vec::new(),
-        test_target: None,
-        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
-        baseline_ref: None,
-        node_tags: vec![],
-        deferred_public_seams: vec![],
-    };
+    let check_req = lint_gate_check_req(&fx, "t1.build", "build", &["src/core/scoped.rs"]);
+    let params = task_lint_params();
     let FreshnessObservation::Passed {
         index_generation: Some(_),
         execution_digest_salt: Some(baseline_salt),
-    } = real_providers
-        .observe_freshness(
-            "code.lint",
-            &json!({"categories": ["arch", "syntax", "docs"]}),
-            &check_req,
-        )
+    } = fx
+        .providers
+        .observe_freshness("code.lint", &params, &check_req)
         .unwrap()
     else {
         panic!("expected FreshnessObservation::Passed with index_generation and salt");
@@ -371,10 +466,11 @@ scope: [src/core/scoped.rs]
     let FreshnessObservation::Passed {
         index_generation: Some(child_gen),
         ..
-    } = real_providers
+    } = fx
+        .providers
         .observe_freshness(
             "code.lint",
-            &json!({"categories": ["arch", "syntax", "docs"]}),
+            &params,
             &DomainCheckReq {
                 worktree: child_wt,
                 ..check_req.clone()
@@ -392,19 +488,7 @@ scope: [src/core/scoped.rs]
         ".acdd/code-map.sqlite*\n.acdd/state.sqlite*\n.acdd/extraction-cache/\nignored_docs/\n",
     );
     ws.write("ignored_docs/scratch.md", "# Ignored\n");
-    let FreshnessObservation::Passed {
-        execution_digest_salt: Some(with_ignored_salt),
-        ..
-    } = real_providers
-        .observe_freshness(
-            "code.lint",
-            &json!({"categories": ["arch", "syntax", "docs"]}),
-            &check_req,
-        )
-        .unwrap()
-    else {
-        panic!("expected FreshnessObservation::Passed with gitignored doc");
-    };
+    let with_ignored_salt = observed_salt(&fx, &params, &check_req, "gitignored doc");
     assert_eq!(with_ignored_salt, baseline_salt);
     ws.write(".gitignore", &orig_gitignore);
     fs::remove_dir_all(ws.path("ignored_docs")).unwrap();
@@ -415,149 +499,51 @@ scope: [src/core/scoped.rs]
         "src/core/scoped.rs",
         "use crate::infra::db::db;\npub fn good() { db(); }\n",
     );
-    let FreshnessObservation::Passed {
-        execution_digest_salt: Some(drifted_src_salt),
-        ..
-    } = real_providers
-        .observe_freshness(
-            "code.lint",
-            &json!({"categories": ["arch", "syntax", "docs"]}),
-            &check_req,
-        )
-        .unwrap()
-    else {
-        panic!("expected FreshnessObservation::Passed for source mutation");
-    };
+    let drifted_src_salt = observed_salt(&fx, &params, &check_req, "source mutation");
     assert_ne!(drifted_src_salt, baseline_salt);
     assert_eq!(fs::read(ws.db()).unwrap(), db_bytes_before);
-    let submit_err = engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_build.clone(),
-            claim_revision: Some(c_build.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap_err();
+    let submit_err = submit_pass(engine, rid, "t1.build", &fx.w_build, &c_build).unwrap_err();
     assert_eq!(submit_err.code, ErrorCode::TaskProofUnobserved);
     ws.write("src/core/scoped.rs", &orig_src);
-    engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            worker_id: Some(w_build.clone()),
-            test_target: None,
-            claim_revision: Some(c_build.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
+    verify_node(engine, rid, "t1.build", &fx.w_build, &c_build).unwrap();
+}
+
+#[test]
+fn lint_gate_root_gate_workspace_scope_and_freshness_drift_matrix() {
+    let fx = lint_gate_run();
+    let (ws, engine, rid) = (&fx.ws, &fx.engine, fx.rid.as_str());
 
     // Submit t1.build -> t1.review -> t1.deliver.
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_build.clone(),
-            claim_revision: Some(c_build.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
-    let c_rev = claim_node(&engine, &rid, "t1.review", &w_rev);
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.review".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_rev.clone(),
-            claim_revision: Some(c_rev.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: Some(pass_review_json(&["claims"], "clean")),
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
-    let c_del = claim_node(&engine, &rid, "t1.deliver", &w_rev);
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.deliver".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_rev.clone(),
-            claim_revision: Some(c_del.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_build = claim_node(engine, rid, "t1.build", &fx.w_build);
+    ws.write("src/core/scoped.rs", "pub fn good() -> i32 { 1 }\n");
+    verify_node(engine, rid, "t1.build", &fx.w_build, &c_build).unwrap();
+    submit_pass(engine, rid, "t1.build", &fx.w_build, &c_build).unwrap();
+    let c_rev = claim_node(engine, rid, "t1.review", &fx.w_rev);
+    submit_review_pass(
+        engine,
+        rid,
+        "t1.review",
+        &fx.w_rev,
+        &c_rev,
+        &["claims"],
+        "clean",
+    );
+    let c_del = claim_node(engine, rid, "t1.deliver", &fx.w_rev);
+    submit_pass(engine, rid, "t1.deliver", &fx.w_rev, &c_del).unwrap();
 
     // Root gate verify_all runs workspace-wide -> catches src/core/other.rs until fixed!
-    let c_verify = claim_node(&engine, &rid, "verify_all", &w_rev);
-    let root_err = engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(rid.clone()),
-            node: "verify_all".to_owned(),
-            worker_id: Some(w_rev.clone()),
-            test_target: None,
-            claim_revision: Some(c_verify.claim_revision),
-            worktree: None,
-        }))
-        .unwrap_err();
+    let c_verify = claim_node(engine, rid, "verify_all", &fx.w_rev);
+    let root_err = verify_node(engine, rid, "verify_all", &fx.w_rev, &c_verify).unwrap_err();
     assert_eq!(root_err.code, ErrorCode::GateVerificationFailed);
 
     ws.write("src/core/other.rs", "pub fn fixed() -> i32 { 2 }\n");
-    engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(rid.clone()),
-            node: "verify_all".to_owned(),
-            worker_id: Some(w_rev.clone()),
-            test_target: None,
-            claim_revision: Some(c_verify.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
+    verify_node(engine, rid, "verify_all", &fx.w_rev, &c_verify).unwrap();
 
     // Root-gate freshness drift matrix (doc + valid zone-breaking acdd.yaml + malformed acdd.yaml):
     // zero OutOfScopeChanges; observe_freshness drifts/fails closed and Submit rejects closed.
-    let root_req = DomainCheckReq {
-        node_cursor: "verify_all".parse().unwrap(),
-        gate_id: acdd_core::contracts::ids::GateId::new("verify_all").unwrap(),
-        admitted_scope: Vec::new(),
-        ..check_req.clone()
-    };
-    let FreshnessObservation::Passed {
-        execution_digest_salt: Some(root_salt),
-        ..
-    } = real_providers
-        .observe_freshness(
-            "code.lint",
-            &json!({"categories": ["arch", "docs"]}),
-            &root_req,
-        )
-        .unwrap()
-    else {
-        panic!("expected root FreshnessObservation::Passed");
-    };
+    let root_req = lint_gate_check_req(&fx, "verify_all", "verify_all", &[]);
+    let root_params = json!({"categories": ["arch", "docs"]});
+    let root_salt = observed_salt(&fx, &root_params, &root_req, "root gate");
 
     let root_drift_cases: &[(&str, &str, &str, bool)] = &[
         (
@@ -583,11 +569,9 @@ scope: [src/core/scoped.rs]
         let orig = fs::read_to_string(ws.path(rel)).unwrap();
         ws.write(rel, mutated);
         let db_before_obs = fs::read(ws.db()).unwrap();
-        let obs = real_providers.observe_freshness(
-            "code.lint",
-            &json!({"categories": ["arch", "docs"]}),
-            &root_req,
-        );
+        let obs = fx
+            .providers
+            .observe_freshness("code.lint", &root_params, &root_req);
         if expect_obs_err {
             assert!(
                 obs.is_err(),
@@ -605,22 +589,7 @@ scope: [src/core/scoped.rs]
         }
         assert_eq!(fs::read(ws.db()).unwrap(), db_before_obs, "{label}");
 
-        let submit_err = engine
-            .execute(StateCommand::Submit(Box::new(SubmitReq {
-                run: Some(rid.clone()),
-                node: "verify_all".to_owned(),
-                action: SubmitAction::Pass,
-                worker_id: w_rev.clone(),
-                claim_revision: Some(c_verify.claim_revision),
-                test_target: None,
-                rejection_findings: None,
-                custom_evidence: None,
-                verified_invariants: Vec::new(),
-                summary: None,
-                allow_main: false,
-                worktree: None,
-            })))
-            .unwrap_err();
+        let submit_err = submit_pass(engine, rid, "verify_all", &fx.w_rev, &c_verify).unwrap_err();
         if expect_obs_err {
             assert!(
                 matches!(
@@ -639,36 +608,15 @@ scope: [src/core/scoped.rs]
         }
 
         ws.write(rel, &orig);
-        engine
-            .execute(StateCommand::Verify(VerifyReq {
-                run: Some(rid.clone()),
-                node: "verify_all".to_owned(),
-                worker_id: Some(w_rev.clone()),
-                test_target: None,
-                claim_revision: Some(c_verify.claim_revision),
-                worktree: None,
-            }))
-            .unwrap();
+        verify_node(engine, rid, "verify_all", &fx.w_rev, &c_verify).unwrap();
     }
 
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "verify_all".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_rev.clone(),
-            claim_revision: Some(c_verify.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    submit_pass(engine, rid, "verify_all", &fx.w_rev, &c_verify).unwrap();
+}
 
-    // 3. End-to-end `--workflow documentation` run using real CodeDomainProvider + DocsDomainProvider.
+#[test]
+fn lint_gate_documentation_profile_end_to_end_run() {
+    // End-to-end `--workflow documentation` run using real CodeDomainProvider + DocsDomainProvider.
     let doc_ws = Workspace::with_files(&[
         (
             ".gitignore",
@@ -703,8 +651,8 @@ scope: [docs/architecture/guide.md]
     ]);
     init_lint_repo(&doc_ws, "docs/run-ar902");
 
-    let doc_engine = open_real_engine(&doc_ws);
-    let StateCommandOutput::Start(doc_started) = doc_engine
+    let engine = open_real_engine(&doc_ws);
+    let StateCommandOutput::Start(doc_started) = engine
         .execute(StateCommand::Start(StartReq {
             spec_path: Some("docs/milestones/AR-902-docs-run.md".to_owned()),
             workflow: Some("documentation".to_owned()),
@@ -714,19 +662,15 @@ scope: [docs/architecture/guide.md]
     else {
         panic!("expected StartResp for documentation profile");
     };
-    let doc_rid = doc_started.run.run_id.to_string();
+    let rid = doc_started.run.run_id.to_string();
+    let rid = rid.as_str();
     assert_eq!(doc_started.run.profile_id, "documentation");
 
     let arch = WorkerId::new("doc-arch").unwrap();
     let doc_b = WorkerId::new("doc-builder").unwrap();
     let doc_r = WorkerId::new("doc-reviewer").unwrap();
 
-    let c_syn = claim_node(
-        &doc_engine,
-        &doc_rid,
-        "blueprint_synthesis.synthesize",
-        &arch,
-    );
+    let c_syn = claim_node(&engine, rid, "blueprint_synthesis.synthesize", &arch);
     let blueprint_proof: Value = json!({
         "cited_invariants": ["INV-DOC-CLEAN"],
         "cited_symbols": ["src/lib.rs::base"],
@@ -743,196 +687,78 @@ scope: [docs/architecture/guide.md]
             }
         }
     });
-    doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid.clone()),
-            node: "blueprint_synthesis.synthesize".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: arch,
-            claim_revision: Some(c_syn.claim_revision),
-            test_target: None,
-            rejection_findings: None,
+    submit(
+        &engine,
+        SubmitReq {
             custom_evidence: Some(blueprint_proof),
-            verified_invariants: Vec::new(),
             summary: Some("blueprint ready".to_owned()),
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+            ..pass_req(rid, "blueprint_synthesis.synthesize", &arch, &c_syn)
+        },
+    )
+    .unwrap();
 
-    let c_bp_rev = claim_node(&doc_engine, &doc_rid, "blueprint_synthesis.review", &doc_r);
-    doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid.clone()),
-            node: "blueprint_synthesis.review".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: doc_r.clone(),
-            claim_revision: Some(c_bp_rev.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: Some(pass_review_json(
-                &["paths", "claims", "architecture", "administration"],
-                "blueprint approved",
-            )),
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_bp_rev = claim_node(&engine, rid, "blueprint_synthesis.review", &doc_r);
+    submit_review_pass(
+        &engine,
+        rid,
+        "blueprint_synthesis.review",
+        &doc_r,
+        &c_bp_rev,
+        DOCS_CONTOURS,
+        "blueprint approved",
+    );
 
-    let c_d1 = claim_node(&doc_engine, &doc_rid, "d1.build", &doc_b);
-    doc_engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(doc_rid.clone()),
-            node: "d1.build".to_owned(),
-            worker_id: Some(doc_b.clone()),
-            test_target: None,
-            claim_revision: Some(c_d1.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
-    doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid.clone()),
-            node: "d1.build".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: doc_b.clone(),
-            claim_revision: Some(c_d1.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_d1 = claim_node(&engine, rid, "d1.build", &doc_b);
+    verify_node(&engine, rid, "d1.build", &doc_b, &c_d1).unwrap();
+    submit_pass(&engine, rid, "d1.build", &doc_b, &c_d1).unwrap();
 
-    let c_d1_rev = claim_node(&doc_engine, &doc_rid, "d1.review", &doc_r);
-    doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid.clone()),
-            node: "d1.review".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: doc_r.clone(),
-            claim_revision: Some(c_d1_rev.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: Some(pass_review_json(
-                &["paths", "claims", "architecture", "administration"],
-                "d1 verified",
-            )),
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_d1_rev = claim_node(&engine, rid, "d1.review", &doc_r);
+    submit_review_pass(
+        &engine,
+        rid,
+        "d1.review",
+        &doc_r,
+        &c_d1_rev,
+        DOCS_CONTOURS,
+        "d1 verified",
+    );
 
-    let c_d1_del = claim_node(&doc_engine, &doc_rid, "d1.deliver", &doc_r);
-    doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid.clone()),
-            node: "d1.deliver".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: doc_r.clone(),
-            claim_revision: Some(c_d1_del.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_d1_del = claim_node(&engine, rid, "d1.deliver", &doc_r);
+    submit_pass(&engine, rid, "d1.deliver", &doc_r, &c_d1_del).unwrap();
 
     // `verify_docs` runs `docs.links` + `code.lint` ([arch, docs]).
-    let c_vdocs = claim_node(&doc_engine, &doc_rid, "verify_docs", &doc_r);
-    doc_engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(doc_rid.clone()),
-            node: "verify_docs".to_owned(),
-            worker_id: Some(doc_r.clone()),
-            test_target: None,
-            claim_revision: Some(c_vdocs.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
-    doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid.clone()),
-            node: "verify_docs".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: doc_r.clone(),
-            claim_revision: Some(c_vdocs.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_vdocs = claim_node(&engine, rid, "verify_docs", &doc_r);
+    verify_node(&engine, rid, "verify_docs", &doc_r, &c_vdocs).unwrap();
+    submit_pass(&engine, rid, "verify_docs", &doc_r, &c_vdocs).unwrap();
 
-    let c_int = claim_node(&doc_engine, &doc_rid, "integration_review", &doc_r);
-    doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid.clone()),
-            node: "integration_review".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: doc_r.clone(),
-            claim_revision: Some(c_int.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: Some(pass_review_json(
-                &["paths", "claims", "architecture", "administration"],
-                "integration docs clean",
-            )),
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_int = claim_node(&engine, rid, "integration_review", &doc_r);
+    submit_review_pass(
+        &engine,
+        rid,
+        "integration_review",
+        &doc_r,
+        &c_int,
+        DOCS_CONTOURS,
+        "integration docs clean",
+    );
 
-    let c_hand = claim_node(&doc_engine, &doc_rid, "handoff", &doc_r);
-    let StateCommandOutput::Submit(hand_resp) = doc_engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(doc_rid),
-            node: "handoff".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: doc_r,
-            claim_revision: Some(c_hand.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
+    let c_hand = claim_node(&engine, rid, "handoff", &doc_r);
+    let StateCommandOutput::Submit(hand_resp) = submit(
+        &engine,
+        SubmitReq {
             summary: Some("docs profile handoff".to_owned()),
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap()
-    else {
+            ..pass_req(rid, "handoff", &doc_r, &c_hand)
+        },
+    )
+    .unwrap() else {
         panic!("expected SubmitResp");
     };
     assert_eq!(hand_resp.new_node_status, NodeStatus::Completed);
     assert_eq!(hand_resp.run_status, RunStatus::Completed);
+}
 
-    // Consolidated diff-duplicates, baseline callable identity, real indexed impl trait resolution,
-    // graph-ranked reuse_hint, and pre-truncation batched cochange matrix.
-    {
-        use acdd_core::ports::DomainCheckOutcome;
-        use acdd_index::db::analyze::collect_untouched_cochange_siblings;
-        use acdd_index::db::reader;
-
-        let ws = Workspace::new();
-        let root = ws.root();
-        fs::create_dir_all(root.join("src")).unwrap();
-
-        let base_owner = "\
+// Baseline owner source shared by the diff-duplicates / cochange / reuse_hint tests below.
+const BASE_OWNER: &str = "\
 pub fn shared_target(v: i32) -> i32 { v + 1 }
 pub fn shared_helper(v: i32) -> i32 { v * 2 }
 pub fn owner_fn(x: i32) -> i32 {
@@ -1011,150 +837,177 @@ pub fn free_from_a(v: u32) -> u32 {
     e
 }
 ";
-        fs::write(root.join("src/baseline.rs"), base_owner).unwrap();
-        // 9 changed siblings + 4 untouched disallowed siblings each share 2 callees
-        // (`shared_target` + `shared_helper`) with baseline.rs, strictly outranking
-        // `eligible_ninth.rs` (1 shared callee) if truncation happened before filtering.
-        for i in 0..9 {
-            fs::write(
+
+struct XrayFixture {
+    ws: Workspace,
+    providers: Arc<CompositeDomainProvider>,
+    check_req: DomainCheckReq,
+}
+
+fn xray_fixture() -> XrayFixture {
+    let ws = Workspace::new();
+    let root = ws.root();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/baseline.rs"), BASE_OWNER).unwrap();
+    // 9 changed siblings + 4 untouched disallowed siblings each share 2 callees
+    // (`shared_target` + `shared_helper`) with baseline.rs, strictly outranking
+    // `eligible_ninth.rs` (1 shared callee) if truncation happened before filtering.
+    for i in 0..9 {
+        fs::write(
                 root.join(format!("src/changed_{i}.rs")),
                 format!(
                     "use crate::baseline::{{shared_helper, shared_target}};\npub fn c_{i}(x: i32) -> i32 {{ shared_target(x + {i}) + shared_helper(x) }}\n"
                 ),
             )
             .unwrap();
-        }
-        for i in 0..4 {
-            fs::write(
+    }
+    for i in 0..4 {
+        fs::write(
                 root.join(format!("src/disallowed_{i}.rs")),
                 format!(
                     "use crate::baseline::{{shared_helper, shared_target}};\npub fn d_{i}(x: i32) -> i32 {{ shared_target(x + {i}) + shared_helper(x) }}\n"
                 ),
             )
             .unwrap();
-        }
-        fs::write(
+    }
+    fs::write(
             root.join("src/eligible_ninth.rs"),
             "use crate::baseline::shared_target;\npub fn ninth(x: i32) -> i32 { shared_target(x + 99) }\n",
         )
         .unwrap();
-        fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    let mut lib_rs = String::from("pub mod baseline;\npub mod eligible_ninth;\n");
+    for i in 0..9 {
+        lib_rs.push_str(&format!("pub mod changed_{i};\n"));
+    }
+    for i in 0..4 {
+        lib_rs.push_str(&format!("pub mod disallowed_{i};\n"));
+    }
+    fs::write(root.join("src/lib.rs"), lib_rs).unwrap();
+
+    init_lint_repo(&ws, "main");
+    ws.build();
+    let adapter = acdd_core::config::Adapter::default();
+    let db_path = root.join(".acdd/code-map.sqlite");
+    let providers = build_domain_providers(root, &adapter, Some(&db_path), Vec::new()).unwrap();
+    let mut many_changed: Vec<String> = (0..9).map(|i| format!("src/changed_{i}.rs")).collect();
+    many_changed.push("src/baseline.rs".to_owned());
+    let exposure_policy = acdd_core::path_policy::WorkspacePathPolicy::from_workspace_config(
+        ".acdd/state.sqlite",
+        ".acdd/code-map.sqlite",
+        xray_disallowed_paths(),
+    );
+    let check_req = DomainCheckReq {
+        run_id: "xray-check".parse().unwrap(),
+        node_cursor: "t1.build".parse().unwrap(),
+        gate_id: "build".parse().unwrap(),
+        workspace_root: root.to_path_buf(),
+        worktree: root.to_path_buf(),
+        admitted_scope: vec!["src/baseline.rs".to_owned()],
+        changed_paths: many_changed,
+        test_target: None,
+        path_policy: exposure_policy,
+        baseline_ref: Some("HEAD".to_owned()),
+        node_tags: vec![],
+        deferred_public_seams: vec![],
+    };
+    XrayFixture {
+        ws,
+        providers,
+        check_req,
+    }
+}
+
+fn xray_disallowed_paths() -> Vec<String> {
+    (0..4).map(|i| format!("src/disallowed_{i}.rs")).collect()
+}
+
+#[test]
+fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
+    let XrayFixture {
+        ws,
+        providers,
+        check_req,
+    } = xray_fixture();
+    let root = ws.root();
+    let db_path = root.join(".acdd/code-map.sqlite");
+    let many_changed = check_req.changed_paths.clone();
+    let exposure_policy = check_req.path_policy.clone();
+    let disallowed_paths = xray_disallowed_paths();
+
+    // 1. Comment + line-shift edit on baseline.rs: pre-existing exact clones & Original::same_name stay Warn (Passed),
+    //    AND higher-count changed_0..8 and exposure-disallowed disallowed_0..3 (2 shared callees each)
+    //    must NEVER leak and must NOT crowd out eligible_ninth.rs (1 shared callee).
+    fs::write(
+        root.join("src/baseline.rs"),
+        format!("// leading line shift comment\n// second comment line\n{BASE_OWNER}"),
+    )
+    .unwrap();
+    let outcome = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["duplicates"] }),
+            &check_req,
         )
         .unwrap();
-        let mut lib_rs = String::from("pub mod baseline;\npub mod eligible_ninth;\n");
-        for i in 0..9 {
-            lib_rs.push_str(&format!("pub mod changed_{i};\n"));
-        }
-        for i in 0..4 {
-            lib_rs.push_str(&format!("pub mod disallowed_{i};\n"));
-        }
-        fs::write(root.join("src/lib.rs"), lib_rs).unwrap();
-
-        init_lint_repo(&ws, "main");
-        ws.build();
-        let adapter = acdd_core::config::Adapter::default();
-        let db_path = root.join(".acdd/code-map.sqlite");
-        let providers = build_domain_providers(root, &adapter, Some(&db_path), Vec::new()).unwrap();
-
-        // 1. Comment + line-shift edit on baseline.rs: pre-existing exact clones & Original::same_name stay Warn (Passed),
-        //    AND higher-count changed_0..8 and exposure-disallowed disallowed_0..3 (2 shared callees each)
-        //    must NEVER leak and must NOT crowd out eligible_ninth.rs (1 shared callee).
-        fs::write(
-            root.join("src/baseline.rs"),
-            format!("// leading line shift comment\n// second comment line\n{base_owner}"),
-        )
-        .unwrap();
-        let mut many_changed: Vec<String> = (0..9).map(|i| format!("src/changed_{i}.rs")).collect();
-        many_changed.push("src/baseline.rs".to_owned());
-        let disallowed_paths: Vec<String> =
-            (0..4).map(|i| format!("src/disallowed_{i}.rs")).collect();
-        let exposure_policy = acdd_core::path_policy::WorkspacePathPolicy::from_workspace_config(
-            ".acdd/state.sqlite",
-            ".acdd/code-map.sqlite",
-            disallowed_paths.clone(),
-        );
-        let check_req = DomainCheckReq {
-            run_id: "xray-check".parse().unwrap(),
-            node_cursor: "t1.build".parse().unwrap(),
-            gate_id: "build".parse().unwrap(),
-            workspace_root: root.to_path_buf(),
-            worktree: root.to_path_buf(),
-            admitted_scope: vec!["src/baseline.rs".to_owned()],
-            changed_paths: many_changed.clone(),
-            test_target: None,
-            path_policy: exposure_policy.clone(),
-            baseline_ref: Some("HEAD".to_owned()),
-            node_tags: vec![],
-            deferred_public_seams: vec![],
-        };
-        let outcome = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["duplicates"] }),
-                &check_req,
-            )
-            .unwrap();
-        match outcome {
-            DomainCheckOutcome::Passed { diagnostics, .. } => {
-                assert!(
+    match outcome {
+        DomainCheckOutcome::Passed { diagnostics, .. } => {
+            assert!(
                     diagnostics
                         .iter()
                         .any(|d| d.starts_with("[xray.cochange]") && d.contains("src/eligible_ninth.rs")),
                     "expected [xray.cochange] for eligible_ninth.rs in passing diagnostics: {diagnostics:?}"
                 );
-                assert!(
+            assert!(
                     diagnostics
                         .iter()
                         .all(|d| !disallowed_paths.iter().any(|p| d.contains(p))),
                     "exposure-disallowed siblings must never leak into [xray.cochange]: {diagnostics:?}"
                 );
-            }
-            other => panic!("comment/line-shift edit must pass: {other:?}"),
         }
-        let conn = reader::open_locked(&db_path, root).unwrap();
-        let siblings = collect_untouched_cochange_siblings(
-            &conn,
-            root,
-            &many_changed,
-            Some(&exposure_policy),
-            3,
-        )
-        .unwrap();
-        assert!(
+        other => panic!("comment/line-shift edit must pass: {other:?}"),
+    }
+    let conn = reader::open_locked(&db_path, root).unwrap();
+    let siblings =
+        collect_untouched_cochange_siblings(&conn, root, &many_changed, Some(&exposure_policy), 3)
+            .unwrap();
+    assert!(
             siblings.iter().any(|(_, sib, _)| sib == "src/eligible_ninth.rs"),
             "higher-count changed/disallowed siblings must not suppress eligible_ninth.rs: {siblings:?}"
         );
-        assert!(
+    assert!(
             siblings
                 .iter()
                 .all(|(_, sib, _)| !disallowed_paths.contains(sib)),
             "exposure-disallowed siblings must not leak from collect_untouched_cochange_siblings: {siblings:?}"
         );
-        drop(conn);
+    drop(conn);
 
-        // 2. Canonical callable structural identity: adding Introduced::same_name in the same file
-        //    as Original::same_name MUST promote to duplicates.exact Error.
-        fs::write(
+    // 2. Canonical callable structural identity: adding Introduced::same_name in the same file
+    //    as Original::same_name MUST promote to duplicates.exact Error.
+    fs::write(
             root.join("src/baseline.rs"),
             format!(
-                "{base_owner}\npub struct Introduced;\nimpl Introduced {{\n    pub fn same_name(&self, x: i32) -> i32 {{\n        let p = x + 11;\n        let q = p * 22;\n        let r = q - 33;\n        let s = r + 44;\n        let t = s * 55;\n        t - 66\n    }}\n}}\n"
+                "{BASE_OWNER}\npub struct Introduced;\nimpl Introduced {{\n    pub fn same_name(&self, x: i32) -> i32 {{\n        let p = x + 11;\n        let q = p * 22;\n        let r = q - 33;\n        let s = r + 44;\n        let t = s * 55;\n        t - 66\n    }}\n}}\n"
             ),
         )
         .unwrap();
-        let same_name_outcome = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["duplicates"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/baseline.rs".to_owned()],
-                    changed_paths: vec!["src/baseline.rs".to_owned()],
-                    ..check_req.clone()
-                },
-            )
-            .unwrap();
-        assert!(
+    let same_name_outcome = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["duplicates"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/baseline.rs".to_owned()],
+                changed_paths: vec!["src/baseline.rs".to_owned()],
+                ..check_req.clone()
+            },
+        )
+        .unwrap();
+    assert!(
             matches!(
                 same_name_outcome,
                 DomainCheckOutcome::Failed { ref diagnostics, .. }
@@ -1162,14 +1015,24 @@ pub fn free_from_a(v: u32) -> u32 {
             ),
             "Introduced::same_name in same file as Original::same_name must fail with duplicates.exact: {same_name_outcome:?}"
         );
-        fs::write(root.join("src/baseline.rs"), base_owner).unwrap();
+    fs::write(root.join("src/baseline.rs"), BASE_OWNER).unwrap();
+}
 
-        // 3. Real indexed impl trait resolution matrix:
-        //    (a) std `impl From<u32> for Beta` (<=6 stmts, different literals) -> Passed (exempted!)
-        //    (b) local custom `impl Display for CustomB` -> Failed (`duplicates.similar`, NOT exempted!)
-        //    (c) inherent `impl OwnB::from` -> Failed (`duplicates.similar`, NOT exempted!)
-        //    (d) free function `free_from_b` -> Failed (`duplicates.similar`, NOT exempted!)
-        for (rel_path, code, expect_pass) in [
+#[test]
+fn lint_gate_duplicates_std_trait_resolution_and_crate_alias_shadowing_matrix() {
+    let XrayFixture {
+        ws,
+        providers,
+        check_req,
+    } = xray_fixture();
+    let root = ws.root();
+
+    // 3. Real indexed impl trait resolution matrix:
+    //    (a) std `impl From<u32> for Beta` (<=6 stmts, different literals) -> Passed (exempted!)
+    //    (b) local custom `impl Display for CustomB` -> Failed (`duplicates.similar`, NOT exempted!)
+    //    (c) inherent `impl OwnB::from` -> Failed (`duplicates.similar`, NOT exempted!)
+    //    (d) free function `free_from_b` -> Failed (`duplicates.similar`, NOT exempted!)
+    for (rel_path, code, expect_pass) in [
             (
                 "src/std_from.rs",
                 "pub struct Beta(pub u32);\nimpl From<u32> for Beta {\n    fn from(v: u32) -> Self {\n        let a = v.wrapping_add(91);\n        let b = a.wrapping_mul(92);\n        let c = b.wrapping_add(93);\n        let d = c.wrapping_mul(94);\n        let e = d.wrapping_add(95);\n        Self(e)\n    }\n}\n",
@@ -1261,59 +1124,59 @@ pub fn free_from_a(v: u32) -> u32 {
             fs::remove_file(root.join(rel_path)).unwrap();
         }
 
-        // 3b. Cross-file trait-name isolation & crate-root extern crate alias shadowing (#716):
-        //     (a) Unrelated `pub trait Display` in `src/local_fmt.rs` must NOT block `::std::fmt::Display` in `src/std_display.rs`.
-        //     (b) Crate-root `extern crate self as std;` + re-export alias `From` in `src/lib.rs` MUST shadow `::std::convert::From` in `src/probe.rs`.
-        fs::write(
-            root.join("src/local_fmt.rs"),
-            "pub trait Display { fn fmt(&self) -> u32; }\n",
-        )
-        .unwrap();
-        fs::write(
+    // 3b. Cross-file trait-name isolation & crate-root extern crate alias shadowing (#716):
+    //     (a) Unrelated `pub trait Display` in `src/local_fmt.rs` must NOT block `::std::fmt::Display` in `src/std_display.rs`.
+    //     (b) Crate-root `extern crate self as std;` + re-export alias `From` in `src/lib.rs` MUST shadow `::std::convert::From` in `src/probe.rs`.
+    fs::write(
+        root.join("src/local_fmt.rs"),
+        "pub trait Display { fn fmt(&self) -> u32; }\n",
+    )
+    .unwrap();
+    fs::write(
             root.join("src/std_display.rs"),
             "pub struct StdDispA(pub u32);\nimpl ::std::fmt::Display for StdDispA {\n    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {\n        let a = self.0.wrapping_add(1);\n        let b = a.wrapping_mul(2);\n        let c = b.wrapping_add(3);\n        let d = c.wrapping_mul(4);\n        write!(f, \"{}\", d)\n    }\n}\npub struct StdDispB(pub u32);\nimpl ::std::fmt::Display for StdDispB {\n    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {\n        let a = self.0.wrapping_add(11);\n        let b = a.wrapping_mul(12);\n        let c = b.wrapping_add(13);\n        let d = c.wrapping_mul(14);\n        write!(f, \"{}\", d)\n    }\n}\n",
         )
         .unwrap();
-        let cross_file_std = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["duplicates"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/std_display.rs".to_owned()],
-                    changed_paths: vec!["src/std_display.rs".to_owned()],
-                    ..check_req.clone()
-                },
-            )
-            .unwrap();
-        assert!(
-            matches!(cross_file_std, DomainCheckOutcome::Passed { .. }),
-            "unrelated local Display trait must not block ::std::fmt::Display: {cross_file_std:?}"
-        );
-        fs::remove_file(root.join("src/local_fmt.rs")).unwrap();
-        fs::remove_file(root.join("src/std_display.rs")).unwrap();
+    let cross_file_std = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["duplicates"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/std_display.rs".to_owned()],
+                changed_paths: vec!["src/std_display.rs".to_owned()],
+                ..check_req.clone()
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(cross_file_std, DomainCheckOutcome::Passed { .. }),
+        "unrelated local Display trait must not block ::std::fmt::Display: {cross_file_std:?}"
+    );
+    fs::remove_file(root.join("src/local_fmt.rs")).unwrap();
+    fs::remove_file(root.join("src/std_display.rs")).unwrap();
 
-        fs::write(
+    fs::write(
             root.join("src/lib.rs"),
             "#![no_std]\nextern crate self as std;\npub mod other { pub trait MyFrom<T> { fn from(v: T) -> Self; } }\npub mod convert { pub use crate::other::MyFrom as From; }\n",
         )
         .unwrap();
-        fs::write(
+    fs::write(
             root.join("src/probe.rs"),
             "pub struct ProbeA(pub u32);\nimpl ::std::convert::From<u32> for ProbeA {\n    fn from(v: u32) -> Self {\n        let a = v.wrapping_add(151);\n        let b = a.wrapping_mul(152);\n        let c = b.wrapping_add(153);\n        let d = c.wrapping_mul(154);\n        let e = d.wrapping_add(155);\n        Self(e)\n    }\n}\npub struct ProbeB(pub u32);\nimpl ::std::convert::From<u32> for ProbeB {\n    fn from(v: u32) -> Self {\n        let a = v.wrapping_add(161);\n        let b = a.wrapping_mul(162);\n        let c = b.wrapping_add(163);\n        let d = c.wrapping_mul(164);\n        let e = d.wrapping_add(165);\n        Self(e)\n    }\n}\n",
         )
         .unwrap();
-        let crate_alias_shadowed = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["duplicates"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/probe.rs".to_owned()],
-                    changed_paths: vec!["src/probe.rs".to_owned()],
-                    ..check_req.clone()
-                },
-            )
-            .unwrap();
-        assert!(
+    let crate_alias_shadowed = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["duplicates"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/probe.rs".to_owned()],
+                changed_paths: vec!["src/probe.rs".to_owned()],
+                ..check_req.clone()
+            },
+        )
+        .unwrap();
+    assert!(
             matches!(
                 crate_alias_shadowed,
                 DomainCheckOutcome::Failed { ref diagnostics, .. }
@@ -1321,34 +1184,44 @@ pub fn free_from_a(v: u32) -> u32 {
             ),
             "crate-root extern crate self as std must shadow ::std::convert::From in src/probe.rs: {crate_alias_shadowed:?}"
         );
-        fs::remove_file(root.join("src/lib.rs")).unwrap();
-        fs::remove_file(root.join("src/probe.rs")).unwrap();
+    fs::remove_file(root.join("src/lib.rs")).unwrap();
+    fs::remove_file(root.join("src/probe.rs")).unwrap();
 
-        // (c) `#![no_std]` with genuine `extern crate alloc;` must NOT shadow `::alloc::string::ToString`.
-        fs::write(
+    // (c) `#![no_std]` with genuine `extern crate alloc;` must NOT shadow `::alloc::string::ToString`.
+    fs::write(
             root.join("src/alloc_no_std.rs"),
             "#![no_std]\nextern crate alloc;\npub struct AllocA(pub u32);\nimpl ::alloc::string::ToString for AllocA {\n    fn to_string(&self) -> ::alloc::string::String {\n        let a = self.0.wrapping_add(1);\n        let b = a.wrapping_mul(2);\n        let c = b.wrapping_add(3);\n        let d = c.wrapping_mul(4);\n        ::alloc::format!(\"{}\", d)\n    }\n}\npub struct AllocB(pub u32);\nimpl ::alloc::string::ToString for AllocB {\n    fn to_string(&self) -> ::alloc::string::String {\n        let a = self.0.wrapping_add(11);\n        let b = a.wrapping_mul(12);\n        let c = b.wrapping_add(13);\n        let d = c.wrapping_mul(14);\n        ::alloc::format!(\"{}\", d)\n    }\n}\n",
         )
         .unwrap();
-        let alloc_no_std = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["duplicates"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/alloc_no_std.rs".to_owned()],
-                    changed_paths: vec!["src/alloc_no_std.rs".to_owned()],
-                    ..check_req.clone()
-                },
-            )
-            .unwrap();
-        assert!(
+    let alloc_no_std = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["duplicates"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/alloc_no_std.rs".to_owned()],
+                changed_paths: vec!["src/alloc_no_std.rs".to_owned()],
+                ..check_req.clone()
+            },
+        )
+        .unwrap();
+    assert!(
             matches!(alloc_no_std, DomainCheckOutcome::Passed { .. }),
             "genuine #![no_std] extern crate alloc; must not shadow ::alloc::string::ToString: {alloc_no_std:?}"
         );
-        fs::remove_file(root.join("src/alloc_no_std.rs")).unwrap();
+    fs::remove_file(root.join("src/alloc_no_std.rs")).unwrap();
+}
 
-        // 4. Partial-similarity (0.45..0.80) reuse_hint ranked by inbound callers without hardcoded repo names.
-        let partial_overlap = "\
+#[test]
+fn lint_gate_duplicates_reuse_hint_masked_clone_and_file_monolith_ratchet() {
+    let XrayFixture {
+        ws,
+        providers,
+        check_req,
+    } = xray_fixture();
+    let root = ws.root();
+
+    // 4. Partial-similarity (0.45..0.80) reuse_hint ranked by inbound callers without hardcoded repo names.
+    let partial_overlap = "\
 use crate::baseline::{shared_helper, shared_target};
 pub fn partial_probe(x: i32) -> i32 {
     let a = x + 10;
@@ -1360,47 +1233,47 @@ pub fn partial_probe(x: i32) -> i32 {
     shared_target(extra2)
 }
 ";
-        fs::write(root.join("src/partial_overlap.rs"), partial_overlap).unwrap();
-        let hint_outcome = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["duplicates"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/partial_overlap.rs".to_owned()],
-                    changed_paths: vec!["src/partial_overlap.rs".to_owned()],
-                    ..check_req.clone()
-                },
-            )
-            .unwrap();
-        match hint_outcome {
-            DomainCheckOutcome::Passed { diagnostics, .. } => {
-                let hint = diagnostics
-                    .iter()
-                    .find(|d| d.starts_with("[xray.reuse_hint]"))
-                    .unwrap_or_else(|| {
-                        panic!("expected [xray.reuse_hint] diagnostic: {diagnostics:?}")
-                    });
-                assert!(
-                    hint.contains("owner_fn"),
-                    "expected canonical owner_fn in hint: {hint}"
-                );
-                assert!(
-                    hint.contains("2 inbound callers"),
-                    "expected inbound caller rank in hint: {hint}"
-                );
-                assert!(
-                    !hint.contains("acdd-core")
-                        && !hint.contains("contextunity-acdd")
-                        && !hint.contains("build_manifests.rs"),
-                    "reuse hint must not contain hardcoded repo names: {hint}"
-                );
-            }
-            other => panic!("expected Passing outcome with reuse_hint, got {other:?}"),
+    fs::write(root.join("src/partial_overlap.rs"), partial_overlap).unwrap();
+    let hint_outcome = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["duplicates"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/partial_overlap.rs".to_owned()],
+                changed_paths: vec!["src/partial_overlap.rs".to_owned()],
+                ..check_req.clone()
+            },
+        )
+        .unwrap();
+    match hint_outcome {
+        DomainCheckOutcome::Passed { diagnostics, .. } => {
+            let hint = diagnostics
+                .iter()
+                .find(|d| d.starts_with("[xray.reuse_hint]"))
+                .unwrap_or_else(|| {
+                    panic!("expected [xray.reuse_hint] diagnostic: {diagnostics:?}")
+                });
+            assert!(
+                hint.contains("owner_fn"),
+                "expected canonical owner_fn in hint: {hint}"
+            );
+            assert!(
+                hint.contains("2 inbound callers"),
+                "expected inbound caller rank in hint: {hint}"
+            );
+            assert!(
+                !hint.contains("acdd-core")
+                    && !hint.contains("contextunity-acdd")
+                    && !hint.contains("build_manifests.rs"),
+                "reuse hint must not contain hardcoded repo names: {hint}"
+            );
         }
-        fs::remove_file(root.join("src/partial_overlap.rs")).unwrap();
+        other => panic!("expected Passing outcome with reuse_hint, got {other:?}"),
+    }
+    fs::remove_file(root.join("src/partial_overlap.rs")).unwrap();
 
-        // 5. Newly introduced 7-stmt literal-masked clone -> Failed (`duplicates.similar`).
-        let masked_clone = "\
+    // 5. Newly introduced 7-stmt literal-masked clone -> Failed (`duplicates.similar`).
+    let masked_clone = "\
 use crate::baseline::{shared_helper, shared_target};
 pub fn new_masked_clone(x: i32) -> i32 {
     let a = x + 101;
@@ -1412,73 +1285,72 @@ pub fn new_masked_clone(x: i32) -> i32 {
     shared_target(f) + shared_helper(f)
 }
 ";
-        fs::write(root.join("src/new_clone.rs"), masked_clone).unwrap();
-        let masked_outcome = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["duplicates"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/new_clone.rs".to_owned()],
-                    changed_paths: vec!["src/new_clone.rs".to_owned()],
-                    ..check_req.clone()
-                },
-            )
-            .unwrap();
-        assert!(
-            matches!(
-                masked_outcome,
-                DomainCheckOutcome::Failed { ref diagnostics, .. }
-                    if diagnostics.iter().any(|d| d.contains("duplicates.similar"))
-            ),
-            "new 7-stmt literal-masked clone must fail duplicates.similar: {masked_outcome:?}"
-        );
-        fs::remove_file(root.join("src/new_clone.rs")).unwrap();
+    fs::write(root.join("src/new_clone.rs"), masked_clone).unwrap();
+    let masked_outcome = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["duplicates"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/new_clone.rs".to_owned()],
+                changed_paths: vec!["src/new_clone.rs".to_owned()],
+                ..check_req.clone()
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            masked_outcome,
+            DomainCheckOutcome::Failed { ref diagnostics, .. }
+                if diagnostics.iter().any(|d| d.contains("duplicates.similar"))
+        ),
+        "new 7-stmt literal-masked clone must fail duplicates.similar: {masked_outcome:?}"
+    );
+    fs::remove_file(root.join("src/new_clone.rs")).unwrap();
 
-        // 6. Git-baseline file-monolith ratchet (`max_file_prod_lines: 10` WARN, `max_file_prod_lines_error: 20` ERROR).
-        fs::create_dir_all(root.join(".acdd/lint")).unwrap();
-        fs::write(root.join("acdd.yaml"), "lint_dirs:\n  - .acdd/lint\n").unwrap();
-        fs::write(
+    // 6. Git-baseline file-monolith ratchet (`max_file_prod_lines: 10` WARN, `max_file_prod_lines_error: 20` ERROR).
+    fs::create_dir_all(root.join(".acdd/lint")).unwrap();
+    fs::write(root.join("acdd.yaml"), "lint_dirs:\n  - .acdd/lint\n").unwrap();
+    fs::write(
             root.join(".acdd/lint/zones.yaml"),
             "settings:\n  syntax.file_prod_lines_exceeded:\n    enabled: true\n    max_file_prod_lines: 10\n    max_file_prod_lines_error: 20\nzones:\n  src:\n    - \"src/**\"\n",
         )
         .unwrap();
-        let existing_monolith = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["syntax"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/eligible_ninth.rs".to_owned()],
-                    changed_paths: vec!["src/eligible_ninth.rs".to_owned()],
-                    ..check_req.clone()
-                },
-            )
-            .unwrap();
-        assert!(
-            matches!(existing_monolith, DomainCheckOutcome::Passed { .. }),
-            "unchanged file above warn threshold must stay non-blocking: {existing_monolith:?}"
-        );
-        let big_new: String = (0..25)
-            .map(|i| format!("pub fn f_{i}() -> i32 {{ {i} }}\n"))
-            .collect();
-        fs::write(root.join("src/big_new.rs"), big_new).unwrap();
-        let new_monolith = providers
-            .run_check(
-                "code.lint",
-                &json!({ "categories": ["syntax"] }),
-                &DomainCheckReq {
-                    admitted_scope: vec!["src/big_new.rs".to_owned()],
-                    changed_paths: vec!["src/big_new.rs".to_owned()],
-                    ..check_req
-                },
-            )
-            .unwrap();
-        assert!(
-            matches!(
-                new_monolith,
-                DomainCheckOutcome::Failed { ref diagnostics, .. }
-                    if diagnostics.iter().any(|d| d.contains("syntax.file_prod_lines_exceeded") && d.contains("error ratchet 20, new file"))
-            ),
-            "new file exceeding max_file_prod_lines_error must fail syntax ratchet: {new_monolith:?}"
-        );
-    }
+    let existing_monolith = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["syntax"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/eligible_ninth.rs".to_owned()],
+                changed_paths: vec!["src/eligible_ninth.rs".to_owned()],
+                ..check_req.clone()
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(existing_monolith, DomainCheckOutcome::Passed { .. }),
+        "unchanged file above warn threshold must stay non-blocking: {existing_monolith:?}"
+    );
+    let big_new: String = (0..25)
+        .map(|i| format!("pub fn f_{i}() -> i32 {{ {i} }}\n"))
+        .collect();
+    fs::write(root.join("src/big_new.rs"), big_new).unwrap();
+    let new_monolith = providers
+        .run_check(
+            "code.lint",
+            &json!({ "categories": ["syntax"] }),
+            &DomainCheckReq {
+                admitted_scope: vec!["src/big_new.rs".to_owned()],
+                changed_paths: vec!["src/big_new.rs".to_owned()],
+                ..check_req
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            new_monolith,
+            DomainCheckOutcome::Failed { ref diagnostics, .. }
+                if diagnostics.iter().any(|d| d.contains("syntax.file_prod_lines_exceeded") && d.contains("error ratchet 20, new file"))
+        ),
+        "new file exceeding max_file_prod_lines_error must fail syntax ratchet: {new_monolith:?}"
+    );
 }

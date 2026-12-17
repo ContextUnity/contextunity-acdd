@@ -620,7 +620,8 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
     // 2. Live indexed code-map.sqlite across all 4 SQL table edge kinds, plus unchanged signature_scope.
     std::fs::write(root.join("src/index_only.sql"), "SELECT id FROM orders;\n").unwrap();
     let db_path = root.join(".acdd/code-map.sqlite");
-    acdd_index::pipeline::build(root, &db_path, None).unwrap();
+    let cache = root.join(".acdd/extraction-cache");
+    acdd_index::pipeline::build_with_cache_dir(root, &db_path, None, &cache).unwrap();
     let indexed = assemble_sql_callers();
     assert_eq!(indexed.len(), 2, "{indexed:?}");
     let orders = indexed
@@ -646,7 +647,7 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
     std::fs::remove_file(root.join("migrations/001_orders.sql")).unwrap();
     for label in ["deleted-stale-index", "deleted-refreshed-index"] {
         if label == "deleted-refreshed-index" {
-            acdd_index::pipeline::build(root, &db_path, None).unwrap();
+            acdd_index::pipeline::build_with_cache_dir(root, &db_path, None, &cache).unwrap();
         }
         let items = assemble_sql_callers();
         let orders = items
@@ -771,7 +772,13 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     run_git(&["add", "."]);
     run_git(&["commit", "-m", "init"]);
 
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    acdd_index::pipeline::build_with_cache_dir(
+        root,
+        &root.join(".acdd/code-map.sqlite"),
+        None,
+        &root.join(".acdd/extraction-cache"),
+    )
+    .unwrap();
     let adapter = Adapter::default();
     let provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
 

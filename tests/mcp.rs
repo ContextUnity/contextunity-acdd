@@ -80,7 +80,9 @@ mod binary_identity_guard {
 
         let binary = workspace.path(".acdd/server");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_acdd"), &binary).unwrap();
+        std::fs::hard_link(env!("CARGO_BIN_EXE_acdd"), &binary)
+            .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_acdd"), &binary).map(|_| ()))
+            .unwrap();
         let mut perms = std::fs::metadata(&binary).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&binary, perms).unwrap();
@@ -202,9 +204,15 @@ mod binary_identity_guard {
         // Move running image to `.bak` and place a distinct valid binary at `.acdd/server`.
         std::fs::rename(&binary, &backup).unwrap();
         let replacement = workspace.path(".acdd/server-next");
-        let mut bytes = std::fs::read(env!("CARGO_BIN_EXE_acdd")).unwrap();
-        bytes.extend_from_slice(b"\0acdd-v2");
-        std::fs::write(&replacement, &bytes).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_acdd"), &replacement).unwrap();
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&replacement)
+                .unwrap();
+            file.write_all(b"\0acdd-v2").unwrap();
+        }
         let mut perms = std::fs::metadata(&replacement).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&replacement, perms).unwrap();
@@ -269,8 +277,7 @@ mod binary_identity_guard {
     fn startup_replacement_before_identity_capture_blocks_stale_db_write() {
         use contextunity_acdd::mcp::server::Server;
         use rmcp::{
-            model::{CallToolRequestParams, CallToolResponse, NumberOrString},
-            service::{serve_directly, RequestContext, RoleServer},
+            model::{CallToolRequestParams, CallToolResponse},
             ServerHandler,
         };
         use std::io::{BufRead, BufReader, Write};
@@ -317,22 +324,14 @@ mod binary_identity_guard {
                 );
             }
 
-            let server = Server::new(workspace_root, db_path.clone());
+            let server = Server::new(workspace_root.clone(), db_path.clone())
+                .with_cache_dir(workspace_root.join(".acdd/extraction-cache"));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
             let res = rt.block_on(async {
-                let (_c, tr) = tokio::io::duplex(4096);
-                let running = serve_directly(
-                    Server::new(Default::default(), Default::default()),
-                    tokio::io::split(tr),
-                    None,
-                );
-                let ctx = RequestContext::<RoleServer>::new(
-                    NumberOrString::Number(1),
-                    running.peer().clone(),
-                );
+                let ctx = crate::common::mcp_harness::McpTestHarness::direct_request_context(1);
                 let req = CallToolRequestParams::new("code_map_overview".to_owned())
                     .with_arguments(serde_json::Map::new());
                 let CallToolResponse::Complete(res) = server.call_tool(req, ctx).await.unwrap()
@@ -491,7 +490,7 @@ mod binary_identity_guard {
                 &workspace_root,
                 &db_path,
                 None,
-                None,
+                Some(&workspace_root.join(".acdd/extraction-cache")),
                 Some(hooks),
                 Some(&guard),
             )
@@ -505,7 +504,7 @@ mod binary_identity_guard {
 
         let workspace =
             crate::common::Workspace::with_files(&[("src/lib.rs", "pub fn before_stage() {}\n")]);
-        workspace.build();
+        crate::harness::build_workspace(&workspace);
         let receipt_path = workspace.db().with_extension("sqlite.verified.json");
         let db_before = std::fs::read(workspace.db()).unwrap();
         let receipt_before = std::fs::read(&receipt_path).unwrap();
@@ -521,17 +520,29 @@ mod binary_identity_guard {
         perms.set_mode(0o755);
         std::fs::set_permissions(&runner_bin, perms).unwrap();
 
-        let output = Command::new(&runner_bin)
-            .args([
-                "--exact",
-                "binary_identity_guard::cold_staged_publication_aborts_under_generation_lock_on_binary_drift",
-            ])
-            .env("ACDD_COLD_TOCTOU_CHILD", "1")
-            .env("ACDD_COLD_TOCTOU_WORKSPACE", workspace.root())
-            .env("ACDD_COLD_TOCTOU_DB", workspace.db())
-            .env("ACDD_COLD_TOCTOU_BIN", &runner_bin)
-            .output()
-            .unwrap();
+        let spawn_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let output = loop {
+            match Command::new(&runner_bin)
+                .args([
+                    "--exact",
+                    "binary_identity_guard::cold_staged_publication_aborts_under_generation_lock_on_binary_drift",
+                ])
+                .env("ACDD_COLD_TOCTOU_CHILD", "1")
+                .env("ACDD_COLD_TOCTOU_WORKSPACE", workspace.root())
+                .env("ACDD_COLD_TOCTOU_DB", workspace.db())
+                .env("ACDD_COLD_TOCTOU_BIN", &runner_bin)
+                .output()
+            {
+                Ok(output) => break output,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < spawn_deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("spawn cold toctou child: {error}"),
+            }
+        };
         assert!(
             output.status.success(),
             "cold toctou child failed: stderr={}",

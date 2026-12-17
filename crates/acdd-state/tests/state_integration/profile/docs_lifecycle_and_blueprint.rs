@@ -1,241 +1,59 @@
+use acdd_core::contracts::ids::TaskRef;
+use acdd_state::machine::MachineProfileInput;
+
 use super::*;
 
-#[test]
-fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
-    let doc_profile = resolve_workflow_ref_with_dirs("documentation", None, None, None).unwrap();
-    let tree_a = TreeOid::new("a".repeat(40)).unwrap();
-    let obs = ValidatedObservations {
-        current_tree: Some(tree_a.clone()),
-        container_tree: Some(tree_a.clone()),
-        now_utc: "2026-11-22T00:00:00.000Z".to_owned(),
-        ..ValidatedObservations::default()
-    };
-    let make_blueprint_proof = |task_ref: &str| {
-        json!({
-            "cited_invariants": ["INV-CORE-LEAF"],
-            "cited_symbols": ["acdd_core::lint"],
-            "global_negative_boundaries": ["zero raw git"],
-            "blackboard_decision_id": "#1",
-            "tasks": {
-                task_ref: {
-                    "layer": "docs",
-                    "summary": "Consolidate AGENTS.md invariants",
-                    "exported_interfaces": ["AGENTS.md"],
-                    "negative_boundaries": ["zero raw git"],
-                    "incoming_seams": [],
-                    "outgoing_seams": []
-                }
+fn blueprint_proof(task_ref: &str) -> serde_json::Value {
+    json!({
+        "cited_invariants": ["INV-CORE-LEAF"],
+        "cited_symbols": ["acdd_core::lint"],
+        "global_negative_boundaries": ["zero raw git"],
+        "blackboard_decision_id": "#1",
+        "tasks": {
+            task_ref: {
+                "layer": "docs",
+                "summary": "Consolidate AGENTS.md invariants",
+                "exported_interfaces": ["AGENTS.md"],
+                "negative_boundaries": ["zero raw git"],
+                "incoming_seams": [],
+                "outgoing_seams": []
             }
-        })
-    };
-    let doc_review_ev = pass_review_json(
-        &["paths", "claims", "architecture", "administration"],
-        "approved",
-    );
-    let lint_checks = |lint_ok: bool| {
-        vec![
-            CheckResultRecord {
-                domain: "docs".to_owned(),
-                check: "links".to_owned(),
-                passed: true,
-                summary: "links ok".to_owned(),
-                diagnostics: Vec::new(),
-                execution_digest_salt: None,
-            },
-            CheckResultRecord {
-                domain: "code".to_owned(),
-                check: "lint".to_owned(),
-                passed: lint_ok,
-                summary: if lint_ok {
-                    "0 violations"
-                } else {
-                    "1 doc violation"
-                }
-                .to_owned(),
-                diagnostics: if lint_ok {
-                    Vec::new()
-                } else {
-                    vec!["broken rule".to_owned()]
-                },
-                execution_digest_salt: Some("gen1".to_owned()),
-            },
-        ]
-    };
-
-    let claim_step = |harness: &RunHarness,
-                      rid: &RunId,
-                      mprof: &acdd_state::machine::MachineProfileInput,
-                      cursor: NodeCursor,
-                      worker: &str| {
-        let snap = harness.reader().load_run_graph(rid).unwrap().unwrap();
-        let dec = admit_claim(
-            &snap,
-            mprof,
-            &obs,
-            &ClaimInput {
-                node_cursor: cursor,
-                worker_id: WorkerId::new(worker).unwrap(),
-                session_fingerprint: None,
-                worktree: "/repo".to_owned(),
-                branch: None,
-                baseline_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
-                claim_tree: tree_a.clone(),
-                span_id: "0123456789abcdef".to_owned(),
-                force: false,
-                steal_remote: false,
-                previous_local_pid_alive: None,
-            },
-        )
-        .unwrap();
-        if let ClaimDecision::Admit { claim, transition } = dec {
-            let parent_patches: Vec<_> = transition
-                .node_patches
-                .iter()
-                .filter(|p| p.node_id != claim.node_id)
-                .cloned()
-                .collect();
-            let parent_versions: Vec<_> = parent_patches
-                .iter()
-                .filter_map(|p| {
-                    snap.nodes.iter().find(|n| n.node_id == p.node_id).map(|n| {
-                        NodeVersionExpectation {
-                            node_id: n.node_id.clone(),
-                            expected_version: n.node_version,
-                        }
-                    })
-                })
-                .collect();
-            harness
-                .exec_tx(|tx| {
-                    tx.admit_claim(rid, &transition.preconditions, &claim)?;
-                    if !parent_patches.is_empty() {
-                        tx.apply_transition_plan(
-                            rid,
-                            &TransitionPlan {
-                                preconditions: StoragePreconditions {
-                                    expected_run_generation: transition
-                                        .preconditions
-                                        .expected_run_generation
-                                        + 1,
-                                    expected_node_versions: parent_versions,
-                                    expected_claim_revision: None,
-                                    expected_contract_revision: None,
-                                    expected_worker_id: None,
-                                    required_predecessor_trees: Vec::new(),
-                                },
-                                bump_run_generation: false,
-                                new_run_status: None,
-                                new_root_cycle_count: None,
-                                completed_at: None,
-                                node_patches: parent_patches,
-                                dependency_patches: Vec::new(),
-                                claim_patches: Vec::new(),
-                                new_artifacts: Vec::new(),
-                                new_blackboard: Vec::new(),
-                                blackboard_patches: Vec::new(),
-                                new_subtasks: Vec::new(),
-                                significant_transition: true,
-                            },
-                        )?;
-                    }
-                    Ok(())
-                })
-                .unwrap();
-            claim.claim_revision
-        } else {
-            panic!("expected Admit, got {dec:?}");
         }
-    };
+    })
+}
 
-    let verify_step = |harness: &RunHarness,
-                       rid: &RunId,
-                       mprof: &acdd_state::machine::MachineProfileInput,
-                       cursor: NodeCursor,
-                       worker: Option<&str>,
-                       rev: u32,
-                       lint_ok: bool|
-     -> String {
-        let snap = harness.reader().load_run_graph(rid).unwrap().unwrap();
-        let eval = evaluate_verify(
-            &snap,
-            mprof,
-            &obs,
-            &VerifyInput {
-                node_cursor: cursor,
-                worker_id: worker.map(|w| WorkerId::new(w).unwrap()),
-                claim_revision: Some(rev),
-                test_target: None,
-                command_id: None,
-                command_line: None,
-                resolved_commands: Vec::new(),
-                action_id: None,
-                index_generation: None,
-                live_files_digest: None,
-                log_relpath: "logs/check.log".to_owned(),
-                started_at: obs.now_utc.clone(),
-                exec_obs: VerifyExecutionObservation {
-                    timed_out: false,
-                    aborted: false,
-                    exit_code: None,
-                    stderr_tail: String::new(),
-                    check_results: lint_checks(lint_ok),
-                    action_outcome: None,
-                    candidate_tree_before: tree_a.clone(),
-                    candidate_tree_after: Some(tree_a.clone()),
-                },
-            },
-        )
-        .unwrap();
-        let digest = eval.execution_digest.clone();
-        harness
-            .exec_tx(|tx| {
-                let row = tx.start_trace(&eval.preconditions, &eval.trace_start)?;
-                let mut fin = eval.trace_finish.clone();
-                fin.trace_row_id = row.trace_row_id.unwrap();
-                tx.finish_trace(&fin)?;
-                if let Some(ref plan) = eval.failure_transition {
-                    tx.apply_transition_plan(rid, plan)?;
-                }
-                Ok(())
-            })
-            .unwrap();
-        digest
-    };
-
-    let submit_step = |harness: &RunHarness,
-                       rid: &RunId,
-                       mprof: &acdd_state::machine::MachineProfileInput,
-                       cursor: NodeCursor,
-                       worker: &str,
-                       rev: u32,
-                       action: SubmitAction,
-                       expected_execution_digest: Option<String>,
-                       rejection_findings: Option<RejectionFindings>,
-                       custom_evidence: Option<serde_json::Value>| {
-        let input = SubmitInput {
-            node_cursor: cursor,
-            action,
-            worker_id: WorkerId::new(worker).unwrap(),
-            claim_revision: Some(rev),
-            expected_execution_digest,
-            rejection_findings,
-            custom_evidence,
-            verified_invariants: Vec::new(),
-            snapshot_commit: None,
-            summary: None,
-        };
-        let snap = harness.reader().load_run_graph(rid).unwrap().unwrap();
-        let plan = match evaluate_submit(&snap, mprof, &obs, &input).unwrap() {
-            SubmitEvaluation::Apply(p) => p,
-            SubmitEvaluation::MarkStaleAndReject { error, .. } => {
-                panic!("unexpected stale: {error}")
+fn lint_checks(lint_ok: bool) -> Vec<CheckResultRecord> {
+    vec![
+        CheckResultRecord {
+            domain: "docs".to_owned(),
+            check: "links".to_owned(),
+            passed: true,
+            summary: "links ok".to_owned(),
+            diagnostics: Vec::new(),
+            execution_digest_salt: None,
+        },
+        CheckResultRecord {
+            domain: "code".to_owned(),
+            check: "lint".to_owned(),
+            passed: lint_ok,
+            summary: if lint_ok {
+                "0 violations"
+            } else {
+                "1 doc violation"
             }
-        };
-        harness
-            .exec_tx(|tx| tx.apply_transition_plan(rid, &plan))
-            .unwrap();
-    };
-    let reject = |kind: RejectionKind, summary: &str, path: &str| RejectionFindings {
+            .to_owned(),
+            diagnostics: if lint_ok {
+                Vec::new()
+            } else {
+                vec!["broken rule".to_owned()]
+            },
+            execution_digest_salt: Some("gen1".to_owned()),
+        },
+    ]
+}
+
+fn reject(kind: RejectionKind, summary: &str, path: &str) -> RejectionFindings {
+    RejectionFindings {
         kind,
         summary: summary.to_owned(),
         blackboard_message_id: None,
@@ -245,20 +63,59 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             message: summary.to_owned(),
             remediation: "Fix finding".to_owned(),
         }],
-    };
-    let root_cur = |parts: &[&str]| {
-        NodeCursor::root(parts.iter().map(|s| GateId::new(*s).unwrap()).collect()).unwrap()
-    };
+    }
+}
 
-    // Exercise `--goal` + `--in-place` (`IsolationMode::InPlace`, `save: none`, zero Git commits)
-    // and full review / drift / polish routing across all gates in `RunHarness::in_memory()`.
-    for mode in [IsolationMode::InPlace, IsolationMode::Worktree] {
-        let mut prof = doc_profile.clone();
+fn root_cur(parts: &[&str]) -> NodeCursor {
+    NodeCursor::root(parts.iter().map(|s| GateId::new(*s).unwrap()).collect()).unwrap()
+}
+
+/// Submit action plus the optional digest, rejection findings, and evidence it carries.
+struct Outcome {
+    action: SubmitAction,
+    digest: Option<String>,
+    findings: Option<RejectionFindings>,
+    evidence: Option<serde_json::Value>,
+}
+
+impl Outcome {
+    fn pass() -> Self {
+        Self {
+            action: SubmitAction::Pass,
+            digest: None,
+            findings: None,
+            evidence: None,
+        }
+    }
+}
+
+/// In-memory documentation-profile run driven through the pure machine one gate at a time.
+struct DocFlow {
+    harness: RunHarness,
+    rid: RunId,
+    mprof: MachineProfileInput,
+    obs: ValidatedObservations,
+    tree_a: TreeOid,
+    t_ref: TaskRef,
+    review_evidence: serde_json::Value,
+}
+
+impl DocFlow {
+    /// Exercise `--goal` (+ `--in-place`: `IsolationMode::InPlace`, `save: none`, zero Git commits).
+    fn new(mode: IsolationMode) -> Self {
+        let mut prof = resolve_workflow_ref_with_dirs("documentation", None, None, None).unwrap();
         if mode == IsolationMode::InPlace {
             prof.git.isolation = IsolationMode::InPlace;
             prof.git.worktrees = WorktreeLifecycle::Manual;
             prof.save = SaveAction::None;
         }
+        let tree_a = TreeOid::new("a".repeat(40)).unwrap();
+        let obs = ValidatedObservations {
+            current_tree: Some(tree_a.clone()),
+            container_tree: Some(tree_a.clone()),
+            now_utc: "2026-11-22T00:00:00.000Z".to_owned(),
+            ..ValidatedObservations::default()
+        };
         let mprof = to_machine_profile(&prof, None).unwrap();
         let rid = RunId::new(format!("run-doc-{mode}")).unwrap();
         let rname = RunName::new(format!("doc-{mode}")).unwrap();
@@ -309,379 +166,360 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
 
         let harness = RunHarness::in_memory().unwrap();
         harness.seed_run(&snap).unwrap();
+        Self {
+            harness,
+            rid,
+            mprof,
+            obs,
+            tree_a,
+            t_ref,
+            review_evidence: pass_review_json(
+                &["paths", "claims", "architecture", "administration"],
+                "approved",
+            ),
+        }
+    }
 
-        // 1. blueprint_synthesis.synthesize -> blueprint_synthesis.review
+    fn task_cur(&self, gate: &str) -> NodeCursor {
+        NodeCursor::task(self.t_ref.clone(), vec![GateId::new(gate).unwrap()])
+    }
+
+    fn assert_ready(&self, node_id: &str) {
+        assert_eq!(
+            self.harness
+                .reader()
+                .load_node(&self.rid, node_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            NodeStatus::Ready
+        );
+    }
+
+    fn claim(&self, cursor: NodeCursor, worker: &str) -> u32 {
+        let snap = self
+            .harness
+            .reader()
+            .load_run_graph(&self.rid)
+            .unwrap()
+            .unwrap();
+        let dec = admit_claim(
+            &snap,
+            &self.mprof,
+            &self.obs,
+            &ClaimInput {
+                node_cursor: cursor,
+                worker_id: WorkerId::new(worker).unwrap(),
+                session_fingerprint: None,
+                worktree: "/repo".to_owned(),
+                branch: None,
+                baseline_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
+                claim_tree: self.tree_a.clone(),
+                span_id: "0123456789abcdef".to_owned(),
+                force: false,
+                steal_remote: false,
+                previous_local_pid_alive: None,
+            },
+        )
+        .unwrap();
+        let ClaimDecision::Admit { claim, transition } = dec else {
+            panic!("expected Admit, got {dec:?}");
+        };
+        let parent_patches: Vec<_> = transition
+            .node_patches
+            .iter()
+            .filter(|p| p.node_id != claim.node_id)
+            .cloned()
+            .collect();
+        let parent_versions: Vec<_> = parent_patches
+            .iter()
+            .filter_map(|p| {
+                snap.nodes
+                    .iter()
+                    .find(|n| n.node_id == p.node_id)
+                    .map(|n| NodeVersionExpectation {
+                        node_id: n.node_id.clone(),
+                        expected_version: n.node_version,
+                    })
+            })
+            .collect();
+        self.harness
+            .exec_tx(|tx| {
+                tx.admit_claim(&self.rid, &transition.preconditions, &claim)?;
+                if !parent_patches.is_empty() {
+                    tx.apply_transition_plan(
+                        &self.rid,
+                        &TransitionPlan {
+                            preconditions: StoragePreconditions {
+                                expected_run_generation: transition
+                                    .preconditions
+                                    .expected_run_generation
+                                    + 1,
+                                expected_node_versions: parent_versions,
+                                expected_claim_revision: None,
+                                expected_contract_revision: None,
+                                expected_worker_id: None,
+                                required_predecessor_trees: Vec::new(),
+                            },
+                            bump_run_generation: false,
+                            new_run_status: None,
+                            new_root_cycle_count: None,
+                            completed_at: None,
+                            node_patches: parent_patches,
+                            dependency_patches: Vec::new(),
+                            claim_patches: Vec::new(),
+                            new_artifacts: Vec::new(),
+                            new_blackboard: Vec::new(),
+                            blackboard_patches: Vec::new(),
+                            new_subtasks: Vec::new(),
+                            significant_transition: true,
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        claim.claim_revision
+    }
+
+    fn verify(&self, cursor: NodeCursor, worker: &str, rev: u32, lint_ok: bool) -> String {
+        let snap = self
+            .harness
+            .reader()
+            .load_run_graph(&self.rid)
+            .unwrap()
+            .unwrap();
+        let eval = evaluate_verify(
+            &snap,
+            &self.mprof,
+            &self.obs,
+            &VerifyInput {
+                node_cursor: cursor,
+                worker_id: Some(WorkerId::new(worker).unwrap()),
+                claim_revision: Some(rev),
+                test_target: None,
+                command_id: None,
+                command_line: None,
+                resolved_commands: Vec::new(),
+                action_id: None,
+                index_generation: None,
+                live_files_digest: None,
+                log_relpath: "logs/check.log".to_owned(),
+                started_at: self.obs.now_utc.clone(),
+                exec_obs: VerifyExecutionObservation {
+                    timed_out: false,
+                    aborted: false,
+                    exit_code: None,
+                    stderr_tail: String::new(),
+                    check_results: lint_checks(lint_ok),
+                    action_outcome: None,
+                    candidate_tree_before: self.tree_a.clone(),
+                    candidate_tree_after: Some(self.tree_a.clone()),
+                },
+            },
+        )
+        .unwrap();
+        let digest = eval.execution_digest.clone();
+        self.harness
+            .exec_tx(|tx| {
+                let row = tx.start_trace(&eval.preconditions, &eval.trace_start)?;
+                let mut fin = eval.trace_finish.clone();
+                fin.trace_row_id = row.trace_row_id.unwrap();
+                tx.finish_trace(&fin)?;
+                if let Some(ref plan) = eval.failure_transition {
+                    tx.apply_transition_plan(&self.rid, plan)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        digest
+    }
+
+    fn submit(&self, cursor: NodeCursor, worker: &str, rev: u32, outcome: Outcome) {
+        let input = SubmitInput {
+            node_cursor: cursor,
+            action: outcome.action,
+            worker_id: WorkerId::new(worker).unwrap(),
+            claim_revision: Some(rev),
+            expected_execution_digest: outcome.digest,
+            rejection_findings: outcome.findings,
+            custom_evidence: outcome.evidence,
+            verified_invariants: Vec::new(),
+            snapshot_commit: None,
+            summary: None,
+        };
+        let snap = self
+            .harness
+            .reader()
+            .load_run_graph(&self.rid)
+            .unwrap()
+            .unwrap();
+        let plan = match evaluate_submit(&snap, &self.mprof, &self.obs, &input).unwrap() {
+            SubmitEvaluation::Apply(p) => p,
+            SubmitEvaluation::MarkStaleAndReject { error, .. } => {
+                panic!("unexpected stale: {error}")
+            }
+        };
+        self.harness
+            .exec_tx(|tx| tx.apply_transition_plan(&self.rid, &plan))
+            .unwrap();
+    }
+
+    /// Claim and pass a gate that carries no digest, findings, or evidence.
+    fn claim_pass(&self, cursor: NodeCursor, worker: &str) {
+        let rev = self.claim(cursor.clone(), worker);
+        self.submit(cursor, worker, rev, Outcome::pass());
+    }
+
+    /// Claim, verify (lint ok), and pass an automated gate.
+    fn build_pass(&self, cursor: NodeCursor, worker: &str) {
+        let rev = self.claim(cursor.clone(), worker);
+        let digest = self.verify(cursor.clone(), worker, rev, true);
+        self.submit(
+            cursor,
+            worker,
+            rev,
+            Outcome {
+                digest: Some(digest),
+                ..Outcome::pass()
+            },
+        );
+    }
+
+    /// Claim and pass a review-style gate with the approved review evidence.
+    fn review_pass(&self, cursor: NodeCursor, worker: &str) {
+        let rev = self.claim(cursor.clone(), worker);
+        let evidence = Some(self.review_evidence.clone());
+        self.submit(
+            cursor,
+            worker,
+            rev,
+            Outcome {
+                evidence,
+                ..Outcome::pass()
+            },
+        );
+    }
+
+    fn claim_reject(&self, cursor: NodeCursor, worker: &str, findings: RejectionFindings) {
+        let rev = self.claim(cursor.clone(), worker);
+        self.submit(
+            cursor,
+            worker,
+            rev,
+            Outcome {
+                action: SubmitAction::Reject,
+                findings: Some(findings),
+                ..Outcome::pass()
+            },
+        );
+    }
+
+    /// blueprint_synthesis.synthesize -> blueprint_synthesis.review
+    fn run_blueprint_synthesis(&self) {
         let syn_cur = root_cur(&["blueprint_synthesis", "synthesize"]);
-        let brev_cur = root_cur(&["blueprint_synthesis", "review"]);
-        let c_syn = claim_step(&harness, &rid, &mprof, syn_cur.clone(), "arch-1");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
+        let c_syn = self.claim(syn_cur.clone(), "arch-1");
+        let proof = Some(blueprint_proof(self.t_ref.as_str()));
+        self.submit(
             syn_cur,
             "arch-1",
             c_syn,
-            SubmitAction::Pass,
-            None,
-            None,
-            Some(make_blueprint_proof(t_ref.as_str())),
+            Outcome {
+                evidence: proof,
+                ..Outcome::pass()
+            },
         );
-        let c_brev = claim_step(&harness, &rid, &mprof, brev_cur.clone(), "rev-1");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            brev_cur,
-            "rev-1",
-            c_brev,
-            SubmitAction::Pass,
-            None,
-            None,
-            Some(doc_review_ev.clone()),
-        );
+        self.review_pass(root_cur(&["blueprint_synthesis", "review"]), "rev-1");
+    }
 
-        // 2. tasks.build -> review (reject defect) -> build -> review (reject drift) -> rearchitect -> build -> review -> deliver
-        let build_cur = NodeCursor::task(t_ref.clone(), vec![GateId::new("build").unwrap()]);
-        let rev_cur = NodeCursor::task(t_ref.clone(), vec![GateId::new("review").unwrap()]);
-        let del_cur = NodeCursor::task(t_ref.clone(), vec![GateId::new("deliver").unwrap()]);
-        let rearch_cur = NodeCursor::task(t_ref.clone(), vec![GateId::new("rearchitect").unwrap()]);
-
-        let c_b1 = claim_step(&harness, &rid, &mprof, build_cur.clone(), "doc-builder");
-        let d_b1 = verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            build_cur.clone(),
-            Some("doc-builder"),
-            c_b1,
-            true,
-        );
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            build_cur.clone(),
-            "doc-builder",
-            c_b1,
-            SubmitAction::Pass,
-            Some(d_b1),
-            None,
-            None,
-        );
-        let c_r1 = claim_step(&harness, &rid, &mprof, rev_cur.clone(), "doc-rev");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
+    /// tasks.build -> review (reject defect) -> build -> review (reject drift) -> rearchitect
+    /// -> build -> review -> deliver
+    fn run_task_review_and_drift_routing(&self) {
+        let build_cur = self.task_cur("build");
+        let rev_cur = self.task_cur("review");
+        self.build_pass(build_cur.clone(), "doc-builder");
+        self.claim_reject(
             rev_cur.clone(),
             "doc-rev",
-            c_r1,
-            SubmitAction::Reject,
-            None,
-            Some(reject(
-                RejectionKind::defect(),
-                "Missing anchor",
-                "docs/AGENTS.md",
-            )),
-            None,
+            reject(RejectionKind::defect(), "Missing anchor", "docs/AGENTS.md"),
         );
-        assert_eq!(
-            harness
-                .reader()
-                .load_node(&rid, &format!("task:{t_ref}:build"))
-                .unwrap()
-                .unwrap()
-                .status,
-            NodeStatus::Ready
-        );
+        self.assert_ready(&format!("task:{}:build", self.t_ref));
 
-        let c_b2 = claim_step(&harness, &rid, &mprof, build_cur.clone(), "doc-builder");
-        let d_b2 = verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            build_cur.clone(),
-            Some("doc-builder"),
-            c_b2,
-            true,
-        );
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            build_cur.clone(),
-            "doc-builder",
-            c_b2,
-            SubmitAction::Pass,
-            Some(d_b2),
-            None,
-            None,
-        );
-        let c_r2 = claim_step(&harness, &rid, &mprof, rev_cur.clone(), "doc-rev");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
+        self.build_pass(build_cur.clone(), "doc-builder");
+        self.claim_reject(
             rev_cur.clone(),
             "doc-rev",
-            c_r2,
-            SubmitAction::Reject,
-            None,
-            Some(reject(
+            reject(
                 RejectionKind::architectural_drift(),
                 "Duplicate INV-*",
                 "docs/AGENTS.md",
-            )),
-            None,
+            ),
         );
-        assert_eq!(
-            harness
-                .reader()
-                .load_node(&rid, &format!("task:{t_ref}:rearchitect"))
-                .unwrap()
-                .unwrap()
-                .status,
-            NodeStatus::Ready
-        );
+        self.assert_ready(&format!("task:{}:rearchitect", self.t_ref));
 
-        let c_ra = claim_step(&harness, &rid, &mprof, rearch_cur.clone(), "arch-1");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            rearch_cur,
-            "arch-1",
-            c_ra,
-            SubmitAction::Pass,
-            None,
-            None,
-            None,
-        );
-        let c_b3 = claim_step(&harness, &rid, &mprof, build_cur.clone(), "doc-builder");
-        let d_b3 = verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            build_cur.clone(),
-            Some("doc-builder"),
-            c_b3,
-            true,
-        );
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            build_cur,
-            "doc-builder",
-            c_b3,
-            SubmitAction::Pass,
-            Some(d_b3),
-            None,
-            None,
-        );
-        let c_r3 = claim_step(&harness, &rid, &mprof, rev_cur.clone(), "doc-rev");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            rev_cur,
-            "doc-rev",
-            c_r3,
-            SubmitAction::Pass,
-            None,
-            None,
-            Some(doc_review_ev.clone()),
-        );
-        let c_del = claim_step(&harness, &rid, &mprof, del_cur.clone(), "doc-rev");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            del_cur,
-            "doc-rev",
-            c_del,
-            SubmitAction::Pass,
-            None,
-            None,
-            None,
-        );
+        self.claim_pass(self.task_cur("rearchitect"), "arch-1");
+        self.build_pass(build_cur, "doc-builder");
+        self.review_pass(rev_cur, "doc-rev");
+        self.claim_pass(self.task_cur("deliver"), "doc-rev");
+    }
 
-        // 3. verify_docs failure -> polish -> verify_docs -> integration_review reject -> polish -> verify_docs -> integration_review -> handoff
+    /// verify_docs failure -> polish -> verify_docs -> integration_review reject -> polish
+    /// -> verify_docs -> integration_review -> handoff
+    fn run_verify_docs_polish_and_handoff(&self) {
         let vd_cur = root_cur(&["verify_docs"]);
         let pol_cur = root_cur(&["polish"]);
         let irev_cur = root_cur(&["integration_review"]);
-        let handoff_cur = root_cur(&["handoff"]);
 
-        let c_vd1 = claim_step(&harness, &rid, &mprof, vd_cur.clone(), "mech");
-        verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            vd_cur.clone(),
-            Some("mech"),
-            c_vd1,
-            false,
-        );
-        assert_eq!(
-            harness
-                .reader()
-                .load_node(&rid, "root:polish")
-                .unwrap()
-                .unwrap()
-                .status,
-            NodeStatus::Ready
-        );
+        let c_vd1 = self.claim(vd_cur.clone(), "mech");
+        self.verify(vd_cur.clone(), "mech", c_vd1, false);
+        self.assert_ready("root:polish");
 
-        let c_pol1 = claim_step(&harness, &rid, &mprof, pol_cur.clone(), "doc-builder");
-        let d_pol1 = verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            pol_cur.clone(),
-            Some("doc-builder"),
-            c_pol1,
-            true,
-        );
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            pol_cur.clone(),
-            "doc-builder",
-            c_pol1,
-            SubmitAction::Pass,
-            Some(d_pol1),
-            None,
-            None,
-        );
-        let c_vd2 = claim_step(&harness, &rid, &mprof, vd_cur.clone(), "mech");
-        let d_vd2 = verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            vd_cur.clone(),
-            Some("mech"),
-            c_vd2,
-            true,
-        );
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            vd_cur.clone(),
-            "mech",
-            c_vd2,
-            SubmitAction::Pass,
-            Some(d_vd2),
-            None,
-            None,
-        );
-
-        let c_ir1 = claim_step(&harness, &rid, &mprof, irev_cur.clone(), "int-rev");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
+        self.build_pass(pol_cur.clone(), "doc-builder");
+        self.build_pass(vd_cur.clone(), "mech");
+        self.claim_reject(
             irev_cur.clone(),
             "int-rev",
-            c_ir1,
-            SubmitAction::Reject,
-            None,
-            Some(reject(
-                RejectionKind::defect(),
-                "Polish cross-link",
-                "README.md",
-            )),
-            None,
+            reject(RejectionKind::defect(), "Polish cross-link", "README.md"),
         );
-        assert_eq!(
-            harness
-                .reader()
-                .load_node(&rid, "root:polish")
-                .unwrap()
-                .unwrap()
-                .status,
-            NodeStatus::Ready
-        );
+        self.assert_ready("root:polish");
 
-        let c_pol2 = claim_step(&harness, &rid, &mprof, pol_cur.clone(), "doc-builder");
-        let d_pol2 = verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            pol_cur.clone(),
-            Some("doc-builder"),
-            c_pol2,
-            true,
-        );
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            pol_cur,
-            "doc-builder",
-            c_pol2,
-            SubmitAction::Pass,
-            Some(d_pol2),
-            None,
-            None,
-        );
-        let c_vd3 = claim_step(&harness, &rid, &mprof, vd_cur.clone(), "mech");
-        let d_vd3 = verify_step(
-            &harness,
-            &rid,
-            &mprof,
-            vd_cur.clone(),
-            Some("mech"),
-            c_vd3,
-            true,
-        );
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            vd_cur,
-            "mech",
-            c_vd3,
-            SubmitAction::Pass,
-            Some(d_vd3),
-            None,
-            None,
-        );
-        let c_ir2 = claim_step(&harness, &rid, &mprof, irev_cur.clone(), "int-rev");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            irev_cur,
-            "int-rev",
-            c_ir2,
-            SubmitAction::Pass,
-            None,
-            None,
-            Some(doc_review_ev.clone()),
-        );
-        let c_ho = claim_step(&harness, &rid, &mprof, handoff_cur.clone(), "int-rev");
-        submit_step(
-            &harness,
-            &rid,
-            &mprof,
-            handoff_cur,
-            "int-rev",
-            c_ho,
-            SubmitAction::Pass,
-            None,
-            None,
-            None,
-        );
+        self.build_pass(pol_cur, "doc-builder");
+        self.build_pass(vd_cur, "mech");
+        self.review_pass(irev_cur, "int-rev");
+        self.claim_pass(root_cur(&["handoff"]), "int-rev");
+    }
 
-        let final_snap = harness.reader().load_run_graph(&rid).unwrap().unwrap();
+    fn assert_completed_with_receipt(&self) {
+        let final_snap = self
+            .harness
+            .reader()
+            .load_run_graph(&self.rid)
+            .unwrap()
+            .unwrap();
         assert_eq!(final_snap.run.status, RunStatus::Completed);
         assert!(final_snap
             .artifacts
             .iter()
             .any(|a| a.kind == acdd_state::types::ArtifactKind::Receipt));
     }
+}
+
+fn assert_documentation_lifecycle_and_routing(mode: IsolationMode) {
+    let flow = DocFlow::new(mode);
+    flow.run_blueprint_synthesis();
+    flow.run_task_review_and_drift_routing();
+    flow.run_verify_docs_polish_and_handoff();
+    flow.assert_completed_with_receipt();
+}
+
+#[test]
+fn embedded_documentation_profile_in_place_lifecycle_and_routing() {
+    assert_documentation_lifecycle_and_routing(IsolationMode::InPlace);
+}
+
+#[test]
+fn embedded_documentation_profile_worktree_lifecycle_and_routing() {
+    assert_documentation_lifecycle_and_routing(IsolationMode::Worktree);
 }
 
 #[test]

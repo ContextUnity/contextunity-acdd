@@ -1,52 +1,74 @@
 use super::*;
 
 #[cfg(unix)]
-#[test]
-fn mcp_navigation_is_independent_of_task_store_special_files() {
+#[derive(Clone, Copy)]
+enum TaskStoreSpecialKind {
+    Fifo,
+    Directory,
+    FifoAlias,
+}
+
+#[cfg(unix)]
+fn assert_navigation_independent_of_task_store_special_file(kind: TaskStoreSpecialKind) {
     use std::os::unix::{ffi::OsStrExt, fs::symlink};
 
-    for kind in ["Fifo", "Directory", "FifoAlias"] {
-        let workspace = Workspace::new();
-        workspace.write("acdd.yaml", "state_db: .acdd/state.sqlite\n");
-        let target = workspace.path(".acdd/state.sqlite");
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        match kind {
-            "Directory" => std::fs::create_dir(&target).unwrap(),
-            "Fifo" | "FifoAlias" => {
-                let fifo = workspace.path(".acdd/pipe");
-                let path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-                // SAFETY: CString supplies a live, NUL-terminated path for this
-                // synchronous syscall; mkfifo retains no pointer and writes no
-                // Rust-owned memory.
-                let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
-                assert_eq!(
-                    result,
-                    0,
-                    "create task-store FIFO for {kind}: {}",
-                    std::io::Error::last_os_error()
-                );
-                if kind == "FifoAlias" {
-                    symlink(&fifo, &target).unwrap();
-                } else {
-                    std::fs::rename(fifo, &target).unwrap();
-                }
-            }
-            _ => unreachable!(),
-        }
-        let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
-        let expected_root = workspace.root().canonicalize().unwrap();
-        for arguments in [json!({}), json!({"worktree":"."})] {
-            let result = client
-                .payload("code_map_overview", arguments)
-                .expect("MCP tool should succeed");
+    let workspace = Workspace::new();
+    workspace.write("acdd.yaml", "state_db: .acdd/state.sqlite\n");
+    let target = workspace.path(".acdd/state.sqlite");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    match kind {
+        TaskStoreSpecialKind::Directory => std::fs::create_dir(&target).unwrap(),
+        TaskStoreSpecialKind::Fifo | TaskStoreSpecialKind::FifoAlias => {
+            let fifo = workspace.path(".acdd/pipe");
+            let path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // SAFETY: CString supplies a live, NUL-terminated path for this
+            // synchronous syscall; mkfifo retains no pointer and writes no
+            // Rust-owned memory.
+            let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
             assert_eq!(
-                result["workspace_root"],
-                expected_root.to_str().unwrap(),
-                "{kind}: {result}"
+                result,
+                0,
+                "create task-store FIFO: {}",
+                std::io::Error::last_os_error()
             );
+            if matches!(kind, TaskStoreSpecialKind::FifoAlias) {
+                symlink(&fifo, &target).unwrap();
+            } else {
+                std::fs::rename(fifo, &target).unwrap();
+            }
         }
-        client.finish().expect("server must finish successfully");
     }
+    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    let expected_root = workspace.root().canonicalize().unwrap();
+    for arguments in [json!({}), json!({"worktree":"."})] {
+        let result = client
+            .payload("code_map_overview", arguments)
+            .expect("MCP tool should succeed");
+        assert_eq!(
+            result["workspace_root"],
+            expected_root.to_str().unwrap(),
+            "{result}"
+        );
+    }
+    client.finish().expect("server must finish successfully");
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_navigation_is_independent_of_task_store_fifo() {
+    assert_navigation_independent_of_task_store_special_file(TaskStoreSpecialKind::Fifo);
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_navigation_is_independent_of_task_store_directory() {
+    assert_navigation_independent_of_task_store_special_file(TaskStoreSpecialKind::Directory);
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_navigation_is_independent_of_task_store_fifo_symlink() {
+    assert_navigation_independent_of_task_store_special_file(TaskStoreSpecialKind::FifoAlias);
 }
 
 pub(super) fn query_cli_with_database(
@@ -261,27 +283,73 @@ fn cli_selector_commands_apply_workspace_path_scope() {
 }
 
 #[test]
-fn mcp_zero_match_search_has_compact_page() {
-    let mut client =
-        McpTestHarness::indexed(&[("service.py", "def useful_symbol():\n    return 1\n")])
-            .expect("MCP initialize");
-    let query = json!({"pattern":"*noise*","path":"service.py"});
-    let payload = client
-        .payload("acdd_search", query)
+fn mcp_symbol_search_page_shapes_and_method_function_matching() {
+    let mut client = shared_navigation_mcp();
+    let zero = client
+        .payload(
+            "acdd_search",
+            json!({"pattern":"*noise*","path":"service.py"}),
+        )
         .expect("MCP tool should succeed");
     assert_eq!(
-        payload,
+        zero,
         json!({"pattern":"*noise*","nodes":{"total":0,"items":[]}})
     );
+
+    #[cfg(feature = "lang-python")]
+    for (pattern, expected) in [("target", 1), ("target*", 2)] {
+        let response = client
+            .payload(
+                "acdd_search",
+                json!({"pattern":pattern,"kind":"function","group_by_file":true}),
+            )
+            .expect("MCP tool should succeed");
+        assert_eq!(response["nodes"]["total"], expected, "{pattern}");
+        assert_eq!(response["nodes"]["items"], json!([]));
+        assert_eq!(
+            crate::json_array(&response["nodes"]["grouped_by_file"]["service.py"]).len(),
+            expected,
+            "{pattern}"
+        );
+    }
+
+    for kind in ["method", "function"] {
+        let result = client
+            .search("admit*", json!({"kind":kind,"path":"src/lib.rs"}))
+            .expect("MCP tool should succeed");
+        assert_eq!(result["nodes"]["total"], 1, "{kind}");
+        assert_eq!(result["nodes"]["items"][0]["name"], "admit", "{kind}");
+    }
     client.finish().expect("server must finish successfully");
+}
+
+fn shared_navigation_mcp() -> crate::harness::SharedReadonlyMcpHarness {
+    static SHARED: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+        std::sync::OnceLock::new();
+    crate::harness::SharedReadonlyMcpHarness::shared(
+        &SHARED,
+        &[
+            (
+                "service.py",
+                "def useful_symbol():\n    return 1\ndef target(): return 1\ndef target_helper(): return target()\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub struct Server;\nimpl Server {\n    pub fn admit(&self) {}\n}\n",
+            ),
+            (
+                "main.rs",
+                "use std::fmt::Debug;\nuse missing::Thing;\n",
+            ),
+        ],
+        false,
+    )
 }
 
 #[cfg(feature = "lang-rust")]
 #[test]
 fn mcp_distinguishes_known_external_imports_from_missing_sources() {
-    let (_workspace, harness) =
-        McpTestHarness::with_files(&[("main.rs", "use std::fmt::Debug;\nuse missing::Thing;\n")]);
-    let mut client = harness.expect("MCP initialize");
+    let mut client = shared_navigation_mcp();
     let overview = client
         .payload("code_map_overview", json!({}))
         .expect("MCP tool should succeed");
@@ -301,52 +369,6 @@ fn mcp_distinguishes_known_external_imports_from_missing_sources() {
         "missing::Thing"
     );
     assert!(crate::json_array(&analysis["resolution"]["items"]).is_empty());
-    client.finish().expect("server must finish successfully");
-}
-
-#[cfg(feature = "lang-python")]
-#[test]
-fn mcp_symbol_search_groups_the_current_page_by_file() {
-    let mut client = McpTestHarness::indexed(&[(
-        "service.py",
-        "def target(): return 1\ndef target_helper(): return target()\n",
-    )])
-    .expect("MCP initialize");
-    for (pattern, expected) in [("target", 1), ("target*", 2)] {
-        let response = client
-            .payload(
-                "acdd_search",
-                json!({"pattern":pattern,"kind":"function","group_by_file":true}),
-            )
-            .expect("MCP tool should succeed");
-        assert_eq!(response["nodes"]["total"], expected, "{pattern}");
-        assert_eq!(response["nodes"]["items"], json!([]));
-        assert_eq!(
-            crate::json_array(&response["nodes"]["grouped_by_file"]["service.py"]).len(),
-            expected,
-            "{pattern}"
-        );
-    }
-    client.finish().expect("server must finish successfully");
-}
-
-#[test]
-fn mcp_symbol_search_matches_methods_and_functions_interchangeably() {
-    let mut client = McpTestHarness::indexed(&[(
-        "src/lib.rs",
-        "pub struct Server;\nimpl Server {\n    pub fn admit(&self) {}\n}\n",
-    )])
-    .expect("MCP initialize");
-    let result = client
-        .search("admit*", json!({"kind":"method","path":"src/lib.rs"}))
-        .expect("MCP tool should succeed");
-    assert_eq!(result["nodes"]["total"], 1);
-    assert_eq!(result["nodes"]["items"][0]["name"], "admit");
-    let result_fn = client
-        .search("admit*", json!({"kind":"function","path":"src/lib.rs"}))
-        .expect("MCP tool should succeed");
-    assert_eq!(result_fn["nodes"]["total"], 1);
-    assert_eq!(result_fn["nodes"]["items"][0]["name"], "admit");
     client.finish().expect("server must finish successfully");
 }
 

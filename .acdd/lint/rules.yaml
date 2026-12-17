@@ -7,7 +7,7 @@ rules:
       zones: [core_pure]
     to:
       paths:
-        - "crates/acdd-core/src/fs.rs"
+        - "crates/acdd-core/src/fs/**"
         - "crates/acdd-core/src/git/**"
         - "crates/acdd-core/src/platform/lock.rs"
         - "crates/acdd-core/src/platform/sys.rs"
@@ -15,7 +15,7 @@ rules:
         - "crates/acdd-core/src/config/refs.rs"
       external_symbols: ["std::fs", "std::process", "std::net", "std::env"]
     message: "Pure acdd-core leaf contracts must stay free of filesystem, process, network, and env I/O"
-    fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs.rs, git/, platform/lock.rs, or platform/sys.rs."
+    fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs/mod.rs, git/, platform/lock.rs, or platform/sys.rs."
     examples:
       fail:
         - path: "crates/acdd-core/src/lint.rs"
@@ -27,7 +27,7 @@ rules:
           code: |
             pub fn good(s: &str) -> usize { s.len() }
       skip:
-        - path: "crates/acdd-core/src/fs.rs"
+        - path: "crates/acdd-core/src/fs/mod.rs"
           code: |
             use std::fs;
             pub fn allowed() { let _ = fs::read_to_string("a"); }
@@ -376,7 +376,7 @@ rules:
     from:
       paths: ["src/**", "crates/**"]
       exclude_paths:
-        - "crates/acdd-core/src/fs.rs"
+        - "crates/acdd-core/src/fs/**"
         - "crates/*/tests/**"
       languages: ["rust"]
     ast_pattern: "std::env::temp_dir()"
@@ -390,7 +390,7 @@ rules:
     from:
       paths: ["src/**", "crates/**"]
       exclude_paths:
-        - "crates/acdd-core/src/fs.rs"
+        - "crates/acdd-core/src/fs/**"
         - "crates/acdd-core/src/git/**"
         - "crates/acdd-index/src/db/reader/open.rs"
         - "crates/acdd-state/src/git_ops/commit.rs"
@@ -901,7 +901,7 @@ rules:
         - "crates/*/src/**"
         - "src/**"
       exclude_paths:
-        - "crates/acdd-core/src/fs.rs"
+        - "crates/acdd-core/src/fs/**"
         - "crates/acdd-core/src/lint/positions.rs"
         - "crates/acdd-core/src/platform/**"
         - "crates/acdd-index/src/languages/proto.rs"

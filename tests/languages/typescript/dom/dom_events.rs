@@ -142,7 +142,6 @@ class Panel {
         }
     }
 
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
     let source = r#"
 function handleDrag(e: DragEvent, target: ParentNode, store: Storage) {
   e.preventDefault();
@@ -154,8 +153,7 @@ function identity<T>(value: T): T {
   return value;
 }
 "#;
-    workspace.write("drag.ts", source);
-    let conn = workspace.build_and_open();
+    let conn = crate::languages::harness::index_in_memory(&[("drag.ts", source)]);
 
     for expression in ["DragEvent", "ParentNode", "Storage"] {
         let (status, evidence): (String, String) = conn.query_row(
@@ -198,10 +196,10 @@ function identity<T>(value: T): T {
 
 #[test]
 fn dom_factory_hierarchy_members() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "dom.ts",
-        r#"
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "dom.ts",
+            r#"
 function use(target: ParentNode, child: ChildNode, fragment: DocumentFragment) {
   target.querySelector(".item");
   target.setAttribute("id", "x");
@@ -212,8 +210,7 @@ function use(target: ParentNode, child: ChildNode, fragment: DocumentFragment) {
   fragment.closest(".item");
 }
 "#,
-    );
-    for (path, source) in [
+        ),
         (
             "dom.js",
             "function run() { const element = document.querySelector('#root'); element.addEventListener('click', () => {}); const child = element.querySelector('.child'); child.getAttribute('id'); }",
@@ -275,11 +272,7 @@ function use(target: ParentNode, child: ChildNode, fragment: DocumentFragment) {
             "nested_page_late.js",
             "function outer() { function inner() { page.locator('button'); } const page = {}; inner(); }",
         ),
-    ] {
-        w.write(path, source);
-    }
-    w.build();
-    let conn = w.open();
+    ]);
     {
         let coverage = |expression: &str| -> String {
             conn.query_row(
@@ -341,14 +334,14 @@ function use(target: ParentNode, child: ChildNode, fragment: DocumentFragment) {
 
 #[test]
 fn playwright_fixtures_and_webidl_interfaces_contract_matrix() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "e2e/package.json",
-        r#"{"devDependencies":{"@playwright/test":"^1.49.0"}}"#,
-    );
-    w.write(
-        "e2e/checkout.spec.ts",
-        r#"
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "e2e/package.json",
+            r#"{"devDependencies":{"@playwright/test":"^1.49.0"}}"#,
+        ),
+        (
+            "e2e/checkout.spec.ts",
+            r#"
 import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page: currentPage }) => {
@@ -365,19 +358,19 @@ test('completes order', async ({ page, request, context, browser }) => {
   await expect(page.locator('h1')).toBeVisible();
 });
 "#,
-    );
-    w.write(
-        "plain/checkout.spec.ts",
-        r#"
+        ),
+        (
+            "plain/checkout.spec.ts",
+            r#"
 function test(_name: string, _fn: (args: { page: any }) => void) {}
 test('plain', ({ page }) => {
   page.locator('button');
 });
 "#,
-    );
-    w.write(
-        "webidl/dom_extended.ts",
-        r#"
+        ),
+        (
+            "webidl/dom_extended.ts",
+            r#"
 async function probe(el: Element, resp: Response) {
   const rect = el.getBoundingClientRect();
   rect.top;
@@ -397,9 +390,8 @@ async function probe(el: Element, resp: Response) {
   await cloned.text();
 }
 "#,
-    );
-    w.build();
-    let conn = w.open();
+        ),
+    ]);
     let coverage = |path: &str, expression: &str| -> String {
         conn.query_row(
             "SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2",
@@ -455,14 +447,14 @@ async function probe(el: Element, resp: Response) {
 
 #[test]
 fn playwright_and_webidl_compound_return_chains() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "e2e/package.json",
-        r#"{"devDependencies":{"@playwright/test":"^1.49.0"}}"#,
-    );
-    w.write(
-        "e2e/chain.spec.ts",
-        r#"
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "e2e/package.json",
+            r#"{"devDependencies":{"@playwright/test":"^1.49.0"}}"#,
+        ),
+        (
+            "e2e/chain.spec.ts",
+            r#"
 import { test, expect } from '@playwright/test';
 
 test('compound playwright and webidl chains', async ({ page, request }) => {
@@ -477,9 +469,8 @@ test('compound playwright and webidl chains', async ({ page, request }) => {
   box.getBoundingClientRect().top;
 });
 "#,
-    );
-    w.build();
-    let conn = w.open();
+        ),
+    ]);
     for (expression, expected) in [
         ("page.locator('button').filter", "external"),
         (

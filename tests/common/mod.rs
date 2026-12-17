@@ -78,22 +78,59 @@ pub fn link_facts(
     link_facts_with_root(all, None, None)
 }
 
+pub fn bundled_dependency_registry(
+) -> &'static acdd_index::languages::dependency_registry::DependencyRegistry {
+    static BUNDLED: std::sync::OnceLock<
+        acdd_index::languages::dependency_registry::DependencyRegistry,
+    > = std::sync::OnceLock::new();
+    BUNDLED.get_or_init(|| {
+        acdd_index::languages::dependency_registry::DependencyRegistry::collect(None)
+    })
+}
+
+/// Extracts public AST facts using a pre-collected [`DependencyRegistry`] so callers reuse cached
+/// bundled framework rules instead of recompiling them on every snippet.
+pub fn extract_with_registry(
+    path: &str,
+    language: &str,
+    source: &str,
+    registry: &acdd_index::languages::dependency_registry::DependencyRegistry,
+) -> anyhow::Result<acdd_index::models::Facts> {
+    let role = acdd_core::file_roles::classify_path(path);
+    let mut facts =
+        acdd_index::ast::extract_typed_with_registry(path, language, source, role, registry)?
+            .into_public();
+    if role.is_test() {
+        for node in &mut facts.nodes {
+            node.is_test = true;
+        }
+    }
+    Ok(facts)
+}
+
 /// Test helper wrapping [`acdd_index::linker::link_with_registry`] with optional owners/root.
 pub fn link_facts_with_root(
     all: &std::collections::BTreeMap<String, acdd_index::models::Facts>,
     owners: Option<&std::collections::BTreeSet<String>>,
     root: Option<&std::path::Path>,
 ) -> acdd_index::models::Graph {
-    let dependencies =
-        acdd_index::languages::dependency_registry::DependencyRegistry::collect(root);
-    acdd_index::linker::link_with_registry(all, owners, root, &dependencies)
+    if let Some(root) = root {
+        let dependencies =
+            acdd_index::languages::dependency_registry::DependencyRegistry::collect(Some(root));
+        acdd_index::linker::link_with_registry(all, owners, Some(root), &dependencies)
+    } else {
+        acdd_index::linker::link_with_registry(all, owners, None, bundled_dependency_registry())
+    }
 }
 
 /// Test helper wrapping [`acdd_index::linker::link_compact_catalog_with_registry`].
 pub fn link_catalog(catalog: &acdd_index::typed_facts::SymbolCatalog) -> acdd_index::models::Graph {
-    let dependencies =
-        acdd_index::languages::dependency_registry::DependencyRegistry::collect(None);
-    acdd_index::linker::link_compact_catalog_with_registry(catalog, None, &dependencies).into()
+    acdd_index::linker::link_compact_catalog_with_registry(
+        catalog,
+        None,
+        bundled_dependency_registry(),
+    )
+    .into()
 }
 
 /// Test helper decoding persisted `local_facts` payloads via [`acdd_index::typed_facts::decode_facts`].

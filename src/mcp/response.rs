@@ -17,29 +17,6 @@ use tokio::io::AsyncWrite;
 // Reserve bytes for the outer JSON-RPC 2.0 response wrapper around `CallToolResult`.
 pub(crate) const ENVELOPE_RESERVE: usize = 128;
 
-/// Formats a test response value using the default output format (`Markdown`).
-#[cfg(test)]
-pub(crate) fn result(value: anyhow::Result<Value>, policy: &ResponsePolicy) -> CallToolResult {
-    result_with_format(value, policy, OutputFormat::default())
-}
-
-/// Formats a public response with an explicit presentation selection.
-#[cfg(test)]
-pub(crate) fn result_with_format(
-    value: anyhow::Result<Value>,
-    policy: &ResponsePolicy,
-    output_format: OutputFormat,
-) -> CallToolResult {
-    result_for(
-        value,
-        policy,
-        output_format,
-        OperationKind::Navigation,
-        "Result",
-        None,
-    )
-}
-
 pub(crate) fn result_for(
     value: anyhow::Result<Value>,
     policy: &ResponsePolicy,
@@ -464,7 +441,14 @@ mod tests {
     fn interrupted_sqlite_query_reports_a_recovery_path() {
         let index_error =
             acdd_index::db::IndexError::OperationInterrupted("query interrupted".into());
-        let result = result(Err(index_error.into()), &ResponsePolicy::default());
+        let result = result_for(
+            Err(index_error.into()),
+            &ResponsePolicy::default(),
+            OutputFormat::default(),
+            OperationKind::Navigation,
+            "Result",
+            None,
+        );
         assert_eq!(result.is_error, Some(true));
         let message = result.content[0].as_text().unwrap().text.as_str();
         assert!(message.contains("2-second SQLite budget"), "{message}");
@@ -495,7 +479,14 @@ mod tests {
         let wrapped = acdd_index::db::IndexError::from_anyhow(
             anyhow::Error::new(selector_err).context("query context"),
         );
-        let res = result(Err(wrapped.into()), &ResponsePolicy::default());
+        let res = result_for(
+            Err(wrapped.into()),
+            &ResponsePolicy::default(),
+            OutputFormat::default(),
+            OperationKind::Navigation,
+            "Result",
+            None,
+        );
         assert_eq!(res.is_error, Some(true));
         let payload: Value =
             serde_json::from_str(res.content[0].as_text().unwrap().text.as_str()).unwrap();
@@ -565,12 +556,15 @@ mod tests {
     #[test]
     fn serialization_counts_second_escaping_and_bounds_a_single_item() {
         let policy = ResponsePolicy::default();
-        let res = result_with_format(
+        let res = result_for(
             Ok(
                 json!({"nodes":{"total":2,"offset":0,"limit":30,"items":[{"id":"first","text":"\"\\\n".repeat(6000)},{"id":"second","text":"\"\\\n".repeat(6000)}],"has_more":false,"next_offset":null,"generation":"snapshot"}}),
             ),
             &policy,
             OutputFormat::Json,
+            OperationKind::Navigation,
+            "Result",
+            None,
         );
         assert!(estimate_json_bytes(&res) <= MAX_OUTPUT_BYTES - 256);
         assert_ne!(res.is_error, Some(true), "{res:?}");
@@ -584,7 +578,7 @@ mod tests {
         assert_eq!(payload["nodes"]["next_offset"], 1);
 
         for format in [OutputFormat::Json, OutputFormat::Markdown] {
-            let r = result_with_format(
+            let r = result_for(
                 Ok(json!({
                     "nodes": {
                         "total": 2, "offset": 0, "limit": 30, "has_more": false, "next_offset": null,
@@ -594,6 +588,9 @@ mod tests {
                 })),
                 &policy,
                 format,
+                OperationKind::Navigation,
+                "Result",
+                None,
             );
             assert_ne!(r.is_error, Some(true), "{format:?}: {r:?}");
             assert!(estimate_json_bytes(&r) <= MAX_OUTPUT_BYTES - 256);
@@ -604,22 +601,28 @@ mod tests {
                 .contains("snapshot-full-token-123456"));
         }
 
-        let err_res = result_with_format(
+        let err_res = result_for(
             Ok(json!({"scalar":"\"\\Привіт".repeat(30_000)})),
             &policy,
             OutputFormat::Json,
+            OperationKind::Navigation,
+            "Result",
+            None,
         );
         assert_eq!(err_res.is_error, Some(true));
         assert!(estimate_json_bytes(&err_res) <= MAX_OUTPUT_BYTES - 256);
 
         let fitting_text = "λ".repeat(36_000);
-        let fitting = result_with_format(
+        let fitting = result_for(
             Ok(json!({
                 "tasks": [{"task_id":"fit-96kib","target":fitting_text.clone()}],
                 "pagination": {"total": 1, "limit": 1, "offset": 0, "returned": 1, "next_offset": null, "has_more": false, "generation": "task-view-fit", "byte_omitted": 0}
             })),
             &policy,
             OutputFormat::Json,
+            OperationKind::Navigation,
+            "Result",
+            None,
         );
         assert_ne!(fitting.is_error, Some(true), "{fitting:?}");
         assert!(estimate_json_bytes(&fitting) <= MAX_OUTPUT_BYTES - 256);
@@ -628,10 +631,13 @@ mod tests {
             max_output_bytes: 4_096,
             ..ResponsePolicy::default()
         };
-        let low_err = result_with_format(
+        let low_err = result_for(
             Ok(json!({"items":[{"id":"configured-limit","text":"x".repeat(5_000)}]})),
             &low,
             OutputFormat::Json,
+            OperationKind::Navigation,
+            "Result",
+            None,
         );
         assert_eq!(low_err.is_error, Some(true));
         assert!(estimate_json_bytes(&low_err) <= 4_096 - 256);
@@ -640,13 +646,17 @@ mod tests {
             max_output_bytes: 2_048,
             ..ResponsePolicy::default()
         };
-        let bounded = result(
+        let bounded = result_for(
             Ok(json!({"nodes":{"total":3,"offset":0,"limit":3,
                 "has_more":false,"next_offset":null,"generation":"tail-trim-continuation-token",
                 "items":[{"name":"first-retained","text":"x".repeat(800)},
                     {"name":"middle","text":"x".repeat(800)},
                     {"name":"last-omitted","text":"x".repeat(800)}]}})),
             &trim_policy,
+            OutputFormat::default(),
+            OperationKind::Navigation,
+            "Result",
+            None,
         );
         assert_ne!(bounded.is_error, Some(true), "{bounded:?}");
         assert!(estimate_json_bytes(&bounded) <= 2_048 - 256);

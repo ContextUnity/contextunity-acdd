@@ -1,6 +1,6 @@
 use crate::common::Workspace;
 use acdd_core::errors::ErrorCode;
-use acdd_index::pipeline::{build, validate_code_map_target};
+use acdd_index::pipeline::{build_with_cache_dir, validate_code_map_target};
 use acdd_state::store::sqlite::SqliteStateBackend;
 
 fn clean_workspace_dir(root: &std::path::Path) {
@@ -14,12 +14,20 @@ fn clean_workspace_dir(root: &std::path::Path) {
     }
 }
 
+fn build_cached(
+    ws: &Workspace,
+    root: &std::path::Path,
+    db: &std::path::Path,
+) -> anyhow::Result<serde_json::Value> {
+    build_with_cache_dir(root, db, None, &ws.path(".acdd/extraction-cache"))
+}
+
 #[test]
 fn database_publication_recovery_matrix() {
     let ws = Workspace::new();
     ws.write("src/unit_00.rs", "fn original() {}\n");
     let db = ws.path("index.sqlite");
-    let old = build(ws.root(), &db, None).unwrap();
+    let old = build_cached(&ws, ws.root(), &db).unwrap();
     let before = std::fs::read(&db).unwrap();
     let receipt_bytes = std::fs::read(ws.path("index.sqlite.verified.json")).unwrap();
     enum Input {
@@ -99,7 +107,7 @@ fn database_publication_recovery_matrix() {
                         ws.root(),
                         &db,
                         None,
-                        None,
+                        Some(&ws.path(".acdd/extraction-cache")),
                         Some(hooks),
                         None,
                     );
@@ -162,7 +170,13 @@ fn database_publication_recovery_matrix() {
                         std::fs::rename(&displaced, &stage).unwrap();
                         std::fs::remove_dir_all(&stage).unwrap();
                     }
-                    let recovered = build(ws.root(), &db, None).unwrap();
+                    let recovered = build_with_cache_dir(
+                        ws.root(),
+                        &db,
+                        None,
+                        &ws.path(".acdd/extraction-cache"),
+                    )
+                    .unwrap();
                     let conn = acdd_index::db::reader::open(&db, ws.root()).unwrap();
                     acdd_index::db::commitments::verify(&conn).unwrap();
                     drop(conn);
@@ -204,7 +218,13 @@ fn database_publication_recovery_matrix() {
                         #[cfg(unix)]
                         symlink(ws.path("missing"), &sidecar).unwrap();
                     }
-                    let error = build(ws.root(), &db, None).unwrap_err();
+                    let error = build_with_cache_dir(
+                        ws.root(),
+                        &db,
+                        None,
+                        &ws.path(".acdd/extraction-cache"),
+                    )
+                    .unwrap_err();
                     assert!(format!("{error:#}").contains(&sidecar.display().to_string()));
                     assert_eq!(std::fs::read(&db).unwrap(), before);
                     if directory {
@@ -214,7 +234,7 @@ fn database_publication_recovery_matrix() {
                         std::fs::remove_file(sidecar).unwrap();
                     }
                 }
-                build(ws.root(), &db, None).unwrap();
+                build_cached(&ws, ws.root(), &db).unwrap();
                 // Stale regular-file WAL/SHM sidecars left when a read-only handle outlives
                 // the writer must checkpoint and clean up cleanly during publication.
                 {
@@ -249,7 +269,7 @@ fn database_publication_recovery_matrix() {
                             || ws.path("index.sqlite-shm").exists()
                     );
                 }
-                build(ws.root(), &db, None).unwrap();
+                build_cached(&ws, ws.root(), &db).unwrap();
                 assert!(!ws.path("index.sqlite-wal").exists());
                 assert!(!ws.path("index.sqlite-shm").exists());
                 assert!(!ws.path("index.sqlite-journal").exists());
@@ -286,7 +306,7 @@ fn database_publication_recovery_matrix() {
                         ws.root(),
                         &db,
                         None,
-                        None,
+                        Some(&ws.path(".acdd/extraction-cache")),
                         Some(hooks),
                         None,
                     )
@@ -335,7 +355,7 @@ fn database_publication_recovery_matrix() {
                     b"readable invalid SQLite header bytes".as_slice(),
                 ] {
                     std::fs::write(&target, contents).unwrap();
-                    build(ws.root(), &target, None).unwrap();
+                    build_cached(&ws, ws.root(), &target).unwrap();
                     let connection = rusqlite::Connection::open(&target).unwrap();
                     let count: i64 = connection
                         .query_row("SELECT COUNT(*) FROM nodes", [], |row| row.get(0))
@@ -372,7 +392,7 @@ fn database_target_guard_matrix() {
                     std::fs::write(root.join("app.py"), "def published():\n    return 1\n")
                         .unwrap();
                     let index = directory.join("code-map.sqlite");
-                    build(&root, &index, None).unwrap();
+                    build_cached(&ws, &root, &index).unwrap();
                     {
                         let published =
                             acdd_index::db::reader::open_raw_confined_readonly(&index).unwrap();
@@ -518,7 +538,7 @@ fn database_target_guard_matrix() {
                                 &target,
                                 &[ws.root().join("app.py")],
                                 None,
-                                None,
+                                Some(&ws.path(".acdd/extraction-cache")),
                             );
                             (result.is_err(), format!("{result:?}"))
                         } else {
@@ -527,7 +547,7 @@ fn database_target_guard_matrix() {
                             } else {
                                 vec!["--db", target.to_str().unwrap(), command]
                             };
-                            let output = crate::common::mcp_client::run_cli(&ws, &arguments);
+                            let output = crate::common::cli::run_cli(&ws, &arguments);
                             (
                                 !output.status.success(),
                                 String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -665,7 +685,7 @@ fn database_target_guard_matrix() {
                         assert!(error.to_string().contains(expected), "{error:#}");
                         // Keep the external lock or FIFO live through validation.
                         if !matches!(input, Target::Locked | Target::Fifo) {
-                            let error = build(&root, &target, None).unwrap_err();
+                            let error = build_cached(&ws, &root, &target).unwrap_err();
                             assert!(error.to_string().contains(expected), "{error:#}");
                         }
                     }
@@ -702,7 +722,7 @@ fn unreadable_existing_target_is_not_a_rebuildable_cache() {
         eprintln!("permission-denial fixture requires a user without DAC override");
         return;
     }
-    let result = build(workspace.root(), &target, None);
+    let result = build_cached(&workspace, workspace.root(), &target);
     std::fs::set_permissions(&target, permissions).unwrap();
     let after = std::fs::read(&target).unwrap();
     assert!(result

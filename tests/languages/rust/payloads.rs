@@ -1,6 +1,3 @@
-use crate::languages::harness::PersistedSnapshot;
-use crate::languages::PersistedWorkspaceHarness;
-
 fn member_rules(returns: Option<&str>) -> String {
     let mut manifest = String::from("enabled = true\nreplace = true\n");
     for package in ["serde_json", "serde_yaml"] {
@@ -112,9 +109,7 @@ fn effective_cargo_policy_controls_inferred_deserialization_payloads() {
     }
 }
 
-fn generic_workspace() -> (PersistedWorkspaceHarness, Vec<String>) {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write("Cargo.toml", "[package]\nname='batch10-probe'\nversion='0.1.0'\n[dependencies]\nserde_json='1'\nserde_yaml='0.9'\nserde={version='1',features=['derive']}\n");
+fn generic_workspace() -> (rusqlite::Connection, Vec<String>) {
     let mut source = String::from(
         r#"
 #[derive(serde::Deserialize)] struct LeafBatch10 {}
@@ -168,17 +163,19 @@ fn annotated_json_payload() {
             cases.push(function);
         }
     }
-    workspace.write("src/lib.rs", &source);
-    workspace.build();
-    (workspace, cases)
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='batch10-probe'\nversion='0.1.0'\n[dependencies]\nserde_json='1'\nserde_yaml='0.9'\nserde={version='1',features=['derive']}\n",
+        ),
+        ("src/lib.rs", &source),
+    ]);
+    (conn, cases)
 }
 
 #[test]
 fn persisted_wrapper_payload_identity() {
-    let (workspace, functions) = generic_workspace();
-    let snapshot = PersistedSnapshot::from_connection(&workspace.open());
-    drop(workspace);
-    let db = snapshot.open();
+    let (db, functions) = generic_workspace();
     // Each row names the original observable contract and carries its query inputs.
     enum Expected<'a> {
         Calls {

@@ -122,10 +122,13 @@ const ENTRYPOINT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+static UNTESTED_SNAPSHOT: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+    std::sync::OnceLock::new();
+
 #[test]
 fn untested_queries_preserve_test_exclusion_and_signatures() {
-    let (_workspace, client) = McpTestHarness::with_files(UNTESTED_FILES);
-    let mut client = client.expect("MCP initialize");
+    let mut client =
+        crate::harness::SharedReadonlyMcpHarness::shared(&UNTESTED_SNAPSHOT, UNTESTED_FILES, false);
     let untested = client
         .payload(
             "code_map_query",
@@ -150,7 +153,9 @@ fn untested_queries_preserve_test_exclusion_and_signatures() {
 
 #[test]
 fn untested_sql_counts_only_calls_and_inheritance_cycles_terminate() {
-    let (workspace, _) = McpTestHarness::with_files(UNTESTED_FILES);
+    let workspace = UNTESTED_SNAPSHOT
+        .get_or_init(|| crate::harness::WorkspaceSnapshot::capture_indexed(UNTESTED_FILES, false))
+        .materialize();
     let connection = rusqlite::Connection::open(workspace.db()).unwrap();
     connection.execute_batch("BEGIN IMMEDIATE").unwrap();
     let page = acdd_core::response::QueryOptions::resolve(
@@ -243,8 +248,7 @@ fn mcp_implementations_include_python_subclasses_and_rust_trait_impls() {
         "traits.rs",
         "pub trait Save {}\npub struct Record;\nimpl Save for Record {}\n",
     ));
-    let (_workspace, harness) = McpTestHarness::with_files(&files);
-    let mut client = harness.expect("MCP initialize");
+    let mut client = McpTestHarness::indexed(&files).expect("MCP initialize");
 
     let python = client
         .payload(
@@ -367,7 +371,7 @@ fn project_script_delta_retags_only_the_selected_function() {
         ("app.py", "def first(): pass\ndef second(): pass\n"),
         ("pyproject.toml", "[project]\nname='sample'\nversion='1'\n"),
     ]);
-    scripts.build();
+    crate::harness::build_workspace(&scripts);
     for (target, first, second) in [
         (Some("app:first"), Some("main"), None),
         (Some("app:second"), None, Some("main")),
@@ -380,8 +384,10 @@ fn project_script_delta_retags_only_the_selected_function() {
             "pyproject.toml",
             &format!("[project]\nname='sample'\nversion='1'\n{entry}"),
         );
-        let delta = scripts.delta(&["pyproject.toml"]);
-        let cold = scripts.build_to(scripts.path(".acdd/cold.sqlite"));
+        let delta = crate::harness::with_build_permit(|| scripts.delta(&["pyproject.toml"]));
+        let cold = crate::harness::with_build_permit(|| {
+            scripts.build_to(scripts.path(".acdd/cold.sqlite"))
+        });
         assert_eq!(delta["output_root"], cold["output_root"], "{delta}");
         let conn = scripts.open();
         acdd_index::db::commitments::verify(&conn).unwrap();
@@ -405,7 +411,7 @@ fn command_alias_scope_and_wildcard_shadowing_survive_delta() {
         ("command.py", valid_command),
         ("wildcard_command.py", wildcard_command),
     ]);
-    command_scope.build();
+    crate::harness::build_workspace(&command_scope);
     for (source, expected) in [
         (valid_command, 1),
         (wildcard_command, 0),
@@ -715,7 +721,7 @@ fn rust_framework_entrypoints_delta_and_package_gating() {
         ("src/nested_only.rs", nested_only_src),
         ("src/abs_root.rs", abs_root_src),
     ]);
-    ws.build();
+    crate::harness::build_workspace(&ws);
     let check = |expected: &[(&str, Option<&str>)]| {
         let conn = ws.open();
         acdd_index::db::commitments::verify(&conn).unwrap();
@@ -799,8 +805,8 @@ fn rust_framework_entrypoints_delta_and_package_gating() {
         ("Cargo.toml", empty_cargo, inactive_expected),
     ] {
         ws.write(file, content);
-        let delta = ws.delta(&[file]);
-        let cold = ws.build_to(ws.path(".acdd/cold.sqlite"));
+        let delta = crate::harness::with_build_permit(|| ws.delta(&[file]));
+        let cold = crate::harness::with_build_permit(|| ws.build_to(ws.path(".acdd/cold.sqlite")));
         assert_eq!(delta["output_root"], cold["output_root"], "{file}: {delta}");
         check_state(expected);
     }
@@ -827,7 +833,7 @@ fn rust_crossfile_clap_dispatch_cold_and_delta_transitions() {
             "pub fn run_job() {}\npub fn status_job() {}\n",
         ),
     ]);
-    ws.build();
+    crate::harness::build_workspace(&ws);
     let assert_handlers = |expected: Option<&str>, ctx: &str| {
         let conn = ws.open();
         acdd_index::db::commitments::verify(&conn).unwrap();
@@ -911,8 +917,8 @@ fn rust_crossfile_clap_dispatch_cold_and_delta_transitions() {
         ),
     ] {
         ws.write(file, content);
-        let delta = ws.delta(&[file]);
-        let cold = ws.build_to(ws.path(".acdd/cold.sqlite"));
+        let delta = crate::harness::with_build_permit(|| ws.delta(&[file]));
+        let cold = crate::harness::with_build_permit(|| ws.build_to(ws.path(".acdd/cold.sqlite")));
         assert_eq!(
             delta["output_root"], cold["output_root"],
             "{label}: {delta}"

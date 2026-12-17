@@ -6,13 +6,13 @@ use serde_json::{json, Value};
 
 #[test]
 fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
-    let (_workspace, harness) = McpTestHarness::indexed_workspace(&[
+    let mut client = McpTestHarness::indexed(&[
         ("src/lib.rs", "pub fn unique_symbol() -> u32 {\n    42\n}\npub fn example() {}\npub fn paged_symbol() {\n    let x = 1;\n    let y = 2;\n    println!(\"{} {}\", x, y);\n}\n"),
         ("first.py", "def repeated():\n    return 1\n"),
         ("second.py", "def repeated():\n    return 2\n"),
         ("values.py", "def value():\n    return 42\n"),
-    ]);
-    let mut client = harness.expect("MCP initialize");
+    ])
+    .expect("MCP initialize");
     let list = client
         .request_value("tools/list", json!({}))
         .expect("tools/list");
@@ -157,10 +157,11 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
         ("src/lib.rs", "pub fn value() {}\n"),
         ("test.txt", "hello\n"),
     ]);
-    let disabled_build = acdd_index::pipeline::build(
+    let disabled_build = acdd_index::pipeline::build_with_cache_dir(
         workspace.root(),
         &workspace.path(".acdd/code-map.sqlite"),
         None,
+        &workspace.path(".acdd/extraction-cache"),
     )
     .unwrap_err();
     assert_eq!(

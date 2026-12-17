@@ -170,21 +170,11 @@ fn declared_builtin_examples_run_through_one_registry_for_every_rule_and_family_
             ws.write(f["path"].as_str().unwrap(), f["code"].as_str().unwrap());
         }
         ws.build();
-        let live = run_lint_with_diff(
-            &ws.open(),
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: Some(&[rule.to_owned()]),
-                minimum_severity: None,
-                architecture: None,
-                workspace_root: Some(ws.root()),
-                page: &page(100, 0, None),
-            },
-            None,
-        )
-        .unwrap();
+        let live = crate::LintQuery::new(&ws.open(), Some(ws.root()), &page(100, 0, None))
+            .categories(LintCategory::ALL)
+            .rule_ids(&[rule.to_owned()])
+            .run()
+            .unwrap();
         let live_paths: BTreeSet<&str> = (live["items"].as_array().unwrap().iter())
             .map(|i| i["path"].as_str().unwrap())
             .collect();
@@ -442,26 +432,16 @@ fn registry_applies_declared_and_overridden_settings_to_live_findings_of_every_f
     let conn = ws.open();
     let lint = |yaml: &str| {
         let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
-        let res = run_lint_with_diff(
-            &conn,
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[
-                    LintCategory::Cycles,
-                    LintCategory::DeadTails,
-                    LintCategory::Duplicates,
-                    LintCategory::Syntax,
-                ]),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: Some(&arch),
-                workspace_root: Some(ws.root()),
-                page: &page(100, 0, None),
-            },
-            None,
-        )
-        .unwrap();
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+            .categories(&[
+                LintCategory::Cycles,
+                LintCategory::DeadTails,
+                LintCategory::Duplicates,
+                LintCategory::Syntax,
+            ])
+            .arch(&arch)
+            .run()
+            .unwrap();
         res["items"].as_array().unwrap().clone()
     };
     let findings = lint("");
@@ -576,21 +556,11 @@ fn persisted_doc_integrity_selectors_claim_document_findings_only_when_they_matc
     let lint = |from: &str| {
         let yaml = format!("rules:\n  - id: SEL-DOC\n    severity: error\n    kind: doc_integrity\n    from: {{ paths: [\"docs/**\"]{from} }}\n");
         let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
-        let res = run_lint_with_diff(
-            &conn,
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[LintCategory::Arch, LintCategory::Docs]),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: Some(&arch),
-                workspace_root: Some(ws.root()),
-                page: &page(100, 0, None),
-            },
-            None,
-        )
-        .unwrap();
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+            .categories(&[LintCategory::Arch, LintCategory::Docs])
+            .arch(&arch)
+            .run()
+            .unwrap();
         let rule_ids: Vec<String> = res["items"]
             .as_array()
             .unwrap()
@@ -740,20 +710,10 @@ fn family_passes_with_every_member_disabled_do_not_run() {
         conn.execute_batch(&format!("DROP TABLE {table}")).unwrap();
         let lint = |yaml: &str| {
             let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
-            run_lint_with_diff(
-                &conn,
-                &LintRequest {
-                    target: None,
-                    paths: None,
-                    categories: Some(&[category]),
-                    rule_ids: None,
-                    minimum_severity: None,
-                    architecture: Some(&arch),
-                    workspace_root: Some(ws.root()),
-                    page: &page(100, 0, None),
-                },
-                None,
-            )
+            crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+                .categories(&[category])
+                .arch(&arch)
+                .run()
         };
         let prefix = category.as_str();
         let off = |ids: &[&str]| -> String {

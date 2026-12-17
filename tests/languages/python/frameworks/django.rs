@@ -328,57 +328,56 @@ fn only_unique_literal_viewset_registrations_create_route_handlers() {
 
 #[test]
 fn django_commands_models_auth_and_unittest_framework_members() {
-    let workspace = fixture_workspace(&[]);
-    workspace.write(
-        "pyproject.toml",
-        "[project]\nname='django-expanded'\ndependencies=['django']\n",
-    );
-    workspace.write(
-        "app/commands.py",
-        concat!(
-            "from django.core.management.base import BaseCommand\n",
-            "class SyncCommand(BaseCommand):\n",
-            "    def handle(self):\n",
-            "        self.stdout.write(self.style.SUCCESS('ok'))\n",
-            "        self.style.INVENTED('bad')\n",
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "pyproject.toml",
+            "[project]\nname='django-expanded'\ndependencies=['django']\n",
         ),
-    );
-    workspace.write(
-        "app/users.py",
-        concat!(
-            "from django.db.models import Model\n",
-            "from django.contrib.auth import get_user_model\n",
-            "class Item(Model):\n",
-            "    pass\n",
-            "def sync(item: Item):\n",
-            "    item.save()\n",
-            "    item.refresh_from_db()\n",
-            "    item.missing()\n",
-            "    Item.objects.only('id').distinct().filter(active=True)\n",
-            "    User = get_user_model()\n",
-            "    User.objects.filter(is_active=True)\n",
-            "    get_user_model().objects.filter(is_active=True)\n",
-            "    User.objects.invented()\n",
+        (
+            "app/commands.py",
+            concat!(
+                "from django.core.management.base import BaseCommand\n",
+                "class SyncCommand(BaseCommand):\n",
+                "    def handle(self):\n",
+                "        self.stdout.write(self.style.SUCCESS('ok'))\n",
+                "        self.style.INVENTED('bad')\n",
+            ),
         ),
-    );
-    workspace.write(
-        "tests/test_app.py",
-        concat!(
-            "import unittest\n",
-            "from django.test import TestCase\n",
-            "class DjangoSuite(TestCase):\n",
-            "    def test_view(self):\n",
-            "        res = self.client.get('/')\n",
-            "        self.assertContains(res, 'ok')\n",
-            "        self.assertInvented(res)\n",
-            "class UnitSuite(unittest.TestCase):\n",
-            "    def test_unit(self):\n",
-            "        self.assertMultiLineEqual('a', 'a')\n",
-            "        self.assertBogus()\n",
+        (
+            "app/users.py",
+            concat!(
+                "from django.db.models import Model\n",
+                "from django.contrib.auth import get_user_model\n",
+                "class Item(Model):\n",
+                "    pass\n",
+                "def sync(item: Item):\n",
+                "    item.save()\n",
+                "    item.refresh_from_db()\n",
+                "    item.missing()\n",
+                "    Item.objects.only('id').distinct().filter(active=True)\n",
+                "    User = get_user_model()\n",
+                "    User.objects.filter(is_active=True)\n",
+                "    get_user_model().objects.filter(is_active=True)\n",
+                "    User.objects.invented()\n",
+            ),
         ),
-    );
-    workspace.build();
-    let conn = workspace.open();
+        (
+            "tests/test_app.py",
+            concat!(
+                "import unittest\n",
+                "from django.test import TestCase\n",
+                "class DjangoSuite(TestCase):\n",
+                "    def test_view(self):\n",
+                "        res = self.client.get('/')\n",
+                "        self.assertContains(res, 'ok')\n",
+                "        self.assertInvented(res)\n",
+                "class UnitSuite(unittest.TestCase):\n",
+                "    def test_unit(self):\n",
+                "        self.assertMultiLineEqual('a', 'a')\n",
+                "        self.assertBogus()\n",
+            ),
+        ),
+    ]);
     for (path, expression, expected) in [
         ("app/commands.py", "self.stdout.write", "external"),
         ("app/commands.py", "self.style.SUCCESS", "external"),
@@ -414,25 +413,24 @@ fn django_commands_models_auth_and_unittest_framework_members() {
 
 #[test]
 fn django_queryset_compound_return_and_item_projection() {
-    let workspace = fixture_workspace(&[]);
-    workspace.write(
-        "pyproject.toml",
-        "[project]\nname='django-compound'\ndependencies=['django']\n",
-    );
-    workspace.write(
-        "app/posts.py",
-        concat!(
-            "from django.db.models import Model\n",
-            "class Post(Model):\n",
-            "    pass\n",
-            "def publish_latest():\n",
-            "    latest = Post.objects.filter(published=True).order_by('title').first()\n",
-            "    latest.save()\n",
-            "    latest.invented()\n",
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "pyproject.toml",
+            "[project]\nname='django-compound'\ndependencies=['django']\n",
         ),
-    );
-    workspace.build();
-    let conn = workspace.open();
+        (
+            "app/posts.py",
+            concat!(
+                "from django.db.models import Model\n",
+                "class Post(Model):\n",
+                "    pass\n",
+                "def publish_latest():\n",
+                "    latest = Post.objects.filter(published=True).order_by('title').first()\n",
+                "    latest.save()\n",
+                "    latest.invented()\n",
+            ),
+        ),
+    ]);
     for (expression, expected) in [
         ("Post.objects.filter", "external"),
         ("Post.objects.filter(published=True).order_by", "external"),

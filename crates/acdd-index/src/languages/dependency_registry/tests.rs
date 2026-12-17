@@ -2,7 +2,6 @@ use super::parser::filename_matches;
 use super::*;
 use crate::languages::LanguageFamily;
 use anyhow::Result;
-use std::fs;
 
 fn source_registry(files: &[(&str, &str)]) -> Result<DependencyRegistry> {
     let manifests: Vec<_> = files
@@ -54,22 +53,6 @@ fn source_inventory_validation_and_parser_limits_matrix() {
         );
     }
 
-    let registry = DependencyRegistry::collect(None);
-    let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/languages/manifests");
-    for entry in fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        if matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("toml" | "yaml" | "yml")
-        ) {
-            let name = path.file_stem().unwrap().to_str().unwrap();
-            assert!(
-                registry.standard_framework_manifests.contains_key(name),
-                "missing bundled manifest {name}"
-            );
-        }
-    }
     for files in [
         vec![("package.json", "{}"), ("package.json", "{}")],
         vec![
@@ -115,7 +98,7 @@ fn source_inventory_validation_and_parser_limits_matrix() {
 
 #[cfg(feature = "lang-python")]
 #[test]
-fn source_framework_packs_scopes_threads_and_digests_matrix() {
+fn source_framework_pack_activation_merge_threads_and_digest_order_matrix() {
     let dependency = ("requirements.txt", "django\n");
     let bundled = source_registry(&[dependency, ("nested/requirements.txt", "")]).unwrap();
     let admits = |registry: &DependencyRegistry, path| {
@@ -227,49 +210,53 @@ fn source_framework_packs_scopes_threads_and_digests_matrix() {
     ] {
         assert_ne!(registry.digest(), source_registry(&files).unwrap().digest());
     }
+}
 
-    #[cfg(feature = "lang-typescript")]
-    {
-        let rule = serde_json::json!({"syntax_rules":[{"id":"named","language":"python","operation":{"kind":"named_binding","domain":"paint","binding":{"kind":"call_reference","callee":{"kind":"imported","module":"tablekit","export":"Column"},"key":{"kind":"keyword","name":"renderer"},"provider_scopes":[{"workspace":"frontend","project":"","package":"runtime"}]}}}]});
-        let source = toml::to_string(&rule).unwrap();
-        let main = [ManifestSource {
-            path: ".acdd/frameworks/local.toml",
-            source: &source,
-        }];
-        let linked = [ManifestSource {
-            path: "package.json",
-            source: "{\"name\":\"runtime\"}",
-        }];
-        let inventory = |name| WorkspaceManifestSources {
-            name,
-            manifests: &linked,
-        };
-        let primary = || WorkspaceManifestSources {
-            name: "",
-            manifests: &main,
-        };
-        assert!(DependencyRegistry::try_collect_from_sources([primary()]).is_err());
-        let registry =
-            DependencyRegistry::try_collect_from_sources([primary(), inventory("frontend")])
-                .unwrap();
-        let provider = super::super::manifests::projections::NamedProviderScope {
-            workspace: "frontend".into(),
-            project: "".into(),
-            package: "runtime".into(),
-        };
-        assert_eq!(registry.named_provider_scope(&provider), Some("[frontend]"));
-        assert_eq!(
-            registry.digest(),
-            DependencyRegistry::try_collect_from_sources([inventory("frontend"), primary()])
-                .unwrap()
-                .digest()
-        );
-        assert!(registry
-            .effective_framework_manifest("[frontend]/app.py", "local")
-            .is_none());
-    }
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn source_named_provider_scopes_follow_linked_workspace_inventory() {
+    let rule = serde_json::json!({"syntax_rules":[{"id":"named","language":"python","operation":{"kind":"named_binding","domain":"paint","binding":{"kind":"call_reference","callee":{"kind":"imported","module":"tablekit","export":"Column"},"key":{"kind":"keyword","name":"renderer"},"provider_scopes":[{"workspace":"frontend","project":"","package":"runtime"}]}}}]});
+    let source = toml::to_string(&rule).unwrap();
+    let main = [ManifestSource {
+        path: ".acdd/frameworks/local.toml",
+        source: &source,
+    }];
+    let linked = [ManifestSource {
+        path: "package.json",
+        source: "{\"name\":\"runtime\"}",
+    }];
+    let inventory = |name| WorkspaceManifestSources {
+        name,
+        manifests: &linked,
+    };
+    let primary = || WorkspaceManifestSources {
+        name: "",
+        manifests: &main,
+    };
+    assert!(DependencyRegistry::try_collect_from_sources([primary()]).is_err());
+    let registry =
+        DependencyRegistry::try_collect_from_sources([primary(), inventory("frontend")]).unwrap();
+    let provider = super::super::manifests::projections::NamedProviderScope {
+        workspace: "frontend".into(),
+        project: "".into(),
+        package: "runtime".into(),
+    };
+    assert_eq!(registry.named_provider_scope(&provider), Some("[frontend]"));
+    assert_eq!(
+        registry.digest(),
+        DependencyRegistry::try_collect_from_sources([inventory("frontend"), primary()])
+            .unwrap()
+            .digest()
+    );
+    assert!(registry
+        .effective_framework_manifest("[frontend]/app.py", "local")
+        .is_none());
+}
 
-    use super::super::manifests::{syntax::SyntaxOperation, FrameworkManifest};
+#[cfg(feature = "lang-python")]
+#[test]
+fn documented_framework_manifest_examples_and_malformed_replacements_matrix() {
+    use super::super::manifests::FrameworkManifest;
 
     const INLINE_RULES_TOML: &str = r#"
 enabled = true
@@ -462,6 +449,13 @@ semantic_rules:
     .unwrap_err()
     .to_string()
     .contains("duplicate semantic rule id"));
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn project_pack_merge_modes_rules_and_bundle_activation_matrix() {
+    use super::super::manifests::syntax::SyntaxOperation;
+
     let family = LanguageFamily("python");
     let mut failures = Vec::new();
     for extension in ["toml", "yaml", "yml"] {

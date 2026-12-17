@@ -101,13 +101,15 @@ fn sql_pages_count_full_results_preserve_order_and_reject_writes() {
     workspace.build();
     let conn = workspace.open();
     let run_sql = |sql: &str, page: &QueryOptions| {
-        let options = traversal::GraphQueryOptions {
-            depth: 2,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: CoverageOptions::default(),
+        crate::query_op(
+            &conn,
+            "sql",
+            Some(sql),
+            None,
+            2,
+            traversal::ImpactDirection::Inbound,
             page,
-        };
-        traversal::query_with_path_options(&conn, "sql", Some(sql), None, &options)
+        )
     };
     let sql = "WITH funcs AS (SELECT name FROM nodes WHERE kind='function') SELECT name FROM funcs ORDER BY name DESC";
     let mut query = options(8);
@@ -217,35 +219,15 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
     let conn = workspace.open();
     let policy = ResponsePolicy::default();
     let disabled = SourceOptions::resolve(&policy, None, None, None, 0).unwrap();
-    assert!(symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "selected",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &disabled,
-            coverage: CoverageOptions::default(),
-            page: &options(30)
-        }
-    )
-    .unwrap()
-    .get("source")
-    .is_none());
+    assert!(
+        crate::inspect_default(&conn, workspace.root(), "selected", &disabled, &options(30))
+            .unwrap()
+            .get("source")
+            .is_none()
+    );
     let preview = SourceOptions::resolve(&policy, Some(true), None, Some(35), 0).unwrap();
-    let first = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "selected",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &preview,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap();
+    let first = crate::inspect_default(&conn, workspace.root(), "selected", &preview, &options(30))
+        .unwrap();
     let source = first["source"].as_str().unwrap();
     assert!(source.contains("# selected documentation\r\n"));
     assert!(!source.contains("PREVIOUS_SECRET"));
@@ -255,19 +237,7 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
     let mut query = options(30);
     query.generation = Some(first["generation"].as_str().unwrap().to_owned());
     let next = SourceOptions::resolve(&policy, Some(true), None, Some(35), 35).unwrap();
-    let last = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "selected",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &next,
-            coverage: CoverageOptions::default(),
-            page: &query,
-        },
-    )
-    .unwrap();
+    let last = crate::inspect_default(&conn, workspace.root(), "selected", &next, &query).unwrap();
     assert_eq!(last["source_preview"]["has_more"], false);
     assert!(last["source"]
         .as_str()
@@ -282,20 +252,14 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
         body
     );
     let finished = SourceOptions::resolve(&policy, Some(true), None, Some(35), 62).unwrap();
-    let empty = symbols::explain_with_path_options(
+    let empty = crate::explain_symbol(
         &conn,
         workspace.root(),
         "selected",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Both,
-                show_doc: true,
-                page: &query,
-            },
-            source: &finished,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Both,
+        true,
+        &query,
+        &finished,
     )
     .unwrap();
     assert_eq!(empty["source"], "");
@@ -339,17 +303,13 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
     common::assertions::assert_command_succeeded(&cli_valid);
     let cli_valid: Value = serde_json::from_slice(&cli_valid.stdout).unwrap();
     assert_eq!(cli_valid["source_preview"]["body_offset"], cli_offset);
-    assert!(symbols::inspect_with_path_options(
+    assert!(crate::inspect_symbol(
         &conn,
         workspace.root(),
         "selected",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &next,
-            coverage: CoverageOptions::default(),
-            page: &options(30)
-        }
+        CoverageOptions::default(),
+        &next,
+        &options(30),
     )
     .is_err());
     let mut client = in_process::McpTestHarness::new(&workspace).expect("MCP initialize");
@@ -563,34 +523,17 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
                         SourceOptions::resolve(&policy, Some(true), Some(0), requested, offset)
                             .unwrap();
                     let result = if explain {
-                        symbols::explain_with_path_options(
+                        crate::explain_symbol(
                             &conn,
                             workspace.root(),
                             &name,
-                            None,
-                            &symbols::SymbolExplainOptions {
-                                explain: reader::ExplainOptions {
-                                    direction: reader::ExplainDirection::Both,
-                                    show_doc: true,
-                                    page: &query,
-                                },
-                                source: &source,
-                                coverage: CoverageOptions::default(),
-                            },
+                            reader::ExplainDirection::Both,
+                            true,
+                            &query,
+                            &source,
                         )
                     } else {
-                        symbols::inspect_with_path_options(
-                            &conn,
-                            workspace.root(),
-                            &name,
-                            None,
-                            &symbols::InspectOptions {
-                                show_doc: false,
-                                source: &source,
-                                coverage: CoverageOptions::default(),
-                                page: &query,
-                            },
-                        )
+                        crate::inspect_default(&conn, workspace.root(), &name, &source, &query)
                     }
                     .unwrap();
                     let preview = &result["source_preview"];
@@ -632,19 +575,7 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
         }
     }
     workspace.write("code.py", "def selected(): return 99\n");
-    assert!(symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "selected",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &preview,
-            coverage: CoverageOptions::default(),
-            page: &query
-        }
-    )
-    .is_err());
+    assert!(crate::inspect_default(&conn, workspace.root(), "selected", &preview, &query).is_err());
     drop(conn);
     client.finish().expect("server must finish successfully");
     workspace.write(
@@ -686,20 +617,9 @@ fn oversized_source_lines_fail_without_partial_code() {
     let conn = workspace.open();
     let source =
         SourceOptions::resolve(&ResponsePolicy::default(), Some(true), None, None, 0).unwrap();
-    let error = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "huge",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap_err()
-    .to_string();
+    let error = crate::inspect_default(&conn, workspace.root(), "huge", &source, &options(30))
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("line exceeds"), "{error}");
     assert!(error.contains("large.py"), "{error}");
 }
@@ -734,7 +654,7 @@ fn continuation_rejects_a_new_index_generation() {
         &workspace.db(),
         &[PathBuf::from("code.py")],
         None,
-        None,
+        Some(&workspace.path(".acdd/extraction-cache")),
     )
     .unwrap();
     let conn = reader::open(&workspace.db(), workspace.root()).unwrap();
@@ -781,19 +701,8 @@ fn source_preview_does_not_include_neighboring_symbols_on_the_same_line() {
     let conn = workspace.open();
     let source =
         SourceOptions::resolve(&ResponsePolicy::default(), Some(true), None, None, 0).unwrap();
-    let result = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "selected",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap();
+    let result =
+        crate::inspect_default(&conn, workspace.root(), "selected", &source, &options(30)).unwrap();
     assert_eq!(
         result["source"],
         "function selected() { return 'selected'; }"
@@ -809,19 +718,8 @@ fn source_preview_does_not_include_neighboring_symbols_on_the_same_line() {
             |row| row.get(0),
         )
         .unwrap();
-    let result = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        &anonymous,
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap();
+    let result =
+        crate::inspect_default(&conn, workspace.root(), &anonymous, &source, &options(30)).unwrap();
     assert_eq!(result["source"], "function () { return 42; }");
     drop(conn);
     // A nested-path id ending in `:{digits}` is an exact id, not a line anchor; the persisted
@@ -843,19 +741,8 @@ fn source_preview_does_not_include_neighboring_symbols_on_the_same_line() {
         (nested.as_str(), is_public),
         ("ts:src/anonymous.ts:1:anonymous@1:16", true)
     );
-    let result = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        &nested,
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap();
+    let result =
+        crate::inspect_default(&conn, workspace.root(), &nested, &source, &options(30)).unwrap();
     assert_eq!(
         result["source"].as_str().map(str::trim_end),
         Some("function () { return 7; }")
@@ -870,19 +757,8 @@ fn source_preview_does_not_include_neighboring_symbols_on_the_same_line() {
     workspace.build();
     let conn = workspace.open();
     let collided = format!("ts:{stamped}:1:32:answer");
-    let result = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        &collided,
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap();
+    let result =
+        crate::inspect_default(&conn, workspace.root(), &collided, &source, &options(30)).unwrap();
     assert_eq!(
         result["source"].as_str().map(str::trim_end),
         Some("function answer() { return 2; }")
@@ -898,19 +774,8 @@ fn source_preview_resolves_vue_script_boundaries() {
     let conn = workspace.open();
     let source =
         SourceOptions::resolve(&ResponsePolicy::default(), Some(true), None, None, 0).unwrap();
-    let result = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "selected",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap();
+    let result =
+        crate::inspect_default(&conn, workspace.root(), "selected", &source, &options(30)).unwrap();
     assert_eq!(
         result["source"],
         "function selected() { return 'visible'; }"
@@ -930,17 +795,13 @@ fn source_continuation_requires_the_pinned_index_generation() {
     let inspect = |offset: usize, page: &QueryOptions| {
         let source =
             SourceOptions::resolve(&policy, Some(true), Some(0), Some(35), offset).unwrap();
-        symbols::inspect_with_path_options(
+        crate::inspect_symbol(
             &conn,
             workspace.root(),
             "target",
-            None,
-            &symbols::InspectOptions {
-                show_doc: false,
-                source: &source,
-                coverage: CoverageOptions::default(),
-                page,
-            },
+            CoverageOptions::default(),
+            &source,
+            page,
         )
     };
     let first = inspect(0, &options(30)).unwrap();
@@ -980,17 +841,12 @@ fn out_of_bounds_symbol_boundary_rejects_inspect_explain_and_select() {
         SourceOptions::resolve(&ResponsePolicy::default(), Some(true), None, None, 0).unwrap();
     let expected = "indexed symbol boundary is unavailable";
 
-    let inspect_err = symbols::inspect_with_path_options(
+    let inspect_err = crate::inspect_default(
         &conn,
         workspace.root(),
         "a.py:resilient_hit",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source_opts,
-            coverage: CoverageOptions::default(),
-            page: &page,
-        },
+        &source_opts,
+        &page,
     )
     .unwrap_err();
     assert!(
@@ -998,20 +854,13 @@ fn out_of_bounds_symbol_boundary_rejects_inspect_explain_and_select() {
         "{inspect_err:#}"
     );
 
-    let explain_err = symbols::explain_with_path_options(
+    let explain_err = crate::explain_default(
         &conn,
         workspace.root(),
         "a.py:resilient_hit",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Both,
-                show_doc: false,
-                page: &page,
-            },
-            source: &source_opts,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Both,
+        &page,
+        &source_opts,
     )
     .unwrap_err();
     assert!(

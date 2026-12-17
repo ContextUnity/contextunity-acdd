@@ -1,5 +1,23 @@
 use super::*;
 
+fn graph_source(repeat_count: usize) -> String {
+    let mut source = String::from("def seed(): return 1\n");
+    for index in 0..repeat_count {
+        source.push_str(&format!("def repeat_{index}(): seed(); repeat_{index}()\n"));
+    }
+    source.push_str("def tail_0(): seed()\n");
+    for index in 1..=15 {
+        source.push_str(&format!("def tail_{index}(): tail_{}()\n", index - 1));
+    }
+    source
+}
+
+fn parse_tool_payload(response: &serde_json::Value) -> Option<serde_json::Value> {
+    response["result"]["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str(text).ok())
+}
+
 #[test]
 fn mcp_graph_depth_cycles_and_direction_boundaries() {
     let w = Workspace::with_files(&[]);
@@ -19,7 +37,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         "def deleted(): return 0\n\ndef neighbor(): return 1\n",
     );
     w.write_bytes("binary.dat", &[0, 1, 2]);
-    w.build();
+    crate::harness::build_workspace(&w);
     let mut m = McpTestHarness::new(&w).expect("MCP initialize");
     for depth in [0, 1, 16] {
         let result = m
@@ -295,7 +313,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         "cycle.py",
         "# shifted\ndef a(): b(); return 1\ndef b(): a()\n",
     );
-    w.build();
+    crate::harness::build_workspace(&w);
     let mismatch = m
         .payload("code_map_impact", json!({"changes":"staged","limit":100}))
         .expect("MCP tool should succeed");
@@ -315,7 +333,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
     w.write_bytes("binary.dat", &[0, 3, 4]);
     w.stage_git_files(&["renamed.py", "moved.py", "deleted.py", "binary.dat"])
         .expect("stage removed, renamed, and binary paths");
-    w.build();
+    crate::harness::build_workspace(&w);
     let unmapped = m
         .payload("code_map_impact", json!({"changes":"staged","limit":100}))
         .expect("MCP tool should succeed");
@@ -337,7 +355,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         .any(|item| item["path"] == "deleted.py" || item["path"] == "moved.py"));
     w.write("moved.py", "def renamed():\n    first = 3\n    second = 1\n    third = 2\n    return first + second + third\n");
     w.stage_git_files(&["moved.py"]).expect("stage moved.py");
-    w.build();
+    crate::harness::build_workspace(&w);
     let renamed = m
         .payload("code_map_impact", json!({"changes":"staged","limit":100}))
         .expect("MCP tool should succeed");
@@ -348,45 +366,50 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         .iter()
         .any(|item| item["path"] == "moved.py" && item["old_path"] == "renamed.py"));
 
-    w.write("decor.py", "def helper(): return 1\ndef deco(fn):\n    helper()\n    return fn\n@deco\ndef target(): pass\n");
-    w.write(
-        "prefix.ts",
-        "export function counter() {\nlet value = 0;\nreturn value;\n}\n",
+    fs::rename(w.path(".git"), w.path(".saved-git")).unwrap();
+    let rejection = m
+        .text("code_map_impact", json!({"changes":"head"}))
+        .expect_err("tool should reject input");
+    let expected: &str = "Git";
+    assert!(
+        rejection
+            .tool_message()
+            .expect("expected MCP tool rejection")
+            .contains(expected),
+        "{rejection}"
     );
-    w.write(
-        "removed.ts",
-        "export function decrement() {\nlet value = 2;\n--value;\nreturn value;\n}\n",
-    );
-    let graph_source = |repeat_count: usize| {
-        let mut source = String::from("def seed(): return 1\n");
-        for index in 0..repeat_count {
-            source.push_str(&format!("def repeat_{index}(): seed(); repeat_{index}()\n"));
-        }
-        source.push_str("def tail_0(): seed()\n");
-        for index in 1..=15 {
-            source.push_str(&format!("def tail_{index}(): tail_{}()\n", index - 1));
-        }
-        source
-    };
-    w.delta(&["decor.py", "prefix.ts", "removed.ts"]);
-    w.run_git(&["add", "-A"])
-        .expect("stage review boundary fixture");
-    w.commit_git("Review boundary fixture baseline", None)
-        .expect("commit review boundary fixture");
+    m.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn mcp_graph_hunk_shifts_and_decorator_via_boundaries() {
+    let w = Workspace::with_files(&[
+        (".gitignore", ".acdd/\n"),
+        (
+            "decor.py",
+            "def helper(): return 1\ndef deco(fn):\n    helper()\n    return fn\n@deco\ndef target(): pass\n",
+        ),
+        (
+            "prefix.ts",
+            "export function counter() {\nlet value = 0;\nreturn value;\n}\n",
+        ),
+        (
+            "removed.ts",
+            "export function decrement() {\nlet value = 2;\n--value;\nreturn value;\n}\n",
+        ),
+    ]);
+    w.seed_git().expect("seed Git fixture");
+    crate::harness::build_workspace(&w);
+    let mut m = McpTestHarness::new(&w).expect("MCP initialize");
 
     let mut regression_failures = Vec::new();
-    let parse_payload = |response: &serde_json::Value| -> Option<serde_json::Value> {
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .and_then(|text| serde_json::from_str(text).ok())
-    };
 
     w.write(
         "prefix.ts",
         "export function counter() {\nlet value = 0;\n++value;\nreturn value;\n}\n",
     );
     w.stage_git_files(&["prefix.ts"]).expect("stage prefix.ts");
-    w.build();
+    crate::harness::build_workspace(&w);
     let (_, response) = m
         .call(
             "code_map_impact",
@@ -395,7 +418,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         .expect("MCP transport");
     if response["result"]["isError"] == true {
         regression_failures.push(format!("++ source line was rejected: {response}"));
-    } else if let Some(result) = parse_payload(&response) {
+    } else if let Some(result) = parse_tool_payload(&response) {
         let counter_mapped = result["changed_symbols"]["items"]
             .as_array()
             .is_some_and(|items| items.iter().any(|item| item["name"] == "counter"));
@@ -415,7 +438,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         "removed.ts",
         "export function decrement() {\nlet value = 2;\nreturn value;\n}\n",
     );
-    w.build();
+    crate::harness::build_workspace(&w);
     let (_, response) = m
         .call(
             "code_map_impact",
@@ -424,7 +447,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         .expect("MCP transport");
     if response["result"]["isError"] == true {
         regression_failures.push(format!("-- source deletion was rejected: {response}"));
-    } else if let Some(result) = parse_payload(&response) {
+    } else if let Some(result) = parse_tool_payload(&response) {
         let deletion_retained =
             result["unmapped_changes"]["items"]
                 .as_array()
@@ -449,7 +472,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         "def helper(): return 2\ndef deco(fn):\n    helper()\n    return fn\n@deco\ndef target(): pass\n",
     );
     w.stage_git_files(&["decor.py"]).expect("stage decor.py");
-    w.build();
+    crate::harness::build_workspace(&w);
     let (_, response) = m
         .call(
             "code_map_impact",
@@ -458,7 +481,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         .expect("MCP transport");
     if response["result"]["isError"] == true {
         regression_failures.push(format!("reverse predecessor response failed: {response}"));
-    } else if let Some(result) = parse_payload(&response) {
+    } else if let Some(result) = parse_tool_payload(&response) {
         let target = result["nodes"]["items"]
             .as_array()
             .and_then(|items| items.iter().find(|item| item["name"] == "target"));
@@ -478,6 +501,17 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         ));
     }
 
+    assert!(
+        regression_failures.is_empty(),
+        "hunk/decorator review boundary regressions:\n{}",
+        regression_failures.join("\n")
+    );
+    m.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn mcp_graph_scale_630_and_670_cyclic_impact_boundaries() {
+    let mut regression_failures = Vec::new();
     let control_w =
         Workspace::with_files(&[(".gitignore", ".acdd/\n"), ("graph.py", &graph_source(630))]);
     control_w.seed_git().expect("seed control Git fixture");
@@ -486,7 +520,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
     control_w
         .stage_git_files(&["graph.py"])
         .expect("stage graph mutation");
-    control_w.build();
+    crate::harness::build_workspace(&control_w);
     let mut control_m = McpTestHarness::new(&control_w).expect("MCP initialize");
     let (_, changed_control_response) = control_m
         .call(
@@ -507,8 +541,8 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         selected_control_response["result"]["isError"]
             .as_bool()
             .unwrap_or(false),
-        parse_payload(&changed_control_response),
-        parse_payload(&selected_control_response),
+        parse_tool_payload(&changed_control_response),
+        parse_tool_payload(&selected_control_response),
     ) {
         (false, false, Some(changed), Some(selected)) => {
             if changed["complete"] != true
@@ -526,16 +560,16 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
             "smaller positive graph control failed: changed={changed_control_response} selected={selected_control_response}"
         )),
     }
+    control_m.finish().expect("server must finish successfully");
 
-    w.write("graph.py", &graph_source(670));
-    w.stage_git_files(&["graph.py"]).expect("stage graph.py");
-    w.commit_git("Deep graph baseline", Some(&["graph.py"]))
-        .expect("commit deep graph baseline");
+    let w = Workspace::with_files(&[(".gitignore", ".acdd/\n"), ("graph.py", &graph_source(670))]);
+    w.seed_git().expect("seed deep graph Git fixture");
     let changed_graph = graph_source(670).replace("def seed(): return 1", "def seed(): return 2");
     w.write("graph.py", &changed_graph);
     w.stage_git_files(&["graph.py"])
         .expect("stage graph change");
-    w.build();
+    crate::harness::build_workspace(&w);
+    let mut m = McpTestHarness::new(&w).expect("MCP initialize");
     let impact_args =
         json!({"changes":"staged","path":"graph.py","depth":16,"limit":100,"format":"json"});
     let (_, changed_graph_response) = m
@@ -554,8 +588,8 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         selected_graph_response["result"]["isError"]
             .as_bool()
             .unwrap_or(false),
-        parse_payload(&changed_graph_response),
-        parse_payload(&selected_graph_response),
+        parse_tool_payload(&changed_graph_response),
+        parse_tool_payload(&selected_graph_response),
     ) {
         (false, false, Some(changed), Some(selected)) => {
             let generation = changed["nodes"]["generation"].clone();
@@ -563,7 +597,7 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
                 "code_map_impact",
                 json!({"changes":"staged","path":"graph.py","depth":16,"limit":100,"offset":600,"generation":generation,"format":"json"}),
             ).expect("MCP transport");
-            let tail = parse_payload(&tail_response);
+            let tail = parse_tool_payload(&tail_response);
             let tail_15_present = tail.as_ref().is_some_and(|page| {
                 page["nodes"]["items"]
                     .as_array()
@@ -592,28 +626,12 @@ fn mcp_graph_depth_cycles_and_direction_boundaries() {
         "review boundary regressions:\n{}",
         regression_failures.join("\n")
     );
-    fs::rename(w.path(".git"), w.path(".saved-git")).unwrap();
-    let rejection = m
-        .text("code_map_impact", json!({"changes":"head"}))
-        .expect_err("tool should reject input");
-    let expected: &str = "Git";
-    assert!(
-        rejection
-            .tool_message()
-            .expect("expected MCP tool rejection")
-            .contains(expected),
-        "{rejection}"
-    );
-    control_m.finish().expect("server must finish successfully");
     m.finish().expect("server must finish successfully");
 }
 
 #[test]
 fn analyze_cycle_controls_respect_whole_workspace_and_exact_file_scope() {
-    let fixture = AnalysisFixture::indexed();
-    let mut m = fixture
-        .start_mcp()
-        .expect("indexed MCP fixture should initialize");
+    let mut m = AnalysisFixture::shared_mcp();
     for target in ["", "cycle.py", "other.py"] {
         let off = m
             .payload(

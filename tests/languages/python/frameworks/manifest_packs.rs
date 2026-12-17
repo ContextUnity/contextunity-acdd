@@ -164,10 +164,7 @@ fn starlette_and_fastapi_pack_relations_are_exact() {
             failures.join("\n")
         );
         drop(conn);
-        let parity = crate::languages::harness::cold_relations(&workspace);
-        assert_eq!(parity.incremental_verification, Ok(()));
-        assert_eq!(parity.cold_verification, Ok(()));
-        assert_eq!(parity.incremental, parity.cold);
+        let parity = crate::languages::harness::assert_cold_relations(&workspace);
         let cold = parity.cold_connection;
         let incremental = workspace.open();
         for sql in [
@@ -228,7 +225,7 @@ fn starlette_and_fastapi_pack_relations_are_exact() {
 
 #[test]
 fn overlapping_decorated_registration_packs_do_not_collide_on_node_hash() {
-    let workspace = fixture_workspace(&[
+    let conn = crate::languages::harness::index_in_memory(&[
         (
             "pyproject.toml",
             "[project]\nname='pydantic-overlap'\ndependencies=['pydantic>=2']\n",
@@ -242,9 +239,6 @@ fn overlapping_decorated_registration_packs_do_not_collide_on_node_hash() {
             "from pydantic import BaseModel, model_validator, model_validator as mv\n\nclass Item(BaseModel):\n    name: str\n\n    @model_validator(mode=\"after\")\n    def check_name(self):\n        return self\n\n    @mv(mode=\"after\")\n    def check_alias(self):\n        return self\n",
         ),
     ]);
-    workspace.build();
-
-    let conn = workspace.open();
     let registrations = query_strings(
         &conn,
         "SELECT id FROM nodes WHERE kind = 'event_handler_registration' ORDER BY id",

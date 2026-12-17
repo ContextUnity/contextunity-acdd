@@ -1,16 +1,14 @@
 #[path = "common/mod.rs"]
 pub mod common;
 
+use acdd_core::response::{CoverageOptions, QueryOptions};
 #[cfg(feature = "lang-python")]
-use acdd_core::response::{CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions};
+use acdd_core::response::{Detail, ResponsePolicy, SourceOptions};
 use acdd_index::db::{reader, symbols, traversal};
 use acdd_index::pipeline as writer;
 #[cfg(feature = "lang-python")]
-use rusqlite::{
-    hooks::{AuthAction, AuthContext, Authorization},
-    Connection,
-};
-#[cfg(feature = "lang-python")]
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::Connection;
 use serde_json::Value;
 #[cfg(feature = "lang-python")]
 use std::{collections::BTreeSet, path::PathBuf};
@@ -87,6 +85,109 @@ fn persisted_state(conn: &Connection) -> Value {
             "user_version": conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),
         },
     })
+}
+
+#[cfg(feature = "lang-python")]
+pub(crate) fn inspect_symbol(
+    conn: &Connection,
+    root: &std::path::Path,
+    selector: &str,
+    coverage: CoverageOptions,
+    source: &SourceOptions,
+    page: &QueryOptions,
+) -> anyhow::Result<Value> {
+    symbols::inspect_with_path_options(
+        conn,
+        root,
+        selector,
+        None,
+        &symbols::InspectOptions {
+            show_doc: false,
+            source,
+            coverage,
+            page,
+        },
+    )
+}
+
+#[cfg(feature = "lang-python")]
+pub(crate) fn inspect_default(
+    conn: &Connection,
+    root: &std::path::Path,
+    selector: &str,
+    source: &SourceOptions,
+    page: &QueryOptions,
+) -> anyhow::Result<Value> {
+    inspect_symbol(
+        conn,
+        root,
+        selector,
+        CoverageOptions::default(),
+        source,
+        page,
+    )
+}
+
+pub(crate) fn query_op(
+    conn: &Connection,
+    operation: &str,
+    selector: Option<&str>,
+    path: Option<&str>,
+    depth: u32,
+    direction: traversal::ImpactDirection,
+    page: &QueryOptions,
+) -> anyhow::Result<Value> {
+    traversal::query_with_path_options(
+        conn,
+        operation,
+        selector,
+        path,
+        &traversal::GraphQueryOptions {
+            depth,
+            direction,
+            coverage: CoverageOptions::default(),
+            page,
+        },
+    )
+}
+
+#[cfg(feature = "lang-python")]
+pub(crate) fn explain_symbol(
+    conn: &Connection,
+    root: &std::path::Path,
+    selector: &str,
+    direction: reader::ExplainDirection,
+    show_doc: bool,
+    page: &QueryOptions,
+    source: &SourceOptions,
+) -> anyhow::Result<Value> {
+    symbols::explain_with_path_options(
+        conn,
+        root,
+        selector,
+        None,
+        &symbols::SymbolExplainOptions {
+            explain: reader::ExplainOptions {
+                direction,
+                show_doc,
+                page,
+            },
+            source,
+            coverage: CoverageOptions::default(),
+        },
+    )
+}
+
+#[cfg(feature = "lang-python")]
+pub(crate) fn explain_default(
+    conn: &Connection,
+    root: &std::path::Path,
+    selector: &str,
+    direction: reader::ExplainDirection,
+    page: &QueryOptions,
+    source: &SourceOptions,
+) -> anyhow::Result<Value> {
+    explain_symbol(conn, root, selector, direction, false, page, source)
 }
 
 #[path = "query_context/ast_search.rs"]

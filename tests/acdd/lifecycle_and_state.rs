@@ -165,12 +165,15 @@ fn cli_start_and_sync_share_state_from_linked_checkout() {
             ));
             let traces = primary.join(format!(".acdd/run/{}/traces.jsonl", started.run.run_id));
             let before = fs::read_to_string(&traces).unwrap().lines().count();
-            let mut status_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-            let status = crate::common::isolate_acdd_env(&mut status_cmd)
-                .current_dir(&linked)
-                .args(["status", "--run", started.run.run_id.as_str()])
-                .output()
-                .unwrap();
+            let run_status = || {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
+                crate::common::isolate_acdd_env(&mut cmd)
+                    .current_dir(&linked)
+                    .args(["status", "--run", started.run.run_id.as_str()])
+                    .output()
+                    .unwrap()
+            };
+            let status = run_status();
             assert!(
                 status.status.success(),
                 "{}",
@@ -182,13 +185,7 @@ fn cli_start_and_sync_share_state_from_linked_checkout() {
             fs::create_dir_all(&keep).unwrap();
             fs::write(keep.join("traces.jsonl"), "sentinel\n").unwrap();
             fs::write(primary.join("acdd.yaml"), "state_db: [invalid\n").unwrap();
-            let mut failed_status_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-            let status = crate::common::isolate_acdd_env(&mut failed_status_cmd)
-                .current_dir(&linked)
-                .args(["status", "--run", started.run.run_id.as_str()])
-                .output()
-                .unwrap();
-            assert!(!status.status.success());
+            assert!(!run_status().status.success());
             assert_eq!(fs::read(&traces).unwrap(), before);
             assert!(keep.exists());
             fs::write(primary.join("acdd.yaml"), "state_db: .acdd/repo.sqlite\n").unwrap();
@@ -213,7 +210,7 @@ fn cli_start_and_sync_share_state_from_linked_checkout() {
 }
 
 #[test]
-fn cli_snapshot_round_trip() {
+fn cli_snapshot_run_scoped_save_restore_and_clear() {
     let ws = Workspace::new();
     init_git_repo_on_branch(ws.root(), "dev");
     ws.write("acdd.yaml", "preset: full\nmodules: {state: true}\n");
@@ -360,130 +357,100 @@ fn cli_snapshot_round_trip() {
         "dirty-all\n",
         "failed restore after run-wide clear must preserve the worktree"
     );
-    let bare = Workspace::new();
-    init_git_repo_on_branch(bare.root(), "dev");
-    bare.write("src/lib.rs", "pub fn base() -> i32 { 9 }\n");
-    let bare_root = bare.root().to_str().unwrap();
-    let run_at = |root: &str, args: &[&str]| -> Result<String, String> {
-        let mut argv = vec![
-            std::ffi::OsString::from("--root"),
-            std::ffi::OsString::from(root),
-        ];
-        argv.extend(args.iter().map(std::ffi::OsString::from));
-        let out = crate::common::cli::run_cli_args(&argv);
+}
+
+const ADHOC_REFS: &str = "refs/acdd/snapshots/_adhoc";
+
+/// Plain git workspace driven through `--root`/`--worktree` with ad-hoc snapshot targets.
+struct Adhoc {
+    ws: Workspace,
+    root: String,
+}
+
+impl Adhoc {
+    fn new() -> Self {
+        let ws = Workspace::new();
+        init_git_repo_on_branch(ws.root(), "dev");
+        ws.write("src/lib.rs", "pub fn base() -> i32 { 9 }\n");
+        let root = ws.root().to_str().unwrap().to_owned();
+        Self { ws, root }
+    }
+
+    /// Runs `acdd --root <root> <args> --worktree <root>`.
+    fn snap(&self, args: &[&str]) -> Result<String, String> {
+        let argv = [args, &["--worktree", self.root.as_str()][..]].concat();
+        let out = crate::common::cli::run_acdd_with_root("--root", self.ws.root(), &argv);
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
             Err(String::from_utf8_lossy(&out.stderr).into_owned())
         }
-    };
-    let saved = run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "save",
-            "note",
-            "--rev",
-            "1",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("adhoc save");
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git_cmd(self.ws.root(), args)
+    }
+
+    fn refs(&self, prefix: &str) -> String {
+        self.git(&["for-each-ref", prefix])
+    }
+
+    fn lib(&self) -> String {
+        fs::read_to_string(self.ws.path("src/lib.rs")).unwrap()
+    }
+}
+
+#[test]
+fn cli_snapshot_adhoc_save_list_restore_and_filtered_delete() {
+    let fx = Adhoc::new();
+    let saved = fx
+        .snap(&["snapshot", "save", "note", "--rev", "1"])
+        .expect("adhoc save");
     assert!(saved.contains("_adhoc/note/r1"), "{saved}");
-    assert!(!bare.root().join(".acdd").exists());
-    let tree = git_cmd(bare.root(), &["write-tree"]);
-    let oid = std::process::Command::new("git")
-        .current_dir(bare.root())
-        .env("GIT_AUTHOR_DATE", "1000000000 +0000")
-        .env("GIT_COMMITTER_DATE", "1000000000 +0000")
-        .args(["commit-tree", &tree, "-m", "backdated"])
-        .output()
-        .unwrap();
+    assert!(!fx.ws.root().join(".acdd").exists());
+    let tree = fx.git(&["write-tree"]);
+    let date = "1000000000 +0000";
+    let oid = acdd_core::git::run_git_raw(
+        fx.ws.root(),
+        &["commit-tree", &tree, "-m", "backdated"],
+        None,
+        &[("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)],
+        None,
+    )
+    .unwrap();
     assert!(
         oid.status.success(),
         "{}",
         String::from_utf8_lossy(&oid.stderr)
     );
-    git_cmd(
-        bare.root(),
-        &[
-            "update-ref",
-            "refs/acdd/snapshots/_adhoc/note/r2",
-            String::from_utf8(oid.stdout).unwrap().trim(),
-        ],
-    );
-    let descendant = "refs/acdd/snapshots/_adhoc/descendant/child/r1";
-    git_cmd(
-        bare.root(),
-        &[
-            "update-ref",
-            descendant,
-            &git_cmd(
-                bare.root(),
-                &["rev-parse", "refs/acdd/snapshots/_adhoc/note/r2"],
-            ),
-        ],
-    );
-    let listed = run_at(
-        bare_root,
-        &["snapshot", "list", "note", "--worktree", bare_root],
-    )
-    .expect("list");
+    fx.git(&[
+        "update-ref",
+        &format!("{ADHOC_REFS}/note/r2"),
+        String::from_utf8(oid.stdout).unwrap().trim(),
+    ]);
+    let descendant = format!("{ADHOC_REFS}/descendant/child/r1");
+    fx.git(&[
+        "update-ref",
+        &descendant,
+        &fx.git(&["rev-parse", &format!("{ADHOC_REFS}/note/r2")]),
+    ]);
+    let listed = fx.snap(&["snapshot", "list", "note"]).expect("list");
     assert!(listed.contains("/r1") && listed.contains("/r2"), "{listed}");
-    let listed =
-        run_at(bare_root, &["snapshot", "list", "--worktree", bare_root]).expect("targetless list");
+    let listed = fx.snap(&["snapshot", "list"]).expect("targetless list");
     assert!(
-        listed.contains("/note/r1") && listed.contains("/note/r2") && !listed.contains(descendant),
+        listed.contains("/note/r1") && listed.contains("/note/r2") && !listed.contains(&descendant),
         "{listed}"
     );
-    bare.write("src/lib.rs", "dirty-adhoc\n");
-    run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "restore",
-            "note",
-            "--rev",
-            "1",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("restore");
-    assert_eq!(
-        fs::read_to_string(bare.path("src/lib.rs")).unwrap(),
-        "pub fn base() -> i32 { 9 }\n"
-    );
-    run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "--delete",
-            "note",
-            "--rev",
-            "1",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("delete rev");
-    run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "save",
-            "note",
-            "--rev",
-            "3",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("save 3");
-    let filtered_rev = run_at(
-        bare_root,
-        &[
+    fx.ws.write("src/lib.rs", "dirty-adhoc\n");
+    fx.snap(&["snapshot", "restore", "note", "--rev", "1"])
+        .expect("restore");
+    assert_eq!(fx.lib(), "pub fn base() -> i32 { 9 }\n");
+    fx.snap(&["snapshot", "--delete", "note", "--rev", "1"])
+        .expect("delete rev");
+    fx.snap(&["snapshot", "save", "note", "--rev", "3"])
+        .expect("save 3");
+    let filtered_rev = fx
+        .snap(&[
             "snapshot",
             "--delete",
             "note",
@@ -491,93 +458,58 @@ fn cli_snapshot_round_trip() {
             "3",
             "--older-than",
             "1d",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("filter fresh revision");
+        ])
+        .expect("filter fresh revision");
     assert!(!filtered_rev.contains("/note/r3"), "{filtered_rev}");
-    assert!(git_cmd(
-        bare.root(),
-        &["for-each-ref", "refs/acdd/snapshots/_adhoc/note"]
-    )
-    .contains("/note/r3"));
-    assert!(run_at(
-        bare_root,
-        &[
+    assert!(fx.refs(&format!("{ADHOC_REFS}/note")).contains("/note/r3"));
+    assert!(fx
+        .snap(&[
             "snapshot",
             "--delete",
             "note",
             "--rev",
             "3",
             "--older-than",
-            "bad",
-            "--worktree",
-            bare_root
-        ]
-    )
-    .is_err());
-    let filtered = run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "--delete",
-            "--older-than",
-            "1d",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("filter old revisions");
+            "bad"
+        ])
+        .is_err());
+    let filtered = fx
+        .snap(&["snapshot", "--delete", "--older-than", "1d"])
+        .expect("filter old revisions");
     assert!(filtered.contains("/note/r2"), "{filtered}");
-    let left = git_cmd(bare.root(), &["for-each-ref", "refs/acdd/snapshots/_adhoc"]);
+    let left = fx.refs(ADHOC_REFS);
     assert!(
-        left.contains("/note/r3") && !left.contains("/note/r2") && left.contains(descendant),
+        left.contains("/note/r3") && !left.contains("/note/r2") && left.contains(&descendant),
         "{left}"
     );
-    run_at(
-        bare_root,
-        &["snapshot", "clear", "--rev", "1", "--worktree", bare_root],
-    )
-    .expect("targetless revision clear");
-    assert!(git_cmd(bare.root(), &["for-each-ref", descendant]).contains(descendant));
-    run_at(
-        bare_root,
-        &["snapshot", "--delete", "--all", "--worktree", bare_root],
-    )
-    .expect("delete all");
-    let left = git_cmd(bare.root(), &["for-each-ref", "refs/acdd/snapshots/_adhoc"]);
+    fx.snap(&["snapshot", "clear", "--rev", "1"])
+        .expect("targetless revision clear");
+    assert!(fx.refs(&descendant).contains(&descendant));
+    fx.snap(&["snapshot", "--delete", "--all"])
+        .expect("delete all");
+    let left = fx.refs(ADHOC_REFS);
     assert!(
-        left.contains(descendant) && !left.contains("/note/"),
+        left.contains(&descendant) && !left.contains("/note/"),
         "{left}"
     );
-    let s1 = run_at(
-        bare_root,
-        &["snapshot", "save", "auto", "--worktree", bare_root],
-    )
-    .expect("auto r1");
+}
+
+#[test]
+fn cli_snapshot_canonical_revisions_ignore_zero_padded_and_nested_refs() {
+    let fx = Adhoc::new();
+    let descendant = format!("{ADHOC_REFS}/descendant/child/r1");
+    fx.git(&["update-ref", &descendant, "HEAD"]);
+    let s1 = fx.snap(&["snapshot", "save", "auto"]).expect("auto r1");
     assert!(s1.contains("_adhoc/auto/r1"), "{s1}");
-    let auto_prefix = "refs/acdd/snapshots/_adhoc/auto";
-    git_cmd(
-        bare.root(),
-        &["update-ref", &format!("{auto_prefix}/r01"), "HEAD"],
-    );
-    git_cmd(
-        bare.root(),
-        &["update-ref", &format!("{auto_prefix}/r999/child"), "HEAD"],
-    );
-    bare.write("src/lib.rs", "pub fn base() -> i32 { 10 }\n");
-    let s2 = run_at(
-        bare_root,
-        &["snapshot", "save", "auto", "--worktree", bare_root],
-    )
-    .expect("auto r2");
+    let auto_prefix = format!("{ADHOC_REFS}/auto");
+    fx.git(&["update-ref", &format!("{auto_prefix}/r01"), "HEAD"]);
+    fx.git(&["update-ref", &format!("{auto_prefix}/r999/child"), "HEAD"]);
+    fx.ws.write("src/lib.rs", "pub fn base() -> i32 { 10 }\n");
+    let s2 = fx.snap(&["snapshot", "save", "auto"]).expect("auto r2");
     assert!(s2.contains("_adhoc/auto/r2"), "{s2}");
-    let listed = run_at(
-        bare_root,
-        &["snapshot", "list", "auto", "--worktree", bare_root],
-    )
-    .expect("list canonical revisions");
+    let listed = fx
+        .snap(&["snapshot", "list", "auto"])
+        .expect("list canonical revisions");
     assert!(
         listed.contains("/r1")
             && listed.contains("/r2")
@@ -586,83 +518,38 @@ fn cli_snapshot_round_trip() {
             && !listed.contains("child"),
         "{listed}"
     );
-    bare.write("src/lib.rs", "dirty-auto\n");
-    run_at(
-        bare_root,
-        &["snapshot", "restore", "auto", "--worktree", bare_root],
-    )
-    .expect("restore latest canonical revision");
-    assert_eq!(
-        fs::read_to_string(bare.path("src/lib.rs")).unwrap(),
-        "pub fn base() -> i32 { 10 }\n"
-    );
-    let zero_prefix = "refs/acdd/snapshots/_adhoc/zero";
-    git_cmd(
-        bare.root(),
-        &["update-ref", &format!("{zero_prefix}/r01"), "HEAD"],
-    );
-    let zero_err = run_at(
-        bare_root,
-        &["snapshot", "restore", "zero", "--worktree", bare_root],
-    )
-    .unwrap_err();
+    fx.ws.write("src/lib.rs", "dirty-auto\n");
+    fx.snap(&["snapshot", "restore", "auto"])
+        .expect("restore latest canonical revision");
+    assert_eq!(fx.lib(), "pub fn base() -> i32 { 10 }\n");
+    fx.git(&["update-ref", &format!("{ADHOC_REFS}/zero/r01"), "HEAD"]);
+    let zero_err = fx.snap(&["snapshot", "restore", "zero"]).unwrap_err();
     assert!(zero_err.contains("no snapshot ref found"), "{zero_err}");
-    let zero = run_at(
-        bare_root,
-        &["snapshot", "save", "zero", "--worktree", bare_root],
-    )
-    .expect("ignore zero-padded auto revision");
+    let zero = fx
+        .snap(&["snapshot", "save", "zero"])
+        .expect("ignore zero-padded auto revision");
     assert!(zero.contains("_adhoc/zero/r1"), "{zero}");
-    let zero_list = run_at(
-        bare_root,
-        &["snapshot", "list", "zero", "--worktree", bare_root],
-    )
-    .expect("list zero");
+    let zero_list = fx.snap(&["snapshot", "list", "zero"]).expect("list zero");
     assert!(
         zero_list.contains("/r1") && !zero_list.contains("r01"),
         "{zero_list}"
     );
-    bare.write("src/lib.rs", "dirty-zero\n");
-    let zero_restore = run_at(
-        bare_root,
-        &["snapshot", "restore", "zero", "--worktree", bare_root],
-    )
-    .expect("restore latest zero");
+    fx.ws.write("src/lib.rs", "dirty-zero\n");
+    let zero_restore = fx
+        .snap(&["snapshot", "restore", "zero"])
+        .expect("restore latest zero");
     assert!(zero_restore.contains("_adhoc/zero/r1"), "{zero_restore}");
-    assert_eq!(
-        fs::read_to_string(bare.path("src/lib.rs")).unwrap(),
-        "pub fn base() -> i32 { 10 }\n"
-    );
-    run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "save",
-            "other",
-            "--rev",
-            "1",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("other r1");
-    let del = run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "--delete",
-            "--rev",
-            "1",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("delete rev");
+    assert_eq!(fx.lib(), "pub fn base() -> i32 { 10 }\n");
+    fx.snap(&["snapshot", "save", "other", "--rev", "1"])
+        .expect("other r1");
+    let del = fx
+        .snap(&["snapshot", "--delete", "--rev", "1"])
+        .expect("delete rev");
     assert!(
         del.contains("/auto/r1") && del.contains("/zero/r1") && del.contains("/other/r1"),
         "{del}"
     );
-    let auto_refs = git_cmd(bare.root(), &["for-each-ref", auto_prefix]);
+    let auto_refs = fx.refs(&auto_prefix);
     assert!(
         auto_refs.contains("/r2")
             && auto_refs.contains("/r01")
@@ -670,59 +557,32 @@ fn cli_snapshot_round_trip() {
             && !auto_refs.lines().any(|name| name.ends_with("/auto/r1")),
         "{auto_refs}"
     );
-    assert!(git_cmd(bare.root(), &["for-each-ref", descendant]).contains(descendant));
-    run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "save",
-            "list",
-            "--rev",
-            "1",
-            "--worktree",
-            bare_root,
-        ],
-    )
-    .expect("save list");
-    run_at(
-        bare_root,
-        &["snapshot", "--delete", "list", "--worktree", bare_root],
-    )
-    .expect("delete list");
-    assert!(!git_cmd(
-        bare.root(),
-        &["for-each-ref", "refs/acdd/snapshots/_adhoc/list"]
-    )
-    .contains("refs/acdd"));
-    assert!(run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "--delete",
-            "--older-than",
-            "1д",
-            "--worktree",
-            bare_root
-        ]
-    )
-    .is_err());
-    assert!(run_at(
-        bare_root,
-        &[
-            "snapshot",
-            "--delete",
-            "--older-than",
-            "9999999999w",
-            "--worktree",
-            bare_root
-        ]
-    )
-    .is_err());
-    let parsed:
- contextunity_acdd::mcp::tools::inputs::StateInput = serde_json::from_value(serde_json::json!({
-        "action": "snapshot", "delete": true, "name": "note", "older_than": "2d", "snapshot_action": "list",
-        "worktree": bare_root
-    })).unwrap();
+    assert!(fx.refs(&descendant).contains(&descendant));
+}
+
+#[test]
+fn cli_snapshot_delete_by_name_and_rejects_invalid_older_than() {
+    let fx = Adhoc::new();
+    fx.snap(&["snapshot", "save", "list", "--rev", "1"])
+        .expect("save list");
+    fx.snap(&["snapshot", "--delete", "list"])
+        .expect("delete list");
+    assert!(!fx.refs(&format!("{ADHOC_REFS}/list")).contains("refs/acdd"));
+    for older_than in ["1д", "9999999999w"] {
+        assert!(fx
+            .snap(&["snapshot", "--delete", "--older-than", older_than])
+            .is_err());
+    }
+}
+
+#[test]
+fn state_input_deserializes_snapshot_delete_filters() {
+    let parsed: contextunity_acdd::mcp::tools::inputs::StateInput =
+        serde_json::from_value(serde_json::json!({
+            "action": "snapshot", "delete": true, "name": "note", "older_than": "2d",
+            "snapshot_action": "list", "worktree": "adhoc"
+        }))
+        .unwrap();
     assert_eq!(parsed.delete, Some(true));
     assert_eq!(parsed.name.as_deref(), Some("note"));
     assert_eq!(parsed.older_than.as_deref(), Some("2d"));

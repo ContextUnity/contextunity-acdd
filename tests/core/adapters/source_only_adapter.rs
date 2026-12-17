@@ -78,7 +78,8 @@ fn source_only_scope_removes_bundles_without_hiding_consumer_sources() {
     let config = "roots: ['.']\nlinked_workspaces:\n  - name: library\n    path: ../library\n    roots: [src, frontend, schema, tests]\n    docs: [docs]\n";
     ws.write("app/acdd.yaml", config);
     let root = ws.path("app");
-    let server = Server::new(root.clone(), root.join(".acdd/code-map.sqlite"));
+    let server = Server::new(root.clone(), root.join(".acdd/code-map.sqlite"))
+        .with_cache_dir(root.join(".acdd/extraction-cache"));
     assert!(inventory(&server)["bundled_facts"].as_i64().unwrap() > 0);
 
     let filtered = format!("ignore: [staticfiles, grid.bundle.js]\n{config}    ignore: [static, vendor, vendors, dist, build]\n");

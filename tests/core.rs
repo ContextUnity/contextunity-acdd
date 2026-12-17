@@ -1,6 +1,86 @@
 #[path = "common/mod.rs"]
 pub mod common;
 
+#[derive(Clone, Copy)]
+pub(crate) struct LintQuery<'a> {
+    conn: &'a rusqlite::Connection,
+    page: &'a acdd_core::response::QueryOptions,
+    workspace_root: Option<&'a std::path::Path>,
+    target: Option<&'a str>,
+    categories: Option<&'a [acdd_core::lint::LintCategory]>,
+    rule_ids: Option<&'a [String]>,
+    minimum_severity: Option<acdd_core::lint::LintSeverity>,
+    architecture: Option<&'a acdd_core::lint::ArchitectureConfig>,
+}
+
+impl<'a> LintQuery<'a> {
+    pub(crate) fn new(
+        conn: &'a rusqlite::Connection,
+        workspace_root: Option<&'a std::path::Path>,
+        page: &'a acdd_core::response::QueryOptions,
+    ) -> Self {
+        Self {
+            conn,
+            page,
+            workspace_root,
+            target: None,
+            categories: None,
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+        }
+    }
+
+    pub(crate) fn target(mut self, target: Option<&'a str>) -> Self {
+        self.target = target;
+        self
+    }
+
+    pub(crate) fn categories(mut self, categories: &'a [acdd_core::lint::LintCategory]) -> Self {
+        self.categories = Some(categories);
+        self
+    }
+
+    pub(crate) fn rule_ids(mut self, rule_ids: &'a [String]) -> Self {
+        self.rule_ids = Some(rule_ids);
+        self
+    }
+
+    pub(crate) fn min_severity(mut self, minimum_severity: acdd_core::lint::LintSeverity) -> Self {
+        self.minimum_severity = Some(minimum_severity);
+        self
+    }
+
+    pub(crate) fn arch(mut self, architecture: &'a acdd_core::lint::ArchitectureConfig) -> Self {
+        self.architecture = Some(architecture);
+        self
+    }
+
+    pub(crate) fn run(self) -> anyhow::Result<serde_json::Value> {
+        self.run_with_diff(None)
+    }
+
+    pub(crate) fn run_with_diff(
+        self,
+        diff: Option<&acdd_index::db::lint::LintDiffContext>,
+    ) -> anyhow::Result<serde_json::Value> {
+        acdd_index::db::lint::run_lint_with_diff(
+            self.conn,
+            &acdd_index::db::lint::LintRequest {
+                target: self.target,
+                paths: None,
+                categories: self.categories,
+                rule_ids: self.rule_ids,
+                minimum_severity: self.minimum_severity,
+                architecture: self.architecture,
+                workspace_root: self.workspace_root,
+                page: self.page,
+            },
+            diff,
+        )
+    }
+}
+
 #[path = "core/adapters.rs"]
 mod adapters;
 #[path = "core/arch_lint.rs"]

@@ -4,80 +4,283 @@ use super::super::support::{
 use crate::common::Workspace;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
-use acdd_core::errors::ErrorCode;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::WorkspacePathPolicy;
-use acdd_core::ports::{DomainContextReq, DomainTaskScope};
-use acdd_state::context::render_claim_prompt_markdown;
+use acdd_core::ports::{CompositeDomainProvider, DomainContextReq, DomainTaskScope};
+use acdd_state::context::{render_claim_prompt_markdown, ClaimResp};
 use acdd_state::types::{
     FindingItem, FindingSeverity, RejectionFindings, RejectionKind, SubmitAction,
 };
-use acdd_state::usecases::dto::{ClaimReq, ContextReq, ExtendScopeReq, StartReq, SubmitReq};
+use acdd_state::usecases::dto::{
+    ClaimReq, ContextReq, ExtendScopeReq, ShowReq, ShowResp, StartReq, SubmitReq,
+};
 use acdd_state::usecases::{
-    StateCommand, StateCommandOutput, StateEngine, StateQuery, StateQueryEngine, StateQueryOutput,
+    StateCommand, StateCommandOutput, StateEngine, StateEngineConfig, StateQuery, StateQueryEngine,
+    StateQueryOutput,
 };
 use contextunity_acdd::state_bridge::services::build_domain_providers;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-#[test]
-fn code_review_signals_real_git_multi_round_and_budget_matrix() {
-    let ws = Workspace::new();
-    let repo = ws.root();
-    init_git_repo_on_branch(repo, "main");
-    ws.write(".gitignore", ".acdd/\n.worktrees/\n");
-    ws.write("src/a.rs", "pub fn a() -> i32 {\n    1\n}\n");
-    ws.write("src/shared.rs", "pub fn s() -> i32 {\n    0\n}\n");
-    ws.write("src/done.rs", "pub fn d() -> i32 {\n    0\n}\n");
-    ws.write("src/extended.rs", "pub fn ext() -> i32 {\n    0\n}\n");
-    ws.write(
-        "tests/existing_test.rs",
-        "#[test]\nfn check_vals() {\n    let x = 1;\n    assert_eq!(x, 1);\n    let y = 2;\n    assert_eq!(y, 2);\n    let z = 3;\n    assert_eq!(z, 3);\n}\n",
-    );
-    ws.write(
-        "tests/deleted_test.rs",
-        "#[test]\nfn gone() {\n    assert_eq!(1, 1);\n}\n",
-    );
-    fs::create_dir_all(repo.join("tests")).unwrap();
-    fs::write(repo.join("tests/test_binary.bin"), [0u8, 1, 2, 3]).unwrap();
-    ws.write(
-        "tests/таб\ttest.rs",
-        "#[test]\nfn utf8_tab() {\n    let v = 1;\n    assert_eq!(v, 1);\n    assert_eq!(v + 1, 2);\n}\n",
-    );
-    ws.write(
-        "tests/case[1].rs",
-        "#[test]\nfn bracket_case() {\n    assert_eq!(1, 1);\n}\n",
-    );
-    ws.write(
-        "tests/case1.rs",
-        "#[test]\nfn plain_case() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n",
-    );
-    for name in ["z1_test.rs", "z2_test.rs", "z3_test.rs"] {
-        ws.write(format!("tests/{name}"), "#[test]\nfn z() {}\n");
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        fs::write(
-            repo.join(OsStr::from_bytes(b"tests/raw_\xff_test.rs")),
-            "#[test]\nfn raw_byte() {\n    assert_eq!(1, 1);\n}\n",
-        )
-        .unwrap();
-        fs::write(
-            repo.join("tests/raw_\u{fffd}_test.rs"),
-            "#[test]\nfn repl_char() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n",
-        )
-        .unwrap();
-    }
-    let _ = git_cmd(repo, &["config", "diff.noprefix", "true"]);
+const LENS: &str = "code.review_signals";
+const IGNORE: &str = ".acdd/\n.worktrees/\n";
 
-    let rs_wf = |context_line: &str| {
-        format!(
-            r#"
+pub(super) fn try_claim(
+    engine: &StateEngine,
+    run: &str,
+    node: &str,
+    worker: &str,
+) -> Result<Box<ClaimResp>, AcddError> {
+    engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(run.to_owned()),
+            node: Some(node.to_owned()),
+            worker_id: WorkerId::new(worker).unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Default::default(),
+        }))
+        .map(|out| match out {
+            StateCommandOutput::Claim(resp) => resp,
+            _ => panic!("expected ClaimResp"),
+        })
+}
+
+pub(super) fn claim(engine: &StateEngine, run: &str, node: &str, worker: &str) -> Box<ClaimResp> {
+    try_claim(engine, run, node, worker).unwrap()
+}
+
+/// Passing `SubmitReq` with every optional field unset; callers override via struct update.
+pub(super) fn submit_req(run: &str, node: &str, worker: &str, action: SubmitAction) -> SubmitReq {
+    SubmitReq {
+        run: Some(run.to_owned()),
+        node: node.to_owned(),
+        action,
+        worker_id: WorkerId::new(worker).unwrap(),
+        claim_revision: None,
+        test_target: None,
+        rejection_findings: None,
+        custom_evidence: None,
+        verified_invariants: Vec::new(),
+        summary: None,
+        allow_main: false,
+        worktree: None,
+    }
+}
+
+pub(super) fn submit(
+    engine: &StateEngine,
+    req: SubmitReq,
+) -> Result<StateCommandOutput, AcddError> {
+    engine.execute(StateCommand::Submit(Box::new(req)))
+}
+
+pub(super) fn findings(
+    kind: RejectionKind,
+    severity: FindingSeverity,
+    path: &str,
+    summary: &str,
+    message: &str,
+    remediation: &str,
+) -> RejectionFindings {
+    RejectionFindings {
+        kind,
+        summary: summary.to_owned(),
+        blackboard_message_id: None,
+        items: vec![FindingItem {
+            severity,
+            path: Some(path.to_owned()),
+            message: message.to_owned(),
+            remediation: remediation.to_owned(),
+        }],
+    }
+}
+
+struct Session {
+    engine: StateEngine,
+    q: StateQueryEngine,
+    provider: Arc<CompositeDomainProvider>,
+}
+
+impl Session {
+    fn open(root: &Path, cfg: StateEngineConfig) -> Self {
+        let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+        Self {
+            engine: StateEngine::open(cfg.clone(), provider.clone()).unwrap(),
+            q: StateQueryEngine::open_read_only(cfg, provider.clone()).unwrap(),
+            provider,
+        }
+    }
+
+    fn at(root: &Path) -> Self {
+        Self::open(root, base_engine_config(root))
+    }
+
+    fn start(&self, spec: &str, name: &str, workflow: &str, worktree: bool) -> String {
+        let StateCommandOutput::Start(start) = self
+            .engine
+            .execute(StateCommand::Start(StartReq {
+                spec_path: Some(spec.to_owned()),
+                run_name: Some(RunName::new(name).unwrap()),
+                workflow: Some(format!(".acdd/workflows/{workflow}.yaml")),
+                worktree,
+                ..StartReq::default()
+            }))
+            .unwrap()
+        else {
+            panic!("expected StartResp");
+        };
+        start.run.run_id.to_string()
+    }
+
+    fn claim(&self, run: &str, node: &str, worker: &str) -> Box<ClaimResp> {
+        claim(&self.engine, run, node, worker)
+    }
+
+    fn try_claim(&self, run: &str, node: &str, worker: &str) -> Result<Box<ClaimResp>, AcddError> {
+        try_claim(&self.engine, run, node, worker)
+    }
+
+    fn pass(&self, run: &str, node: &str, worker: &str, evidence: Option<Value>) {
+        let req = SubmitReq {
+            custom_evidence: evidence,
+            ..submit_req(run, node, worker, SubmitAction::Pass)
+        };
+        submit(&self.engine, req).unwrap();
+    }
+
+    fn context(&self, run: &str, node: &str, worker: &str) -> Result<Box<ClaimResp>, AcddError> {
+        self.q
+            .query(StateQuery::Context(ContextReq {
+                run: Some(run.to_owned()),
+                node: Some(node.to_owned()),
+                worker_id: Some(WorkerId::new(worker).unwrap()),
+                detail: Some(acdd_core::response::Detail::Compact),
+            }))
+            .map(|out| match out {
+                StateQueryOutput::Context(ctx) => ctx,
+                _ => panic!("expected Context"),
+            })
+    }
+
+    fn show(&self, run: &str, node: &str) -> Result<Box<ShowResp>, AcddError> {
+        self.q
+            .query(StateQuery::Show(ShowReq {
+                run: Some(run.to_owned()),
+                node: Some(node.to_owned()),
+                ..Default::default()
+            }))
+            .map(|out| match out {
+                StateQueryOutput::Show(show) => show,
+                _ => panic!("expected Show"),
+            })
+    }
+
+    /// Runs Context then Show for `node`, asserting neither writes into `.git/objects`.
+    fn preview_without_odb_writes(
+        &self,
+        root: &Path,
+        run: &str,
+        node: &str,
+        worker: &str,
+        msg: &str,
+    ) -> (
+        Result<Box<ClaimResp>, AcddError>,
+        Result<Box<ShowResp>, AcddError>,
+    ) {
+        let before = collect_objects(root);
+        let ctx = self.context(run, node, worker);
+        let show = self.show(run, node);
+        assert_eq!(before, collect_objects(root), "{msg}");
+        (ctx, show)
+    }
+
+    /// Context, Show, and Claim of `node` must all fail closed with `ExternalGitDrift`.
+    fn assert_review_fails_external_drift(
+        &self,
+        root: &Path,
+        run: &str,
+        node: &str,
+        worker: &str,
+        msg: &str,
+    ) {
+        let (ctx, show) = self.preview_without_odb_writes(root, run, node, worker, msg);
+        let claim = self.try_claim(run, node, worker);
+        assert_eq!(ctx.unwrap_err().code, ErrorCode::ExternalGitDrift);
+        assert_eq!(show.unwrap_err().code, ErrorCode::ExternalGitDrift);
+        assert_eq!(claim.unwrap_err().code, ErrorCode::ExternalGitDrift);
+    }
+}
+
+fn collect_objects(root: &Path) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.join(".git/objects")];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(root) {
+                out.insert(rel.to_path_buf());
+            }
+        }
+    }
+    out
+}
+
+fn has_git_object(repo_root: &Path, oid: &str) -> bool {
+    acdd_core::git::git_command(repo_root, &["cat-file", "-e", oid])
+        .unwrap()
+        .status
+        .success()
+}
+
+fn blob_oid_readonly(repo_root: &Path, file: &Path) -> String {
+    git_cmd(repo_root, &["hash-object", file.to_str().unwrap()])
+}
+
+/// Ready-context (`Context`) must equal what the later `Claim` returns.
+fn assert_lens_parity(ctx: &ClaimResp, claim: &ClaimResp) {
+    assert_eq!(ctx.candidate_tree, claim.candidate_tree);
+    assert_eq!(ctx.context_lenses.get(LENS), claim.context_lenses.get(LENS));
+}
+
+fn assert_show_preview_matches(show: &ShowResp, claim: &ClaimResp) {
+    let preview = show.context_preview.as_ref().expect("show context_preview");
+    assert_eq!(
+        preview["candidate_tree"].as_str(),
+        Some(claim.candidate_tree.as_str())
+    );
+    assert_eq!(
+        preview["context_lenses"].get(LENS),
+        claim.context_lenses.get(LENS)
+    );
+}
+
+fn round_deltas(claim: &ClaimResp) -> &Value {
+    &claim.context_lenses[LENS]["round_deltas"]
+}
+
+/// One `tasks` swarm workflow: `worktrees`/`build_save` vary, `lens` toggles `code.review_signals`.
+fn rs_wf(worktrees: &str, build_save: &str, lens: bool) -> String {
+    let context_line = if lens {
+        "          context: [code.review_signals]\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"
 version: 2
 inherit: base
-git: {{ isolation: worktree, worktrees: managed }}
+git: {{ isolation: worktree, worktrees: {worktrees} }}
 agents:
   builder: {{ mode: subagent }}
   independent_reviewer: {{ mode: subagent }}
@@ -91,7 +294,7 @@ gates:
         - id: build
           agent: builder
           proof: none
-          save: snapshot
+          save: {build_save}
           pass: review
         - id: review
           agent: independent_reviewer
@@ -109,134 +312,147 @@ gates:
           proof: none
           save: commit
 "#
+    )
+}
+
+fn spec_md(id: &str, title: &str, tasks: &[(&str, &str)]) -> String {
+    let mut out = format!("---\nid: {id}\ntitle: {title}\nstatus: planned\n---\n");
+    for (task_ref, scope) in tasks {
+        out.push_str(&format!(
+            "### task: {task_ref}\n```yaml\ntask_ref: {task_ref}\nscope: [{scope}]\n```\n"
+        ));
+    }
+    out
+}
+
+/// Initializes `root` as a git repo on `main` with the shared ignore file and `files`.
+fn seed(root: &Path, files: &[(&str, &str)]) {
+    fs::create_dir_all(root).unwrap();
+    init_git_repo_on_branch(root, "main");
+    for (rel, content) in std::iter::once((".gitignore", IGNORE)).chain(files.iter().copied()) {
+        let target = root.join(rel);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, content).unwrap();
+    }
+}
+
+fn commit_all(root: &Path, msg: &str) {
+    git_cmd(root, &["add", "."]);
+    git_cmd(root, &["commit", "-m", msg]);
+}
+
+const SPEC: &str = "docs/milestones/AC-RS.md";
+
+struct Fx {
+    ws: Workspace,
+    s: Session,
+}
+
+fn rs_fixture() -> Fx {
+    let ws = Workspace::new();
+    let repo = ws.root();
+    seed(
+        repo,
+        &[
+            ("src/a.rs", "pub fn a() -> i32 {\n    1\n}\n"),
+            ("src/shared.rs", "pub fn s() -> i32 {\n    0\n}\n"),
+            ("src/done.rs", "pub fn d() -> i32 {\n    0\n}\n"),
+            ("src/extended.rs", "pub fn ext() -> i32 {\n    0\n}\n"),
+            (
+                "tests/existing_test.rs",
+                "#[test]\nfn check_vals() {\n    let x = 1;\n    assert_eq!(x, 1);\n    let y = 2;\n    assert_eq!(y, 2);\n    let z = 3;\n    assert_eq!(z, 3);\n}\n",
+            ),
+            (
+                "tests/deleted_test.rs",
+                "#[test]\nfn gone() {\n    assert_eq!(1, 1);\n}\n",
+            ),
+            (
+                "tests/таб\ttest.rs",
+                "#[test]\nfn utf8_tab() {\n    let v = 1;\n    assert_eq!(v, 1);\n    assert_eq!(v + 1, 2);\n}\n",
+            ),
+            (
+                "tests/case[1].rs",
+                "#[test]\nfn bracket_case() {\n    assert_eq!(1, 1);\n}\n",
+            ),
+            (
+                "tests/case1.rs",
+                "#[test]\nfn plain_case() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n",
+            ),
+            ("tests/z1_test.rs", "#[test]\nfn z() {}\n"),
+            ("tests/z2_test.rs", "#[test]\nfn z() {}\n"),
+            ("tests/z3_test.rs", "#[test]\nfn z() {}\n"),
+            ("tests/test_binary.bin", "\0\u{1}\u{2}\u{3}"),
+            (".acdd/workflows/review-signals.yaml", &rs_wf("managed", "snapshot", true)),
+            (".acdd/workflows/no-lens.yaml", &rs_wf("managed", "snapshot", false)),
+            (".acdd/workflows/save-none-build.yaml", &rs_wf("manual", "none", true)),
+            (".acdd/workflows/save-none-managed.yaml", &rs_wf("managed", "none", true)),
+            (
+                SPEC,
+                &spec_md(
+                    "AC-RS",
+                    "Review Signals",
+                    &[
+                        ("t3", "src/done.rs"),
+                        (
+                            "t1",
+                            "src/a.rs, src/shared.rs, src/done.rs, tests/existing_test.rs, tests/new_test.rs",
+                        ),
+                        ("t2", "src/shared.rs"),
+                    ],
+                ),
+            ),
+        ],
+    );
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(
+            repo.join(OsStr::from_bytes(b"tests/raw_\xff_test.rs")),
+            "#[test]\nfn raw_byte() {\n    assert_eq!(1, 1);\n}\n",
         )
-    };
-    ws.write(
-        ".acdd/workflows/review-signals.yaml",
-        &rs_wf("          context: [code.review_signals]\n"),
-    );
-    ws.write(".acdd/workflows/no-lens.yaml", &rs_wf(""));
-    let spec = "docs/milestones/AC-RS.md";
-    ws.write(
-        spec,
-        r#"---
-id: AC-RS
-title: Review Signals
-status: planned
----
-### task: t3
-```yaml
-task_ref: t3
-scope: [src/done.rs]
-```
-### task: t1
-```yaml
-task_ref: t1
-scope: [src/a.rs, src/shared.rs, src/done.rs, tests/existing_test.rs, tests/new_test.rs]
-```
-### task: t2
-```yaml
-task_ref: t2
-scope: [src/shared.rs]
-```
-"#,
-    );
-    let _ = git_cmd(repo, &["add", "."]);
-    let _ = git_cmd(repo, &["commit", "-m", "seed baseline"]);
+        .unwrap();
+        fs::write(
+            repo.join("tests/raw_\u{fffd}_test.rs"),
+            "#[test]\nfn repl_char() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n",
+        )
+        .unwrap();
+    }
+    git_cmd(repo, &["config", "diff.noprefix", "true"]);
+    commit_all(repo, "seed baseline");
+    let s = Session::at(repo);
+    Fx { ws, s }
+}
 
-    let cfg = base_engine_config(repo);
-    let provider = build_domain_providers(repo, &Adapter::default(), None, Vec::new()).unwrap();
-    let engine = StateEngine::open(cfg.clone(), provider.clone()).unwrap();
-
-    let claim_in = |run: &str, node: &str, worker: &str| {
-        let StateCommandOutput::Claim(resp) = engine
-            .execute(StateCommand::Claim(ClaimReq {
-                run: Some(run.to_owned()),
-                node: Some(node.to_owned()),
-                worker_id: WorkerId::new(worker).unwrap(),
-                session_fingerprint: None,
-                force: false,
-                steal_remote: false,
-                worktree: None,
-                detail: Default::default(),
-            }))
-            .unwrap()
-        else {
-            panic!("expected ClaimResp");
-        };
-        resp
-    };
-    let pass_in = |run: &str, node: &str, worker: &str, review: Option<Value>| {
-        engine
-            .execute(StateCommand::Submit(Box::new(SubmitReq {
-                run: Some(run.to_owned()),
-                node: node.to_owned(),
-                action: SubmitAction::Pass,
-                worker_id: WorkerId::new(worker).unwrap(),
-                claim_revision: None,
-                test_target: None,
-                rejection_findings: None,
-                custom_evidence: review,
-                verified_invariants: Vec::new(),
-                summary: None,
-                allow_main: false,
-                worktree: None,
-            })))
-            .unwrap();
-    };
-
-    // 1. Workflow omitting code.review_signals never injects code.review_signals.
-    let StateCommandOutput::Start(no_lens_start) = engine
-        .execute(StateCommand::Start(StartReq {
-            spec_path: Some(spec.to_owned()),
-            run_name: Some(RunName::new("no-lens").unwrap()),
-            workflow: Some(".acdd/workflows/no-lens.yaml".to_owned()),
-            ..StartReq::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected StartResp");
-    };
-    let no_lens_rid = no_lens_start.run.run_id.to_string();
-    claim_in(&no_lens_rid, "t3.build", "b0");
-    pass_in(&no_lens_rid, "t3.build", "b0", None);
-    let no_lens_rev = claim_in(&no_lens_rid, "t3.review", "r0");
+#[test]
+fn review_signals_lens_is_omitted_when_workflow_does_not_declare_it() {
+    let Fx { s, ws: _ws } = rs_fixture();
+    let rid = s.start(SPEC, "no-lens", "no-lens", false);
+    s.claim(&rid, "t3.build", "b0");
+    s.pass(&rid, "t3.build", "b0", None);
+    let rev = s.claim(&rid, "t3.review", "r0");
     assert!(
-        !no_lens_rev
-            .context_lenses
-            .contains_key("code.review_signals"),
+        !rev.context_lenses.contains_key(LENS),
         "workflow without code.review_signals must omit lens"
     );
+}
 
-    // 2. Declarative code.review_signals run: complete t3, extend t2, then run multi-round t1.
-    let StateCommandOutput::Start(start) = engine
-        .execute(StateCommand::Start(StartReq {
-            spec_path: Some(spec.to_owned()),
-            run_name: Some(RunName::new("with-lens").unwrap()),
-            workflow: Some(".acdd/workflows/review-signals.yaml".to_owned()),
-            ..StartReq::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected StartResp");
-    };
-    let rid = start.run.run_id.to_string();
-
-    let claim_node = |node: &str, worker: &str| claim_in(&rid, node, worker);
-    let pass_node = |node: &str, worker: &str, review: Option<Value>| {
-        pass_in(&rid, node, worker, review);
-    };
+#[test]
+fn review_signals_multi_round_deltas_and_provider_edge_cases() {
+    let Fx { ws, s } = rs_fixture();
+    let repo = ws.root();
+    let rid = s.start(SPEC, "with-lens", "review-signals", false);
     let review_ok = Some(pass_review_json(&["claims"], "ok"));
 
-    claim_node("t3.build", "b3");
-    pass_node("t3.build", "b3", None);
-    let r3 = claim_node("t3.review", "rev3");
-    assert!(r3.context_lenses.contains_key("code.review_signals"));
-    pass_node("t3.review", "rev3", review_ok);
-    claim_node("t3.deliver", "rev3");
-    pass_node("t3.deliver", "rev3", None);
+    s.claim(&rid, "t3.build", "b3");
+    s.pass(&rid, "t3.build", "b3", None);
+    let r3 = s.claim(&rid, "t3.review", "rev3");
+    assert!(r3.context_lenses.contains_key(LENS));
+    s.pass(&rid, "t3.review", "rev3", review_ok);
+    s.claim(&rid, "t3.deliver", "rev3");
+    s.pass(&rid, "t3.deliver", "rev3", None);
 
-    engine
+    s.engine
         .execute(StateCommand::ExtendScope(ExtendScopeReq {
             run: Some(rid.clone()),
             node: "t2".to_owned(),
@@ -246,57 +462,52 @@ scope: [src/shared.rs]
         }))
         .unwrap();
 
-    let b1 = claim_node("t1.build", "b1");
-    assert!(!b1.context_lenses.contains_key("code.review_signals"));
+    let b1 = s.claim(&rid, "t1.build", "b1");
+    assert!(!b1.context_lenses.contains_key(LENS));
     let wt = PathBuf::from(&b1.worktree);
-    let _ = git_cmd(&wt, &["config", "diff.noprefix", "true"]);
-    fs::write(
-        wt.join("src/a.rs"),
-        "pub fn a() -> i32 {\n    1\n}\npub fn a1() -> i32 {\n    2\n}\n",
-    )
-    .unwrap();
-    fs::write(
-        wt.join("src/shared.rs"),
-        "pub fn s() -> i32 {\n    0\n}\npub fn s2() -> i32 { 1 }\n",
-    )
-    .unwrap();
-    fs::write(
-        wt.join("src/done.rs"),
-        "pub fn d() -> i32 {\n    0\n}\npub fn d2() -> i32 { 1 }\n",
-    )
-    .unwrap();
-    fs::write(
-        wt.join("src/extended.rs"),
-        "pub fn ext() -> i32 {\n    0\n}\npub fn ext2() -> i32 { 1 }\n",
-    )
-    .unwrap();
-    fs::write(
-        wt.join("tests/new_test.rs"),
-        "#[test]\nfn brand_new() {\n    assert_eq!(1, 1);\n}\n",
-    )
-    .unwrap();
-    fs::write(
-        wt.join("tests/existing_test.rs"),
-        "#[test]\nfn check_vals() {\n    let x = 1;\n    let y = 2;\n    // assert_eq!(y, 2);\n    let z = 3;\n    assert!(z > 0);\n}\n",
-    )
-    .unwrap();
+    git_cmd(&wt, &["config", "diff.noprefix", "true"]);
+    for (rel, content) in [
+        (
+            "src/a.rs",
+            "pub fn a() -> i32 {\n    1\n}\npub fn a1() -> i32 {\n    2\n}\n",
+        ),
+        (
+            "src/shared.rs",
+            "pub fn s() -> i32 {\n    0\n}\npub fn s2() -> i32 { 1 }\n",
+        ),
+        (
+            "src/done.rs",
+            "pub fn d() -> i32 {\n    0\n}\npub fn d2() -> i32 { 1 }\n",
+        ),
+        (
+            "src/extended.rs",
+            "pub fn ext() -> i32 {\n    0\n}\npub fn ext2() -> i32 { 1 }\n",
+        ),
+        (
+            "tests/new_test.rs",
+            "#[test]\nfn brand_new() {\n    assert_eq!(1, 1);\n}\n",
+        ),
+        (
+            "tests/existing_test.rs",
+            "#[test]\nfn check_vals() {\n    let x = 1;\n    let y = 2;\n    // assert_eq!(y, 2);\n    let z = 3;\n    assert!(z > 0);\n}\n",
+        ),
+        (
+            "tests/таб\ttest.rs",
+            "#[test]\nfn utf8_tab() {\n    let v = 1;\n    if false {\n    assert_eq!(v, 1);\n    }\n    debug_assert_eq!(v + 1, 2);\n}\n",
+        ),
+        (
+            "tests/case[1].rs",
+            "#[test]\nfn bracket_case() {\n    let keep = 1;\n    assert_eq!(keep, 1);\n}\n",
+        ),
+        (
+            "tests/case1.rs",
+            "#[test]\nfn plain_case() {\n    assert_eq!(1, 1);\n}\n",
+        ),
+    ] {
+        fs::write(wt.join(rel), content).unwrap();
+    }
     fs::remove_file(wt.join("tests/deleted_test.rs")).unwrap();
     fs::write(wt.join("tests/test_binary.bin"), [0u8, 1, 2, 3, 4]).unwrap();
-    fs::write(
-        wt.join("tests/таб\ttest.rs"),
-        "#[test]\nfn utf8_tab() {\n    let v = 1;\n    if false {\n    assert_eq!(v, 1);\n    }\n    debug_assert_eq!(v + 1, 2);\n}\n",
-    )
-    .unwrap();
-    fs::write(
-        wt.join("tests/case[1].rs"),
-        "#[test]\nfn bracket_case() {\n    let keep = 1;\n    assert_eq!(keep, 1);\n}\n",
-    )
-    .unwrap();
-    fs::write(
-        wt.join("tests/case1.rs"),
-        "#[test]\nfn plain_case() {\n    assert_eq!(1, 1);\n}\n",
-    )
-    .unwrap();
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::ffi::OsStr;
@@ -308,33 +519,15 @@ scope: [src/shared.rs]
         )
         .unwrap();
     }
-    pass_node("t1.build", "b1", None);
+    s.pass(&rid, "t1.build", "b1", None);
 
-    let q_engine = StateQueryEngine::open_read_only(cfg, provider.clone()).unwrap();
-    let query_review_context = || {
-        let StateQueryOutput::Context(ctx) = q_engine
-            .query(StateQuery::Context(ContextReq {
-                run: Some(rid.clone()),
-                node: Some("t1.review".to_owned()),
-                worker_id: Some(WorkerId::new("rev1").unwrap()),
-                detail: Some(acdd_core::response::Detail::Compact),
-            }))
-            .unwrap()
-        else {
-            panic!("expected Context");
-        };
-        ctx
-    };
-    let ctx_ready1 = query_review_context();
+    let ctx_ready1 = s.context(&rid, "t1.review", "rev1").unwrap();
 
-    let rev1 = claim_node("t1.review", "rev1");
+    let rev1 = s.claim(&rid, "t1.review", "rev1");
     assert!(rev1.total_bytes <= 24_576, "claim must fit default budget");
-    let sig1 = &rev1.context_lenses["code.review_signals"];
+    let sig1 = &rev1.context_lenses[LENS];
     assert_eq!(ctx_ready1.candidate_tree, rev1.candidate_tree);
-    assert_eq!(
-        ctx_ready1.context_lenses.get("code.review_signals"),
-        Some(sig1)
-    );
+    assert_eq!(ctx_ready1.context_lenses.get(LENS), Some(sig1));
     assert_eq!(sig1["round_deltas"], json!([{ "round": 1, "net_loc": 5 }]));
     assert!(sig1.get("modified_existing_tests_omitted").is_none());
 
@@ -362,60 +555,36 @@ scope: [src/shared.rs]
     );
 
     let md1 = render_claim_prompt_markdown(&rev1, None);
-    assert!(md1.contains("code.review_signals"), "{md1}");
+    assert!(md1.contains(LENS), "{md1}");
     assert!(md1.contains("`src/extended.rs`"), "{md1}");
     assert!(md1.contains("`tests/case[1].rs`"), "{md1}");
 
-    let ctx1 = query_review_context();
-    assert_eq!(ctx1.context_lenses.get("code.review_signals"), Some(sig1));
+    let ctx1 = s.context(&rid, "t1.review", "rev1").unwrap();
+    assert_eq!(ctx1.context_lenses.get(LENS), Some(sig1));
 
-    let reject_req = |rev| {
-        Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.review".to_owned(),
-            action: SubmitAction::Reject,
-            worker_id: WorkerId::new("rev1").unwrap(),
-            claim_revision: Some(rev),
-            test_target: None,
-            rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::defect(),
-                summary: "fix signals".to_owned(),
-                blackboard_message_id: None,
-                items: vec![FindingItem {
-                    severity: FindingSeverity::High,
-                    path: Some("src/a.rs".to_owned()),
-                    message: "bad".to_owned(),
-                    remediation: "fix".to_owned(),
-                }],
-            }),
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })
+    let reject = |rev| SubmitReq {
+        claim_revision: Some(rev),
+        rejection_findings: Some(findings(
+            RejectionKind::defect(),
+            FindingSeverity::High,
+            "src/a.rs",
+            "fix signals",
+            "bad",
+            "fix",
+        )),
+        ..submit_req(&rid, "t1.review", "rev1", SubmitAction::Reject)
     };
-    engine
-        .execute(StateCommand::Submit(reject_req(rev1.claim_revision)))
-        .unwrap();
+    submit(&s.engine, reject(rev1.claim_revision)).unwrap();
 
     // Round 2: identical candidate_tree dedup.
-    claim_node("t1.build", "b1");
-    pass_node("t1.build", "b1", None);
-    let rev2 = claim_node("t1.review", "rev1");
-    assert_eq!(
-        rev2.context_lenses["code.review_signals"]["round_deltas"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    engine
-        .execute(StateCommand::Submit(reject_req(rev2.claim_revision)))
-        .unwrap();
+    s.claim(&rid, "t1.build", "b1");
+    s.pass(&rid, "t1.build", "b1", None);
+    let rev2 = s.claim(&rid, "t1.review", "rev1");
+    assert_eq!(round_deltas(&rev2).as_array().unwrap().len(), 1);
+    submit(&s.engine, reject(rev2.claim_revision)).unwrap();
 
     // Round 3: +3 prod LOC and >8 modified tests truncate with omission count.
-    claim_node("t1.build", "b1");
+    s.claim(&rid, "t1.build", "b1");
     fs::write(
         wt.join("src/a.rs"),
         "pub fn a() -> i32 {\n    1\n}\npub fn a1() -> i32 {\n    2\n}\npub fn a2() -> i32 {\n    3\n",
@@ -428,20 +597,17 @@ scope: [src/shared.rs]
         )
         .unwrap();
     }
-    pass_node("t1.build", "b1", None);
+    s.pass(&rid, "t1.build", "b1", None);
     fs::write(
         wt.join("src/a.rs"),
         "pub fn a() -> i32 {\n    1\n}\npub fn a1() -> i32 {\n    2\n}\npub fn a2() -> i32 {\n    3\npub fn a3() -> i32 { 4 }\n",
     )
     .unwrap();
-    let ctx_ready3 = query_review_context();
-    let rev3 = claim_node("t1.review", "rev1");
-    let sig3 = &rev3.context_lenses["code.review_signals"];
+    let ctx_ready3 = s.context(&rid, "t1.review", "rev1").unwrap();
+    let rev3 = s.claim(&rid, "t1.review", "rev1");
+    let sig3 = &rev3.context_lenses[LENS];
     assert_eq!(ctx_ready3.candidate_tree, rev3.candidate_tree);
-    assert_eq!(
-        ctx_ready3.context_lenses.get("code.review_signals"),
-        Some(sig3)
-    );
+    assert_eq!(ctx_ready3.context_lenses.get(LENS), Some(sig3));
     assert_eq!(
         sig3["round_deltas"],
         json!([
@@ -460,7 +626,7 @@ scope: [src/shared.rs]
         json!(expected_omitted)
     );
 
-    // 3. Direct CodeDomainProvider::provide_context('review_signals') edge cases.
+    // Direct CodeDomainProvider::provide_context('review_signals') edge cases.
     let base_ctx_req = DomainContextReq {
         run_id: RunId::new("rs-edge").unwrap(),
         node_cursor: "t1.review".parse::<NodeCursor>().unwrap(),
@@ -518,17 +684,16 @@ scope: [src/shared.rs]
             },
         ),
     ] {
-        let val = provider
-            .provide_context("code.review_signals", &bad_req)
-            .unwrap();
+        let val = s.provider.provide_context(LENS, &bad_req).unwrap();
         assert_eq!(val["items"], json!([]), "{label}: {val}");
         assert_eq!(val["total"], json!(0), "{label}: {val}");
         assert_eq!(val["truncated"], json!(false), "{label}: {val}");
     }
 
-    let tight = provider
+    let tight = s
+        .provider
         .provide_context(
-            "code.review_signals",
+            LENS,
             &DomainContextReq {
                 max_bytes: 220,
                 ..base_ctx_req.clone()
@@ -548,9 +713,10 @@ scope: [src/shared.rs]
         "{tight}"
     );
 
-    let exhausted = provider
+    let exhausted = s
+        .provider
         .provide_context(
-            "code.review_signals",
+            LENS,
             &DomainContextReq {
                 max_bytes: 16,
                 ..base_ctx_req
@@ -559,464 +725,160 @@ scope: [src/shared.rs]
         .unwrap();
     assert_eq!(exhausted["items"], json!([]), "{exhausted}");
     assert_eq!(exhausted["truncated"], json!(true), "{exhausted}");
+}
 
-    // 4. Ready-context parity with a valid `save: none` predecessor.
-    ws.write(
-        ".acdd/workflows/save-none-build.yaml",
-        r#"
-version: 2
-inherit: base
-git: { isolation: worktree, worktrees: manual }
-agents:
-  builder: { mode: subagent }
-  independent_reviewer: { mode: subagent }
-contours:
-  claims: { description: "ok", criteria: ["ok"] }
-gates:
-  - id: tasks
-    swarm:
-      over: spec.tasks
-      gates:
-        - id: build
-          agent: builder
-          proof: none
-          save: none
-          pass: review
-        - id: review
-          agent: independent_reviewer
-          proof: review
-          contours: [claims]
-          context: [code.review_signals]
-          independent_from: [build]
-          need: [build]
-          save:
-            readonly: { immutable: true }
-          pass: deliver
-          fail: build
-        - id: deliver
-          agent: independent_reviewer
-          need: [build, review]
-          proof: none
-          save: commit
-"#,
-    );
-    let StateCommandOutput::Start(sn_start) = engine
-        .execute(StateCommand::Start(StartReq {
-            spec_path: Some(spec.to_owned()),
-            run_name: Some(RunName::new("save-none-pred").unwrap()),
-            workflow: Some(".acdd/workflows/save-none-build.yaml".to_owned()),
-            ..StartReq::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected StartResp");
-    };
-    let collect_objects = |root: &std::path::Path| -> std::collections::BTreeSet<PathBuf> {
-        let mut out = std::collections::BTreeSet::new();
-        let mut stack = vec![root.join(".git/objects")];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if let Ok(rel) = p.strip_prefix(root) {
-                    out.insert(rel.to_path_buf());
-                }
-            }
-        }
-        out
-    };
-    let has_git_object = |repo_root: &std::path::Path, oid: &str| -> bool {
-        std::process::Command::new("git")
-            .current_dir(repo_root)
-            .args(["cat-file", "-e", oid])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    };
-    let blob_oid_readonly = |repo_root: &std::path::Path, file: &std::path::Path| -> String {
-        let bytes = fs::read(file).unwrap();
-        let out = std::process::Command::new("git")
-            .current_dir(repo_root)
-            .args(["hash-object", "--stdin"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                child.stdin.take().unwrap().write_all(&bytes)?;
-                child.wait_with_output()
-            })
-            .unwrap();
-        assert!(out.status.success());
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    };
-
-    let sn_rid = sn_start.run.run_id.to_string();
-    claim_in(&sn_rid, "t1.build", "b_sn");
+#[test]
+fn review_signals_ready_context_parity_with_save_none_predecessor() {
+    let Fx { ws, s } = rs_fixture();
+    let repo = ws.root();
+    let rid = s.start(SPEC, "save-none-pred", "save-none-build", false);
+    s.claim(&rid, "t1.build", "b_sn");
     ws.write(
         "src/a.rs",
         "pub fn a() -> i32 {\n    1\n}\npub fn a_sn() -> i32 { 2 }\n",
     );
-    pass_in(&sn_rid, "t1.build", "b_sn", None);
-    let sn_unstaged_blob = blob_oid_readonly(repo, &repo.join("src/a.rs"));
-    let objs_before_sn = collect_objects(repo);
+    s.pass(&rid, "t1.build", "b_sn", None);
+    let unstaged_blob = blob_oid_readonly(repo, &repo.join("src/a.rs"));
+    let objs_before = collect_objects(repo);
     assert!(
-        !has_git_object(repo, &sn_unstaged_blob),
+        !has_git_object(repo, &unstaged_blob),
         "unstaged blob must not exist in .git/objects before Context"
     );
-    let StateQueryOutput::Context(sn_ctx_ready) = q_engine
-        .query(StateQuery::Context(ContextReq {
-            run: Some(sn_rid.clone()),
-            node: Some("t1.review".to_owned()),
-            worker_id: Some(WorkerId::new("rev_sn").unwrap()),
-            detail: Some(acdd_core::response::Detail::Compact),
-        }))
-        .unwrap()
-    else {
-        panic!("expected Context");
-    };
-    let objs_after_sn = collect_objects(repo);
+    let ctx_ready = s.context(&rid, "t1.review", "rev_sn").unwrap();
     assert_eq!(
-        objs_before_sn, objs_after_sn,
+        objs_before,
+        collect_objects(repo),
         "StateQuery::Context must not write any files into .git/objects"
     );
     assert!(
-        !has_git_object(repo, &sn_unstaged_blob),
+        !has_git_object(repo, &unstaged_blob),
         "StateQuery::Context must keep unstaged blob absent from .git/objects"
     );
-    let sn_rev = claim_in(&sn_rid, "t1.review", "rev_sn");
+    let rev = s.claim(&rid, "t1.review", "rev_sn");
     assert!(
-        !sn_ctx_ready
-            .candidate_tree
-            .as_str()
-            .bytes()
-            .all(|b| b == b'0'),
+        !ctx_ready.candidate_tree.as_str().bytes().all(|b| b == b'0'),
         "ready context after save:none predecessor must resolve nonzero live tree"
     );
-    assert_eq!(sn_ctx_ready.candidate_tree, sn_rev.candidate_tree);
-    assert_eq!(
-        sn_ctx_ready.context_lenses.get("code.review_signals"),
-        sn_rev.context_lenses.get("code.review_signals")
-    );
-    assert_eq!(
-        sn_rev.context_lenses["code.review_signals"]["round_deltas"],
-        json!([{ "round": 1, "net_loc": 1 }])
-    );
+    assert_lens_parity(&ctx_ready, &rev);
+    assert_eq!(round_deltas(&rev), &json!([{ "round": 1, "net_loc": 1 }]));
+}
 
-    // 5. Managed task worktrees + `save: none` predecessor.
-    let save_none_managed_wf = r#"
-version: 2
-inherit: base
-git: { isolation: worktree, worktrees: managed }
-agents:
-  builder: { mode: subagent }
-  independent_reviewer: { mode: subagent }
-contours:
-  claims: { description: "ok", criteria: ["ok"] }
-gates:
-  - id: tasks
-    swarm:
-      over: spec.tasks
-      gates:
-        - id: build
-          agent: builder
-          proof: none
-          save: none
-          pass: review
-        - id: review
-          agent: independent_reviewer
-          proof: review
-          contours: [claims]
-          context: [code.review_signals]
-          independent_from: [build]
-          need: [build]
-          save:
-            readonly: { immutable: true }
-          pass: deliver
-          fail: build
-        - id: deliver
-          agent: independent_reviewer
-          need: [build, review]
-          proof: none
-          save: commit
-"#;
-    ws.write(
-        ".acdd/workflows/save-none-managed.yaml",
-        save_none_managed_wf,
-    );
-    let StateCommandOutput::Start(mg_start) = engine
-        .execute(StateCommand::Start(StartReq {
-            spec_path: Some(spec.to_owned()),
-            run_name: Some(RunName::new("save-none-managed").unwrap()),
-            workflow: Some(".acdd/workflows/save-none-managed.yaml".to_owned()),
-            worktree: true,
-            ..StartReq::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected StartResp");
-    };
-    let mg_rid = mg_start.run.run_id.to_string();
-    let mg_build = claim_in(&mg_rid, "t1.build", "b_mg");
-    let mg_run_wt = PathBuf::from(&mg_build.worktree);
-    let _ = git_cmd(&mg_run_wt, &["config", "diff.noprefix", "true"]);
+#[test]
+fn review_signals_managed_save_none_ready_context_parity() {
+    let Fx { ws, s } = rs_fixture();
+    let repo = ws.root();
+    let rid = s.start(SPEC, "save-none-managed", "save-none-managed", true);
+    let build = s.claim(&rid, "t1.build", "b_mg");
+    let run_wt = PathBuf::from(&build.worktree);
+    git_cmd(&run_wt, &["config", "diff.noprefix", "true"]);
     fs::write(
-        mg_run_wt.join("src/a.rs"),
+        run_wt.join("src/a.rs"),
         "pub fn a() -> i32 {\n    1\n}\npub fn a_committed() -> i32 { 2 }\n",
     )
     .unwrap();
-    git_cmd(&mg_run_wt, &["add", "src/a.rs"]);
-    git_cmd(&mg_run_wt, &["commit", "-m", "scoped commit"]);
+    git_cmd(&run_wt, &["add", "src/a.rs"]);
+    git_cmd(&run_wt, &["commit", "-m", "scoped commit"]);
     fs::write(
-        mg_run_wt.join("src/a.rs"),
+        run_wt.join("src/a.rs"),
         "pub fn a() -> i32 {\n    1\n}\npub fn a_committed() -> i32 { 2 }\npub fn a_unstaged() -> i32 { 3 }\n",
     )
     .unwrap();
-    pass_in(&mg_rid, "t1.build", "b_mg", None);
+    s.pass(&rid, "t1.build", "b_mg", None);
 
-    let mg_unstaged_blob = blob_oid_readonly(repo, &mg_run_wt.join("src/a.rs"));
-    let objs_before_mg = collect_objects(repo);
+    let unstaged_blob = blob_oid_readonly(repo, &run_wt.join("src/a.rs"));
     assert!(
-        !has_git_object(repo, &mg_unstaged_blob),
+        !has_git_object(repo, &unstaged_blob),
         "unstaged blob must be absent from .git/objects before managed ready Context"
     );
-    let StateQueryOutput::Context(mg_ctx_ready) = q_engine
-        .query(StateQuery::Context(ContextReq {
-            run: Some(mg_rid.clone()),
-            node: Some("t1.review".to_owned()),
-            worker_id: Some(WorkerId::new("rev_mg").unwrap()),
-            detail: Some(acdd_core::response::Detail::Compact),
-        }))
-        .unwrap()
-    else {
-        panic!("expected Context");
-    };
-    let _ = q_engine
-        .query(StateQuery::Show(acdd_state::usecases::dto::ShowReq {
-            run: Some(mg_rid.clone()),
-            node: Some("t1.review".to_owned()),
-            ..Default::default()
-        }))
-        .unwrap();
-    let objs_after_mg = collect_objects(repo);
-    assert_eq!(
-        objs_before_mg, objs_after_mg,
-        "StateQuery::Context/Show must not write any files into .git/objects"
+    let (ctx_ready, _show) = s.preview_without_odb_writes(
+        repo,
+        &rid,
+        "t1.review",
+        "rev_mg",
+        "StateQuery::Context/Show must not write any files into .git/objects",
     );
     assert!(
-        !has_git_object(repo, &mg_unstaged_blob),
+        !has_git_object(repo, &unstaged_blob),
         "managed ready Context/Show must keep unstaged blob absent from .git/objects"
     );
-    let mg_rev = claim_in(&mg_rid, "t1.review", "rev_mg");
-    assert_eq!(mg_ctx_ready.candidate_tree, mg_rev.candidate_tree);
-    assert_eq!(
-        mg_ctx_ready.context_lenses.get("code.review_signals"),
-        mg_rev.context_lenses.get("code.review_signals")
-    );
-    assert_eq!(
-        mg_rev.context_lenses["code.review_signals"]["round_deltas"],
-        json!([{ "round": 1, "net_loc": 0 }])
-    );
+    let rev = s.claim(&rid, "t1.review", "rev_mg");
+    assert_lens_parity(&ctx_ready.unwrap(), &rev);
+    assert_eq!(round_deltas(&rev), &json!([{ "round": 1, "net_loc": 0 }]));
+}
 
-    // 6. Tracked relative symlink parity (Context/Show/Claim) and staged gitlink shared ExternalGitDrift.
-    let ws_sym = Workspace::new();
-    let sym_repo = ws_sym.root();
-    init_git_repo_on_branch(sym_repo, "main");
-    ws_sym.write(".gitignore", ".acdd/\n.worktrees/\n");
-    ws_sym.write("src/a.rs", "pub fn a() -> i32 { 1 }\n");
-    ws_sym.write("src/b.rs", "pub fn b() -> i32 { 2 }\n");
+/// Managed-worktree repo with two tasks: `t1` rewrites `src/a.rs` / `src/link.rs`, `t2` stages a gitlink.
+fn sym_fixture() -> (Workspace, Session) {
+    let ws = Workspace::new();
+    let root = ws.root();
+    seed(
+        root,
+        &[
+            ("src/a.rs", "pub fn a() -> i32 { 1 }\n"),
+            ("src/b.rs", "pub fn b() -> i32 { 2 }\n"),
+            (
+                ".acdd/workflows/sym.yaml",
+                &rs_wf("managed", "snapshot", true),
+            ),
+            (
+                "docs/milestones/AC-SYM.md",
+                &spec_md(
+                    "AC-SYM",
+                    "Symlink And Gitlink Parity",
+                    &[
+                        ("t1", "src/a.rs, src/b.rs, src/link.rs"),
+                        ("t2", "src/a.rs, src/submod"),
+                    ],
+                ),
+            ),
+        ],
+    );
     #[cfg(unix)]
-    std::os::unix::fs::symlink("a.rs", sym_repo.join("src/link.rs")).unwrap();
-    ws_sym.write(
-        ".acdd/workflows/sym.yaml",
-        r#"
-version: 2
-inherit: base
-git: { isolation: worktree, worktrees: managed }
-agents:
-  builder: { mode: subagent }
-  independent_reviewer: { mode: subagent }
-contours:
-  claims: { description: "ok", criteria: ["ok"] }
-gates:
-  - id: tasks
-    swarm:
-      over: spec.tasks
-      gates:
-        - id: build
-          agent: builder
-          proof: none
-          save: snapshot
-          pass: review
-        - id: review
-          agent: independent_reviewer
-          proof: review
-          contours: [claims]
-          context: [code.review_signals]
-          independent_from: [build]
-          need: [build]
-          save:
-            readonly: { immutable: true }
-          pass: deliver
-          fail: build
-        - id: deliver
-          agent: independent_reviewer
-          need: [build, review]
-          proof: none
-          save: commit
-"#,
+    std::os::unix::fs::symlink("a.rs", root.join("src/link.rs")).unwrap();
+    commit_all(root, "seed sym baseline");
+    let s = Session::at(root);
+    (ws, s)
+}
+
+fn sym_start(s: &Session) -> String {
+    s.start("docs/milestones/AC-SYM.md", "sym-parity", "sym", true)
+}
+
+#[cfg(unix)]
+#[test]
+fn review_signals_symlink_context_show_claim_parity() {
+    let (ws, s) = sym_fixture();
+    let rid = sym_start(&s);
+    let t1_b = s.claim(&rid, "t1.build", "b_sym");
+    let t1_wt = PathBuf::from(&t1_b.worktree);
+    s.pass(&rid, "t1.build", "b_sym", None);
+
+    fs::remove_file(t1_wt.join("src/link.rs")).unwrap();
+    std::os::unix::fs::symlink("b.rs", t1_wt.join("src/link.rs")).unwrap();
+
+    let (ctx_sym, show_sym) = s.preview_without_odb_writes(
+        ws.root(),
+        &rid,
+        "t1.review",
+        "rev_sym",
+        "symlink Context/Show preview must not write to .git/objects",
     );
-    let sym_spec = "docs/milestones/AC-SYM.md";
-    ws_sym.write(
-        sym_spec,
-        r#"---
-id: AC-SYM
-title: Symlink And Gitlink Parity
-status: planned
----
-### task: t1
-```yaml
-task_ref: t1
-scope: [src/a.rs, src/b.rs, src/link.rs]
-```
-### task: t2
-```yaml
-task_ref: t2
-scope: [src/a.rs, src/submod]
-```
-"#,
+    let claim_sym = s.claim(&rid, "t1.review", "rev_sym");
+    assert_lens_parity(&ctx_sym.unwrap(), &claim_sym);
+    assert_show_preview_matches(&show_sym.unwrap(), &claim_sym);
+    assert_eq!(
+        round_deltas(&claim_sym),
+        &json!([{ "round": 1, "net_loc": 0 }])
     );
-    let _ = git_cmd(sym_repo, &["add", "."]);
-    let _ = git_cmd(sym_repo, &["commit", "-m", "seed sym baseline"]);
-    let sym_head = git_cmd(sym_repo, &["rev-parse", "HEAD"]);
+}
 
-    let sym_cfg = base_engine_config(sym_repo);
-    let sym_provider =
-        build_domain_providers(sym_repo, &Adapter::default(), None, Vec::new()).unwrap();
-    let sym_engine = StateEngine::open(sym_cfg.clone(), sym_provider.clone()).unwrap();
-    let sym_q_engine = StateQueryEngine::open_read_only(sym_cfg, sym_provider).unwrap();
-
-    let StateCommandOutput::Start(sym_start) = sym_engine
-        .execute(StateCommand::Start(StartReq {
-            spec_path: Some(sym_spec.to_owned()),
-            run_name: Some(RunName::new("sym-parity").unwrap()),
-            workflow: Some(".acdd/workflows/sym.yaml".to_owned()),
-            worktree: true,
-            ..StartReq::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected StartResp");
-    };
-    let sym_rid = sym_start.run.run_id.to_string();
-
-    let sym_claim = |node: &str, worker: &str| {
-        sym_engine.execute(StateCommand::Claim(ClaimReq {
-            run: Some(sym_rid.clone()),
-            node: Some(node.to_owned()),
-            worker_id: WorkerId::new(worker).unwrap(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-    };
-    let sym_pass_build = |node: &str, worker: &str| {
-        sym_engine
-            .execute(StateCommand::Submit(Box::new(SubmitReq {
-                run: Some(sym_rid.clone()),
-                node: node.to_owned(),
-                action: SubmitAction::Pass,
-                worker_id: WorkerId::new(worker).unwrap(),
-                claim_revision: None,
-                test_target: None,
-                rejection_findings: None,
-                custom_evidence: None,
-                verified_invariants: Vec::new(),
-                summary: None,
-                allow_main: false,
-                worktree: None,
-            })))
-            .unwrap();
-    };
-
-    #[cfg(unix)]
-    {
-        let StateCommandOutput::Claim(t1_b) = sym_claim("t1.build", "b_sym").unwrap() else {
-            panic!("expected ClaimResp");
-        };
-        let t1_wt = PathBuf::from(&t1_b.worktree);
-        sym_pass_build("t1.build", "b_sym");
-
-        fs::remove_file(t1_wt.join("src/link.rs")).unwrap();
-        std::os::unix::fs::symlink("b.rs", t1_wt.join("src/link.rs")).unwrap();
-
-        let objs_before_sym = collect_objects(sym_repo);
-        let StateQueryOutput::Context(ctx_sym) = sym_q_engine
-            .query(StateQuery::Context(ContextReq {
-                run: Some(sym_rid.clone()),
-                node: Some("t1.review".to_owned()),
-                worker_id: Some(WorkerId::new("rev_sym").unwrap()),
-                detail: Some(acdd_core::response::Detail::Compact),
-            }))
-            .unwrap()
-        else {
-            panic!("expected Context");
-        };
-        let StateQueryOutput::Show(show_sym) = sym_q_engine
-            .query(StateQuery::Show(acdd_state::usecases::dto::ShowReq {
-                run: Some(sym_rid.clone()),
-                node: Some("t1.review".to_owned()),
-                ..Default::default()
-            }))
-            .unwrap()
-        else {
-            panic!("expected Show");
-        };
-        let objs_after_sym = collect_objects(sym_repo);
-        assert_eq!(
-            objs_before_sym, objs_after_sym,
-            "symlink Context/Show preview must not write to .git/objects"
-        );
-
-        let StateCommandOutput::Claim(claim_sym) = sym_claim("t1.review", "rev_sym").unwrap()
-        else {
-            panic!("expected ClaimResp");
-        };
-        assert_eq!(ctx_sym.candidate_tree, claim_sym.candidate_tree);
-        assert_eq!(
-            ctx_sym.context_lenses.get("code.review_signals"),
-            claim_sym.context_lenses.get("code.review_signals")
-        );
-        let show_preview = show_sym
-            .context_preview
-            .as_ref()
-            .expect("show context_preview");
-        assert_eq!(
-            show_preview["candidate_tree"].as_str(),
-            Some(claim_sym.candidate_tree.as_str())
-        );
-        assert_eq!(
-            show_preview["context_lenses"].get("code.review_signals"),
-            claim_sym.context_lenses.get("code.review_signals")
-        );
-        assert_eq!(
-            claim_sym.context_lenses["code.review_signals"]["round_deltas"],
-            json!([{ "round": 1, "net_loc": 0 }])
-        );
-    }
-
-    let StateCommandOutput::Claim(t2_b) = sym_claim("t2.build", "b_gitlink").unwrap() else {
-        panic!("expected ClaimResp");
-    };
+#[test]
+fn review_signals_staged_gitlink_fails_closed_with_external_git_drift() {
+    let (ws, s) = sym_fixture();
+    let sym_head = git_cmd(ws.root(), &["rev-parse", "HEAD"]);
+    let rid = sym_start(&s);
+    let t2_b = s.claim(&rid, "t2.build", "b_gitlink");
     let t2_wt = PathBuf::from(&t2_b.worktree);
-    sym_pass_build("t2.build", "b_gitlink");
+    s.pass(&rid, "t2.build", "b_gitlink", None);
     git_cmd(
         &t2_wt,
         &[
@@ -1026,250 +888,95 @@ scope: [src/a.rs, src/submod]
             &format!("160000,{sym_head},src/submod"),
         ],
     );
-
-    let objs_before_gl = collect_objects(sym_repo);
-    let ctx_gl_err = sym_q_engine
-        .query(StateQuery::Context(ContextReq {
-            run: Some(sym_rid.clone()),
-            node: Some("t2.review".to_owned()),
-            worker_id: Some(WorkerId::new("rev_gl").unwrap()),
-            detail: Some(acdd_core::response::Detail::Compact),
-        }))
-        .unwrap_err();
-    let show_gl_err = sym_q_engine
-        .query(StateQuery::Show(acdd_state::usecases::dto::ShowReq {
-            run: Some(sym_rid.clone()),
-            node: Some("t2.review".to_owned()),
-            ..Default::default()
-        }))
-        .unwrap_err();
-    let objs_after_gl = collect_objects(sym_repo);
-    assert_eq!(
-        objs_before_gl, objs_after_gl,
-        "gitlink failure in Context/Show must not write to .git/objects"
+    s.assert_review_fails_external_drift(
+        ws.root(),
+        &rid,
+        "t2.review",
+        "rev_gl",
+        "gitlink failure in Context/Show must not write to .git/objects",
     );
-    let claim_gl_err = sym_claim("t2.review", "rev_gl").unwrap_err();
-    assert_eq!(ctx_gl_err.code, ErrorCode::ExternalGitDrift);
-    assert_eq!(show_gl_err.code, ErrorCode::ExternalGitDrift);
-    assert_eq!(claim_gl_err.code, ErrorCode::ExternalGitDrift);
+}
 
-    // 7. Pending managed save:none parity: colon in repo path, occupied planned worktree, oversized file.
+#[test]
+fn review_signals_pending_managed_parity_colon_path_occupied_worktree_and_oversized_file() {
     let ws_p = Workspace::new();
-    let p_dir_name = if cfg!(unix) {
+    let dir_name = if cfg!(unix) {
         "ac012:review-probe"
     } else {
         "ac012-review-probe"
     };
-    let p_repo = ws_p.root().join(p_dir_name);
-    fs::create_dir_all(p_repo.join("src")).unwrap();
-    fs::create_dir_all(p_repo.join(".acdd/workflows")).unwrap();
-    fs::create_dir_all(p_repo.join("docs/milestones")).unwrap();
-    init_git_repo_on_branch(&p_repo, "main");
-    fs::write(p_repo.join(".gitignore"), ".acdd/\n.worktrees/\n").unwrap();
-    fs::write(p_repo.join("src/a.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
-    fs::write(
-        p_repo.join(".acdd/workflows/save-none-managed.yaml"),
-        save_none_managed_wf,
-    )
-    .unwrap();
-    let p_spec = "docs/milestones/AC-P1035.md";
-    fs::write(
-        p_repo.join(p_spec),
-        r#"---
-id: AC-P1035
-title: Pending Managed Parity Matrix
-status: planned
----
-### task: t1
-```yaml
-task_ref: t1
-scope: [src/a.rs]
-```
-### task: t2
-```yaml
-task_ref: t2
-scope: [src/a.rs]
-```
-### task: t3
-```yaml
-task_ref: t3
-scope: [src/blocked.rs]
-```
-"#,
-    )
-    .unwrap();
-    let _ = git_cmd(&p_repo, &["add", "."]);
-    let _ = git_cmd(&p_repo, &["commit", "-m", "seed p1035 baseline"]);
-
-    let mut p_cfg = base_engine_config(&p_repo);
-    p_cfg.max_snapshot_file_bytes = Some(4096);
-    let p_provider =
-        build_domain_providers(&p_repo, &Adapter::default(), None, Vec::new()).unwrap();
-    let p_engine = StateEngine::open(p_cfg.clone(), p_provider.clone()).unwrap();
-    let p_q_engine = StateQueryEngine::open_read_only(p_cfg, p_provider).unwrap();
-    let StateCommandOutput::Start(p_start) = p_engine
-        .execute(StateCommand::Start(StartReq {
-            spec_path: Some(p_spec.to_owned()),
-            run_name: Some(RunName::new("p1035").unwrap()),
-            workflow: Some(".acdd/workflows/save-none-managed.yaml".to_owned()),
-            worktree: true,
-            ..StartReq::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected StartResp");
-    };
-    let p_rid = p_start.run.run_id.to_string();
-    let p_claim = |node: &str, worker: &str| {
-        p_engine.execute(StateCommand::Claim(ClaimReq {
-            run: Some(p_rid.clone()),
-            node: Some(node.to_owned()),
-            worker_id: WorkerId::new(worker).unwrap(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-    };
-    let p_pass = |node: &str, worker: &str| {
-        p_engine
-            .execute(StateCommand::Submit(Box::new(SubmitReq {
-                run: Some(p_rid.clone()),
-                node: node.to_owned(),
-                action: SubmitAction::Pass,
-                worker_id: WorkerId::new(worker).unwrap(),
-                claim_revision: None,
-                test_target: None,
-                rejection_findings: None,
-                custom_evidence: None,
-                verified_invariants: Vec::new(),
-                summary: None,
-                allow_main: false,
-                worktree: None,
-            })))
-            .unwrap();
-    };
-
-    // 7a. Colon in repo path preserves Context/Show/Claim parity and zero ODB writes.
-    let StateCommandOutput::Claim(p_t1_b) = p_claim("t1.build", "b_p1").unwrap() else {
-        panic!("expected ClaimResp");
-    };
-    let p_run_wt = PathBuf::from(&p_t1_b.worktree);
-    fs::write(p_run_wt.join("src/a.rs"), "pub fn a() -> i32 { 42 }\n").unwrap();
-    git_cmd(&p_run_wt, &["add", "src/a.rs"]);
-    git_cmd(&p_run_wt, &["commit", "-m", "update a in colon repo"]);
-    p_pass("t1.build", "b_p1");
-
-    let objs_before_p1 = collect_objects(&p_repo);
-    let StateQueryOutput::Context(ctx_p1) = p_q_engine
-        .query(StateQuery::Context(ContextReq {
-            run: Some(p_rid.clone()),
-            node: Some("t1.review".to_owned()),
-            worker_id: Some(WorkerId::new("rev_p1").unwrap()),
-            detail: Some(acdd_core::response::Detail::Compact),
-        }))
-        .unwrap()
-    else {
-        panic!("expected Context");
-    };
-    let StateQueryOutput::Show(show_p1) = p_q_engine
-        .query(StateQuery::Show(acdd_state::usecases::dto::ShowReq {
-            run: Some(p_rid.clone()),
-            node: Some("t1.review".to_owned()),
-            ..Default::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected Show");
-    };
-    let objs_after_p1 = collect_objects(&p_repo);
-    assert_eq!(
-        objs_before_p1, objs_after_p1,
-        "colon-path Context/Show preview must not write to .git/objects"
+    let repo = ws_p.root().join(dir_name);
+    let spec = "docs/milestones/AC-P1035.md";
+    seed(
+        &repo,
+        &[
+            ("src/a.rs", "pub fn a() -> i32 { 1 }\n"),
+            (
+                ".acdd/workflows/save-none-managed.yaml",
+                &rs_wf("managed", "none", true),
+            ),
+            (
+                spec,
+                &spec_md(
+                    "AC-P1035",
+                    "Pending Managed Parity Matrix",
+                    &[
+                        ("t1", "src/a.rs"),
+                        ("t2", "src/a.rs"),
+                        ("t3", "src/blocked.rs"),
+                    ],
+                ),
+            ),
+        ],
     );
-    let StateCommandOutput::Claim(claim_p1) = p_claim("t1.review", "rev_p1").unwrap() else {
-        panic!("expected ClaimResp");
-    };
-    assert_eq!(ctx_p1.candidate_tree, claim_p1.candidate_tree);
-    assert_eq!(
-        ctx_p1.context_lenses.get("code.review_signals"),
-        claim_p1.context_lenses.get("code.review_signals")
+    commit_all(&repo, "seed p1035 baseline");
+
+    let mut cfg = base_engine_config(&repo);
+    cfg.max_snapshot_file_bytes = Some(4096);
+    let s = Session::open(&repo, cfg);
+    let rid = s.start(spec, "p1035", "save-none-managed", true);
+
+    // Colon in repo path preserves Context/Show/Claim parity and zero ODB writes.
+    let t1_b = s.claim(&rid, "t1.build", "b_p1");
+    let run_wt = PathBuf::from(&t1_b.worktree);
+    fs::write(run_wt.join("src/a.rs"), "pub fn a() -> i32 { 42 }\n").unwrap();
+    git_cmd(&run_wt, &["add", "src/a.rs"]);
+    git_cmd(&run_wt, &["commit", "-m", "update a in colon repo"]);
+    s.pass(&rid, "t1.build", "b_p1", None);
+    let (ctx_p1, show_p1) = s.preview_without_odb_writes(
+        &repo,
+        &rid,
+        "t1.review",
+        "rev_p1",
+        "colon-path Context/Show preview must not write to .git/objects",
     );
-    let show_p1_preview = show_p1
-        .context_preview
-        .as_ref()
-        .expect("show p1 context_preview");
-    assert_eq!(
-        show_p1_preview["candidate_tree"].as_str(),
-        Some(claim_p1.candidate_tree.as_str())
-    );
-    assert_eq!(
-        show_p1_preview["context_lenses"].get("code.review_signals"),
-        claim_p1.context_lenses.get("code.review_signals")
+    let claim_p1 = s.claim(&rid, "t1.review", "rev_p1");
+    assert_lens_parity(&ctx_p1.unwrap(), &claim_p1);
+    assert_show_preview_matches(&show_p1.unwrap(), &claim_p1);
+
+    // Occupied planned managed worktree path fails with ExternalGitDrift across Context/Show/Claim.
+    s.claim(&rid, "t2.build", "b_p2");
+    s.pass(&rid, "t2.build", "b_p2", None);
+    fs::create_dir_all(repo.join(".worktrees").join("p1035-t2")).unwrap();
+    s.assert_review_fails_external_drift(
+        &repo,
+        &rid,
+        "t2.review",
+        "rev_p2",
+        "occupied-worktree Context/Show failure must not write to .git/objects",
     );
 
-    // 7b. Occupied planned managed worktree path fails with ExternalGitDrift across Context/Show/Claim.
-    let _ = p_claim("t2.build", "b_p2").unwrap();
-    p_pass("t2.build", "b_p2");
-    let occupied_wt = p_repo.join(".worktrees").join("p1035-t2");
-    fs::create_dir_all(&occupied_wt).unwrap();
-    let objs_before_p2 = collect_objects(&p_repo);
-    let ctx_p2_err = p_q_engine
-        .query(StateQuery::Context(ContextReq {
-            run: Some(p_rid.clone()),
-            node: Some("t2.review".to_owned()),
-            worker_id: Some(WorkerId::new("rev_p2").unwrap()),
-            detail: Some(acdd_core::response::Detail::Compact),
-        }))
-        .unwrap_err();
-    let show_p2_err = p_q_engine
-        .query(StateQuery::Show(acdd_state::usecases::dto::ShowReq {
-            run: Some(p_rid.clone()),
-            node: Some("t2.review".to_owned()),
-            ..Default::default()
-        }))
-        .unwrap_err();
-    let objs_after_p2 = collect_objects(&p_repo);
-    assert_eq!(
-        objs_before_p2, objs_after_p2,
-        "occupied-worktree Context/Show failure must not write to .git/objects"
+    // Committed oversized file in pending_base fails with ExternalGitDrift across Context/Show/Claim.
+    s.claim(&rid, "t3.build", "b_p3");
+    fs::write(run_wt.join("src/blocked.rs"), "a".repeat(5001)).unwrap();
+    git_cmd(&run_wt, &["add", "src/blocked.rs"]);
+    git_cmd(&run_wt, &["commit", "-m", "commit oversized file"]);
+    s.pass(&rid, "t3.build", "b_p3", None);
+    s.assert_review_fails_external_drift(
+        &repo,
+        &rid,
+        "t3.review",
+        "rev_p3",
+        "oversized pending_base Context/Show failure must not write to .git/objects",
     );
-    let claim_p2_err = p_claim("t2.review", "rev_p2").unwrap_err();
-    assert_eq!(ctx_p2_err.code, ErrorCode::ExternalGitDrift);
-    assert_eq!(show_p2_err.code, ErrorCode::ExternalGitDrift);
-    assert_eq!(claim_p2_err.code, ErrorCode::ExternalGitDrift);
-
-    // 7c. Committed oversized file in pending_base fails with ExternalGitDrift across Context/Show/Claim.
-    let _ = p_claim("t3.build", "b_p3").unwrap();
-    fs::write(p_run_wt.join("src/blocked.rs"), "a".repeat(5001)).unwrap();
-    git_cmd(&p_run_wt, &["add", "src/blocked.rs"]);
-    git_cmd(&p_run_wt, &["commit", "-m", "commit oversized file"]);
-    p_pass("t3.build", "b_p3");
-
-    let objs_before_p3 = collect_objects(&p_repo);
-    let ctx_p3_err = p_q_engine
-        .query(StateQuery::Context(ContextReq {
-            run: Some(p_rid.clone()),
-            node: Some("t3.review".to_owned()),
-            worker_id: Some(WorkerId::new("rev_p3").unwrap()),
-            detail: Some(acdd_core::response::Detail::Compact),
-        }))
-        .unwrap_err();
-    let show_p3_err = p_q_engine
-        .query(StateQuery::Show(acdd_state::usecases::dto::ShowReq {
-            run: Some(p_rid.clone()),
-            node: Some("t3.review".to_owned()),
-            ..Default::default()
-        }))
-        .unwrap_err();
-    let objs_after_p3 = collect_objects(&p_repo);
-    assert_eq!(
-        objs_before_p3, objs_after_p3,
-        "oversized pending_base Context/Show failure must not write to .git/objects"
-    );
-    let claim_p3_err = p_claim("t3.review", "rev_p3").unwrap_err();
-    assert_eq!(ctx_p3_err.code, ErrorCode::ExternalGitDrift);
-    assert_eq!(show_p3_err.code, ErrorCode::ExternalGitDrift);
-    assert_eq!(claim_p3_err.code, ErrorCode::ExternalGitDrift);
 }

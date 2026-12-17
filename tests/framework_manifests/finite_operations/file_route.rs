@@ -1,10 +1,10 @@
 use super::*;
 
-#[test]
-fn file_route_preserves_canonical_targets_and_delta() {
-    operations::for_each_fixture(
+fn run_file_route(renamed: bool) {
+    operations::for_fixture(
         operations::OperationKind::FileRoute,
         "file_route",
+        renamed,
         |fixture, label| {
             let mut observe_specific = |observed: &operations::OperationPhase<'_>, _active| {
                 for path in [
@@ -68,4 +68,14 @@ fn file_route_preserves_canonical_targets_and_delta() {
             );
         },
     );
+}
+
+#[test]
+fn file_route_preserves_canonical_targets_and_delta_default() {
+    run_file_route(false);
+}
+
+#[test]
+fn file_route_preserves_canonical_targets_and_delta_renamed() {
+    run_file_route(true);
 }

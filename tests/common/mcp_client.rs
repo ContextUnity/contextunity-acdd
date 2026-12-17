@@ -5,7 +5,7 @@ use std::{
     ffi::OsStr,
     io::{Read, Write},
     os::unix::process::CommandExt,
-    process::{Child, ChildStdin, Command, Output, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -31,22 +31,6 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn in_process_server(workspace: &Workspace) -> Server {
     Server::new(workspace.root().to_path_buf(), workspace.db())
         .with_cache_dir(workspace.path(".acdd/extraction-cache"))
-}
-
-/// Runs the shipped CLI against the same isolated workspace used by test clients.
-pub fn run_cli(workspace: &Workspace, args: &[&str]) -> Output {
-    super::isolate_acdd_env(
-        Command::new(env!("CARGO_BIN_EXE_acdd"))
-            .arg("--root")
-            .arg(workspace.root())
-            .env(
-                "ACDD_EXTRACTION_CACHE_DIR",
-                workspace.path(".acdd/extraction-cache"),
-            )
-            .args(args),
-    )
-    .output()
-    .expect("could not run acdd")
 }
 
 #[derive(Debug)]

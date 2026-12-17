@@ -117,6 +117,38 @@ impl MultiRunFixture {
             .unwrap();
         started
     }
+
+    /// Completes `task:T-01` of `run_id` through the public transition-plan backend API.
+    fn complete_task_t01(&self, run_id: &acdd_core::contracts::ids::RunId) {
+        let backend = backend_for(&self.cfg);
+        let generation = backend
+            .load_run_graph(run_id)
+            .unwrap()
+            .unwrap()
+            .run
+            .generation;
+        let plan = acdd_state::types::TransitionPlan {
+            preconditions: empty_preconditions(generation),
+            bump_run_generation: false,
+            new_run_status: None,
+            new_root_cycle_count: None,
+            completed_at: None,
+            node_patches: vec![acdd_state::types::NodeStatusPatch::status_only(
+                "task:T-01",
+                acdd_state::types::NodeStatus::Completed,
+            )],
+            dependency_patches: Vec::new(),
+            claim_patches: Vec::new(),
+            new_artifacts: Vec::new(),
+            new_blackboard: Vec::new(),
+            blackboard_patches: Vec::new(),
+            new_subtasks: Vec::new(),
+            significant_transition: true,
+        };
+        backend
+            .exec_tx(|tx| tx.apply_transition_plan(run_id, &plan))
+            .unwrap();
+    }
 }
 
 #[test]
@@ -329,11 +361,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
             .iter()
             .all(|label| !label.starts_with("AC-CHECKOUT")));
     }
-    let run_b_id = run_b.run.run_id.as_str();
-    rusqlite::Connection::open(multi_root.join(".acdd/custom-state.sqlite"))
-        .unwrap()
-        .execute("UPDATE gate_nodes SET status = 'completed' WHERE run_id = ?1 AND node_id = 'task:T-01'", [run_b_id])
-        .unwrap();
+    fx.complete_task_t01(&run_b.run.run_id);
     let checkout_path = multi_root.join("docs/milestones/AC-CHECKOUT.md");
     let checkout_source = fs::read_to_string(&checkout_path).unwrap();
     fs::write(
@@ -493,12 +521,8 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
     git_ok(&wt_b, &["add", "custom/specs"]);
     git_ok(&wt_b, &["commit", "-m", "Sibling AC-MULTI"]);
     let run_b_id = run_b.run.run_id.as_str();
+    fx.complete_task_t01(&run_b.run.run_id);
     let db = rusqlite::Connection::open(multi_root.join(".acdd/custom-state.sqlite")).unwrap();
-    db.execute(
-        "UPDATE gate_nodes SET status = 'completed' WHERE run_id = ?1 AND node_id = 'task:T-01'",
-        [run_b_id],
-    )
-    .unwrap();
     let sibling_rel = wt_b.strip_prefix(multi_root).unwrap().display();
     fs::write(
         multi_root.join("docs/milestones/AC-BIND.md"),

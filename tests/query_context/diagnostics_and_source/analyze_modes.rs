@@ -1,25 +1,38 @@
 use super::*;
+use acdd_core::{config::Adapter, path_policy::WorkspacePathPolicy};
+use acdd_index::db::{
+    analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
+    source::check_sensitive_path_with_case,
+};
+use contextunity_acdd::format::{render_for_operation, OperationKind, OutputFormat};
+use serde_json::json;
 
-#[test]
-fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
-    use acdd_core::{config::Adapter, path_policy::WorkspacePathPolicy};
-    use acdd_index::db::{
-        analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
-        source::check_sensitive_path_with_case,
-    };
-    use contextunity_acdd::format::{render_for_operation, OperationKind, OutputFormat};
-    use serde_json::json;
+fn analyze_git(
+    conn: &rusqlite::Connection,
+    mode: AnalyzeMode,
+    page: &QueryOptions,
+    root: &std::path::Path,
+    base: Option<&str>,
+    policy: Option<&WorkspacePathPolicy>,
+) -> anyhow::Result<Value> {
+    analyze_with_mode(
+        conn,
+        &AnalyzeRequest {
+            mode,
+            target: "",
+            to: None,
+            include_cycles: None,
+            page,
+            root: Some(root),
+            base,
+            policy,
+        },
+    )
+}
 
-    // 1. Canonical sensitive-path case-sensitivity parity (shared by reader.rs & Git diagnostics)
-    let adapter = Adapter {
-        sensitive: vec!["secrets.txt".to_owned()],
-        ..Adapter::default()
-    };
-    assert!(check_sensitive_path_with_case(&adapter, "SECRETS.TXT", true).is_err());
-    assert!(check_sensitive_path_with_case(&adapter, "SECRETS.TXT", false).is_ok());
-
-    // 2. Shared Git fixture (single build for diff_impact, cochange, sensitive/policy filtering & Markdown formatting)
-    let page = options(20);
+/// Shared Git fixture for diff_impact, cochange, sensitive/policy filtering and Markdown formatting.
+/// Leaves the uncommitted edits in place and the code-map built.
+fn analyze_git_fixture() -> Workspace {
     let w = Workspace::new();
     w.write(
         "pkg/service.py",
@@ -111,36 +124,20 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
     w.write(".acdd/workflows/default.yaml", "version: 2 # dirty\n");
     w.write("managed/spec.md", "dirty managed spec\n");
     w.build();
-    let conn = w.open();
+    w
+}
 
-    // Non-Git standalone root and nested ancestor-only directory both fail closed with GIT_REPO_REQUIRED
-    let non_git_dir = Workspace::new();
-    let nested_dir = w.path("pkg");
-    for bad_root in [non_git_dir.root(), nested_dir.as_path()] {
-        for mode in [AnalyzeMode::DiffImpact, AnalyzeMode::Cochange] {
-            let err = analyze_with_mode(
-                &conn,
-                &AnalyzeRequest {
-                    mode,
-                    target: "",
-                    to: None,
-                    include_cycles: None,
-                    page: &page,
-                    root: Some(bad_root),
-                    base: None,
-                    policy: None,
-                },
-            )
-            .unwrap_err()
-            .to_string();
-            assert!(
-                err.contains("GIT_REPO_REQUIRED"),
-                "{mode} @ {bad_root:?}: {err}"
-            );
-        }
-    }
+fn analyze_managed(
+    conn: &rusqlite::Connection,
+    mode: AnalyzeMode,
+    page: &QueryOptions,
+    w: &Workspace,
+) -> anyhow::Result<Value> {
+    analyze_git(conn, mode, page, w.root(), None, Some(&managed_policy()))
+}
 
-    let policy = WorkspacePathPolicy::from_workspace_config(
+fn managed_policy() -> WorkspacePathPolicy {
+    WorkspacePathPolicy::from_workspace_config(
         ".acdd/state.sqlite",
         ".acdd/code-map.sqlite",
         vec![
@@ -149,23 +146,80 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
             "managed/test_secret.py".to_owned(),
             "managed/secret_rule.md".to_owned(),
         ],
-    );
-
-    // 4. diff_impact assertions (uncommitted against HEAD)
-    let diff = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::DiffImpact,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: Some(w.root()),
-            base: None,
-            policy: Some(&policy),
-        },
     )
-    .expect("diff_impact should succeed");
+}
+
+/// Fixture after the service and solo commits, plus the resulting cochange report.
+fn cochange_fixture() -> (Workspace, rusqlite::Connection, Value) {
+    let page = options(20);
+    let w = analyze_git_fixture();
+    let conn = w.open();
+    commit_service_and_solo_history(&w);
+    let cochange =
+        analyze_managed(&conn, AnalyzeMode::Cochange, &page, &w).expect("cochange should succeed");
+    (w, conn, cochange)
+}
+
+/// Commits the service edit, then single-file commits (one alongside policy-excluded `.env`) so per-file
+/// commit totals and confidence include single-file commits.
+fn commit_service_and_solo_history(w: &Workspace) {
+    w.commit_git("commit service edits", Some(&["pkg/service.py"]))
+        .expect("commit service edits");
+    // Add single-file commits (one alongside policy-excluded .env) so per-file commit totals & confidence include single-file commits
+    w.write("pkg/unlinked_a.py", "def ua():\n    return 11\n");
+    w.write(".env", "SECRET_TOKEN=solo_a\n");
+    w.commit_git(
+        "solo unlinked_a with sensitive",
+        Some(&["pkg/unlinked_a.py", ".env"]),
+    )
+    .expect("commit solo a");
+    w.write(
+        "pkg/unlinked_b.py",
+        "def ub():\n    a = 11\n    b = 2\n    c = 3\n    return a + b + c\n",
+    );
+    w.commit_git("solo unlinked_b", Some(&["pkg/unlinked_b.py"]))
+        .expect("commit solo b");
+}
+
+#[test]
+fn analyze_git_modes_fail_closed_outside_git_roots_and_keep_sensitive_case_parity() {
+    // 1. Canonical sensitive-path case-sensitivity parity (shared by reader.rs & Git diagnostics)
+    let adapter = Adapter {
+        sensitive: vec!["secrets.txt".to_owned()],
+        ..Adapter::default()
+    };
+    assert!(check_sensitive_path_with_case(&adapter, "SECRETS.TXT", true).is_err());
+    assert!(check_sensitive_path_with_case(&adapter, "SECRETS.TXT", false).is_ok());
+
+    let page = options(20);
+    let w = analyze_git_fixture();
+    let conn = w.open();
+
+    // Non-Git standalone root and nested ancestor-only directory both fail closed with GIT_REPO_REQUIRED
+    let non_git_dir = Workspace::new();
+    let nested_dir = w.path("pkg");
+    for bad_root in [non_git_dir.root(), nested_dir.as_path()] {
+        for mode in [AnalyzeMode::DiffImpact, AnalyzeMode::Cochange] {
+            let err = analyze_git(&conn, mode, &page, bad_root, None, None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("GIT_REPO_REQUIRED"),
+                "{mode} @ {bad_root:?}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn diff_impact_reports_changed_tests_docs_and_never_leaks_excluded_paths() {
+    let page = options(20);
+    let w = analyze_git_fixture();
+    let conn = w.open();
+
+    // diff_impact assertions (uncommitted against HEAD)
+    let diff = analyze_managed(&conn, AnalyzeMode::DiffImpact, &page, &w)
+        .expect("diff_impact should succeed");
     assert_eq!(diff["mode"], "diff_impact");
     assert_eq!(diff["complete"], true, "{diff}");
 
@@ -243,6 +297,13 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
         !test_names.contains("test_via_secret"),
         "allowed test reaching via excluded intermediate must be blocked: {test_names:?}"
     );
+}
+
+#[test]
+fn changed_impact_and_diff_impact_block_excluded_edges_and_fail_closed_on_state_budget() {
+    let page = options(20);
+    let w = analyze_git_fixture();
+    let conn = w.open();
 
     // Same exposure policy applies on canonical changed_impact_with_path_options (code_map_impact)
     let impact_opts = traversal::TraversalOptions {
@@ -293,20 +354,8 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
             .contains("test_alpha_verified"),
         "direct excluded edge must block reaching test in changed_impact: {direct_ex_impact}"
     );
-    let direct_ex_diff = analyze_with_mode(
-        &mem_ex,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::DiffImpact,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: Some(w.root()),
-            base: None,
-            policy: Some(&policy),
-        },
-    )
-    .expect("direct excluded edge diff_impact");
+    let direct_ex_diff = analyze_managed(&mem_ex, AnalyzeMode::DiffImpact, &page, &w)
+        .expect("direct excluded edge diff_impact");
     assert_eq!(
         direct_ex_diff["tests"]["total"], 0,
         "direct excluded edge must block reaching test with post-filter total=0: {direct_ex_diff}"
@@ -357,21 +406,9 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
         mem_ex
             .execute_batch(&sql)
             .expect("seed 3-way layered calls graph");
-        let diff_budget_err = analyze_with_mode(
-            &mem_ex,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::DiffImpact,
-                target: "",
-                to: None,
-                include_cycles: None,
-                page: &page,
-                root: Some(w.root()),
-                base: None,
-                policy: Some(&policy),
-            },
-        )
-        .unwrap_err()
-        .to_string();
+        let diff_budget_err = analyze_managed(&mem_ex, AnalyzeMode::DiffImpact, &page, &w)
+            .unwrap_err()
+            .to_string();
         assert!(
             diff_budget_err.contains("exceeds the 10000-state work budget"),
             "diff_impact must fail closed on verified-test state overflow: {diff_budget_err}"
@@ -391,20 +428,22 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
             "changed_impact must fail closed on verified-test state overflow: {impact_budget_err}"
         );
     }
+}
+
+#[test]
+fn diff_impact_rejects_invalid_base_and_compares_against_base_ref() {
+    let page = options(20);
+    let w = analyze_git_fixture();
+    let conn = w.open();
 
     // Invalid base ref fails closed
-    let bad_base = analyze_with_mode(
+    let bad_base = analyze_git(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::DiffImpact,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: Some(w.root()),
-            base: Some("--bad-opt"),
-            policy: Some(&policy),
-        },
+        AnalyzeMode::DiffImpact,
+        &page,
+        w.root(),
+        Some("--bad-opt"),
+        Some(&managed_policy()),
     )
     .unwrap_err()
     .to_string();
@@ -413,53 +452,23 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
     // Optional base ref comparing HEAD~1 -> working tree succeeds after committing changes
     w.commit_git("commit service edits", Some(&["pkg/service.py"]))
         .expect("commit service edits");
-    let diff_base = analyze_with_mode(
+    let diff_base = analyze_git(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::DiffImpact,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: Some(w.root()),
-            base: Some("HEAD~1"),
-            policy: Some(&policy),
-        },
+        AnalyzeMode::DiffImpact,
+        &page,
+        w.root(),
+        Some("HEAD~1"),
+        Some(&managed_policy()),
     )
     .expect("diff_impact with base=HEAD~1 should succeed");
     assert_eq!(diff_base["base"], "HEAD~1");
     assert_eq!(diff_base["changed_symbols"]["total"], 2, "{diff_base}");
+}
 
-    // Add single-file commits (one alongside policy-excluded .env) so per-file commit totals & confidence include single-file commits
-    w.write("pkg/unlinked_a.py", "def ua():\n    return 11\n");
-    w.write(".env", "SECRET_TOKEN=solo_a\n");
-    w.commit_git(
-        "solo unlinked_a with sensitive",
-        Some(&["pkg/unlinked_a.py", ".env"]),
-    )
-    .expect("commit solo a");
-    w.write(
-        "pkg/unlinked_b.py",
-        "def ub():\n    a = 11\n    b = 2\n    c = 3\n    return a + b + c\n",
-    );
-    w.commit_git("solo unlinked_b", Some(&["pkg/unlinked_b.py"]))
-        .expect("commit solo b");
-
-    // 5. cochange assertions: unlinked pairs surfaced, statically linked pairs subtracted, rename tracked, sensitive/policy excluded, single-file commits counted in confidence
-    let cochange = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Cochange,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: Some(w.root()),
-            base: None,
-            policy: Some(&policy),
-        },
-    )
-    .expect("cochange should succeed");
+#[test]
+fn cochange_pairs_subtract_static_links_and_exclude_sensitive_and_policy_paths() {
+    let (w, _, cochange) = cochange_fixture();
+    // cochange assertions: unlinked pairs surfaced, statically linked pairs subtracted, rename tracked, sensitive/policy excluded, single-file commits counted in confidence
     assert_eq!(cochange["mode"], "cochange");
     let pairs = cochange["pairs"]["items"].as_array().unwrap();
     let pair_set: BTreeSet<(&str, &str)> = pairs
@@ -514,22 +523,22 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
         overflow_err.contains("exceeds the 16-byte work budget"),
         "{overflow_err}"
     );
+}
+
+#[test]
+fn cochange_continuations_invalidate_on_base_ref_policy_and_head_movement() {
+    let (w, conn, cochange) = cochange_fixture();
 
     // Moving a mutable base ref while HEAD stays unchanged invalidates cochange continuation
     w.run_git(&["branch", "-f", "base-track", "HEAD~2"])
         .expect("create mutable base ref");
-    let base_page1 = analyze_with_mode(
+    let base_page1 = analyze_git(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Cochange,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &options(1),
-            root: Some(w.root()),
-            base: Some("base-track"),
-            policy: Some(&policy),
-        },
+        AnalyzeMode::Cochange,
+        &options(1),
+        w.root(),
+        Some("base-track"),
+        Some(&managed_policy()),
     )
     .expect("cochange with mutable base ref");
     let mut base_page2_opts = options(1);
@@ -537,18 +546,13 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
     base_page2_opts.generation = Some(base_page1["generation"].as_str().unwrap().to_owned());
     w.run_git(&["branch", "-f", "base-track", "HEAD~1"])
         .expect("move mutable base ref without moving HEAD");
-    let base_move_err = analyze_with_mode(
+    let base_move_err = analyze_git(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Cochange,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &base_page2_opts,
-            root: Some(w.root()),
-            base: Some("base-track"),
-            policy: Some(&policy),
-        },
+        AnalyzeMode::Cochange,
+        &base_page2_opts,
+        w.root(),
+        Some("base-track"),
+        Some(&managed_policy()),
     )
     .unwrap_err()
     .to_string();
@@ -564,18 +568,13 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
 
     // Changing policy invalidates continuation
     let changed_policy = WorkspacePathPolicy::default();
-    let policy_err = analyze_with_mode(
+    let policy_err = analyze_git(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Cochange,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page2_opts,
-            root: Some(w.root()),
-            base: None,
-            policy: Some(&changed_policy),
-        },
+        AnalyzeMode::Cochange,
+        &page2_opts,
+        w.root(),
+        None,
+        Some(&changed_policy),
     )
     .unwrap_err()
     .to_string();
@@ -598,22 +597,18 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
         "move HEAD",
     ])
     .expect("commit move HEAD");
-    let head_err = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Cochange,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page2_opts,
-            root: Some(w.root()),
-            base: None,
-            policy: Some(&policy),
-        },
-    )
-    .unwrap_err()
-    .to_string();
+    let head_err = analyze_managed(&conn, AnalyzeMode::Cochange, &page2_opts, &w)
+        .unwrap_err()
+        .to_string();
     assert!(head_err.contains("history or policy changed"), "{head_err}");
+}
+
+#[test]
+fn cochange_after_mass_rename_resolves_current_paths_and_keeps_static_edges_subtracted() {
+    let page = options(20);
+    let w = analyze_git_fixture();
+    let conn = w.open();
+    commit_service_and_solo_history(&w);
 
     // Skipped >30-file mass-rename commit must still update rename tracking so historical pairs resolve to current paths and static edges stay subtracted
     w.run_git(&["mv", "pkg/unlinked_b.py", "pkg/unlinked_b_mass.py"])
@@ -633,20 +628,8 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
             [],
         )
         .expect("update caller path in memory");
-    let cochange_mass = analyze_with_mode(
-        &mem_mass,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Cochange,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: Some(w.root()),
-            base: None,
-            policy: Some(&policy),
-        },
-    )
-    .expect("cochange after >30-file rename");
+    let cochange_mass = analyze_managed(&mem_mass, AnalyzeMode::Cochange, &page, &w)
+        .expect("cochange after >30-file rename");
     assert!(
         cochange_mass["summary"]["commits_skipped_large"]
             .as_u64()
@@ -672,92 +655,24 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
             && !mass_set.contains(&("pkg/caller.py", "pkg/service.py")),
         "statically linked renamed pair must stay subtracted after >30-file rename: {mass_set:?}"
     );
+}
 
-    // 6. Compact Markdown presentation snapshots across all 6 code_map_analyze modes
-    let hotspots = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Hotspots,
-            target: "pkg",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
-    let boundary = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Boundary,
-            target: "pkg/service.py",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
-    let path_val = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Path,
-            target: "invoke",
-            to: Some("alpha"),
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
-    let entrypoints = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Entrypoints,
-            target: "alpha",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
+#[test]
+fn analyze_modes_render_compact_markdown_snapshots_across_all_modes() {
+    let page = options(20);
+    let w = analyze_git_fixture();
+    let conn = w.open();
+    let diff = analyze_managed(&conn, AnalyzeMode::DiffImpact, &page, &w)
+        .expect("diff_impact should succeed");
+    commit_service_and_solo_history(&w);
+    let cochange =
+        analyze_managed(&conn, AnalyzeMode::Cochange, &page, &w).expect("cochange should succeed");
 
-    for (mode, val, needles) in [
-        (
-            "hotspots",
-            &hotspots,
-            vec!["# code_map_analyze (hotspots)", "## Hotspots", "score `"],
-        ),
-        (
-            "boundary",
-            &boundary,
-            vec![
-                "# code_map_analyze (boundary)",
-                "## Inbound external callers",
-            ],
-        ),
-        (
-            "path",
-            &path_val,
-            vec!["# code_map_analyze (path)", "## Paths", "--["],
-        ),
-        (
-            "entrypoints",
-            &entrypoints,
-            vec!["# code_map_analyze (entrypoints)", "## Entrypoint roots"],
-        ),
+    // Compact Markdown presentation snapshots across all 6 code_map_analyze modes
+    let mut cases: Vec<(&str, Value, Vec<&str>)> = vec![
         (
             "diff_impact",
-            &diff,
+            diff,
             vec![
                 "# code_map_analyze (diff_impact)",
                 "## Changed symbols",
@@ -769,14 +684,64 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
         ),
         (
             "cochange",
-            &cochange,
+            cochange,
             vec![
                 "# code_map_analyze (cochange)",
                 "## Unlinked co-change pairs",
                 "<->",
             ],
         ),
+    ];
+    for (mode, name, target, to, needles) in [
+        (
+            AnalyzeMode::Hotspots,
+            "hotspots",
+            "pkg",
+            None,
+            vec!["# code_map_analyze (hotspots)", "## Hotspots", "score `"],
+        ),
+        (
+            AnalyzeMode::Boundary,
+            "boundary",
+            "pkg/service.py",
+            None,
+            vec![
+                "# code_map_analyze (boundary)",
+                "## Inbound external callers",
+            ],
+        ),
+        (
+            AnalyzeMode::Path,
+            "path",
+            "invoke",
+            Some("alpha"),
+            vec!["# code_map_analyze (path)", "## Paths", "--["],
+        ),
+        (
+            AnalyzeMode::Entrypoints,
+            "entrypoints",
+            "alpha",
+            None,
+            vec!["# code_map_analyze (entrypoints)", "## Entrypoint roots"],
+        ),
     ] {
+        let val = analyze_with_mode(
+            &conn,
+            &AnalyzeRequest {
+                mode,
+                target,
+                to,
+                include_cycles: None,
+                page: &page,
+                root: None,
+                base: None,
+                policy: None,
+            },
+        )
+        .unwrap();
+        cases.push((name, val, needles));
+    }
+    for (mode, val, needles) in &cases {
         let md = render_for_operation(
             val,
             OutputFormat::Markdown,
@@ -806,8 +771,6 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
 
 #[test]
 fn analyze_file_domains_contract_matrix() {
-    use acdd_index::db::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
-
     let workspace = Workspace::new();
     workspace.write(
         "src/facade.rs",

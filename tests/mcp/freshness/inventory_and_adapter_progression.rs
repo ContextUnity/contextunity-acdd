@@ -8,7 +8,7 @@ fn large_inventory_workspace() -> Workspace {
     ]);
 
     let database = ws.db();
-    ws.build_to(&database);
+    crate::harness::with_build_permit(|| ws.build_to(&database));
     ws
 }
 
@@ -83,10 +83,6 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
     let refreshed: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(refreshed["freshness"]["refresh"], "delta");
 
-    client.finish().expect("server must finish successfully");
-
-    let server = Server::new(ws.root().to_path_buf(), ws.db())
-        .with_cache_dir(ws.path(".acdd/extraction-cache"));
     let page = acdd_core::response::QueryOptions::resolve(
         &acdd_core::response::ResponsePolicy::default(),
         Some(10),
@@ -101,7 +97,9 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page,
     };
-    server
+    client
+        .server()
+        .expect("direct MCP server")
         .read(|reader| {
             let err = reader
                 .query_with_path_options(
@@ -118,6 +116,7 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
             Ok(Value::Null)
         })
         .unwrap();
+    client.finish().expect("server must finish successfully");
 }
 
 struct ResponseFixture {

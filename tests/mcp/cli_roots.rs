@@ -1,4 +1,4 @@
-use crate::common::{mcp_client::run_cli, Workspace};
+use crate::common::{cli::run_cli, Workspace};
 use acdd_index::db::reader;
 use std::{
     fs,
@@ -17,9 +17,13 @@ fn cli(workspace: &Workspace, args: &[&str]) -> std::process::Output {
     run_cli(workspace, args)
 }
 
-fn cli_with_explicit_roots(args: &[&str]) -> std::process::Output {
+fn cli_with_explicit_roots(workspace: &Workspace, args: &[&str]) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
     crate::common::isolate_acdd_env(&mut cmd)
+        .env(
+            "ACDD_EXTRACTION_CACHE_DIR",
+            workspace.path(".acdd/extraction-cache"),
+        )
         .args(args)
         .output()
         .unwrap()
@@ -42,7 +46,7 @@ enum Corruption {
 
 fn build_workspace() -> Workspace {
     let workspace = workspace();
-    workspace.build();
+    crate::harness::build_workspace(&workspace);
     workspace
 }
 
@@ -137,15 +141,15 @@ fn assert_no_integrity_snapshot_for_current_process() {
 
 #[test]
 fn build_uses_global_root_when_positional_root_is_omitted() {
-    let workspace = workspace();
-    let result = cli(&workspace, &["build"]);
+    let ws = workspace();
+    let build = cli(&ws, &["build"]);
     assert!(
-        result.status.success(),
+        build.status.success(),
         "{}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&build.stderr)
     );
-    assert!(workspace.db().exists());
-    let inspect = cli(&workspace, &["query", "inspect", "sample.py:sample"]);
+    assert!(ws.db().exists());
+    let inspect = cli(&ws, &["query", "inspect", "sample.py:sample"]);
     assert!(
         inspect.status.success(),
         "{}",
@@ -156,14 +160,45 @@ fn build_uses_global_root_when_positional_root_is_omitted() {
 
 #[test]
 fn positional_root_build_remains_supported() {
-    let workspace = workspace();
-    let result = cli_with_explicit_roots(&["build", workspace.root().to_str().unwrap()]);
+    let positional = workspace();
+    let res = cli_with_explicit_roots(&positional, &["build", positional.root().to_str().unwrap()]);
     assert!(
-        result.status.success(),
+        res.status.success(),
         "{}",
-        String::from_utf8_lossy(&result.stderr)
+        String::from_utf8_lossy(&res.stderr)
     );
-    assert!(workspace.db().exists());
+    assert!(positional.db().exists());
+}
+
+#[test]
+fn scan_uses_global_root_when_positional_root_is_omitted() {
+    let scanned = workspace();
+    let res = cli(&scanned, &["scan"]);
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(String::from_utf8_lossy(&res.stdout).contains("sample.py"));
+}
+
+#[test]
+fn delta_uses_global_root_with_named_modified_file() {
+    let ws = build_workspace();
+    ws.write("sample.py", "def updated():\n    return 2\n");
+    let delta = cli(&ws, &["delta", "--modified", "sample.py"]);
+    assert!(
+        delta.status.success(),
+        "{}",
+        String::from_utf8_lossy(&delta.stderr)
+    );
+    let updated = cli(&ws, &["query", "inspect", "sample.py:updated"]);
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    assert!(String::from_utf8_lossy(&updated.stdout).contains("updated"));
 }
 
 #[cfg(unix)]
@@ -220,7 +255,7 @@ fn conflicting_roots_are_rejected_for_build_scan_and_delta() {
         if command == "delta" {
             args.push("sample.py");
         }
-        let result = cli_with_explicit_roots(&args);
+        let result = cli_with_explicit_roots(&first, &args);
         assert!(
             !result.status.success(),
             "{command} accepted conflicting roots"
@@ -229,43 +264,6 @@ fn conflicting_roots_are_rejected_for_build_scan_and_delta() {
     }
     assert!(!first.db().exists());
     assert!(!second.db().exists());
-}
-
-#[test]
-fn scan_uses_global_root_when_positional_root_is_omitted() {
-    let workspace = workspace();
-    let result = cli(&workspace, &["scan"]);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("sample.py"));
-}
-
-#[test]
-fn delta_uses_global_root_with_named_modified_file() {
-    let workspace = workspace();
-    let build = cli(&workspace, &["build"]);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    workspace.write("sample.py", "def updated():\n    return 2\n");
-    let delta = cli(&workspace, &["delta", "--modified", "sample.py"]);
-    assert!(
-        delta.status.success(),
-        "{}",
-        String::from_utf8_lossy(&delta.stderr)
-    );
-    let inspect = cli(&workspace, &["query", "inspect", "sample.py:updated"]);
-    assert!(
-        inspect.status.success(),
-        "{}",
-        String::from_utf8_lossy(&inspect.stderr)
-    );
-    assert!(String::from_utf8_lossy(&inspect.stdout).contains("updated"));
 }
 
 fn assert_corrupt_db_rejected(workspace: &Workspace, expected_bytes: &[u8]) {

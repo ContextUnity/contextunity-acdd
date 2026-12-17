@@ -154,16 +154,15 @@ fn declarative_grammar_types_and_profile_linker_matrix() {
 #[cfg(feature = "lang-go")]
 #[test]
 fn generic_linker_resolves_multi_file_module_prefix_and_external_alias() {
-    let w = PersistedWorkspaceHarness::new();
-    w.write("go.mod", "module example.com/app\n\ngo 1.22\n");
-    w.write("pkg/a.go", "package pkg\n\nfunc Alpha() {}\n");
-    w.write("pkg/b.go", "package pkg\n\nfunc Beta() {}\n");
-    w.write(
-        "cmd/main.go",
-        "package main\n\nimport (\n  \"example.com/app/pkg\"\n  ext \"github.com/ext/lib\"\n)\n\nfunc run() {\n  pkg.Alpha()\n  pkg.Beta()\n  ext.Ping()\n}\n",
-    );
-    w.build();
-    let conn = w.open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("go.mod", "module example.com/app\n\ngo 1.22\n"),
+        ("pkg/a.go", "package pkg\n\nfunc Alpha() {}\n"),
+        ("pkg/b.go", "package pkg\n\nfunc Beta() {}\n"),
+        (
+            "cmd/main.go",
+            "package main\n\nimport (\n  \"example.com/app/pkg\"\n  ext \"github.com/ext/lib\"\n)\n\nfunc run() {\n  pkg.Alpha()\n  pkg.Beta()\n  ext.Ping()\n}\n",
+        ),
+    ]);
 
     let mut import_stmt = conn
         .prepare(
@@ -228,15 +227,14 @@ fn generic_linker_resolves_multi_file_module_prefix_and_external_alias() {
 
     #[cfg(feature = "lang-php")]
     {
-        let php_ws = PersistedWorkspaceHarness::new();
-        php_ws.write(
-            "composer.json",
-            "{\"autoload\":{\"psr-4\":{\"App\\\\\":\"src/\"}}}\n",
-        );
-        php_ws.write("src/Service/User.php", "<?php\nclass User {}\n");
-        php_ws.write("public/index.php", "<?php\nuse App\\Service\\User;\n");
-        php_ws.build();
-        let php_conn = php_ws.open();
+        let php_conn = crate::languages::harness::index_in_memory(&[
+            (
+                "composer.json",
+                "{\"autoload\":{\"psr-4\":{\"App\\\\\":\"src/\"}}}\n",
+            ),
+            ("src/Service/User.php", "<?php\nclass User {}\n"),
+            ("public/index.php", "<?php\nuse App\\Service\\User;\n"),
+        ]);
         let resolved: i64 = count(
             &php_conn,
             "SELECT count(*) FROM edge_occurrences
@@ -252,18 +250,17 @@ fn generic_linker_resolves_multi_file_module_prefix_and_external_alias() {
 
     #[cfg(feature = "lang-csharp")]
     {
-        let cs_ws = PersistedWorkspaceHarness::new();
-        cs_ws.write(
-            "App.csproj",
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Acme.Core</RootNamespace></PropertyGroup></Project>\n",
-        );
-        cs_ws.write(
-            "Billing.cs",
-            "namespace Acme.Core.Billing { public class Invoice {} }\n",
-        );
-        cs_ws.write("Program.cs", "using Acme.Core.Billing;\nclass Program {}\n");
-        cs_ws.build();
-        let cs_conn = cs_ws.open();
+        let cs_conn = crate::languages::harness::index_in_memory(&[
+            (
+                "App.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Acme.Core</RootNamespace></PropertyGroup></Project>\n",
+            ),
+            (
+                "Billing.cs",
+                "namespace Acme.Core.Billing { public class Invoice {} }\n",
+            ),
+            ("Program.cs", "using Acme.Core.Billing;\nclass Program {}\n"),
+        ]);
         let resolved: i64 = count(
             &cs_conn,
             "SELECT count(*) FROM edge_occurrences
@@ -281,18 +278,23 @@ fn generic_linker_resolves_multi_file_module_prefix_and_external_alias() {
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn file_activation_signals_persist_binary_v4_and_gate_link_time_implicit_receivers() {
-    use acdd_index::languages::dependency_registry::DependencyRegistry;
+    use acdd_index::languages::dependency_registry::{
+        DependencyRegistry, ManifestSource, WorkspaceManifestSources,
+    };
     use acdd_index::linker;
     use acdd_index::models::Facts;
     use acdd_index::typed_facts::{decode_facts, encode_facts, TypedFacts};
     use std::collections::BTreeMap;
 
-    let w = PersistedWorkspaceHarness::new();
-    w.write(
-        ".acdd/frameworks/alpine-probe.toml",
-        "[[syntax_rules]]\nid = \"x-data-implicit\"\nlanguage = \"javascript\"\nactivation = [{ kind = \"syntax_attribute\", name = \"x-data\" }]\noperation = { kind = \"implicit_receivers\", names = [\"$el\"] }\n",
-    );
-    let registry = DependencyRegistry::collect(Some(w.root()));
+    let manifest = "[[syntax_rules]]\nid = \"x-data-implicit\"\nlanguage = \"javascript\"\nactivation = [{ kind = \"syntax_attribute\", name = \"x-data\" }]\noperation = { kind = \"implicit_receivers\", names = [\"$el\"] }\n";
+    let registry = DependencyRegistry::try_collect_from_sources([WorkspaceManifestSources {
+        name: "",
+        manifests: &[ManifestSource {
+            path: ".acdd/frameworks/alpine-probe.toml",
+            source: manifest,
+        }],
+    }])
+    .unwrap();
 
     let js_source = "function onClick() {\n  $el();\n}\n";
     let mut active_facts = ExtractorHarness::for_lang("javascript")
@@ -322,7 +324,7 @@ fn file_activation_signals_persist_binary_v4_and_gate_link_time_implicit_receive
         decode_facts(&inactive_blob).unwrap().into_public(),
     );
 
-    let graph = linker::link_with_registry(&facts_map, None, Some(w.root()), &registry);
+    let graph = linker::link_with_registry(&facts_map, None, None, &registry);
     let cov = |file: &str| {
         graph
             .coverage

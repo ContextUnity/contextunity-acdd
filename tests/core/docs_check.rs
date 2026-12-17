@@ -353,21 +353,10 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
         None,
     )
     .unwrap();
-    let lint = acdd_index::db::lint::run_lint_with_diff(
-        &conn,
-        &acdd_index::db::lint::LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[acdd_core::lint::LintCategory::Docs]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &page,
-        },
-        None,
-    )
-    .unwrap();
+    let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page)
+        .categories(&[acdd_core::lint::LintCategory::Docs])
+        .run()
+        .unwrap();
     let items = lint["items"].as_array().unwrap();
     let has_dup_at = |path: &str| {
         items.iter().any(|it| {

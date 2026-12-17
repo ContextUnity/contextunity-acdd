@@ -121,7 +121,7 @@ fn mcp_and_cli_expose_evolution_tools_and_selector_errors() {
 #[test]
 fn source_search_and_stale_source_through_mcp() {
     let code = "def OrderRevert():\r\n    return 'Привіт'\r\n";
-    let (w, harness) = McpTestHarness::with_files(&[
+    let (w, harness) = McpTestHarness::indexed_workspace(&[
         ("service.py", code),
         ("types.py", "class PimProductApiRow: pass\n"),
     ]);
@@ -179,7 +179,7 @@ fn rich_edges_routes_and_delta_persisted() {
             "function logged(value: any) { return value; }\n@logged\nclass Box {\n count = 0;\n @Get('/box')\n show() { this.count += 1; }\n}\n",
         ),
     ]);
-    w.build();
+    crate::harness::build_workspace(&w);
     let rows = edges(&w);
     for (src, dst, kind) in [
         ("JsChild", "JsBase", "inherits"),
@@ -205,11 +205,11 @@ fn rich_edges_routes_and_delta_persisted() {
         );
     }
     w.write("app.py", &code.replace("'/items'", "'/changed'"));
-    w.delta(&["app.py"]);
+    crate::harness::with_build_permit(|| w.delta(&["app.py"]));
     let delta_edges = edges(&w);
     assert!(has_edge(&delta_edges, "GET /changed", "handler", "handles"));
     assert!(!has_edge(&delta_edges, "GET /items", "handler", "handles"));
-    w.build();
+    crate::harness::build_workspace(&w);
     let mut delta_sorted: Vec<_> = delta_edges.iter().map(Value::to_string).collect();
     let mut full_sorted: Vec<_> = edges(&w).iter().map(Value::to_string).collect();
     delta_sorted.sort();
@@ -217,19 +217,37 @@ fn rich_edges_routes_and_delta_persisted() {
     assert_eq!(delta_sorted, full_sorted);
 }
 
+fn shared_relations_mcp() -> crate::harness::SharedReadonlyMcpHarness {
+    static SHARED: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+        std::sync::OnceLock::new();
+    crate::harness::SharedReadonlyMcpHarness::shared(
+        &SHARED,
+        &[
+            (
+                "service.py",
+                "def target(): pass\ndef wrapper(): target()\n",
+            ),
+            (
+                "tests/test_service.py",
+                "from service import wrapper\ndef test_target(): wrapper()\ndef test_unrelated(): pass\n",
+            ),
+            (
+                "lib.rs",
+                "fn compute() {}\n#[test]\nfn checks_compute() { compute(); }\nfn unrelated() {}\n",
+            ),
+            ("cycle.py", "def a(): b()\ndef b(): a()\n"),
+            (
+                "tests/test_cycle.py",
+                "from cycle import a\ndef test_cycle(): a()\n",
+            ),
+        ],
+        false,
+    )
+}
+
 #[test]
 fn transitive_tests_exclude_unrelated_and_support_reverse_direction() {
-    let mut client = McpTestHarness::indexed(&[
-        (
-            "service.py",
-            "def target(): pass\ndef wrapper(): target()\n",
-        ),
-        (
-            "tests/test_service.py",
-            "from service import wrapper\ndef test_target(): wrapper()\ndef test_unrelated(): pass\n",
-        ),
-    ])
-    .expect("MCP initialize");
+    let mut client = shared_relations_mcp();
     let tests = client
         .payload(
             "code_map_query",
@@ -266,7 +284,7 @@ fn linked_source_is_exact_and_rejects_symlinks_and_traversal() {
             linked.root().display()
         ),
     );
-    w.build();
+    crate::harness::build_workspace(&w);
     let c = w.open();
     let policy = ResponsePolicy::default();
     let page = QueryOptions::resolve(&policy, Some(100), 0, None, None).unwrap();
@@ -305,7 +323,7 @@ fn queries_bound_results_and_indexes_cover_edge_predicates() {
         "lib.py",
         "def OrderOne(): pass\ndef OrderTwo(): pass\ndef get_item(): pass\ndef getXitem(): pass\n",
     )]);
-    w.build();
+    crate::harness::build_workspace(&w);
     let c = w.open();
     let search =
         |pattern: &str, kind: Option<&str>, limit: usize| -> anyhow::Result<serde_json::Value> {
@@ -361,18 +379,7 @@ fn queries_bound_results_and_indexes_cover_edge_predicates() {
 #[test]
 #[cfg(feature = "lang-rust")]
 fn rust_test_attributes_and_cyclic_python_dependencies() {
-    let mut client = McpTestHarness::indexed(&[
-        (
-            "lib.rs",
-            "fn compute() {}\n#[test]\nfn checks_compute() { compute(); }\nfn unrelated() {}\n",
-        ),
-        ("cycle.py", "def a(): b()\ndef b(): a()\n"),
-        (
-            "tests/test_cycle.py",
-            "from cycle import a\ndef test_cycle(): a()\n",
-        ),
-    ])
-    .expect("MCP initialize");
+    let mut client = shared_relations_mcp();
     let tests = client
         .payload(
             "code_map_query",
@@ -406,7 +413,7 @@ fn imported_relationships_relink_when_target_changes() {
             "from base import Base, decorate, handler\n@decorate\nclass Child(Base): pass\napp.get('/alias', handler)\n@app.route('/multi', methods=['GET', 'POST'])\ndef multi(): pass\napp.get(dynamic_path, handler)\n",
         ),
     ]);
-    w.build();
+    crate::harness::build_workspace(&w);
     let rows = edges(&w);
     for (src, dst, kind) in [
         ("Child", "Base", "inherits"),
@@ -433,7 +440,7 @@ fn imported_relationships_relink_when_target_changes() {
         "base.py",
         "class Base: pass\ndef decorate(cls): return cls\n",
     );
-    w.delta(&["base.py"]);
+    crate::harness::with_build_permit(|| w.delta(&["base.py"]));
     assert!(!has_edge(&edges(&w), "GET /alias", "handler", "handles"));
     let c = w.open();
     let unresolved = reader::rows(
@@ -449,11 +456,11 @@ fn imported_relationships_relink_when_target_changes() {
 
 #[test]
 fn test_safe_selector_resolution_and_disambiguation() {
-    let (w, harness) = McpTestHarness::indexed_workspace(&[
+    let mut client = McpTestHarness::indexed(&[
         ("scanner.py", "def scanner():\n    return 42\n"),
         ("docs/contract.md", "# Contract\n"),
-    ]);
-    let mut client = harness.expect("MCP initialize");
+    ])
+    .expect("MCP initialize");
 
     // 1. Path-like selector picks the module node
     let inspect_file = client
@@ -523,7 +530,7 @@ fn test_safe_selector_resolution_and_disambiguation() {
         assert!(candidate["signature"].as_str().is_some(), "{candidate}");
     }
 
-    let conn = w.open();
+    let conn = client.workspace().open();
     let ambiguous = crate::common::select_node(&conn, "scanner").unwrap_err();
     assert!(matches!(
         ambiguous.downcast_ref::<reader::SelectorError>(),

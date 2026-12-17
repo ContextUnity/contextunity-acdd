@@ -1,4 +1,11 @@
 use super::*;
+use acdd_index::db::analyze::{
+    analyze_with_mode,
+    hotspots::{pagerank_centrality, PageRankConfig},
+    AnalyzeMode, AnalyzeRequest,
+};
+use acdd_index::models::stable_hash64;
+use std::time::Duration;
 
 #[test]
 fn overview_reports_language_breakdown_and_compiled_profiles() {
@@ -542,17 +549,30 @@ fn overview_splits_prod_and_tests_resolution_health() {
     assert!(render(&prod_only_overview).contains("- Tests: unavailable"));
 }
 
-#[test]
-fn analyze_graph_and_pagerank_modes_contract_matrix() {
-    use acdd_index::db::analyze::{
-        analyze_with_mode,
-        hotspots::{pagerank_centrality, PageRankConfig},
-        AnalyzeMode, AnalyzeRequest,
-    };
-    use acdd_index::models::stable_hash64;
-    use std::time::Duration;
+fn analyze_read(
+    conn: &Connection,
+    mode: AnalyzeMode,
+    target: &str,
+    to: Option<&str>,
+    page: &QueryOptions,
+) -> anyhow::Result<Value> {
+    analyze_with_mode(
+        conn,
+        &AnalyzeRequest {
+            mode,
+            target,
+            to,
+            include_cycles: None,
+            page,
+            root: None,
+            base: None,
+            policy: None,
+        },
+    )
+}
 
-    // 1. AnalyzeMode parsing and closed-enum round-trip
+#[test]
+fn analyze_mode_parsing_round_trips_the_closed_enum() {
     assert_eq!(AnalyzeMode::default(), AnalyzeMode::Summary);
     for mode in AnalyzeMode::ALL {
         assert_eq!(mode.as_str().parse::<AnalyzeMode>().unwrap(), *mode);
@@ -563,8 +583,10 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
         bad_mode.contains("unsupported analyze mode 'bogus'"),
         "{bad_mode}"
     );
+}
 
-    // 2. Shared indexed workspace fixture (Python with Click entrypoint + uncalled public roots)
+/// Python workspace with a Click entrypoint, uncalled public roots, and verified plus lexical-only tests.
+fn graph_fixture() -> Workspace {
     let workspace = Workspace::new();
     workspace.write("requirements.txt", "click>=8.0\n");
     workspace.write("pkg/util.py", "def leaf_sink():\n    return 1\n");
@@ -604,6 +626,12 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
         "def test_central_hub():\n    return 1\n",
     );
     workspace.build();
+    workspace
+}
+
+#[test]
+fn verified_test_coverage_pagerank_and_hotspots_are_deterministic_and_read_only() {
+    let workspace = graph_fixture();
 
     let conn = workspace.open();
     let before = persisted_state(&conn);
@@ -675,20 +703,7 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
         );
     }
 
-    let hotspots = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Hotspots,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
+    let hotspots = analyze_read(&conn, AnalyzeMode::Hotspots, "", None, &page).unwrap();
     assert_eq!(hotspots["mode"], "hotspots");
     assert_eq!(hotspots["pagerank"]["damping"], 0.85);
     let hs_items = hotspots["hotspots"]["items"].as_array().unwrap();
@@ -707,21 +722,18 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
     assert_eq!(tested_row["test_gap"], false);
     assert!(hub_row["pagerank"].as_f64().unwrap() > tested_row["pagerank"].as_f64().unwrap());
 
+    assert_eq!(persisted_state(&conn), before);
+}
+
+#[test]
+fn boundary_path_and_entrypoint_modes_trace_calls_and_stay_read_only() {
+    let workspace = graph_fixture();
+    let conn = workspace.open();
+    let before = persisted_state(&conn);
+    let page = options(50);
+
     // 5. Boundary: inbound external callers, grouped outbound deps, internal-only pub symbols
-    let boundary = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Boundary,
-            target: "pkg/core.py",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
+    let boundary = analyze_read(&conn, AnalyzeMode::Boundary, "pkg/core.py", None, &page).unwrap();
     assert_eq!(boundary["mode"], "boundary");
     let inbound_callers = boundary["inbound_callers"]["items"].as_array().unwrap();
     assert_eq!(
@@ -767,38 +779,20 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
 
     // 6. Path: fail-closed missing `to`, shortest + top-K (including 1-hop + 4-hop), self-path, unreachable
     for missing_to in [None, Some("   ")] {
-        let err = analyze_with_mode(
-            &conn,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::Path,
-                target: "alt_route",
-                to: missing_to,
-                include_cycles: None,
-                page: &page,
-                root: None,
-                base: None,
-                policy: None,
-            },
-        )
-        .unwrap_err()
-        .to_string();
+        let err = analyze_read(&conn, AnalyzeMode::Path, "alt_route", missing_to, &page)
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("requires a destination selector in 'to'"),
             "{err}"
         );
     }
-    let path_res = analyze_with_mode(
+    let path_res = analyze_read(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Path,
-            target: "alt_route",
-            to: Some("central_hub"),
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
+        AnalyzeMode::Path,
+        "alt_route",
+        Some("central_hub"),
+        &page,
     )
     .unwrap();
     assert_eq!(path_res["reachable"], true);
@@ -808,72 +802,41 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
     assert!(paths
         .iter()
         .all(|p| p["hops"] == 2 && p["edges"][0]["kind"] == "calls"));
-    let mixed_len = analyze_with_mode(
+    let mixed_len = analyze_read(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Path,
-            target: "direct_and_long",
-            to: Some("central_hub"),
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
+        AnalyzeMode::Path,
+        "direct_and_long",
+        Some("central_hub"),
+        &page,
     )
     .unwrap();
     assert_eq!(mixed_len["shortest_hops"], 1);
     assert_eq!(mixed_len["total_paths"], 2);
     assert_eq!(mixed_len["paths"][0]["hops"], 1);
     assert_eq!(mixed_len["paths"][1]["hops"], 4);
-    let unreachable = analyze_with_mode(
+    let unreachable = analyze_read(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Path,
-            target: "leaf_sink",
-            to: Some("alt_route"),
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
+        AnalyzeMode::Path,
+        "leaf_sink",
+        Some("alt_route"),
+        &page,
     )
     .unwrap();
     assert_eq!(unreachable["reachable"], false);
     assert_eq!(unreachable["total_paths"], 0);
-    let self_path = analyze_with_mode(
+    let self_path = analyze_read(
         &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Path,
-            target: "leaf_sink",
-            to: Some("leaf_sink"),
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
+        AnalyzeMode::Path,
+        "leaf_sink",
+        Some("leaf_sink"),
+        &page,
     )
     .unwrap();
     assert_eq!(self_path["reachable"], true);
     assert_eq!(self_path["shortest_hops"], 0);
 
     // 7. Entrypoints: reverse tracing to stored entrypoint + uncalled public roots + workspace mode
-    let ep_res = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Entrypoints,
-            target: "leaf_sink",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
+    let ep_res = analyze_read(&conn, AnalyzeMode::Entrypoints, "leaf_sink", None, &page).unwrap();
     let roots = ep_res["roots"]["items"].as_array().unwrap();
     let explicit = roots
         .iter()
@@ -892,31 +855,18 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
         !roots.iter().any(|r| r["name"] == "caller_a"),
         "called intermediate must not be uncalled root"
     );
-    let ws_ep = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Entrypoints,
-            target: "",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
+    let ws_ep = analyze_read(&conn, AnalyzeMode::Entrypoints, "", None, &page).unwrap();
     let ws_roots = ws_ep["roots"]["items"].as_array().unwrap();
     assert_eq!(ws_roots[0]["root_kind"], "entrypoint");
     assert_eq!(ws_roots[0]["name"], "cli_entry");
 
     // 8. Pure read-only guarantee (INV-READONLY-OVER-INDEX)
     assert_eq!(persisted_state(&conn), before);
+}
 
-    // 9. In-memory adversarial graph contract checks:
-    //    (a) eligible-only PageRank node/edge budgets (no silent truncation from ineligible rows),
-    //    (b) 150x150 wide converging graph finds depth-4 shortest path without state explosion,
-    //    (c) possible_calls does not mask uncalled_public_root, and unresolved deps stay distinct from external.
+/// In-memory adversarial graph: archive/test/prod nodes, a possible_calls-only public symbol, and
+/// external plus unresolved dependencies.
+fn adversarial_mem() -> Connection {
     let mem = Connection::open_in_memory().unwrap();
     mem.execute_batch(acdd_index::db::schema::SCHEMA_DDL)
         .unwrap();
@@ -955,6 +905,15 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
         i64::MIN
     ))
     .unwrap();
+    mem
+}
+
+#[test]
+fn pagerank_budgets_possible_calls_roots_and_unresolved_deps_hold_on_adversarial_graph() {
+    // (a) eligible-only PageRank node/edge budgets (no silent truncation from ineligible rows),
+    // (c) possible_calls does not mask uncalled_public_root, and unresolved deps stay distinct from external.
+    let mem = adversarial_mem();
+    let page = options(50);
     // (a) max_nodes=2 must fail closed even though low-hash archive/old.rs sorts first
     let node_cap_err = pagerank_centrality(
         &mem,
@@ -977,20 +936,7 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
     .is_ok());
     // (c) possible_calls to `c` must NOT suppress uncalled_public_root in either workspace or targeted mode
     for ep_target in ["", "fn:src:c"] {
-        let ep = analyze_with_mode(
-            &mem,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::Entrypoints,
-                target: ep_target,
-                to: None,
-                include_cycles: None,
-                page: &page,
-                root: None,
-                base: None,
-                policy: None,
-            },
-        )
-        .unwrap();
+        let ep = analyze_read(&mem, AnalyzeMode::Entrypoints, ep_target, None, &page).unwrap();
         let items = ep["roots"]["items"].as_array().unwrap();
         assert!(
             items.iter().any(|r| r["name"] == "c" && r["root_kind"] == "uncalled_public_root"),
@@ -998,20 +944,8 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
         );
     }
     // Unresolved dependency must stay distinct from external dependency in boundary
-    let mem_boundary = analyze_with_mode(
-        &mem,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Boundary,
-            target: "src/lib.rs",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
+    let mem_boundary =
+        analyze_read(&mem, AnalyzeMode::Boundary, "src/lib.rs", None, &page).unwrap();
     assert_eq!(mem_boundary["summary"]["outbound_external_groups"], 1);
     assert_eq!(mem_boundary["summary"]["outbound_unresolved_groups"], 1);
 
@@ -1026,20 +960,7 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
         .query_row("SELECT count(*) FROM edges", [], |r| r.get::<_, i64>(0))
         .is_err());
     cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert!(analyze_with_mode(
-        &mem,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Boundary,
-            target: "src/lib.rs",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .is_ok());
+    assert!(analyze_read(&mem, AnalyzeMode::Boundary, "src/lib.rs", None, &page).is_ok());
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(
         mem.query_row("SELECT count(*) FROM edges", [], |r| r.get::<_, i64>(0))
@@ -1066,7 +987,11 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
             || late_err.to_ascii_lowercase().contains("interrupt"),
         "empty graph past deadline must fail closed, got: {late_err}"
     );
+}
 
+#[test]
+fn wide_converging_graphs_find_shortest_paths_without_state_explosion() {
+    let mem = adversarial_mem();
     // (b) Dense converging graphs + irrelevant-branch direct shortest-path check (set-oriented SQL):
     //     (i) equal-length 3-hop routes (S -> 150 L -> 150 R -> Teq) with limit=1 and limit=5,
     //     (ii) single depth-4 winning branch (S -> 150 L -> 150 R, R0 -> mid -> T),
@@ -1112,35 +1037,23 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
          COMMIT;"
     ))
     .unwrap();
-    let wide_path = analyze_with_mode(
+    let wide_path = analyze_read(
         &mem,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Path,
-            target: "fn:wide:S",
-            to: Some("fn:wide:T"),
-            include_cycles: None,
-            page: &options(1),
-            root: None,
-            base: None,
-            policy: None,
-        },
+        AnalyzeMode::Path,
+        "fn:wide:S",
+        Some("fn:wide:T"),
+        &options(1),
     )
     .unwrap();
     assert_eq!(wide_path["reachable"], true);
     assert_eq!(wide_path["shortest_hops"], 4);
     assert_eq!(wide_path["total_paths"], 1);
-    let irr_path = analyze_with_mode(
+    let irr_path = analyze_read(
         &mem,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Path,
-            target: "fn:irr:S",
-            to: Some("fn:irr:T"),
-            include_cycles: None,
-            page: &options(1),
-            root: None,
-            base: None,
-            policy: None,
-        },
+        AnalyzeMode::Path,
+        "fn:irr:S",
+        Some("fn:irr:T"),
+        &options(1),
     )
     .unwrap();
     assert_eq!(irr_path["reachable"], true);
@@ -1148,24 +1061,24 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
     assert_eq!(irr_path["total_paths"], 1);
     assert_eq!(irr_path["paths"][0]["edges"][0]["kind"], "calls");
     for limit in [1, 5] {
-        let eq_path = analyze_with_mode(
+        let eq_path = analyze_read(
             &mem,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::Path,
-                target: "fn:wide:S",
-                to: Some("fn:wide:Teq"),
-                include_cycles: None,
-                page: &options(limit),
-                root: None,
-                base: None,
-                policy: None,
-            },
+            AnalyzeMode::Path,
+            "fn:wide:S",
+            Some("fn:wide:Teq"),
+            &options(limit),
         )
         .unwrap();
         assert_eq!(eq_path["reachable"], true);
         assert_eq!(eq_path["shortest_hops"], 3);
         assert_eq!(eq_path["total_paths"], limit);
     }
+}
+
+#[test]
+fn entrypoint_depth_budget_fails_closed_and_excludes_test_public_nodes() {
+    let mem = adversarial_mem();
+    let page = options(50);
 
     // (d) Entrypoints: 33-edge chain fails closed (no silent omission), 32-edge chain returns explicit root,
     //     and targeted mode never reports an is_test=1 public node as a production uncalled_public_root.
@@ -1199,55 +1112,24 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
     deep_sql.push_str("COMMIT;");
     mem.execute_batch(&deep_sql).unwrap();
 
-    let deep_33_err = analyze_with_mode(
-        &mem,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Entrypoints,
-            target: "fn:deep:n33",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap_err()
-    .to_string();
+    let deep_33_err = analyze_read(&mem, AnalyzeMode::Entrypoints, "fn:deep:n33", None, &page)
+        .unwrap_err()
+        .to_string();
     assert!(
         deep_33_err.contains("exceeds depth budget"),
         "{deep_33_err}"
     );
-    let deep_32 = analyze_with_mode(
-        &mem,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Entrypoints,
-            target: "fn:deep:n32",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-    .unwrap();
+    let deep_32 = analyze_read(&mem, AnalyzeMode::Entrypoints, "fn:deep:n32", None, &page).unwrap();
     assert_eq!(deep_32["roots"]["total"], 1);
     assert_eq!(deep_32["roots"]["items"][0]["id"], "fn:deep:n0");
     assert_eq!(deep_32["roots"]["items"][0]["hops"], 32);
 
-    let test_root = analyze_with_mode(
+    let test_root = analyze_read(
         &mem,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Entrypoints,
-            target: "fn:tests:t_pub",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-        },
+        AnalyzeMode::Entrypoints,
+        "fn:tests:t_pub",
+        None,
+        &page,
     )
     .unwrap();
     assert_eq!(

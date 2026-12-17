@@ -12,7 +12,7 @@ fn mcp_source_previews_respect_boundaries_and_continue_crlf_utf8() {
         .map(|i| format!("    escaped_{i:04} = \"{}\"\r\n", r#"é\""#.repeat(4)))
         .collect::<String>();
     let full_source = format!("def full_symbol():\r\n{full_body}    return escaped_0000\r\n");
-    let (workspace, harness) = McpTestHarness::with_files(&[
+    let (workspace, harness) = McpTestHarness::indexed_workspace(&[
         (
             "acdd.yaml",
             "roots: [.]\nresponse:\n  max_output_bytes: 65536\n  source_context:\n    max_body_lines: 24\n",
@@ -317,19 +317,22 @@ fn mcp_source_previews_respect_boundaries_and_continue_crlf_utf8() {
 
     client.finish().expect("server must finish successfully");
     restarted.finish().expect("server must finish successfully");
+}
 
-    workspace.write(
-        "acdd.yaml",
-        "roots: [.]\nresponse:\n  max_output_bytes: 4096\n  source_context:\n    max_body_lines: 16\n",
-    );
+#[test]
+fn mcp_source_previews_bounded_continuation_and_markdown_caps() {
     let bounded_body = (0..700)
         .map(|i| format!("    value_{i:04} = 'x{}\\\\\"Привіт'\n", "x".repeat(36)))
         .collect::<String>();
     let bounded_source = format!("def bounded():\n{bounded_body}    return value_0000\n");
-    workspace.write("bounded.py", &bounded_source);
-    workspace.delta(&["bounded.py"]);
-    invalidate_mcp_connection_cache(&workspace.db()).unwrap();
-    let mut bounded_client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    let mut bounded_client = McpTestHarness::indexed(&[
+        (
+            "acdd.yaml",
+            "roots: [.]\nresponse:\n  max_output_bytes: 4096\n  source_context:\n    max_body_lines: 16\n",
+        ),
+        ("bounded.py", &bounded_source),
+    ])
+    .expect("MCP initialize");
     let mut offset = 0;
     let mut generation = Value::Null;
     let mut reconstructed = String::new();
@@ -409,8 +412,8 @@ fn repair_ast_horizon_has_no_unusable_cursor() {
     let source = (0..10_001)
         .map(|i| format!("print({i})\n"))
         .collect::<String>();
-    let (_workspace, harness) = McpTestHarness::with_files(&[("service.py", source.as_str())]);
-    let mut client = harness.expect("MCP initialize");
+    let mut client =
+        McpTestHarness::indexed(&[("service.py", source.as_str())]).expect("MCP initialize");
     let first = client
         .payload(
             "ast_grep_search",
@@ -441,11 +444,11 @@ fn repair_ast_byte_pruning_keeps_earlier_horizon_continuation_usable() {
     let source = (0..1_001)
         .map(|i| format!("print({i})\n"))
         .collect::<String>();
-    let (_workspace, harness) = McpTestHarness::with_files(&[
+    let mut client = McpTestHarness::indexed(&[
         ("acdd.yaml", "response:\n  max_output_bytes: 4096\n"),
         ("service.py", source.as_str()),
-    ]);
-    let mut client = harness.expect("MCP initialize");
+    ])
+    .expect("MCP initialize");
     let first = client
         .payload(
             "ast_grep_search",
@@ -478,7 +481,8 @@ fn repair_ast_byte_pruning_keeps_earlier_horizon_continuation_usable() {
 #[test]
 fn repair_variadic_matcher_budget_is_checked_inside_backtracking() {
     let source = format!("f({})\nmissing = 0\n", vec!["0"; 400].join(","));
-    let (workspace, harness) = McpTestHarness::with_files(&[("service.py", source.as_str())]);
+    let (workspace, harness) =
+        McpTestHarness::indexed_workspace(&[("service.py", source.as_str())]);
     let mut client = harness.expect("MCP initialize");
     let started = std::time::Instant::now();
     let payload = client

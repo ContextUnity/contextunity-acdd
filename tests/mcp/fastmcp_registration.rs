@@ -23,7 +23,7 @@ mcp = None
 def after_rebind(): return 5
 "#;
     let workspace = Workspace::with_files(&[("server.py", source)]);
-    workspace.build();
+    crate::harness::build_workspace(&workspace);
     let mut client = crate::harness::McpTestHarness::new(&workspace).expect("MCP initialize");
     let registrations = client
         .payload(
@@ -65,7 +65,7 @@ def after_rebind(): return 5
         "server.py",
         &source.replace("@mcp.tool(name=\"public_name\")\n", ""),
     );
-    workspace.delta(&["server.py"]);
+    crate::harness::with_build_permit(|| workspace.delta(&["server.py"]));
     let remaining = client
         .payload(
             "code_map_query",
@@ -74,7 +74,7 @@ def after_rebind(): return 5
         .expect("MCP tool should succeed");
     assert_eq!(remaining["rows"]["items"][0]["total"], 2);
     let cold_path = workspace.path(".acdd/cold.sqlite");
-    workspace.build_to(&cold_path);
+    crate::harness::with_build_permit(|| workspace.build_to(&cold_path));
     let (delta, cold) = (
         workspace.open(),
         reader::open(&cold_path, workspace.root()).unwrap(),

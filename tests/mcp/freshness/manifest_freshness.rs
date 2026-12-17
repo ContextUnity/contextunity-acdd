@@ -99,7 +99,7 @@ fn discovery_package_fixture() -> anyhow::Result<(Workspace, Workspace, McpTestH
         "discovery fixture start failed: {}",
         String::from_utf8_lossy(&start.stderr)
     );
-    drop(packages.build());
+    drop(crate::harness::build_workspace(&packages));
     let client = McpTestHarness::new(&packages)?;
     Ok((packages, linked_packages, client))
 }
@@ -157,6 +157,10 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
     let removed = evidence();
     assert_eq!(removed["manifest_digest"], before["manifest_digest"]);
     assert!(!removed["evidence"].as_str().unwrap().contains("manifest"));
+}
+
+#[test]
+fn discovery_package_overview_and_manifest_components_contract() {
     let mut missing = Vec::new();
     let (packages, linked_packages, mut client) =
         discovery_package_fixture().expect("manifest discovery fixture");
@@ -297,14 +301,23 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
     assert_eq!(next_components["total"], components["total"]);
     assert_eq!(next_components["offset"], 1);
     assert_ne!(next_components["items"][0], components["items"][0]);
+    assert!(
+        missing.is_empty(),
+        "discovery composition contract: {}\n\n{package_markdown}",
+        missing.join("\n"),
+    );
+    client.finish().expect("server must finish successfully");
+}
 
-    let (_bounded, bounded_client) = McpTestHarness::with_files(&[
+#[test]
+fn manifest_component_count_limit_reports_unavailable() {
+    let mut bounded_client = McpTestHarness::indexed(&[
         ("acdd.yaml", "roots: [src]\nlimits:\n  max_files: 1\n"),
         ("src/app.py", "def app(): pass\n"),
         ("src/a/requirements.txt", "bounded-a>=1.0\n"),
         ("src/b/requirements.txt", "bounded-b>=1.0\n"),
-    ]);
-    let mut bounded_client = bounded_client.expect("MCP initialize");
+    ])
+    .expect("MCP initialize");
     let bounded_overview = bounded_client
         .payload("code_map_overview", json!({"limit":10}))
         .expect("MCP tool should succeed");
@@ -316,15 +329,9 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
         bounded_overview["discovery"]["manifest_components"]["cause"],
         "manifest_file_count_limit"
     );
-    assert!(
-        missing.is_empty(),
-        "discovery composition contract: {}\n\n{package_markdown}",
-        missing.join("\n"),
-    );
     bounded_client
         .finish()
         .expect("server must finish successfully");
-    client.finish().expect("server must finish successfully");
 }
 
 #[test]
@@ -337,7 +344,7 @@ fn manifest_changes_trigger_deterministic_rebuild_in_both_admit_and_delta() {
     ]);
 
     let db = ws.db();
-    ws.build_to(&db);
+    crate::harness::with_build_permit(|| ws.build_to(&db));
     let initial_digest = crate::sqlite_fixture::manifest_digest_at(&db).unwrap();
 
     let server = in_process_server(&ws);

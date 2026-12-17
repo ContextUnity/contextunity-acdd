@@ -6,7 +6,7 @@ pub(crate) struct VirtualWorkspace {
 }
 
 pub(in super::super) struct FrameworkIndex {
-    pub(in super::super) registry: DependencyRegistry,
+    pub(in super::super) registry: std::sync::Arc<DependencyRegistry>,
     pub(in super::super) conn: Connection,
 }
 

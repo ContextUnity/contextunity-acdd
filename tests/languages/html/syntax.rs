@@ -31,9 +31,7 @@ fn htmx_request_identity_and_bounds() {
         "</div>\n",
     );
     let value = "x".repeat(240);
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write("page.html", declarations);
-    workspace.build();
+    let persisted_conn = crate::languages::harness::index_in_memory(&[("page.html", declarations)]);
     let cases = [
         Case {
             case_id: "htmx_declarations_are_searchable_without_inventing_handler_edges",
@@ -124,7 +122,6 @@ fn htmx_request_identity_and_bounds() {
                 .iter()
                 .find(|node| node.name == "GET /orders?state=open")
                 .unwrap();
-            let conn = reader::open(&workspace.db(), workspace.root()).unwrap();
             let options = QueryOptions::resolve(
                 &ResponsePolicy::default(),
                 Some(10),
@@ -134,14 +131,15 @@ fn htmx_request_identity_and_bounds() {
             )
             .unwrap();
             let inspected =
-                reader::inspect_paged_with_path(&conn, &get.id, None, false, &options).unwrap();
+                reader::inspect_paged_with_path(&persisted_conn, &get.id, None, false, &options)
+                    .unwrap();
             assert_eq!(inspected["node"]["name"], "GET /orders?state=open");
             assert_eq!(inspected["node"]["details"]["vals_key_count"], 1);
             let inspect_bytes = serde_json::to_vec(&inspected).unwrap().len();
             assert!(inspect_bytes < 8192, "{inspect_bytes} bytes");
             println!("HTMX request full inspect={inspect_bytes} bytes");
             let searched = symbols::search_with_options(
-                &conn,
+                &persisted_conn,
                 "orders",
                 &symbols::SearchOptions {
                     kind: Some("html_request"),
@@ -155,13 +153,13 @@ fn htmx_request_identity_and_bounds() {
             .unwrap();
             assert_eq!(searched["nodes"]["total"], 3);
             assert_eq!(searched["nodes"]["items"][0]["path"], "page.html");
-            let edges: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM edges WHERE (SELECT id FROM nodes WHERE node_hash=src_hash)='module:page.html' AND kind='imports'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+            let edges: i64 = persisted_conn
+                .query_row(
+                    "SELECT count(*) FROM edges WHERE (SELECT id FROM nodes WHERE node_hash=src_hash)='module:page.html' AND kind='imports'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
             assert_eq!(edges, 0);
         }
     }
@@ -171,7 +169,10 @@ fn htmx_request_identity_and_bounds() {
 fn htmx_requests_remain_complete_after_delta_and_cold_build() {
     let workspace = crate::languages::PersistedWorkspaceHarness::new();
     workspace.write("page.html", "<button hx-get='/before'>Before</button>");
-    writer::build(workspace.root(), &workspace.db(), None).unwrap();
+    let cache_dir = workspace.path(".acdd/extraction-cache");
+    crate::languages::support::with_build_permit(|| {
+        writer::build_with_cache_dir(workspace.root(), &workspace.db(), None, &cache_dir).unwrap();
+    });
     let mut updated = String::new();
     for index in 0..70 {
         updated.push_str(&format!("<button hx-get='/route-{index}'>Go</button>\n"));
@@ -181,17 +182,21 @@ fn htmx_requests_remain_complete_after_delta_and_cold_build() {
         "x".repeat(300)
     ));
     workspace.write("page.html", &updated);
-    writer::delta_with_selection(
-        workspace.root(),
-        &workspace.db(),
-        &[std::path::PathBuf::from("page.html")],
-        None,
-        None,
-    )
-    .unwrap();
+    crate::languages::support::with_build_permit(|| {
+        writer::delta_with_selection(
+            workspace.root(),
+            &workspace.db(),
+            &[std::path::PathBuf::from("page.html")],
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
+    });
     let delta = reader::open(&workspace.db(), workspace.root()).unwrap();
     let cold = workspace.root().join("cold.sqlite");
-    writer::build(workspace.root(), &cold, None).unwrap();
+    crate::languages::support::with_build_permit(|| {
+        writer::build_with_cache_dir(workspace.root(), &cold, None, &cache_dir).unwrap();
+    });
     let rebuilt = reader::open(&cold, workspace.root()).unwrap();
     let rows = |conn: &rusqlite::Connection| {
         conn.prepare(

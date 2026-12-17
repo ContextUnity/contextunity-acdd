@@ -9,8 +9,8 @@ entries:
   symbol: module:crates/acdd-core/src/format.rs
   reason: Leaf canonical hashing and JSON encoding toolkit (INV-SINGLE-OWNER for sha256 and canonical JSON); each entry is an independent workspace-wide primitive
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/fs.rs
-  symbol: module:crates/acdd-core/src/fs.rs
+  path: crates/acdd-core/src/fs/mod.rs
+  symbol: module:crates/acdd-core/src/fs/mod.rs
   reason: Sole owner of confined, symlink-safe, atomic filesystem primitives; every entry encapsulates a confinement or atomicity policy used across crates
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/ast/relations.rs

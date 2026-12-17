@@ -1,11 +1,11 @@
 pub(super) use acdd_core::contracts::ids::{
     CommitOid, GateId, NodeCursor, RunId, RunName, TreeOid, WorkerId,
 };
-pub(super) use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
+pub(super) use acdd_core::contracts::schema::SchemaDef;
 pub(super) use acdd_core::errors::ErrorCode;
 pub(super) use acdd_core::ports::{
-    ActionCapability, CheckCapability, CompositeDomainProvider, ContextCapability,
-    ContextScopeMode, DomainCapabilities, DomainToolDef,
+    CheckCapability, CompositeDomainProvider, ContextCapability, ContextScopeMode,
+    DomainCapabilities,
 };
 pub(super) use acdd_core::subsystems::SubsystemRegistry;
 pub(super) use acdd_spec::materialize_ephemeral_goal_spec_with_options;
@@ -31,44 +31,35 @@ pub(super) use std::collections::{BTreeMap, BTreeSet};
 pub(super) use std::fs;
 pub(super) use std::sync::Arc;
 
-pub(super) use super::common::{pass_review_json, StubDomainProvider};
+pub(super) use super::common::{
+    action_cap, empty_checks, pass_review_json, probe_tool, strict_string_schema,
+    StubDomainProvider,
+};
 
 mod docs_lifecycle_and_blueprint;
 mod embedded_and_schema;
 mod inherit_commands_and_docs;
 
 pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
+    let mut code_checks = empty_checks(&["seam", "signature_scope"]);
+    code_checks.push(CheckCapability {
+        name: "lint".to_owned(),
+        input_schema: acdd_core::lint::lint_check_input_schema(),
+    });
+    let node_ctx = |name: &str| ContextCapability {
+        name: name.to_owned(),
+        scope_mode: ContextScopeMode::NodeOnly,
+        default_paths_key: None,
+        input_schema: SchemaDef::object(),
+    };
     let code = StubDomainProvider::new(
         "code",
         DomainCapabilities {
             actions: vec![],
-            checks: vec![
-                CheckCapability {
-                    name: "seam".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-                CheckCapability {
-                    name: "signature_scope".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-                CheckCapability {
-                    name: "lint".to_owned(),
-                    input_schema: acdd_core::lint::lint_check_input_schema(),
-                },
-            ],
+            checks: code_checks,
             context: vec![
-                ContextCapability {
-                    name: "symbols".to_owned(),
-                    scope_mode: ContextScopeMode::NodeOnly,
-                    default_paths_key: None,
-                    input_schema: SchemaDef::object(),
-                },
-                ContextCapability {
-                    name: "tests".to_owned(),
-                    scope_mode: ContextScopeMode::NodeOnly,
-                    default_paths_key: None,
-                    input_schema: SchemaDef::object(),
-                },
+                node_ctx("symbols"),
+                node_ctx("tests"),
                 ContextCapability::simple("external_callers"),
                 ContextCapability::simple("review_signals"),
             ],
@@ -80,16 +71,7 @@ pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
         "docs",
         DomainCapabilities {
             actions: vec![],
-            checks: vec![
-                CheckCapability {
-                    name: "links".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-                CheckCapability {
-                    name: "specs".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-            ],
+            checks: empty_checks(&["links", "specs"]),
             context: vec![
                 ContextCapability {
                     name: "invariants".to_owned(),
@@ -103,34 +85,15 @@ pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
             tools: vec![],
         },
     );
-    let mut url_schema = SchemaDef::object();
-    url_schema
-        .properties
-        .insert("url".to_owned(), SchemaDef::string());
-    url_schema.required = vec!["url".to_owned()];
-    url_schema.additional_properties = Some(AdditionalPropertiesDef::Boolean(false));
-
+    let url_schema = strict_string_schema("url");
     let http = StubDomainProvider::new(
         "http",
         DomainCapabilities {
-            actions: vec![ActionCapability {
-                name: "deploy".to_owned(),
-                input_schema: url_schema.clone(),
-                mutating: true,
-                supports_result_lookup: true,
-            }],
-            checks: vec![CheckCapability {
-                name: "health".to_owned(),
-                input_schema: SchemaDef::object(),
-            }],
+            actions: vec![action_cap("deploy", url_schema.clone(), true)],
+            checks: empty_checks(&["health"]),
             context: vec![ContextCapability::simple("endpoints")],
             supports_collection_context: false,
-            tools: vec![DomainToolDef {
-                name: "probe".to_owned(),
-                description: "Probe HTTP endpoint".to_owned(),
-                input_schema: url_schema,
-                read_only: true,
-            }],
+            tools: vec![probe_tool("Probe HTTP endpoint", url_schema)],
         },
     );
     CompositeDomainProvider::with_module_flags(

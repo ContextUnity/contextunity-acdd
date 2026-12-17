@@ -1,24 +1,9 @@
 use super::*;
+use crate::harness::{SharedReadonlyMcpHarness, WorkspaceSnapshot};
+use std::sync::OnceLock;
 
-#[test]
-fn mcp_document_governance_inspection_and_reference_identity() {
-    let (ws, harness) = McpTestHarness::with_files(DOCUMENT_FILES);
-    drop(harness.expect("MCP initialize"));
-    ws.write(
-        "acdd.yaml",
-        "roots: [src]\ndocs: [docs/allowed, docs/reference]\n",
-    );
-    ws.write(
-        "src/main.rs",
-        "pub fn target() {}\npub fn caller() { target(); }\npub fn grandcaller() { caller(); }\n/// Full detail documentation from node.details.\npub fn documented() {\n    helper();\n    helper();\n}\npub fn helper() {}\n",
-    );
-    ws.write("src/other.rs", "pub fn documented() {}\n");
-    ws.write("src/ambiguous.rs", "pub struct A;\nimpl A { pub fn shared() {} }\npub struct B;\nimpl B { pub fn shared() {} }\n");
-    ws.write(
-        "AGENTS.md",
-        "# Agent rules\n- INV-AGENT: Preserve [`target`](src/main.rs#L1).\n",
-    );
-    ws.write("docs/guide.md", "---\ntitle: Navigation\ndoc_type: guide\n---\n# Navigation\n[Safety](rules.md#safety)\n[[extra#Other]]\n[Missing](missing.md)\n[Bad anchor](rules.md#absent)\n[Escape](../../outside.md)\n[[shared]]\n");
+fn governance_mcp() -> SharedReadonlyMcpHarness {
+    static SHARED: OnceLock<WorkspaceSnapshot> = OnceLock::new();
     let mut rules = String::from(
         "---\ntitle: Accepted rules\ndoc_type: adr\nstatus: accepted\n---\n# Safety\n",
     );
@@ -26,28 +11,61 @@ fn mcp_document_governance_inspection_and_reference_identity() {
         rules.push_str(&format!("- INV-D{index:02}: Preserve target contract {index} through [`target`](../src/main.rs#L1).\n"));
     }
     rules.push_str("[Navigation](guide.md#navigation)\n");
-    ws.write("docs/rules.md", &rules);
     let mut indirect = String::from("# Other\n");
     for index in 0..6 {
         indirect.push_str(&format!("- INV-T{index:02}: Preserve caller contract {index} through [`caller`](../src/main.rs#L2).\n"));
     }
     indirect.push_str("- INV-DEEP: Preserve [`grandcaller`](../src/main.rs#L3).\n");
-    ws.write("docs/extra.md", &indirect);
-    ws.write("docs/left/shared.md", "# Shared\nLeft candidate.\n");
-    ws.write("docs/right/shared.md", "# Shared\nRight candidate.\n");
-    ws.write("docs/plans/proposed.md", "---\ntitle: Proposal\ndoc_type: plan\nstatus: proposed\n---\n# Proposal\n- INV-PLAN: Proposed [`target`](../../src/main.rs#L1) rule.\n");
-    ws.write("docs/milestones/010-navigation.md", "---\nid: m-navigation\ntitle: Navigation contract\ndoc_type: contract\nstatus: active\n---\n# Contract\n- INV-MILESTONE: Preserve [`target`](../../src/main.rs#L1).\n");
-    ws.write(
-        "docs/unknown.md",
-        "# Unspecified status\n- INV-UNKNOWN: Preserve [`target`](../src/main.rs#L1).\n",
-    );
-    ws.write("docs/range.md", "# Range\n[`target`](../src/main.rs#L1)\n[generic label](../src/main.rs#L2)\n[`target`](../src/main.rs#L0)\n[`target`](../src/main.rs#L999)\n[`shared`](../src/ambiguous.rs#L1)\n");
-    ws.write(
-        "docs/allowed/inspect.md",
-        "---\ntitle: Inspect context\ndoc_type: guide\n---\n# Inspect context\nUnique full inspect document content.\n[`documented`](../../src/main.rs#L5)\n",
-    );
-    ws.build();
-    let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
+    let files = [
+        ("acdd.yaml", "roots: [src]\ndocs: [docs/allowed, docs/reference]\n"),
+        (
+            "src/main.rs",
+            "pub fn target() {}\npub fn caller() { target(); }\npub fn grandcaller() { caller(); }\n/// Full detail documentation from node.details.\npub fn documented() {\n    helper();\n    helper();\n}\npub fn helper() {}\n",
+        ),
+        ("src/other.rs", "pub fn documented() {}\n"),
+        (
+            "src/ambiguous.rs",
+            "pub struct A;\nimpl A { pub fn shared() {} }\npub struct B;\nimpl B { pub fn shared() {} }\n",
+        ),
+        (
+            "AGENTS.md",
+            "# Agent rules\n- INV-AGENT: Preserve [`target`](src/main.rs#L1).\n",
+        ),
+        (
+            "docs/guide.md",
+            "---\ntitle: Navigation\ndoc_type: guide\n---\n# Navigation\n[Safety](rules.md#safety)\n[[extra#Other]]\n[Missing](missing.md)\n[Bad anchor](rules.md#absent)\n[Escape](../../outside.md)\n[[shared]]\n",
+        ),
+        ("docs/rules.md", rules.as_str()),
+        ("docs/extra.md", indirect.as_str()),
+        ("docs/left/shared.md", "# Shared\nLeft candidate.\n"),
+        ("docs/right/shared.md", "# Shared\nRight candidate.\n"),
+        (
+            "docs/plans/proposed.md",
+            "---\ntitle: Proposal\ndoc_type: plan\nstatus: proposed\n---\n# Proposal\n- INV-PLAN: Proposed [`target`](../../src/main.rs#L1) rule.\n",
+        ),
+        (
+            "docs/milestones/010-navigation.md",
+            "---\nid: m-navigation\ntitle: Navigation contract\ndoc_type: contract\nstatus: active\n---\n# Contract\n- INV-MILESTONE: Preserve [`target`](../../src/main.rs#L1).\n",
+        ),
+        (
+            "docs/unknown.md",
+            "# Unspecified status\n- INV-UNKNOWN: Preserve [`target`](../src/main.rs#L1).\n",
+        ),
+        (
+            "docs/range.md",
+            "# Range\n[`target`](../src/main.rs#L1)\n[generic label](../src/main.rs#L2)\n[`target`](../src/main.rs#L0)\n[`target`](../src/main.rs#L999)\n[`shared`](../src/ambiguous.rs#L1)\n",
+        ),
+        (
+            "docs/allowed/inspect.md",
+            "---\ntitle: Inspect context\ndoc_type: guide\n---\n# Inspect context\nUnique full inspect document content.\n[`documented`](../../src/main.rs#L5)\n",
+        ),
+    ];
+    SharedReadonlyMcpHarness::shared(&SHARED, &files, false)
+}
+
+#[test]
+fn mcp_document_citations_and_governance_edges_keep_reference_identity() {
+    let mut client = governance_mcp();
 
     let guide = client
         .document("docs/guide.md", json!({"limit":100}))
@@ -127,6 +145,12 @@ fn mcp_document_governance_inspection_and_reference_identity() {
     );
     let governed = client.payload("code_map_analyze", json!({"target":"SELECT count(*) total FROM edges e JOIN nodes n ON n.node_hash=e.dst_hash WHERE e.kind='governs' AND n.name='shared'"})).expect("MCP tool should succeed");
     assert_eq!(governed["rows"]["items"][0]["total"], 0);
+    client.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn inspect_and_impact_bound_governing_invariants_and_render_markdown_provenance() {
+    let mut client = governance_mcp();
 
     for tool in ["code_map_inspect", "code_map_impact"] {
         let mut arguments = json!({"selector":"src/main.rs:target","limit":100});
@@ -193,7 +217,7 @@ fn mcp_document_governance_inspection_and_reference_identity() {
                 assert!(markdown.contains(rule["id"].as_str().unwrap()));
                 assert!(markdown.contains(rule["rule"].as_str().unwrap()));
                 let source = &rule["source"];
-                let coordinate = ws.file_uri(
+                let coordinate = client.workspace().file_uri(
                     source["path"].as_str().unwrap(),
                     Some(source["line"].as_u64().unwrap().try_into().unwrap()),
                 );
@@ -218,7 +242,9 @@ fn mcp_document_governance_inspection_and_reference_identity() {
                 let source = &reference["source"];
                 let path = source["path"].as_str().unwrap();
                 let line = source["line"].as_u64().unwrap();
-                let coordinate = ws.file_uri(path, Some(line.try_into().unwrap()));
+                let coordinate = client
+                    .workspace()
+                    .file_uri(path, Some(line.try_into().unwrap()));
                 let source_row = format!("- `{id}`: [{path}#L{line}]({coordinate})");
                 assert!(
                     markdown.contains(&source_row),
@@ -270,6 +296,12 @@ fn mcp_document_governance_inspection_and_reference_identity() {
         impact_markdown.contains("> [!IMPORTANT] Governing Invariants"),
         "{impact_markdown}"
     );
+    client.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn inspect_full_detail_keeps_coverage_totals_and_nested_pages_across_formats() {
+    let mut client = governance_mcp();
 
     let inspect_arguments = json!({
         "selector":"documented",
@@ -429,11 +461,17 @@ fn mcp_document_governance_inspection_and_reference_identity() {
             && inspect_markdown.contains(&format!("\"total\": {resolved_total}")),
         "full node details, document data, and coverage scope must survive inspect Markdown: {inspect_markdown}"
     );
+    client.finish().expect("server must finish successfully");
+}
 
+#[test]
+fn cli_and_mcp_document_reads_agree_and_relation_pages_keep_totals_and_diagnostics() {
+    let mut client = governance_mcp();
     let expected = client
         .document("docs/rules.md", json!({}))
         .expect("MCP tool should succeed");
-    let cli = ws
+    let cli = client
+        .workspace()
         .query(&["docs", "get", "docs/rules.md"])
         .expect("CLI should succeed");
     for response in [&cli, &expected] {
@@ -445,7 +483,8 @@ fn mcp_document_governance_inspection_and_reference_identity() {
         cli["referenced_symbols"]["total"],
         expected["referenced_symbols"]["total"]
     );
-    let cli_compact = ws
+    let cli_compact = client
+        .workspace()
         .query(&["docs", "get", "docs/rules.md", "--detail", "compact"])
         .expect("CLI --detail compact should succeed");
     let mcp_compact = client
@@ -469,8 +508,63 @@ fn mcp_document_governance_inspection_and_reference_identity() {
     assert!(diagnostics
         .iter()
         .any(|item| item["kind"] == "broken_doc_link" && item["line"] == 9));
+
+    let relation_page0 = client
+        .document("docs/guide.md", json!({"limit":1,"offset":0}))
+        .expect("MCP tool should succeed");
+    let relation_page1 = client
+        .document(
+            "docs/guide.md",
+            json!({"limit":1,"offset":1,"generation":relation_page0["cites_doc"]["generation"]}),
+        )
+        .expect("MCP tool should succeed");
+    assert!(
+        !(relation_page0["cites_doc"]["total"] != 2
+            || relation_page1["cites_doc"]["total"] != 2
+            || relation_page0["cites_doc"]["items"][0]["path"]
+                == relation_page1["cites_doc"]["items"][0]["path"]),
+        "relation continuation must preserve total and return the second cited document: page0={relation_page0}, page1={relation_page1}"
+    );
+
+    let cli_first = client
+        .workspace()
+        .query(&["docs", "get", "docs/guide.md"])
+        .expect("CLI should succeed");
+    let mcp_first = client
+        .document("docs/guide.md", json!({}))
+        .expect("MCP tool should succeed");
+    assert_eq!(
+        cli_first["cites_doc"]["total"],
+        mcp_first["cites_doc"]["total"]
+    );
+    assert_eq!(
+        cli_first["cites_doc"]["items"],
+        mcp_first["cites_doc"]["items"]
+    );
+    client.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn mcp_document_governance_delta_shifts_and_renames() {
+    let ws = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src]\ndocs: [docs/allowed, docs/reference]\n"),
+        (
+            "src/main.rs",
+            "pub fn target() {}\npub fn caller() { target(); }\npub fn grandcaller() { caller(); }\n/// Full detail documentation from node.details.\npub fn documented() {\n    helper();\n    helper();\n}\npub fn helper() {}\n",
+        ),
+        (
+            "src/ambiguous.rs",
+            "pub struct A;\nimpl A { pub fn shared() {} }\npub struct B;\nimpl B { pub fn shared() {} }\n",
+        ),
+        (
+            "docs/range.md",
+            "# Range\n[`target`](../src/main.rs#L1)\n[generic label](../src/main.rs#L2)\n[`target`](../src/main.rs#L0)\n[`target`](../src/main.rs#L999)\n[`shared`](../src/ambiguous.rs#L1)\n",
+        ),
+    ]);
+    crate::harness::build_workspace(&ws);
+    let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
     ws.write("src/main.rs", "// shifted\n// still a valid source range\npub fn target() {}\npub fn caller() { target(); }\npub fn grandcaller() { caller(); }\n");
-    ws.delta(&["src/main.rs"]);
+    crate::harness::with_build_permit(|| ws.delta(&["src/main.rs"]));
     invalidate_mcp_connection_cache(&ws.db()).unwrap();
     let stale = client
         .payload(
@@ -499,7 +593,7 @@ fn mcp_document_governance_inspection_and_reference_identity() {
         "docs/range.md",
         "# Range\n[`target`](../src/main.rs#L3)\n[`target`](../src/main.rs#L2-L4)\n",
     );
-    ws.delta(&["docs/range.md"]);
+    crate::harness::with_build_permit(|| ws.delta(&["docs/range.md"]));
     invalidate_mcp_connection_cache(&ws.db()).unwrap();
     let clear = client
         .payload(
@@ -511,7 +605,7 @@ fn mcp_document_governance_inspection_and_reference_identity() {
         .iter()
         .any(|item| item["kind"] == "stale_doc_sections"));
     ws.write("src/main.rs", "pub fn target_renamed() {}\npub fn caller() { target_renamed(); }\npub fn grandcaller() { caller(); }\n");
-    ws.delta(&["src/main.rs"]);
+    crate::harness::with_build_permit(|| ws.delta(&["src/main.rs"]));
     invalidate_mcp_connection_cache(&ws.db()).unwrap();
     let dead = client
         .payload(
@@ -544,38 +638,6 @@ fn mcp_document_governance_inspection_and_reference_identity() {
             .iter()
             .any(|section| section["path"] == "docs/range.md"),
         "deleting a documented symbol must retain affected documentation by its verified file claim: {affected}"
-    );
-
-    let relation_page0 = client
-        .document("docs/guide.md", json!({"limit":1,"offset":0}))
-        .expect("MCP tool should succeed");
-    let relation_page1 = client
-        .document(
-            "docs/guide.md",
-            json!({"limit":1,"offset":1,"generation":relation_page0["cites_doc"]["generation"]}),
-        )
-        .expect("MCP tool should succeed");
-    assert!(
-        !(relation_page0["cites_doc"]["total"] != 2
-            || relation_page1["cites_doc"]["total"] != 2
-            || relation_page0["cites_doc"]["items"][0]["path"]
-                == relation_page1["cites_doc"]["items"][0]["path"]),
-        "relation continuation must preserve total and return the second cited document: page0={relation_page0}, page1={relation_page1}"
-    );
-
-    let cli_first = ws
-        .query(&["docs", "get", "docs/guide.md"])
-        .expect("CLI should succeed");
-    let mcp_first = client
-        .document("docs/guide.md", json!({}))
-        .expect("MCP tool should succeed");
-    assert_eq!(
-        cli_first["cites_doc"]["total"],
-        mcp_first["cites_doc"]["total"]
-    );
-    assert_eq!(
-        cli_first["cites_doc"]["items"],
-        mcp_first["cites_doc"]["items"]
     );
     client.finish().expect("server must finish successfully");
 }

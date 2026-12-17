@@ -60,7 +60,7 @@ to:
     - "crates/acdd-state/src/git_ops/**"
     - "crates/acdd-state/src/runner/**"
     - "crates/acdd-state/src/usecases/**"
-    - "crates/acdd-core/src/fs.rs"
+    - "crates/acdd-core/src/fs/mod.rs"
     - "crates/acdd-core/src/git/**"
     - "crates/acdd-core/src/platform/lock.rs"
     - "crates/acdd-core/src/platform/sys.rs"

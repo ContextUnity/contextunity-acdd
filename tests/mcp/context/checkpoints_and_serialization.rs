@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn removed_checkpoint_surfaces_are_absent_and_blackboard_serialization_is_opaque() {
-    let (workspace, harness) = McpTestHarness::with_files(&[
+    let workspace = Workspace::with_files(&[
         (
             "acdd.yaml",
             "preset: full\nmodules: {state: true, blackboard: true}\n",
@@ -15,6 +15,7 @@ fn removed_checkpoint_surfaces_are_absent_and_blackboard_serialization_is_opaque
             "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\nagents:\n  worker: {mode: subagent}\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: verify\n          agent: worker\n          proof: none\n",
         ),
     ]);
+    let harness = McpTestHarness::new(&workspace);
     let git = |args: &[&str]| {
         let out = acdd_core::git::git_command(workspace.root(), args)
             .unwrap_or_else(|err| panic!("git {args:?} failed: {err}"));

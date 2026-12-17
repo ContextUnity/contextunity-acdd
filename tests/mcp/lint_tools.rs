@@ -46,7 +46,7 @@ fn populate(workspace: &Workspace) -> BTreeSet<String> {
 fn stored_syntax_lint_covers_compiled_profiles_without_mutating_index() {
     let workspace = Workspace::with_files(&[]);
     let expected = populate(&workspace);
-    workspace.build();
+    crate::harness::build_workspace(&workspace);
     let conn = workspace.open();
     let before = fs::read(workspace.db()).unwrap();
     let options =
@@ -127,7 +127,7 @@ fn absence_of_stored_diagnostics_is_not_a_full_lint_success_claim() {
     };
     let path = format!("source.{}", profile.extensions()[0]);
     let workspace = crate::common::Workspace::with_files(&[(path.as_str(), "\n")]);
-    workspace.build();
+    crate::harness::build_workspace(&workspace);
     let conn = workspace.open();
     let options =
         QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();

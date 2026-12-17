@@ -20,14 +20,15 @@ fn worktree_churn_keeps_one_registration_for_the_shared_slot() {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ReceiptFault {
+    Corrupt,
+    Directory,
+    Missing,
+}
+
 #[test]
-fn receipt_failures_report_reason_and_read_recovers() {
-    #[derive(Debug)]
-    enum Fault {
-        Corrupt,
-        Directory,
-        Missing,
-    }
+fn receipt_failures_report_diagnostics_and_recover() {
     let ws = Workspace::with_files(&[("main.rs", "pub fn before() {}\n")]);
     let server = in_process_server(&ws);
     let first = snapshot(&server).unwrap();
@@ -35,36 +36,29 @@ fn receipt_failures_report_reason_and_read_recovers() {
     drop(server);
     let receipt = PathBuf::from(format!("{}.verified.json", database.display()));
     assert!(receipt.exists());
+
     for (fault, expected_diagnostic) in [
         (
-            Fault::Corrupt,
+            ReceiptFault::Corrupt,
             Some(("verified receipt unavailable", "expected value")),
         ),
+        (ReceiptFault::Missing, None),
         (
-            Fault::Directory,
+            ReceiptFault::Directory,
             Some((
                 "verified receipt publication failed",
                 "output must not be a directory",
             )),
         ),
-        (Fault::Missing, None),
     ] {
-        assert!(db::cache::publish_verified(
-            &database,
-            ws.root(),
-            first["output_root"].as_str().unwrap()
-        )
-        .unwrap());
-        assert!(receipt.exists());
         match fault {
-            Fault::Corrupt => fs::write(&receipt, b"invalid json").unwrap(),
-            Fault::Directory => {
+            ReceiptFault::Corrupt => fs::write(&receipt, b"invalid json").unwrap(),
+            ReceiptFault::Directory => {
                 fs::remove_file(&receipt).unwrap();
                 fs::create_dir(&receipt).unwrap();
             }
-            Fault::Missing => fs::remove_file(&receipt).unwrap(),
+            ReceiptFault::Missing => fs::remove_file(&receipt).unwrap(),
         }
-        // Each observation reopens the reader after the receipt changed.
         let response = snapshot(&in_process_server(&ws)).unwrap();
         if let Some((message, reason)) = expected_diagnostic {
             let diagnostics = response["diagnostics"].to_string();
@@ -119,124 +113,52 @@ fn query_failure_preserves_error_when_rollback_also_fails() {
     assert!(snapshot(&server).is_err());
 }
 
-#[test]
-fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() {
-    #[derive(Debug)]
-    enum Fault {
-        Foreign {
-            cached: bool,
-        },
-        Corruption {
-            mismatch: &'static str,
-            corruption: IndexCorruption,
-        },
-        Bytes(&'static [u8]),
-        TamperedRoots,
-        #[cfg(unix)]
-        Symlink,
-        Legacy,
-    }
-    struct Case {
-        fault: Fault,
-        accepted: bool,
-        diagnostic: Option<&'static str>,
-        mcp: bool,
-    }
-    let ws = Workspace::with_files(&[
-        ("main.rs", "pub fn current() {}\n"),
-        ("src/main.rs", "pub fn original() {}\n"),
-        ("README.md", "# Current\nIndexed documentation.\n"),
-    ]);
-    let other = Workspace::with_files(&[("src/main.rs", "pub fn original() {}\n")]);
+#[derive(Debug)]
+enum AdmissionFault {
+    Foreign {
+        cached: bool,
+    },
+    Corruption {
+        mismatch: &'static str,
+        corruption: IndexCorruption,
+    },
+    Bytes(&'static [u8]),
+    TamperedRoots,
+    #[cfg(unix)]
+    Symlink,
+    Legacy,
+}
+
+type AdmissionCase = (AdmissionFault, bool, bool);
+
+fn run_admission_cases(cases: &[AdmissionCase]) {
+    use crate::harness::WorkspaceSnapshot;
+    use std::sync::OnceLock;
+
+    static ADMISSION_SEED: OnceLock<WorkspaceSnapshot> = OnceLock::new();
+    let ws = ADMISSION_SEED
+        .get_or_init(|| {
+            WorkspaceSnapshot::capture_indexed(
+                &[
+                    ("main.rs", "pub fn current() {}\n"),
+                    ("src/main.rs", "pub fn original() {}\n"),
+                    ("README.md", "# Current\nIndexed documentation.\n"),
+                ],
+                false,
+            )
+        })
+        .materialize();
+    let other = cases
+        .iter()
+        .any(|(fault, _, _)| matches!(fault, AdmissionFault::Foreign { .. }))
+        .then(|| Workspace::with_files(&[("src/main.rs", "pub fn original() {}\n")]));
     let database = ws.db();
-    ws.build_to(&database);
     let seed = fs::read(&database).unwrap();
     let server = Server::new(ws.root().to_path_buf(), database.clone())
         .with_cache_dir(ws.path(".acdd/extraction-cache"));
-    let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
-    let cases = [
-        Case {
-            fault: Fault::Foreign { cached: false },
-            accepted: true,
-            diagnostic: None,
-            mcp: false,
-        },
-        Case {
-            fault: Fault::Foreign { cached: true },
-            accepted: true,
-            diagnostic: None,
-            mcp: false,
-        },
-        Case {
-            fault: Fault::Corruption {
-                mismatch: "schema",
-                corruption: IndexCorruption::Freelist,
-            },
-            accepted: false,
-            diagnostic: None,
-            mcp: true,
-        },
-        Case {
-            fault: Fault::Corruption {
-                mismatch: "schema",
-                corruption: IndexCorruption::DocumentSearchData,
-            },
-            accepted: false,
-            diagnostic: None,
-            mcp: true,
-        },
-        Case {
-            fault: Fault::Corruption {
-                mismatch: "semantics",
-                corruption: IndexCorruption::DocumentSearchData,
-            },
-            accepted: false,
-            diagnostic: None,
-            mcp: true,
-        },
-        Case {
-            fault: Fault::Corruption {
-                mismatch: "adapter",
-                corruption: IndexCorruption::Freelist,
-            },
-            accepted: false,
-            diagnostic: None,
-            mcp: true,
-        },
-        Case {
-            fault: Fault::Bytes(b"corrupt database"),
-            accepted: false,
-            diagnostic: None,
-            mcp: true,
-        },
-        Case {
-            fault: Fault::TamperedRoots,
-            accepted: false,
-            diagnostic: None,
-            mcp: true,
-        },
-        Case {
-            fault: Fault::Bytes(b""),
-            accepted: false,
-            diagnostic: None,
-            mcp: true,
-        },
-        #[cfg(unix)]
-        Case {
-            fault: Fault::Symlink,
-            accepted: false,
-            diagnostic: None,
-            mcp: false,
-        },
-        Case {
-            fault: Fault::Legacy,
-            accepted: true,
-            diagnostic: None,
-            mcp: true,
-        },
-    ];
-    for case in cases {
-        let fault_label = format!("{:?}", case.fault);
+    let mut client: Option<McpTestHarness> = None;
+    for &(ref fault, accepted, mcp) in cases {
+        let fault_label = format!("{fault:?}");
         {
             let _readers = db::cache::release_idle_readers(&database).unwrap();
             let _lock = db::cache::exclusive_lock(&database).unwrap();
@@ -252,10 +174,11 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
             fs::write(&database, &seed).unwrap();
         }
         let mut direct = server.clone();
-        match case.fault {
-            Fault::Foreign { cached } => {
+        match fault {
+            AdmissionFault::Foreign { cached } => {
+                let other = other.as_ref().unwrap();
                 snapshot(&server).unwrap();
-                direct = if cached {
+                direct = if *cached {
                     let mut foreign = server.clone();
                     foreign.root = other.root().to_path_buf();
                     foreign
@@ -264,14 +187,14 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
                         .with_cache_dir(other.path(".acdd/extraction-cache"))
                 };
             }
-            Fault::Corruption {
+            AdmissionFault::Corruption {
                 mismatch,
                 corruption,
             } => {
-                if mismatch == "adapter" {
+                if *mismatch == "adapter" {
                     ws.write("acdd.yaml", "adapter_version: 2\n");
                 } else {
-                    let version = if mismatch == "schema" {
+                    let version = if *mismatch == "schema" {
                         MetadataVersion::Schema
                     } else {
                         MetadataVersion::Semantics
@@ -280,10 +203,10 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
                     index.outdated(version);
                     index.checkpoint();
                 }
-                IndexFixture::corrupt_file(&database, corruption);
+                IndexFixture::corrupt_file(&database, *corruption);
             }
-            Fault::Bytes(bytes) => fs::write(&database, bytes).unwrap(),
-            Fault::TamperedRoots => {
+            AdmissionFault::Bytes(bytes) => fs::write(&database, bytes).unwrap(),
+            AdmissionFault::TamperedRoots => {
                 let index = IndexFixture::open(&database);
                 index.tamper_function_names("tampered").unwrap();
                 index.checkpoint();
@@ -291,13 +214,13 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
                 ws.write("acdd.yaml", "roots:\n  - src\n");
             }
             #[cfg(unix)]
-            Fault::Symlink => {
+            AdmissionFault::Symlink => {
                 let alias = ws.path("alias.sqlite");
                 std::os::unix::fs::symlink(&database, &alias).unwrap();
                 direct = Server::new(ws.root().to_path_buf(), alias)
                     .with_cache_dir(ws.path(".acdd/extraction-cache"));
             }
-            Fault::Legacy => {
+            AdmissionFault::Legacy => {
                 rusqlite::Connection::open(&database)
                     .unwrap()
                     .execute_batch("DROP TABLE metadata")
@@ -306,15 +229,20 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
         }
         let before = fs::read(&database).unwrap();
         let identity = db::cache::identity(&database).unwrap();
-        if case.mcp {
-            let response = client.request_value("tools/call",
-                json!({"name":"code_map_overview","arguments":{"detail":"compact","format":"json"}})).expect("MCP transport");
+        if mcp {
+            let client = client.get_or_insert_with(|| McpTestHarness::from_server(server.clone()));
+            let response = client
+                .request_value(
+                    "tools/call",
+                    json!({"name":"code_map_overview","arguments":{"detail":"compact","format":"json"}}),
+                )
+                .expect("MCP transport");
             assert_eq!(
                 response["result"]["isError"] == true,
-                !case.accepted,
+                !accepted,
                 "{response}"
             );
-            if case.accepted {
+            if accepted {
                 let overview: Value = serde_json::from_str(
                     response["result"]["content"][0]["text"].as_str().unwrap(),
                 )
@@ -324,11 +252,8 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
             }
         }
         let result = snapshot(&direct);
-        assert_eq!(result.is_ok(), case.accepted, "{fault_label}: {result:?}");
-        if let Some(diagnostic) = case.diagnostic {
-            assert!(result.unwrap_err().to_string().contains(diagnostic));
-        }
-        if !case.accepted {
+        assert_eq!(result.is_ok(), accepted, "{fault_label}: {result:?}");
+        if !accepted {
             assert_eq!(fs::read(&database).unwrap(), before);
             assert_eq!(db::cache::identity(&database).unwrap(), identity);
         }
@@ -337,11 +262,82 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
             fs::remove_file(ws.path("alias.sqlite")).unwrap();
         }
     }
-    client.finish().expect("server must finish successfully");
+    if let Some(client) = client {
+        client.finish().expect("server must finish successfully");
+    }
 }
 
 #[test]
-fn newly_created_configured_root_is_admitted() {
+fn mcp_rebuild_admission_preserves_corrupt_indexes() {
+    use AdmissionFault::{Bytes, Corruption};
+    use IndexCorruption::{DocumentSearchData, Freelist};
+    run_admission_cases(&[
+        (
+            Corruption {
+                mismatch: "schema",
+                corruption: Freelist,
+            },
+            false,
+            true,
+        ),
+        (
+            Corruption {
+                mismatch: "schema",
+                corruption: DocumentSearchData,
+            },
+            false,
+            true,
+        ),
+        (
+            Corruption {
+                mismatch: "semantics",
+                corruption: DocumentSearchData,
+            },
+            false,
+            true,
+        ),
+        (
+            Corruption {
+                mismatch: "adapter",
+                corruption: Freelist,
+            },
+            false,
+            true,
+        ),
+        (Bytes(b"corrupt database"), false, true),
+        (Bytes(b""), false, true),
+    ]);
+}
+
+#[test]
+fn mcp_rebuild_admission_rejects_tampered_roots_and_symlinks() {
+    run_admission_cases(&[
+        (AdmissionFault::TamperedRoots, false, true),
+        #[cfg(unix)]
+        (AdmissionFault::Symlink, false, false),
+    ]);
+}
+
+#[test]
+fn mcp_rebuild_admission_rebuilds_foreign_indexes() {
+    run_admission_cases(&[
+        (AdmissionFault::Foreign { cached: false }, true, false),
+        (AdmissionFault::Foreign { cached: true }, true, false),
+    ]);
+}
+
+#[test]
+fn mcp_rebuild_admission_rebuilds_valid_legacy_index() {
+    run_admission_cases(&[(AdmissionFault::Legacy, true, true)]);
+}
+
+fn assert_configured_root_admission(
+    initial: &[(&str, &str)],
+    mutation_path: &str,
+    mutation_source: &str,
+    expected_before: &[&str],
+    expected_after: &[&str],
+) {
     let ws = Workspace::with_gitdir(&[("acdd.yaml", "roots:\n  - src\n")])
         .expect("workspace with .git directory");
     let server = in_process_server(&ws);
@@ -349,46 +345,48 @@ fn newly_created_configured_root_is_admitted() {
         .as_array()
         .unwrap()
         .is_empty());
-    for (initial, mutation_path, mutation_source, expected_before, expected_after) in [
-        (
-            vec![],
-            "src/created.rs",
-            "pub fn created() {}\n",
-            vec![],
-            vec!["created"],
-        ),
-        (
-            vec![
-                ("src/visible.rs", "pub fn visible() {}\n"),
-                ("src/ignored.rs", "pub fn ignored() {}\n"),
-            ],
-            ".gitignore",
-            "src/ignored.rs\n",
-            vec!["ignored", "visible"],
-            vec!["visible"],
-        ),
-    ] {
-        if ws.path("src").exists() {
-            fs::remove_dir_all(ws.path("src")).unwrap();
-        }
-        for (path, source) in initial {
-            ws.write(path, source);
-        }
-        let read_names = |snap: &Value| -> Vec<String> {
-            snap["nodes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|node| node["name"].as_str().unwrap().to_owned())
-                .collect()
-        };
-        invalidate_mcp_connection_cache(&server.db).unwrap();
-        let before = snapshot(&server).unwrap();
-        assert_eq!(read_names(&before), expected_before);
-        ws.write(mutation_path, mutation_source);
-        invalidate_mcp_connection_cache(&server.db).unwrap();
-        let after = snapshot(&server).unwrap();
-        assert_eq!(read_names(&after), expected_after);
-        assert_eq!(after["freshness"]["refresh"], "rebuild");
+    for (path, source) in initial {
+        ws.write(path, source);
     }
+    let read_names = |snap: &Value| -> Vec<String> {
+        snap["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    invalidate_mcp_connection_cache(&server.db).unwrap();
+    let before = snapshot(&server).unwrap();
+    assert_eq!(read_names(&before), expected_before);
+    ws.write(mutation_path, mutation_source);
+    invalidate_mcp_connection_cache(&server.db).unwrap();
+    let after = snapshot(&server).unwrap();
+    assert_eq!(read_names(&after), expected_after);
+    assert_eq!(after["freshness"]["refresh"], "rebuild");
+}
+
+#[test]
+fn newly_created_configured_root_is_admitted() {
+    assert_configured_root_admission(
+        &[],
+        "src/created.rs",
+        "pub fn created() {}\n",
+        &[],
+        &["created"],
+    );
+}
+
+#[test]
+fn gitignored_source_under_configured_root_is_excluded_on_rebuild() {
+    assert_configured_root_admission(
+        &[
+            ("src/visible.rs", "pub fn visible() {}\n"),
+            ("src/ignored.rs", "pub fn ignored() {}\n"),
+        ],
+        ".gitignore",
+        "src/ignored.rs\n",
+        &["ignored", "visible"],
+        &["visible"],
+    );
 }

@@ -226,21 +226,25 @@ fn expected_coverage(language: &str) -> Vec<CoverageRow> {
 
 #[test]
 fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
-    for &(path, language, source, relations) in FIXTURES {
-        let w = crate::languages::PersistedWorkspaceHarness::new();
+    let w = crate::languages::PersistedWorkspaceHarness::new();
+    for &(path, _, source, _) in FIXTURES {
         w.write(path, source);
-        w.build();
-        let conn = w.open();
-        assert_eq!(count(&conn, "SELECT count(*) FROM errors"), 0, "{language}");
-        let page = acdd_core::response::QueryOptions::resolve(
-            &acdd_core::response::ResponsePolicy::default(),
-            Some(100),
-            0,
-            Some(acdd_core::response::Detail::Full),
-            None,
-        )
-        .unwrap();
-        let caller = reader::inspect_paged_with_path(&conn, "caller", None, true, &page).unwrap();
+    }
+    w.build();
+    let conn = w.open();
+    assert_eq!(count(&conn, "SELECT count(*) FROM errors"), 0);
+    let page = acdd_core::response::QueryOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(100),
+        0,
+        Some(acdd_core::response::Detail::Full),
+        None,
+    )
+    .unwrap();
+
+    for &(path, language, source, relations) in FIXTURES {
+        let caller =
+            reader::inspect_paged_with_path(&conn, "caller", Some(path), true, &page).unwrap();
         assert_eq!(caller["node"]["language"], language);
         let line = crate::common::assertions::json_usize(&caller["node"]["line"]);
         assert!(
@@ -254,9 +258,9 @@ fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
                 .contains("caller documentation"),
             "{language}: {caller}"
         );
-        let mut st=conn.prepare("SELECT s.name,d.name FROM edge_occurrences e JOIN nodes s ON s.id=(SELECT id FROM nodes WHERE node_hash=e.src_hash) JOIN nodes d ON d.id=(SELECT id FROM nodes WHERE node_hash=e.dst_hash) WHERE e.kind='calls' ORDER BY s.name,d.name").unwrap();
+        let mut st = conn.prepare("SELECT s.name,d.name FROM edge_occurrences e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash JOIN path_dictionary p ON p.path_id=s.path_id WHERE p.path=?1 AND e.kind='calls' ORDER BY s.name,d.name").unwrap();
         let calls: Vec<(String, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map([path], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -268,16 +272,19 @@ fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
             expected.push(("shadow".into(), "helper".into()));
         }
         assert_eq!(calls, expected, "{language}");
-        let relation_count: i64 = count(
-            &conn,
-            "SELECT count(*) FROM edge_occurrences WHERE kind IN('inherits','implements')",
-        );
+        let relation_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id WHERE p.path=?1 AND e.kind IN('inherits','implements')",
+                [path],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(relation_count, relations, "{language}");
 
         let coverage: Vec<(i64, String, String, String)> = conn
-            .prepare("SELECT c.line, e.expression, c.status, v.evidence FROM resolution_coverage c JOIN coverage_expressions e ON e.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id ORDER BY c.line, e.expression, c.status, v.evidence")
+            .prepare("SELECT c.line, e.expression, c.status, v.evidence FROM resolution_coverage c JOIN coverage_expressions e ON e.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id JOIN path_dictionary p ON p.path_id=c.path_id WHERE p.path=?1 ORDER BY c.line, e.expression, c.status, v.evidence")
             .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .query_map([path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -294,8 +301,11 @@ fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
             expected_coverage(language),
             "{language} coverage classifications"
         );
+    }
+    drop(conn);
 
-        drop(conn);
+    let mut paths = Vec::with_capacity(FIXTURES.len());
+    for &(path, language, source, _) in FIXTURES {
         let edited = source.replace("helper", "renamed");
         let edited = if language == "php" {
             edited.replacen("<?php", "<?php\n", 1)
@@ -303,20 +313,33 @@ fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
             format!("\n{edited}")
         };
         w.write(path, &edited);
-        w.delta(&[path]);
-        let delta = persisted_graph(&w);
-        w.build();
-        assert_eq!(delta, persisted_graph(&w), "{language}");
+        paths.push(path);
+    }
+    w.delta(&paths);
+    let delta = persisted_graph(&w);
+    w.build();
+    assert_eq!(
+        delta,
+        persisted_graph(&w),
+        "popular language delta cold parity"
+    );
 
+    for &(path, language, _, _) in FIXTURES {
         let malformed = if language == "php" {
             "<?php function broken( {"
         } else {
             "\0"
         };
         w.write(path, malformed);
-        w.build();
-        let conn = w.open();
-        let error_count: i64 = count(&conn, "SELECT count(*) FROM errors");
+    }
+    w.delta(&paths);
+    let conn = w.open();
+    for &(path, language, _, _) in FIXTURES {
+        let error_count: i64 = conn
+            .query_row("SELECT count(*) FROM errors WHERE path=?1", [path], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert!(
             error_count > 0,
             "{language} malformed syntax has diagnostics"

@@ -18,20 +18,14 @@ fn compact_inspect_and_explain_omit_repeated_empty_data_without_losing_edges() {
         max_body_lines: 0,
         offset: 0,
     };
-    let incoming = symbols::explain_with_path_options(
+    let incoming = crate::explain_symbol(
         &conn,
         workspace.root(),
         "target",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Incoming,
-                show_doc: true,
-                page: &options(10),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Incoming,
+        true,
+        &options(10),
+        &source,
     )
     .unwrap();
     let edge = &incoming["incoming"]["items"][0];
@@ -45,20 +39,14 @@ fn compact_inspect_and_explain_omit_repeated_empty_data_without_losing_edges() {
     assert!(incoming["incoming"]["generation"].is_string());
     let mut full = options(10);
     full.detail = Detail::Full;
-    let full_edge = symbols::explain_with_path_options(
+    let full_edge = crate::explain_symbol(
         &conn,
         workspace.root(),
         "target",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Incoming,
-                show_doc: true,
-                page: &full,
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Incoming,
+        true,
+        &full,
+        &source,
     )
     .unwrap();
     assert_eq!(
@@ -261,19 +249,8 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
     }
     assert_eq!(paged_citations, citation_identities);
 
-    let inspected = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "target",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(20),
-        },
-    )
-    .unwrap();
+    let inspected =
+        crate::inspect_default(&conn, workspace.root(), "target", &source, &options(20)).unwrap();
     let summary = &inspected["summary"];
     assert_eq!(summary["signature"], "def target(value: int):");
     assert_eq!(summary["docstring"], "\"\"\"Target documentation.\"\"\"");
@@ -306,20 +283,14 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
     );
     assert!(inspected.get("coverage").is_none());
 
-    let explained = symbols::explain_with_path_options(
+    let explained = crate::explain_symbol(
         &conn,
         workspace.root(),
         "target",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Both,
-                show_doc: true,
-                page: &options(20),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Both,
+        true,
+        &options(20),
+        &source,
     )
     .unwrap();
     assert_eq!(explained["summary"], inspected["summary"]);
@@ -327,19 +298,15 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
     assert_eq!(explained["documents"]["total"], 2);
     assert!(explained.get("documented_in").is_none());
 
-    let with_coverage = symbols::inspect_with_path_options(
+    let with_coverage = crate::inspect_symbol(
         &conn,
         workspace.root(),
         "target",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions {
-                include_coverage: true,
-            },
-            page: &options(20),
+        CoverageOptions {
+            include_coverage: true,
         },
+        &source,
+        &options(20),
     )
     .unwrap();
     assert!(with_coverage["coverage"]["total"].as_u64().unwrap() >= 1);
@@ -496,17 +463,12 @@ fn compact_summary_preserves_the_exact_nested_python_container() {
     assert_eq!(expected_qualname, "nested.B.Item");
 
     let source = SourceOptions::resolve(&ResponsePolicy::default(), None, None, None, 0).unwrap();
-    let inspected = symbols::inspect_with_path_options(
+    let inspected = crate::inspect_default(
         &conn,
         std::path::Path::new("."),
         &method_id,
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(10),
-        },
+        &source,
+        &options(10),
     )
     .unwrap();
     assert_eq!(inspected["summary"]["container"]["id"], expected_id);
@@ -559,19 +521,8 @@ fn compact_summary_call_counts_obey_vm_budget_and_reset_connection() {
     let source =
         SourceOptions::resolve(&ResponsePolicy::default(), Some(false), None, None, 0).unwrap();
     let started = std::time::Instant::now();
-    let error = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        &target_id,
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(10),
-        },
-    )
-    .unwrap_err();
+    let error = crate::inspect_default(&conn, workspace.root(), &target_id, &source, &options(10))
+        .unwrap_err();
     assert!(
         started.elapsed() < std::time::Duration::from_secs(4),
         "the aggregate count should stop at QueryBudget, elapsed {:?}",
@@ -608,17 +559,14 @@ fn query_sql_operation_pages_secure_selects_and_validates_impact_direction() {
     let mut query = options(6);
     let mut names = Vec::new();
     loop {
-        let result = traversal::query_with_path_options(
+        let result = crate::query_op(
             &conn,
             "sql",
             Some(sql),
             None,
-            &traversal::GraphQueryOptions {
-                depth: 1,
-                direction: traversal::ImpactDirection::Inbound,
-                coverage: CoverageOptions::default(),
-                page: &query,
-            },
+            1,
+            traversal::ImpactDirection::Inbound,
+            &query,
         )
         .unwrap();
         let page = &result["rows"];
@@ -638,44 +586,35 @@ fn query_sql_operation_pages_secure_selects_and_validates_impact_direction() {
         names,
         (0..21).map(|i| format!("f{i:02}")).collect::<Vec<_>>()
     );
-    assert!(traversal::query_with_path_options(
+    assert!(crate::query_op(
         &conn,
         "sql",
         Some("UPDATE nodes SET kind='changed'"),
         None,
-        &traversal::GraphQueryOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: CoverageOptions::default(),
-            page: &options(6)
-        }
+        1,
+        traversal::ImpactDirection::Inbound,
+        &options(6),
     )
     .is_err());
-    assert!(traversal::query_with_path_options(
+    assert!(crate::query_op(
         &conn,
         "sql",
         None,
         None,
-        &traversal::GraphQueryOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: CoverageOptions::default(),
-            page: &options(6)
-        }
+        1,
+        traversal::ImpactDirection::Inbound,
+        &options(6),
     )
     .is_err());
 
-    let inbound = traversal::query_with_path_options(
+    let inbound = crate::query_op(
         &conn,
         "impact",
         Some("target"),
         None,
-        &traversal::GraphQueryOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: CoverageOptions::default(),
-            page: &options(10),
-        },
+        1,
+        traversal::ImpactDirection::Inbound,
+        &options(10),
     )
     .unwrap();
     assert_eq!(inbound["direction"], "inbound");
@@ -684,17 +623,14 @@ fn query_sql_operation_pages_secure_selects_and_validates_impact_direction() {
         .unwrap()
         .iter()
         .any(|node| node["name"] == "caller"));
-    let outbound = traversal::query_with_path_options(
+    let outbound = crate::query_op(
         &conn,
         "impact",
         Some("target"),
         None,
-        &traversal::GraphQueryOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Outbound,
-            coverage: CoverageOptions::default(),
-            page: &options(10),
-        },
+        1,
+        traversal::ImpactDirection::Outbound,
+        &options(10),
     )
     .unwrap();
     assert_eq!(outbound["direction"], "outbound");
@@ -990,20 +926,13 @@ fn rust_trait_object_and_macro_dispatch_expose_scoped_analysis_gaps() {
     let source = SourceOptions::resolve(&ResponsePolicy::default(), None, None, None, 0).unwrap();
     let mut page = options(20);
     page.detail = Detail::Full;
-    let explained = symbols::explain_with_path_options(
+    let explained = crate::explain_default(
         &conn,
         workspace.root(),
         "caller",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Outgoing,
-                show_doc: false,
-                page: &page,
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Outgoing,
+        &page,
+        &source,
     )
     .unwrap();
     let outgoing = explained["outgoing"]["items"].as_array().unwrap();
@@ -1055,20 +984,13 @@ fn rust_trait_object_and_macro_dispatch_expose_scoped_analysis_gaps() {
     );
 
     let mut gap_page_options = options(1);
-    let first_gap_page = symbols::explain_with_path_options(
+    let first_gap_page = crate::explain_default(
         &conn,
         workspace.root(),
         "caller",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Outgoing,
-                show_doc: false,
-                page: &gap_page_options,
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Outgoing,
+        &gap_page_options,
+        &source,
     )
     .unwrap();
     assert_eq!(
@@ -1083,20 +1005,13 @@ fn rust_trait_object_and_macro_dispatch_expose_scoped_analysis_gaps() {
         &mut gap_page_options,
         &first_gap_page["analysis_gaps"]
     ));
-    let second_gap_page = symbols::explain_with_path_options(
+    let second_gap_page = crate::explain_default(
         &conn,
         workspace.root(),
         "caller",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Outgoing,
-                show_doc: false,
-                page: &gap_page_options,
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Outgoing,
+        &gap_page_options,
+        &source,
     )
     .unwrap();
     assert_eq!(second_gap_page["analysis_gaps"]["total"], 2);
@@ -1105,19 +1020,8 @@ fn rust_trait_object_and_macro_dispatch_expose_scoped_analysis_gaps() {
         "macro_expansion_not_analyzed"
     );
 
-    let inspected = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "caller",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(20),
-        },
-    )
-    .unwrap();
+    let inspected =
+        crate::inspect_default(&conn, workspace.root(), "caller", &source, &options(20)).unwrap();
     assert_eq!(inspected["analysis_gaps"]["total"], 2);
     assert!(inspected.get("coverage").is_none());
 }
@@ -1134,20 +1038,13 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
     let source = SourceOptions::resolve(&ResponsePolicy::default(), None, None, None, 0).unwrap();
     let mut page_options = options(1);
 
-    let first = symbols::explain_with_path_options(
+    let first = crate::explain_default(
         &conn,
         workspace.root(),
         "run",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Outgoing,
-                show_doc: false,
-                page: &page_options,
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Outgoing,
+        &page_options,
+        &source,
     )
     .unwrap();
     assert_eq!(first["outgoing"]["total"], 4);
@@ -1155,20 +1052,13 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
     let mut pages = vec![first["outgoing"]["items"][0].clone()];
     let mut current = first;
     while continue_page(&mut page_options, &current["outgoing"]) {
-        current = symbols::explain_with_path_options(
+        current = crate::explain_default(
             &conn,
             workspace.root(),
             "run",
-            None,
-            &symbols::SymbolExplainOptions {
-                explain: reader::ExplainOptions {
-                    direction: reader::ExplainDirection::Outgoing,
-                    show_doc: false,
-                    page: &page_options,
-                },
-                source: &source,
-                coverage: CoverageOptions::default(),
-            },
+            reader::ExplainDirection::Outgoing,
+            &page_options,
+            &source,
         )
         .unwrap();
         pages.extend(
@@ -1193,20 +1083,13 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
     assert_eq!(possible.len(), 2);
     assert!(possible.iter().all(|edge| edge["confidence"] == "possible"));
     assert_ne!(possible[0]["dst_public_id"], possible[1]["dst_public_id"]);
-    let all = symbols::explain_with_path_options(
+    let all = crate::explain_default(
         &conn,
         workspace.root(),
         "run",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Outgoing,
-                show_doc: false,
-                page: &options(100),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Outgoing,
+        &options(100),
+        &source,
     )
     .unwrap();
     let markdown = contextunity_acdd::format::render_for_operation(

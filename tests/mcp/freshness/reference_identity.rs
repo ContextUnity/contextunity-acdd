@@ -77,7 +77,7 @@ fn document_reference_identity_respects_workspace_and_match_tiers() {
         "docs/separate-claims.md",
         "# Separate claims\n[`alpha`](../src/claims.rs#L1) [`beta`](../src/claims.rs#L1)\n",
     );
-    identity_ws.build();
+    crate::harness::build_workspace(&identity_ws);
     let mut identity_client = McpTestHarness::new(&identity_ws).expect("MCP initialize");
     for (path, expected_paths, candidate_paths) in [
         ("docs/context-primary.md", vec!["primary.py"], vec![]),

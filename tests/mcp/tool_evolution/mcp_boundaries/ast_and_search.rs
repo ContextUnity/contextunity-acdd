@@ -9,7 +9,7 @@ fn search_preview_failures_preserve_hits_and_actionable_source_errors() {
         ("a.py", original_source),
         ("z.py", "def resilient_hit(): return 2\n"),
     ]);
-    w.build();
+    crate::harness::build_workspace(&w);
     for failure in ["digest", "missing"] {
         let mut m = McpTestHarness::new(&w).expect("MCP initialize");
         m.payload("code_map_overview", json!({}))
@@ -53,19 +53,23 @@ fn search_preview_failures_preserve_hits_and_actionable_source_errors() {
     }
 }
 
+const AST_DOC_FILES: &[(&str, &str)] = &[
+    (
+        "src/app.py",
+        "from typing import Literal\nModelPoolStrategy = Literal[\"direct\", \"fallback\"]\ndef item_name(): pass\ndef itemXname(): pass\nprint(item_name())\n",
+    ),
+    (
+        "docs/intro.md",
+        "---\ndoc_type: guide\ntitle: Intro\n---\n# Intro\n\nA searchable contract.\n",
+    ),
+];
+static AST_DOC_SHARED: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+    std::sync::OnceLock::new();
+
 #[test]
 fn mcp_search_ast_boundaries() {
-    let mut m = McpTestHarness::indexed(&[
-        (
-            "src/app.py",
-            "from typing import Literal\nModelPoolStrategy = Literal[\"direct\", \"fallback\"]\ndef item_name(): pass\ndef itemXname(): pass\nprint(item_name())\n",
-        ),
-        (
-            "docs/intro.md",
-            "---\ndoc_type: guide\ntitle: Intro\n---\n# Intro\n\nA searchable contract.\n",
-        ),
-    ])
-    .expect("MCP initialize");
+    let mut m =
+        crate::harness::SharedReadonlyMcpHarness::shared(&AST_DOC_SHARED, AST_DOC_FILES, false);
     let overview = m
         .payload("code_map_overview", json!({"limit":1}))
         .expect("MCP tool should succeed");
@@ -155,16 +159,22 @@ fn mcp_search_ast_boundaries() {
     );
 
     m.finish().expect("server must finish successfully");
+}
 
-    let mut cls = McpTestHarness::indexed(&[
-        ("src/app.py", "def item_target(): pass\n"),
-        ("tests/test_app.py", "def test_item_target(): pass\n"),
-        (
-            "docs/intro.md",
-            "---\ntitle: Item Target Guide\n---\n# Item Target Guide\n",
-        ),
-    ])
-    .expect("MCP initialize");
+const CLS_FILES: &[(&str, &str)] = &[
+    ("src/app.py", "def item_target(): pass\n"),
+    ("tests/test_app.py", "def test_item_target(): pass\n"),
+    (
+        "docs/intro.md",
+        "---\ntitle: Item Target Guide\n---\n# Item Target Guide\n",
+    ),
+];
+static CLS_SHARED: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+    std::sync::OnceLock::new();
+
+#[test]
+fn classification_filters_search_and_cli_parity() {
+    let mut cls = crate::harness::SharedReadonlyMcpHarness::shared(&CLS_SHARED, CLS_FILES, false);
     for (pattern, classification, expected_names) in [
         ("*item*", "production", &["item_target"][..]),
         ("*item*", "test", &["test_item_target"][..]),
@@ -224,17 +234,8 @@ fn mcp_search_ast_boundaries() {
 
 #[test]
 fn document_search_and_section_validation_boundaries() {
-    let mut m = McpTestHarness::indexed(&[
-        (
-            "src/app.py",
-            "from typing import Literal\nModelPoolStrategy = Literal[\"direct\", \"fallback\"]\ndef item_name(): pass\ndef itemXname(): pass\nprint(item_name())\n",
-        ),
-        (
-            "docs/intro.md",
-            "---\ndoc_type: guide\ntitle: Intro\n---\n# Intro\n\nA searchable contract.\n",
-        ),
-    ])
-    .expect("MCP initialize");
+    let mut m =
+        crate::harness::SharedReadonlyMcpHarness::shared(&AST_DOC_SHARED, AST_DOC_FILES, false);
     let docs = m
         .payload("acdd_search", json!({"query":"searchable","scope":"docs"}))
         .expect("MCP tool should succeed");

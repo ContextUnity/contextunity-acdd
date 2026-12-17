@@ -270,122 +270,143 @@ fn termination_during_download_cleans_up_and_preserves_installation() {
 
 #[test]
 fn verified_release_installs_real_binary_and_companion_skills_without_runtimes() {
+    run_verified_release_install(false, false);
+}
+
+#[test]
+fn verified_release_installs_with_shasum_fallback_without_runtimes() {
+    run_verified_release_install(true, false);
+}
+
+#[test]
+fn verified_release_preserves_aliased_skills_without_runtimes() {
+    run_verified_release_install(false, true);
+}
+
+fn run_verified_release_install(fallback: bool, aliased: bool) {
     let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
     let sha256sum = installer.tools.join("sha256sum");
     let shasum = installer.tools.join("shasum");
     let original_sha256sum = fs::read_link(&sha256sum).ok();
-    let original_shasum = fs::read_link(&shasum).ok();
-    for (fallback, aliased) in [(false, false), (true, false), (false, true)] {
-        for directory in [&installer.home, &installer.project] {
-            fs::remove_dir_all(directory).unwrap();
-            fs::create_dir(directory).unwrap();
-        }
-        if fallback {
-            if let Some(target) = &original_sha256sum {
-                fs::remove_file(&sha256sum).unwrap();
-                if shasum.exists() {
-                    fs::remove_file(&shasum).unwrap();
-                }
-                fs::write(
-                    &shasum,
-                    format!("#!/bin/sh\nshift 2\nexec '{}' \"$@\"\n", target.display()),
-                )
-                .unwrap();
-                fs::set_permissions(&shasum, fs::Permissions::from_mode(0o755)).unwrap();
+    for directory in [&installer.home, &installer.project] {
+        fs::remove_dir_all(directory).unwrap();
+        fs::create_dir(directory).unwrap();
+    }
+    if fallback {
+        if let Some(target) = &original_sha256sum {
+            fs::remove_file(&sha256sum).unwrap();
+            if shasum.exists() {
+                fs::remove_file(&shasum).unwrap();
             }
-            assert!(!sha256sum.exists());
-            assert!(shasum.exists());
+            fs::write(
+                &shasum,
+                format!("#!/bin/sh\nshift 2\nexec '{}' \"$@\"\n", target.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&shasum, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let hub = installer.home.join(".agents/skills");
-        if aliased {
-            assert!(!installer.tools.join("rsync").exists());
-            fs::create_dir_all(hub.join("user-skill")).unwrap();
-            fs::write(hub.join("user-skill/SKILL.md"), b"user skill").unwrap();
-        }
-        for agent in [".claude", ".codex", ".gemini", ".cursor"] {
-            fs::create_dir(installer.home.join(agent)).unwrap();
-        }
-        if aliased {
-            symlink(&hub, installer.home.join(".codex/skills")).unwrap();
-        }
-        let output = installer.run(None);
-        assert!(
-            output.status.success(),
-            "assertion failed: verified release installation failed: {output:?}"
-        );
-        let binary = installer.installed_binary();
-        assert!(
-            fs::read(&binary).unwrap() == release_fixture().binary,
-            "installed binary differs from the verified release executable"
-        );
-        assert_ne!(
-            fs::metadata(&binary).unwrap().permissions().mode() & 0o111,
-            0
-        );
-        let version = Command::new(&binary).arg("--version").output().unwrap();
-        assert!(version.status.success());
-        let mut version_ref_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
+        assert!(!sha256sum.exists());
+        assert!(shasum.exists());
+    }
+    let hub = installer.home.join(".agents/skills");
+    if aliased {
+        assert!(!installer.tools.join("rsync").exists());
+        fs::create_dir_all(hub.join("user-skill")).unwrap();
+        fs::write(hub.join("user-skill/SKILL.md"), b"user skill").unwrap();
+    }
+    for agent in [".claude", ".codex", ".gemini", ".cursor"] {
+        fs::create_dir(installer.home.join(agent)).unwrap();
+    }
+    if aliased {
+        symlink(&hub, installer.home.join(".codex/skills")).unwrap();
+    }
+    let output = installer.run(None);
+    assert!(
+        output.status.success(),
+        "assertion failed: verified release installation failed: {output:?}"
+    );
+    let binary = installer.installed_binary();
+    assert!(
+        fs::read(&binary).unwrap() == release_fixture().binary,
+        "installed binary differs from the verified release executable"
+    );
+    assert_ne!(
+        fs::metadata(&binary).unwrap().permissions().mode() & 0o111,
+        0
+    );
+    let version = Command::new(&binary).arg("--version").output().unwrap();
+    assert!(version.status.success());
+    let mut version_ref_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
+    assert_eq!(
+        version.stdout,
+        crate::common::isolate_acdd_env(&mut version_ref_cmd)
+            .arg("--version")
+            .output()
+            .unwrap()
+            .stdout
+    );
+    let expected =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/acdd/SKILL.md")).unwrap();
+    for directory in [
+        ".agents/skills",
+        ".claude/skills",
+        ".codex/skills",
+        ".gemini/config/skills",
+        ".cursor/skills",
+    ] {
         assert_eq!(
-            version.stdout,
-            crate::common::isolate_acdd_env(&mut version_ref_cmd)
-                .arg("--version")
-                .output()
-                .unwrap()
-                .stdout
+            fs::read(installer.home.join(directory).join("acdd/SKILL.md")).unwrap(),
+            expected,
+            "real companion sync to {directory}"
         );
-        let expected =
-            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/acdd/SKILL.md")).unwrap();
-        for directory in [
-            ".agents/skills",
-            ".claude/skills",
-            ".codex/skills",
-            ".gemini/config/skills",
-            ".cursor/skills",
-        ] {
-            assert_eq!(
-                fs::read(installer.home.join(directory).join("acdd/SKILL.md")).unwrap(),
-                expected,
-                "real companion sync to {directory}"
-            );
-        }
-        assert!(
-            !installer.workspace.path("forbidden.log").exists(),
-            "installer invoked a forbidden runtime/compiler"
-        );
-        assert_eq!(installer.config()["mcpServers"]["acdd"]["type"], "stdio");
+    }
+    assert!(
+        !installer.workspace.path("forbidden.log").exists(),
+        "installer invoked a forbidden runtime/compiler"
+    );
+    assert_eq!(installer.config()["mcpServers"]["acdd"]["type"], "stdio");
+    assert_eq!(
+        installer.config()["mcpServers"]["acdd"]["command"],
+        binary.to_str().unwrap()
+    );
+    let messages = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        messages.contains("PATH"),
+        "missing bin-directory PATH warning: {messages}"
+    );
+    if aliased {
         assert_eq!(
-            installer.config()["mcpServers"]["acdd"]["command"],
-            binary.to_str().unwrap()
+            fs::read(hub.join("user-skill/SKILL.md")).unwrap(),
+            b"user skill"
         );
-        let messages = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            messages.contains("PATH"),
-            "missing bin-directory PATH warning: {messages}"
-        );
-        if aliased {
-            assert_eq!(
-                fs::read(hub.join("user-skill/SKILL.md")).unwrap(),
-                b"user skill"
-            );
-            assert!(installer.home.join(".codex/skills").is_symlink());
-            assert!(!hub.join("acdd/acdd").exists());
-        }
-        if let Some(target) = original_sha256sum.as_ref().filter(|_| fallback) {
-            fs::remove_file(&shasum).unwrap();
-            symlink(target, &sha256sum).unwrap();
-            if let Some(target) = &original_shasum {
-                symlink(target, &shasum).unwrap();
-            }
-        }
+        assert!(installer.home.join(".codex/skills").is_symlink());
+        assert!(!hub.join("acdd/acdd").exists());
     }
 }
 
 #[test]
-fn platform_detection_selects_each_agreed_release_asset() {
+fn platform_detection_selects_linux_targets_and_rejects_freebsd() {
+    run_platform_detection_cases(&[
+        (TARGETS[0].0, TARGETS[0].1, Some(TARGETS[0].2)),
+        (TARGETS[1].0, TARGETS[1].1, Some(TARGETS[1].2)),
+        ("FreeBSD", "x86_64", None),
+    ]);
+}
+
+#[test]
+fn platform_detection_selects_darwin_targets_and_rejects_ppc64le() {
+    run_platform_detection_cases(&[
+        (TARGETS[2].0, TARGETS[2].1, Some(TARGETS[2].2)),
+        (TARGETS[3].0, TARGETS[3].1, Some(TARGETS[3].2)),
+        ("Linux", "ppc64le", None),
+    ]);
+}
+
+fn run_platform_detection_cases(cases: &[(&str, &str, Option<&str>)]) {
     assert!(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("install.sh")
@@ -393,11 +414,7 @@ fn platform_detection_selects_each_agreed_release_asset() {
         "installer entrypoint is absent"
     );
     let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
-    let cases = TARGETS
-        .into_iter()
-        .map(|(os, arch, target)| (os, arch, Some(target)))
-        .chain([("FreeBSD", "x86_64", None), ("Linux", "ppc64le", None)]);
-    for (os, arch, target) in cases {
+    for &(os, arch, target) in cases {
         installer.requests.lock().unwrap().clear();
         installer.seed_binary(b"existing binary");
         let output = installer.run(Some((os, arch)));
@@ -554,7 +571,6 @@ fn nonfile_binary_destinations_preserve_configuration_and_skills() {
 
 #[test]
 fn client_setup_preserves_nested_existing_json_and_user_fields() {
-    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
     let valid = [
         json!({"inputs":[{"id":"token", "default":"braces { } and \\\"quoted\\\" values"}], "mcpSe\rvers":"unrelated user field", "unicode":"Привіт 🦀"}).to_string(),
         json!({"inputs":{"mcpServers":{"nested":"keep"}}, "mcpServers":{
@@ -563,40 +579,67 @@ fn client_setup_preserves_nested_existing_json_and_user_fields() {
         }}).to_string(),
         r#"{"mcp\u0053ervers":{"oth\u0065r":{"command":"keep","env":{"GREETING":"\u041f\u0440\u0438\u0432\u0456\u0442"}}}}"#.to_owned(),
     ];
-    let mut cases: Vec<_> = valid
+    let cases: Vec<_> = valid
         .into_iter()
         .map(|source| {
             let expected: Value = serde_json::from_str(&source).unwrap();
             (source.into_bytes(), Some(expected))
         })
         .collect();
-    cases.extend(
-        [
-            "{\"mcpServers\":",
-            "[]",
-            "{\"mcpServers\":[]}",
-            "{\"mcpServers\":null}",
-            "{} trailing",
-        ]
-        .into_iter()
-        .map(|source| (source.as_bytes().to_vec(), None)),
-    );
-    for invalid in [
+    run_client_setup_cases(cases);
+}
+
+#[test]
+fn client_setup_rejects_malformed_json_preserving_existing_install() {
+    let cases = [
+        "{\"mcpServers\":",
+        "[]",
+        "{\"mcpServers\":[]}",
+        "{\"mcpServers\":null}",
+        "{} trailing",
+    ]
+    .into_iter()
+    .map(|source| (source.as_bytes().to_vec(), None))
+    .collect();
+    run_client_setup_cases(cases);
+}
+
+#[test]
+fn client_setup_rejects_invalid_utf8_overlong_and_surrogates() {
+    run_invalid_utf8_client_setup_cases(&[
         &[0xff][..],
         &[0xc0, 0xaf],
         &[0xed, 0xa0, 0x80],
         &[0xf4, 0x90, 0x80, 0x80],
-        &[0x80],
+    ]);
+}
+
+#[test]
+fn client_setup_rejects_invalid_utf8_continuations_and_out_of_range() {
+    run_invalid_utf8_client_setup_cases(&[
+        &[0x80][..],
         &[0xe2, 0x82],
         &[0xe2, 0x28, 0xa1],
         &[0xf5, 0x80, 0x80, 0x80],
         &[0xf0, 0x80, 0x80, 0x80],
-    ] {
-        let mut source = b"{\"user\":\"".to_vec();
-        source.extend_from_slice(invalid);
-        source.extend_from_slice(b"\"}\n");
-        cases.push((source, None));
-    }
+    ]);
+}
+
+fn run_invalid_utf8_client_setup_cases(sequences: &[&[u8]]) {
+    let cases = sequences
+        .iter()
+        .map(|invalid| {
+            let mut source = b"{\"user\":\"".to_vec();
+            source.extend_from_slice(invalid);
+            source.extend_from_slice(b"\"}\n");
+            (source, None)
+        })
+        .collect();
+    run_client_setup_cases(cases);
+}
+
+fn run_client_setup_cases(cases: Vec<(Vec<u8>, Option<Value>)>) {
+    let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
     let config = installer.project.join(".mcp.json");
     let skill = installer.home.join(".agents/skills/acdd/SKILL.md");
     fs::create_dir_all(skill.parent().unwrap()).unwrap();

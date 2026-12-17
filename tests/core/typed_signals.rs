@@ -5,7 +5,6 @@ use acdd_core::config::lint_file::architecture_from_lint_yaml;
 use acdd_core::config::load_adapter;
 use acdd_core::lint::{BuiltinRuleId, LintCategory, RuleOption};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
 
 #[test]
 fn duplicate_thresholds_apply_valid_overrides_and_reject_out_of_range_values() {
@@ -68,21 +67,11 @@ fn zones_yaml_duplicate_thresholds_govern_persisted_lint_findings() {
             &format!("settings: {{{settings}}}\n"),
         );
         let adapter = load_adapter(ws.root(), None).unwrap();
-        let res = run_lint_with_diff(
-            &conn,
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[LintCategory::Duplicates]),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: Some(&adapter.architecture),
-                workspace_root: Some(ws.root()),
-                page: &page,
-            },
-            None,
-        )
-        .unwrap();
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page)
+            .categories(&[LintCategory::Duplicates])
+            .arch(&adapter.architecture)
+            .run()
+            .unwrap();
         let items = res["items"].as_array().unwrap();
         let fired = items.iter().any(|v| v["rule_id"] == "duplicates.similar");
         assert_eq!(fired, similar, "{settings}: {items:?}");
@@ -143,21 +132,11 @@ fn duplicate_prefilter_counts_capped_posting_lists() {
             ),
         );
         let adapter = load_adapter(ws.root(), None).unwrap();
-        let res = run_lint_with_diff(
-            &conn,
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[LintCategory::Duplicates]),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: Some(&adapter.architecture),
-                workspace_root: Some(ws.root()),
-                page: &page,
-            },
-            None,
-        )
-        .unwrap();
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page)
+            .categories(&[LintCategory::Duplicates])
+            .arch(&adapter.architecture)
+            .run()
+            .unwrap();
         let items = res["items"].as_array().unwrap();
         assert!(
             items

@@ -130,7 +130,7 @@ fn cli_build_and_query_auto_build_capture_output_with_local_extraction_caches() 
         let workspace = CacheFixture::new();
         let mut json_args = vec!["--format", "json"];
         json_args.extend_from_slice(&args);
-        let output = crate::common::mcp_client::run_cli(&workspace, &json_args);
+        let output = crate::common::cli::run_cli(&workspace, &json_args);
         crate::common::assertions::assert_command_succeeded(&output);
         assert!(serde_json::from_slice::<serde_json::Value>(&output.stdout)
             .unwrap()
@@ -146,7 +146,7 @@ fn cli_build_and_query_auto_build_capture_output_with_local_extraction_caches() 
 fn cli_delta_fallbacks_write_only_the_configured_workspace_cache() {
     for case in RebuildCause::ALL {
         let (workspace, directory, changed) = prepare_fallback_case(case);
-        let output = crate::common::mcp_client::run_cli(
+        let output = crate::common::cli::run_cli(
             &workspace,
             &["--format", "json", "delta", "--modified", changed],
         );
@@ -158,64 +158,74 @@ fn cli_delta_fallbacks_write_only_the_configured_workspace_cache() {
     }
 }
 
-#[test]
-fn mcp_manifest_and_source_inventory_rebuilds_keep_the_session_cache() {
-    for case in ["manifest", "source-inventory"] {
-        let workspace = CacheFixture::new();
-        let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+fn assert_mcp_rebuild_keeps_session_cache(source_inventory: bool) {
+    let workspace = CacheFixture::new();
+    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    client
+        .payload("code_map_overview", json!({}))
+        .expect("MCP tool should succeed");
+    let directory = workspace.path(".acdd/extraction-cache");
+    workspace.clear_cache();
+    if !source_inventory {
+        workspace.write("requirements.txt", "requests>=2.1\n");
+    } else {
+        workspace.remove("src/main.rs");
+        std::fs::create_dir(workspace.path("src/main.rs")).unwrap();
+        workspace.write(
+            "src/new.rs",
+            &format!(
+                "pub fn refreshed() {{ let identity = {:?}; }}\n",
+                workspace.root()
+            ),
+        );
+    }
+    crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
+    let result = client
+        .payload("code_map_overview", json!({}))
+        .expect("MCP tool should succeed");
+    assert_eq!(
+        result["freshness"]["refresh"], "rebuild",
+        "source_inventory={source_inventory}: {result}"
+    );
+    let cached = entries(&directory);
+    assert!(
+        !cached.is_empty(),
+        "MCP source_inventory={source_inventory}"
+    );
+    assert!(
+        global_copies(&cached).is_empty(),
+        "MCP source_inventory={source_inventory}: {cached:?}"
+    );
+    let symbol = if !source_inventory {
+        "isolated"
+    } else {
+        "refreshed"
+    };
+    assert_eq!(
         client
-            .payload("code_map_overview", json!({}))
-            .expect("MCP tool should succeed");
-        let directory = workspace.path(".acdd/extraction-cache");
-        workspace.clear_cache();
-        if case == "manifest" {
-            workspace.write("requirements.txt", "requests>=2.1\n");
-        } else {
-            workspace.remove("src/main.rs");
-            std::fs::create_dir(workspace.path("src/main.rs")).unwrap();
-            workspace.write(
-                "src/new.rs",
-                &format!(
-                    "pub fn refreshed() {{ let identity = {:?}; }}\n",
-                    workspace.root()
-                ),
-            );
-        }
-        crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
-        let result = client
-            .payload("code_map_overview", json!({}))
-            .expect("MCP tool should succeed");
-        assert_eq!(
-            result["freshness"]["refresh"], "rebuild",
-            "{case:?}: {result}"
-        );
-        let cached = entries(&directory);
-        assert!(!cached.is_empty(), "MCP {case:?}");
-        assert!(
-            global_copies(&cached).is_empty(),
-            "MCP {case:?}: {cached:?}"
-        );
-        let symbol = if case == "manifest" {
-            "isolated"
-        } else {
-            "refreshed"
-        };
+            .payload("acdd_search", json!({"pattern":symbol,"exact":true}))
+            .expect("MCP tool should succeed")["nodes"]["total"],
+        1
+    );
+    if source_inventory {
         assert_eq!(
             client
-                .payload("acdd_search", json!({"pattern":symbol,"exact":true}))
+                .payload("acdd_search", json!({"pattern":"isolated","exact":true}))
                 .expect("MCP tool should succeed")["nodes"]["total"],
-            1
+            0
         );
-        if case == "source-inventory" {
-            assert_eq!(
-                client
-                    .payload("acdd_search", json!({"pattern":"isolated","exact":true}))
-                    .expect("MCP tool should succeed")["nodes"]["total"],
-                0
-            );
-        }
-        client.finish().expect("server must finish successfully");
     }
+    client.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn mcp_manifest_rebuild_keeps_the_session_cache() {
+    assert_mcp_rebuild_keeps_session_cache(false);
+}
+
+#[test]
+fn mcp_source_inventory_rebuild_keeps_the_session_cache() {
+    assert_mcp_rebuild_keeps_session_cache(true);
 }
 
 #[test]

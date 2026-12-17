@@ -92,54 +92,56 @@ fn rust_and_python_methods_are_classified_persisted_and_searchable() {
     }
 }
 
-#[test]
-#[cfg(feature = "lang-typescript")]
-fn explicit_payloads_and_bounded_dispatch_survive_index_readback() {
-    #[derive(Debug)]
-    struct StoredEdge {
-        src: String,
-        dst: String,
-        dst_name: String,
-        kind: String,
-        confidence: String,
-        evidence: String,
-    }
-    let read_edges = |conn: &rusqlite::Connection| {
-        let mut statement = conn
-            .prepare(
-                "SELECT s.id, d.id, d.name, e.kind, c.evidence, v.evidence \
+#[derive(Debug)]
+struct StoredEdge {
+    src: String,
+    dst: String,
+    dst_name: String,
+    kind: String,
+    confidence: String,
+    evidence: String,
+}
+
+fn read_edges(conn: &rusqlite::Connection) -> Vec<StoredEdge> {
+    let mut statement = conn
+        .prepare(
+            "SELECT s.id, d.id, d.name, e.kind, c.evidence, v.evidence \
              FROM edges e JOIN nodes s ON s.node_hash=e.src_hash \
              JOIN nodes d ON d.node_hash=e.dst_hash \
              JOIN coverage_evidence c ON c.evidence_id=e.confidence_id \
              JOIN coverage_evidence v ON v.evidence_id=e.evidence_id \
              ORDER BY s.id, e.kind, d.id",
-            )
-            .unwrap();
-        statement
-            .query_map([], |row| {
-                Ok(StoredEdge {
-                    src: row.get(0)?,
-                    dst: row.get(1)?,
-                    dst_name: row.get(2)?,
-                    kind: row.get(3)?,
-                    confidence: row.get(4)?,
-                    evidence: row.get(5)?,
-                })
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-    };
-    let has_coverage = |conn: &rusqlite::Connection, expression: &str, status: &str| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM resolution_coverage r \
-             JOIN coverage_expressions x ON x.expression_id=r.expression_id \
-             WHERE x.expression=?1 AND r.status=?2)",
-            [expression, status],
-            |row| row.get::<_, bool>(0),
         )
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok(StoredEdge {
+                src: row.get(0)?,
+                dst: row.get(1)?,
+                dst_name: row.get(2)?,
+                kind: row.get(3)?,
+                confidence: row.get(4)?,
+                evidence: row.get(5)?,
+            })
+        })
         .unwrap()
-    };
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+fn has_coverage(conn: &rusqlite::Connection, expression: &str, status: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM resolution_coverage r \
+         JOIN coverage_expressions x ON x.expression_id=r.expression_id \
+         WHERE x.expression=?1 AND r.status=?2)",
+        [expression, status],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn explicit_wrapper_payload_operations_resolve_while_ordinary_receivers_stay_unresolved() {
     let mut failures = Vec::new();
 
     // Only an explicit operation unwraps a standard wrapper's first payload.
@@ -257,6 +259,17 @@ fn explicit_payloads_and_bounded_dispatch_survive_index_readback() {
             ));
         }
     }
+    assert!(
+        failures.is_empty(),
+        "contract readback failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn awaited_async_factory_payloads_resolve_while_unawaited_factories_stay_unresolved() {
+    let mut failures = Vec::new();
 
     let ts_factories = [
         (
@@ -342,6 +355,17 @@ fn explicit_payloads_and_bounded_dispatch_survive_index_readback() {
             );
         }
     }
+    assert!(
+        failures.is_empty(),
+        "contract readback failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn custom_types_methods_and_futures_do_not_receive_standard_adapter_behavior() {
+    let mut failures = Vec::new();
 
     // Custom type names and methods do not receive standard adapter behavior.
     {
@@ -393,6 +417,16 @@ fn explicit_payloads_and_bounded_dispatch_survive_index_readback() {
             }
         }
     }
+    assert!(
+        failures.is_empty(),
+        "contract readback failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn iterator_and_reference_adapters_resolve_element_payloads_only_when_unwrapped() {
+    let mut failures = Vec::new();
 
     let adapter_cases = [
         (
@@ -584,6 +618,16 @@ fn explicit_payloads_and_bounded_dispatch_survive_index_readback() {
             ));
         }
     }
+    assert!(
+        failures.is_empty(),
+        "contract readback failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn standard_wrapper_members_are_external_and_shadowed_wrappers_stay_unresolved() {
+    let mut failures = Vec::new();
 
     let wrapper_source = "struct Service; struct Error;\n\
         fn option_member(maybe: Option<Service>) { maybe.is_some(); }\n\
@@ -614,153 +658,178 @@ fn explicit_payloads_and_bounded_dispatch_survive_index_readback() {
             ));
         }
     }
+    assert!(
+        failures.is_empty(),
+        "contract readback failures:\n{}",
+        failures.join("\n")
+    );
+}
 
-    {
-        let custom_methods = ["unwrap", "as_ref", "as_mut", "ok"];
-        let mut custom_source = "struct Service; impl Service { fn work(&self) {} }\n".to_owned();
-        for (idx, method) in custom_methods.iter().enumerate() {
-            custom_source.push_str(&format!(
+#[test]
+fn custom_methods_named_like_adapters_keep_their_nominal_return_contract() {
+    let mut failures: Vec<String> = Vec::new();
+
+    let custom_methods = ["unwrap", "as_ref", "as_mut", "ok"];
+    let mut custom_source = "struct Service; impl Service { fn work(&self) {} }\n".to_owned();
+    for (idx, method) in custom_methods.iter().enumerate() {
+        custom_source.push_str(&format!(
                 "struct Envelope_{idx}; impl Envelope_{idx} {{ fn {method}(&self) -> Service {{ unknown() }} }}\n\
                  fn caller_custom_{idx}(value: Envelope_{idx}) {{ let payload_custom_{idx} = value.{method}(); payload_custom_{idx}.work(); }}\n"
             ));
-        }
-        static CUSTOM_METHODS_SNAPSHOT: std::sync::OnceLock<
-            crate::common::sqlite::PersistedSnapshot,
-        > = std::sync::OnceLock::new();
-        let custom_conn =
-            cached_snapshot(&CUSTOM_METHODS_SNAPSHOT, &[("lib.rs", &custom_source)]).open();
-        let custom_edges = read_edges(&custom_conn);
-        for (idx, _) in custom_methods.iter().enumerate() {
-            let evidence = format!("payload_custom_{idx}.work");
-            if !custom_edges.iter().any(|edge| {
-                edge.kind == "calls" && edge.dst_name == "work" && edge.evidence == evidence
-            }) {
-                failures.push("custom method lost its explicit nominal return contract".into());
-            }
+    }
+    static CUSTOM_METHODS_SNAPSHOT: std::sync::OnceLock<crate::common::sqlite::PersistedSnapshot> =
+        std::sync::OnceLock::new();
+    let custom_conn =
+        cached_snapshot(&CUSTOM_METHODS_SNAPSHOT, &[("lib.rs", &custom_source)]).open();
+    let custom_edges = read_edges(&custom_conn);
+    for (idx, _) in custom_methods.iter().enumerate() {
+        let evidence = format!("payload_custom_{idx}.work");
+        if !custom_edges.iter().any(|edge| {
+            edge.kind == "calls" && edge.dst_name == "work" && edge.evidence == evidence
+        }) {
+            failures.push("custom method lost its explicit nominal return contract".into());
         }
     }
+    assert!(
+        failures.is_empty(),
+        "contract readback failures:\n{}",
+        failures.join("\n")
+    );
+}
 
-    {
-        let dyn_counts = [2usize, 8, 9];
-        let mut dyn_source = String::new();
-        for (idx, &implementors) in dyn_counts.iter().enumerate() {
-            dyn_source.push_str(&format!("trait Work{idx} {{ fn run_{idx}(&self); }}\n"));
-            for impl_idx in 0..implementors {
-                dyn_source.push_str(&format!(
+#[test]
+fn trait_object_dispatch_stays_bounded_and_marks_analysis_gaps() {
+    let mut failures = Vec::new();
+
+    let dyn_counts = [2usize, 8, 9];
+    let mut dyn_source = String::new();
+    for (idx, &implementors) in dyn_counts.iter().enumerate() {
+        dyn_source.push_str(&format!("trait Work{idx} {{ fn run_{idx}(&self); }}\n"));
+        for impl_idx in 0..implementors {
+            dyn_source.push_str(&format!(
                     "struct Worker{idx}_{impl_idx}; impl Work{idx} for Worker{idx}_{impl_idx} {{ fn run_{idx}(&self) {{}} }}\n"
                 ));
-            }
-            dyn_source.push_str(&format!(
-                "fn dyn_caller_{idx}(value: &dyn Work{idx}) {{ value.run_{idx}(); }}\n"
+        }
+        dyn_source.push_str(&format!(
+            "fn dyn_caller_{idx}(value: &dyn Work{idx}) {{ value.run_{idx}(); }}\n"
+        ));
+    }
+    assert!(ast::extract("lib.rs", "rust", &dyn_source)
+        .unwrap()
+        .errors
+        .is_empty());
+    static DYN_SNAPSHOT: std::sync::OnceLock<crate::common::sqlite::PersistedSnapshot> =
+        std::sync::OnceLock::new();
+    let dyn_conn = cached_snapshot(&DYN_SNAPSHOT, &[("lib.rs", &dyn_source)]).open();
+    let dyn_edges = read_edges(&dyn_conn);
+    for (idx, &implementors) in dyn_counts.iter().enumerate() {
+        let caller_name = format!("dyn_caller_{idx}");
+        let (caller_id, caller_line, caller_end_line): (String, i64, i64) = dyn_conn
+            .query_row(
+                "SELECT id, line, end_line FROM nodes WHERE name=?1",
+                [&caller_name],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        let run_name = format!("run_{idx}");
+        let trait_line = 1 + dyn_counts[..idx]
+            .iter()
+            .map(|count| count + 2)
+            .sum::<usize>();
+        let trait_method_id: String = dyn_conn
+            .query_row(
+                "SELECT id FROM nodes WHERE name=?1 AND kind='method' AND line=?2",
+                rusqlite::params![run_name, trait_line],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(dyn_edges
+            .iter()
+            .filter(|edge| edge.kind == "implements" && edge.dst_name == run_name)
+            .all(|edge| edge.dst == trait_method_id));
+        let implementations: Vec<_> = dyn_edges
+            .iter()
+            .filter(|edge| edge.kind == "implements" && edge.dst == trait_method_id)
+            .map(|edge| edge.src.as_str())
+            .collect();
+        assert_eq!(
+            implementations.len(),
+            implementors,
+            "fixture must index every implementor: {dyn_edges:#?}"
+        );
+        let outgoing: Vec<_> = dyn_edges
+            .iter()
+            .filter(|edge| edge.src == caller_id)
+            .collect();
+        if !outgoing.iter().any(|edge| {
+            edge.kind == "calls" && edge.dst == trait_method_id && edge.confidence == "inferred"
+        }) {
+            failures.push(format!(
+                "dyn Work/{implementors}: missing inferred trait declaration call"
             ));
         }
-        assert!(ast::extract("lib.rs", "rust", &dyn_source)
-            .unwrap()
-            .errors
-            .is_empty());
-        static DYN_SNAPSHOT: std::sync::OnceLock<crate::common::sqlite::PersistedSnapshot> =
-            std::sync::OnceLock::new();
-        let dyn_conn = cached_snapshot(&DYN_SNAPSHOT, &[("lib.rs", &dyn_source)]).open();
-        let dyn_edges = read_edges(&dyn_conn);
-        for (idx, &implementors) in dyn_counts.iter().enumerate() {
-            let caller_name = format!("dyn_caller_{idx}");
-            let (caller_id, caller_line, caller_end_line): (String, i64, i64) = dyn_conn
-                .query_row(
-                    "SELECT id, line, end_line FROM nodes WHERE name=?1",
-                    [&caller_name],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .unwrap();
-            let run_name = format!("run_{idx}");
-            let trait_line = 1 + dyn_counts[..idx]
-                .iter()
-                .map(|count| count + 2)
-                .sum::<usize>();
-            let trait_method_id: String = dyn_conn
-                .query_row(
-                    "SELECT id FROM nodes WHERE name=?1 AND kind='method' AND line=?2",
-                    rusqlite::params![run_name, trait_line],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(dyn_edges
-                .iter()
-                .filter(|edge| edge.kind == "implements" && edge.dst_name == run_name)
-                .all(|edge| edge.dst == trait_method_id));
-            let implementations: Vec<_> = dyn_edges
-                .iter()
-                .filter(|edge| edge.kind == "implements" && edge.dst == trait_method_id)
-                .map(|edge| edge.src.as_str())
-                .collect();
-            assert_eq!(
-                implementations.len(),
-                implementors,
-                "fixture must index every implementor: {dyn_edges:#?}"
-            );
-            let outgoing: Vec<_> = dyn_edges
-                .iter()
-                .filter(|edge| edge.src == caller_id)
-                .collect();
-            if !outgoing.iter().any(|edge| {
-                edge.kind == "calls" && edge.dst == trait_method_id && edge.confidence == "inferred"
-            }) {
-                failures.push(format!(
-                    "dyn Work/{implementors}: missing inferred trait declaration call"
-                ));
-            }
-            if outgoing.iter().any(|edge| {
-                edge.kind == "calls" && edge.confidence == "inferred" && edge.dst != trait_method_id
-            }) {
-                failures.push(format!(
-                    "dyn Work/{implementors}: inferred call targets another declaration"
-                ));
-            }
-            if outgoing
-                .iter()
-                .any(|edge| edge.kind == "calls" && implementations.contains(&edge.dst.as_str()))
-            {
-                failures.push(format!(
-                    "dyn Work/{implementors}: candidate became exact implementation call"
-                ));
-            }
-            let possible: Vec<_> = outgoing
-                .iter()
-                .filter(|edge| edge.kind == "possible_calls")
-                .collect();
-            let expected = if implementors <= 8 { implementors } else { 0 };
-            if possible.len() != expected
-                || possible.iter().any(|edge| {
-                    edge.confidence != "possible" || !implementations.contains(&edge.dst.as_str())
-                })
-            {
-                failures.push(format!(
+        if outgoing.iter().any(|edge| {
+            edge.kind == "calls" && edge.confidence == "inferred" && edge.dst != trait_method_id
+        }) {
+            failures.push(format!(
+                "dyn Work/{implementors}: inferred call targets another declaration"
+            ));
+        }
+        if outgoing
+            .iter()
+            .any(|edge| edge.kind == "calls" && implementations.contains(&edge.dst.as_str()))
+        {
+            failures.push(format!(
+                "dyn Work/{implementors}: candidate became exact implementation call"
+            ));
+        }
+        let possible: Vec<_> = outgoing
+            .iter()
+            .filter(|edge| edge.kind == "possible_calls")
+            .collect();
+        let expected = if implementors <= 8 { implementors } else { 0 };
+        if possible.len() != expected
+            || possible.iter().any(|edge| {
+                edge.confidence != "possible" || !implementations.contains(&edge.dst.as_str())
+            })
+        {
+            failures.push(format!(
                     "dyn Work/{implementors}: expected {expected} bounded candidates, got {possible:#?}"
                 ));
-            }
-            let expected_status = if implementors <= 8 {
-                "resolved"
-            } else {
-                "unresolved"
-            };
-            let has_dispatch_gap: bool = dyn_conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM resolution_coverage r \
+        }
+        let expected_status = if implementors <= 8 {
+            "resolved"
+        } else {
+            "unresolved"
+        };
+        let has_dispatch_gap: bool = dyn_conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM resolution_coverage r \
                      JOIN coverage_expressions x ON x.expression_id=r.expression_id \
                      JOIN coverage_evidence v ON v.evidence_id=r.evidence_id \
                      WHERE x.expression='trait_object_dispatch' AND r.status=?3 \
                      AND v.evidence LIKE 'analysis gap:%' \
                      AND r.line BETWEEN ?1 AND ?2)",
-                    rusqlite::params![caller_line, caller_end_line, expected_status],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            if !has_dispatch_gap {
-                failures.push(format!(
+                rusqlite::params![caller_line, caller_end_line, expected_status],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !has_dispatch_gap {
+            failures.push(format!(
                     "dyn Work/{implementors}: dispatch analysis gap with status={expected_status} disappeared"
                 ));
-            }
         }
     }
+    assert!(
+        failures.is_empty(),
+        "contract readback failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn macro_transcription_records_owned_references_without_executing_calls() {
+    let mut failures = Vec::new();
 
     let macro_source = "fn macro_target() {}\nstruct MacroType;\nmacro_rules! invoke { ($value:expr) => {{ macro_target(); let typed = MacroType {}; $value; }}; }\nfn caller() { invoke!(unknown()); }\n";
     assert!(ast::extract("lib.rs", "rust", macro_source)

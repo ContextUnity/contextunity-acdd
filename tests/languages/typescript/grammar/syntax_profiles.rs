@@ -138,10 +138,10 @@ fn parser_slot_grammar_reuse() {
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_lexical_this_nested_arrows() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "counter.ts",
-        r#"class Counter {
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "counter.ts",
+            r#"class Counter {
   ready = false;
   static active = true;
   mark() {}
@@ -173,17 +173,16 @@ fn typescript_lexical_this_nested_arrows() {
   }
 }
 function outside() { const arrow = () => this.mark(); arrow(); }"#,
-    );
-    w.write(
-        "other.ts",
-        "class Counter { ready = true; missing = 1; mark() {} }",
-    );
-    w.write(
-        "counter.js",
-        "class Counter { ready = false; run() { const read = () => this.ready; read(); } }",
-    );
-    w.build();
-    let conn = w.open();
+        ),
+        (
+            "other.ts",
+            "class Counter { ready = true; missing = 1; mark() {} }",
+        ),
+        (
+            "counter.js",
+            "class Counter { ready = false; run() { const read = () => this.ready; read(); } }",
+        ),
+    ]);
     for (path, line, expression) in [
         ("counter.ts", 7, "this.ready"),
         ("counter.ts", 8, "this?.mark"),

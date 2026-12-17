@@ -1,17 +1,30 @@
 use super::*;
 
+fn validation_opts(
+    providers: &CompositeDomainProvider,
+    require_bound_commands: bool,
+) -> WorkflowValidationOptions<'_> {
+    WorkflowValidationOptions {
+        domain_providers: Some(providers),
+        acdd_modules: None,
+        require_bound_commands,
+        spec_collections: None,
+    }
+}
+
+fn disabled_module(name: &str) -> SubsystemRegistry {
+    SubsystemRegistry {
+        disabled: BTreeSet::from([name.to_owned()]),
+        ..SubsystemRegistry::default()
+    }
+}
+
 #[test]
-fn embedded_profiles_resolve_and_validate_matrix() {
+fn embedded_workflows_resolve_and_validate_matrix() {
     let providers = code_and_docs_providers();
     let code_docs_disabled = disabled_code_and_docs_modules();
-    let docs_disabled = SubsystemRegistry {
-        disabled: BTreeSet::from(["docs".to_owned()]),
-        ..SubsystemRegistry::default()
-    };
-    let code_disabled = SubsystemRegistry {
-        disabled: BTreeSet::from(["code".to_owned()]),
-        ..SubsystemRegistry::default()
-    };
+    let docs_disabled = disabled_module("docs");
+    let code_disabled = disabled_module("code");
 
     // 1. Embedded workflows matrix (`base`, `code`, `documentation`; `"workspace"`, `"in_place"`, `"audit"`, `"spec_planning"` removed from embedded).
     for removed in ["workspace", "in_place", "audit", "spec_planning"] {
@@ -84,7 +97,10 @@ fn embedded_profiles_resolve_and_validate_matrix() {
             }
         }
     }
+}
 
+#[test]
+fn embedded_code_profile_shape_and_dispatch_plan() {
     let base_p = resolve_workflow_ref_with_dirs("base", None, None, None).unwrap();
     assert_eq!(base_p.default_tools.len(), 7);
     assert!(base_p.gates.is_empty());
@@ -278,6 +294,27 @@ fn embedded_profiles_resolve_and_validate_matrix() {
         vec!["model-a", "model-b:high"]
     );
 
+    let code_deliver = code_tasks.gates.iter().find(|g| g.id == "deliver").unwrap();
+    assert!(code_deliver.save.immutable());
+    assert_eq!(code_deliver.save.post_action(), SaveAction::Commit);
+
+    let code_handoff = code_p.gates.iter().find(|g| g.id == "handoff").unwrap();
+    assert!(code_handoff.save.immutable());
+    assert!(code_handoff.save.archive());
+    assert!(code_handoff.save.prune());
+
+    let code_polish = code_p.gates.iter().find(|g| g.id == "polish").unwrap();
+    assert!(code_polish.scope.iter().any(|s| s == "paths.docs"));
+    assert!(code_polish.scope.iter().any(|s| s == "paths.instructions"));
+    assert!(!code_polish.scope.iter().any(|s| s == "website/**"));
+    assert!(!code_polish.scope.iter().any(|s| s == "ROADMAP.md"));
+    let repo_polish = repo_p.gates.iter().find(|g| g.id == "polish").unwrap();
+    assert!(repo_polish.scope.iter().any(|s| s == "ROADMAP.md"));
+    assert!(repo_polish.scope.iter().any(|s| s == "website/**"));
+}
+
+#[test]
+fn inline_audit_workflow_readonly_triage_closes_container() {
     let audit_raw = r#"
 version: 2
 inherit: base
@@ -352,25 +389,11 @@ gates:
         audit_mprof.gates.last().unwrap()
     ));
     assert_eq!(triage.save.report(), Some(".acdd/reports/{run_name}.md"));
+}
 
-    let code_deliver = code_tasks.gates.iter().find(|g| g.id == "deliver").unwrap();
-    assert!(code_deliver.save.immutable());
-    assert_eq!(code_deliver.save.post_action(), SaveAction::Commit);
-
-    let code_handoff = code_p.gates.iter().find(|g| g.id == "handoff").unwrap();
-    assert!(code_handoff.save.immutable());
-    assert!(code_handoff.save.archive());
-    assert!(code_handoff.save.prune());
-
-    let code_polish = code_p.gates.iter().find(|g| g.id == "polish").unwrap();
-    assert!(code_polish.scope.iter().any(|s| s == "paths.docs"));
-    assert!(code_polish.scope.iter().any(|s| s == "paths.instructions"));
-    assert!(!code_polish.scope.iter().any(|s| s == "website/**"));
-    assert!(!code_polish.scope.iter().any(|s| s == "ROADMAP.md"));
-    let repo_polish = repo_p.gates.iter().find(|g| g.id == "polish").unwrap();
-    assert!(repo_polish.scope.iter().any(|s| s == "ROADMAP.md"));
-    assert!(repo_polish.scope.iter().any(|s| s == "website/**"));
-
+#[test]
+fn embedded_documentation_profile_shape_and_inheritance() {
+    let providers = code_and_docs_providers();
     let doc_p = resolve_workflow_ref_with_dirs("documentation", None, None, None).unwrap();
     assert!(doc_p.tags.contains("docs"));
     assert_eq!(
@@ -449,18 +472,16 @@ gates:
         None,
     )
     .unwrap();
-    validate_workflow(
-        &doc_child,
-        &WorkflowValidationOptions {
-            domain_providers: Some(&providers),
-            acdd_modules: None,
-            require_bound_commands: true,
-            spec_collections: None,
-        },
-    )
-    .unwrap();
+    validate_workflow(&doc_child, &validation_opts(&providers, true)).unwrap();
     assert_eq!(doc_child.modules.required, doc_p.modules.required);
+}
 
+#[test]
+fn inline_spec_planning_workflow_shape_and_module_gating() {
+    let providers = code_and_docs_providers();
+    let code_docs_disabled = disabled_code_and_docs_modules();
+    let docs_disabled = disabled_module("docs");
+    let code_disabled = disabled_module("code");
     let sp_raw = r#"
 version: 2
 inherit: base
@@ -522,16 +543,7 @@ gates:
     let sp_resolved =
         resolve_workflow_from_str_with_dirs(sp_raw, "spec_planning", None, None, None, None)
             .unwrap();
-    validate_workflow(
-        &sp_resolved,
-        &WorkflowValidationOptions {
-            domain_providers: Some(&providers),
-            acdd_modules: None,
-            require_bound_commands: true,
-            spec_collections: None,
-        },
-    )
-    .unwrap();
+    validate_workflow(&sp_resolved, &validation_opts(&providers, true)).unwrap();
 
     for (label, mods) in [
         ("code_disabled", &code_disabled),
@@ -843,12 +855,7 @@ fn profile_schema_and_legacy_rejection_matrix() {
         ),
     ];
 
-    let opts = WorkflowValidationOptions {
-        domain_providers: Some(&providers),
-        acdd_modules: None,
-        require_bound_commands: false,
-        spec_collections: None,
-    };
+    let opts = validation_opts(&providers, false);
 
     for &(label, yaml, expected_code) in cases {
         let err = resolve_workflow_from_str_with_dirs(yaml, label, None, None, None, None)
@@ -856,6 +863,12 @@ fn profile_schema_and_legacy_rejection_matrix() {
             .expect_err(&format!("expected validation failure for '{label}'"));
         assert_eq!(err.code, expected_code, "case '{label}': {err}");
     }
+}
+
+#[test]
+fn max_review_cycles_override_reaches_machine_profile() {
+    let providers = code_and_docs_providers();
+    let opts = validation_opts(&providers, false);
 
     // A workflow `limits.max_review_cycles` override reaches the resolved and machine profiles.
     let tuned = resolve_workflow_from_str_with_dirs(
@@ -873,6 +886,12 @@ fn profile_schema_and_legacy_rejection_matrix() {
         to_machine_profile(&tuned, None).unwrap().max_review_cycles,
         5
     );
+}
+
+#[test]
+fn declarative_fail_map_preserves_priority_order_and_roundtrips() {
+    let providers = code_and_docs_providers();
+    let opts = validation_opts(&providers, false);
 
     // Declarative fail map with custom proof rejection_kinds preserves YAML priority order and validates
     // both on leaf gates and mode: parallel barrier containers.
@@ -929,6 +948,12 @@ gates:
     let roundtrip =
         ResolvedWorkflow::from_persisted_json(&custom_wf.to_canonical_json().unwrap()).unwrap();
     assert_eq!(roundtrip.gates[1].fail, custom_wf.gates[1].fail);
+}
+
+#[test]
+fn persisted_fail_drift_rejected_and_one_kind_map_routes_architectural_drift() {
+    let providers = code_and_docs_providers();
+    let opts = validation_opts(&providers, false);
 
     // Legacy `fail_drift` in persisted `profile_json` must fail closed; new YAML explicit one-kind
     // maps reject undeclared `defect` fail-closed.
@@ -1128,6 +1153,12 @@ gates:
             );
         }
     }
+}
+
+#[test]
+fn snapshot_save_action_is_supported_only_on_task_leaf_gates() {
+    let providers = code_and_docs_providers();
+    let opts = validation_opts(&providers, false);
 
     let cases = [
         ("default", "save: {action}\ngates:\n  - id: root", false),

@@ -89,30 +89,31 @@ fn stdio_client_reaps_after_timeout_and_early_exit() {
 }
 
 #[cfg(unix)]
-#[test]
-fn stdio_transport_smoke() {
-    use crate::common::mcp_client::{StdioClient, StdioError, TransportEnd};
-    use serde_json::json;
-    use std::{
-        fs, io,
-        os::unix::process::ExitStatusExt,
-        path::{Path, PathBuf},
-        process::Command,
-        time::{Duration, Instant},
-    };
+fn isolated_server_binary(
+    workspace: &crate::common::Workspace,
+) -> std::io::Result<std::path::PathBuf> {
+    let binary = workspace.path(".acdd/server");
+    fs::create_dir_all(binary.parent().unwrap())?;
+    let shipped = env!("CARGO_BIN_EXE_acdd");
+    fs::hard_link(shipped, &binary).or_else(|_| fs::copy(shipped, &binary).map(|_| ()))?;
+    Ok(binary)
+}
 
-    let isolated_server_binary = |workspace: &crate::common::Workspace| -> io::Result<PathBuf> {
-        let binary = workspace.path(".acdd/server");
-        fs::create_dir_all(binary.parent().unwrap())?;
-        let shipped = env!("CARGO_BIN_EXE_acdd");
-        fs::hard_link(shipped, &binary).or_else(|_| fs::copy(shipped, &binary).map(|_| ()))?;
-        Ok(binary)
-    };
-    let replace_binary = |workspace: &crate::common::Workspace, binary: &Path| -> io::Result<()> {
-        let replacement = workspace.path(".acdd/server-next");
-        fs::copy(binary, &replacement)?;
-        fs::rename(replacement, binary)
-    };
+#[cfg(unix)]
+fn replace_server_binary(
+    workspace: &crate::common::Workspace,
+    binary: &std::path::Path,
+) -> std::io::Result<()> {
+    let replacement = workspace.path(".acdd/server-next");
+    fs::copy(binary, &replacement)?;
+    fs::rename(replacement, binary)
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_invalid_utf8_and_reload_smoke() {
+    use crate::common::mcp_client::{StdioClient, StdioError};
+    use serde_json::json;
 
     let mut command = Command::new("sh");
     command.args(["-c", "printf '\\377'; IFS= read -r _"]);
@@ -143,14 +144,16 @@ fn stdio_transport_smoke() {
     #[cfg(target_os = "linux")]
     {
         use serde_json::Value;
+        use std::io;
         use std::os::unix::fs::MetadataExt;
+        use std::path::PathBuf;
 
         let workspace = crate::common::Workspace::with_files(&[]);
         let binary = isolated_server_binary(&workspace).expect("copy isolated server image");
         let mut client = StdioClient::with_binary(&workspace, &binary)
             .expect("real reload session should initialize");
         let pid = client.child().id();
-        replace_binary(&workspace, &binary).expect("replace server image");
+        replace_server_binary(&workspace, &binary).expect("replace server image");
         let new_inode = fs::metadata(&binary)
             .expect("replacement image metadata")
             .ino();
@@ -201,6 +204,13 @@ fn stdio_transport_smoke() {
         );
         assert_eq!(client.child().id(), pid);
     }
+}
+
+#[cfg(unix)]
+fn run_parent_loss_case(case: &str, initialized: bool, reload: bool, inactivity: bool) {
+    use crate::common::mcp_client::{StdioClient, TransportEnd};
+    use serde_json::json;
+    use std::{io, os::unix::process::ExitStatusExt, path::PathBuf};
 
     #[derive(Debug, PartialEq, Eq)]
     enum ServerState {
@@ -222,143 +232,153 @@ fn stdio_transport_smoke() {
         }
     }
 
-    let cases = [
-        ("pre-initialize", false, false, false),
-        ("initialized", true, false, false),
-        ("alive-parent-obsolete-idle-timeout", true, false, true),
-    ]
-    .into_iter()
-    .chain(cfg!(target_os = "linux").then_some((
-        "parent-loss-during-reload",
-        true,
-        true,
-        false,
-    )));
-    for (case, initialized, reload, inactivity) in cases {
-        let workspace = crate::common::Workspace::with_files(&[]);
-        let binary = if reload {
-            isolated_server_binary(&workspace).expect("copy isolated server image")
-        } else {
-            PathBuf::from(env!("CARGO_BIN_EXE_acdd"))
-        };
-        let pid_file = workspace.path("server.pid");
-        let mut command = Command::new("sh");
-        command
-            .args([
-                "-c",
-                "exec 9<&0; \"$1\" --root \"$2\" serve <&9 & echo $! >\"$3\"; wait",
-                "parent-fixture",
-            ])
-            .arg(&binary)
-            .arg(workspace.root())
-            .arg(&pid_file);
-        if inactivity {
-            command.env("ACDD_MCP_IDLE_TIMEOUT", "1s");
-        }
-        let mut client = if initialized {
-            StdioClient::with_command(&mut command).expect("initialized parent session")
-        } else {
-            StdioClient::with_pending_initialization(&mut command)
-                .expect("pre-initialize parent session")
-        };
-        let server_pid: i32 = fs::read_to_string(pid_file)
-            .expect("read server pid")
-            .trim()
-            .parse()
-            .expect("parse server pid");
-        let mut cleanup = ParentCleanup {
-            pid: server_pid,
-            armed: true,
-        };
-        let signal = |signal| {
-            // SAFETY: server_pid is the real server launched by this test.
-            unsafe { libc::kill(server_pid, signal) }
-        };
+    let workspace = crate::common::Workspace::with_files(&[]);
+    let binary = if reload {
+        isolated_server_binary(&workspace).expect("copy isolated server image")
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_acdd"))
+    };
+    let pid_file = workspace.path("server.pid");
+    let mut command = Command::new("sh");
+    command
+        .args([
+            "-c",
+            "exec 9<&0; \"$1\" --root \"$2\" serve <&9 & echo $! >\"$3\"; wait",
+            "parent-fixture",
+        ])
+        .arg(&binary)
+        .arg(workspace.root())
+        .arg(&pid_file);
+    if inactivity {
+        command.env("ACDD_MCP_IDLE_TIMEOUT", "1s");
+    }
+    let mut client = if initialized {
+        StdioClient::with_command(&mut command).expect("initialized parent session")
+    } else {
+        StdioClient::with_pending_initialization(&mut command)
+            .expect("pre-initialize parent session")
+    };
+    let server_pid: i32 = fs::read_to_string(pid_file)
+        .expect("read server pid")
+        .trim()
+        .parse()
+        .expect("parse server pid");
+    let mut cleanup = ParentCleanup {
+        pid: server_pid,
+        armed: true,
+    };
+    let signal = |signal| {
+        // SAFETY: server_pid is the real server launched by this test.
+        unsafe { libc::kill(server_pid, signal) }
+    };
 
-        if inactivity {
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-        if initialized {
-            let listed = client
-                .request_value("tools/list", json!({}))
-                .expect("real tools/list transport");
-            assert!(listed["result"]["tools"].is_array(), "{case}: {listed}");
-        }
-        if reload {
-            replace_binary(&workspace, &binary).expect("replace and freeze server");
-            let signal_result = signal(libc::SIGSTOP);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let stopped = loop {
-                let stat = fs::read_to_string(format!("/proc/{server_pid}/stat"))
-                    .expect("read stopped server proc stat");
-                let stopped = stat
-                    .rsplit_once(") ")
-                    .is_some_and(|(_, tail)| tail.starts_with('T'));
-                if stopped || Instant::now() >= deadline {
-                    break stopped;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            assert_eq!(signal_result, 0, "{case}");
-            assert!(stopped, "{case}: server did not stop");
-        }
-        let launcher = client.terminate_launcher().expect("kill and reap launcher");
-        assert_eq!(launcher.signal(), Some(libc::SIGKILL), "{case}: {launcher}");
-        if reload {
-            assert_eq!(
-                [signal(libc::SIGHUP), signal(libc::SIGCONT)],
-                [0, 0],
-                "{case}"
-            );
-        }
-        assert_eq!(
-            client
-                .wait_for_transport_close(Duration::from_secs(10))
-                .expect("observe real pipe closure"),
-            TransportEnd::CleanEof,
-            "{case}: MCP transport remained open"
-        );
+    if inactivity {
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    if initialized {
+        let listed = client
+            .request_value("tools/list", json!({}))
+            .expect("real tools/list transport");
+        assert!(listed["result"]["tools"].is_array(), "{case}: {listed}");
+    }
+    if reload {
+        replace_server_binary(&workspace, &binary).expect("replace and freeze server");
+        let signal_result = signal(libc::SIGSTOP);
         let deadline = Instant::now() + Duration::from_secs(2);
-        let server_state = loop {
-            #[cfg(target_os = "linux")]
-            let observed = match fs::read_to_string(format!("/proc/{server_pid}/stat")) {
-                Ok(stat) => {
-                    let (_, tail) = stat
-                        .rsplit_once(") ")
-                        .expect("server proc stat should include its command terminator");
-                    if tail.starts_with('Z') {
-                        ServerState::Zombie
-                    } else {
-                        ServerState::Running
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => ServerState::Absent,
-                Err(error) => panic!("read server proc stat: {error}"),
-            };
-            #[cfg(not(target_os = "linux"))]
-            let observed = if signal(0) == -1 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::ESRCH) {
-                    ServerState::Absent
-                } else {
-                    panic!("inspect server process: {error}");
-                }
-            } else {
-                ServerState::Running
-            };
-            if observed != ServerState::Running || Instant::now() >= deadline {
-                cleanup.armed = observed == ServerState::Running;
-                break observed;
+        let stopped = loop {
+            let stat = fs::read_to_string(format!("/proc/{server_pid}/stat"))
+                .expect("read stopped server proc stat");
+            let stopped = stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, tail)| tail.starts_with('T'));
+            if stopped || Instant::now() >= deadline {
+                break stopped;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(1));
         };
-        #[cfg(target_os = "linux")]
-        let exited = matches!(server_state, ServerState::Absent | ServerState::Zombie);
-        #[cfg(not(target_os = "linux"))]
-        let exited = matches!(server_state, ServerState::Absent);
-        assert!(
-            exited,
-            "{case}: server closed stdout but kept running: {server_state:?}"
+        assert_eq!(signal_result, 0, "{case}");
+        assert!(stopped, "{case}: server did not stop");
+    }
+    let launcher = client.terminate_launcher().expect("kill and reap launcher");
+    assert_eq!(launcher.signal(), Some(libc::SIGKILL), "{case}: {launcher}");
+    if reload {
+        assert_eq!(
+            [signal(libc::SIGHUP), signal(libc::SIGCONT)],
+            [0, 0],
+            "{case}"
         );
     }
+    assert_eq!(
+        client
+            .wait_for_transport_close(Duration::from_secs(10))
+            .expect("observe real pipe closure"),
+        TransportEnd::CleanEof,
+        "{case}: MCP transport remained open"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let server_state = loop {
+        #[cfg(target_os = "linux")]
+        let observed = match fs::read_to_string(format!("/proc/{server_pid}/stat")) {
+            Ok(stat) => {
+                let (_, tail) = stat
+                    .rsplit_once(") ")
+                    .expect("server proc stat should include its command terminator");
+                if tail.starts_with('Z') {
+                    ServerState::Zombie
+                } else {
+                    ServerState::Running
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => ServerState::Absent,
+            Err(error) => panic!("read server proc stat: {error}"),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let observed = if signal(0) == -1 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                ServerState::Absent
+            } else {
+                panic!("inspect server process: {error}");
+            }
+        } else {
+            ServerState::Running
+        };
+        if observed != ServerState::Running || Instant::now() >= deadline {
+            cleanup.armed = observed == ServerState::Running;
+            break observed;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    #[cfg(target_os = "linux")]
+    let exited = matches!(server_state, ServerState::Absent | ServerState::Zombie);
+    #[cfg(not(target_os = "linux"))]
+    let exited = matches!(server_state, ServerState::Absent);
+    assert!(
+        exited,
+        "{case}: server closed stdout but kept running: {server_state:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_parent_loss_pre_initialize() {
+    run_parent_loss_case("pre-initialize", false, false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_parent_loss_initialized() {
+    run_parent_loss_case("initialized", true, false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_parent_loss_inactivity_idle() {
+    run_parent_loss_case("alive-parent-obsolete-idle-timeout", true, false, true);
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn stdio_parent_loss_during_reload() {
+    run_parent_loss_case("parent-loss-during-reload", true, true, false);
 }

@@ -24,8 +24,22 @@ fn check_invalid_format_overview(
     }
 }
 
-#[test]
-fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
+fn overview_workspace_root(v: &Value) -> String {
+    crate::json_array(&v["metadata"])
+        .iter()
+        .find(|item| item["key"] == "workspace_root")
+        .unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn claim_worktree_fixture() -> (
+    Workspace,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    McpTestHarness,
+) {
     let workspace = Workspace::with_files(&[
         ("acdd.yaml", "roots:\n  - src\n"),
         ("src/main.rs", "pub fn primary_func() {}\n"),
@@ -42,17 +56,13 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
     let selected_config = worktree_dir.join("acdd.yaml");
     std::fs::write(&selected_config, "roots: [src]\n").unwrap();
 
-    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    let client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    (workspace, worktree_dir, selected_config, client)
+}
 
-    let get_workspace_root = |v: &Value| -> String {
-        crate::json_array(&v["metadata"])
-            .iter()
-            .find(|item| item["key"] == "workspace_root")
-            .unwrap()["value"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
+#[test]
+fn mcp_worktree_selectors_preserve_primary_aliases_and_ignore_claims() {
+    let (workspace, worktree_dir, selected_config, mut client) = claim_worktree_fixture();
 
     // 1. Without claim and without worktree parameter -> returns primary workspace
     let overview_primary = client
@@ -62,7 +72,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         )
         .expect("MCP tool should succeed");
     assert_eq!(
-        get_workspace_root(&overview_primary),
+        overview_workspace_root(&overview_primary),
         workspace.root().canonicalize().unwrap().to_str().unwrap()
     );
 
@@ -94,6 +104,11 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
             ));
         }
     }
+    assert!(
+        invalid_policy_failures.is_empty(),
+        "selected-root invalid-format contract failed: {}",
+        invalid_policy_failures.join("; ")
+    );
     std::fs::write(&selected_config, "roots: [src]\n").unwrap();
 
     let overview_wt = client
@@ -103,7 +118,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         )
         .expect("MCP tool should succeed");
     assert_eq!(
-        get_workspace_root(&overview_wt),
+        overview_workspace_root(&overview_wt),
         worktree_dir.canonicalize().unwrap().to_str().unwrap()
     );
 
@@ -130,56 +145,6 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
             .expect("MCP tool should succeed");
         assert_eq!(result["nodes"]["total"], 1, "alias {alias}: {result}");
     }
-    for (name, symbol) in [
-        ("023-sql-schema-topology", "schema_only"),
-        ("060-acdd", "acdd_only"),
-        ("099-tail-021", "tail_only"),
-        ("099-tail-schema", "suffix_only"),
-    ] {
-        workspace.write(
-            format!(".worktrees/{name}/src/lib.rs"),
-            &format!("pub fn {symbol}() {{}}\n"),
-        );
-        workspace.write(format!(".worktrees/{name}/acdd.yaml"), "roots: [src]\n");
-    }
-    for (alias, name, symbol) in [
-        ("023", "023-sql-schema-topology", "schema_only"),
-        ("23", "023-sql-schema-topology", "schema_only"),
-        ("023-sql", "023-sql-schema-topology", "schema_only"),
-        ("topology", "023-sql-schema-topology", "schema_only"),
-        ("sql-schema", "023-sql-schema-topology", "schema_only"),
-        ("060", "060-acdd", "acdd_only"),
-        ("60", "060-acdd", "acdd_only"),
-        ("021", "021-task", "semantic_worktree_func"),
-        ("schema", "099-tail-schema", "suffix_only"),
-    ] {
-        let overview = client
-            .payload(
-                "code_map_overview",
-                json!({"worktree":alias, "aspects":["metadata"]}),
-            )
-            .expect("MCP tool should succeed");
-        assert_eq!(
-            get_workspace_root(&overview),
-            workspace
-                .path(format!(".worktrees/{name}"))
-                .canonicalize()
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "selector {alias}"
-        );
-        let result = client
-            .payload(
-                "acdd_search",
-                json!({"worktree":alias, "pattern":symbol, "exact":true}),
-            )
-            .expect("MCP tool should succeed");
-        assert_eq!(
-            result["nodes"]["items"][0]["name"], symbol,
-            "{alias}: {result}"
-        );
-    }
     let explicit = client
         .payload(
             "acdd_search",
@@ -199,7 +164,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         .payload("code_map_overview", json!({"worktree": ""}))
         .expect("empty worktree defaults to primary");
     assert_eq!(
-        get_workspace_root(&default_root),
+        overview_workspace_root(&default_root),
         workspace.root().canonicalize().unwrap().to_str().unwrap()
     );
     for invalid in ["nonexistent_dir_12345", "src/main.rs"] {
@@ -245,6 +210,11 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         "acdd.yaml",
         "roots: [src]\nresponse:\n  max_output_bytes: 1024\n",
     );
+    let invalid_formats = [
+        ("escaping string", json!("\0".repeat(2_000))),
+        ("non-string", json!(false)),
+    ];
+    let mut invalid_policy_failures = Vec::new();
     let index_before_auto_rejection = fs::read(&selected_index).unwrap();
     let tasks_db_before_auto_rejection = fs::read(&tasks_db_path).unwrap();
     for (label, invalid_format) in &invalid_formats {
@@ -285,7 +255,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         )
         .expect("MCP tool should succeed");
     assert_eq!(
-        get_workspace_root(&overview_auto),
+        overview_workspace_root(&overview_auto),
         workspace.root().canonicalize().unwrap().to_str().unwrap()
     );
 
@@ -310,7 +280,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         )
         .unwrap();
     assert_eq!(
-        get_workspace_root(
+        overview_workspace_root(
             &client
                 .payload("code_map_overview", json!({"aspects":["metadata"]}))
                 .expect("MCP tool should succeed")
@@ -341,7 +311,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         );
     }
     assert_eq!(
-        get_workspace_root(
+        overview_workspace_root(
             &client
                 .payload(
                     "code_map_overview",
@@ -352,7 +322,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         canonical_wt.to_str().unwrap()
     );
     assert_eq!(
-        get_workspace_root(
+        overview_workspace_root(
             &client
                 .payload(
                     "code_map_overview",
@@ -383,34 +353,39 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         )
         .expect("MCP tool should succeed");
     assert_eq!(
-        get_workspace_root(&overview_ended),
+        overview_workspace_root(&overview_ended),
         workspace.root().canonicalize().unwrap().to_str().unwrap()
     );
+    client.finish().expect("server must finish successfully");
+}
 
-    // Changing state-store settings does not select a different code corpus.
-    claims
-        .execute(
-            "UPDATE task_claims SET ended=?1 WHERE task_id=?2",
-            rusqlite::params![false, "021-task"],
-        )
-        .unwrap();
+#[test]
+fn mcp_worktree_selectors_ignore_state_db_and_config_changes() {
+    let (workspace, worktree_dir, _selected_config, mut client) = claim_worktree_fixture();
+    let other = workspace.path(".worktrees/022-task");
+    fs::create_dir_all(other.join("src")).unwrap();
+    fs::write(other.join("src/lib.rs"), "pub fn other_tree() {}\n").unwrap();
+    let _claims =
+        TaskClaimsFixture::worktrees_only(&workspace, ".acdd/tasks.sqlite", &[&worktree_dir]);
     let _alternate =
         TaskClaimsFixture::worktrees_only(&workspace, ".acdd/alternate-tasks.sqlite", &[&other]);
+
+    // Changing state-store settings does not select a different code corpus.
     workspace.write(
         "acdd.yaml",
         "roots: [src]\nstate_db: .acdd/alternate-state.sqlite\n",
     );
+    let primary = workspace.root().canonicalize().unwrap();
     assert_eq!(
-        get_workspace_root(
+        overview_workspace_root(
             &client
                 .payload("code_map_overview", json!({"aspects":["metadata"]}))
                 .expect("MCP tool should succeed")
         ),
-        workspace.root().canonicalize().unwrap().to_str().unwrap()
+        primary.to_str().unwrap()
     );
 
     // Missing, empty, and changed configuration retain the same default root.
-    let primary = workspace.root().canonicalize().unwrap();
     for (configuration, expected) in [
         (None, &primary),
         (Some("{}\n"), &primary),
@@ -425,7 +400,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
             None => workspace.remove("acdd.yaml"),
         }
         assert_eq!(
-            get_workspace_root(
+            overview_workspace_root(
                 &client
                     .payload("code_map_overview", json!({"aspects":["metadata"]}))
                     .expect("MCP tool should succeed")
@@ -451,7 +426,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
             fs::remove_file(&alias).unwrap();
             std::os::unix::fs::symlink(target, &alias).unwrap();
             assert_eq!(
-                get_workspace_root(
+                overview_workspace_root(
                     &client
                         .payload("code_map_overview", json!({"aspects":["metadata"]}))
                         .expect("MCP tool should succeed")
@@ -479,8 +454,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         client
             .search(
                 "semantic_worktree_func",
-                json!({ "exact":true, "worktree":"021-task"
-                })
+                json!({ "exact":true, "worktree":"021-task" })
             )
             .expect("MCP tool should succeed")["nodes"]["total"],
         1
@@ -490,12 +464,12 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         "roots: [src]\nstate_db: .acdd/alternate-state.sqlite\n",
     );
     assert_eq!(
-        get_workspace_root(
+        overview_workspace_root(
             &client
                 .payload("code_map_overview", json!({"aspects":["metadata"]}))
                 .expect("MCP tool should succeed")
         ),
-        workspace.root().canonicalize().unwrap().to_str().unwrap()
+        primary.to_str().unwrap()
     );
     workspace.write(".worktrees/task/src/lib.rs", "pub fn exact_only() {}\n");
     let exact = client
@@ -587,4 +561,65 @@ fn mcp_worktree_selectors_admit_linked_workspaces_and_reject_escapes() {
             assert!(error.contains("WORKTREE_NOT_FOUND"), "{selector}: {error}");
         }
     }
+}
+
+#[test]
+fn mcp_worktree_selectors_resolve_numeric_and_prefix_aliases() {
+    let workspace = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src]\n"),
+        ("src/main.rs", "pub fn primary_func() {}\n"),
+    ]);
+    for (name, symbol) in [
+        ("021-task", "semantic_worktree_func"),
+        ("023-sql-schema-topology", "schema_only"),
+        ("060-acdd", "acdd_only"),
+        ("099-tail-021", "tail_only"),
+        ("099-tail-schema", "suffix_only"),
+    ] {
+        workspace.write(
+            format!(".worktrees/{name}/src/lib.rs"),
+            &format!("pub fn {symbol}() {{}}\n"),
+        );
+        workspace.write(format!(".worktrees/{name}/acdd.yaml"), "roots: [src]\n");
+    }
+    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    for &(alias, name, symbol) in &[
+        ("023", "023-sql-schema-topology", "schema_only"),
+        ("23", "023-sql-schema-topology", "schema_only"),
+        ("023-sql", "023-sql-schema-topology", "schema_only"),
+        ("topology", "023-sql-schema-topology", "schema_only"),
+        ("sql-schema", "023-sql-schema-topology", "schema_only"),
+        ("060", "060-acdd", "acdd_only"),
+        ("60", "060-acdd", "acdd_only"),
+        ("021", "021-task", "semantic_worktree_func"),
+        ("schema", "099-tail-schema", "suffix_only"),
+    ] {
+        let overview = client
+            .payload(
+                "code_map_overview",
+                json!({"worktree":alias, "aspects":["metadata"]}),
+            )
+            .expect("MCP tool should succeed");
+        assert_eq!(
+            overview_workspace_root(&overview),
+            workspace
+                .path(format!(".worktrees/{name}"))
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "selector {alias}"
+        );
+        let result = client
+            .payload(
+                "acdd_search",
+                json!({"worktree":alias, "pattern":symbol, "exact":true}),
+            )
+            .expect("MCP tool should succeed");
+        assert_eq!(
+            result["nodes"]["items"][0]["name"], symbol,
+            "{alias}: {result}"
+        );
+    }
+    client.finish().expect("server must finish successfully");
 }

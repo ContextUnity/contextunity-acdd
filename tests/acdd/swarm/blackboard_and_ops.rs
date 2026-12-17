@@ -3,7 +3,7 @@ use super::{
     swarm_reject_cmd,
 };
 use acdd_core::contracts::ids::{RunId, RunName, WorkerId};
-use acdd_core::errors::ErrorCode;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::ports::{
     CompositeDomainProvider, DomainActionReq, DomainActionResult, DomainCapabilities,
@@ -12,21 +12,21 @@ use acdd_core::ports::{
 use acdd_core::{BlackboardRecipient, BlackboardWaitReq};
 use acdd_state::harness::RunHarness;
 use acdd_state::store::sqlite::SqliteStateReader;
-use acdd_state::types::{BlackboardListReq, BlackboardTopic};
+use acdd_state::store::traits::StateReader;
+use acdd_state::types::{BlackboardListReq, BlackboardRecord, BlackboardTopic};
 use acdd_state::usecases::dto::{
-    BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq, ClaimReq, StartReq, StateCommand,
-    StateCommandOutput, StateQuery, StateQueryOutput, SwarmClaimReq, SwarmPulseReq, SwarmWaitReq,
+    BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq, BlackboardWaitResp, ClaimReq,
+    StartReq, StateCommand, StateCommandOutput, StateQuery, StateQueryOutput, SwarmClaimReq,
+    SwarmPulseReq, SwarmWaitReq,
 };
 use acdd_state::usecases::StateEngine;
+use acdd_state::usecases::StateEngineConfig;
 use acdd_state::usecases::StateQueryEngine;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-#[test]
-fn peer_blackboard_mentions_nested_coordinator_thread_and_wait_matrix() {
-    let harness = Arc::new(RunHarness::in_memory().unwrap());
-    let wf = r#"version: 2
+const NESTED_WF: &str = r#"version: 2
 inherit: none
 agents:
   outer_coord:
@@ -47,277 +47,8 @@ gates:
             proof: none
             save: none
 "#;
-    let tmp = ScopedTempDir::create("acdd-peer-bb-").unwrap();
-    fs::create_dir_all(tmp.path().join(".acdd/workflows")).unwrap();
-    fs::write(tmp.path().join(".acdd/workflows/peer_bb.yaml"), wf).unwrap();
-    let cfg = super::super::support::base_engine_config(tmp.path());
-    let prov =
-        Arc::new(CompositeDomainProvider::with_module_flags(vec![], Default::default()).unwrap());
 
-    let run_id = start_in_mem_run(
-        &harness,
-        &cfg,
-        &prov,
-        ".acdd/workflows/peer_bb.yaml",
-        "peer bb test",
-    );
-    let run_str = run_id.to_string();
-
-    // 1. Fail-closed validation: timeout_seconds == 0 and non-existent thread_id -> WorkflowSchemaInvalid.
-    let zero_timeout_err = acdd_state::usecases::queries::execute_query(
-        &cfg,
-        harness.reader(),
-        &prov,
-        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-            run: Some(run_str.clone()),
-            wait: BlackboardWaitReq {
-                since_seq: 0,
-                mentions_only: true,
-                thread_id: None,
-                recipient: Some(BlackboardRecipient::Worker("worker-a".to_owned())),
-                timeout_seconds: 0,
-            },
-        }),
-    )
-    .unwrap_err();
-    assert_eq!(zero_timeout_err.code, ErrorCode::WorkflowSchemaInvalid);
-
-    let bad_thread_err = acdd_state::usecases::queries::execute_query(
-        &cfg,
-        harness.reader(),
-        &prov,
-        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-            run: Some(run_str.clone()),
-            wait: BlackboardWaitReq {
-                since_seq: 0,
-                mentions_only: true,
-                thread_id: Some("does_not_exist".to_owned()),
-                recipient: None,
-                timeout_seconds: 1,
-            },
-        }),
-    )
-    .unwrap_err();
-    assert_eq!(bad_thread_err.code, ErrorCode::WorkflowSchemaInvalid);
-
-    // 2. Nested @coordinator scoping: posting @coordinator from outer.inner.leaf resolves ONLY to @agent:inner_coord.
-    let StateCommandOutput::BlackboardPost(inner_post) = harness
-        .execute(
-            &cfg,
-            &prov,
-            StateCommand::BlackboardPost(BlackboardPostReq {
-                run: Some(run_str.clone()),
-                node: Some("outer.inner.leaf".to_owned()),
-                recipient_node: None,
-                subtask_ref: None,
-                gate: Some("leaf".to_owned()),
-                author: "worker-1".to_owned(),
-                topic: BlackboardTopic::Notes,
-                payload: "ping @coordinator please check".to_owned(),
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected BlackboardPost");
-    };
-    assert_eq!(inner_post.entry.seq, 1);
-    assert_eq!(
-        inner_post.entry.thread_id.as_deref(),
-        Some("root:outer.inner")
-    );
-    assert_eq!(
-        inner_post.entry.mentions,
-        vec!["@agent:inner_coord@root:outer.inner"]
-    );
-
-    let no_ctx_coord_err = acdd_state::usecases::queries::execute_query(
-        &cfg,
-        harness.reader(),
-        &prov,
-        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-            run: Some(run_str.clone()),
-            wait: BlackboardWaitReq {
-                since_seq: 0,
-                mentions_only: true,
-                thread_id: None,
-                recipient: Some(BlackboardRecipient::Coordinator),
-                timeout_seconds: 1,
-            },
-        }),
-    )
-    .unwrap_err();
-    assert_eq!(no_ctx_coord_err.code, ErrorCode::WorkflowSchemaInvalid);
-
-    let StateQueryOutput::BlackboardWait(inner_coord_wait) =
-        acdd_state::usecases::queries::execute_query(
-            &cfg,
-            harness.reader(),
-            &prov,
-            StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-                run: Some(run_str.clone()),
-                wait: BlackboardWaitReq {
-                    since_seq: 0,
-                    mentions_only: true,
-                    thread_id: Some("outer.inner".to_owned()),
-                    recipient: Some(BlackboardRecipient::Coordinator),
-                    timeout_seconds: 1,
-                },
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected BlackboardWait");
-    };
-    assert!(!inner_coord_wait.timed_out);
-    assert_eq!(inner_coord_wait.items.len(), 1);
-    assert_eq!(inner_coord_wait.items[0].seq, 1);
-
-    let StateQueryOutput::BlackboardRead(outer_read) =
-        acdd_state::usecases::queries::execute_query(
-            &cfg,
-            harness.reader(),
-            &prov,
-            StateQuery::BlackboardRead(BlackboardReadReq {
-                run: Some(run_str.clone()),
-                recipient: Some("@agent:outer_coord".to_owned()),
-                mentions_only: true,
-                ..Default::default()
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected BlackboardRead");
-    };
-    assert!(outer_read.items.is_empty());
-
-    // 3. @worker-b mention causes ZERO wakeups for @worker-a (mentions_only: true).
-    harness
-        .execute(
-            &cfg,
-            &prov,
-            StateCommand::BlackboardPost(BlackboardPostReq {
-                run: Some(run_str.clone()),
-                node: Some("outer.inner.leaf".to_owned()),
-                recipient_node: None,
-                subtask_ref: None,
-                gate: Some("leaf".to_owned()),
-                author: "worker-2".to_owned(),
-                topic: BlackboardTopic::Findings,
-                payload: "hey @worker-b take a look".to_owned(),
-            }),
-        )
-        .unwrap();
-
-    let StateQueryOutput::BlackboardWait(worker_a_wait) =
-        acdd_state::usecases::queries::execute_query(
-            &cfg,
-            harness.reader(),
-            &prov,
-            StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-                run: Some(run_str.clone()),
-                wait: BlackboardWaitReq {
-                    since_seq: 0,
-                    mentions_only: true,
-                    thread_id: None,
-                    recipient: Some(BlackboardRecipient::Worker("worker-a".to_owned())),
-                    timeout_seconds: 1,
-                },
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected BlackboardWait");
-    };
-    assert!(worker_a_wait.timed_out);
-    assert!(worker_a_wait.items.is_empty());
-
-    // 4. Concurrent post mentioning @worker-a wakes BlackboardWait immediately on SQLite commit/notify.
-    let h_bg = Arc::clone(&harness);
-    let cfg_bg = cfg.clone();
-    let prov_bg = Arc::clone(&prov);
-    let run_bg = run_str.clone();
-    let StateQueryOutput::BlackboardWait(woke) = run_concurrent_wait(
-        &harness,
-        &cfg,
-        &prov,
-        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-            run: Some(run_str.clone()),
-            wait: BlackboardWaitReq {
-                since_seq: 2,
-                mentions_only: true,
-                thread_id: Some("outer.inner".to_owned()),
-                recipient: Some(BlackboardRecipient::Worker("worker-a".to_owned())),
-                timeout_seconds: 5,
-            },
-        }),
-        move || {
-            h_bg.execute(
-                &cfg_bg,
-                &prov_bg,
-                StateCommand::BlackboardPost(BlackboardPostReq {
-                    run: Some(run_bg),
-                    node: Some("outer.inner.leaf".to_owned()),
-                    recipient_node: None,
-                    subtask_ref: None,
-                    gate: Some("leaf".to_owned()),
-                    author: "worker-b".to_owned(),
-                    topic: BlackboardTopic::Decisions,
-                    payload: "handing off to @worker-a".to_owned(),
-                }),
-            )
-            .unwrap();
-        },
-    ) else {
-        panic!("expected BlackboardWait");
-    };
-    assert!(!woke.timed_out);
-    assert_eq!(woke.items.len(), 1);
-    assert_eq!(woke.items[0].seq, 3);
-    assert_eq!(woke.last_seq, 3);
-
-    // 5. Container completion sentinel emitted when outer.inner settles.
-    harness
-        .execute(
-            &cfg,
-            &prov,
-            swarm_claim_cmd(&run_str, Some("outer.inner.leaf"), "worker-1"),
-        )
-        .unwrap();
-    harness
-        .execute(
-            &cfg,
-            &prov,
-            swarm_pass_cmd(&run_str, "outer.inner.leaf", "worker-1"),
-        )
-        .unwrap();
-    let StateQueryOutput::BlackboardWait(settled_msg) =
-        acdd_state::usecases::queries::execute_query(
-            &cfg,
-            harness.reader(),
-            &prov,
-            StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-                run: Some(run_str),
-                wait: BlackboardWaitReq {
-                    since_seq: 3,
-                    mentions_only: true,
-                    thread_id: Some("outer.inner".to_owned()),
-                    recipient: Some(BlackboardRecipient::Agent("inner_coord".to_owned())),
-                    timeout_seconds: 1,
-                },
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected BlackboardWait");
-    };
-    assert!(!settled_msg.timed_out);
-    assert!(settled_msg
-        .items
-        .iter()
-        .any(|m| m.payload.contains("container_settled: root:outer.inner")));
-
-    // 5b. `swarm:` Container (`tasks#0`) resolves `@coordinator` and `--thread-id tasks` on wait.
-    let swarm_coord_wf = r#"version: 2
+const SWARM_COORD_WF: &str = r#"version: 2
 inherit: none
 agents:
   coord:
@@ -335,85 +66,8 @@ gates:
           proof: none
           save: none
 "#;
-    fs::write(
-        tmp.path().join(".acdd/workflows/swarm_coord.yaml"),
-        swarm_coord_wf,
-    )
-    .unwrap();
-    let StateCommandOutput::Start(sw_start) = harness
-        .execute(
-            &cfg,
-            &prov,
-            StateCommand::Start(StartReq {
-                spec_path: None,
-                spec_paths: Vec::new(),
-                goal: Some("swarm container coord".to_owned()),
-                run_name: Some(RunName::new("swarm-coord-bb").unwrap()),
-                workflow: Some(".acdd/workflows/swarm_coord.yaml".to_owned()),
-                scope: vec!["src/".to_owned()],
-                target_base: None,
-                worktree: false,
-                in_place: true,
-                worktree_path: None,
-                inputs: Some(serde_json::json!({ "items": [{ "id": "s1" }] })),
-                event: None,
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected Start");
-    };
-    let sw_run = sw_start.run.run_id.to_string();
-    let StateCommandOutput::BlackboardPost(sw_post) = harness
-        .execute(
-            &cfg,
-            &prov,
-            StateCommand::BlackboardPost(BlackboardPostReq {
-                run: Some(sw_run.clone()),
-                node: Some("s1.work".to_owned()),
-                recipient_node: None,
-                subtask_ref: None,
-                gate: Some("work".to_owned()),
-                author: "worker-1".to_owned(),
-                topic: BlackboardTopic::Notes,
-                payload: "need @coordinator signoff".to_owned(),
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected BlackboardPost");
-    };
-    assert_eq!(sw_post.entry.thread_id.as_deref(), Some("tasks#0"));
-    assert_eq!(sw_post.entry.mentions, vec!["@agent:coord@tasks#0"]);
-    let StateQueryOutput::BlackboardWait(sw_wait) = acdd_state::usecases::queries::execute_query(
-        &cfg,
-        harness.reader(),
-        &prov,
-        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-            run: Some(sw_run),
-            wait: BlackboardWaitReq {
-                since_seq: 0,
-                mentions_only: true,
-                thread_id: Some("tasks".to_owned()),
-                recipient: Some(BlackboardRecipient::Coordinator),
-                timeout_seconds: 1,
-            },
-        }),
-    )
-    .unwrap() else {
-        panic!("expected BlackboardWait");
-    };
-    assert_eq!(sw_wait.items.len(), 1);
-    assert_eq!(sw_wait.items[0].seq, 1);
 
-    // 5c. `swarm.supervisor` wakeups emit container-scoped `@agent:<agent>@<container_node_id>`.
-    let sup_harness = RunHarness::in_memory().unwrap();
-    let (_sup_dir, sup_cfg, sup_prov) = setup_swarm_test_repo("sup-coord");
-    std::fs::write(
-        sup_cfg
-            .workspace_root
-            .join(".acdd/workflows/sup_coord.yaml"),
-        r#"version: 2
+const SUP_COORD_WF: &str = r#"version: 2
 agents:
   coord: { mode: inline }
   worker: { mode: inline }
@@ -431,7 +85,350 @@ gates:
         - id: work
           agent: worker
           save: none
-"#,
+"#;
+
+const XPROC_WF: &str = r#"version: 2
+inherit: none
+agents:
+  worker: { mode: inline }
+gates:
+  - id: work
+    agent: worker
+    proof: none
+    save: none
+"#;
+
+/// Posts issued from `outer.inner.leaf` in the nested-coordinator run, in `seq` order.
+const NESTED_POSTS: [(&str, BlackboardTopic, &str); 3] = [
+    (
+        "worker-1",
+        BlackboardTopic::Notes,
+        "ping @coordinator please check",
+    ),
+    (
+        "worker-2",
+        BlackboardTopic::Findings,
+        "hey @worker-b take a look",
+    ),
+    (
+        "worker-b",
+        BlackboardTopic::Decisions,
+        "handing off to @worker-a",
+    ),
+];
+
+fn post_cmd(
+    run: &str,
+    (node, gate): (&str, &str),
+    (author, topic, payload): (&str, BlackboardTopic, &str),
+) -> StateCommand {
+    StateCommand::BlackboardPost(BlackboardPostReq {
+        run: Some(run.to_owned()),
+        node: Some(node.to_owned()),
+        recipient_node: None,
+        subtask_ref: None,
+        gate: Some(gate.to_owned()),
+        author: author.to_owned(),
+        topic,
+        payload: payload.to_owned(),
+    })
+}
+
+fn wait_query(
+    run: &str,
+    since_seq: i64,
+    thread_id: Option<&str>,
+    recipient: Option<BlackboardRecipient>,
+    timeout_seconds: u64,
+) -> StateQuery {
+    StateQuery::BlackboardWait(BlackboardWaitQueryReq {
+        run: Some(run.to_owned()),
+        wait: BlackboardWaitReq {
+            since_seq,
+            mentions_only: true,
+            thread_id: thread_id.map(str::to_owned),
+            recipient,
+            timeout_seconds,
+        },
+    })
+}
+
+fn expect_wait(out: StateQueryOutput) -> BlackboardWaitResp {
+    let StateQueryOutput::BlackboardWait(resp) = out else {
+        panic!("expected BlackboardWait");
+    };
+    resp
+}
+
+fn worker(name: &str) -> BlackboardRecipient {
+    BlackboardRecipient::Worker(name.to_owned())
+}
+
+struct BbFx {
+    harness: Arc<RunHarness>,
+    tmp: ScopedTempDir,
+    cfg: StateEngineConfig,
+    prov: Arc<CompositeDomainProvider>,
+}
+
+impl BbFx {
+    fn new() -> Self {
+        let tmp = ScopedTempDir::create("acdd-peer-bb-").unwrap();
+        fs::create_dir_all(tmp.path().join(".acdd/workflows")).unwrap();
+        let cfg = super::super::support::base_engine_config(tmp.path());
+        let prov = Arc::new(
+            CompositeDomainProvider::with_module_flags(vec![], Default::default()).unwrap(),
+        );
+        Self {
+            harness: Arc::new(RunHarness::in_memory().unwrap()),
+            tmp,
+            cfg,
+            prov,
+        }
+    }
+
+    /// Fixture with the nested `outer.inner.leaf` coordinator workflow started in-place.
+    fn nested() -> (Self, String) {
+        let fx = Self::new();
+        fs::write(
+            fx.tmp.path().join(".acdd/workflows/peer_bb.yaml"),
+            NESTED_WF,
+        )
+        .unwrap();
+        let run = start_in_mem_run(
+            &fx.harness,
+            &fx.cfg,
+            &fx.prov,
+            ".acdd/workflows/peer_bb.yaml",
+            "peer bb test",
+        )
+        .to_string();
+        (fx, run)
+    }
+
+    fn try_wait(&self, query: StateQuery) -> Result<StateQueryOutput, AcddError> {
+        acdd_state::usecases::queries::execute_query(
+            &self.cfg,
+            self.harness.reader(),
+            &self.prov,
+            query,
+        )
+    }
+
+    fn wait(&self, query: StateQuery) -> BlackboardWaitResp {
+        expect_wait(self.try_wait(query).unwrap())
+    }
+
+    fn exec(&self, cmd: StateCommand) -> StateCommandOutput {
+        self.harness.execute(&self.cfg, &self.prov, cmd).unwrap()
+    }
+
+    /// Posts the first `n` `NESTED_POSTS` from `outer.inner.leaf`, returning the persisted entries.
+    fn seed_posts(&self, run: &str, n: usize) -> Vec<BlackboardRecord> {
+        NESTED_POSTS[..n]
+            .iter()
+            .map(
+                |post| match self.exec(post_cmd(run, ("outer.inner.leaf", "leaf"), *post)) {
+                    StateCommandOutput::BlackboardPost(resp) => resp.entry,
+                    _ => panic!("expected BlackboardPost"),
+                },
+            )
+            .collect()
+    }
+}
+
+fn wait_with(
+    cfg: &StateEngineConfig,
+    reader: &dyn StateReader,
+    prov: &CompositeDomainProvider,
+    query: StateQuery,
+) -> BlackboardWaitResp {
+    expect_wait(acdd_state::usecases::queries::execute_query(cfg, reader, prov, query).unwrap())
+}
+
+#[test]
+fn blackboard_wait_rejects_zero_timeout_and_unknown_thread() {
+    // Fail-closed validation: timeout_seconds == 0 and non-existent thread_id -> WorkflowSchemaInvalid.
+    let (fx, run) = BbFx::nested();
+    let zero_timeout_err = fx
+        .try_wait(wait_query(&run, 0, None, Some(worker("worker-a")), 0))
+        .unwrap_err();
+    assert_eq!(zero_timeout_err.code, ErrorCode::WorkflowSchemaInvalid);
+
+    let bad_thread_err = fx
+        .try_wait(wait_query(&run, 0, Some("does_not_exist"), None, 1))
+        .unwrap_err();
+    assert_eq!(bad_thread_err.code, ErrorCode::WorkflowSchemaInvalid);
+}
+
+#[test]
+fn nested_coordinator_mention_resolves_only_to_inner_coordinator() {
+    // Nested @coordinator scoping: posting @coordinator from outer.inner.leaf resolves ONLY to @agent:inner_coord.
+    let (fx, run) = BbFx::nested();
+    let inner_post = fx.seed_posts(&run, 1).remove(0);
+    assert_eq!(inner_post.seq, 1);
+    assert_eq!(inner_post.thread_id.as_deref(), Some("root:outer.inner"));
+    assert_eq!(
+        inner_post.mentions,
+        vec!["@agent:inner_coord@root:outer.inner"]
+    );
+
+    let no_ctx_coord_err = fx
+        .try_wait(wait_query(
+            &run,
+            0,
+            None,
+            Some(BlackboardRecipient::Coordinator),
+            1,
+        ))
+        .unwrap_err();
+    assert_eq!(no_ctx_coord_err.code, ErrorCode::WorkflowSchemaInvalid);
+
+    let inner_coord_wait = fx.wait(wait_query(
+        &run,
+        0,
+        Some("outer.inner"),
+        Some(BlackboardRecipient::Coordinator),
+        1,
+    ));
+    assert!(!inner_coord_wait.timed_out);
+    assert_eq!(inner_coord_wait.items.len(), 1);
+    assert_eq!(inner_coord_wait.items[0].seq, 1);
+
+    let StateQueryOutput::BlackboardRead(outer_read) = fx
+        .try_wait(StateQuery::BlackboardRead(BlackboardReadReq {
+            run: Some(run),
+            recipient: Some("@agent:outer_coord".to_owned()),
+            mentions_only: true,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected BlackboardRead");
+    };
+    assert!(outer_read.items.is_empty());
+}
+
+#[test]
+fn other_worker_mention_does_not_wake_worker_a() {
+    // @worker-b mention causes ZERO wakeups for @worker-a (mentions_only: true).
+    let (fx, run) = BbFx::nested();
+    fx.seed_posts(&run, 2);
+    let worker_a_wait = fx.wait(wait_query(&run, 0, None, Some(worker("worker-a")), 1));
+    assert!(worker_a_wait.timed_out);
+    assert!(worker_a_wait.items.is_empty());
+}
+
+#[test]
+fn concurrent_post_mentioning_worker_wakes_blackboard_wait() {
+    // Concurrent post mentioning @worker-a wakes BlackboardWait immediately on SQLite commit/notify.
+    let (fx, run) = BbFx::nested();
+    fx.seed_posts(&run, 2);
+    let h_bg = Arc::clone(&fx.harness);
+    let cfg_bg = fx.cfg.clone();
+    let prov_bg = Arc::clone(&fx.prov);
+    let run_bg = run.clone();
+    let woke = expect_wait(run_concurrent_wait(
+        &fx.harness,
+        &fx.cfg,
+        &fx.prov,
+        wait_query(&run, 2, Some("outer.inner"), Some(worker("worker-a")), 5),
+        move || {
+            h_bg.execute(
+                &cfg_bg,
+                &prov_bg,
+                post_cmd(&run_bg, ("outer.inner.leaf", "leaf"), NESTED_POSTS[2]),
+            )
+            .unwrap();
+        },
+    ));
+    assert!(!woke.timed_out);
+    assert_eq!(woke.items.len(), 1);
+    assert_eq!(woke.items[0].seq, 3);
+    assert_eq!(woke.last_seq, 3);
+}
+
+#[test]
+fn container_settled_sentinel_is_emitted_when_inner_container_settles() {
+    // Container completion sentinel emitted when outer.inner settles.
+    let (fx, run) = BbFx::nested();
+    fx.seed_posts(&run, 3);
+    fx.exec(swarm_claim_cmd(&run, Some("outer.inner.leaf"), "worker-1"));
+    fx.exec(swarm_pass_cmd(&run, "outer.inner.leaf", "worker-1"));
+    let settled_msg = fx.wait(wait_query(
+        &run,
+        3,
+        Some("outer.inner"),
+        Some(BlackboardRecipient::Agent("inner_coord".to_owned())),
+        1,
+    ));
+    assert!(!settled_msg.timed_out);
+    assert!(settled_msg
+        .items
+        .iter()
+        .any(|m| m.payload.contains("container_settled: root:outer.inner")));
+}
+
+#[test]
+fn swarm_container_resolves_coordinator_and_thread_id_on_wait() {
+    // `swarm:` Container (`tasks#0`) resolves `@coordinator` and `--thread-id tasks` on wait.
+    let fx = BbFx::new();
+    fs::write(
+        fx.tmp.path().join(".acdd/workflows/swarm_coord.yaml"),
+        SWARM_COORD_WF,
+    )
+    .unwrap();
+    let StateCommandOutput::Start(sw_start) = fx.exec(StateCommand::Start(StartReq {
+        spec_path: None,
+        spec_paths: Vec::new(),
+        goal: Some("swarm container coord".to_owned()),
+        run_name: Some(RunName::new("swarm-coord-bb").unwrap()),
+        workflow: Some(".acdd/workflows/swarm_coord.yaml".to_owned()),
+        scope: vec!["src/".to_owned()],
+        target_base: None,
+        worktree: false,
+        in_place: true,
+        worktree_path: None,
+        inputs: Some(serde_json::json!({ "items": [{ "id": "s1" }] })),
+        event: None,
+    })) else {
+        panic!("expected Start");
+    };
+    let sw_run = sw_start.run.run_id.to_string();
+    let StateCommandOutput::BlackboardPost(sw_post) = fx.exec(post_cmd(
+        &sw_run,
+        ("s1.work", "work"),
+        (
+            "worker-1",
+            BlackboardTopic::Notes,
+            "need @coordinator signoff",
+        ),
+    )) else {
+        panic!("expected BlackboardPost");
+    };
+    assert_eq!(sw_post.entry.thread_id.as_deref(), Some("tasks#0"));
+    assert_eq!(sw_post.entry.mentions, vec!["@agent:coord@tasks#0"]);
+    let sw_wait = fx.wait(wait_query(
+        &sw_run,
+        0,
+        Some("tasks"),
+        Some(BlackboardRecipient::Coordinator),
+        1,
+    ));
+    assert_eq!(sw_wait.items.len(), 1);
+    assert_eq!(sw_wait.items[0].seq, 1);
+}
+
+#[test]
+fn swarm_supervisor_wakeup_mentions_container_scoped_coordinator() {
+    // `swarm.supervisor` wakeups emit container-scoped `@agent:<agent>@<container_node_id>`.
+    let sup_harness = RunHarness::in_memory().unwrap();
+    let (_sup_dir, sup_cfg, sup_prov) = setup_swarm_test_repo("sup-coord");
+    fs::write(
+        sup_cfg
+            .workspace_root
+            .join(".acdd/workflows/sup_coord.yaml"),
+        SUP_COORD_WF,
     )
     .unwrap();
     let sup_run = start_in_mem_run(
@@ -442,38 +439,24 @@ gates:
         "sup-coord-wait",
     );
     let sup_run_str = sup_run.as_str().to_owned();
-    sup_harness
-        .execute(
-            &sup_cfg,
-            &sup_prov,
-            swarm_claim_cmd(&sup_run_str, Some("0.work"), "worker-1"),
-        )
-        .unwrap();
-    sup_harness
-        .execute(
-            &sup_cfg,
-            &sup_prov,
-            swarm_reject_cmd(&sup_run_str, "0.work", "worker-1"),
-        )
-        .unwrap();
-    let StateQueryOutput::BlackboardWait(sup_wait) = acdd_state::usecases::queries::execute_query(
+    for cmd in [
+        swarm_claim_cmd(&sup_run_str, Some("0.work"), "worker-1"),
+        swarm_reject_cmd(&sup_run_str, "0.work", "worker-1"),
+    ] {
+        sup_harness.execute(&sup_cfg, &sup_prov, cmd).unwrap();
+    }
+    let sup_wait = wait_with(
         &sup_cfg,
         sup_harness.reader(),
         &sup_prov,
-        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-            run: Some(sup_run_str),
-            wait: BlackboardWaitReq {
-                since_seq: 0,
-                mentions_only: true,
-                thread_id: Some("tasks".to_owned()),
-                recipient: Some(BlackboardRecipient::Coordinator),
-                timeout_seconds: 1,
-            },
-        }),
-    )
-    .unwrap() else {
-        panic!("expected BlackboardWait");
-    };
+        wait_query(
+            &sup_run_str,
+            0,
+            Some("tasks"),
+            Some(BlackboardRecipient::Coordinator),
+            1,
+        ),
+    );
     assert!(
         sup_wait.items.iter().any(|e| {
             e.author == "swarm-supervisor" && e.mentions.iter().any(|m| m == "@agent:coord@tasks#0")
@@ -481,127 +464,104 @@ gates:
         "supervisor wakeup must include container-scoped @agent:coord@tasks#0: {:?}",
         sup_wait.items
     );
+}
 
-    // 6. Recipient-aware notification across separate StateEngine handles (CLI <-> MCP boundary).
-    let disk_tmp = ScopedTempDir::create("contextunity-test-bb-xproc").unwrap();
-    let disk_root = disk_tmp.path();
-    super::super::support::init_git_repo_on_branch(disk_root, "main");
-    fs::create_dir_all(disk_root.join(".acdd/workflows")).unwrap();
-    fs::write(
-        disk_root.join(".acdd/workflows/xproc.yaml"),
-        r#"version: 2
-inherit: none
-agents:
-  worker: { mode: inline }
-gates:
-  - id: work
-    agent: worker
-    proof: none
-    save: none
-"#,
-    )
-    .unwrap();
-    let disk_cfg = super::super::support::base_engine_config(disk_root);
-    let disk_prov = Arc::new(CompositeDomainProvider::default());
-    let mcp_engine = StateEngine::open(disk_cfg.clone(), Arc::clone(&disk_prov)).unwrap();
-    let cli_engine = StateEngine::open(disk_cfg.clone(), Arc::clone(&disk_prov)).unwrap();
-    let StateCommandOutput::Start(xstart) = mcp_engine
-        .execute(StateCommand::Start(StartReq {
-            workflow: Some(".acdd/workflows/xproc.yaml".to_owned()),
-            goal: Some("xproc wait".to_owned()),
-            in_place: true,
-            ..StartReq::default()
-        }))
-        .unwrap()
-    else {
-        panic!("expected Start");
-    };
-    let xrun = xstart.run.run_id.to_string();
-    let mcp_reader = SqliteStateReader::new(disk_cfg.resolved_state_db_path().0);
+/// Two `StateEngine` handles over one on-disk state DB (CLI <-> MCP boundary).
+struct XprocFx {
+    _tmp: ScopedTempDir,
+    cfg: StateEngineConfig,
+    prov: Arc<CompositeDomainProvider>,
+    cli_engine: StateEngine,
+    mcp_reader: SqliteStateReader,
+    run: String,
+}
 
-    let cli_bg = &cli_engine;
-    let xrun_ref = &xrun;
-    std::thread::scope(|s| {
-        let poster = s.spawn(move || {
-            std::thread::yield_now();
-            cli_bg
-                .execute(StateCommand::BlackboardPost(BlackboardPostReq {
-                    run: Some(xrun_ref.clone()),
-                    node: Some("work".to_owned()),
-                    recipient_node: None,
-                    subtask_ref: None,
-                    gate: Some("work".to_owned()),
-                    author: "coord".to_owned(),
-                    topic: BlackboardTopic::Notes,
-                    payload: "unrelated ping to @worker-b".to_owned(),
-                }))
-                .unwrap();
-        });
-        let StateQueryOutput::BlackboardWait(unrelated_res) =
-            acdd_state::usecases::queries::execute_query(
-                &disk_cfg,
-                &mcp_reader,
-                &disk_prov,
-                StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-                    run: Some(xrun.clone()),
-                    wait: BlackboardWaitReq {
-                        since_seq: 0,
-                        mentions_only: true,
-                        thread_id: None,
-                        recipient: Some(BlackboardRecipient::Worker("worker-a".to_owned())),
-                        timeout_seconds: 1,
-                    },
-                }),
-            )
+impl XprocFx {
+    fn new() -> Self {
+        let tmp = ScopedTempDir::create("contextunity-test-bb-xproc").unwrap();
+        let root = tmp.path();
+        super::super::support::init_git_repo_on_branch(root, "main");
+        fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+        fs::write(root.join(".acdd/workflows/xproc.yaml"), XPROC_WF).unwrap();
+        let cfg = super::super::support::base_engine_config(root);
+        let prov = Arc::new(CompositeDomainProvider::default());
+        let mcp_engine = StateEngine::open(cfg.clone(), Arc::clone(&prov)).unwrap();
+        let cli_engine = StateEngine::open(cfg.clone(), Arc::clone(&prov)).unwrap();
+        let StateCommandOutput::Start(start) = mcp_engine
+            .execute(StateCommand::Start(StartReq {
+                workflow: Some(".acdd/workflows/xproc.yaml".to_owned()),
+                goal: Some("xproc wait".to_owned()),
+                in_place: true,
+                ..StartReq::default()
+            }))
             .unwrap()
         else {
-            panic!("expected BlackboardWait");
+            panic!("expected Start");
         };
-        poster.join().unwrap();
-        assert!(unrelated_res.timed_out);
-        assert!(unrelated_res.items.is_empty());
-    });
+        let mcp_reader = SqliteStateReader::new(cfg.resolved_state_db_path().0);
+        Self {
+            _tmp: tmp,
+            cfg,
+            prov,
+            cli_engine,
+            mcp_reader,
+            run: start.run.run_id.to_string(),
+        }
+    }
 
-    std::thread::scope(|s| {
-        let poster = s.spawn(|| {
-            std::thread::yield_now();
-            cli_engine
-                .execute(StateCommand::BlackboardPost(BlackboardPostReq {
-                    run: Some(xrun.clone()),
-                    node: Some("work".to_owned()),
-                    recipient_node: None,
-                    subtask_ref: None,
-                    gate: Some("work".to_owned()),
-                    author: "coord".to_owned(),
-                    topic: BlackboardTopic::Notes,
-                    payload: "wake @worker-a now".to_owned(),
-                }))
-                .unwrap();
-        });
-        let StateQueryOutput::BlackboardWait(matched_res) =
-            acdd_state::usecases::queries::execute_query(
-                &disk_cfg,
-                &mcp_reader,
-                &disk_prov,
-                StateQuery::BlackboardWait(BlackboardWaitQueryReq {
-                    run: Some(xrun.clone()),
-                    wait: BlackboardWaitReq {
-                        since_seq: 1,
-                        mentions_only: true,
-                        thread_id: None,
-                        recipient: Some(BlackboardRecipient::Worker("worker-a".to_owned())),
-                        timeout_seconds: 5,
-                    },
-                }),
-            )
-            .unwrap()
-        else {
-            panic!("expected BlackboardWait");
-        };
-        poster.join().unwrap();
-        assert!(!matched_res.timed_out);
-        assert_eq!(matched_res.items.len(), 1);
-    });
+    fn post(&self, payload: &str) {
+        let post = ("coord", BlackboardTopic::Notes, payload);
+        self.cli_engine
+            .execute(post_cmd(&self.run, ("work", "work"), post))
+            .unwrap();
+    }
+
+    /// Waits for `@worker-a` on the MCP-side reader while the CLI-side engine posts `payload`.
+    fn wait_during_post(
+        &self,
+        since_seq: i64,
+        timeout_seconds: u64,
+        payload: &str,
+    ) -> BlackboardWaitResp {
+        std::thread::scope(|s| {
+            let poster = s.spawn(|| {
+                std::thread::yield_now();
+                self.post(payload);
+            });
+            let resp = wait_with(
+                &self.cfg,
+                &self.mcp_reader,
+                &self.prov,
+                wait_query(
+                    &self.run,
+                    since_seq,
+                    None,
+                    Some(worker("worker-a")),
+                    timeout_seconds,
+                ),
+            );
+            poster.join().unwrap();
+            resp
+        })
+    }
+}
+
+#[test]
+fn cross_engine_unrelated_mention_does_not_wake_worker_a() {
+    // Recipient-aware notification across separate StateEngine handles (CLI <-> MCP boundary).
+    let unrelated_res = XprocFx::new().wait_during_post(0, 1, "unrelated ping to @worker-b");
+    assert!(unrelated_res.timed_out);
+    assert!(unrelated_res.items.is_empty());
+}
+
+#[test]
+fn cross_engine_matching_mention_wakes_worker_a() {
+    // Recipient-aware notification across separate StateEngine handles (CLI <-> MCP boundary).
+    let fx = XprocFx::new();
+    fx.post("unrelated ping to @worker-b");
+    let matched_res = fx.wait_during_post(1, 5, "wake @worker-a now");
+    assert!(!matched_res.timed_out);
+    assert_eq!(matched_res.items.len(), 1);
 }
 
 #[test]

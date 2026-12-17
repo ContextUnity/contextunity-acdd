@@ -492,7 +492,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         &ws.db(),
         &[std::path::PathBuf::from(consumer)],
         None,
-        None,
+        Some(&ws.path(".acdd/extraction-cache")),
     )
     .unwrap_err()
     .to_string();

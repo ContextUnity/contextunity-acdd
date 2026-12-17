@@ -20,7 +20,7 @@ fn ergonomic_task_aliases_reach_existing_operations() {
     ]);
 
     w.seed_git().unwrap();
-    w.build();
+    crate::harness::build_workspace(&w);
     w.query(&["start", "docs/milestones/010-aliases.md", "--in-place"])
         .expect("CLI start should succeed");
     let shown = w
@@ -75,7 +75,8 @@ fn ergonomic_task_aliases_reach_existing_operations() {
 
 #[test]
 fn guide_topics_preserve_query_and_acdd_shapes_and_reject_unknown_topics() {
-    let mut m = McpTestHarness::indexed(&[]).expect("MCP initialize");
+    let w = Workspace::with_files(&[]);
+    let mut m = McpTestHarness::new(&w).expect("MCP initialize");
     let guide = m
         .payload("acdd_guide", json!({"topic":"query"}))
         .expect("MCP tool should succeed");
@@ -111,7 +112,7 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
         ("diagnostics.py", diagnostics),
     ]));
     let w = fixture.workspace();
-    w.build();
+    crate::harness::build_workspace(w);
     let mut m = fixture.start_mcp().expect("MCP initialize");
     let mut diagnostic_failures = Vec::new();
     let mut collect_pages = |mut arguments: serde_json::Value, field: &str| {
@@ -267,7 +268,7 @@ fn workspace_coverage_keeps_published_scope_identity_across_restart_and_rebuild(
             linked.root().display()
         ),
     );
-    w.build();
+    crate::harness::build_workspace(w);
     // Scope identity and counts come from this published snapshot, not from
     // component labels or the current adapter after it has changed.
     let full = m
@@ -363,7 +364,7 @@ fn workspace_coverage_keeps_published_scope_identity_across_restart_and_rebuild(
         persisted["coverage_by_workspace"]["total"],
         full["coverage_by_workspace"]["total"]
     );
-    w.build();
+    crate::harness::build_workspace(w);
     let mut rebuilt = fixture.start_mcp().expect("MCP initialize");
     let changed = rebuilt
         .payload("code_map_overview", json!({"limit":100}))

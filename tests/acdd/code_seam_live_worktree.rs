@@ -7,6 +7,8 @@ use acdd_core::ports::{
 use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::json;
 use std::fs;
+use std::path::Path;
+use std::sync::Arc;
 
 fn assert_seam_cases(
     provider: &CompositeDomainProvider,
@@ -50,73 +52,177 @@ fn assert_seam_outcome(
     );
 }
 
-#[test]
-fn code_seam_checks_live_worktree_hops_and_signature_scope() {
-    let ws = Workspace::new();
-    let root = ws.root();
-    let run_git = |args: &[&str]| {
-        let out = acdd_core::git::git_command(root, args).unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run_git(&["init"]);
-    run_git(&["config", "user.email", "test@example.com"]);
-    run_git(&["config", "user.name", "Test"]);
-    run_git(&["config", "commit.gpgsign", "false"]);
-    fs::create_dir_all(root.join("src")).unwrap();
-    fs::create_dir_all(root.join("tests")).unwrap();
-    fs::write(
-        root.join("Cargo.toml"),
-        "[package]\nname = \"seam_demo\"\nversion = \"0.1.0\"\n",
+fn run_git(root: &Path, args: &[&str]) {
+    let out = acdd_core::git::git_command(root, args).unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn build_db(root: &Path) {
+    acdd_index::pipeline::build_with_cache_dir(
+        root,
+        &root.join(".acdd/code-map.sqlite"),
+        None,
+        &root.join(".acdd/extraction-cache"),
     )
     .unwrap();
-    fs::write(
-        root.join("src/lib.rs"),
-        "pub mod engine;\npub mod outside;\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/engine.rs"),
-        "pub fn target_entry(x: i32) -> i32 { x + 1 }\npub fn dead_fn() -> i32 { 0 }\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/outside.rs"),
-        "use crate::engine::target_entry;\npub fn external_user() -> i32 { target_entry(2) }\n",
-    )
-    .unwrap();
-    fs::write(
+}
+
+/// Live git workspace with a mutated public signature plus the composite provider.
+struct Fx {
+    ws: Workspace,
+    provider: Arc<CompositeDomainProvider>,
+    seam_req: DomainCheckReq,
+}
+
+impl Fx {
+    /// Request without a test target for `code.signature_scope` checks.
+    fn sig_req(&self, scope: &[&str], changed: &[&str]) -> DomainCheckReq {
+        DomainCheckReq {
+            admitted_scope: scope.iter().map(|s| (*s).into()).collect(),
+            changed_paths: changed.iter().map(|s| (*s).into()).collect(),
+            test_target: None,
+            ..self.seam_req.clone()
+        }
+    }
+
+    fn new() -> Self {
+        let ws = Workspace::new();
+        let root = ws.root();
+        run_git(root, &["init"]);
+        run_git(root, &["config", "user.email", "test@example.com"]);
+        run_git(root, &["config", "user.name", "Test"]);
+        run_git(root, &["config", "commit.gpgsign", "false"]);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"seam_demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub mod engine;\npub mod outside;\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/engine.rs"),
+            "pub fn target_entry(x: i32) -> i32 { x + 1 }\npub fn dead_fn() -> i32 { 0 }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/outside.rs"),
+            "use crate::engine::target_entry;\npub fn external_user() -> i32 { target_entry(2) }\n",
+        )
+        .unwrap();
+        fs::write(
         root.join("tests/seam_test.rs"),
         "use seam_demo::engine::target_entry;\n#[test]\nfn test_live_seam() {\n    let got = target_entry(1);\n    assert_eq!(got, 2);\n}\n",
     )
     .unwrap();
-    run_git(&["add", "."]);
-    run_git(&["commit", "-m", "init"]);
-    // Mutate public signature of `target_entry` in working tree without touching `src/outside.rs`.
+        run_git(root, &["add", "."]);
+        run_git(root, &["commit", "-m", "init"]);
+        // Mutate public signature of `target_entry` in working tree without touching `src/outside.rs`.
+        fs::write(
+            root.join("src/engine.rs"),
+            "pub fn target_entry(x: i32, y: i32) -> i32 { x + y }\npub fn dead_fn() -> i32 { 0 }\n",
+        )
+        .unwrap();
+
+        let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+        let seam_req = DomainCheckReq {
+            run_id: RunId::new("r1").unwrap(),
+            node_cursor: "t1.build".parse().unwrap(),
+            gate_id: "build".parse().unwrap(),
+            workspace_root: root.to_path_buf(),
+            worktree: root.to_path_buf(),
+            admitted_scope: vec!["src/engine.rs".into(), "tests/seam_test.rs".into()],
+            changed_paths: vec![],
+            test_target: Some("tests/seam_test.rs::test_live_seam".to_owned()),
+            path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
+            baseline_ref: None,
+            node_tags: vec![],
+            deferred_public_seams: vec![],
+        };
+        Fx {
+            ws,
+            provider,
+            seam_req,
+        }
+    }
+}
+
+/// Writes qualifier/alias/re-export fixtures (#12).
+fn stage_qualifier_fixtures(root: &Path) {
     fs::write(
-        root.join("src/engine.rs"),
-        "pub fn target_entry(x: i32, y: i32) -> i32 { x + y }\npub fn dead_fn() -> i32 { 0 }\n",
+        root.join("src/lib.rs"),
+        "pub mod engine;\npub mod other;\npub mod outer;\npub mod seam_qualifiers;\npub mod seam_crate_prefix;\npub mod seam_nested_src;\npub use engine::target_entry as reexported_entry;\n",
     )
     .unwrap();
+    fs::write(
+        root.join("src/engine.rs"),
+        "pub struct Engine;\nimpl Engine { pub fn run_method(&self) -> i32 { 1 } }\npub fn target_entry(x: i32, y: i32) -> i32 { x + y }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/other.rs"),
+        "pub fn target_entry(x: i32) -> i32 { x }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/seam_qualifiers.rs"),
+        "use crate::other;\nuse crate::engine::{Engine, target_entry as aliased_entry};\nuse crate::engine as eng_mod;\n#[test]\nfn bad_qualified() { other::target_entry(1); }\n#[test]\nfn bad_imported_shadow() { use crate::other::target_entry; target_entry(1); }\n#[test]\nfn good_qualified() { crate::engine::target_entry(1, 2); }\n#[test]\nfn good_crate_reexport() { crate::reexported_entry(1, 2); }\n#[test]\nfn good_aliased_fn() { aliased_entry(1, 2); }\n#[test]\nfn good_aliased_mod() { eng_mod::target_entry(1, 2); }\n#[test]\nfn good_method(e: Engine) { let _ = e.run_method(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/seam_direct_crate.rs"),
+        "#[test]\nfn direct_crate_fn() { seam_demo::engine::target_entry(1, 2); }\n#[test]\nfn direct_crate_reexport() { seam_demo::reexported_entry(1, 2); }\n",
+    )
+    .unwrap();
+}
 
-    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
-    let seam_req = DomainCheckReq {
-        run_id: RunId::new("r1").unwrap(),
-        node_cursor: "t1.build".parse().unwrap(),
-        gate_id: "build".parse().unwrap(),
-        workspace_root: root.to_path_buf(),
-        worktree: root.to_path_buf(),
-        admitted_scope: vec!["src/engine.rs".into(), "tests/seam_test.rs".into()],
-        changed_paths: vec![],
-        test_target: Some("tests/seam_test.rs::test_live_seam".to_owned()),
-        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
-        baseline_ref: None,
-        node_tags: vec![],
-        deferred_public_seams: vec![],
-    };
+/// Writes `crate::service` vs `crate::outer::service` fixtures (#8).
+fn stage_crate_prefix_fixtures(root: &Path) {
+    fs::create_dir_all(root.join("src/outer/src")).unwrap();
+    fs::write(
+        root.join("src/outer/mod.rs"),
+        "pub mod service;\npub mod src;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/outer/service.rs"),
+        "pub fn build() -> i32 { 7 }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/seam_crate_prefix.rs"),
+        "#[test]\nfn false_crate_root() { crate::service::build(); }\n#[test]\nfn exact_crate_outer() { crate::outer::service::build(); }\n",
+    )
+    .unwrap();
+}
+
+/// Writes nested `src/outer/src` fixtures (#4).
+fn stage_nested_src_fixtures(root: &Path) {
+    fs::write(root.join("src/outer/src/mod.rs"), "pub mod service;\n").unwrap();
+    fs::write(
+        root.join("src/outer/src/service.rs"),
+        "pub fn nested_build() -> i32 { 9 }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/seam_nested_src.rs"),
+        "#[test]\nfn bad_inner() { crate::service::nested_build(); }\n#[test]\nfn good_outer_src() { crate::outer::src::service::nested_build(); }\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn code_seam_live_test_target_reaches_scope_with_deterministic_freshness() {
+    let fx = Fx::new();
+    let (provider, seam_req) = (&fx.provider, &fx.seam_req);
     let cases = [
         (
             "tests/seam_test.rs::test_live_seam",
@@ -180,7 +286,12 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
             _ => panic!("unexpected outcome for {label}: {outcome:?}"),
         }
     }
+}
 
+#[test]
+fn code_seam_pure_deletion_test_const_and_docs_scopes() {
+    let fx = Fx::new();
+    let (root, provider, seam_req) = (fx.ws.root(), &fx.provider, &fx.seam_req);
     // Verify pure-deletion, pure-test, pure-const, and docs-with---test scopes.
     fs::write(
         root.join("src/consts.rs"),
@@ -238,9 +349,14 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
             test_target: target.map(str::to_owned),
             ..seam_req.clone()
         };
-        assert_seam_outcome(&provider, &req, expect_pass, label);
+        assert_seam_outcome(provider, &req, expect_pass, label);
     }
+}
 
+#[test]
+fn code_seam_docs_tagged_tasks_validate_explicit_targets_and_rust_scope() {
+    let fx = Fx::new();
+    let (root, provider, seam_req) = (fx.ws.root(), &fx.provider, &fx.seam_req);
     // Verify `docs`-tagged tasks: non-Rust tooling passes without --test; Rust prod code still enforces seam BFS.
     fs::create_dir_all(root.join("website")).unwrap();
     fs::write(
@@ -288,7 +404,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         ..docs_tooling_req.clone()
     };
     assert_seam_outcome(
-        &provider,
+        provider,
         &invalid_test_req,
         false,
         "docs-tagged task still validates explicit test target before passing",
@@ -322,7 +438,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         }
     );
     assert_seam_outcome(
-        &provider,
+        provider,
         &DomainCheckReq {
             admitted_scope: vec!["website/build.py".into(), "src/engine.rs".into()],
             changed_paths: vec!["src/engine.rs".into()],
@@ -334,7 +450,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         "docs-tagged task with Rust prod code fails closed without seam test",
     );
     assert_seam_outcome(
-        &provider,
+        provider,
         &DomainCheckReq {
             admitted_scope: vec!["website/build.py".into(), "src/engine.rs".into()],
             changed_paths: vec!["src/engine.rs".into()],
@@ -345,22 +461,14 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         true,
         "docs-tagged task with Rust prod code passes when seam test reaches it",
     );
+}
 
+#[test]
+fn code_signature_scope_flags_unscoped_callers_and_fails_closed_on_unverifiable_ones() {
+    let fx = Fx::new();
+    let (root, provider) = (fx.ws.root(), &fx.provider);
     // Verify signature_scope flags an external non-test caller when a public signature changes.
-    let sig_fail_req = DomainCheckReq {
-        run_id: RunId::new("r1").unwrap(),
-        node_cursor: "t1.build".parse().unwrap(),
-        gate_id: "build".parse().unwrap(),
-        workspace_root: root.to_path_buf(),
-        worktree: root.to_path_buf(),
-        admitted_scope: vec!["src/engine.rs".into()],
-        changed_paths: vec!["src/engine.rs".into()],
-        test_target: None,
-        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
-        baseline_ref: None,
-        node_tags: vec![],
-        deferred_public_seams: vec![],
-    };
+    let sig_fail_req = fx.sig_req(&["src/engine.rs"], &["src/engine.rs"]);
     let sig_params = json!({ "changed_signatures": ["target_entry"] });
     let sig_fail = provider
         .run_check("code.signature_scope", &sig_params, &sig_fail_req)
@@ -400,20 +508,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     }
     fs::write(root.join("src/outside.rs"), caller_src).unwrap();
 
-    let sig_pass_req = DomainCheckReq {
-        run_id: RunId::new("r1").unwrap(),
-        node_cursor: "t1.build".parse().unwrap(),
-        gate_id: "build".parse().unwrap(),
-        workspace_root: root.to_path_buf(),
-        worktree: root.to_path_buf(),
-        admitted_scope: vec!["src/engine.rs".into(), "src/outside.rs".into()],
-        changed_paths: vec!["src/engine.rs".into()],
-        test_target: None,
-        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
-        baseline_ref: None,
-        node_tags: vec![],
-        deferred_public_seams: vec![],
-    };
+    let sig_pass_req = fx.sig_req(&["src/engine.rs", "src/outside.rs"], &["src/engine.rs"]);
     let sig_pass = provider
         .run_check(
             "code.signature_scope",
@@ -440,7 +535,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
 
     // Build code-map.sqlite, then delete `src/outside.rs` without rebuilding:
     // stale `code_db` edges from the deleted file must be filtered out.
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    build_db(root);
     // An indexed caller later replaced by a symlink still exists: unverifiable, never zero callers.
     #[cfg(unix)]
     {
@@ -472,36 +567,17 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         matches!(sig_after_delete, DomainCheckOutcome::Passed { .. }),
         "deleted external caller in stale code_db must be skipped: {sig_after_delete:?}"
     );
+}
 
+#[test]
+fn code_seam_resolves_qualified_paths_aliases_reexports_and_nested_src() {
+    let fx = Fx::new();
+    let (root, provider, seam_req) = (fx.ws.root(), &fx.provider, &fx.seam_req);
     // #12: Qualified paths, imports, aliases, re-exports, and methods resolve via `acdd-index::linker`.
-    fs::write(
-        root.join("src/lib.rs"),
-        "pub mod engine;\npub mod other;\npub mod outer;\npub mod seam_qualifiers;\npub mod seam_crate_prefix;\npub mod seam_nested_src;\npub use engine::target_entry as reexported_entry;\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/engine.rs"),
-        "pub struct Engine;\nimpl Engine { pub fn run_method(&self) -> i32 { 1 } }\npub fn target_entry(x: i32, y: i32) -> i32 { x + y }\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/other.rs"),
-        "pub fn target_entry(x: i32) -> i32 { x }\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/seam_qualifiers.rs"),
-        "use crate::other;\nuse crate::engine::{Engine, target_entry as aliased_entry};\nuse crate::engine as eng_mod;\n#[test]\nfn bad_qualified() { other::target_entry(1); }\n#[test]\nfn bad_imported_shadow() { use crate::other::target_entry; target_entry(1); }\n#[test]\nfn good_qualified() { crate::engine::target_entry(1, 2); }\n#[test]\nfn good_crate_reexport() { crate::reexported_entry(1, 2); }\n#[test]\nfn good_aliased_fn() { aliased_entry(1, 2); }\n#[test]\nfn good_aliased_mod() { eng_mod::target_entry(1, 2); }\n#[test]\nfn good_method(e: Engine) { let _ = e.run_method(); }\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("tests/seam_direct_crate.rs"),
-        "#[test]\nfn direct_crate_fn() { seam_demo::engine::target_entry(1, 2); }\n#[test]\nfn direct_crate_reexport() { seam_demo::reexported_entry(1, 2); }\n",
-    )
-    .unwrap();
+    stage_qualifier_fixtures(root);
     assert_seam_cases(
-        &provider,
-        &seam_req,
+        provider,
+        seam_req,
         &["src/engine.rs"],
         &[
             (
@@ -562,25 +638,10 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     );
 
     // #8: `crate::service::build` MUST NOT match `src/outer/service.rs::build`, while `crate::outer::service::build` passes.
-    fs::create_dir_all(root.join("src/outer/src")).unwrap();
-    fs::write(
-        root.join("src/outer/mod.rs"),
-        "pub mod service;\npub mod src;\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/outer/service.rs"),
-        "pub fn build() -> i32 { 7 }\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/seam_crate_prefix.rs"),
-        "#[test]\nfn false_crate_root() { crate::service::build(); }\n#[test]\nfn exact_crate_outer() { crate::outer::service::build(); }\n",
-    )
-    .unwrap();
+    stage_crate_prefix_fixtures(root);
     assert_seam_cases(
-        &provider,
-        &seam_req,
+        provider,
+        seam_req,
         &["src/outer/service.rs"],
         &[
             (
@@ -599,20 +660,10 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     );
 
     // #4: Nested `src/` (`src/outer/src/service.rs`) must resolve from crate root `src/`, not inner `src/`.
-    fs::write(root.join("src/outer/src/mod.rs"), "pub mod service;\n").unwrap();
-    fs::write(
-        root.join("src/outer/src/service.rs"),
-        "pub fn nested_build() -> i32 { 9 }\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("src/seam_nested_src.rs"),
-        "#[test]\nfn bad_inner() { crate::service::nested_build(); }\n#[test]\nfn good_outer_src() { crate::outer::src::service::nested_build(); }\n",
-    )
-    .unwrap();
+    stage_nested_src_fixtures(root);
     assert_seam_cases(
-        &provider,
-        &seam_req,
+        provider,
+        seam_req,
         &["src/outer/src/service.rs"],
         &[
             (
@@ -629,7 +680,12 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
             ),
         ],
     );
+}
 
+#[test]
+fn code_seam_resolves_python_and_typescript_barrels() {
+    let fx = Fx::new();
+    let (root, provider, seam_req) = (fx.ws.root(), &fx.provider, &fx.seam_req);
     // Python & TypeScript barrel hydration (`__init__.py` & `index.ts`) resolves automatically.
     fs::create_dir_all(root.join("py_pkg")).unwrap();
     fs::create_dir_all(root.join("ts_pkg")).unwrap();
@@ -676,13 +732,18 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         ),
     ] {
         assert_seam_cases(
-            &provider,
-            &seam_req,
+            provider,
+            seam_req,
             &[scope],
             &[(target, vec![], true, label)],
         );
     }
+}
 
+#[test]
+fn code_signature_scope_covers_deleted_files_and_baseline_ref_after_index_refresh() {
+    let fx = Fx::new();
+    let (root, provider) = (fx.ws.root(), &fx.provider);
     // #28: Deleted tracked file in `admitted_scope` is included in signature_scope digest, check, and external_callers.
     fs::write(
         root.join("src/deleted_mod.rs"),
@@ -694,23 +755,13 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         "use crate::deleted_mod::doomed_api;\npub fn still_calls() -> i32 { doomed_api() }\n",
     )
     .unwrap();
-    run_git(&["add", "src/deleted_mod.rs", "src/caller_of_deleted.rs"]);
-    run_git(&["commit", "-m", "add deleted_mod and caller"]);
+    run_git(
+        root,
+        &["add", "src/deleted_mod.rs", "src/caller_of_deleted.rs"],
+    );
+    run_git(root, &["commit", "-m", "add deleted_mod and caller"]);
     crate::common::remove_file_if_exists(root.join(".acdd/code-map.sqlite"));
-    let del_req = DomainCheckReq {
-        run_id: RunId::new("r1").unwrap(),
-        node_cursor: "t1.build".parse().unwrap(),
-        gate_id: "build".parse().unwrap(),
-        workspace_root: root.to_path_buf(),
-        worktree: root.to_path_buf(),
-        admitted_scope: vec!["src/deleted_mod.rs".into()],
-        changed_paths: vec!["src/deleted_mod.rs".into()],
-        test_target: None,
-        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
-        baseline_ref: None,
-        node_tags: vec![],
-        deferred_public_seams: vec![],
-    };
+    let del_req = fx.sig_req(&["src/deleted_mod.rs"], &["src/deleted_mod.rs"]);
     let obs_before_del = provider
         .observe_freshness("code.signature_scope", &json!({}), &del_req)
         .unwrap();
@@ -767,14 +818,14 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     );
 
     // #11: Signature check with `baseline_ref` catches committed deletions/edits since claim even after commit advances HEAD.
-    run_git(&["checkout", "--", "src/deleted_mod.rs"]);
+    run_git(root, &["checkout", "--", "src/deleted_mod.rs"]);
     let baseline_out = acdd_core::git::git_command(root, &["rev-parse", "HEAD"]).unwrap();
     let claim_baseline = String::from_utf8_lossy(&baseline_out.stdout)
         .trim()
         .to_owned();
     fs::remove_file(root.join("src/deleted_mod.rs")).unwrap();
-    run_git(&["add", "-u", "src/deleted_mod.rs"]);
-    run_git(&["commit", "-m", "commit deletion after claim"]);
+    run_git(root, &["add", "-u", "src/deleted_mod.rs"]);
+    run_git(root, &["commit", "-m", "commit deletion after claim"]);
     let committed_del_req = DomainCheckReq {
         baseline_ref: Some(claim_baseline),
         ..del_req.clone()
@@ -789,7 +840,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
 
     // #6: Even if live `code-map.sqlite` is refreshed WITHOUT deleted `src/deleted_mod.rs`,
     // `run_signature_scope_check` still consults `baseline_ref` callers and fails!
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    build_db(root);
     let refreshed_del_outcome = provider
         .run_check("code.signature_scope", &json!({}), &committed_del_req)
         .unwrap();
@@ -797,7 +848,15 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         matches!(refreshed_del_outcome, DomainCheckOutcome::Failed { .. }),
         "refreshed code-map.sqlite missing deleted target must still fail via baseline_ref: {refreshed_del_outcome:?}"
     );
+}
 
+#[test]
+fn code_seam_rejects_stale_code_db_edges_against_live_sources() {
+    let fx = Fx::new();
+    let (root, provider, seam_req) = (fx.ws.root(), &fx.provider, &fx.seam_req);
+    stage_qualifier_fixtures(root);
+    stage_crate_prefix_fixtures(root);
+    stage_nested_src_fixtures(root);
     // Stale `code_db` edge validation against `src_live` references/imports.
     fs::write(
         root.join("src/lib.rs"),
@@ -834,7 +893,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         "#[test]\nfn direct_stale() { seam_demo::engine::target_entry(1, 2); }\n#[test]\nfn import_stale() { use seam_demo::engine::target_entry; target_entry(1, 2); }\n#[test]\nfn alias_stale() { use seam_demo::engine as eng; eng::target_entry(1, 2); }\n#[test]\nfn deep_chain() { seam_demo::hop1::step1(); }\n",
     )
     .unwrap();
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    build_db(root);
 
     // Mutate live files WITHOUT rebuilding `code-map.sqlite`:
     fs::write(
@@ -848,8 +907,8 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     )
     .unwrap();
     assert_seam_cases(
-        &provider,
-        &seam_req,
+        provider,
+        seam_req,
         &["src/engine.rs"],
         &[
             (
@@ -892,7 +951,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
         ..seam_req.clone()
     };
     assert_seam_outcome(
-        &provider,
+        provider,
         &DomainCheckReq {
             changed_paths: vec!["src/hop3.rs".to_owned()],
             ..deep_req.clone()
@@ -902,20 +961,20 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     );
 
     // Rebuild code_db, then test untouched chain, line-shifted live edit, and deleted target symbol.
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
-    assert_seam_outcome(&provider, &deep_req, true, "untouched deep chain passes");
+    build_db(root);
+    assert_seam_outcome(provider, &deep_req, true, "untouched deep chain passes");
     fs::write(
         root.join("src/hop3.rs"),
         "// shift 1\n// shift 2\nuse crate::hop4 as h4;\npub fn step3() -> i32 { h4::step4() }\n",
     )
     .unwrap();
-    assert_seam_outcome(&provider, &deep_req, true, "line-shifted hop3 passes");
+    assert_seam_outcome(provider, &deep_req, true, "line-shifted hop3 passes");
     fs::write(
         root.join("src/engine.rs"),
         "pub struct Engine;\nimpl Engine { pub fn run_method(&self) -> i32 { 1 } }\npub fn renamed_entry(x: i32, y: i32) -> i32 { x + y }\n",
     )
     .unwrap();
-    assert_seam_outcome(&provider, &deep_req, false, "renamed target fails");
+    assert_seam_outcome(provider, &deep_req, false, "renamed target fails");
 }
 
 #[test]
@@ -1042,7 +1101,13 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
     // Stale index: an indexed edge into a now-sensitive or oversized destination that the scope walk
     // no longer reaches must not satisfy the seam walk.
     write("src/big.rs", "pub fn heavy() -> i32 { 1 }\n");
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    acdd_index::pipeline::build_with_cache_dir(
+        root,
+        &root.join(".acdd/code-map.sqlite"),
+        None,
+        &root.join(".acdd/extraction-cache"),
+    )
+    .unwrap();
     write(".ignore", "src/secret.rs\n");
     let wide_req = req("src/*.rs", "tests/seam_test.rs::calls_secret");
     assert!(passes(&provider, &wide_req, &json!({})), "indexed hop");

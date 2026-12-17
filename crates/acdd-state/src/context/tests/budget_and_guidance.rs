@@ -1,25 +1,93 @@
 use super::*;
+use acdd_spec::{Subtask, SubtaskStatus};
 
-#[test]
-fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
-    let empty_provider = CompositeDomainProvider::default();
-
-    // Case 1: Guidance overflow fails closed with GuidanceBudgetExceeded (never silently truncated).
-    let mut overflow_req = base_request();
-    overflow_req.profile.limits.max_guidance_bytes = 128;
-    overflow_req
-        .gate
+fn push_inline(req: &mut ClaimContextRequest, inline: String) {
+    req.gate
         .guidance
-        .push(GateGuidanceRef::Inline(InlineGuidance {
-            inline: "x".repeat(512),
-        }));
-    let err = build_claim_context(&overflow_req, &empty_provider).expect_err("must fail closed");
-    assert_eq!(err.code, ErrorCode::GuidanceBudgetExceeded);
+        .push(GateGuidanceRef::Inline(InlineGuidance { inline }));
+}
 
-    // Case 2: Tier priority ordering drops lower-priority context lenses first, keeps higher tiers,
-    // caps blackboard at 8 x 600 chars, and preserves YAML lens declaration order.
-    let mut tiered_req = base_request();
-    tiered_req.unresolved_findings = Some(RejectionFindings {
+fn bb_rec(
+    id: i64,
+    node_id: Option<&str>,
+    recipient: Option<&str>,
+    topic: BlackboardTopic,
+    author: &str,
+    created_at: &str,
+    payload: String,
+) -> BlackboardRecord {
+    BlackboardRecord {
+        id: Some(id),
+        run_id: RunId::new("run-1").unwrap(),
+        node_id: node_id.map(str::to_owned),
+        recipient_node_id: recipient.map(str::to_owned),
+        subtask_ref: None,
+        gate: Some("build".to_owned()),
+        author: author.to_owned(),
+        topic,
+        status: BlackboardStatus::Open,
+        payload,
+        created_at: created_at.to_owned(),
+        mentions: Vec::new(),
+        thread_id: None,
+        seq: id,
+    }
+}
+
+fn subtask(
+    subtask_ref: &str,
+    title: String,
+    status: SubtaskStatus,
+    evidence: Option<String>,
+) -> Subtask {
+    Subtask {
+        subtask_ref: acdd_core::contracts::ids::SubtaskRef::new(subtask_ref).unwrap(),
+        title,
+        status,
+        evidence,
+    }
+}
+
+fn attached_spec(
+    spec_id: &str,
+    spec_type: &str,
+    collection: &str,
+    title: &str,
+    digest: char,
+) -> crate::types::AttachedSpecRecord {
+    crate::types::AttachedSpecRecord {
+        spec_id: spec_id.to_owned(),
+        spec_type: spec_type.to_owned(),
+        collection: Some(collection.to_owned()),
+        path: format!("docs/{collection}/{spec_id}.md"),
+        title: title.to_owned(),
+        digest: digest.to_string().repeat(64),
+        fields: BTreeMap::new(),
+        items: BTreeMap::new(),
+    }
+}
+
+/// Response size of `req` with every optional Tier 2-5 payload stripped.
+fn tier1_only_bytes(req: &ClaimContextRequest, provider: &CompositeDomainProvider) -> usize {
+    build_claim_context(
+        &ClaimContextRequest {
+            unresolved_findings: None,
+            failed_trace_log_tail: None,
+            pre_task_slice: None,
+            dependency_receipts: Vec::new(),
+            blackboard_items: Vec::new(),
+            ..req.clone()
+        },
+        provider,
+    )
+    .unwrap()
+    .total_bytes
+}
+
+/// Request carrying every optional tier plus three code lenses, with its mock provider.
+fn tiered_fixture() -> (ClaimContextRequest, CompositeDomainProvider) {
+    let mut req = base_request();
+    req.unresolved_findings = Some(RejectionFindings {
         kind: RejectionKind::defect(),
         summary: "Fix defect".to_owned(),
         blackboard_message_id: Some(7),
@@ -30,9 +98,9 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
             remediation: "Add guard".to_owned(),
         }],
     });
-    tiered_req.failed_trace_log_tail = Some("stderr line\n".repeat(10));
-    tiered_req.pre_task_slice = Some(json!({ "layer": "core", "summary": "slice" }));
-    tiered_req.dependency_receipts = vec![Receipt {
+    req.failed_trace_log_tail = Some("stderr line\n".repeat(10));
+    req.pre_task_slice = Some(json!({ "layer": "core", "summary": "slice" }));
+    req.dependency_receipts = vec![Receipt {
         run_id: RunId::new("run-1").unwrap(),
         node_cursor: NodeCursor::task(
             TaskRef::new("t0").unwrap(),
@@ -48,22 +116,17 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         need_proofs: BTreeMap::new(),
         rollup: None,
     }];
-    tiered_req.blackboard_items = (1..=20)
-        .map(|i| BlackboardRecord {
-            id: Some(i),
-            run_id: RunId::new("run-1").unwrap(),
-            node_id: Some("task:t1".to_owned()),
-            recipient_node_id: None,
-            subtask_ref: None,
-            gate: Some("build".to_owned()),
-            author: "w1".to_owned(),
-            topic: BlackboardTopic::Notes,
-            status: BlackboardStatus::Open,
-            payload: format!("note-{i}:{}", "z".repeat(700)),
-            created_at: "2026-11-17T10:00:00.000Z".to_owned(),
-            mentions: Vec::new(),
-            thread_id: None,
-            seq: i,
+    req.blackboard_items = (1..=20)
+        .map(|i| {
+            bb_rec(
+                i,
+                Some("task:t1"),
+                None,
+                BlackboardTopic::Notes,
+                "w1",
+                "2026-11-17T10:00:00.000Z",
+                format!("note-{i}:{}", "z".repeat(700)),
+            )
         })
         .collect();
 
@@ -77,13 +140,39 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     });
     let provider =
         CompositeDomainProvider::with_module_flags(vec![code_provider], BTreeMap::new()).unwrap();
-
-    tiered_req.gate.context = vec![
+    req.gate.context = vec![
         "code.zebra".into(),
         "code.symbols".into(),
         "code.tests".into(),
     ];
+    (req, provider)
+}
 
+/// `tiered_fixture` request squeezed 500 bytes below its full size, plus the trimmed response.
+fn trimmed_fixture() -> (ClaimContextRequest, CompositeDomainProvider, ClaimResp) {
+    let (mut req, provider) = tiered_fixture();
+    let full = build_claim_context(&req, &provider).unwrap();
+    req.response_max_bytes = full.total_bytes - 500;
+    let trimmed = build_claim_context(&req, &provider).unwrap();
+    (req, provider, trimmed)
+}
+
+#[test]
+fn context_guidance_overflow_fails_closed() {
+    let empty_provider = CompositeDomainProvider::default();
+    // Guidance overflow fails closed with GuidanceBudgetExceeded (never silently truncated).
+    let mut overflow_req = base_request();
+    overflow_req.profile.limits.max_guidance_bytes = 128;
+    push_inline(&mut overflow_req, "x".repeat(512));
+    let err = build_claim_context(&overflow_req, &empty_provider).expect_err("must fail closed");
+    assert_eq!(err.code, ErrorCode::GuidanceBudgetExceeded);
+}
+
+#[test]
+fn context_tier_priority_drops_lower_lenses_first_and_caps_blackboard() {
+    // Tier priority ordering drops lower-priority context lenses first, keeps higher tiers,
+    // caps blackboard at 8 x 600 chars, and preserves YAML lens declaration order.
+    let (mut tiered_req, provider) = tiered_fixture();
     let full = build_claim_context(&tiered_req, &provider).unwrap();
     assert_eq!(full.blackboard.len(), MAX_BLACKBOARD_ITEMS);
     for item in &full.blackboard {
@@ -117,8 +206,11 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     assert!(trimmed
         .omitted_sections
         .contains(&"context:code.tests".to_owned()));
+}
 
-    // Optional item reclaim & razor-tight hard-cap enforcement:
+#[test]
+fn context_optional_reclaim_and_hard_cap_enforcement() {
+    let empty_provider = CompositeDomainProvider::default();
     // 1) Reclaims earlier optional `pre_task_slice` so later `blackboard` omission notice fits inside budget.
     let mut tiny_req = base_request();
     tiny_req.pre_task_slice = Some(json!({ "big": "x".repeat(400) }));
@@ -132,22 +224,15 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     )
     .unwrap();
     let mut reclaim_req = tiny_req.clone();
-    reclaim_req.blackboard_items = vec![BlackboardRecord {
-        id: Some(99),
-        run_id: RunId::new("run-1").unwrap(),
-        node_id: Some("task:t1".to_owned()),
-        recipient_node_id: None,
-        subtask_ref: None,
-        gate: Some("build".to_owned()),
-        author: "arch".to_owned(),
-        topic: BlackboardTopic::Notes,
-        status: BlackboardStatus::Open,
-        payload: "y".repeat(120),
-        created_at: "2026-11-17T10:00:00.000Z".to_owned(),
-        mentions: Vec::new(),
-        thread_id: None,
-        seq: 99,
-    }];
+    reclaim_req.blackboard_items = vec![bb_rec(
+        99,
+        Some("task:t1"),
+        None,
+        BlackboardTopic::Notes,
+        "arch",
+        "2026-11-17T10:00:00.000Z",
+        "y".repeat(120),
+    )];
     let with_slice = build_claim_context(
         &ClaimContextRequest {
             blackboard_items: Vec::new(),
@@ -172,10 +257,20 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     tiny_req.response_max_bytes = bare.total_bytes + 5;
     let tiny_err = build_claim_context(&tiny_req, &empty_provider).unwrap_err();
     assert_eq!(tiny_err.code, ErrorCode::GuidanceBudgetExceeded);
+}
 
+#[test]
+fn context_missing_provider_lens_fails_closed() {
     // Disabled/missing provider lens fails closed with DomainCapabilityUnavailable.
-    let err_missing = build_claim_context(&tiered_req, &empty_provider).unwrap_err();
+    let (tiered_req, _, _) = trimmed_fixture();
+    let err_missing =
+        build_claim_context(&tiered_req, &CompositeDomainProvider::default()).unwrap_err();
     assert_eq!(err_missing.code, ErrorCode::DomainCapabilityUnavailable);
+}
+
+#[test]
+fn context_markdown_rendering_default_and_custom_template() {
+    let (_, _, trimmed) = trimmed_fixture();
 
     // Markdown rendering works both with fallback template and custom template.
     let mut grouped_resp = trimmed.clone();
@@ -203,7 +298,11 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     );
     assert!(md_custom.contains("Run=run-1 Node=t1.build Rev=1"));
     assert!(md_custom.contains("\"gate_id\": \"build\""));
+}
 
+#[test]
+fn context_reset_required_and_required_skills_propagate() {
+    let empty_provider = CompositeDomainProvider::default();
     // `context_reset_required: true` emits reset warning in markdown and keeps exact total_bytes,
     // and non-empty `spec.required_skills` is propagated into `contract.required_skills`.
     let mut reset_req = base_request();
@@ -225,27 +324,25 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     let reset_md = render_claim_prompt_markdown(&reset_resp, None);
     assert!(reset_md.contains("CONTEXT RESET REQUIRED"));
     assert!(reset_md.contains("close-review-findings"));
+}
 
+#[test]
+fn context_blackboard_filters_sibling_notes_and_keeps_latest_budget_override() {
+    let empty_provider = CompositeDomainProvider::default();
     // Tier 5 Blackboard filters unrelated sibling task notes and keeps only latest BUDGET_OVERRIDE per scope.
     let mut bb_req = base_request();
     bb_req.gate.context.clear();
-    let make_bb =
-        |id, node_id: Option<&str>, rec: Option<&str>, topic, payload: &str| BlackboardRecord {
-            id: Some(id),
-            run_id: RunId::new("run-1").unwrap(),
-            node_id: node_id.map(str::to_owned),
-            recipient_node_id: rec.map(str::to_owned),
-            subtask_ref: None,
-            gate: Some("build".to_owned()),
-            author: "arch".to_owned(),
+    let make_bb = |id, node_id: Option<&str>, rec: Option<&str>, topic, payload: &str| {
+        bb_rec(
+            id,
+            node_id,
+            rec,
             topic,
-            status: BlackboardStatus::Open,
-            payload: payload.to_owned(),
-            created_at: "2026-11-20T10:00:00.000Z".to_owned(),
-            mentions: Vec::new(),
-            thread_id: None,
-            seq: id,
-        };
+            "arch",
+            "2026-11-20T10:00:00.000Z",
+            payload.to_owned(),
+        )
+    };
     bb_req.blackboard_items = vec![
         make_bb(
             1,
@@ -299,7 +396,11 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         "deduped relevant items all shown must not record omission: {:?}",
         bb_resp.omitted_sections
     );
+}
 
+#[test]
+fn context_predecessor_proofs_render_blueprint_tasks_in_markdown() {
+    let empty_provider = CompositeDomainProvider::default();
     // `predecessor_proofs` inside `pre_task_slice` renders blueprint tasks cleanly in Markdown.
     let mut pred_resp = base_request();
     pred_resp.gate.context.clear();
@@ -322,7 +423,11 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     );
     assert!(pred_md.contains("#### Task Slice: `t1`"), "{pred_md}");
     assert!(pred_md.contains("Batch reader"), "{pred_md}");
+}
 
+#[test]
+fn context_oversized_findings_drop_trace_tail_first_then_omit_gracefully() {
+    let empty_provider = CompositeDomainProvider::default();
     // Tier 2: oversized `unresolved_findings` drops `failed_trace_log_tail` first to stay complete,
     // and omits gracefully into `omitted_sections` (without GuidanceBudgetExceeded) if findings exceed compact budget.
     let mut findings_req = base_request();
@@ -385,18 +490,21 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     assert!(
         full_findings.unresolved_findings.as_ref().unwrap()["failed_trace_log_tail"].is_string()
     );
+}
 
+#[test]
+fn context_compact_tier1_over_soft_ceiling_degrades_within_hard_cap() {
+    let empty_provider = CompositeDomainProvider::default();
+    let (tiered_req, _) = tiered_fixture();
     // Compact Tier 1 exceeding `CLAIM_DEFAULT_MAX_BYTES` (24 KiB) within `hard_max_bytes` degrades gracefully
     // with 0 optional budget and omits Tiers 2-6 into `omitted_sections` with actionable hints.
     let mut soft_over_req = tiered_req.clone();
     soft_over_req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
     soft_over_req.hard_max_bytes = Some(CLAIM_FULL_MAX_BYTES);
-    soft_over_req
-        .gate
-        .guidance
-        .push(GateGuidanceRef::Inline(InlineGuidance {
-            inline: "g".repeat(CLAIM_DEFAULT_MAX_BYTES + 500),
-        }));
+    push_inline(
+        &mut soft_over_req,
+        "g".repeat(CLAIM_DEFAULT_MAX_BYTES + 500),
+    );
     let soft_over = build_claim_context(&soft_over_req, &empty_provider).unwrap();
     assert!(soft_over.total_bytes > CLAIM_DEFAULT_MAX_BYTES);
     assert!(soft_over.total_bytes <= CLAIM_FULL_MAX_BYTES);
@@ -439,32 +547,20 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     soft_over_req.hard_max_bytes = Some(CLAIM_DEFAULT_MAX_BYTES + 200);
     let hard_err = build_claim_context(&soft_over_req, &empty_provider).unwrap_err();
     assert_eq!(hard_err.code, ErrorCode::GuidanceBudgetExceeded);
+}
 
+#[test]
+fn context_tier1_near_soft_and_hard_caps_record_or_reject_omissions() {
+    let empty_provider = CompositeDomainProvider::default();
+    let (tiered_req, _) = tiered_fixture();
     // Tier 1 just below soft ceiling (24 KiB) with larger hard_max_bytes still records all omissions cleanly.
     let mut just_below_soft = tiered_req.clone();
     just_below_soft.gate.context.clear();
     just_below_soft.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
     just_below_soft.hard_max_bytes = Some(CLAIM_FULL_MAX_BYTES);
-    let base_len = build_claim_context(
-        &ClaimContextRequest {
-            unresolved_findings: None,
-            failed_trace_log_tail: None,
-            pre_task_slice: None,
-            dependency_receipts: Vec::new(),
-            blackboard_items: Vec::new(),
-            ..just_below_soft.clone()
-        },
-        &empty_provider,
-    )
-    .unwrap()
-    .total_bytes;
+    let base_len = tier1_only_bytes(&just_below_soft, &empty_provider);
     let pad = CLAIM_DEFAULT_MAX_BYTES - base_len - 18;
-    just_below_soft
-        .gate
-        .guidance
-        .push(GateGuidanceRef::Inline(InlineGuidance {
-            inline: "p".repeat(pad),
-        }));
+    push_inline(&mut just_below_soft, "p".repeat(pad));
     let below_soft_resp = build_claim_context(&just_below_soft, &empty_provider).unwrap();
     assert!(below_soft_resp.total_bytes <= CLAIM_FULL_MAX_BYTES);
     assert!(below_soft_resp
@@ -475,23 +571,15 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         .contains(&"blackboard (20 of 20 omitted)".to_owned()));
 
     // Tier 1 near hard cap (insufficient room for required omission notice) fails closed without dropping notice.
-    let near_hard_len = build_claim_context(
-        &ClaimContextRequest {
-            unresolved_findings: None,
-            failed_trace_log_tail: None,
-            pre_task_slice: None,
-            dependency_receipts: Vec::new(),
-            blackboard_items: Vec::new(),
-            ..just_below_soft.clone()
-        },
-        &empty_provider,
-    )
-    .unwrap()
-    .total_bytes;
+    let near_hard_len = tier1_only_bytes(&just_below_soft, &empty_provider);
     just_below_soft.hard_max_bytes = Some(near_hard_len + 8);
     let near_hard_err = build_claim_context(&just_below_soft, &empty_provider).unwrap_err();
     assert_eq!(near_hard_err.code, ErrorCode::GuidanceBudgetExceeded);
+}
 
+#[test]
+fn context_decimal_digit_transition_does_not_reject_9999_byte_fixpoint() {
+    let empty_provider = CompositeDomainProvider::default();
     // Decimal-digit transition (9,999 vs 10,000): placeholder width 10,000 must NOT reject a 9,999-byte fixpoint.
     let mut decimal_req = base_request();
     decimal_req.gate.context.clear();
@@ -506,12 +594,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     let mut trace = Vec::new();
     for _ in 0..8 {
         let mut probe = decimal_req.clone();
-        probe
-            .gate
-            .guidance
-            .push(GateGuidanceRef::Inline(InlineGuidance {
-                inline: "d".repeat(target_pad),
-            }));
+        push_inline(&mut probe, "d".repeat(target_pad));
         let len = build_claim_context(&probe, &empty_provider)
             .unwrap()
             .total_bytes;
@@ -526,42 +609,25 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         converged,
         "failed to calibrate 9,999-byte test payload: base={base_decimal}, trace={trace:?}"
     );
-    decimal_req
-        .gate
-        .guidance
-        .push(GateGuidanceRef::Inline(InlineGuidance {
-            inline: "d".repeat(target_pad),
-        }));
+    push_inline(&mut decimal_req, "d".repeat(target_pad));
     decimal_req.profile.limits.max_guidance_bytes = 9_999;
     let exact_9999 = build_claim_context(&decimal_req, &empty_provider).unwrap();
     assert_eq!(exact_9999.total_bytes, 9_999);
-    decimal_req
-        .gate
-        .guidance
-        .push(GateGuidanceRef::Inline(InlineGuidance {
-            inline: "x".to_owned(),
-        }));
+    push_inline(&mut decimal_req, "x".to_owned());
     let over_9999 = build_claim_context(&decimal_req, &empty_provider).unwrap_err();
     assert_eq!(over_9999.code, ErrorCode::GuidanceBudgetExceeded);
+}
 
+#[test]
+fn context_tier1_cap_and_hard_cap_are_separate_from_response_cap() {
+    let empty_provider = CompositeDomainProvider::default();
+    let (tiered_req, _) = tiered_fixture();
     // Tier 1 cap (`max_guidance_bytes < response_max_bytes`) vs response cap separation:
     // Tier 1 is bounded by `tier1_cap = max_guidance_bytes`, while optional Tiers 2-6 legitimately pack up to
     // `optional_target_cap <= response_hard_cap` (including omission notices) without failing at `max_guidance_bytes`.
     let mut sep_req = tiered_req.clone();
     sep_req.gate.context.clear();
-    let sep_tier1_only = build_claim_context(
-        &ClaimContextRequest {
-            unresolved_findings: None,
-            failed_trace_log_tail: None,
-            pre_task_slice: None,
-            dependency_receipts: Vec::new(),
-            blackboard_items: Vec::new(),
-            ..sep_req.clone()
-        },
-        &empty_provider,
-    )
-    .unwrap()
-    .total_bytes;
+    let sep_tier1_only = tier1_only_bytes(&sep_req, &empty_provider);
     let small_tier1_cap = sep_tier1_only + 200;
     assert!(small_tier1_cap < CLAIM_DEFAULT_MAX_BYTES);
     sep_req.profile.limits.max_guidance_bytes = small_tier1_cap;
@@ -580,24 +646,19 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         sep_resp.total_bytes,
         serde_json::to_vec(&sep_resp).unwrap().len()
     );
-    sep_req
-        .gate
-        .guidance
-        .push(GateGuidanceRef::Inline(InlineGuidance {
-            inline: "t".repeat(250),
-        }));
+    push_inline(&mut sep_req, "t".repeat(250));
     let sep_tier1_err = build_claim_context(&sep_req, &empty_provider).unwrap_err();
     assert_eq!(sep_tier1_err.code, ErrorCode::GuidanceBudgetExceeded);
 
     // `hard_max_bytes < response_max_bytes`: optional packing, subtask evidence, and omission notices stay <= response_hard_cap.
     let mut hard_lt_soft = tiered_req.clone();
     hard_lt_soft.gate.context.clear();
-    hard_lt_soft.live_subtasks = vec![acdd_spec::Subtask {
-        subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s1").unwrap(),
-        title: "Subtask with evidence".to_owned(),
-        status: acdd_spec::SubtaskStatus::Completed,
-        evidence: Some("e".repeat(120)),
-    }];
+    hard_lt_soft.live_subtasks = vec![subtask(
+        "s1",
+        "Subtask with evidence".to_owned(),
+        SubtaskStatus::Completed,
+        Some("e".repeat(120)),
+    )];
     let hard_cap = sep_tier1_only + 700;
     assert!(hard_cap < CLAIM_DEFAULT_MAX_BYTES);
     hard_lt_soft.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
@@ -617,7 +678,12 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     hard_lt_soft.hard_max_bytes = Some(sep_tier1_only - 1);
     let hard_lt_soft_err = build_claim_context(&hard_lt_soft, &empty_provider).unwrap_err();
     assert_eq!(hard_lt_soft_err.code, ErrorCode::GuidanceBudgetExceeded);
+}
 
+#[test]
+fn context_attached_specs_project_before_lenses_and_stay_safe_near_zero_budget() {
+    let empty_provider = CompositeDomainProvider::default();
+    let (_, provider) = tiered_fixture();
     // `attached_specs` projects before Tier 6 lenses and stays safe when `available` is near zero.
     let mut attached_req = base_request();
     attached_req.unresolved_findings = None;
@@ -627,26 +693,8 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     attached_req.blackboard_items.clear();
     attached_req.gate.context = vec!["code.zebra".into(), "code.tests".into()];
     attached_req.run.attached_specs = vec![
-        crate::types::AttachedSpecRecord {
-            spec_id: "AC-006".to_owned(),
-            spec_type: "contract".to_owned(),
-            collection: Some("milestones".to_owned()),
-            path: "docs/milestones/AC-006.md".to_owned(),
-            title: "Primary Attached".to_owned(),
-            digest: "d".repeat(64),
-            fields: std::collections::BTreeMap::new(),
-            items: std::collections::BTreeMap::new(),
-        },
-        crate::types::AttachedSpecRecord {
-            spec_id: "RES-001".to_owned(),
-            spec_type: "research".to_owned(),
-            collection: Some("research".to_owned()),
-            path: "docs/research/RES-001.md".to_owned(),
-            title: "Secondary Attached".to_owned(),
-            digest: "e".repeat(64),
-            fields: std::collections::BTreeMap::new(),
-            items: std::collections::BTreeMap::new(),
-        },
+        attached_spec("AC-006", "contract", "milestones", "Primary Attached", 'd'),
+        attached_spec("RES-001", "research", "research", "Secondary Attached", 'e'),
     ];
     let bare_no_attached = build_claim_context(
         &ClaimContextRequest {
@@ -712,9 +760,12 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         .contract
         .get("attached_specs_omitted")
         .is_none());
+}
 
-    // 3) Tier 6 lens packing: an oversized early lens returning an exhausted empty-items
-    //    payload must NOT abort subsequent smaller lenses when remaining budget is available.
+#[test]
+fn context_exhausted_oversized_lens_does_not_abort_later_lenses() {
+    // Tier 6 lens packing: an oversized early lens returning an exhausted empty-items
+    // payload must NOT abort subsequent smaller lenses when remaining budget is available.
     let mut non_abort_lenses = BTreeMap::new();
     non_abort_lenses.insert(
         "oversized".to_owned(),
@@ -750,9 +801,13 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         "subsequent smaller lens must still be evaluated and included: {:?}",
         non_abort_resp.context_lenses
     );
+}
 
-    // 4) Tier 5 numeric budget decision dedup per task scope (`approved_max_net_loc`, `approved_budget:`,
-    //    `recipient_node_id` fallback, and non-approval JSON exclusion).
+#[test]
+fn context_numeric_budget_decisions_dedup_per_task_scope() {
+    let empty_provider = CompositeDomainProvider::default();
+    // Tier 5 numeric budget decision dedup per task scope (`approved_max_net_loc`, `approved_budget:`,
+    // `recipient_node_id` fallback, and non-approval JSON exclusion).
     let mut dedup_req = base_request();
     dedup_req.gate.context.clear();
     dedup_req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
@@ -780,24 +835,17 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         (6, None, None, r#"{"approved_max_net_loc": 400}"#),
     ]
     .into_iter()
-    .map(
-        |(seq, node_id, recipient_node_id, payload)| BlackboardRecord {
-            id: Some(seq),
-            run_id: RunId::new("run-1").unwrap(),
-            node_id: node_id.map(str::to_owned),
-            recipient_node_id: recipient_node_id.map(str::to_owned),
-            subtask_ref: None,
-            gate: Some("build".to_owned()),
-            author: "architect".to_owned(),
-            topic: BlackboardTopic::Decisions,
-            status: BlackboardStatus::Open,
-            payload: payload.to_owned(),
-            created_at: "2026-11-17T10:00:00.000Z".to_owned(),
-            mentions: Vec::new(),
-            thread_id: None,
+    .map(|(seq, node_id, recipient_node_id, payload)| {
+        bb_rec(
             seq,
-        },
-    )
+            node_id,
+            recipient_node_id,
+            BlackboardTopic::Decisions,
+            "architect",
+            "2026-11-17T10:00:00.000Z",
+            payload.to_owned(),
+        )
+    })
     .collect();
     let dedup_resp = build_claim_context(&dedup_req, &empty_provider).unwrap();
     assert_eq!(
@@ -820,30 +868,34 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         payloads.contains(&r#"{"approved_max_net_loc": 400}"#),
         "{payloads:?}"
     );
+}
 
-    // 5) Subtask projection (`2,048` B) & evidence (`1,536` B) raised-ceiling boundaries.
+#[test]
+fn context_subtask_projection_and_evidence_ceiling_boundaries() {
+    let empty_provider = CompositeDomainProvider::default();
+    // Subtask projection (`2,048` B) & evidence (`1,536` B) raised-ceiling boundaries.
     let mut subtask_req = base_request();
     subtask_req.gate.context.clear();
     subtask_req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
     subtask_req.live_subtasks = vec![
-        acdd_spec::Subtask {
-            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s1").unwrap(),
-            title: "Completed with mid-sized evidence (>512 B, <=1536 B)".to_owned(),
-            status: acdd_spec::SubtaskStatus::Completed,
-            evidence: Some("e".repeat(900)),
-        },
-        acdd_spec::Subtask {
-            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s2").unwrap(),
-            title: format!("Pending slice 2 {}", "p".repeat(250)),
-            status: acdd_spec::SubtaskStatus::Pending,
-            evidence: None,
-        },
-        acdd_spec::Subtask {
-            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s3").unwrap(),
-            title: format!("Pending slice 3 {}", "q".repeat(250)),
-            status: acdd_spec::SubtaskStatus::Pending,
-            evidence: None,
-        },
+        subtask(
+            "s1",
+            "Completed with mid-sized evidence (>512 B, <=1536 B)".to_owned(),
+            SubtaskStatus::Completed,
+            Some("e".repeat(900)),
+        ),
+        subtask(
+            "s2",
+            format!("Pending slice 2 {}", "p".repeat(250)),
+            SubtaskStatus::Pending,
+            None,
+        ),
+        subtask(
+            "s3",
+            format!("Pending slice 3 {}", "q".repeat(250)),
+            SubtaskStatus::Pending,
+            None,
+        ),
     ];
     let subtask_resp = build_claim_context(&subtask_req, &empty_provider).unwrap();
     let projected = subtask_resp.contract["subtasks"]
@@ -871,12 +923,12 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     );
     subtask_req.live_subtasks[0].evidence = None;
     for i in 4..=12 {
-        subtask_req.live_subtasks.push(acdd_spec::Subtask {
-            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new(format!("s{i}")).unwrap(),
-            title: format!("Pending slice {i} {}", "r".repeat(250)),
-            status: acdd_spec::SubtaskStatus::Pending,
-            evidence: None,
-        });
+        subtask_req.live_subtasks.push(subtask(
+            &format!("s{i}"),
+            format!("Pending slice {i} {}", "r".repeat(250)),
+            SubtaskStatus::Pending,
+            None,
+        ));
     }
     let subtask_overflow = build_claim_context(&subtask_req, &empty_provider).unwrap();
     assert!(
@@ -889,8 +941,11 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         "subtasks exceeding 2,048 B projection cap must record subtasks_omitted: {:?}",
         subtask_overflow.contract
     );
+}
 
-    // 6) Embedded `code` workflow places `code.review_signals` ahead of heavy code lenses on `tasks.review`.
+#[test]
+fn context_code_workflow_orders_review_signals_before_heavy_lenses() {
+    // Embedded `code` workflow places `code.review_signals` ahead of heavy code lenses on `tasks.review`.
     let code_wf = resolve_workflow_ref_with_dirs("code", None, None, None).unwrap();
     let review_ctx: Vec<&str> = code_wf
         .gates

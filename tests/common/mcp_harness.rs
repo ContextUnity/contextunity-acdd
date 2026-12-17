@@ -101,24 +101,32 @@ struct DirectProtocol {
 fn protocol() -> &'static DirectProtocol {
     static PROTOCOL: OnceLock<DirectProtocol> = OnceLock::new();
     PROTOCOL.get_or_init(|| {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("direct MCP protocol runtime");
-        let (client, transport) = tokio::io::duplex(4096);
-        let (reader, writer) = tokio::io::split(transport);
-        let server = Server::new(std::path::PathBuf::new(), std::path::PathBuf::new());
-        let (running, peer) = runtime.block_on(async {
-            let running = serve_directly(server, (reader, writer), None);
-            let peer = running.peer().clone();
-            (running, peer)
-        });
-        DirectProtocol {
-            _running: Mutex::new(running),
-            _client: Mutex::new(client),
-            runtime,
-            peer,
+        let init = || {
+            let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(workers)
+                .enable_all()
+                .build()
+                .expect("direct MCP protocol runtime");
+            let (client, transport) = tokio::io::duplex(4096);
+            let (reader, writer) = tokio::io::split(transport);
+            let server = Server::new(std::path::PathBuf::new(), std::path::PathBuf::new());
+            let (running, peer) = runtime.block_on(async {
+                let running = serve_directly(server, (reader, writer), None);
+                let peer = running.peer().clone();
+                (running, peer)
+            });
+            DirectProtocol {
+                _running: Mutex::new(running),
+                _client: Mutex::new(client),
+                runtime,
+                peer,
+            }
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| scope.spawn(init).join().expect("init direct MCP protocol"))
+        } else {
+            init()
         }
     })
 }
@@ -153,6 +161,13 @@ impl McpTestHarness {
             _workspace_owner: None,
             server_task: None,
             server_control: None,
+        }
+    }
+
+    pub fn server(&self) -> Option<&Server> {
+        match &self.mode {
+            Mode::Direct { server } => Some(server),
+            Mode::Duplex { .. } => None,
         }
     }
 
@@ -319,6 +334,31 @@ impl McpTestHarness {
             NumberOrString::Number(i64::try_from(id).unwrap_or(1)),
             protocol().peer.clone(),
         )
+    }
+
+    pub fn direct_request_context(id: i64) -> RequestContext<RoleServer> {
+        RequestContext::new(NumberOrString::Number(id), protocol().peer.clone())
+    }
+
+    pub fn invoke_server_direct(
+        server: &Server,
+        id: i64,
+        name: &str,
+        args: Value,
+    ) -> (bool, String) {
+        let context = Self::direct_request_context(id);
+        let request = CallToolRequestParams::new(name.to_owned())
+            .with_arguments(args.as_object().cloned().unwrap_or_default());
+        let CallToolResponse::Complete(res) = protocol()
+            .runtime
+            .handle()
+            .block_on(server.call_tool(request, context))
+            .expect("direct MCP call_tool")
+        else {
+            panic!("incomplete MCP call_tool response");
+        };
+        let text = res.content[0].as_text().unwrap().text.clone();
+        (res.is_error == Some(true), text)
     }
 
     fn envelope(id: u64, result: Value) -> (usize, Value) {
