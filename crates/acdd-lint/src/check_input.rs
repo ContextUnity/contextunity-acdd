@@ -1,10 +1,10 @@
-//! Input schema of the `code.lint` gate check.
+//! Input schema of the `lint.lint` gate check.
 
 use crate::closed_enums::{LintCategory, LintSeverity};
 use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use serde_json::Value;
 
-/// Canonical `SchemaDef` for the `code.lint` gate check input parameters.
+/// Canonical `SchemaDef` for the `lint.lint` gate check input parameters.
 pub fn lint_check_input_schema() -> SchemaDef {
     let mut category_item = SchemaDef::string();
     category_item.enum_values = Some(

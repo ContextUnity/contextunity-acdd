@@ -227,6 +227,7 @@ Toggle MCP and CLI subsystems and `DomainProvider` plugins via top-level `preset
 preset: full
 modules:
   code: true
+  lint: true
   docs: true
   spec: true
   state: true
@@ -239,14 +240,15 @@ modules:
 
 | Preset (`preset:`) | Enabled Subsystems | Active CLI / MCP Surface |
 | --- | --- | --- |
-| `full` *(default)* | `code`, `docs`, `spec`, `state`, `blackboard` | All CLI commands and all 17 static MCP tools |
-| `index` | `code`, `docs` | Code/docs CLI + 12 MCP tools (`code_map_*`, `ast_grep_search`, `acdd_search`, `get_doc`, `acdd_read`, `acdd_guide`) |
+| `full` *(default)* | `code`, `lint`, `docs`, `spec`, `state`, `blackboard` | All CLI commands and all 17 static MCP tools |
+| `index` | `code`, `lint`, `docs` | Code/lint/docs CLI + 12 MCP tools (`code_map_*`, `ast_grep_search`, `acdd_search`, `get_doc`, `acdd_read`, `acdd_guide`) |
 | `spec` | `spec`, `docs` | Stateless CLI `acdd validate` / `roadmap` / `draft` + 4 MCP tools (`get_doc`, `acdd_search`, `acdd_read`, `acdd_guide`) with zero `.acdd/state.sqlite` creation |
 | `state` | `state`, `blackboard`, `spec` | State/spec CLI + 8 MCP tools (`acdd_state`, `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard`, `acdd_search`, `acdd_read`, `acdd_guide`) |
 | `minimal` | *(none)* | Core `acdd_search`, `acdd_read` (index-free text modes), and `acdd_guide` only |
 
 - **`code: false`**: disables source indexing and rejects code-graph queries with `FEATURE_DISABLED`.
 - **`docs: false`**: skips Markdown indexing and strips `get_doc` and `docs.*` hooks from built-in workflows.
+- **`lint: false`**: disables `acdd lint` and `code_map_lint` (`FEATURE_DISABLED`) and strips `lint.*` hooks from built-in workflows; code tools keep working. `lint` requires `code`. With `docs: false`, lint skips the `docs` category and reports it under `skipped_categories` (CLI and MCP alike).
 - **`spec: false`**: disables `acdd validate`, `acdd roadmap`, and `acdd draft` (`FEATURE_DISABLED`).
 - **`state: false`**: disables run/gate commands and physically disables `blackboard`.
 - **Declared requirements**: each subsystem declares the subsystems it requires in the `SUBSYSTEMS` table (`blackboard` requires `state`). A preset-implied subsystem whose requirement is off silently resolves off; explicitly enabling it (`modules.enabled` or a workflow `required` entry) while the requirement is off fails closed naming the missing subsystem.

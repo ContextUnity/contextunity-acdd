@@ -49,7 +49,7 @@ ACDD resolves the active workflow reference (`--workflow`, `ACDD_WORKFLOW`, spec
      `code_map_lint`), additional contours (`architecture`, `concurrency`,
      `project_isolation`), 4-layer clean guidance (`milestone.*` / `task.*`,
      `core.*`, `code.principles`, `code.tools`, `hitl.pro`), `code.seam` +
-     `code.lint` checks, `paths.*` / `docs.invariants` / `code.*` context lenses, and automatic
+     `lint.lint` checks, `paths.*` / `docs.invariants` / `code.*` context lenses, and automatic
      stripping of disabled `code.*` / `docs.*` hooks when `modules.code: false`
      or `modules.docs: false`.
    - `documentation` ([`documentation.yaml`](../../crates/acdd-state/src/workflow/embedded/documentation.yaml)):
@@ -58,7 +58,7 @@ ACDD resolves the active workflow reference (`--workflow`, `ACDD_WORKFLOW`, spec
      `tags: [default, docs]`, roles (`architect`, `builder`,
      `independent_reviewer`), `blueprint_synthesis` -> per-task
      `build -> review -> deliver` -> `verify_docs -> polish -> integration_review -> handoff`,
-     enforcing `docs.links` and `code.lint` (`with: { categories: [arch, docs] }`)
+     enforcing `docs.links` and `lint.lint` (`with: { categories: [arch, docs] }`)
      without code-compilation commands.
    - Auxiliary workflows (`audit.yaml`, `spec_planning.yaml`, `hotfix.yaml`, plus `inherit: audit` overlays) ship as ready-to-copy templates under [`skills/acdd/references/acdd-workflow-examples/`](../../skills/acdd/references/acdd-workflow-examples/README.md).
 2. **Automatic workspace default**: When no explicit workflow is specified (`--workflow`,
@@ -233,7 +233,7 @@ Structured review and approval verdicts are expressed declaratively via named ca
 ### `DomainProvider` Extensions (`call`, `checks`, `context`, `tools_add`, `tools_remove`)
 Domain-agnostic `acdd-state` delegates domain behavior via `DomainProvider` (`crates/acdd-core/src/ports/mod.rs`; see the [domain extensions guide](../architecture/domain-extensions.md)):
 - **`call: <domain>.<action>`** (`with: { ... }`): Executes a registered domain action (with `lookup_action_result` recovery for mutating actions).
-- **`checks: [<domain>.<check>]`** (or `{ check, with? }`): Automated domain verifiers executed during `acdd verify` / `acdd_verify` (e.g., `code.seam`, `code.lint` supporting `with: { categories: [arch, syntax, docs, duplicates, dead_tails, cycles] }` and failing when `summary.errors > 0`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`); `acdd submit` / `acdd_submit` re-validates live freshness against the recorded trace digest without re-running checks.
+- **`checks: [<domain>.<check>]`** (or `{ check, with? }`): Automated domain verifiers executed during `acdd verify` / `acdd_verify` (e.g., `code.seam`, `lint.lint` supporting `with: { categories: [arch, syntax, docs, duplicates, dead_tails, cycles] }` and failing when `summary.errors > 0`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`); `acdd submit` / `acdd_submit` re-validates live freshness against the recorded trace digest without re-running checks.
 - **`context: [<ref> | { context: <ref>, with?: { ... } }]`**: Explicit domain context lenses assembled into `ClaimResp` Tier 6, symmetric with `checks:`. Providers declare typed `ContextCapability` entries (`name`, `scope_mode: admitted | node_only`, `default_paths_key`, `input_schema`) and `supports_collection_context: bool` in `DomainCapabilities` (see the complete table below).
 - **`tools` / `tools_add` / `tools_remove`**: Per-gate MCP tool allowlists layered over `default_tools` (including built-in tools and `<domain>_<name>` plugin tools).
 
@@ -250,7 +250,7 @@ Every gate declares its exact context lenses in `context:` (either as a string s
 | `code.symbols` | `CodeDomainProvider` | Indexed production symbols inside `admitted_scope` plus repo-wide RRF/FTS5 orientation hits (`discovery: repo_rrf`, prioritizing blueprint `cited_symbols`/`canonical_owners`/`exported_interfaces` and `target`, with cold-worktree root-index fallback and bounded indexed signatures). |
 | `code.tests` | `CodeDomainProvider` | Deduplicated covering test paths for `admitted_scope` symbols (capped at top 8). |
 | `code.external_callers` | `CodeDomainProvider` | Inbound callers and SQL table consumers outside `admitted_scope` (capped at top 5 plus overflow count). |
-| `code.edit_pulse` | `CodeDomainProvider` | Opt-in read-only post-edit overlay over active diff/scoped paths (`evaluate_edit_pulse` + `specs.memories` owner overlap); omitted cleanly with zero tokens when clean (activate by declaring `code.edit_pulse` in a workflow gate `context:` list). |
+| `lint.edit_pulse` | `LintDomainProvider` | Opt-in read-only post-edit overlay over active diff/scoped paths (`evaluate_edit_pulse` + `specs.memories` owner overlap); omitted cleanly with zero tokens when clean (activate by declaring `lint.edit_pulse` in a workflow gate `context:` list). |
 | `code.review_signals` | `CodeDomainProvider` | Bounded review-gate signals (`round_deltas`, `modified_existing_tests`, `foreign_scope_writes`, with `*_omitted` overflow counts) derived from `DomainContextReq` graph metadata (`baseline_ref`, `candidate_tree`, `rejected_claim_trees`, `reserved_task_scopes`); omitted cleanly when undeclared, non-Git, or lacking a baseline/candidate tree. |
 
 **5-Tier Diff-Aware Relevance Ranking** ([ADR 0006](../adr/0006-budgeted-gate-context-and-dual-surface-parity.md), [ADR 0014](../adr/0014-declarative-spec-schemas-and-items.md), [ADR 0015](../adr/0015-retrospective-memory-and-diff-aware-context.md)):

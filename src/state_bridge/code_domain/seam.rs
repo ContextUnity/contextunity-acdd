@@ -2,9 +2,8 @@ use super::super::common::{
     combine_file_hashes, open_code_db_readonly, resolve_worktree_config,
     CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT,
 };
-use super::common::{
-    collect_scoped_worktree_files, contains_identifier, is_callable_kind, CodeDomainProvider,
-};
+use super::super::worktree_scope::{collect_scoped_worktree_files, index_generation};
+use super::common::{contains_identifier, is_callable_kind, CodeDomainProvider};
 use acdd_core::fs::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
@@ -51,7 +50,7 @@ impl CodeDomainProvider {
     pub(super) fn prepare_seam_state(&self, req: &DomainCheckReq) -> Result<PreparedSeamState> {
         let policy = &req.path_policy;
         let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
-        let index_gen = Self::index_generation(conn.as_ref());
+        let index_gen = index_generation(conn.as_ref());
 
         let adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;

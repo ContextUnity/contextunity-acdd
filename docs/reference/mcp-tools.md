@@ -133,7 +133,7 @@ Every static capability runs over identical index and state engines on both surf
 | `acdd_guide` | `acdd guide` | Return capability-filtered usage guidance across 12 built-in topics (`query`, `code`, `ast`, `lint`, `docs`, `acdd`, ...). |
 | `acdd_state` | `acdd start\|status\|swarm\|...` | Drive active-run lifecycle actions (`start`, `status`, `list`, `show`, `next`, `context`, `observability`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`, `swarm_claim`, `swarm_pulse`, `swarm_wait`; `workflow` and `rebind_workflow` parameters; `roadmap`/`draft` redirect to CLI). |
 | `acdd_claim` | `acdd claim` | Atomically claim a ready or active gate node and assemble its 6-tier `ClaimResp` envelope (`<= 24 KiB` compact soft cap with `omitted_sections`, `48 KiB` with `detail="full"`). |
-| `acdd_verify` | `acdd verify` | Run gate shell `commands:`, `call:`, `checks:` (`code.seam`, `code.lint`, `docs.specs`, `spec.deltas_applied`), and write-scope barrier without advancing state. |
+| `acdd_verify` | `acdd verify` | Run gate shell `commands:`, `call:`, `checks:` (`code.seam`, `lint.lint`, `docs.specs`, `spec.deltas_applied`), and write-scope barrier without advancing state. |
 | `acdd_submit` | `acdd submit` | Submit `pass` or `reject` (`custom_evidence`, structured `findings`, commits, reports, archive/prune). |
 | `acdd_blackboard` | `acdd blackboard` | Read, post, or wait on scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) with `@mention` routing, `thread_id`, and monotonic `seq`. |
 

@@ -2,7 +2,11 @@ use super::super::common::{
     combine_file_hashes, local_adapter_path_for_worktree, resolve_worktree_config,
     worktree_code_db_candidate, WorktreeConfig,
 };
-use super::common::{collect_scoped_worktree_files, for_each_candidate_file, CodeDomainProvider};
+use super::super::worktree_scope::{
+    collect_scoped_worktree_files, for_each_candidate_file, index_generation,
+};
+use super::categories::GatedCategories;
+use super::common::LintDomainProvider;
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::file_roles::classify_path;
@@ -39,7 +43,7 @@ fn parse_lint_check_params(params: &Value) -> Result<LintCheckParams> {
     serde_json::from_value(params.clone()).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid code.lint parameters: {err}"),
+            format!("invalid lint.lint parameters: {err}"),
         )
         .into()
     })
@@ -256,7 +260,7 @@ pub(crate) fn ensure_fresh_worktree_index(
     }
 }
 
-impl CodeDomainProvider {
+impl LintDomainProvider {
     pub(super) fn observe_lint_freshness(
         &self,
         params: &Value,
@@ -272,7 +276,7 @@ impl CodeDomainProvider {
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
         let index_gen = if wt_db.is_file() {
             let reader = CodeMapReader::open_raw_confined_readonly(&wt_db)?;
-            Self::index_generation(Some(&reader))
+            index_generation(Some(&reader))
         } else {
             "no-index".to_owned()
         };
@@ -301,6 +305,8 @@ impl CodeDomainProvider {
             adapter: worktree_adapter,
             lint,
         } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
+        let gated =
+            GatedCategories::resolve(&worktree_adapter.modules, parsed.categories.as_deref())?;
         let local_adapter_path =
             local_adapter_path_for_worktree(&self.root, &req.worktree, &self.config);
         let scoped_paths = resolve_lint_scope_paths(req);
@@ -318,7 +324,7 @@ impl CodeDomainProvider {
             let scan = scanner::scan_with_adapter(&req.worktree, &worktree_adapter)?;
             if scan.entries.is_empty() {
                 return Ok(DomainCheckOutcome::Passed {
-                    summary: "code.lint: no indexable files in worktree".to_owned(),
+                    summary: "lint.lint: no indexable files in worktree".to_owned(),
                     diagnostics: Vec::new(),
                     execution_digest_salt: Some(format!(
                         "index_generation=no-index;live_files_digest={live_digest}"
@@ -342,7 +348,7 @@ impl CodeDomainProvider {
         )?;
 
         let session = CodeMapReader::open_locked(&wt_db, &req.worktree)?;
-        let index_gen = Self::index_generation(Some(session.reader()));
+        let index_gen = index_generation(Some(session.reader()));
         let page = QueryOptions::resolve(
             &ResponsePolicy::default(),
             Some(100),
@@ -359,7 +365,7 @@ impl CodeDomainProvider {
         let lint_req = db_lint::LintRequest {
             target,
             paths: scoped_paths.as_deref(),
-            categories: parsed.categories.as_deref(),
+            categories: gated.categories.as_deref(),
             rule_ids,
             minimum_severity: parsed.severity,
             architecture: Some(&lint),
@@ -392,11 +398,17 @@ impl CodeDomainProvider {
             .unwrap_or(0);
 
         if errors == 0 {
-            let xray_diagnostics =
+            let mut xray_diagnostics =
                 collect_lint_pass_xray_diagnostics(session.reader(), req, &report);
+            if gated.docs_skipped {
+                xray_diagnostics.push(
+                    "[lint.skipped] category 'docs' skipped: subsystem 'docs' is disabled"
+                        .to_owned(),
+                );
+            }
             return Ok(DomainCheckOutcome::Passed {
                 summary: format!(
-                    "code.lint passed ({warnings} warning(s), {rules_evaluated} rule(s) evaluated)"
+                    "lint.lint passed ({warnings} warning(s), {rules_evaluated} rule(s) evaluated)"
                 ),
                 diagnostics: xray_diagnostics,
                 execution_digest_salt: Some(format!(
@@ -434,9 +446,9 @@ impl CodeDomainProvider {
             .collect::<Vec<_>>()
             .join("; ");
         let summary = if detail.is_empty() {
-            format!("code.lint failed with {errors} error(s) and {warnings} warning(s)")
+            format!("lint.lint failed with {errors} error(s) and {warnings} warning(s)")
         } else {
-            format!("code.lint failed with {errors} error(s) and {warnings} warning(s): {detail}")
+            format!("lint.lint failed with {errors} error(s) and {warnings} warning(s): {detail}")
         };
         Ok(DomainCheckOutcome::Failed {
             summary,

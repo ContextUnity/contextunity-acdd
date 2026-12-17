@@ -1,13 +1,13 @@
-//! `code` provider ownership of lint-file validation and unmatched-selector workspace warnings.
+//! `lint` provider ownership of lint-file validation and unmatched-selector workspace warnings.
 
-use super::common::CodeDomainProvider;
+use super::common::LintDomainProvider;
 use crate::state_bridge::common::open_strict_readonly_code_snapshot;
 use acdd_core::ports::{is_rel_under_dirs, ConfigDiagnostic, ConfigScope, ConfigValidation};
 use acdd_index::db::lint::collect_unmatched_rule_selector_warnings;
 use acdd_lint::validate_lint_file_yaml;
 use anyhow::Result;
 
-impl CodeDomainProvider {
+impl LintDomainProvider {
     pub(super) fn validate_config_scope(
         &self,
         scope: &ConfigScope<'_>,

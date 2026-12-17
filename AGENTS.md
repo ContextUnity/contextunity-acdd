@@ -69,7 +69,7 @@ The repository ACDD workflow registers `rust-check-and-test` as strict Clippy, s
 <!-- acdd:agents-verification:start -->
 When authoring contracts or testing capabilities:
 - Follow [`tests/AGENTS.md`](tests/AGENTS.md) and [`TESTS.md`](TESTS.md) for test placement inside existing canonical binaries (`tests/core.rs`, `tests/mcp.rs`, `tests/query_context.rs`, `tests/linker.rs`, `tests/languages.rs`, `tests/acdd.rs`, `tests/commitment_integrity.rs`, `crates/acdd-state/tests/state_integration.rs`), `RunHarness::in_memory()` / `PersistedSnapshot` reuse, table-driven contract matrices, zero review-fix test bloat, and zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`).
-- **Build seam proof**: Author compiling, passing scoped tests directly in `build` (`exit_code == 0` and `max_net_loc` budgets; `.acdd/workflows/default.yaml` configures `code.lint` + `rust-check-and-test`, while `code.seam` AST reachability remains active in the embedded `code` workflow and opt-in overrides) without separate runtime-red `contract` steps.
+- **Build seam proof**: Author compiling, passing scoped tests directly in `build` (`exit_code == 0` and `max_net_loc` budgets; `.acdd/workflows/default.yaml` configures `lint.lint` + `rust-check-and-test`, while `code.seam` AST reachability remains active in the embedded `code` workflow and opt-in overrides) without separate runtime-red `contract` steps.
 - **Scope extension**: Extend scope via `acdd extend-scope` / `acdd_state(action: "extend_scope")` within the limits stated in `ClaimResp.guidance`.
 <!-- acdd:agents-verification:end -->
 

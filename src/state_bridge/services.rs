@@ -9,6 +9,7 @@ use super::{
         state_engine_config,
     },
     docs_domain::DocsDomainProvider,
+    lint_domain::LintDomainProvider,
     spec_domain::SpecDomainProvider,
 };
 use acdd_core::config::{load_adapter_report, Adapter};
@@ -48,6 +49,12 @@ pub fn build_domain_providers(
     ));
     let mut providers: Vec<Arc<dyn DomainProvider>> = vec![
         code.clone(),
+        Arc::new(LintDomainProvider::with_code_db(
+            root.to_path_buf(),
+            config.clone(),
+            lint.clone(),
+            code_db_owned.clone(),
+        )),
         Arc::new(DocsDomainProvider::with_code_db(
             root.to_path_buf(),
             config.clone(),
@@ -145,6 +152,18 @@ pub(super) fn resolve_worktree_active_run_node(
         })
         .cloned();
     Ok(active_node.map(|node| (run, graph, node)))
+}
+
+/// Lint governance forwarded to code queries; shared by CLI and MCP so both
+/// surfaces omit lint zones and active rules while the lint subsystem is disabled.
+pub fn lint_if_enabled<'a>(
+    adapter: &Adapter,
+    lint: &'a ArchitectureConfig,
+) -> Option<&'a ArchitectureConfig> {
+    adapter
+        .modules
+        .is_subsystem_enabled(SubsystemId::Lint)
+        .then_some(lint)
 }
 
 /// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
@@ -309,6 +328,11 @@ impl WorkspaceServices {
     /// Borrow the lint configuration loaded with the workspace adapter.
     pub fn lint(&self) -> &ArchitectureConfig {
         &self.lint
+    }
+
+    /// Lint governance for code queries, absent while the lint subsystem is disabled.
+    pub fn lint_if_enabled(&self) -> Option<&ArchitectureConfig> {
+        lint_if_enabled(&self.adapter, &self.lint)
     }
 
     /// Borrow the assembled [`CompositeDomainProvider`].

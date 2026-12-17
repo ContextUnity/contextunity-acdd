@@ -2,6 +2,7 @@
 
 use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
 use crate::format::{self, OperationKind, OutputFormat};
+use crate::state_bridge::lint_domain::GatedCategories;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::lint as db_lint;
@@ -105,8 +106,8 @@ fn trimmed_rule_ids(rule: Option<Vec<String>>) -> Option<Vec<String>> {
 }
 
 pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
+    require_subsystem(ctx.adapter, SubsystemId::Lint)?;
     if let Some(LintCommand::Eval { rule }) = &args.subcommand {
-        require_subsystem(ctx.adapter, SubsystemId::Code)?;
         let rule_ids = trimmed_rule_ids(rule.clone());
         let snapshot = ctx.services.open_strict_readonly_codemap();
         let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
@@ -120,8 +121,11 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     if args.live_edit.is_some() {
         return live_edit(ctx, args);
     }
-    require_subsystem(ctx.adapter, SubsystemId::Code)?;
-    let categories = parse_categories(args.categories.clone())?;
+    let gated = GatedCategories::resolve(
+        &ctx.adapter.modules,
+        parse_categories(args.categories.clone())?.as_deref(),
+    )?;
+    let categories = gated.categories.clone();
     let minimum_severity = args
         .severity
         .as_deref()
@@ -139,7 +143,9 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
             rule_ids.as_deref(),
             minimum_severity,
         )?;
-        return Ok(rendered(ctx, serde_json::to_value(&catalog)?));
+        let mut catalog = serde_json::to_value(&catalog)?;
+        gated.annotate(&mut catalog);
+        return Ok(rendered(ctx, catalog));
     }
     let page = QueryOptions::resolve(
         &ctx.adapter.response,
@@ -148,7 +154,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         parse_cli_detail(args.detail.as_deref())?,
         args.generation.clone(),
     )?;
-    let resolved_diff = crate::state_bridge::code_domain::resolve_cli_lint_diff(
+    let resolved_diff = crate::state_bridge::lint_domain::resolve_cli_lint_diff(
         ctx.root,
         args.staged,
         args.changed,
@@ -163,19 +169,18 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
             .iter()
             .map(|c| (c.as_str().to_owned(), json!(0)))
             .collect();
-        return Ok((
-            json!({
-                "mode": "lint",
-                "target": args.target.as_deref().map(str::trim).unwrap_or(""),
-                "categories": cats.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
-                "minimum_severity": min_sev.as_str(),
-                "summary": { "total": 0, "errors": 0, "warnings": 0, "rules_evaluated": 0, "by_category": Value::Object(by_category) },
-                "items": [], "total": 0, "offset": 0, "limit": page.limit, "has_more": false, "next_offset": null, "generation": "",
-            }),
-            None,
-        ));
+        let mut empty = json!({
+            "mode": "lint",
+            "target": args.target.as_deref().map(str::trim).unwrap_or(""),
+            "categories": cats.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+            "minimum_severity": min_sev.as_str(),
+            "summary": { "total": 0, "errors": 0, "warnings": 0, "rules_evaluated": 0, "by_category": Value::Object(by_category) },
+            "items": [], "total": 0, "offset": 0, "limit": page.limit, "has_more": false, "next_offset": null, "generation": "",
+        });
+        gated.annotate(&mut empty);
+        return Ok((empty, None));
     }
-    crate::state_bridge::code_domain::ensure_fresh_worktree_index(
+    crate::state_bridge::lint_domain::ensure_fresh_worktree_index(
         ctx.root,
         ctx.db,
         ctx.adapter,
@@ -209,7 +214,9 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         ..Default::default()
     };
     if !args.write_allow {
-        return Ok((reader.run_lint_with_diff(&lint_req, Some(&diff))?, None));
+        let mut report = reader.run_lint_with_diff(&lint_req, Some(&diff))?;
+        gated.annotate(&mut report);
+        return Ok((report, None));
     }
     let (rel_path, norm) =
         db_lint::allow::resolve_confined_allow_rel(ctx.root, diff.custom_allow_path)?;
@@ -251,8 +258,9 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     let previous = db_lint::allow::load_allow_file(ctx.root, diff.custom_allow_path)?;
     let allow_obj =
         db_lint::allow::allow_file_from_violation_values(&all_violations, previous.as_ref());
-    crate::state_bridge::code_domain::write_lint_allow_file(ctx.root, &rel_path, &allow_obj)?;
+    crate::state_bridge::lint_domain::write_lint_allow_file(ctx.root, &rel_path, &allow_obj)?;
     let mut resp = reader.run_lint_with_diff(&lint_req, Some(&diff))?;
+    gated.annotate(&mut resp);
     resp["allow_baseline"] =
         json!({ "path": norm, "entries": allow_obj.entries.len(), "written": true });
     Ok((resp, None))

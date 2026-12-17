@@ -363,7 +363,7 @@ fn dispatch_query(
                 reader,
                 ctx.root,
                 Some(ctx.adapter),
-                Some(ctx.services.lint()),
+                ctx.services.lint_if_enabled(),
                 aspects.as_deref(),
                 None,
                 &page,
@@ -588,7 +588,7 @@ fn dispatch_query(
                     effective_selector,
                     path.as_deref(),
                     &traversal::GraphQueryOptions {
-                        lint: Some(ctx.services.lint()),
+                        lint: ctx.services.lint_if_enabled(),
                         depth,
                         direction: traversal::ImpactDirection::Inbound,
                         coverage: CoverageOptions::default(),
@@ -678,7 +678,7 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
                 scope,
                 include_preview,
                 include_pulse: true,
-                lint: Some(ctx.services.lint()),
+                lint: ctx.services.lint_if_enabled(),
             },
         )
     };

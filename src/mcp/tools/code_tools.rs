@@ -172,7 +172,7 @@ pub(super) async fn code_map_overview(server: &Server, p: OverviewInput) -> Call
         let page = p.page.resolve(policy, None)?;
         let lint = server.lint(adapter)?;
         let mut result = server.read_with_adapter(adapter, |c| {
-            state_bridge::overview(c, &server.root, Some(adapter), Some(&lint), p.aspects.as_deref(), path, &page)
+            state_bridge::overview(c, &server.root, Some(adapter), state_bridge::lint_if_enabled(adapter, &lint), p.aspects.as_deref(), path, &page)
         })?;
         if format == OutputFormat::Markdown {
             result["request_scope"] = serde_json::json!({"workspace_root": server.root.display().to_string(), "aspects": p.aspects, "path": path});
@@ -401,7 +401,7 @@ fn execute_acdd_search_read(
                 scope,
                 include_preview: p.include_preview,
                 include_pulse: p.include_pulse.unwrap_or(true),
-                lint: Some(lint),
+                lint: state_bridge::lint_if_enabled(adapter, lint),
             },
         )
     };
@@ -648,7 +648,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
                         effective_selector,
                         path,
                         &traversal::GraphQueryOptions {
-                            lint: Some(&lint),
+                            lint: state_bridge::lint_if_enabled(adapter, &lint),
                             depth: p.depth,
                             direction: traversal::ImpactDirection::parse_optional(
                                 p.direction.as_deref(),
@@ -732,6 +732,10 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
             let target = p.target()?.map(str::trim).filter(|s| !s.is_empty());
             let page = p.page.resolve(policy, None)?;
             let lint = server.lint(adapter)?;
+            let gated = state_bridge::lint_domain::GatedCategories::resolve(
+                &adapter.modules,
+                p.categories.as_deref(),
+            )?;
             server.read_with_adapter(adapter, |c| {
                 let rule_ids: Option<Vec<String>> = p.rules.as_ref().map(|list| {
                     list.iter()
@@ -747,16 +751,18 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                     let catalog = acdd_index::db::lint::rule_catalog(
                         Some(c),
                         Some(&lint),
-                        p.categories.as_deref(),
+                        gated.categories.as_deref(),
                         rule_ids.as_deref().filter(|r| !r.is_empty()),
                         p.severity,
                     )?;
-                    return Ok(serde_json::to_value(&catalog)?);
+                    let mut catalog = serde_json::to_value(&catalog)?;
+                    gated.annotate(&mut catalog);
+                    return Ok(catalog);
                 }
                 let req = acdd_index::db::lint::LintRequest {
                     target,
                     paths: None,
-                    categories: p.categories.as_deref(),
+                    categories: gated.categories.as_deref(),
                     rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
                     minimum_severity: p.severity,
                     architecture: Some(&lint),
@@ -767,7 +773,9 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                     no_baseline: p.no_baseline,
                     ..Default::default()
                 };
-                Ok(c.run_lint_with_diff(&req, Some(&diff))?)
+                let mut report = c.run_lint_with_diff(&req, Some(&diff))?;
+                gated.annotate(&mut report);
+                Ok(report)
             })
         },
     )

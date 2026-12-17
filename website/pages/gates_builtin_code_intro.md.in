@@ -29,7 +29,7 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
    - Saves with `save: readonly { immutable: true }`.
 3. **`<task_ref>.build`** (`builder`):
    - Receives `pre_task_slice`, `unresolved_findings` + `failed_trace_log_tail` (on rework), `dependency_receipts`, `docs.*` lenses, `code.symbols` (scoped + repo-wide `repo_rrf`), `code.tests`, and `code.external_callers`.
-   - Must pass `build_check`, `code.seam`, and `code.lint` (including asymmetric diff-aware `duplicates` with baseline provenance; passing runs surface non-blocking Diff X-Ray `xray.cochange` and `xray.reuse_hint` diagnostics).
+   - Must pass `build_check`, `code.seam`, and `lint.lint` (including asymmetric diff-aware `duplicates` with baseline provenance; passing runs surface non-blocking Diff X-Ray `xray.cochange` and `xray.reuse_hint` diagnostics).
 4. **`<task_ref>.review`** (`independent_reviewer`, `independent_from: [build]`):
    - Audits all 6 contours (`paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`) with full `docs.*` and `code.*` lenses (including `code.review_signals` for per-round LOC deltas, existing test churn, and foreign-scope writes).
    - Routes rejections via declarative `fail:` (`defect` to `build`; `architectural_drift` with `reset_context: true` to `rearchitect`).
@@ -39,7 +39,7 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
    - Triggered by the `architectural_drift` (`reset_context: true`) route (`context_reset_required: true`).
    - Receives `docs.*` and `code.symbols` to realign the design.
 7. **`run_tests` & `polish`**:
-   - `run_tests` runs `verify_all` + `code.lint` (`[arch, syntax, docs]`).
+   - `run_tests` runs `verify_all` + `lint.lint` (`[arch, syntax, docs]`).
    - Failures route to `polish` (`builder`, scoped to `paths.docs`, `paths.adrs`, `paths.instructions`, `.acdd/` configs, `CHANGELOG.md`, and `.gitignore`).
 8. **`integration_review` & `handoff`**:
    - `integration_review` audits the full integrated run branch (`independent_from: [polish, tasks.build]`).
@@ -66,7 +66,7 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
 - **Task**: `T1`
 - **Target**: Enforce atomic deduplication inside `WebhookProcessor::handle`
 - **Scope**: `src/billing/webhook.rs`, `src/storage/ledger.rs`, `tests/billing_test.rs`
-- **Checks**: `code.seam`, `code.lint`
+- **Checks**: `code.seam`, `lint.lint`
 
 ## Guidance
 

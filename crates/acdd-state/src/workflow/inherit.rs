@@ -12,7 +12,7 @@ use acdd_core::config::{
 use acdd_core::contracts::ids::GateId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
-use acdd_core::subsystems::SubsystemRegistry;
+use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
 use acdd_core::{SwarmDef, SwarmSupervisorDef, WithSource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -528,7 +528,9 @@ fn collect_disabled_domains(
     let Some(mods) = acdd_modules else {
         return disabled;
     };
-    for builtin_domain in ["code", "docs"] {
+    for builtin_domain in
+        [SubsystemId::Code, SubsystemId::Docs, SubsystemId::Lint].map(SubsystemId::as_str)
+    {
         if (strip_self_domain || builtin_domain != profile_id) && !mods.is_enabled(builtin_domain) {
             disabled.insert(builtin_domain.to_owned());
         }

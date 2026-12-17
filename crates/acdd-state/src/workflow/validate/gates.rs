@@ -2,8 +2,8 @@
 
 use super::options::WorkflowValidationOptions;
 use super::refs::{
-    ensure_domain_enabled, validate_gate_context_entry, validate_gate_scope,
-    validate_report_path_template, validate_tool_name,
+    ensure_domain_enabled, reject_legacy_lens_or_scope, validate_gate_context_entry,
+    validate_gate_scope, validate_report_path_template, validate_tool_name,
 };
 use crate::types::{RejectionKind, SaveAction};
 use crate::workflow::schema::{
@@ -457,6 +457,7 @@ fn validate_gate_execution_refs(
         providers.validate_action_ref(call_ref, params)?;
     }
     for chk in &gate.checks {
+        reject_legacy_lens_or_scope(&chk.check, ctx, "checks:")?;
         let domain = chk.check.split('.').next().unwrap_or("");
         ensure_domain_enabled(domain, &profile.modules, opts.acdd_modules, ctx)?;
         providers.validate_check_ref(&chk.check, &chk.with)?;

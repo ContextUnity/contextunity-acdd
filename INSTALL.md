@@ -352,8 +352,8 @@ If an `inherit:` reference includes a SHA-256 prefix (`<path>:<sha256_prefix>`),
 ACDD embeds three `version: 2` core workflows (`crates/acdd-state/src/workflow/embedded/`):
 
 - **`base`**: domain-pure worktree baseline (`gates: []`, 7 core tools, universal guidance, 3 core contours) with `git.isolation: worktree` and `save: commit`.
-- **`code`**: full engineering lifecycle inheriting `base` (`blueprint_synthesis` -> per-task `build`/`review`/`deliver`/`rearchitect` -> `run_tests`/`polish`/`integration_review`/`handoff`), 18 tools, `code.seam` + `code.lint` checks, and `docs.*`/`code.*` context lenses.
-- **`documentation`**: compiler-free living docs & invariant authoring pipeline inheriting `base` (`modules.required: [docs, code]`) gated on `docs.links` and `code.lint` (`[arch, docs]`).
+- **`code`**: full engineering lifecycle inheriting `base` (`blueprint_synthesis` -> per-task `build`/`review`/`deliver`/`rearchitect` -> `run_tests`/`polish`/`integration_review`/`handoff`), 18 tools, `code.seam` + `lint.lint` checks, and `docs.*`/`code.*` context lenses.
+- **`documentation`**: compiler-free living docs & invariant authoring pipeline inheriting `base` (`modules.required: [docs, code]`) gated on `docs.links` and `lint.lint` (`[arch, docs]`).
 - **Copyable templates (`skills/acdd/references/acdd-workflow-examples/`)**: `audit.yaml` (read-only `recon -> analyze -> triage`), `spec_planning.yaml` (read-only spec synthesis & review), and `hotfix.yaml` (localized bugfix), copyable into `.acdd/workflows/`.
 - **`--in-place` / `git.isolation: in_place`**: disables worktrees (`worktrees: manual`, `save: none`) and neutralizes `save.post: commit` to `none` while keeping `save.immutable: true`.
 

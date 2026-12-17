@@ -93,7 +93,7 @@ guidance:
   docs.build:
     description: "DOCUMENTATION AUTHORING & LINT VERIFICATION"
     criteria:
-      - "Author or refactor docs and `acdd-rule` blocks strictly within `admitted_scope`, and pass `docs.links` + `code.lint` (`[arch, docs]`) before submit."
+      - "Author or refactor docs and `acdd-rule` blocks strictly within `admitted_scope`, and pass `docs.links` + `lint.lint` (`[arch, docs]`) before submit."
   docs.review:
     description: "INDEPENDENT DOCUMENTATION REVIEW"
     criteria:
@@ -110,7 +110,7 @@ guidance:
   docs.integration_review:
     description: "INTEGRATION DOCUMENTATION REVIEW"
     criteria:
-      - "Audit the integrated diff against `target_base` across all contours and confirm `docs.links` and workspace-wide `code.lint` (`[arch, docs]`) pass."
+      - "Audit the integrated diff against `target_base` across all contours and confirm `docs.links` and workspace-wide `lint.lint` (`[arch, docs]`) pass."
   docs.handoff:
     description: "TERMINAL DELIVERY RECEIPT"
     criteria:
@@ -164,7 +164,7 @@ gates:
           save: snapshot
           checks:
             - docs.links
-            - check: code.lint
+            - check: lint.lint
               with: { categories: [arch, docs] }
           guidance: [docs.build, core.execution, docs.principles, docs.tools, hitl.pro]
           context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
@@ -201,7 +201,7 @@ gates:
   - id: verify_docs
     checks:
       - docs.links
-      - check: code.lint
+      - check: lint.lint
         with: { categories: [arch, docs] }
     max_attempts: 3
     pass: integration_review
@@ -212,7 +212,7 @@ gates:
     scope: [".acdd/workflows/**", ".acdd/specs/**", ".acdd/lint/**", "paths.docs", "paths.adrs", "paths.instructions", "CHANGELOG.md", ".gitignore"]
     checks:
       - docs.links
-      - check: code.lint
+      - check: lint.lint
         with: { categories: [arch, docs] }
     max_attempts: 3
     guidance: [docs.polish, core.execution, docs.principles, docs.tools, hitl.pro]

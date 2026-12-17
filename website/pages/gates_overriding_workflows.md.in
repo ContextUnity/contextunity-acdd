@@ -81,7 +81,7 @@ gates_patch:
     max_attempts: 4
     checks:
       - code.seam
-      - check: code.lint
+      - check: lint.lint
         with: { categories: [arch, syntax, docs] }
   - id: security_gate
     after: run_tests
@@ -95,7 +95,7 @@ gates_patch:
 
 ## 3. Customizing `audit` (template copy + custom security contours)
 
-`audit` ships as a reference template in `skills/acdd/references/acdd-workflow-examples/audit.yaml` (`git.isolation: in_place`, `save: none`). Copy it into `.acdd/workflows/audit.yaml` and inherit it in an overlay to add custom `contours`, enforce `code.lint` AST rules during `analyze`, customize report output paths, or attach a headless `auditor.runner`:
+`audit` ships as a reference template in `skills/acdd/references/acdd-workflow-examples/audit.yaml` (`git.isolation: in_place`, `save: none`). Copy it into `.acdd/workflows/audit.yaml` and inherit it in an overlay to add custom `contours`, enforce `lint.lint` AST rules during `analyze`, customize report output paths, or attach a headless `auditor.runner`:
 
 ```yaml
 version: 2
@@ -115,7 +115,7 @@ gates_patch:
   - id: analyze
     contours: [correctness, security, architecture, sql_safety]
     checks:
-      - check: code.lint
+      - check: lint.lint
         with: { categories: [arch] }
   - id: triage
     save:
@@ -142,7 +142,7 @@ gates_patch:
     command: spell_check
     checks:
       - docs.links
-      - check: code.lint
+      - check: lint.lint
         with: { categories: [arch, docs] }
   - id: polish
     scope: ["docs/**", "README.md", "CHANGELOG.md"]

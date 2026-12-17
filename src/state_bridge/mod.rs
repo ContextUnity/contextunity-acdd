@@ -3,16 +3,20 @@
 pub(crate) mod code_domain;
 mod common;
 pub(crate) mod docs_domain;
+pub(crate) mod lint_domain;
 mod overview;
 pub mod services;
 pub(crate) mod spec_domain;
+mod worktree_scope;
 
 pub(crate) use common::open_strict_readonly_code_snapshot;
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
 pub use common::InvocationSettings;
 pub(crate) use overview::overview;
-pub use services::{active_node_context, build_domain_providers, WorkspaceServices};
+pub use services::{
+    active_node_context, build_domain_providers, lint_if_enabled, WorkspaceServices,
+};
 
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -503,7 +507,7 @@ pub(crate) fn dispatch_analyze(
         root: Some(root),
         base: input.base,
         policy: policy.as_ref(),
-        lint: Some(lint),
+        lint: lint_if_enabled(adapter, lint),
     })?;
     Ok((QueryMode::Named, summary))
 }

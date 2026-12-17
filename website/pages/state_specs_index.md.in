@@ -19,7 +19,7 @@
    - `acdd roadmap [SPEC_ID] [--spec <KEY>]` & `acdd next`: list every ready cursor whose dependencies are completed and whose write scopes do not overlap (`--spec` selects a configured `specs:` key; `[SPEC_ID]` drills down into one spec).
 4. **Claim → Edit → Verify → Submit**:
    - `acdd_claim` / `acdd claim`: locks the node under optimistic concurrency (`claim_revision` + `node_version`) and returns a budgeted 6-tier `ClaimResp` Markdown prompt (`<= 24 KiB` default compact soft cap, `detail="full"` up to `48 KiB`, gracefully reporting overflow in `omitted_sections` with counts and inspect commands such as `acdd blackboard --action read`, `acdd context --detail full`, and `acdd show`).
-   - `acdd_verify` / `acdd verify`: runs scoped tests and `DomainProvider` checks (`code.seam`, `code.lint`) inside the admitted write scope.
+   - `acdd_verify` / `acdd verify`: runs scoped tests and `DomainProvider` checks (`code.seam`, `lint.lint`) inside the admitted write scope.
    - `acdd_blackboard` / `acdd blackboard`: shares scoped decisions, blockers, and review findings across agents.
    - `acdd_submit` / `acdd submit`: advances the gate (`pass` / `reject`) after verifying proofs and contour findings.
    - `independent_reviewer`: distinct worker identity auditing `review` / `integration_review` before `deliver` creates an atomic `Acdd-Claim` commit.

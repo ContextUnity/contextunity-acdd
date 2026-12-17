@@ -19,7 +19,7 @@ const TOPICS: &[(&str, Option<SubsystemId>)] = &[
     ("validate", None),
     ("code", Some(SubsystemId::Code)),
     ("ast", Some(SubsystemId::Code)),
-    ("lint", Some(SubsystemId::Code)),
+    ("lint", Some(SubsystemId::Lint)),
     ("docs", Some(SubsystemId::Docs)),
     ("lifecycle", Some(SubsystemId::State)),
     ("acdd", Some(SubsystemId::State)),
@@ -259,7 +259,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             ],
             "preset": "Three-layer subsystem preset (`full` default, `index`, `spec`, `state`, `minimal`); `spec` enables CLI `acdd validate`/`roadmap`/`draft` and MCP docs/core tools without creating `.acdd/state.sqlite`.",
             "specs": "Map of spec name -> { path, workflow, prefixes, digits } (defaults: milestones -> docs/milestones, plans -> docs/plans); paths must not overlap by components.",
-            "modules": "Enable/disable subsystems (`code`, `docs`, `spec`, `state`, `blackboard`, `memory`, `domains.<id>`). Disabling `state` physically prevents `state.sqlite` creation and hides the 5 MCP state tools.",
+            "modules": "Enable/disable subsystems (`code`, `lint`, `docs`, `spec`, `state`, `blackboard`, `memory`, `domains.<id>`). Disabling `state` physically prevents `state.sqlite` creation and hides the 5 MCP state tools.",
             "linked_workspaces": "Array of { name, path, enabled?, roots, docs, ignore }; indexes sibling worktrees and resolves cross-repo `depends_on`.",
             "default": "Workspace root; `.git`, `.worktrees`, `.acdd` runtime artifacts, and common build directories excluded."
         })),
@@ -284,14 +284,15 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "Start a run via `acdd start <spec_path>` or `acdd start --goal \"...\" [--workflow <ref>]`, then claim/verify/submit with flat CLI commands (`claim`, `verify`, `submit`, `next`, `status`, `show`, `clear`, `run`, `tool`) or the 5 MCP state tools (`acdd_state`, `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard`)."
             ],
             "presets": {
-                "full": "code + docs + spec + state + blackboard (all 18 static tools)",
-                "index": "code + docs",
+                "full": "code + lint + docs + spec + state + blackboard (all 18 static tools)",
+                "index": "code + lint + docs",
                 "spec": "spec (CLI validate/roadmap/draft without state.sqlite) + docs (4 MCP tools)",
                 "state": "state + blackboard + spec",
                 "minimal": "core only (`acdd_read`, `acdd_guide`)"
             },
             "mcp_tools": {
-                "code": ["code_map_overview", "code_map_inspect", "code_map_impact", "code_map_analyze", "code_map_explain", "code_map_query", "code_map_lint", "ast_grep_search"],
+                "code": ["code_map_overview", "code_map_inspect", "code_map_impact", "code_map_analyze", "code_map_explain", "code_map_query", "ast_grep_search"],
+                "lint": ["code_map_lint"],
                 "docs": ["get_doc"],
                 "core": ["acdd_search", "acdd_read", "acdd_guide"],
                 "state": ["acdd_state", "acdd_claim", "acdd_verify", "acdd_submit", "acdd_blackboard"],

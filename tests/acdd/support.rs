@@ -79,11 +79,6 @@ impl TestProvider {
                         input_schema: SchemaDef::object(),
                         observes_changed_paths: false,
                     },
-                    CheckCapability {
-                        name: "lint".to_owned(),
-                        input_schema: acdd_lint::lint_check_input_schema(),
-                        observes_changed_paths: true,
-                    },
                 ],
                 context: vec![
                     ContextCapability {
@@ -101,6 +96,20 @@ impl TestProvider {
                     ContextCapability::simple("external_callers"),
                     ContextCapability::simple("review_signals"),
                 ],
+                supports_collection_context: false,
+                tools: vec![],
+            },
+        };
+        let lint = Self {
+            id: "lint".to_owned(),
+            caps: DomainCapabilities {
+                actions: vec![],
+                checks: vec![CheckCapability {
+                    name: "lint".to_owned(),
+                    input_schema: acdd_lint::lint_check_input_schema(),
+                    observes_changed_paths: true,
+                }],
+                context: vec![ContextCapability::simple("edit_pulse")],
                 supports_collection_context: false,
                 tools: vec![],
             },
@@ -167,7 +176,12 @@ impl TestProvider {
         };
         Arc::new(
             CompositeDomainProvider::with_module_flags(
-                vec![Arc::new(code), Arc::new(docs), Arc::new(http)],
+                vec![
+                    Arc::new(code),
+                    Arc::new(lint),
+                    Arc::new(docs),
+                    Arc::new(http),
+                ],
                 BTreeMap::from([("http".to_owned(), true)]),
             )
             .expect("composite provider valid"),

@@ -3,23 +3,21 @@
 mod budget_facts;
 mod common;
 mod context;
-mod lint;
+
 mod review_signals;
 #[cfg(test)]
 mod review_signals_tests;
 mod seam;
 mod signature_scope;
-mod validation;
 
 pub use common::CodeDomainProvider;
-pub(crate) use lint::{ensure_fresh_worktree_index, resolve_cli_lint_diff, write_lint_allow_file};
 
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
-    CheckCapability, ConfigScope, ConfigValidation, ContextCapability, ContextScopeMode,
-    DomainActionReq, DomainActionResult, DomainCapabilities, DomainCheckOutcome, DomainCheckReq,
-    DomainContextReq, DomainProvider, FreshnessObservation,
+    CheckCapability, ContextCapability, ContextScopeMode, DomainActionReq, DomainActionResult,
+    DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
+    FreshnessObservation,
 };
 use acdd_core::subsystems::SubsystemId;
 use anyhow::Result;
@@ -40,7 +38,6 @@ impl DomainProvider for CodeDomainProvider {
                 .map(|check| CheckCapability {
                     name: check.name.to_owned(),
                     input_schema: match check.name {
-                        "lint" => acdd_lint::lint_check_input_schema(),
                         "seam" | "signature_scope" => SchemaDef::object(),
                         other => unreachable!("code check '{other}' has no schema binding"),
                     },
@@ -57,9 +54,7 @@ impl DomainProvider for CodeDomainProvider {
                         default_paths_key: None,
                         input_schema: SchemaDef::object(),
                     },
-                    "external_callers" | "edit_pulse" | "review_signals" => {
-                        ContextCapability::simple(name)
-                    }
+                    "external_callers" | "review_signals" => ContextCapability::simple(name),
                     other => unreachable!("code lens '{other}' has no scope binding"),
                 })
                 .collect(),
@@ -87,7 +82,6 @@ impl DomainProvider for CodeDomainProvider {
         match check {
             "seam" => self.run_seam_check(params, req),
             "signature_scope" => self.run_signature_scope_check(req),
-            "lint" => self.run_lint_check(params, req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code check 'code.{check}'"),
@@ -99,7 +93,7 @@ impl DomainProvider for CodeDomainProvider {
     fn observe_freshness(
         &self,
         check: &str,
-        params: &Value,
+        _params: &Value,
         req: &DomainCheckReq,
     ) -> Result<FreshnessObservation> {
         match check {
@@ -119,7 +113,6 @@ impl DomainProvider for CodeDomainProvider {
                     execution_digest_salt: Some(salt),
                 })
             }
-            "lint" => self.observe_lint_freshness(params, req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code check 'code.{check}'"),
@@ -128,16 +121,11 @@ impl DomainProvider for CodeDomainProvider {
         }
     }
 
-    fn validate_config(&self, scope: &ConfigScope<'_>) -> Result<Option<ConfigValidation>> {
-        self.validate_config_scope(scope)
-    }
-
     fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value> {
         match lens {
             "symbols" => self.provide_symbols(req),
             "tests" => self.provide_tests(req),
             "external_callers" => self.provide_external_callers(req),
-            "edit_pulse" => self.provide_edit_pulse(req),
             "review_signals" => Ok(self.provide_review_signals(req)),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,

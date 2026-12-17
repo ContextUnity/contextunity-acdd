@@ -116,7 +116,7 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
   clones, phantom-tested dead code, dead tails, dangling calls, unused public compatibility APIs, module import cycles, and `acdd-rule` / doc-integrity lint errors.
 - **Executable `acdd-rule` blocks & rule settings**: Pair machine-enforceable `INV-*` invariants in
   docs with fenced `acdd-rule` YAML blocks (or `.acdd/lint/*.yaml` `zones`/`rules`/`settings`)
-  so `code_map_lint` / `code.lint` enforces boundaries and `docs.invariants` surfaces `[ENFORCED]`.
+  so `code_map_lint` / `lint.lint` enforces boundaries and `docs.invariants` surfaces `[ENFORCED]`.
   Use `--severity error` for rapid iteration, and `--rule <id>` with full `--generation` pagination
   when reporting workspace totals (never treat page 1 as a total when `has_more` is true).
 - **SQL & bounds**: Supply one alias per parameter (`sql` or `query` for read-only
@@ -137,7 +137,7 @@ preserving `immutable: true` on non-committing gates), and `save.report` (writte
 |---|---|---|
 | `code` (default) | Full software lifecycle (`blueprint_synthesis` -> `tasks` -> `run_tests` -> `polish` -> `integration_review` -> `handoff`) | `acdd start [<spec_path> ...]` or `acdd start --goal "..."` |
 | `base` | Minimal worktree-isolated baseline (`gates: []`, `save: commit`) for custom non-code overlays | `acdd start --goal "..." --workflow base` |
-| `documentation` | Compiler-free living docs & `acdd-rule` invariant lifecycle gated on `docs.links` + `code.lint` (`[arch, docs]`) | `acdd start [<spec_path> ...] --workflow documentation` or `acdd start --goal "..." --workflow documentation` |
+| `documentation` | Compiler-free living docs & `acdd-rule` invariant lifecycle gated on `docs.links` + `lint.lint` (`[arch, docs]`) | `acdd start [<spec_path> ...] --workflow documentation` or `acdd start --goal "..." --workflow documentation` |
 | `audit` (template) | Read-only `in_place` (`save: none`) review/SAST/hygiene (`recon -> analyze -> triage`) writing `.acdd/reports/{run_name}.md` | `acdd start --goal "..." --workflow audit` (or path to template) |
 | `spec_planning` (template) | Read-only `in_place` synthesis & review (`synthesize -> review`) aware of `acdd.yaml` `specs.*` configurations | `acdd start --goal "..." --workflow spec_planning` (or path to template) |
 | Custom (`.acdd/workflows/<name>.yaml`, e.g. `hotfix`) | Repo-local workflow overlays (`gates_patch:` / `inherit:`), e.g. `hotfix` (`goal.build -> goal.review -> goal.deliver -> run_tests -> handoff`, skipping `blueprint_synthesis` & `integration_review`) | `acdd start --goal "..." --workflow hotfix --scope <path>...` |
@@ -215,7 +215,7 @@ For read-only, sub-25ms post-edit advisories (signature/caller impact, local dup
 }
 ```
 
-Workflows that opt into `code.edit_pulse` in gate `context:` also surface uncommitted edit-pulse advisories and `specs.memories` owner overlaps during `acdd context` / `acdd_claim`.
+Workflows that opt into `lint.edit_pulse` in gate `context:` also surface uncommitted edit-pulse advisories and `specs.memories` owner overlaps during `acdd context` / `acdd_claim`.
 
 ## Blackboard
 
