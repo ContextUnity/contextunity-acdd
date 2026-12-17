@@ -116,8 +116,9 @@ Federate sibling repositories into the same code and documentation graph:
 
 Changing workflow, state, or output formatting settings does **not** trigger a cold rebuild of `.acdd/code-map.sqlite`:
 
-- **Rebuilds the code index**: `roots`, `docs`, `ignore`, `sensitive`, `limits`, `linked_workspaces`, `owners`, `aliases`, `lint_dirs` (and `.acdd/lint/*.yaml` contents), and `adapter_version`.
-- **Never rebuilds the code index**: `specs` (and its `workflow`, `prefixes`, `digits`, `roadmap`), `specs_dirs`, `workflows_dirs`, `roadmap`, `state_db`, `retain_traces`, `modules`, `preset`, `response`, and `debug`.
+- **Rebuilds the code index**: `roots`, `docs`, `ignore`, `sensitive`, `limits`, `linked_workspaces`, `owners`, `aliases`, `lint_dirs`, the **zone definitions** in `.acdd/lint/*.yaml`, and `adapter_version`. Only zones enter the index identity, because they shape indexed facts.
+- **Never rebuilds the code index**: lint `rules`, `settings:`, and `.acdd/lint/allow.yaml` entries (hosts resolve them live from the files and pass the resolved lint configuration to every lint, governance, and file-domain entry point; the code map never persists or reads them, and a caller that supplies none gets governance-free output). They still invalidate the lint gate proof through the live lint digest. Also never rebuilding: `specs` (and its `workflow`, `prefixes`, `digits`, `roadmap`), `specs_dirs`, `workflows_dirs`, `roadmap`, `state_db`, `retain_traces`, `modules`, `preset`, `response`, and `debug`.
+- A code map written before this identity change carries the full lint configuration in its identity and is rebuilt once on open; it is not migrated. The checkout adapter reader (`load_checkout_adapter`, used by roadmap and dependency resolution) drops the removed top-level `architecture:` and `profiles_dirs:` keys instead of failing on them, and never loads `.acdd/lint`.
 
 ### Architectural zones, rules, and built-in rule settings (`lint_dirs:` & `.acdd/lint/*.yaml`)
 

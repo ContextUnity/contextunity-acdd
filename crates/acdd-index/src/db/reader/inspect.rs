@@ -7,6 +7,7 @@ use super::sql::rows;
 use super::types::{ExplainDirection, ExplainOptions};
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
+use acdd_core::lint::ArchitectureConfig;
 use acdd_core::path_policy::{glob_matches, WorkspacePathPolicy};
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{Context, Result};
@@ -387,11 +388,12 @@ pub struct PreloadedGovernance {
 /// Loads validated architecture rules and precomputes governance summaries for `paths` once.
 pub fn preload_governance(
     conn: &Connection,
+    lint: Option<&ArchitectureConfig>,
     paths: &[String],
     protected_paths: &[String],
     include_summaries: bool,
 ) -> Result<PreloadedGovernance> {
-    let arch_rules = load_validated_architecture_and_rules(conn)?;
+    let arch_rules = load_validated_architecture_and_rules(conn, lint)?;
     let norm_paths: Vec<String> = paths
         .iter()
         .filter_map(|p| acdd_core::path_policy::normalize_rel_path(p))

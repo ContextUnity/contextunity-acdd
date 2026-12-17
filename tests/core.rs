@@ -64,6 +64,11 @@ impl<'a> LintQuery<'a> {
         self,
         diff: Option<&acdd_index::db::lint::LintDiffContext>,
     ) -> anyhow::Result<serde_json::Value> {
+        // Like the hosts, resolve the live lint configuration from the workspace unless the test supplies one.
+        let live = match (self.architecture, self.workspace_root) {
+            (None, Some(root)) => Some(acdd_core::config::load_adapter(root, None)?.architecture),
+            _ => None,
+        };
         acdd_index::db::lint::run_lint_with_diff(
             self.conn,
             &acdd_index::db::lint::LintRequest {
@@ -72,7 +77,7 @@ impl<'a> LintQuery<'a> {
                 categories: self.categories,
                 rule_ids: self.rule_ids,
                 minimum_severity: self.minimum_severity,
-                architecture: self.architecture,
+                architecture: self.architecture.or(live.as_ref()),
                 workspace_root: self.workspace_root,
                 page: self.page,
             },

@@ -344,7 +344,7 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                 let default_detail =
                     (p.page.limit.unwrap_or(policy.page_size) > 10).then_some(Detail::Compact);
                 let page = p.page.resolve(policy, default_detail)?;
-                execute_acdd_search_read(&server.root, c, &p, &page, code_ok, docs_ok, format)
+                execute_acdd_search_read(&server.root, c, &p, &page, adapter, format)
             })
         },
     )
@@ -356,11 +356,13 @@ fn execute_acdd_search_read(
     c: &acdd_index::db::CodeMapReader,
     p: &SearchSymbols,
     page: &acdd_core::response::QueryOptions,
-    code_ok: bool,
-    docs_ok: bool,
+    adapter: &acdd_index::scanner::Adapter,
     format: OutputFormat,
 ) -> anyhow::Result<Value> {
     let pattern = p.pattern()?;
+    let code_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
+    let docs_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
+    let lint = &adapter.architecture;
     let path = p.path()?;
     let scope = p.resolve_scope()?;
     let doc_sections = || -> anyhow::Result<Value> {
@@ -387,10 +389,13 @@ fn execute_acdd_search_read(
         c.search_federated(
             root,
             pattern,
-            scope,
             &search_opts,
-            p.include_preview,
-            p.include_pulse.unwrap_or(true),
+            &symbols::FederatedSearch {
+                scope,
+                include_preview: p.include_preview,
+                include_pulse: p.include_pulse.unwrap_or(true),
+                lint: Some(lint),
+            },
         )
     };
     let mut res = if scope == symbols::SearchScope::Docs
@@ -635,6 +640,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
                         effective_selector,
                         path,
                         &traversal::GraphQueryOptions {
+                            lint: Some(&adapter.architecture),
                             depth: p.depth,
                             direction: traversal::ImpactDirection::parse_optional(
                                 p.direction.as_deref(),

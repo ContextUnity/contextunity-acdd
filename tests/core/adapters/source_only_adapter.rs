@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 fn inventory(server: &Server) -> Value {
     let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
     let opts = GraphQueryOptions {
+        lint: None,
         depth: 1,
         direction: ImpactDirection::Inbound,
         coverage: CoverageOptions::default(),

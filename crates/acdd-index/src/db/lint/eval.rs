@@ -123,11 +123,7 @@ struct EvalCx<'a> {
 /// resolved settings, and only for enabled rules), with or without a code map.
 pub fn eval_rules(request: &RuleEvalRequest<'_>) -> Result<Value> {
     let conn_opt = request.reader.map(|r| r.conn());
-    let arch_owned = match (conn_opt, request.architecture) {
-        (Some(conn), explicit) => rules::resolve_architecture(conn, explicit)?.into_owned(),
-        (None, Some(explicit)) => explicit.clone(),
-        (None, None) => ArchitectureConfig::default(),
-    };
+    let arch_owned = rules::resolve_architecture(request.architecture).into_owned();
     let loaded = match conn_opt {
         Some(conn) => rules::load_all_rules(conn, &arch_owned)?.rules,
         None => rules::enabled_config_rules(&arch_owned),

@@ -19,6 +19,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         &conn,
         &reader::OverviewOptions {
             aspects: None,
+            lint: None,
             page: &options(1),
         },
     )
@@ -28,6 +29,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         &conn,
         &reader::OverviewOptions {
             aspects: Some(&empty_aspects),
+            lint: None,
             page: &options(1),
         },
     )
@@ -60,6 +62,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             &conn,
             &reader::OverviewOptions {
                 aspects: None,
+                lint: None,
                 page: &page_options,
             },
         )
@@ -207,6 +210,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             &recorded,
             &reader::OverviewOptions {
                 aspects: None,
+                lint: None,
                 page: &options(100),
             },
         )
@@ -221,6 +225,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 &recorded,
                 &reader::OverviewOptions {
                     aspects: None,
+                    lint: None,
                     page: &page_options,
                 },
             )
@@ -299,6 +304,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             &recorded,
             &reader::OverviewOptions {
                 aspects: None,
+                lint: None,
                 page: &second_scope_page,
             },
         )
@@ -313,6 +319,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         &empty_conn,
         &reader::OverviewOptions {
             aspects: None,
+            lint: None,
             page: &options(1),
         },
     )
@@ -344,6 +351,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             &conn,
             &reader::OverviewOptions {
                 aspects: Some(&requested_aspects),
+                lint: None,
                 page: &options(100),
             },
         )
@@ -476,6 +484,7 @@ fn overview_splits_prod_and_tests_resolution_health() {
             &ws.open(),
             &reader::OverviewOptions {
                 aspects: None,
+                lint: None,
                 page: &options(100),
             },
         )
@@ -567,6 +576,7 @@ fn analyze_read(
             root: None,
             base: None,
             policy: None,
+            lint: None,
         },
     )
 }

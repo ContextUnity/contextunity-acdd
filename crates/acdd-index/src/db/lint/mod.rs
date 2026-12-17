@@ -33,7 +33,8 @@ pub use catalog::rules::{
     collect_unmatched_rule_selector_warnings, enforced_invariant_ids, rule_catalog,
 };
 pub(crate) use catalog::rules::{
-    load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
+    load_validated_architecture_and_rules, resolve_architecture, selector_matches_file,
+    ValidatedArchitectureRules,
 };
 pub use docs_catalog::collect_doc_catalog_errors;
 pub(crate) use docs_lint::document_diagnostics_paged;
@@ -74,7 +75,7 @@ pub fn run_lint_with_diff(
     let scope = LintScope::from_request(conn, request.target, request.paths)?;
     let categories = resolve_categories(request.categories);
     let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
-    let arch_cfg = catalog::rules::resolve_architecture(conn, request.architecture)?;
+    let arch_cfg = catalog::rules::resolve_architecture(request.architecture);
     let mut index = LintIndexData::load_base(conn, scope)?;
 
     let mut violations: Vec<LintViolation> = Vec::new();

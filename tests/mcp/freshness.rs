@@ -16,6 +16,7 @@ fn snapshot(server: &Server) -> anyhow::Result<Value> {
         None,
     )?;
     let opts = acdd_index::db::traversal::GraphQueryOptions {
+        lint: None,
         depth: 1,
         direction: acdd_index::db::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),

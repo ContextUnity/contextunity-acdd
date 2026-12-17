@@ -19,7 +19,9 @@ pub(crate) use test_discovery::{
     batch_verified_covering_tests_for_paths, verified_calls_covered_cte,
 };
 pub use test_discovery::{tests_paged_with_path, verified_calls_covered_hashes};
-pub use types::{InspectOptions, SearchOptions, SearchScope, SymbolExplainOptions};
+pub use types::{
+    FederatedSearch, InspectOptions, SearchOptions, SearchScope, SymbolExplainOptions,
+};
 
 #[cfg(test)]
 mod tests {

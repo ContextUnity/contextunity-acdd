@@ -112,7 +112,7 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
         for needle in fix_needles {
             assert!(fix.contains(needle), "{path} fix missing '{needle}': {fix}");
         }
-        // Analyze resolves the same stored limit, so both surfaces classify identically.
+        // Analyze resolves the same configured limit, so both surfaces classify identically.
         let analyzed = analyze_with_mode(
             &conn,
             &AnalyzeRequest {
@@ -124,6 +124,7 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
                 root: None,
                 base: None,
                 policy: None,
+                lint: Some(&adapter.architecture),
             },
         )
         .unwrap();

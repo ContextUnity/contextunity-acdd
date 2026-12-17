@@ -476,6 +476,7 @@ pub(crate) fn dispatch_analyze(
     );
     if input.mode.is_none() && parses_as_sql(reader, input.target) {
         let options = GraphQueryOptions {
+            lint: None,
             depth: 2,
             direction: ImpactDirection::Inbound,
             coverage: Default::default(),
@@ -500,6 +501,7 @@ pub(crate) fn dispatch_analyze(
         root: Some(root),
         base: input.base,
         policy: policy.as_ref(),
+        lint: Some(&adapter.architecture),
     })?;
     Ok((QueryMode::Named, summary))
 }

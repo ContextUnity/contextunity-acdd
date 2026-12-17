@@ -143,10 +143,13 @@ pub fn search_results_with_navigation(
         conn,
         root,
         pattern,
-        crate::db::symbols::SearchScope::Code,
         options,
-        include_preview,
-        include_pulse,
+        &crate::db::symbols::FederatedSearch {
+            scope: crate::db::symbols::SearchScope::Code,
+            include_preview,
+            include_pulse,
+            lint: None,
+        },
     )
 }
 

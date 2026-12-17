@@ -379,6 +379,7 @@ pub(super) fn analyze_file_domains(
     target: &str,
     options: &QueryOptions,
     budget: &QueryBudget<'_>,
+    lint: Option<&ArchitectureConfig>,
 ) -> Result<Value> {
     budget.check()?;
     let generation = paging::generation(conn, options)?;
@@ -394,7 +395,7 @@ pub(super) fn analyze_file_domains(
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let arch = crate::db::lint::load_validated_architecture_and_rules(conn)?.arch;
+    let arch = crate::db::lint::resolve_architecture(lint);
     let reports = classify_files(conn, &paths, &arch, budget)?;
     let exact_file = paths.len() == 1 && paths[0] == scope;
     let count = |c| reports.values().filter(|r| r.classification == c).count();

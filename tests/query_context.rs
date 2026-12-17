@@ -143,6 +143,7 @@ pub(crate) fn query_op(
         selector,
         path,
         &traversal::GraphQueryOptions {
+            lint: None,
             depth,
             direction,
             coverage: CoverageOptions::default(),

@@ -313,8 +313,9 @@ fn adapter_index_identity(
             insert_if_some(&mut map, "file_roles", Some(&raw.file_roles))?;
         }
     }
-    if !architecture.is_empty() {
-        insert_if_some(&mut map, "architecture", Some(architecture))?;
+    // Only zone definitions shape indexed facts; rules, settings, and allow entries are read live.
+    if !architecture.zones.is_empty() {
+        insert_if_some(&mut map, "zones", Some(&architecture.zones))?;
     }
     Ok((!map.is_empty()).then_some(Value::Object(map)))
 }

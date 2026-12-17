@@ -23,6 +23,7 @@ fn known_external_alias_is_external_without_claiming_a_callable_target() {
             &conn,
             &reader::OverviewOptions {
                 aspects: None,
+                lint: None,
                 page: &page,
             },
         )
@@ -33,6 +34,7 @@ fn known_external_alias_is_external_without_claiming_a_callable_target() {
             None,
             None,
             &traversal::GraphQueryOptions {
+                lint: None,
                 depth: 1,
                 direction: traversal::ImpactDirection::Inbound,
                 coverage: CoverageOptions::default(),

@@ -26,6 +26,7 @@ fn analyze_git(
             root: Some(root),
             base,
             policy,
+            lint: None,
         },
     )
 }
@@ -736,6 +737,7 @@ fn analyze_modes_render_compact_markdown_snapshots_across_all_modes() {
                 root: None,
                 base: None,
                 policy: None,
+                lint: None,
             },
         )
         .unwrap();
@@ -846,6 +848,7 @@ fn analyze_file_domains_contract_matrix() {
                 root: None,
                 base: None,
                 policy: None,
+                lint: None,
             },
         )
     };

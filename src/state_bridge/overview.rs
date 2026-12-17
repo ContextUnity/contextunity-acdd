@@ -25,12 +25,17 @@ pub(crate) fn overview(
     path: Option<&str>,
     page: &QueryOptions,
 ) -> Result<Value> {
+    let lint = adapter.map(|a| &a.architecture);
     if let Some(scoped) = path {
-        let mut result = reader.overview_for_path(scoped, page)?;
+        let mut result = reader.overview_for_path(scoped, page, lint)?;
         result["workspace_root"] = json!(root.display().to_string());
         return Ok(result);
     }
-    let mut result = reader.overview_with_options(&OverviewOptions { aspects, page })?;
+    let mut result = reader.overview_with_options(&OverviewOptions {
+        aspects,
+        lint,
+        page,
+    })?;
     if !includes_discovery(aspects) {
         return Ok(result);
     }

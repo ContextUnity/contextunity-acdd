@@ -542,6 +542,7 @@ fn dispatch_query(
             Some(sql.as_str()),
             None,
             &traversal::GraphQueryOptions {
+                lint: None,
                 depth: 2,
                 direction: traversal::ImpactDirection::Inbound,
                 coverage: CoverageOptions::default(),
@@ -582,6 +583,7 @@ fn dispatch_query(
                     effective_selector,
                     path.as_deref(),
                     &traversal::GraphQueryOptions {
+                        lint: Some(&ctx.adapter.architecture),
                         depth,
                         direction: traversal::ImpactDirection::Inbound,
                         coverage: CoverageOptions::default(),
@@ -662,6 +664,19 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
         exact,
         page: &page,
     };
+    let federated = |scope| {
+        reader.search_federated(
+            ctx.root,
+            &pattern,
+            &search_opts,
+            &symbols::FederatedSearch {
+                scope,
+                include_preview,
+                include_pulse: true,
+                lint: Some(&ctx.adapter.architecture),
+            },
+        )
+    };
 
     let mut result = if scope == symbols::SearchScope::Docs
         || (scope == symbols::SearchScope::All && !code_ok && docs_ok)
@@ -678,23 +693,9 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
         && code_ok
         && (!docs_ok || doc_type.is_some() || include_excerpt)
     {
-        let mut combined = reader.search_federated(
-            ctx.root,
-            &pattern,
-            symbols::SearchScope::Code,
-            &search_opts,
-            include_preview,
-            true,
-        )?;
+        let mut combined = federated(symbols::SearchScope::Code)?;
         for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
-            let sub = reader.search_federated(
-                ctx.root,
-                &pattern,
-                extra,
-                &search_opts,
-                include_preview,
-                true,
-            )?;
+            let sub = federated(extra)?;
             let key = extra.as_str();
             if let Some(bucket) = sub.get(key).cloned() {
                 combined[key] = bucket;
@@ -709,14 +710,7 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
         combined["scope"] = json!("all");
         combined
     } else {
-        reader.search_federated(
-            ctx.root,
-            &pattern,
-            scope,
-            &search_opts,
-            include_preview,
-            true,
-        )?
+        federated(scope)?
     };
 
     if ctx.output_format == OutputFormat::Markdown {

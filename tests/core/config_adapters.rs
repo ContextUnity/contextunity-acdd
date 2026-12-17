@@ -132,6 +132,17 @@ roots: [.]
     std::fs::write(dir.join(ACDD_CONFIG_FILE), base_yaml).unwrap();
     let with_lint = load_adapter(&dir, None).unwrap();
     assert_ne!(with_lint.digest, base.digest);
+    // Lint rules, settings, and allow entries are read live: only zone definitions enter the identity.
+    let rules_path = dir.join(".acdd/lint/rules.yaml");
+    for (yaml, same_identity) in [
+        ("zones:\n  core: [\"crates/acdd-core/src/**\"]\nrules:\n  - id: r2\n    kind: doc_integrity\n", true),
+        ("zones:\n  core: [\"crates/acdd-core/src/**\"]\nsettings:\n  cycles.scc:\n    enabled: false\nrules: []\n", true),
+        ("zones:\n  core: [\"crates/acdd-index/src/**\"]\nrules:\n  - id: r1\n    kind: doc_integrity\n", false),
+    ] {
+        std::fs::write(&rules_path, yaml).unwrap();
+        let digest = load_adapter(&dir, None).unwrap().digest;
+        assert_eq!(digest == with_lint.digest, same_identity, "{yaml}");
+    }
     std::fs::remove_dir_all(dir.join(".acdd/lint")).unwrap();
 
     // Overlapping specs paths by components must fail; sibling prefix names pass.
@@ -574,4 +585,56 @@ fn linked_workspace_lint_defaults_false_and_respects_true() {
     assert!(!resolved[0].lint);
     assert_eq!(resolved[1].name, "opt_in");
     assert!(resolved[1].lint);
+}
+
+#[test]
+fn lint_only_edit_is_incremental_and_read_live_while_zone_edit_rebuilds_once() {
+    use acdd_core::response::{QueryOptions, ResponsePolicy};
+    use acdd_index::db::reader::overview_for_path;
+    let ws = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src]\n"),
+        ("src/lib.rs", "pub fn lib_fn() {}\n"),
+        (
+            "src/arch.md",
+            "---\ndoc_type: architecture\n---\n# Arch\n\n```acdd-rule\nid: DOC-RULE\nkind: forbid_dependency\nfrom: { zones: [core] }\nto: { paths: [\"src/io/**\"] }\n```\n",
+        ),
+    ]);
+    let lint = |zone: &str, rule: &str| {
+        let yaml = format!(
+            "zones:\n  core: [\"{zone}\"]\nrules:\n  - id: {rule}\n    severity: warn\n    kind: forbid_dependency\n    from:\n      zones: [core]\n    to:\n      paths: [\"src/io/**\"]\n    message: m\n"
+        );
+        ws.write(".acdd/lint/rules.yaml", &yaml);
+        load_adapter(ws.root(), None).unwrap()
+    };
+    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
+    let governance = |config: Option<&ArchitectureConfig>| {
+        overview_for_path(&ws.open(), "src", &page, config).unwrap()
+    };
+    let rules = |overview: &serde_json::Value| overview["active_rules"].to_string();
+    let incremental = |delta: serde_json::Value| delta.get("changed_files").is_some();
+
+    let first = lint("src/**", "RULE-ONE");
+    ws.build();
+    let second = lint("src/**", "RULE-TWO");
+    assert_eq!(second.digest, first.digest);
+    assert!(incremental(ws.delta(&["src/lib.rs"])));
+    // The caller's live configuration drives governance; a caller without one gets none.
+    let live = governance(Some(&second.architecture));
+    assert!(rules(&live).contains("RULE-TWO") && !rules(&live).contains("RULE-ONE"));
+    assert!(
+        rules(&live).contains("DOC-RULE"),
+        "doc rules merge for configured callers"
+    );
+    assert_eq!(live["lint_zones"], json!(["core"]));
+    let bare = governance(None);
+    assert_eq!(bare["lint_zones"], json!([]));
+    assert_eq!(bare["active_rules"], json!([]));
+
+    let zoned = lint("src/lib.rs", "RULE-TWO");
+    assert_ne!(zoned.digest, second.digest);
+    assert!(
+        !incremental(ws.delta(&["src/lib.rs"])),
+        "zone edit must rebuild"
+    );
+    assert!(incremental(ws.delta(&["src/lib.rs"])));
 }

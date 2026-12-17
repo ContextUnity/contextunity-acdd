@@ -1,5 +1,4 @@
 use super::fixtures::builtin_rule;
-use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{IndexedNode, LintViolation, RuleSource};
 use crate::db::reader::selectors::SymbolSelector;
 use crate::db::schema::not_archived_sql;
@@ -9,7 +8,7 @@ use acdd_core::lint::{
     external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId,
     BuiltinRuleKind, EffectiveSetting, LintCategory, LintSeverity, RuleDecl, ZoneSelector,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -38,32 +37,28 @@ pub(crate) struct ValidatedArchitectureRules {
 }
 
 /// Loads the canonical validated architecture configuration and active rules (config + valid non-archived doc rules).
+/// Absent lint configuration yields governance-free output: no indexed doc rules, no embedded rules.
 pub(crate) fn load_validated_architecture_and_rules(
     conn: &Connection,
+    lint: Option<&ArchitectureConfig>,
 ) -> Result<ValidatedArchitectureRules> {
-    let arch = resolve_architecture(conn, None)?.into_owned();
+    let arch = resolve_architecture(lint).into_owned();
+    if lint.is_none() {
+        return Ok(ValidatedArchitectureRules {
+            arch,
+            rules: Vec::new(),
+        });
+    }
     let loaded = load_all_rules(conn, &arch)?;
     let rules = loaded.rules.into_iter().map(|r| r.spec).collect();
     Ok(ValidatedArchitectureRules { arch, rules })
 }
 
-pub(in crate::db::lint) fn resolve_architecture<'a>(
-    conn: &Connection,
-    explicit: Option<&'a ArchitectureConfig>,
-) -> Result<Cow<'a, ArchitectureConfig>> {
-    if let Some(cfg) = explicit {
-        return Ok(Cow::Borrowed(cfg));
-    }
-    if let Some(raw) = read_metadata_optional(conn, MetadataKey::Adapter)? {
-        let value: Value = serde_json::from_str(&raw).context("invalid persisted adapter JSON")?;
-        if let Some(arch_val) = value.get("architecture").filter(|v| !v.is_null()) {
-            let cfg: ArchitectureConfig = serde_json::from_value(arch_val.clone())
-                .context("invalid persisted adapter architecture")?;
-            cfg.validate()?;
-            return Ok(Cow::Owned(cfg));
-        }
-    }
-    Ok(Cow::Owned(ArchitectureConfig::default()))
+/// Caller-supplied lint configuration; absent means the empty configuration, never persisted rules.
+pub(crate) fn resolve_architecture(
+    lint: Option<&ArchitectureConfig>,
+) -> Cow<'_, ArchitectureConfig> {
+    lint.map_or_else(|| Cow::Owned(ArchitectureConfig::default()), Cow::Borrowed)
 }
 
 pub(in crate::db::lint) fn load_indexed_doc_rules(
@@ -392,16 +387,14 @@ fn unmatched_selectors(
 }
 
 /// Returns the invariant IDs enforced by the rule set live lint evaluates: the caller's lint-config
-/// `config_rules` with the indexed architecture's zones and settings, indexed `acdd-rule` blocks, and
+/// whole resolved lint configuration (rules, zones, settings), indexed `acdd-rule` blocks, and
 /// embedded rules (disabled rules excluded), plus explicit built-in `settings:` invariants.
 pub fn enforced_invariant_ids(
     conn: &Connection,
-    config_rules: &[ArchRuleSpec],
+    lint: &ArchitectureConfig,
 ) -> Result<BTreeSet<String>> {
-    let mut arch = resolve_architecture(conn, None)?.into_owned();
-    arch.rules = config_rules.to_vec();
-    let loaded = load_all_rules(conn, &arch)?;
-    Ok(enforced_set_from_rules(&arch, &loaded.rules))
+    let loaded = load_all_rules(conn, lint)?;
+    Ok(enforced_set_from_rules(lint, &loaded.rules))
 }
 
 /// Invariants enforced by loaded (enabled) rules plus explicit built-in `settings:` invariants:
@@ -752,11 +745,7 @@ pub fn rule_catalog(
     minimum_severity: Option<LintSeverity>,
 ) -> Result<RuleCatalog> {
     let conn = reader.map(|r| r.conn());
-    let resolved_arch: Cow<'_, ArchitectureConfig> = match (conn, explicit_arch) {
-        (_, Some(cfg)) => Cow::Borrowed(cfg),
-        (Some(c), None) => resolve_architecture(c, None)?,
-        (None, None) => Cow::Owned(ArchitectureConfig::default()),
-    };
+    let resolved_arch = resolve_architecture(explicit_arch);
     let catalog = match conn {
         Some(c) => {
             let loaded = load_all_rules(c, resolved_arch.as_ref())?;

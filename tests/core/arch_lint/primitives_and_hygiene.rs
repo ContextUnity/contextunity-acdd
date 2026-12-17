@@ -400,8 +400,10 @@ doc_type: architecture
 }
 
 fn default_lint(conn: &rusqlite::Connection, ws: &Workspace) -> Value {
-    // Fallback to persisted MetadataKey::Adapter when architecture: None
+    // The caller supplies the live lint configuration; nothing is read from persisted metadata.
+    let adapter = load_adapter(ws.root(), None).unwrap();
     let full_default = crate::LintQuery::new(conn, Some(ws.root()), &page(100, 0, None))
+        .arch(&adapter.architecture)
         .run()
         .unwrap();
     assert_eq!(
@@ -627,7 +629,7 @@ fn enforced_invariant_ids_include_config_and_doc_rules_and_skip_disabled() {
     let adapter = load_adapter(ws.root(), None).unwrap();
 
     // 3. enforced_invariant_ids returns both config and doc rule invariants
-    let enforced = enforced_invariant_ids(&conn, &adapter.architecture.rules).unwrap();
+    let enforced = enforced_invariant_ids(&conn, &adapter.architecture).unwrap();
     for expected in [
         "INV-ALLOW-APP",
         "INV-CORE-LEAF",
@@ -864,6 +866,7 @@ fn dead_helper() -> i32 {
         None,
         None,
         &GraphQueryOptions {
+            lint: None,
             depth: 1,
             direction: ImpactDirection::Inbound,
             coverage: Default::default(),
@@ -1170,7 +1173,7 @@ doc_type: architecture
     );
 
     let adapter = load_adapter(ws.root(), None).unwrap();
-    let enforced = enforced_invariant_ids(&conn, &adapter.architecture.rules).unwrap();
+    let enforced = enforced_invariant_ids(&conn, &adapter.architecture).unwrap();
     assert!(
         enforced.contains("INV-BOUNDED-STRUCTURAL-COMPLEXITY"),
         "enforced_invariant_ids must include architecture.complexity.invariant: {enforced:?}"

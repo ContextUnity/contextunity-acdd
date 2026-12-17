@@ -335,6 +335,7 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
                 Some("target"),
                 None,
                 &traversal::GraphQueryOptions {
+                    lint: None,
                     depth: 1,
                     direction: traversal::ImpactDirection::Inbound,
                     coverage: CoverageOptions {

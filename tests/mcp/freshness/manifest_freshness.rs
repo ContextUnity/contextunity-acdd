@@ -123,6 +123,7 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
     )
     .unwrap();
     let opts = acdd_index::db::traversal::GraphQueryOptions {
+        lint: None,
         depth: 1,
         direction: acdd_index::db::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),

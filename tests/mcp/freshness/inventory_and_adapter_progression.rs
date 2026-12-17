@@ -92,6 +92,7 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
     )
     .unwrap();
     let opts = acdd_index::db::traversal::GraphQueryOptions {
+        lint: None,
         depth: 1,
         direction: acdd_index::db::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),
