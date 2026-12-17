@@ -3,6 +3,7 @@
 use super::closed_enums::{LintCategory, LintSeverity};
 use super::rule_examples::RuleExamples;
 use crate::errors::{AcddError, ErrorCode};
+use crate::subsystems::SUBSYSTEMS;
 use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -285,16 +286,6 @@ const REMOVED_KEYS: &[(&str, &str)] = &[
     ("unused_public_api", "set 'enabled: true' on dead_tails.unused_public_api under 'settings:'"),
 ];
 
-/// Documentation context lenses and workflow check ids that share the `docs.` rule namespace.
-const NON_RULE_KEYS: &[&str] = &[
-    "docs.adrs",
-    "docs.instructions",
-    "docs.invariants",
-    "docs.links",
-    "docs.specs",
-    "docs.workspace_config",
-];
-
 impl RuleDecl {
     /// Return the declaration of built-in rule `id`.
     pub fn find(id: &str) -> Option<&'static Self> {
@@ -324,7 +315,15 @@ impl RuleDecl {
 
     /// Return `true` for a non-rule key sharing a rule namespace (context lenses and check ids such as `docs.links`).
     pub fn is_non_rule_key(token: &str) -> bool {
-        NON_RULE_KEYS.contains(&token)
+        let Some((subsystem, key)) = token.split_once('.') else {
+            return false;
+        };
+        SUBSYSTEMS.iter().any(|decl| {
+            decl.name == subsystem
+                && (decl.checks.iter().any(|check| check.name == key)
+                    || decl.lenses.contains(&key)
+                    || decl.retired_keys.contains(&key))
+        })
     }
 }
 
@@ -801,8 +800,15 @@ mod tests {
             }
         }
         assert!(RuleDecl::namespaces().all(|ns| ns.ends_with('.')));
-        assert!(NON_RULE_KEYS
-            .iter()
-            .all(|key| RuleDecl::find(key).is_none()));
+        assert!(SUBSYSTEMS.iter().all(|decl| {
+            let checks = decl.checks.iter().map(|check| check.name);
+            checks
+                .chain(decl.lenses.iter().copied())
+                .chain(decl.retired_keys.iter().copied())
+                .all(|key| {
+                    let token = format!("{}.{key}", decl.name);
+                    RuleDecl::is_non_rule_key(&token) && RuleDecl::find(&token).is_none()
+                })
+        }));
     }
 }

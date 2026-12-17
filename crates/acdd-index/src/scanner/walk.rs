@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use super::traverse::{skips_entry, workspace_walk, WalkOptions};
 use acdd_core::config::Adapter;
 use acdd_core::fs::checked_child;
+use acdd_core::subsystems::SubsystemId;
 
 pub(super) fn error(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
@@ -196,9 +197,10 @@ where
         rel_prefix: &str,
         configuration_paths: Option<&BTreeSet<PathBuf>>,
     ) -> std::io::Result<()> {
+        let resolved = self.adapter.modules.resolve();
         let enabled = (
-            self.adapter.modules.is_enabled("code"),
-            self.adapter.modules.is_enabled("docs"),
+            resolved.contains(SubsystemId::Code),
+            resolved.contains(SubsystemId::Docs),
         );
         for source_root in roots {
             if !source_root.exists() {
@@ -246,8 +248,9 @@ pub(super) fn walk_candidate_paths(
     include_sources: bool,
     visit: impl FnMut(PathBuf, String) -> std::io::Result<()>,
 ) -> std::io::Result<Vec<PathBuf>> {
-    let code_enabled = adapter.modules.is_enabled("code");
-    let docs_enabled = adapter.modules.is_enabled("docs");
+    let resolved = adapter.modules.resolve();
+    let code_enabled = resolved.contains(SubsystemId::Code);
+    let docs_enabled = resolved.contains(SubsystemId::Docs);
     if !code_enabled && !docs_enabled {
         return Ok(Vec::new());
     }

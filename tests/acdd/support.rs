@@ -72,14 +72,17 @@ impl TestProvider {
                     CheckCapability {
                         name: "seam".to_owned(),
                         input_schema: SchemaDef::object(),
+                        observes_changed_paths: false,
                     },
                     CheckCapability {
                         name: "signature_scope".to_owned(),
                         input_schema: SchemaDef::object(),
+                        observes_changed_paths: false,
                     },
                     CheckCapability {
                         name: "lint".to_owned(),
                         input_schema: acdd_core::lint::lint_check_input_schema(),
+                        observes_changed_paths: true,
                     },
                 ],
                 context: vec![
@@ -110,10 +113,12 @@ impl TestProvider {
                     CheckCapability {
                         name: "links".to_owned(),
                         input_schema: SchemaDef::object(),
+                        observes_changed_paths: false,
                     },
                     CheckCapability {
                         name: "specs".to_owned(),
                         input_schema: SchemaDef::object(),
+                        observes_changed_paths: false,
                     },
                 ],
                 context: vec![
@@ -148,6 +153,7 @@ impl TestProvider {
                 checks: vec![CheckCapability {
                     name: "health".to_owned(),
                     input_schema: SchemaDef::object(),
+                    observes_changed_paths: false,
                 }],
                 context: vec![ContextCapability::simple("endpoints")],
                 supports_collection_context: false,

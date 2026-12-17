@@ -30,6 +30,9 @@ pub struct CheckCapability {
     pub name: String,
     /// Schema validating optional check parameters.
     pub input_schema: SchemaDef,
+    /// Whether the check result depends on changed paths, so submit freshness must observe them.
+    #[serde(default)]
+    pub observes_changed_paths: bool,
 }
 
 /// Parsed canonical `context:` reference (`paths.<name>`, `specs.<name>`, or `<domain>.<name>`).

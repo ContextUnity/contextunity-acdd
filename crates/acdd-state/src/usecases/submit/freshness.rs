@@ -4,6 +4,7 @@ use crate::git_ops::commit::find_claim_commit_in_range;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 
 pub(crate) fn save_none_verify_paths(
+    provider: &acdd_core::ports::CompositeDomainProvider,
     snapshot: &crate::types::RunGraphSnapshot,
     node: &crate::types::GateNodeRecord,
     gate: &crate::machine::MachineGateDef,
@@ -12,7 +13,7 @@ pub(crate) fn save_none_verify_paths(
     policy: &acdd_core::path_policy::WorkspacePathPolicy,
 ) -> Result<(Vec<String>, Vec<String>), AcddError> {
     let has_call = gate.call.is_some();
-    let has_lint = gate.checks.iter().any(|c| c.qualified_name == "code.lint");
+    let observes_paths = gate_observes_changed_paths(provider, gate);
     let check_scope = node.kind == crate::types::NodeKind::Gate
         && node.task_ref.is_some()
         && !admitted_scope.is_empty()
@@ -20,7 +21,7 @@ pub(crate) fn save_none_verify_paths(
         && gate.need.is_empty()
         && crate::machine::scope::effective_scope_mode(snapshot, node)
             == crate::machine::scope::ScopeMode::Lazy;
-    let changed = if has_call || has_lint || check_scope {
+    let changed = if has_call || observes_paths || check_scope {
         save_none_changed_paths(target_worktree, node, policy)?
     } else {
         Vec::new()
@@ -30,8 +31,18 @@ pub(crate) fn save_none_verify_paths(
     } else {
         Vec::new()
     };
-    let lint = if has_lint { changed } else { Vec::new() };
+    let lint = if observes_paths { changed } else { Vec::new() };
     Ok((pre, lint))
+}
+
+/// Whether any gate check declares changed-path observation (unresolved checks do not).
+fn gate_observes_changed_paths(
+    provider: &acdd_core::ports::CompositeDomainProvider,
+    gate: &crate::machine::MachineGateDef,
+) -> bool {
+    gate.checks
+        .iter()
+        .any(|c| provider.check_observes_changed_paths(&c.qualified_name))
 }
 
 pub(crate) fn save_none_changed_paths(
@@ -332,7 +343,12 @@ pub(super) fn observe_existing_trace_freshness(
             .as_ref()
             .is_some_and(|t| t.as_str().chars().all(|c| c == '0'))
     {
-        Vec::new()
+        // Mirror verify: observing checks re-read the same save-none changed paths.
+        if gate_observes_changed_paths(provider, machine_gate) {
+            save_none_changed_paths(target_worktree, node, policy)?
+        } else {
+            Vec::new()
+        }
     } else {
         diff_scope_changed_paths(
             target_worktree,

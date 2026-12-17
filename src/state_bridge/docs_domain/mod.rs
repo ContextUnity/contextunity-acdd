@@ -503,27 +503,36 @@ impl DomainProvider for DocsDomainProvider {
     }
 
     fn capabilities(&self) -> DomainCapabilities {
+        let decl = SubsystemId::Docs.decl();
         DomainCapabilities {
             actions: Vec::new(),
-            checks: vec![
-                CheckCapability {
-                    name: "links".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-                CheckCapability {
-                    name: "specs".to_owned(),
-                    input_schema: docs_specs_input_schema(),
-                },
-            ],
-            context: vec![
-                ContextCapability {
-                    name: "invariants".to_owned(),
-                    scope_mode: ContextScopeMode::Admitted,
-                    default_paths_key: Some("docs".to_owned()),
-                    input_schema: SchemaDef::object(),
-                },
-                ContextCapability::simple("workspace_config"),
-            ],
+            checks: decl
+                .checks
+                .iter()
+                .map(|check| CheckCapability {
+                    name: check.name.to_owned(),
+                    input_schema: match check.name {
+                        "specs" => docs_specs_input_schema(),
+                        "links" => SchemaDef::object(),
+                        other => unreachable!("docs check '{other}' has no schema binding"),
+                    },
+                    observes_changed_paths: check.observes_changed_paths,
+                })
+                .collect(),
+            context: decl
+                .lenses
+                .iter()
+                .map(|&name| match name {
+                    "invariants" => ContextCapability {
+                        name: name.to_owned(),
+                        scope_mode: ContextScopeMode::Admitted,
+                        default_paths_key: Some("docs".to_owned()),
+                        input_schema: SchemaDef::object(),
+                    },
+                    "workspace_config" => ContextCapability::simple(name),
+                    other => unreachable!("docs lens '{other}' has no scope binding"),
+                })
+                .collect(),
             supports_collection_context: true,
             tools: Vec::new(),
         }

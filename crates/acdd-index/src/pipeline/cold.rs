@@ -18,6 +18,7 @@ use crate::{
     languages::dependency_registry::DependencyRegistry,
     linker, scanner,
 };
+use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{
         self, load_adapter, resolve_code_db_path, resolve_memory_budget_bytes,
@@ -38,7 +39,7 @@ use std::{
 /// Scans build candidates: code-enabled builds also collect dependency manifests, while
 /// docs-only builds stream candidates without them.
 fn scan_cold_candidates(root: &Path, adapter: &Adapter) -> Result<scanner::ColdScanResult> {
-    if adapter.modules.is_enabled("code") {
+    if adapter.modules.is_subsystem_enabled(SubsystemId::Code) {
         return Ok(scanner::collect_for_build(root, adapter)?);
     }
     let mut candidates = Vec::new();
@@ -430,7 +431,8 @@ fn build_inner_with_cache(
     let started = Instant::now();
     let root = canonical_root(root)?;
     let adapter = load_adapter(&root, adapter_path)?;
-    if !adapter.modules.is_enabled("code") && !adapter.modules.is_enabled("docs") {
+    let resolved = adapter.modules.resolve();
+    if !resolved.contains(SubsystemId::Code) && !resolved.contains(SubsystemId::Docs) {
         return Err(AcddError::new(
             ErrorCode::FeatureDisabled,
             "FEATURE_DISABLED: both 'code' and 'docs' modules are disabled",

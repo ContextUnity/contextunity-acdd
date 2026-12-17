@@ -22,31 +22,6 @@ pub use capabilities::{
     DomainCapabilities, DomainToolDef, DomainToolOutput,
 };
 
-/// Canonical list of the 17 built-in static MCP tools that plugin tools must never collide with.
-const BUILTIN_MCP_TOOLS: [&str; 17] = [
-    // 8 code tools
-    "code_map_overview",
-    "code_map_inspect",
-    "code_map_impact",
-    "code_map_analyze",
-    "code_map_explain",
-    "code_map_query",
-    "code_map_lint",
-    "ast_grep_search",
-    // 1 docs tool
-    "get_doc",
-    // 3 core tools
-    "acdd_search",
-    "acdd_read",
-    "acdd_guide",
-    // 5 state tools
-    "acdd_state",
-    "acdd_claim",
-    "acdd_verify",
-    "acdd_submit",
-    "acdd_blackboard",
-];
-
 /// Retired static MCP tool names kept permanently reserved against external plugin registration.
 const RETIRED_MCP_TOOLS: [&str; 4] = [
     "code_map_tests",
@@ -55,9 +30,9 @@ const RETIRED_MCP_TOOLS: [&str; 4] = [
     "search_docs",
 ];
 
-/// Return `true` if `name` matches one of the 17 built-in static MCP tools.
+/// Return `true` if `name` matches a built-in static MCP tool declared by the subsystem registry.
 pub fn is_builtin_mcp_tool(name: &str) -> bool {
-    BUILTIN_MCP_TOOLS.contains(&name)
+    crate::subsystems::builtin_tool_names().any(|tool| tool == name)
 }
 
 /// Request context passed to `DomainProvider::execute_action`.
@@ -678,6 +653,13 @@ impl CompositeDomainProvider {
         Ok(())
     }
 
+    /// Return whether the qualified `<domain>.<check>` declares changed-path observation;
+    /// unresolved or unavailable checks are non-observing (resolution errors surface at verify).
+    pub fn check_observes_changed_paths(&self, qualified: &str) -> bool {
+        self.resolve_check_capability(qualified)
+            .is_ok_and(|(_, _, cap)| cap.observes_changed_paths)
+    }
+
     /// Return the `ActionCapability` metadata for a qualified `<domain>.<action>`.
     pub fn action_capability(
         &self,
@@ -937,6 +919,7 @@ mod tests {
                 checks: vec![CheckCapability {
                     name: "health".to_owned(),
                     input_schema: SchemaDef::object(),
+                    observes_changed_paths: false,
                 }],
                 context: vec![ContextCapability::simple("endpoints")],
                 supports_collection_context: false,
@@ -983,8 +966,44 @@ mod tests {
     }
 
     #[test]
+    fn check_changed_path_capability_is_declared_per_check() {
+        let observing = Arc::new(MockProvider {
+            domain: "lintish".to_owned(),
+            caps: DomainCapabilities {
+                actions: vec![],
+                checks: vec![CheckCapability {
+                    name: "scan".to_owned(),
+                    input_schema: SchemaDef::object(),
+                    observes_changed_paths: true,
+                }],
+                context: vec![],
+                supports_collection_context: false,
+                tools: vec![],
+            },
+        });
+        let composite = CompositeDomainProvider::with_module_flags(
+            vec![sample_provider("http", &[]), observing],
+            BTreeMap::from([("http".to_owned(), true), ("lintish".to_owned(), true)]),
+        )
+        .unwrap();
+        for (qualified, expected) in [
+            ("lintish.scan", true),
+            ("http.health", false),
+            ("http.missing", false),
+            ("absent.check", false),
+            ("malformed", false),
+        ] {
+            assert_eq!(
+                composite.check_observes_changed_paths(qualified),
+                expected,
+                "{qualified}"
+            );
+        }
+    }
+
+    #[test]
     fn composite_registration_rejects_duplicates_and_builtin_collisions() {
-        assert_eq!(BUILTIN_MCP_TOOLS.len(), 17);
+        assert_eq!(crate::subsystems::builtin_tool_names().count(), 17);
         assert!(!is_builtin_mcp_tool("code_map_tests"));
         assert!(!is_builtin_mcp_tool("code_map_prove_removal"));
 

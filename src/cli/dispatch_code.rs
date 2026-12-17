@@ -199,7 +199,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     limit,
                 },
         } => {
-            require_subsystem(ctx.adapter, SubsystemId::Code)?;
+            require_subsystem(ctx.adapter, cli_group_subsystem("ast"))?;
             let session = ctx
                 .services
                 .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
@@ -246,14 +246,14 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         }
         Command::Search(args) => dispatch_federated_search(ctx, args)?,
         Command::Query { command } => {
-            require_subsystem(ctx.adapter, SubsystemId::Code)?;
+            require_subsystem(ctx.adapter, cli_group_subsystem("query"))?;
             let session = ctx
                 .services
                 .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
             dispatch_query(ctx, session.reader(), command)?
         }
         Command::Docs { command } => {
-            require_subsystem(ctx.adapter, SubsystemId::Docs)?;
+            require_subsystem(ctx.adapter, cli_group_subsystem("docs"))?;
             let session = ctx
                 .services
                 .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
@@ -608,8 +608,11 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
         include_excerpt,
     } = args;
     let scope: symbols::SearchScope = scope.parse()?;
-    let code_ok = ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code);
-    let docs_ok = ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
+    let resolved = ctx.adapter.modules.resolve();
+    let (code_ok, docs_ok) = (
+        resolved.contains(SubsystemId::Code),
+        resolved.contains(SubsystemId::Docs),
+    );
     match scope {
         symbols::SearchScope::Code | symbols::SearchScope::Rules | symbols::SearchScope::Config
             if !code_ok =>
@@ -729,6 +732,12 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
         });
     }
     Ok(result)
+}
+
+/// Resolve the subsystem that declares CLI command group `group` in the subsystem registry.
+fn cli_group_subsystem(group: &str) -> SubsystemId {
+    SubsystemId::for_cli_group(group)
+        .unwrap_or_else(|| unreachable!("CLI command group '{group}' is declared in SUBSYSTEMS"))
 }
 
 #[cfg(test)]

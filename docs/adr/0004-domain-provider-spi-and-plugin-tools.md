@@ -22,7 +22,7 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 [`DomainProvider`](../../crates/acdd-core/src/ports/mod.rs) (`Send + Sync`) defines the canonical domain boundary:
 
 - `domain_id(&self) -> &str`
-- `capabilities(&self) -> DomainCapabilities` (`actions: Vec<ActionCapability>`, `checks: Vec<CheckCapability>`, `context_lenses: BTreeSet<String>`, `tools: Vec<DomainToolDef>`)
+- `capabilities(&self) -> DomainCapabilities` (`actions: Vec<ActionCapability>`, `checks: Vec<CheckCapability>` (`name`, `input_schema`, `observes_changed_paths`), `context_lenses: BTreeSet<String>`, `tools: Vec<DomainToolDef>`)
 - `execute_action(&self, action: &str, params: &Value, idempotency_key: &str, req: &DomainActionReq) -> Result<DomainActionResult>` (with optional `lookup_action_result` for crash recovery when `supports_result_lookup: true`)
 - `run_check(&self, check: &str, params: &Value, req: &DomainCheckReq) -> Result<DomainCheckOutcome>`
 - `provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value>` (receiving strictly domain-agnostic graph metadata in [`DomainContextReq`](../../crates/acdd-core/src/ports/mod.rs): `admitted_scope`, `max_bytes`, `path_policy`, shard-root `baseline_ref` fallback, `candidate_tree`, `rejected_claim_trees`, `reserved_task_scopes` via [`DomainTaskScope`](../../crates/acdd-core/src/ports/mod.rs), `lens_globs`, `citation_text`, and validated `with:` `params`)
@@ -31,7 +31,7 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 ### 2. Fail-Closed Capability Dispatch (`CompositeDomainProvider`)
 
 - [`CompositeDomainProvider`](../../crates/acdd-core/src/ports/mod.rs) registers all providers at startup (honoring `modules.domains.<id>` flags via `with_module_flags`).
-- Registration fails closed (`WorkflowSchemaInvalid`) on invalid component names, duplicate `domain_id`, duplicate `<domain>_<name>` plugin tool names, invalid `SchemaDef` capability schemas, or any collision with the **17 built-in static MCP tools** (`BUILTIN_MCP_TOOLS`) or reserved retired names (`RETIRED_MCP_TOOLS`).
+- Registration fails closed (`WorkflowSchemaInvalid`) on invalid component names, duplicate `domain_id`, duplicate `<domain>_<name>` plugin tool names, invalid `SchemaDef` capability schemas, or any collision with the **17 built-in static MCP tools** (declared once in the `SUBSYSTEMS` table in `acdd-core` `subsystems.rs`; every built-in tool has exactly one owning subsystem or is an always-on core tool) or reserved retired names (`RETIRED_MCP_TOOLS`).
 - **`run_check` has zero `NotApplicable` fallback**: `DomainCheckOutcome` admits strictly `Passed { summary, execution_digest_salt }` or `Failed { summary, diagnostics }`. Optional `execution_digest_salt` (such as code-map generation + live file digests) binds check freshness into `execution_digest`.
 - Referencing an unregistered or disabled `call:`, `checks:`, `context:`, or `<domain>_<name>` tool fails closed with `ErrorCode::DomainCapabilityUnavailable`.
 

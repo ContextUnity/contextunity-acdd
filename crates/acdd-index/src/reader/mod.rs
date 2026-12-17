@@ -13,10 +13,11 @@ use search::{
 use crate::db::facade::read_facade::{batch_enclosing_ranges_for_read, doc_hint_for_path_or_id};
 use crate::db::CodeMapReader;
 use acdd_core::response::{Detail, QueryOptions, SourceOptions};
+use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{resolve_file_path, Adapter},
     contracts::model::{ReadBounds, ReadMode, ReadResult},
-    subsystems::{disabled_read_mode_error, filter_subsystem_tools},
+    subsystems::disabled_read_mode_error,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
@@ -363,9 +364,10 @@ pub fn acdd_read_tool_with_digest(
     let mode = request.resolved_mode();
     let targets =
         shields::resolve_preload_targets(root, adapter, conn, request, page, source, gov_paths)?;
+    let resolved = adapter.modules.resolve();
     let (cm, dh) = (
-        adapter.modules.is_enabled("codemap"),
-        request.include_hints && adapter.modules.is_enabled("docs"),
+        resolved.contains(SubsystemId::Code),
+        request.include_hints && resolved.contains(SubsystemId::Docs),
     );
     let preloaded = (cm || dh)
         .then(|| {
@@ -740,7 +742,7 @@ fn attach_codemap_and_scope(
     let preloaded_gov = env.preloaded.and_then(|p| p.gov.as_ref());
     if let Some(conn) = env
         .conn
-        .filter(|_| env.adapter.modules.is_enabled("codemap"))
+        .filter(|_| env.adapter.modules.is_subsystem_enabled(SubsystemId::Code))
     {
         let pulse =
             shields::graph_signals(conn, path, value.get("node"), env.adapter, env.preloaded)?;
@@ -1068,11 +1070,12 @@ fn render_read_hints(
     out_of_scope: bool,
 ) -> Result<String> {
     let mut calls: Vec<(&str, String)> = Vec::new();
+    let resolved = env.adapter.modules.resolve();
     if let Some(conn) = env.conn {
-        if env.adapter.modules.is_enabled("codemap") {
+        if resolved.contains(SubsystemId::Code) {
             collect_codemap_hints(path, value, &mut calls);
         }
-        if env.adapter.modules.is_enabled("docs") {
+        if resolved.contains(SubsystemId::Docs) {
             collect_doc_hints(conn, env.preloaded, path, value, &mut calls)?;
         }
     }
@@ -1083,7 +1086,7 @@ fn render_read_hints(
     let wt = json!(env.root.to_string_lossy());
     for (tool, call) in calls
         .into_iter()
-        .filter(|(tool, _)| !filter_subsystem_tools([*tool], &env.adapter.modules).is_empty())
+        .filter(|(tool, _)| resolved.is_tool_enabled(tool))
     {
         let group = if tool.starts_with("code_map_") {
             0

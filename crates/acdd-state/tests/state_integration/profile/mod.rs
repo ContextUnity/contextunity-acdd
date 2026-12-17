@@ -45,6 +45,7 @@ pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
     code_checks.push(CheckCapability {
         name: "lint".to_owned(),
         input_schema: acdd_core::lint::lint_check_input_schema(),
+        observes_changed_paths: true,
     });
     let node_ctx = |name: &str| ContextCapability {
         name: name.to_owned(),

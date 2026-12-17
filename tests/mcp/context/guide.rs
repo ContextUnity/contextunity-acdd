@@ -93,6 +93,14 @@ fn guide_configuration_matrix() {
         let acdd = bits & 4 != 0;
         let blackboard = bits & 8 != 0;
         workspace.write("acdd.yaml", &format!("roots: [src/]\nmodules:\n  codemap: {codemap}\n  docs: {docs}\n  acdd: {acdd}\n  blackboard: {blackboard}\n"));
+        if blackboard && !acdd {
+            let err = harness.payload("acdd_guide", json!({})).unwrap_err();
+            assert!(
+                format!("{err:?}").contains("requires subsystem 'state'"),
+                "explicit blackboard without state fails closed: {err:?}"
+            );
+            continue;
+        }
         let query = harness
             .payload("acdd_guide", json!({}))
             .expect("default query");

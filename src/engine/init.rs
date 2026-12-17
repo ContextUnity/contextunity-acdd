@@ -2,6 +2,7 @@
 
 use acdd_core::config::load_adapter;
 use acdd_core::git::git_command;
+use acdd_core::subsystems::SubsystemId;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::fs;
@@ -69,7 +70,7 @@ pub fn initialize(root: &Path, force: bool) -> Result<Value> {
     }
 
     let adapter = load_adapter(root, Some(&acdd_yaml))?;
-    let code_enabled = adapter.modules.is_enabled("code");
+    let code_enabled = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
     let inherit = if code_enabled { "code" } else { "base" };
     let workflow_content = format!(
         "version: 2\ninherit: {inherit}\n\n# Bind abstract command slots (`test`, `build_check`, `verify_all`) for your project:\n# commands:\n#   test: \"cargo test --lib {{test_filter}}\"\n#   build_check: \"cargo clippy --workspace --all-targets -- -D warnings && cargo test --lib\"\n#   verify_all: \"cargo test --workspace\"\n"
