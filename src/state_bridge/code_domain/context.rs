@@ -1,9 +1,10 @@
 use super::super::common::{
     collect_active_diff_paths, collect_memory_owner_overlaps, open_code_db_readonly,
-    open_strict_readonly_code_snapshot, resolve_worktree_adapter, truncate_single_line,
-    CODE_EXTERNAL_CALLERS_MAX_ITEMS, CODE_SYMBOLS_MAX_ITEMS, CODE_SYMBOLS_MAX_SIG_CHARS,
-    CODE_SYMBOLS_SMALL_FILE_PRIVATE_THRESHOLD, CODE_TESTS_LENS_PAGE_SIZE,
-    CODE_TESTS_LENS_SCOPED_FILE_LIMIT, CODE_TESTS_MAX_ITEMS, CODE_TESTS_PER_FILE_GRAPH_LIMIT,
+    open_strict_readonly_code_snapshot, resolve_worktree_config, truncate_single_line,
+    WorktreeConfig, CODE_EXTERNAL_CALLERS_MAX_ITEMS, CODE_SYMBOLS_MAX_ITEMS,
+    CODE_SYMBOLS_MAX_SIG_CHARS, CODE_SYMBOLS_SMALL_FILE_PRIVATE_THRESHOLD,
+    CODE_TESTS_LENS_PAGE_SIZE, CODE_TESTS_LENS_SCOPED_FILE_LIMIT, CODE_TESTS_MAX_ITEMS,
+    CODE_TESTS_PER_FILE_GRAPH_LIMIT,
 };
 use super::common::{
     collect_deleted_scoped_files, collect_git_diff_paths, collect_scoped_worktree_files,
@@ -170,7 +171,8 @@ impl CodeDomainProvider {
 
     fn scoped_code_snapshot(&self, req: &DomainContextReq) -> Result<Arc<ScopedCodeSnapshot>> {
         let files = Self::effective_context_files(req);
-        let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let adapter =
+            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
         let mut overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
         let live_digests: BTreeMap<String, String> = files
             .iter()
@@ -391,7 +393,8 @@ impl CodeDomainProvider {
         );
 
         let target_refs: Vec<&Node> = candidates.iter().map(|(node, _, _)| node).collect();
-        let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let adapter =
+            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
         let mut callers_by_target = super::signature_scope::find_external_callers(
             &req.worktree,
             &adapter,
@@ -517,7 +520,10 @@ impl CodeDomainProvider {
             .0);
         }
 
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let WorktreeConfig {
+            adapter: worktree_adapter,
+            lint,
+        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
         let snapshot =
             open_strict_readonly_code_snapshot(&self.root, &req.worktree, self.code_db.as_deref());
         let report = acdd_index::db::evaluate_edit_pulse(
@@ -525,7 +531,7 @@ impl CodeDomainProvider {
             &acdd_index::db::lint::EditPulseRequest {
                 workspace_root: &req.worktree,
                 paths: &target_paths,
-                architecture: Some(&worktree_adapter.architecture),
+                architecture: Some(&lint),
                 policy: &req.path_policy,
                 git_baseline: Some(effective_baseline_ref(req.baseline_ref.as_deref())),
                 adapter: Some(&worktree_adapter),

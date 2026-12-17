@@ -338,7 +338,14 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
     .unwrap();
 
     let adapter = Adapter::default();
-    let real_provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
+    let real_provider = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let baseline_req = sample_claim_request(
         root.to_path_buf(),
         Vec::new(),
@@ -541,7 +548,14 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
     let head_commit = CommitOid::new(head_oid).unwrap();
 
     let adapter = Adapter::default();
-    let provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
+    let provider = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let expected_callers = json!([
         "migrations/002_items.sql",
         "src/bootstrap.py",
@@ -780,7 +794,14 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     )
     .unwrap();
     let adapter = Adapter::default();
-    let provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
+    let provider = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
 
     // 1. Direct context lenses: no derive noise, no headings TOC, deduped top-8 tests, top-5 external callers + overflow.
     let mut direct_req = sample_claim_request(

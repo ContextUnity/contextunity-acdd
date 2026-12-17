@@ -6,12 +6,13 @@ use crate::store::sqlite::SqliteStateReader;
 use crate::types::{RunRecord, RunTombstoneRecord};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones};
+use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{resolve_effective_state_db_path, resolve_state_db_path, SpecConfig};
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
 use acdd_core::fs::canonical_root;
 use acdd_spec::deps::{parse_dep_syntax, ParsedDepSyntax};
-use acdd_spec::discovery::{load_ws_adapter, resolve_linked_workspace_root};
+use acdd_spec::discovery::resolve_linked_workspace_root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -88,7 +89,10 @@ pub fn try_resolve_effective_state_db(
     if let Some(path) = acdd_core::config::resolve_custom_db_path(&primary, explicit) {
         return Ok(path);
     }
-    Ok(resolve_state_db_path(&primary, &load_ws_adapter(&primary)?))
+    Ok(resolve_state_db_path(
+        &primary,
+        &load_checkout_adapter(&primary)?,
+    ))
 }
 
 pub(crate) fn resolve_ws_context_canon(
@@ -107,7 +111,7 @@ fn resolve_ws_context_canon_with_primary(
         || acdd_core::git::primary_worktree_root(ws_path).unwrap_or_else(|| ws_path.to_path_buf()),
         Path::to_path_buf,
     );
-    let adapter = load_ws_adapter(ws_path)?;
+    let adapter = load_checkout_adapter(ws_path)?;
     let db_path = match local_db {
         Some((local_root, db)) if repo_primary == local_root => db.to_path_buf(),
         _ => resolve_effective_state_db_path(&repo_primary, None, &adapter),

@@ -1,5 +1,5 @@
 use super::super::common::{
-    combine_file_hashes, open_code_db_readonly, resolve_worktree_adapter,
+    combine_file_hashes, open_code_db_readonly, resolve_worktree_config,
     CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT,
 };
 use super::common::{
@@ -53,7 +53,8 @@ impl CodeDomainProvider {
         let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
         let index_gen = Self::index_generation(conn.as_ref());
 
-        let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let adapter =
+            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
         let mut overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
 
         let scoped_files =

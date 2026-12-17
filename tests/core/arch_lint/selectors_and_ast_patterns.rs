@@ -211,8 +211,8 @@ mod nest {
 #[cfg(feature = "lang-python")]
 #[test]
 fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
     use acdd_index::db::lint::{eval_rules, rule_catalog, RuleEvalRequest};
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
@@ -341,11 +341,12 @@ fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval(
 
 #[test]
 fn selector_fact_predicates_validate_fail_closed_and_select_through_real_producers_matrix() {
-    use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
     use acdd_core::contracts::facts::{
         EdgeKind, EntrypointCategory, NodeDetailKey, NodeKind, TestRole, Visibility,
     };
     use acdd_index::db::lint::{eval_rules, RuleEvalRequest};
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::validate_lint_file_yaml;
 
     let rule = |top: &str, from: &str| {
         format!("rules:\n  - id: R1\n    kind: forbid_dependency\n    {top}\n    from: {{ {from} }}\n    to: {{ symbols: [\"callee\"] }}\n")
@@ -583,7 +584,7 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
 /// populated control does. The real extractors cannot emit these raw values, so the rows are written to storage.
 #[test]
 fn persisted_lint_ignores_blank_typed_semantic_values_in_stored_details() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
     let blanks = [
         ("raw_null", "null"),
         ("raw_empty_str", "\"\""),
@@ -665,8 +666,8 @@ fn persisted_lint_ignores_blank_typed_semantic_values_in_stored_details() {
 ))]
 #[test]
 fn ast_pattern_combinators_and_node_scope_match_exact_spans_across_languages_matrix() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
     use acdd_index::db::lint::{eval_rules, RuleEvalRequest};
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let call = |line: u64, text: &str| (line, text.to_owned());
     let (any, bar, foo) = ("['foo($$$)', 'bar($$$)']", "'bar($$$)'", "'foo($$$)'");
@@ -798,8 +799,8 @@ fn ast_pattern_combinators_and_node_scope_match_exact_spans_across_languages_mat
 #[cfg(feature = "lang-rust")]
 #[test]
 fn ast_pattern_strict_limits_fail_closed_on_every_leaf_and_plain_strings_keep_catalog_shape() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
     use acdd_index::db::lint::rule_catalog;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
@@ -865,7 +866,7 @@ fn ast_pattern_strict_limits_fail_closed_on_every_leaf_and_plain_strings_keep_ca
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn ast_pattern_strict_grammar_compile_failure_names_rule_and_file() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     for (path, body) in [
@@ -889,7 +890,7 @@ fn ast_pattern_strict_grammar_compile_failure_names_rule_and_file() {
 
 #[test]
 fn malformed_ast_pattern_shapes_report_rule_id_and_field_in_lint_files_and_acdd_rule_blocks() {
-    use acdd_core::config::lint_file::validate_lint_file_yaml;
+    use acdd_lint::validate_lint_file_yaml;
 
     let deep_path = format!(
         "ast_pattern{} nests combinators deeper than 16 levels",

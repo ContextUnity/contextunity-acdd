@@ -6,8 +6,8 @@ use crate::db::reader::{
 };
 use acdd_core::config::Adapter;
 use acdd_core::contracts::model::ReadMode;
-use acdd_core::lint::ArchitectureConfig;
 use acdd_core::response::{QueryOptions, SourceOptions};
+use acdd_lint::ArchitectureConfig;
 use rusqlite::{params, Connection, Row};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -305,6 +305,7 @@ pub(crate) fn evaluate_edit_pulse_for_read(
     reader: Option<&CodeMapReader>,
     root: &Path,
     adapter: &Adapter,
+    lint: &ArchitectureConfig,
     path: &str,
     revision: &str,
 ) -> Result<crate::db::lint::edit_pulse::types::EditPulseReport, IndexError> {
@@ -313,7 +314,7 @@ pub(crate) fn evaluate_edit_pulse_for_read(
     let req = crate::db::lint::EditPulseRequest {
         workspace_root: root,
         paths: &paths,
-        architecture: Some(&adapter.architecture),
+        architecture: Some(lint),
         policy: &policy,
         git_baseline: Some(revision),
         adapter: Some(adapter),

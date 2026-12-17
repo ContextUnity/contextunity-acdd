@@ -1,12 +1,13 @@
-use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
 use acdd_core::errors::ErrorCode;
-use acdd_core::lint::{
-    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, CommonSettings, LintSeverity, RuleOption,
-};
 use acdd_index::ast;
 use acdd_index::docs::extract_with_details_with_zones;
 use acdd_index::models::details::NodeDetailKey;
 use acdd_index::typed_facts::{decode_facts, encode_facts, TypedFacts};
+use acdd_lint::lint_file::architecture_from_lint_yaml;
+use acdd_lint::validate_lint_file_yaml;
+use acdd_lint::{
+    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, CommonSettings, LintSeverity, RuleOption,
+};
 
 #[test]
 fn lint_settings_layer_resolves_defaults_and_fails_closed() {
@@ -423,7 +424,7 @@ pub fn method_b(y: Foo) {
 fn rule_and_zone_sources_record_declaring_lines_for_every_layout() {
     let yaml = "# header\nzones:\n  app:\n    - \"src/**\"\n  \"quoted\":\n    - \"q/**\"\nrules:\n  - id: LINT-A\n    kind: forbid_cycles\n  - id: LINT-B\n    message: |\n      rules:\n      - id: fake\n    kind: forbid_cycles\n";
     let cfg = architecture_from_lint_yaml(&[(".acdd/lint/r.yaml", yaml)]).unwrap();
-    let at = |line| acdd_core::lint::RuleSource {
+    let at = |line| acdd_lint::RuleSource {
         path: ".acdd/lint/r.yaml".to_owned(),
         line,
     };
@@ -446,7 +447,7 @@ fn rule_and_zone_sources_record_declaring_lines_for_every_layout() {
 
     // Every layout reports each rule's and zone's own start line: flow (inline, next-line, root),
     // quoted and escaped keys, and plain scalars holding quotes or dashes before later entries.
-    let at = |path: &str, line| acdd_core::lint::RuleSource {
+    let at = |path: &str, line| acdd_lint::RuleSource {
         path: path.to_owned(),
         line,
     };

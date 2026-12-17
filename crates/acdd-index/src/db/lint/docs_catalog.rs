@@ -3,7 +3,7 @@
 
 use super::catalog::rules::{load_rules_without_db, LoadedRule, RuleCatalog};
 use super::types::{classify_path, RuleSource};
-use acdd_core::lint::{ArchRuleSpec, LintSeverity};
+use acdd_lint::{ArchRuleSpec, ArchitectureConfig, LintSeverity};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -100,8 +100,9 @@ impl DocRuleFacts {
 pub fn collect_doc_catalog_errors(
     root: &Path,
     adapter: &crate::scanner::Adapter,
+    lint: &ArchitectureConfig,
 ) -> Result<Vec<String>> {
-    let known_zones = adapter.architecture.zone_names();
+    let known_zones = lint.zone_names();
     let spec_paths: Vec<String> = adapter
         .specs
         .values()
@@ -145,6 +146,6 @@ pub fn collect_doc_catalog_errors(
         }
     }
     let doc_rules = std::mem::take(&mut facts.doc_rules);
-    let catalog = load_rules_without_db(&adapter.architecture, doc_rules);
+    let catalog = load_rules_without_db(lint, doc_rules);
     Ok(facts.check_against(&catalog))
 }

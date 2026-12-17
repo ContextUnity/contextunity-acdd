@@ -329,7 +329,7 @@ fn main() {
         "dead_tails.unused_public_api must be opt-in (false by default): {default_disabled:?}"
     );
 
-    let opt_in_arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+    let opt_in_arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
         "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
     )])

@@ -65,7 +65,14 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     )
     .unwrap();
 
-    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+    let provider = build_domain_providers(
+        root,
+        &Adapter::default(),
+        &crate::common::lint_of(root, &Adapter::default()),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let check_req = DomainCheckReq {
         run_id: RunId::new("r1").unwrap(),
         node_cursor: "t1.docs".parse().unwrap(),
@@ -375,7 +382,14 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     let adapter_cfg = acdd_core::config::load_adapter_report(root, None)
         .unwrap()
         .adapter;
-    let cfg_provider = build_domain_providers(root, &adapter_cfg, None, Vec::new()).unwrap();
+    let cfg_provider = build_domain_providers(
+        root,
+        &adapter_cfg,
+        &crate::common::lint_of(root, &adapter_cfg),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let ws_cfg_lens = cfg_provider
         .provide_context("docs.workspace_config", &ctx_req)
         .unwrap();
@@ -474,7 +488,14 @@ fn docs_lens_archive_admission_follows_configured_documentation_roots() {
     ] {
         ws.write(rel, "# Note\n");
     }
-    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+    let provider = build_domain_providers(
+        root,
+        &Adapter::default(),
+        &crate::common::lint_of(root, &Adapter::default()),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let req = DomainContextReq {
         run_id: RunId::new("r1").unwrap(),
         node_cursor: "t1.docs".parse().unwrap(),

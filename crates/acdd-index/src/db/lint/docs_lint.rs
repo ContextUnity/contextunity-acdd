@@ -8,8 +8,8 @@ use crate::models::{
     tags::{EdgeKind, NodeKind},
 };
 use acdd_core::contracts::facts::FileRole;
-use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::response::QueryOptions;
+use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};

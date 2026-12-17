@@ -1,7 +1,7 @@
 //! Shared constants and exclusions for design-depth lint evaluators.
 
 use super::super::types::{IndexedNode, LintIndexData, LintViolation};
-use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId};
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 
 pub(super) fn is_source_language(lang: &str) -> bool {
     !matches!(

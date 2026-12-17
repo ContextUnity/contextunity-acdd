@@ -5,10 +5,11 @@ use super::super::common::{
 };
 use super::ranking::{any_glob_matches, is_archived_doc_rel};
 use super::walk::collect_matching_worktree_files_where;
-use acdd_core::config::{Adapter, SpecConfig};
+use acdd_core::config::SpecConfig;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::fs::is_doc_path;
 use acdd_index::db::CodeMapReader;
+use acdd_lint::ArchitectureConfig;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,10 +99,9 @@ pub(super) fn collect_fallback_db_invariants(
 }
 
 pub(super) fn collect_configured_enforced_ids(
-    worktree_adapter: &Adapter,
+    arch: &ArchitectureConfig,
     enforced_ids: &mut BTreeSet<String>,
 ) {
-    let arch = &worktree_adapter.architecture;
     let rules = arch
         .rules
         .iter()

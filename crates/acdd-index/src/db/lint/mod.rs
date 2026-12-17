@@ -19,10 +19,8 @@ mod syntax;
 mod types;
 
 use super::paging;
-use acdd_core::lint::{
-    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity,
-};
 use acdd_core::response::QueryOptions;
+use acdd_lint::{ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};

@@ -644,7 +644,7 @@ fn mark_deferred_public_seams(
     state: &mut LiveExportState,
     live_nodes: &mut HashSet<i64>,
 ) {
-    let seams = acdd_core::lint::parse_deferred_seams(deferred_public_seams);
+    let seams = acdd_lint::parse_deferred_seams(deferred_public_seams);
     if seams.is_empty() {
         return;
     }
@@ -655,7 +655,7 @@ fn mark_deferred_public_seams(
             .map(|(_, n)| n);
         seams
             .iter()
-            .any(|s| acdd_core::lint::qualname_matches_seam(qn, pkg, s))
+            .any(|s| acdd_lint::qualname_matches_seam(qn, pkg, s))
     };
     for (idx, exp) in ctx.exports.iter().enumerate() {
         if !exp.star

@@ -1,10 +1,10 @@
 //! Standalone `.acdd/lint/*.yaml` parsing, per-file validation, and cross-file merging into one `ArchitectureConfig`.
 
-use crate::errors::{AcddError, ErrorCode};
-use crate::lint::{
-    parse_settings, removed_key_hint, rule_entry_lines, zone_key_lines, ArchRuleSpec,
-    ArchitectureConfig, RuleLayout, RuleOverride, RuleSettings, RuleSource,
-};
+use crate::architecture::ArchitectureConfig;
+use crate::positions::{rule_entry_lines, zone_key_lines, RuleLayout, RuleSource};
+use crate::rule::ArchRuleSpec;
+use crate::settings::{parse_settings, removed_key_hint, RuleOverride, RuleSettings};
+use acdd_core::errors::{AcddError, ErrorCode};
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,6 +113,7 @@ pub fn architecture_from_lint_yaml(
     files: &[(&str, &str)],
 ) -> Result<ArchitectureConfig, AcddError> {
     let mut merged = ArchitectureConfig::default();
+    let mut settings: BTreeMap<String, RuleOverride> = BTreeMap::new();
     let mut seen_rule_ids = BTreeSet::new();
     for &(rel_path, yaml) in files {
         let parsed = parse_lint_file(rel_path, yaml)?;
@@ -141,7 +142,7 @@ pub fn architecture_from_lint_yaml(
             merged.rules.push(rule);
         }
         for (id, over) in parsed.settings {
-            if let Some(prev) = merged.settings.get(&id) {
+            if let Some(prev) = settings.get(&id) {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
                     format!(
@@ -150,9 +151,10 @@ pub fn architecture_from_lint_yaml(
                 ),
                 ));
             }
-            merged.settings.insert(id, over);
+            settings.insert(id, over);
         }
     }
+    merged.settings = RuleSettings::from(settings);
     merged.validate()?;
     Ok(merged)
 }

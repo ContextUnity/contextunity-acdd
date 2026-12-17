@@ -9,6 +9,7 @@ use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
 use crate::db::CodeMapReader;
 use crate::scanner::Adapter;
 use acdd_core::contracts::model::ReadMode;
+use acdd_lint::ArchitectureConfig;
 use anyhow::Context as _;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -146,6 +147,7 @@ pub(super) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
 pub(super) fn attach_delta_edit_pulse(
     root: &Path,
     adapter: &Adapter,
+    lint: &ArchitectureConfig,
     db: Option<&CodeMapReader>,
     path: &str,
     revision: &str,
@@ -154,7 +156,7 @@ pub(super) fn attach_delta_edit_pulse(
     if path.is_empty() {
         return;
     }
-    if let Ok(report) = evaluate_edit_pulse_for_read(db, root, adapter, path, revision) {
+    if let Ok(report) = evaluate_edit_pulse_for_read(db, root, adapter, lint, path, revision) {
         if !report.lines.is_empty() {
             value["edit_pulse"] = json!({
                 "lines": report.lines,

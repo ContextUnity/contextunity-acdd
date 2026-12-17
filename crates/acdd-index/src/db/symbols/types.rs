@@ -1,6 +1,6 @@
 use crate::db::reader::types as reader_types;
-use acdd_core::lint::ArchitectureConfig;
 use acdd_core::response::{CoverageOptions, QueryOptions, SourceOptions, SymbolClassification};
+use acdd_lint::ArchitectureConfig;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;

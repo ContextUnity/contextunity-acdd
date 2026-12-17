@@ -52,11 +52,11 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
     );
     ws.build();
     let conn = ws.open();
-    let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
     let opts = page(50, 0, None);
     let res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
         .categories(&[LintCategory::Syntax])
-        .arch(&adapter.architecture)
+        .arch(&lint)
         .run()
         .unwrap();
     let items = res["items"].as_array().unwrap();
@@ -124,7 +124,7 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
                 root: None,
                 base: None,
                 policy: None,
-                lint: Some(&adapter.architecture),
+                lint: Some(&lint),
             },
         )
         .unwrap();
@@ -204,7 +204,7 @@ rules:
     from: { zones: ["empty_zone"] }
     to: { external_symbols: ["walkdir"] }
 "#;
-    let arch: acdd_core::lint::ArchitectureConfig = serde_yaml::from_str(arch_yaml).unwrap();
+    let arch: acdd_lint::ArchitectureConfig = serde_yaml::from_str(arch_yaml).unwrap();
     arch.validate().unwrap();
 
     // 1. In-memory rule evals pass when fail/pass/skip fixtures match expectations.
@@ -223,14 +223,14 @@ rules:
 
     // 2. Mismatched fixtures report per-fixture detail and increment summary.errors.
     let mut mismatch_arch = arch.clone();
-    mismatch_arch.rules[1].examples = Some(acdd_core::lint::RuleExamples {
-        fail: vec![acdd_core::lint::RuleExampleFixture {
+    mismatch_arch.rules[1].examples = Some(acdd_lint::RuleExamples {
+        fail: vec![acdd_lint::RuleExampleFixture {
             name: Some("false_negative".to_owned()),
             path: Some("crates/core/src/env.rs".to_owned()),
             code: Some("pub fn clean() -> usize { 1 }".to_owned()),
             ..Default::default()
         }],
-        pass: vec![acdd_core::lint::RuleExampleFixture {
+        pass: vec![acdd_lint::RuleExampleFixture {
             name: Some("false_positive".to_owned()),
             path: Some("crates/core/src/env.rs".to_owned()),
             code: Some("pub fn dirty() { let _ = std::env::var(\"X\"); }".to_owned()),
@@ -333,7 +333,7 @@ fn lint_file_rule_and_zone_sources_reach_violations_warnings_and_catalog() {
     let yaml = "zones:\n  app:\n    - \"src/**\"\n  spare:\n    - \"nowhere/**\"\nrules:\n  - id: LINT-A\n    kind: forbid_dependency\n    from: { zones: [app] }\n    to: { external_symbols: [std::env] }\n  - id: LINT-B\n    kind: forbid_dependency\n    from: { paths: [\"missing/**\"] }\n    to: { external_symbols: [std::fs] }\n";
     let flow_yaml = "# flow\nzones: {\n  flow_zone: [\"flow/**\"]\n}\nrules: [\n  {id: LINT-F, kind: forbid_dependency, from: { paths: [\"missing-flow/**\"] }, to: { external_symbols: [std::fs] }},\n  {id: LINT-OFF, kind: forbid_cycles, enabled: false}\n]\n";
     let quoted_yaml = "--- # header\n\"zones\":\n  \"api:edge\":\n    - \"edge/**\"\n";
-    let arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[
+    let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[
         (".acdd/lint/rules.yaml", yaml),
         (".acdd/lint/flow.yaml", flow_yaml),
         (".acdd/lint/quoted.yaml", quoted_yaml),
@@ -612,7 +612,7 @@ fn complexity_baseline_follows_renames_splits_and_moves_matrix() {
             let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
                 .target(target)
                 .categories(&[LintCategory::Syntax])
-                .arch(&acdd_core::lint::ArchitectureConfig::default())
+                .arch(&acdd_lint::ArchitectureConfig::default())
                 .run_with_diff(Some(&diff))
                 .unwrap();
             res["items"]
@@ -708,8 +708,7 @@ fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
         ),
     ];
     for (yaml, valid) in cases {
-        let loaded =
-            acdd_core::config::lint_file::architecture_from_lint_yaml(&[("t.yaml", &yaml)]);
+        let loaded = acdd_lint::lint_file::architecture_from_lint_yaml(&[("t.yaml", &yaml)]);
         assert_eq!(loaded.is_ok(), valid, "{yaml}");
     }
 }

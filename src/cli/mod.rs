@@ -499,6 +499,7 @@ impl Cli {
         let discovery = command_discovery(&command);
         let paths::ResolvedPaths {
             adapter,
+            lint,
             config: explicit_config,
             workflow_ref: explicit_workflow_ref,
             ..
@@ -514,6 +515,7 @@ impl Cli {
             state_db.clone(),
             Some(db.clone()),
             std::sync::Arc::clone(&adapter_arc),
+            std::sync::Arc::new(lint),
         )?;
         let state_ctx = dispatch_state::CliStateOpts {
             services: &services,
@@ -568,7 +570,15 @@ impl Cli {
                         .flatten();
                     let reader = snapshot.as_ref().map(|session| session.reader());
                     Ok((
-                        guide::run_with_adapter_mode(&root, &topic, force, !mcp, adapter, reader)?,
+                        guide::run_with_adapter_mode(
+                            &root,
+                            &topic,
+                            force,
+                            !mcp,
+                            adapter,
+                            services.lint(),
+                            reader,
+                        )?,
                         None,
                     ))
                 }

@@ -2,10 +2,10 @@
 
 use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
 use crate::format::{self, OperationKind, OutputFormat};
-use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::lint as db_lint;
+use acdd_lint::{LintCategory, LintSeverity};
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
@@ -111,7 +111,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         let snapshot = ctx.services.open_strict_readonly_codemap();
         let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
             reader: snapshot.as_ref().map(|s| s.reader()),
-            architecture: Some(&ctx.adapter.architecture),
+            architecture: Some(ctx.services.lint()),
             rule_ids: rule_ids.as_deref(),
             link_fn: acdd_index::linker::link_compact_with_typed_registry,
         })?;
@@ -134,7 +134,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         let snapshot = ctx.services.open_strict_readonly_codemap();
         let catalog = db_lint::rule_catalog(
             snapshot.as_ref().map(|s| s.reader()),
-            Some(&ctx.adapter.architecture),
+            Some(ctx.services.lint()),
             categories.as_deref(),
             rule_ids.as_deref(),
             minimum_severity,
@@ -195,7 +195,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         categories: categories.as_deref(),
         rule_ids: rule_ids.as_deref(),
         minimum_severity,
-        architecture: Some(&ctx.adapter.architecture),
+        architecture: Some(ctx.services.lint()),
         workspace_root: Some(ctx.root),
         page: &page,
     };
@@ -280,7 +280,7 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         &db_lint::EditPulseRequest {
             workspace_root: ctx.root,
             paths: &live_paths,
-            architecture: Some(&ctx.adapter.architecture),
+            architecture: Some(ctx.services.lint()),
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: Some(ctx.adapter),

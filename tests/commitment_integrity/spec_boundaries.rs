@@ -60,6 +60,7 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         "Cargo.toml",
         "crates/acdd-core/Cargo.toml",
         "crates/acdd-spec/Cargo.toml",
+        "crates/acdd-lint/Cargo.toml",
         "crates/acdd-index/Cargo.toml",
         "crates/acdd-state/Cargo.toml",
     ] {
@@ -472,4 +473,64 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
     assert_eq!(lazy.ext_calls.get(), 0);
     assert_eq!(lazy.task_calls.get(), 1);
     assert_eq!(rm_with_tasks.in_progress[0].tasks.len(), 1);
+}
+
+#[test]
+fn inv_lint_contract_crate_dependency_fence() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root_cargo = parsed_toml(&manifest_dir.join("Cargo.toml"));
+    let members = root_cargo["workspace"]["members"]
+        .as_array()
+        .expect("workspace.members array");
+    assert!(
+        members
+            .iter()
+            .any(|member| member.as_str() == Some("crates/acdd-lint")),
+        "workspace.members must contain crates/acdd-lint"
+    );
+
+    // `acdd-lint` depends only on `acdd-core` and the serde/schemars family.
+    let allowed: BTreeSet<&str> = ["acdd-core", "serde", "serde_json", "serde_yaml", "schemars"]
+        .into_iter()
+        .collect();
+    let lint_cargo = parsed_toml(&manifest_dir.join("crates/acdd-lint/Cargo.toml"));
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        let Some(table) = lint_cargo.get(section).and_then(toml::Value::as_table) else {
+            continue;
+        };
+        for (name, value) in table {
+            assert!(
+                allowed.contains(name.as_str()),
+                "crates/acdd-lint/Cargo.toml [{section}] contains disallowed crate '{name}'"
+            );
+            assert_eq!(
+                value.get("workspace").and_then(toml::Value::as_bool),
+                Some(true),
+                "crates/acdd-lint dependency '{name}' must use workspace = true"
+            );
+        }
+    }
+
+    // No leaf, spec, or state crate depends on `acdd-lint`; only index and the host consume it.
+    for rel in [
+        "crates/acdd-core/Cargo.toml",
+        "crates/acdd-spec/Cargo.toml",
+        "crates/acdd-state/Cargo.toml",
+    ] {
+        let parsed = parsed_toml(&manifest_dir.join(rel));
+        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(table) = parsed.get(section).and_then(toml::Value::as_table) {
+                assert!(
+                    !table.contains_key("acdd-lint"),
+                    "{rel} [{section}] must not depend on acdd-lint"
+                );
+            }
+        }
+    }
+
+    let lib = std::fs::read_to_string(manifest_dir.join("crates/acdd-lint/src/lib.rs")).unwrap();
+    assert!(
+        lib.contains("#![forbid(unsafe_code)]"),
+        "crates/acdd-lint must forbid unsafe code"
+    );
 }

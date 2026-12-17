@@ -6,8 +6,8 @@ use crate::db::{
     },
     paging,
 };
-use acdd_core::lint::DUPLICATE_MIN_LINES;
 use acdd_core::response::QueryOptions;
+use acdd_lint::DUPLICATE_MIN_LINES;
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};

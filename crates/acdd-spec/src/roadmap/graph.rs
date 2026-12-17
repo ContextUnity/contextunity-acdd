@@ -9,12 +9,13 @@ use crate::deps::{
     parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
 };
 use crate::discovery::{
-    collect_archived_specs, effective_spec_collections, load_ws_adapter,
-    resolve_linked_workspace_root, resolve_spec_repositories,
+    collect_archived_specs, effective_spec_collections, resolve_linked_workspace_root,
+    resolve_spec_repositories,
 };
 use crate::overlay::{RuntimeActiveRun, SpecRuntimeOverlay};
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::RoadmapDepEntry;
+use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
@@ -199,7 +200,7 @@ pub(super) fn build_dependency_graph(
         let checkout_override = checkout_wt
             .as_deref()
             .map(|wt| -> Result<_, AcddError> {
-                let adapter = load_ws_adapter(wt)?;
+                let adapter = load_checkout_adapter(wt)?;
                 let linked: BTreeMap<String, PathBuf> = adapter
                     .linked_workspaces
                     .into_iter()
@@ -805,7 +806,7 @@ impl LinkedWsCache {
             Entry::Vacant(entry) => {
                 let collections = match local {
                     Some((root, collections)) if root == checkout => collections.clone(),
-                    _ => load_ws_adapter(checkout)?.specs,
+                    _ => load_checkout_adapter(checkout)?.specs,
                 };
                 let scanned = scan_checkout_specs(
                     checkout,

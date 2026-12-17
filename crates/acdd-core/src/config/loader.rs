@@ -1,12 +1,11 @@
 //! Workspace adapter loading, strict validation, and SQLite policy serialization.
 
 use super::constants::{
-    ACDD_CONFIG_FILE, DEFAULT_IGNORED_NAMES, DEFAULT_LINT_DIR, DEFAULT_RETAIN_TRACES,
-    DEFAULT_SPEC_DIGITS, DEFAULT_STATE_DB,
+    ACDD_CONFIG_FILE, DEFAULT_IGNORED_NAMES, DEFAULT_RETAIN_TRACES, DEFAULT_SPEC_DIGITS,
+    DEFAULT_STATE_DB,
 };
 use super::linked::resolve_linked_workspaces;
-use super::lint_file;
-use super::refs::{collect_confined_yaml_files, resolve_and_read_confined_ref};
+use super::refs::resolve_and_read_confined_ref;
 use super::schema::{
     default_lint_dirs, default_specs, default_specs_dirs, default_workflows_dirs,
     deserialize_optional_spec_fields, validate_and_normalize_specs, Adapter, AdapterFile,
@@ -16,7 +15,6 @@ use super::schema::{
 use crate::contracts::schema::SchemaDef;
 use crate::errors::{AcddError, ErrorCode};
 use crate::fs::{checked_child, safe_relative};
-use crate::lint::{ArchitectureConfig, LINT_ALLOW_FILE_NAME};
 use crate::response::ResponsePolicy;
 use crate::subsystems::{SubsystemId, SubsystemRegistry};
 use anyhow::{Context, Result};
@@ -199,36 +197,6 @@ fn merge_external_spec_ref(
     Ok(())
 }
 
-fn load_lint_architecture(
-    canonical_root: &Path,
-    lint_dirs: Option<&[String]>,
-) -> Result<ArchitectureConfig, AcddError> {
-    let files = collect_confined_yaml_files(
-        canonical_root,
-        lint_dirs,
-        &[DEFAULT_LINT_DIR.to_owned()],
-        ErrorCode::WorkflowSchemaInvalid,
-        "lint",
-    )?;
-    let mut sources = Vec::new();
-    for file in &files {
-        if Path::new(&file.rel_path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            != Some(LINT_ALLOW_FILE_NAME)
-        {
-            let yaml = std::str::from_utf8(&file.bytes).map_err(|err| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("lint file '{}' is not valid UTF-8: {err}", file.rel_path),
-                )
-            })?;
-            sources.push((file.rel_path.as_str(), yaml));
-        }
-    }
-    lint_file::architecture_from_lint_yaml(&sources)
-}
-
 /// Loads and normalizes workspace adapter configuration (logging linked-workspace warnings to stderr).
 pub fn load_adapter(
     root: &Path,
@@ -278,7 +246,6 @@ fn insert_if_some<T: serde::Serialize>(
 
 fn adapter_index_identity(
     raw: Option<&AdapterFile>,
-    architecture: &ArchitectureConfig,
 ) -> std::result::Result<Option<Value>, AcddError> {
     let mut map = Map::new();
     if let Some(raw) = raw {
@@ -312,10 +279,6 @@ fn adapter_index_identity(
         if raw.file_roles != Default::default() {
             insert_if_some(&mut map, "file_roles", Some(&raw.file_roles))?;
         }
-    }
-    // Only zone definitions shape indexed facts; rules, settings, and allow entries are read live.
-    if !architecture.zones.is_empty() {
-        insert_if_some(&mut map, "zones", Some(&architecture.zones))?;
     }
     Ok((!map.is_empty()).then_some(Value::Object(map)))
 }
@@ -424,12 +387,6 @@ fn load_adapter_inner(
     )?;
     let lint_dirs = raw.lint_dirs.clone().unwrap_or_else(default_lint_dirs);
     validate_confined_search_dirs(&lint_dirs, "lint_dirs", ErrorCode::WorkflowSchemaInvalid)?;
-    // A checkout-only read serves specs, state routing, and linked workspaces; its lint configuration
-    // may predate this checkout's lint schema, so it is not loaded.
-    let architecture = (!checkout_only)
-        .then(|| load_lint_architecture(&canonical_root, raw.lint_dirs.as_deref()))
-        .transpose()?
-        .unwrap_or_default();
 
     let mut specs = raw.specs.clone().unwrap_or_else(default_specs);
     resolve_specs_refs(
@@ -457,7 +414,7 @@ fn load_adapter_inner(
         ));
     }
 
-    let identity = adapter_index_identity(selected.is_some().then_some(&raw), &architecture)?;
+    let identity = adapter_index_identity(selected.is_some().then_some(&raw))?;
     let code_enabled = modules.is_subsystem_enabled(SubsystemId::Code);
     let docs_enabled = modules.is_subsystem_enabled(SubsystemId::Docs);
     let specs_paths: BTreeMap<&str, Vec<&str>> = specs
@@ -534,7 +491,7 @@ fn load_adapter_inner(
             roadmap,
             state_db,
             retain_traces,
-            architecture,
+            index_zones: BTreeMap::new(),
             debug: raw.debug
                 || std::env::var("ACDD_DEBUG")
                     .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -635,7 +592,7 @@ pub fn policy(root: &Path, adapter: &Adapter) -> Value {
         "roadmap": adapter.roadmap,
         "state_db": adapter.state_db,
         "retain_traces": adapter.retain_traces,
-        "architecture": &adapter.architecture,
+        "index_zones": &adapter.index_zones,
     })
 }
 
@@ -741,9 +698,7 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
         parse_persisted_or(value, "retain_traces", || DEFAULT_RETAIN_TRACES)?;
     anyhow::ensure!(retain_traces > 0, "invalid persisted retain_traces");
     let sensitive: Vec<String> = parse_persisted_or(value, "sensitive", Vec::new)?;
-    let architecture: ArchitectureConfig =
-        parse_persisted_or(value, "architecture", ArchitectureConfig::default)?;
-    architecture.validate()?;
+    let index_zones = parse_persisted_or(value, "index_zones", BTreeMap::new)?;
     let docs: Vec<String> = parse_persisted_or(value, "docs", Vec::new)?;
     let file_roles = parse_persisted_or(value, "file_roles", Default::default)?;
     Ok(Adapter {
@@ -770,7 +725,7 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
         roadmap,
         state_db,
         retain_traces,
-        architecture,
+        index_zones,
         debug: false,
     })
 }

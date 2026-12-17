@@ -18,6 +18,7 @@ use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::{CodeMapReader, IndexError, LockedCodeMapSession};
 use acdd_index::pipeline as writer;
+use acdd_lint::ArchitectureConfig;
 use acdd_state::types::NodeStatus;
 use acdd_state::usecases::{
     ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
@@ -34,6 +35,7 @@ use std::sync::Arc;
 pub fn build_domain_providers(
     root: &Path,
     config: &Adapter,
+    lint: &ArchitectureConfig,
     code_db: Option<&Path>,
     extra_providers: Vec<Arc<dyn DomainProvider>>,
 ) -> Result<Arc<CompositeDomainProvider>, AcddError> {
@@ -41,6 +43,7 @@ pub fn build_domain_providers(
     let code = Arc::new(CodeDomainProvider::with_code_db(
         root.to_path_buf(),
         config.clone(),
+        lint.clone(),
         code_db_owned.clone(),
     ));
     let mut providers: Vec<Arc<dyn DomainProvider>> = vec![
@@ -48,6 +51,7 @@ pub fn build_domain_providers(
         Arc::new(DocsDomainProvider::with_code_db(
             root.to_path_buf(),
             config.clone(),
+            lint.clone(),
             code_db_owned,
         )),
         Arc::new(SpecDomainProvider::new(root.to_path_buf(), config.clone())),
@@ -215,6 +219,7 @@ pub struct WorkspaceServices {
     state_db: Option<PathBuf>,
     code_db: Option<PathBuf>,
     adapter: Arc<Adapter>,
+    lint: Arc<ArchitectureConfig>,
     providers: Arc<CompositeDomainProvider>,
 }
 
@@ -226,15 +231,22 @@ impl WorkspaceServices {
         state_db: Option<PathBuf>,
         code_db: Option<PathBuf>,
         adapter: Arc<Adapter>,
+        lint: Arc<ArchitectureConfig>,
     ) -> Result<Self, AcddError> {
-        let providers =
-            build_domain_providers(&workspace_root, &adapter, code_db.as_deref(), Vec::new())?;
+        let providers = build_domain_providers(
+            &workspace_root,
+            &adapter,
+            &lint,
+            code_db.as_deref(),
+            Vec::new(),
+        )?;
         Ok(Self {
             workspace_root,
             target_root,
             state_db,
             code_db,
             adapter,
+            lint,
             providers,
         })
     }
@@ -246,8 +258,16 @@ impl WorkspaceServices {
             Ok(report) => Arc::new(report.adapter),
             Err(_) => Arc::new(Adapter::default()),
         };
+        // The lint provider validation loads and reports lint configuration itself.
         let root_buf = root.to_path_buf();
-        Self::new(root_buf.clone(), root_buf, None, None, adapter)
+        Self::new(
+            root_buf.clone(),
+            root_buf,
+            None,
+            None,
+            adapter,
+            Arc::default(),
+        )
     }
 
     /// Construct [`WorkspaceServices`] with pre-assembled [`CompositeDomainProvider`].
@@ -257,6 +277,7 @@ impl WorkspaceServices {
         state_db: Option<PathBuf>,
         code_db: Option<PathBuf>,
         adapter: Arc<Adapter>,
+        lint: Arc<ArchitectureConfig>,
         providers: Arc<CompositeDomainProvider>,
     ) -> Self {
         Self {
@@ -265,6 +286,7 @@ impl WorkspaceServices {
             state_db,
             code_db,
             adapter,
+            lint,
             providers,
         }
     }
@@ -284,6 +306,11 @@ impl WorkspaceServices {
         &self.adapter
     }
 
+    /// Borrow the lint configuration loaded with the workspace adapter.
+    pub fn lint(&self) -> &ArchitectureConfig {
+        &self.lint
+    }
+
     /// Borrow the assembled [`CompositeDomainProvider`].
     pub fn providers(&self) -> &CompositeDomainProvider {
         &self.providers
@@ -297,6 +324,7 @@ impl WorkspaceServices {
             state_db: self.state_db.clone(),
             code_db: self.code_db.clone(),
             adapter: Arc::clone(&self.adapter),
+            lint: Arc::clone(&self.lint),
             providers: Arc::clone(&self.providers),
         }
     }

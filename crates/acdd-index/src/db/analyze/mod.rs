@@ -13,9 +13,8 @@ use crate::db::{
     paging::QueryBudget, reader::diagnostics::analyze_summary_paged,
     traversal::change_impact::diff_impact_with_options,
 };
-use acdd_core::{
-    lint::ArchitectureConfig, path_policy::WorkspacePathPolicy, response::QueryOptions,
-};
+use acdd_core::{path_policy::WorkspacePathPolicy, response::QueryOptions};
+use acdd_lint::ArchitectureConfig;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};

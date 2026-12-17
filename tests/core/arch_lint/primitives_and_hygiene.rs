@@ -401,9 +401,9 @@ doc_type: architecture
 
 fn default_lint(conn: &rusqlite::Connection, ws: &Workspace) -> Value {
     // The caller supplies the live lint configuration; nothing is read from persisted metadata.
-    let adapter = load_adapter(ws.root(), None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
     let full_default = crate::LintQuery::new(conn, Some(ws.root()), &page(100, 0, None))
-        .arch(&adapter.architecture)
+        .arch(&lint)
         .run()
         .unwrap();
     assert_eq!(
@@ -433,13 +433,13 @@ fn rule_fired(items: &[Value], rule_id: &str, path_substr: &str) -> bool {
 fn unified_lint_fails_closed_without_workspace_root_and_fires_each_primitive_per_language() {
     let ws = eight_primitive_fixture();
     let conn = ws.open();
-    let adapter = load_adapter(ws.root(), None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
 
     // 1. Fail-closed when ast_pattern is evaluated with workspace_root: None
     let no_root_err = crate::LintQuery::new(&conn, None, &page(50, 0, None))
         .categories(&[LintCategory::Arch])
         .rule_ids(&["INV-AST-GIT".to_owned()])
-        .arch(&adapter.architecture)
+        .arch(&lint)
         .run()
         .unwrap_err()
         .to_string();
@@ -504,9 +504,10 @@ fn unified_lint_fails_closed_without_workspace_root_and_fires_each_primitive_per
 
 #[test]
 fn unified_lint_read_surface_and_canonical_owner_rules_fire_only_outside_owners() {
-    let repo_arch = load_adapter(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), None)
-        .unwrap()
-        .architecture;
+    let repo_arch =
+        acdd_index::scanner::load_workspace(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), None)
+            .unwrap()
+            .1;
     let (ws, conn, full_default) = default_lint_fixture();
     let items = full_default["items"].as_array().unwrap();
     let has_rule_at = |rule_id: &str, path_substr: &str| rule_fired(items, rule_id, path_substr);
@@ -626,10 +627,10 @@ fn unified_lint_doc_integrity_duplicate_orphan_and_governs_invariants() {
 fn enforced_invariant_ids_include_config_and_doc_rules_and_skip_disabled() {
     let ws = eight_primitive_fixture();
     let conn = ws.open();
-    let adapter = load_adapter(ws.root(), None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
 
     // 3. enforced_invariant_ids returns both config and doc rule invariants
-    let enforced = enforced_invariant_ids(&conn, &adapter.architecture).unwrap();
+    let enforced = enforced_invariant_ids(&conn, &lint).unwrap();
     for expected in [
         "INV-ALLOW-APP",
         "INV-CORE-LEAF",
@@ -652,14 +653,14 @@ fn enforced_invariant_ids_include_config_and_doc_rules_and_skip_disabled() {
 fn unified_lint_scope_category_and_rule_filters_keep_doc_integrity_and_fail_closed_paths() {
     let ws = eight_primitive_fixture();
     let conn = ws.open();
-    let adapter = load_adapter(ws.root(), None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
 
     // 4. Scope filtering, category non-leak, --rule doc_integrity filtering, [linked] validation & pagination
     let scoped = crate::LintQuery::new(&conn, Some(ws.root()), &page(2, 0, None))
         .target(Some("py/"))
         .categories(&[LintCategory::Arch])
         .min_severity(LintSeverity::Error)
-        .arch(&adapter.architecture)
+        .arch(&lint)
         .run()
         .unwrap();
     assert!(scoped["items"]
@@ -678,7 +679,7 @@ fn unified_lint_scope_category_and_rule_filters_keep_doc_integrity_and_fail_clos
         .target(Some("docs/"))
         .categories(&[LintCategory::Arch])
         .rule_ids(&["INV-DOC-CHECK".to_owned()])
-        .arch(&adapter.architecture)
+        .arch(&lint)
         .run()
         .unwrap();
     let doc_rule_items = doc_rule_only["items"].as_array().unwrap();
@@ -716,23 +717,23 @@ fn unified_lint_scope_category_and_rule_filters_keep_doc_integrity_and_fail_clos
 fn must_implement_enforces_to_zones_even_when_symbols_match_in_another_zone() {
     let ws = eight_primitive_fixture();
     let conn = ws.open();
-    let adapter = load_adapter(ws.root(), None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
 
     // must_implement must still enforce `to.zones` even when `to.symbols` matches in another zone.
-    let mut strict_zone_arch = adapter.architecture.clone();
-    strict_zone_arch.rules.push(acdd_core::lint::ArchRuleSpec {
+    let mut strict_zone_arch = lint.clone();
+    strict_zone_arch.rules.push(acdd_lint::ArchRuleSpec {
         id: "INV-MUST-IMPL-ZONE".to_owned(),
-        common: acdd_core::lint::CommonSettings {
+        common: acdd_lint::CommonSettings {
             invariant: Some("INV-MUST-IMPL-ZONE".to_owned()),
             severity: Some(LintSeverity::Error),
             ..Default::default()
         },
-        kind: acdd_core::lint::ArchRuleKind::MustImplement,
-        from: Some(acdd_core::lint::ZoneSelector {
+        kind: acdd_lint::ArchRuleKind::MustImplement,
+        from: Some(acdd_lint::ZoneSelector {
             paths: vec!["src/providers/**".to_owned()],
             ..Default::default()
         }),
-        to: Some(acdd_core::lint::ZoneSelector {
+        to: Some(acdd_lint::ZoneSelector {
             zones: vec!["core".to_owned()],
             symbols: vec!["DomainTrait".to_owned()],
             ..Default::default()
@@ -772,11 +773,11 @@ fn must_implement_enforces_to_zones_even_when_symbols_match_in_another_zone() {
 fn unified_lint_paginates_all_categories_with_stable_generation() {
     let ws = eight_primitive_fixture();
     let conn = ws.open();
-    let adapter = load_adapter(ws.root(), None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
 
     let p1 = crate::LintQuery::new(&conn, Some(ws.root()), &page(2, 0, None))
         .categories(LintCategory::ALL)
-        .arch(&adapter.architecture)
+        .arch(&lint)
         .run()
         .unwrap();
     assert_eq!(p1["has_more"], true);
@@ -786,7 +787,7 @@ fn unified_lint_paginates_all_categories_with_stable_generation() {
         &page(2, 2, p1["generation"].as_str()),
     )
     .categories(LintCategory::ALL)
-    .arch(&adapter.architecture)
+    .arch(&lint)
     .run()
     .unwrap();
     assert_ne!(p1["items"], p2["items"]);
@@ -1023,7 +1024,7 @@ pub fn mutual_pong(n: u32) -> u32 {
 
     // 4. File-level `forbid_cycles` with `edge_kinds: [imports]` enforces `error` severity on
     //    same-directory import SCCs while allowing ordinary self/mutual call recursion.
-    let arch_cfg: acdd_core::lint::ArchitectureConfig = serde_yaml::from_str(
+    let arch_cfg: acdd_lint::ArchitectureConfig = serde_yaml::from_str(
         r#"
 rules:
   - id: ARCH-ACYCLIC-SAME-DIR-IMPORTS
@@ -1152,7 +1153,7 @@ doc_type: architecture
             acdd_index::db::schema::SCHEMA_DDL
         ))
         .unwrap();
-    let mem_cfg = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+    let mem_cfg = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
         "settings:\n  syntax.fact_budget_exceeded:\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n",
     )])
@@ -1172,8 +1173,8 @@ doc_type: architecture
         "expected syntax.fact_budget_exceeded on overflow_budget_fn: {mem_lint}"
     );
 
-    let adapter = load_adapter(ws.root(), None).unwrap();
-    let enforced = enforced_invariant_ids(&conn, &adapter.architecture).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    let enforced = enforced_invariant_ids(&conn, &lint).unwrap();
     assert!(
         enforced.contains("INV-BOUNDED-STRUCTURAL-COMPLEXITY"),
         "enforced_invariant_ids must include architecture.complexity.invariant: {enforced:?}"

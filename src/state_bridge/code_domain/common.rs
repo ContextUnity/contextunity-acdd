@@ -8,6 +8,7 @@ use acdd_core::response::{Detail, QueryOptions};
 use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::models::tags::NodeKind;
 use acdd_index::scanner::{workspace_files, WalkOptions};
+use acdd_lint::ArchitectureConfig;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,16 +23,23 @@ pub(super) struct ScopedCodeSnapshot {
 pub struct CodeDomainProvider {
     pub(super) root: PathBuf,
     pub(super) config: Adapter,
+    pub(super) lint: ArchitectureConfig,
     pub(super) code_db: Option<PathBuf>,
     pub(super) snapshot_cache: Mutex<Option<Arc<ScopedCodeSnapshot>>>,
 }
 
 impl CodeDomainProvider {
     /// Construct a `CodeDomainProvider` bound to `root`, workspace `config`, and an optional explicit `code_db` path.
-    pub fn with_code_db(root: PathBuf, config: Adapter, code_db: Option<PathBuf>) -> Self {
+    pub fn with_code_db(
+        root: PathBuf,
+        config: Adapter,
+        lint: ArchitectureConfig,
+        code_db: Option<PathBuf>,
+    ) -> Self {
         Self {
             root,
             config,
+            lint,
             code_db,
             snapshot_cache: Mutex::new(None),
         }

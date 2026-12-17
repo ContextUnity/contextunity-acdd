@@ -1,8 +1,8 @@
 //! Seam proof tests for UX-005 Wave 1: governance summaries, overview zones/rules,
 //! batched enclosing_symbol lookup, batched inbound_callers, and federated search.
 
+use acdd_core::config::load_adapter;
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use acdd_core::{config::load_adapter, lint::ArchitectureConfig};
 use acdd_index::db::{
     reader::{
         self, batch_enclosing_ranges, overview_for_path, overview_with_options, preload_governance,
@@ -13,11 +13,13 @@ use acdd_index::db::{
         SearchScope,
     },
 };
+use acdd_lint::ArchitectureConfig;
 use serde_json::{json, Value};
 
 /// Lint configuration the host resolves live from the seeded workspace files.
 fn seeded_lint(root: &std::path::Path) -> ArchitectureConfig {
-    load_adapter(root, None).unwrap().architecture
+    let adapter = load_adapter(root, None).unwrap();
+    acdd_lint::load_architecture(root, &adapter.lint_dirs).unwrap()
 }
 
 /// Federated search with the seeded workspace lint configuration supplied by the caller.
@@ -397,7 +399,10 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     .unwrap();
     let read_out = acdd_index::reader::acdd_read_tool(
         ws.root(),
-        &adapter,
+        acdd_index::reader::ReadConfig {
+            adapter: &adapter,
+            lint: &seeded_lint(ws.root()),
+        },
         &acdd_index::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
             mode: acdd_core::contracts::model::ReadMode::Lines,
@@ -421,7 +426,10 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     // Selector-only snippet and path-qualified snippet yield identical language-scoped arch_rules.
     let snippet_with_path = acdd_index::reader::acdd_read_tool(
         ws.root(),
-        &adapter,
+        acdd_index::reader::ReadConfig {
+            adapter: &adapter,
+            lint: &seeded_lint(ws.root()),
+        },
         &acdd_index::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
             selector: Some("core_outer".to_string()),
@@ -436,7 +444,10 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     .unwrap();
     let snippet_selector_only = acdd_index::reader::acdd_read_tool(
         ws.root(),
-        &adapter,
+        acdd_index::reader::ReadConfig {
+            adapter: &adapter,
+            lint: &seeded_lint(ws.root()),
+        },
         &acdd_index::reader::ReadRequest {
             path: None,
             selector: Some("core_outer".to_string()),
@@ -888,7 +899,10 @@ fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
         codemap.count_executed_statements(|| {
             acdd_read_tool(
                 ws.root(),
-                &adapter,
+                acdd_index::reader::ReadConfig {
+                    adapter: &adapter,
+                    lint: &seeded_lint(ws.root()),
+                },
                 &req,
                 &page,
                 &source,

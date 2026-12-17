@@ -21,7 +21,8 @@ use self::walk::{collect_scoped_agents_md, compute_docs_digest};
 use super::common::{
     collect_profile_dir_files, collect_spec_collection_entries, combine_file_hashes,
     compute_specs_digest, open_code_db_readonly, parse_frontmatter_metadata,
-    resolve_worktree_adapter, unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE,
+    resolve_worktree_config, unsupported_domain_action, WorktreeConfig,
+    DOCS_INSTRUCTIONS_DIRECTIVE,
 };
 use acdd_core::config::Adapter;
 use acdd_core::contracts::schema::SchemaDef;
@@ -36,6 +37,7 @@ use acdd_core::ports::{
 };
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::pipeline::effective_file_role_classifier;
+use acdd_lint::ArchitectureConfig;
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -52,15 +54,22 @@ enum LinksScope {
 pub struct DocsDomainProvider {
     root: PathBuf,
     config: Adapter,
+    lint: ArchitectureConfig,
     code_db: Option<PathBuf>,
 }
 
 impl DocsDomainProvider {
     /// Construct a `DocsDomainProvider` bound to `root`, workspace `config`, and an optional explicit `code_db` path.
-    pub fn with_code_db(root: PathBuf, config: Adapter, code_db: Option<PathBuf>) -> Self {
+    pub fn with_code_db(
+        root: PathBuf,
+        config: Adapter,
+        lint: ArchitectureConfig,
+        code_db: Option<PathBuf>,
+    ) -> Self {
         Self {
             root,
             config,
+            lint,
             code_db,
         }
     }
@@ -135,7 +144,8 @@ impl DocsDomainProvider {
 
     fn run_specs_check(&self, params: &Value, req: &DomainCheckReq) -> Result<DomainCheckOutcome> {
         let parsed = parse_docs_specs_params(params)?;
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let worktree_adapter =
+            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
         let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
         let target_cols = resolve_target_spec_collections(&parsed, &effective_cols)?;
         let live_digest = compute_specs_digest(
@@ -207,7 +217,7 @@ impl DocsDomainProvider {
         };
         let roles = effective_file_role_classifier(
             &req.worktree,
-            &resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?,
+            &resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter,
         );
         let matched = walk::collect_matching_worktree_files_for_globs(
             &req.worktree,
@@ -272,7 +282,8 @@ impl DocsDomainProvider {
     }
 
     fn provide_specs_lens(&self, name: &str, req: &DomainContextReq) -> Result<Value> {
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let worktree_adapter =
+            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
         let entries = collect_spec_collection_entries(
             &req.workspace_root,
             &req.worktree,
@@ -318,7 +329,10 @@ impl DocsDomainProvider {
     fn provide_invariants(&self, req: &DomainContextReq) -> Result<Value> {
         let mut items: Vec<Value> = Vec::new();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let WorktreeConfig {
+            adapter: worktree_adapter,
+            lint,
+        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
         let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
         let default_docs_globs = [
             "docs/**".to_owned(),
@@ -341,9 +355,7 @@ impl DocsDomainProvider {
         if let Some(reader) =
             open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
         {
-            enforced_ids = reader
-                .enforced_invariant_ids(&worktree_adapter.architecture)
-                .unwrap_or_default();
+            enforced_ids = reader.enforced_invariant_ids(&lint).unwrap_or_default();
             if !req.admitted_scope.is_empty() {
                 collect_scoped_db_invariants(
                     &reader,
@@ -364,7 +376,7 @@ impl DocsDomainProvider {
                 )?;
             }
         } else {
-            collect_configured_enforced_ids(&worktree_adapter, &mut enforced_ids);
+            collect_configured_enforced_ids(&lint, &mut enforced_ids);
         }
 
         if items.is_empty() {
@@ -405,7 +417,10 @@ impl DocsDomainProvider {
         use acdd_state::usecases::lifecycle::next_spec_id_for_prefix;
         use acdd_state::usecases::queries::max_spec_numbers_readonly;
 
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let WorktreeConfig {
+            adapter: worktree_adapter,
+            lint,
+        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
         let state_db_path = super::common::resolve_effective_state_db_with_fallback(
             &req.worktree,
             None,
@@ -477,7 +492,7 @@ impl DocsDomainProvider {
             "docs_roots": worktree_adapter.docs,
             "workflows_dirs": worktree_adapter.workflows_dirs,
             "available_workflows": available_workflows,
-            "architecture_zones": worktree_adapter.architecture.zones,
+            "architecture_zones": lint.zones,
             "limits": {
                 "max_metadata_bytes": worktree_adapter.limits.max_metadata_bytes,
             },
@@ -579,7 +594,8 @@ impl DomainProvider for DocsDomainProvider {
             "specs" => {
                 let parsed = parse_docs_specs_params(params)?;
                 let worktree_adapter =
-                    resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+                    resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?
+                        .adapter;
                 let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
                 resolve_target_spec_collections(&parsed, &effective_cols)?;
                 let digest = compute_specs_digest(

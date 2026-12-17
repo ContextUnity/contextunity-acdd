@@ -7,7 +7,7 @@ use super::types::{ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, 
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
-use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};
 use petgraph::graphmap::DiGraphMap;

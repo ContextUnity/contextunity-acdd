@@ -1,7 +1,7 @@
 //! Embedded engine-emitted rule catalog entries derived from the built-in rule declarations.
 
 use super::rules::RuleCatalogEntry;
-use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, BuiltinRuleKind};
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId, BuiltinRuleKind};
 use std::collections::BTreeSet;
 
 /// Catalog entries of enabled engine-family built-in rules not already loaded.

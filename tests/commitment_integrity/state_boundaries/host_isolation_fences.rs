@@ -91,22 +91,17 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
 
     // 4. `.acdd/lint/rules.yaml` enforces `ARCH-HOST-SQLITE-CONFINED` (including `state_sqlite`
     //    zone) and `ARCH-HOST-PARSER-FREE` at error severity, verified via `load_adapter` + `run_lint_with_diff`.
-    let adapter = acdd_core::config::load_adapter(manifest_dir, None)
+    let (_, lint) = acdd_index::scanner::load_workspace(manifest_dir, None)
         .expect("load_adapter must parse .acdd/lint/{rules,zones}.yaml");
     let find_rule = |id: &str| {
-        adapter
-            .architecture
-            .rules
+        lint.rules
             .iter()
             .find(|r| r.id == id)
             .unwrap_or_else(|| panic!("missing rule {id} in .acdd/lint/rules.yaml"))
     };
     let sqlite_rule = find_rule("ARCH-HOST-SQLITE-CONFINED");
-    assert_eq!(sqlite_rule.severity(), acdd_core::lint::LintSeverity::Error);
-    assert_eq!(
-        sqlite_rule.kind,
-        acdd_core::lint::ArchRuleKind::ForbidDependency
-    );
+    assert_eq!(sqlite_rule.severity(), acdd_lint::LintSeverity::Error);
+    assert_eq!(sqlite_rule.kind, acdd_lint::ArchRuleKind::ForbidDependency);
     let sqlite_from = sqlite_rule
         .from
         .as_ref()
@@ -131,11 +126,8 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     }
 
     let parser_rule = find_rule("ARCH-HOST-PARSER-FREE");
-    assert_eq!(parser_rule.severity(), acdd_core::lint::LintSeverity::Error);
-    assert_eq!(
-        parser_rule.kind,
-        acdd_core::lint::ArchRuleKind::ForbidDependency
-    );
+    assert_eq!(parser_rule.severity(), acdd_lint::LintSeverity::Error);
+    assert_eq!(parser_rule.kind, acdd_lint::ArchRuleKind::ForbidDependency);
     let parser_from = parser_rule
         .from
         .as_ref()
@@ -193,10 +185,10 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         &acdd_index::db::lint::LintRequest {
             target: None,
             paths: None,
-            categories: Some(&[acdd_core::lint::LintCategory::Arch]),
+            categories: Some(&[acdd_lint::LintCategory::Arch]),
             rule_ids: Some(&rule_ids),
             minimum_severity: None,
-            architecture: Some(&adapter.architecture),
+            architecture: Some(&lint),
             workspace_root: Some(ws.root()),
             page: &page,
         },

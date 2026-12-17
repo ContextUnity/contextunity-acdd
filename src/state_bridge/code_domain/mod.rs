@@ -40,7 +40,7 @@ impl DomainProvider for CodeDomainProvider {
                 .map(|check| CheckCapability {
                     name: check.name.to_owned(),
                     input_schema: match check.name {
-                        "lint" => acdd_core::lint::lint_check_input_schema(),
+                        "lint" => acdd_lint::lint_check_input_schema(),
                         "seam" | "signature_scope" => SchemaDef::object(),
                         other => unreachable!("code check '{other}' has no schema binding"),
                     },

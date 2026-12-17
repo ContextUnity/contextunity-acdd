@@ -19,6 +19,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
 use acdd_core::platform::telemetry::WorktreeSpanContext;
 use acdd_core::subsystems::SubsystemId;
+use acdd_lint::ArchitectureConfig;
 use acdd_state::types::NodeStatus;
 use std::path::Path;
 
@@ -432,6 +433,7 @@ pub(crate) fn dispatch_analyze(
     reader: &acdd_index::db::CodeMapReader,
     root: &Path,
     adapter: &Adapter,
+    lint: &ArchitectureConfig,
     state_db: Option<&Path>,
     code_db: Option<&Path>,
     input: &AnalyzeDispatchInput<'_>,
@@ -501,7 +503,7 @@ pub(crate) fn dispatch_analyze(
         root: Some(root),
         base: input.base,
         policy: policy.as_ref(),
-        lint: Some(&adapter.architecture),
+        lint: Some(lint),
     })?;
     Ok((QueryMode::Named, summary))
 }

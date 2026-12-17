@@ -20,10 +20,10 @@ use crate::db::symbols::{
 use crate::db::traversal::{self, DbSeamEdge, GraphQueryOptions, SeamIndex, TraversalOptions};
 use crate::models::FileEntry;
 use acdd_core::config::Adapter;
-use acdd_core::lint::ArchitectureConfig;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::response::QueryOptions;
+use acdd_lint::ArchitectureConfig;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeSet;

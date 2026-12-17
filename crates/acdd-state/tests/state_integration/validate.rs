@@ -42,7 +42,7 @@ fn full_providers() -> CompositeDomainProvider {
                 },
                 CheckCapability {
                     name: "lint".to_owned(),
-                    input_schema: acdd_core::lint::lint_check_input_schema(),
+                    input_schema: SchemaDef::object(),
                     observes_changed_paths: true,
                 },
             ],

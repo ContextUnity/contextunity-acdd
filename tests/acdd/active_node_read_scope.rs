@@ -128,7 +128,10 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
             .flatten();
         acdd_read_tool(
             &root,
-            &adapter,
+            acdd_index::reader::ReadConfig {
+                adapter: &adapter,
+                lint: &Default::default(),
+            },
             req,
             &page,
             &source,
@@ -425,8 +428,15 @@ fn workspace_services_active_node_context_uses_target_root_for_linked_worktree()
         }))
         .unwrap();
 
-    let services =
-        WorkspaceServices::new(root.clone(), root.clone(), None, None, Arc::new(adapter)).unwrap();
+    let services = WorkspaceServices::new(
+        root.clone(),
+        root.clone(),
+        None,
+        None,
+        Arc::new(adapter),
+        Arc::default(),
+    )
+    .unwrap();
     assert!(services.active_node_context().unwrap().is_none());
     let linked_ctx = services
         .with_target_root(linked_wt)

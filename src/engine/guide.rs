@@ -1,12 +1,13 @@
 //! Built-in CLI and MCP guidance topics; `init` delegates to [`super::init`].
 
 use super::init;
-use acdd_core::lint::LintCategory;
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::{
     db::{analyze::AnalyzeMode, CodeMapReader},
     scanner,
 };
+use acdd_lint::ArchitectureConfig;
+use acdd_lint::LintCategory;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -33,8 +34,8 @@ pub fn run(root: &Path, topic: &str, force: bool) -> Result<Value> {
         return init::initialize(&root, force);
     }
     let explicit_config = std::env::var_os("ACDD_CONFIG").map(std::path::PathBuf::from);
-    let adapter = scanner::load_adapter(&root, explicit_config.as_deref())?;
-    run_with_adapter(&root, topic, force, &adapter, None)
+    let (adapter, lint) = scanner::load_workspace(&root, explicit_config.as_deref())?;
+    run_with_adapter(&root, topic, force, &adapter, &lint, None)
 }
 
 /// Produce the same guide from an already resolved CLI or MCP adapter; the `lint` topic reads
@@ -44,9 +45,10 @@ pub fn run_with_adapter(
     topic: &str,
     force: bool,
     adapter: &scanner::Adapter,
+    lint: &ArchitectureConfig,
     reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
-    run_with_adapter_mode(root, topic, force, false, adapter, reader)
+    run_with_adapter_mode(root, topic, force, false, adapter, lint, reader)
 }
 
 /// Produce guide content using an already resolved adapter, optionally formatted for CLI-only callers (`cli_only`).
@@ -56,6 +58,7 @@ pub fn run_with_adapter_mode(
     force: bool,
     cli_only: bool,
     adapter: &scanner::Adapter,
+    lint: &ArchitectureConfig,
     reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
     let root = scanner::canonical_root(root)?;
@@ -74,13 +77,7 @@ pub fn run_with_adapter_mode(
         return Ok(json!({}));
     }
     let mut value = if topic == "lint" {
-        let catalog = acdd_index::db::lint::rule_catalog(
-            reader,
-            Some(&adapter.architecture),
-            None,
-            None,
-            None,
-        )?;
+        let catalog = acdd_index::db::lint::rule_catalog(reader, Some(lint), None, None, None)?;
         serde_json::to_value(&catalog)?
     } else if cli_only {
         topic_value_cli(&root, topic, adapter)?

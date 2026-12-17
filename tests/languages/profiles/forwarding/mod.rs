@@ -403,7 +403,7 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
         .unwrap();
     assert_eq!(leaked_status, "unresolved");
 
-    let arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+    let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
         "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
     )])
@@ -419,9 +419,9 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
         &acdd_index::db::lint::LintRequest {
             target: None,
             paths: None,
-            categories: Some(&[acdd_core::lint::LintCategory::DeadTails]),
+            categories: Some(&[acdd_lint::LintCategory::DeadTails]),
             rule_ids: Some(&["dead_tails.unused_public_api".to_owned()]),
-            minimum_severity: Some(acdd_core::lint::LintSeverity::Error),
+            minimum_severity: Some(acdd_lint::LintSeverity::Error),
             architecture: Some(&arch),
             workspace_root: Some(ws.root()),
             page: &opts,

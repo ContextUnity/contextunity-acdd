@@ -1,7 +1,7 @@
 use super::rules::{edge_kind_and_confidence_match_rule, selector_matches_node};
 use crate::db::lint::types::{IndexedNode, NodeLintDetails};
 use acdd_core::contracts::facts::{EdgeConfidence, EdgeKind, NodeDetailKey};
-use acdd_core::lint::{ArchRuleSpec, ZoneSelector};
+use acdd_lint::{ArchRuleSpec, ZoneSelector};
 use std::collections::BTreeMap;
 
 fn rule(extra: &str) -> ArchRuleSpec {
@@ -281,7 +281,6 @@ fn encoded_empty_map_is_stored_but_not_selected() {
 /// Rule loading and the catalog build no example fixtures: embedded rules carry none, the eval seam builds them.
 #[test]
 fn embedded_rule_pack_carries_no_example_fixtures() {
-    let rules =
-        super::rules::embedded_universal_rules(&acdd_core::lint::ArchitectureConfig::default());
+    let rules = super::rules::embedded_universal_rules(&acdd_lint::ArchitectureConfig::default());
     assert!(!rules.is_empty() && rules.iter().all(|rule| rule.examples.is_none()));
 }

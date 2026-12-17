@@ -1,6 +1,5 @@
 //! End-to-end AC-006 universal spec schemas and memory acceptance seam tests (Wave 6).
 
-use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::response::Detail;
@@ -188,13 +187,13 @@ fn ac006_end_to_end_universal_specs_lenses_roadmap_deltas_and_memory() {
     init_git_repo_on_branch(root, "main");
 
     // 1. Adapter + external .acdd/specs/*.yaml + .acdd/lint/*.yaml + workspace validation.
-    let adapter = load_adapter(root, None).unwrap();
+    let (adapter, lint) = acdd_index::scanner::load_workspace(root, None).unwrap();
     assert!(adapter.specs.contains_key("milestones"));
     assert!(adapter.specs.contains_key("research"));
     assert!(adapter.specs.contains_key("memories"));
-    assert!(adapter.architecture.zones.contains_key("billing"));
+    assert!(lint.zones.contains_key("billing"));
 
-    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(root, &adapter, &lint, None, Vec::new()).unwrap();
     let validation = validate_workspace(root, None, None, providers.as_ref()).unwrap();
     assert!(
         validation.valid,

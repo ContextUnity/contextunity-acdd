@@ -1,9 +1,9 @@
 use crate::format::OutputFormat;
 use acdd_core::contracts::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
-use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{
     Detail, QueryOptions, ResponsePolicy, SourceOptions, SymbolClassification,
 };
+use acdd_lint::{LintCategory, LintSeverity};
 use acdd_state::types::{RejectionFindings, SubmitAction};
 use schemars::JsonSchema;
 use serde::Deserialize;

@@ -1,6 +1,6 @@
 //! `ast_pattern` schema: a plain pattern string or a combinator tree of `any_of`, `not`, `inside`, `has`.
 
-use crate::errors::{AcddError, ErrorCode};
+use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};

@@ -354,7 +354,7 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
     )
     .unwrap();
     let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page)
-        .categories(&[acdd_core::lint::LintCategory::Docs])
+        .categories(&[acdd_lint::LintCategory::Docs])
         .run()
         .unwrap();
     let items = lint["items"].as_array().unwrap();

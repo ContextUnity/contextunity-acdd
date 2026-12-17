@@ -36,7 +36,7 @@ Start every code, symbol, architecture, and Markdown documentation lookup with A
 
 - Read [documentation instructions](docs/AGENTS.md) before documentation changes.
 - Read [architecture](docs/architecture/README.md) and [decisions](docs/adr/README.md) before structural changes.
-- Read [src/AGENTS.md](src/AGENTS.md) and the crate instructions ([`acdd-core`](crates/acdd-core/AGENTS.md), [`acdd-spec`](crates/acdd-spec/AGENTS.md), [`acdd-index`](crates/acdd-index/AGENTS.md), [`acdd-state`](crates/acdd-state/AGENTS.md)) before source code changes.
+- Read [src/AGENTS.md](src/AGENTS.md) and the crate instructions ([`acdd-core`](crates/acdd-core/AGENTS.md), [`acdd-lint`](crates/acdd-lint/AGENTS.md), [`acdd-spec`](crates/acdd-spec/AGENTS.md), [`acdd-index`](crates/acdd-index/AGENTS.md), [`acdd-state`](crates/acdd-state/AGENTS.md)) before source code changes.
 - Read [roadmap](ROADMAP.md) and [milestones](docs/milestones/README.md) for admitted direction and commitments.
 - Read [tests/AGENTS.md](tests/AGENTS.md) for test placement and authoring boundaries.
 

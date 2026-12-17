@@ -6,7 +6,7 @@ use super::*;
 fn blueprint_proof(task_ref: &str) -> serde_json::Value {
     json!({
         "cited_invariants": ["INV-CORE-LEAF"],
-        "cited_symbols": ["acdd_core::lint"],
+        "cited_symbols": ["acdd_lint"],
         "global_negative_boundaries": ["zero raw git"],
         "blackboard_decision_id": "#1",
         "tasks": {

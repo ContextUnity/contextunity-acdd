@@ -23,7 +23,14 @@ fn init_lint_repo(ws: &Workspace, branch: &str) {
 
 fn open_real_engine(ws: &Workspace) -> StateEngine {
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        ws.root(),
+        &adapter,
+        &crate::common::lint_of(ws.root(), &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let cfg = acdd_state::usecases::StateEngineConfig {
         workspace_root: ws.root().to_path_buf(),
         worktree: ws.root().to_path_buf(),
@@ -287,7 +294,14 @@ fn lint_gate_run() -> LintGateRun {
     ws.build();
 
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        ws.root(),
+        &adapter,
+        &crate::common::lint_of(ws.root(), &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     providers
         .validate_check_ref("code.lint", &json!({"categories": ["arch", "docs"]}))
         .expect("real CodeDomainProvider registers code.lint");
@@ -374,31 +388,37 @@ fn lint_gate_capability_registration_and_no_index_invariants() {
         ),
     ]);
     let no_db_adapter = acdd_core::config::load_adapter(no_db.root(), None).unwrap();
-    let no_db_items = build_domain_providers(no_db.root(), &no_db_adapter, None, Vec::new())
-        .unwrap()
-        .provide_context(
-            "docs.invariants",
-            &acdd_core::ports::DomainContextReq {
-                run_id: RunId::new("no-db").unwrap(),
-                node_cursor: "t1.build".parse().unwrap(),
-                gate_id: GateId::new("build").unwrap(),
-                workspace_root: no_db.root().to_path_buf(),
-                worktree: no_db.root().to_path_buf(),
-                admitted_scope: Vec::new(),
-                target: None,
-                max_bytes: 16_384,
-                path_policy: Default::default(),
-                baseline_ref: None,
-                candidate_tree: None,
-                candidate_object_dir: None,
-                rejected_claim_trees: Vec::new(),
-                reserved_task_scopes: Vec::new(),
-                lens_globs: Vec::new(),
-                citation_text: None,
-                params: Value::Null,
-            },
-        )
-        .unwrap();
+    let no_db_items = build_domain_providers(
+        no_db.root(),
+        &no_db_adapter,
+        &crate::common::lint_of(no_db.root(), &no_db_adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap()
+    .provide_context(
+        "docs.invariants",
+        &acdd_core::ports::DomainContextReq {
+            run_id: RunId::new("no-db").unwrap(),
+            node_cursor: "t1.build".parse().unwrap(),
+            gate_id: GateId::new("build").unwrap(),
+            workspace_root: no_db.root().to_path_buf(),
+            worktree: no_db.root().to_path_buf(),
+            admitted_scope: Vec::new(),
+            target: None,
+            max_bytes: 16_384,
+            path_policy: Default::default(),
+            baseline_ref: None,
+            candidate_tree: None,
+            candidate_object_dir: None,
+            rejected_claim_trees: Vec::new(),
+            reserved_task_scopes: Vec::new(),
+            lens_globs: Vec::new(),
+            citation_text: None,
+            params: Value::Null,
+        },
+    )
+    .unwrap();
     for (id, enforced) in [("INV-ON-LINT", true), ("INV-OFF-LINT", false)] {
         let item = no_db_items["items"]
             .as_array()
@@ -893,7 +913,14 @@ fn xray_fixture() -> XrayFixture {
     ws.build();
     let adapter = acdd_core::config::Adapter::default();
     let db_path = root.join(".acdd/code-map.sqlite");
-    let providers = build_domain_providers(root, &adapter, Some(&db_path), Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        Some(&db_path),
+        Vec::new(),
+    )
+    .unwrap();
     let mut many_changed: Vec<String> = (0..9).map(|i| format!("src/changed_{i}.rs")).collect();
     many_changed.push("src/baseline.rs".to_owned());
     let exposure_policy = acdd_core::path_policy::WorkspacePathPolicy::from_workspace_config(

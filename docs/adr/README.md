@@ -17,6 +17,7 @@ Accepted decisions live here as owner-approved ADR files with stable IDs, govern
 6. [ADR 0006: Budgeted Gate Context and Dual-Surface Parity](0006-budgeted-gate-context-and-dual-surface-parity.md)
 14. [ADR 0014: Universal Specs in acdd.yaml, Named Items, and Workflows (.acdd/workflows/)](0014-declarative-spec-schemas-and-items.md)
 15. [ADR 0015: Retrospective Memory Pipeline and Diff-Aware Gate Context](0015-retrospective-memory-and-diff-aware-context.md)
+16. [ADR 0016: Lint Contract Crate and Five-Crate DAG](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md)
 
 ## Group II: Indexing, Storage & Concurrency
 

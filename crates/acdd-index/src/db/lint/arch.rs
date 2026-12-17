@@ -10,10 +10,10 @@ use super::types::{
 use crate::db::source::VerifiedSourceCache;
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::tags::EdgeKind;
-use acdd_core::lint::{
+use acdd_core::path_policy::glob_matches;
+use acdd_lint::{
     external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, ZoneSelector,
 };
-use acdd_core::path_policy::glob_matches;
 use anyhow::Result;
 use petgraph::graphmap::DiGraphMap;
 use rusqlite::Connection;

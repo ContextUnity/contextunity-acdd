@@ -6,10 +6,11 @@ use super::types::{
 };
 use crate::discovery::{
     collect_archived_specs, collect_workspace_specs_for_roadmap, effective_spec_collections,
-    load_ws_adapter, CollectedWorkspaceSpec,
+    CollectedWorkspaceSpec,
 };
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::RoadmapWorktreeCopy;
+use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{SpecConfig, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_serde_json_hex;
@@ -536,7 +537,7 @@ pub(super) fn discover_specs_across_worktrees(
                 .try_exists()
                 .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?
         {
-            Some(load_ws_adapter(wt_path)?)
+            Some(load_checkout_adapter(wt_path)?)
         } else {
             None
         };

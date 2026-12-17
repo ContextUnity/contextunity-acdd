@@ -1,7 +1,7 @@
 use super::super::{paging, reader::selectors::strip_selector_uri_prefix};
 use crate::models::tags::EdgeKind;
-use acdd_core::lint::ArchitectureConfig;
 use acdd_core::response::{CoverageOptions, QueryOptions};
+use acdd_lint::ArchitectureConfig;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

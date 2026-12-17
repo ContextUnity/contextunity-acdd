@@ -11,10 +11,8 @@ use crate::db::{
     reader::selectors::path_bounds,
 };
 use crate::models::tags::EdgeKind;
-use acdd_core::{
-    lint::{ArchitectureConfig, BuiltinRuleId, RuleOption},
-    response::QueryOptions,
-};
+use acdd_core::response::QueryOptions;
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
 use petgraph::unionfind::UnionFind;
 use rusqlite::Connection;

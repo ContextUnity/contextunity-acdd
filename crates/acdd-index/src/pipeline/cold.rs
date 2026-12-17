@@ -3,6 +3,7 @@ use super::component_graph::components;
 use super::hooks::PipelineTestHooks;
 use super::runtime::ColdPipelineInputs;
 use super::shared::{BuildMode, NONCE};
+use crate::scanner::load_adapter;
 use crate::{
     ast,
     db::{
@@ -21,8 +22,7 @@ use crate::{
 use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{
-        self, load_adapter, resolve_code_db_path, resolve_memory_budget_bytes,
-        resolve_state_db_path, Adapter,
+        self, resolve_code_db_path, resolve_memory_budget_bytes, resolve_state_db_path, Adapter,
     },
     errors::{AcddError, ErrorCode},
     fs::canonical_root,

@@ -10,7 +10,7 @@ use super::types::{ArchSourceProvider, IndexedNode, LintIndexData, LintViolation
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher, SearchPage};
 use crate::ast::SEARCH_MATCH_HORIZON;
 use crate::db::source::VerifiedSourceCache;
-use acdd_core::lint::{ArchitectureConfig, AstPatternSpec, ZoneSelector};
+use acdd_lint::{ArchitectureConfig, AstPatternSpec, ZoneSelector};
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap};
