@@ -586,7 +586,7 @@ rules:
         - "crates/acdd-index/src/linker/semantic_context/**"
       exclude_paths:
         - "crates/acdd-index/src/db/lint/hygiene/unused_public_api/**"
-        - "crates/acdd-index/src/db/lint/arch.rs"
+        - "crates/acdd-index/src/db/lint/arch/**"
       languages: ["rust"]
     ast_pattern: "\"rust\""
     message: "Universal lint and linker modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"rust\""
@@ -600,7 +600,7 @@ rules:
         - "crates/acdd-index/src/linker/resolution/**"
         - "crates/acdd-index/src/linker/semantic_context/**"
       exclude_paths:
-        - "crates/acdd-index/src/db/lint/arch.rs"
+        - "crates/acdd-index/src/db/lint/arch/**"
       languages: ["rust"]
     ast_pattern: "\"python\""
     message: "Universal lint and linker modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"python\""
@@ -614,7 +614,7 @@ rules:
         - "crates/acdd-index/src/linker/resolution/**"
         - "crates/acdd-index/src/linker/semantic_context/**"
       exclude_paths:
-        - "crates/acdd-index/src/db/lint/arch.rs"
+        - "crates/acdd-index/src/db/lint/arch/**"
       languages: ["rust"]
     ast_pattern: "\"typescript\""
     message: "Universal lint and linker modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"typescript\""
@@ -628,7 +628,7 @@ rules:
         - "crates/acdd-index/src/linker/resolution/**"
         - "crates/acdd-index/src/linker/semantic_context/**"
       exclude_paths:
-        - "crates/acdd-index/src/db/lint/arch.rs"
+        - "crates/acdd-index/src/db/lint/arch/**"
         - "crates/acdd-index/src/db/lint/syntax.rs"
       languages: ["rust"]
     ast_pattern: "\"javascript\""

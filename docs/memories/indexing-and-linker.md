@@ -15,7 +15,7 @@ owners:
 ```yaml
 scope:
   - crates/acdd-index/src/**
-  - crates/acdd-core/src/lint.rs
+  - crates/acdd-lint/src/**
 symbols:
   - NodeSemanticEntry
 statement: Store AST/linker facts in Copy enums (NodeKind, EdgeKind, EdgeConfidence, LanguageId) and NodeSemanticEntry via struct_codecs! instead of raw node.details[...] lookups or JSON maps (ARCH-L2-NO-RAW-NODE-DETAILS-INDEX).
@@ -128,7 +128,7 @@ evidence:
 ### rule: single-lint-settings-owner-and-parser-reuse
 ```yaml
 scope:
-  - crates/acdd-core/src/lint/**
+  - crates/acdd-lint/src/**
   - crates/acdd-index/src/db/lint/**
 statement: Decode .acdd/lint and acdd-rule settings/provenance through one owner so lint, eval, edit_pulse, and catalog stay aligned; reuse locked parsers instead of hand-written YAML lexers.
 status: active
