@@ -1023,12 +1023,12 @@ fn assert_discoverable_from_root(root: &Path, spec_id: &str, what: &str) {
 #[test]
 fn roadmap_detached_common_dir_alias_is_rejected_while_valid_git_coordinates_stay_discoverable() {
     let fx = runs_fixture().with_visible_priority_sibling();
-    fx.symlink_a_to_b();
     let root = fx.root();
     // Unix non-UTF-8 (`0xFF`) moved detached checkout. macOS APFS rejects non-UTF-8 filenames with EILSEQ.
     // Canonical git helpers only take UTF-8 args, so the checkout is renamed on disk and Git repairs its
-    // link records from inside it; this must precede the alias repoint below because `worktree repair`
-    // also re-links every other registered worktree.
+    // link records from inside it; this must precede both `symlink_a_to_b` and the alias repoint below
+    // because `worktree repair` scans every registered worktree (on Git <=2.43 it rewrites a symlinked
+    // worktree's target `.git` file).
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -1049,6 +1049,7 @@ fn roadmap_detached_common_dir_alias_is_rejected_while_valid_git_coordinates_sta
         fs::rename(&wt_raw_src, &wt_raw_dst).unwrap();
         crate::acdd::support::git_cmd(&wt_raw_dst, &["worktree", "repair", "."]);
     }
+    fx.symlink_a_to_b();
     let _ = detached_alias_setup(&fx);
 
     // Moved 0xFF detached checkout remains discoverable from primary root.
