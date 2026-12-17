@@ -821,7 +821,7 @@ mod tests {
         .collect();
     for (yaml, advisory_priority) in [(disabled, None), (errors, Some(0u8))] {
         let mut resolved =
-            acdd_core::config::lint_file::architecture_from_lint_yaml(&[("s.yaml", yaml)]).unwrap();
+            acdd_lint::lint_file::architecture_from_lint_yaml(&[("s.yaml", yaml)]).unwrap();
         resolved.rules = arch.rules.clone();
         for reader in [Some(conn.reader()), None] {
             let resolved_report = evaluate_edit_pulse(

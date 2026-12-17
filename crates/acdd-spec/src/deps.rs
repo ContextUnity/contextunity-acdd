@@ -1,11 +1,12 @@
 //! Static dependency syntax parsing, target resolution, and cycle validation (`INV-SINGLE-OWNER`).
 
 use crate::discovery::{
-    collect_archived_specs, collect_workspace_specs, is_completed_archive_doc, load_ws_adapter,
+    collect_archived_specs, collect_workspace_specs, is_completed_archive_doc,
     resolve_linked_workspace_root, resolve_spec_repositories,
 };
 use crate::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
 use crate::spec::{is_safe_path_segment_id, SpecDocument, SpecStatus};
+use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN};
@@ -455,7 +456,7 @@ impl<'a> ExternalDepResolver<'a> {
         let collections = if is_primary {
             self.adapter.specs.clone()
         } else {
-            load_ws_adapter(&ws_path)?.specs
+            load_checkout_adapter(&ws_path)?.specs
         };
         let active = if is_primary {
             self.active_specs.to_vec()
@@ -839,7 +840,7 @@ fn ensure_ws_graph_entry<'a>(
     ws_root: &Path,
 ) -> Option<&'a WsGraphEntry> {
     if !ws_cache.contains_key(ws_root) {
-        let adapter = load_ws_adapter(ws_root).ok()?;
+        let adapter = load_checkout_adapter(ws_root).ok()?;
         let linked = adapter
             .linked_workspaces
             .into_iter()

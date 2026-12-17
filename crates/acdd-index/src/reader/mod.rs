@@ -19,6 +19,7 @@ use acdd_core::{
     contracts::model::{ReadBounds, ReadMode, ReadResult},
     subsystems::disabled_read_mode_error,
 };
+use acdd_lint::ArchitectureConfig;
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -298,11 +299,19 @@ fn search_query(request: &ReadRequest) -> SearchQuery<'_> {
     }
 }
 
+/// Workspace configuration a read evaluates against: the adapter and its lint configuration.
+#[derive(Clone, Copy)]
+pub struct ReadConfig<'a> {
+    pub adapter: &'a Adapter,
+    pub lint: &'a ArchitectureConfig,
+}
+
 /// Borrowed graph, scope, and preload state one read evaluates against.
 #[derive(Clone, Copy)]
 struct ReadEnv<'e> {
     root: &'e Path,
     adapter: &'e Adapter,
+    lint: &'e ArchitectureConfig,
     conn: Option<&'e CodeMapReader>,
     node_ctx: Option<&'e ActiveNodeContext>,
     preloaded: Option<&'e shields::PreloadedReadData>,
@@ -312,14 +321,14 @@ struct ReadEnv<'e> {
 /// Read a file or symbol using already admitted graph state and optional pre-resolved active-node scope context.
 pub fn acdd_read_tool(
     root: &Path,
-    adapter: &Adapter,
+    config: ReadConfig<'_>,
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
     conn: Option<&CodeMapReader>,
     node_ctx: Option<&ActiveNodeContext>,
 ) -> Result<Value> {
-    let mut val = acdd_read_tool_with_digest(root, adapter, request, page, source, conn, node_ctx)?;
+    let mut val = acdd_read_tool_with_digest(root, config, request, page, source, conn, node_ctx)?;
     if let Some(obj) = val.as_object_mut() {
         obj.remove("_file_digest");
         obj.remove("_sections");
@@ -336,13 +345,14 @@ pub fn acdd_read_tool(
 
 pub fn acdd_read_tool_with_digest(
     root: &Path,
-    adapter: &Adapter,
+    config: ReadConfig<'_>,
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
     conn: Option<&CodeMapReader>,
     node_ctx: Option<&ActiveNodeContext>,
 ) -> Result<Value> {
+    let ReadConfig { adapter, lint } = config;
     if request.resolved_mode() == ReadMode::Lines {
         line_coordinates(request.start_line.unwrap_or(1), request.line_count)?;
     }
@@ -374,7 +384,7 @@ pub fn acdd_read_tool_with_digest(
             conn.map(|c| {
                 shields::PreloadedReadData::load(
                     c,
-                    cm.then_some(&adapter.architecture),
+                    cm.then_some(lint),
                     &targets.gov_paths,
                     &targets.snippet_ids,
                     protected,
@@ -385,6 +395,7 @@ pub fn acdd_read_tool_with_digest(
         })
         .flatten();
     let env = ReadEnv {
+        lint,
         root,
         adapter,
         conn,
@@ -648,6 +659,7 @@ fn read_non_snippet_value(
         node_ctx,
         preloaded,
         targets,
+        ..
     } = *env;
     let path = request
         .path
@@ -779,6 +791,7 @@ fn acdd_read_single(
     let ReadEnv {
         root,
         adapter,
+        lint,
         conn,
         node_ctx,
         preloaded,
@@ -827,7 +840,7 @@ fn acdd_read_single(
             )
         });
         let revision = shields::resolve_delta_revision(request.baseline.as_deref(), ctx_revs);
-        shields::attach_delta_edit_pulse(root, adapter, conn, &path, &revision, &mut value);
+        shields::attach_delta_edit_pulse(root, adapter, lint, conn, &path, &revision, &mut value);
     }
     if let Some(shield) =
         shields::build_pre_edit_shield(mode, &path, &value, preloaded_gov, footer_hint.as_deref())

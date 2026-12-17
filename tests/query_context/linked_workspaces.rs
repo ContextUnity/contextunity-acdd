@@ -324,8 +324,8 @@ linked_workspaces:
 
 #[test]
 fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
-    use acdd_core::lint::{LintCategory, LintSeverity};
     use acdd_index::db::{lint::LintRequest, symbols::SearchOptions};
+    use acdd_lint::{LintCategory, LintSeverity};
     use serde_json::{json, Value};
 
     let ws_main = crate::common::Workspace::new();
@@ -377,9 +377,9 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
         "zones:\n  caller_zone: [\"**/caller.py\"]\n  callee_zone: [\"**/callee.py\"]\nrules:\n  - id: FORBID-CALLER-CALLEE\n    severity: warn\n    kind: forbid_dependency\n    from: { zones: [\"caller_zone\"] }\n    to: { zones: [\"callee_zone\"] }\n",
     );
     // Hosts pass the live lint configuration; the code map no longer persists it.
-    let lint = acdd_core::config::load_adapter(ws_main.root(), None)
+    let lint = acdd_index::scanner::load_workspace(ws_main.root(), None)
         .unwrap()
-        .architecture;
+        .1;
 
     let write_cfg = |default_lint: Option<bool>, opt_in_lint: bool| {
         let default_line = match default_lint {

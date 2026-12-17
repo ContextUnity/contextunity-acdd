@@ -13,6 +13,7 @@ use crate::store::traits::StateReader;
 use crate::types::{NodeStatus, RunGraphSnapshot, RunRecord, RunTombstoneRecord, TerminalStatus};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones, primary_workspace_root};
+use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -22,8 +23,8 @@ use acdd_spec::deps::{
     parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
 };
 use acdd_spec::discovery::{
-    is_git_repo, load_ws_adapter, parse_spec_at_relpath, read_confined_utf8,
-    resolve_linked_workspace_root, resolve_spec_repositories,
+    is_git_repo, parse_spec_at_relpath, read_confined_utf8, resolve_linked_workspace_root,
+    resolve_spec_repositories,
 };
 use acdd_spec::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
 use acdd_spec::{SpecDocument, SpecStatus};
@@ -470,7 +471,7 @@ fn resolve_dep_workspace_target(
         let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
             acdd_spec::effective_spec_collections(&config.spec_collections)
         } else {
-            load_ws_adapter(&canon)?.specs
+            load_checkout_adapter(&canon)?.specs
         };
         return Ok((canon, collections, None));
     }
@@ -648,7 +649,7 @@ fn effective_active_run_config<'a>(
     let Some(checkout) = checkout else {
         return Ok(Cow::Borrowed(config));
     };
-    let adapter = load_ws_adapter(&checkout)?;
+    let adapter = load_checkout_adapter(&checkout)?;
     let mut effective = config.clone();
     effective.state_db_override = Some(config.resolved_state_db_path().0);
     effective.worktree = checkout;

@@ -18,12 +18,12 @@ rules:
     fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs/mod.rs, git/, platform/lock.rs, or platform/sys.rs."
     examples:
       fail:
-        - path: "crates/acdd-core/src/lint.rs"
+        - path: "crates/acdd-core/src/errors.rs"
           code: |
             use std::fs;
             pub fn bad() { let _ = fs::read_to_string("a"); }
       pass:
-        - path: "crates/acdd-core/src/lint.rs"
+        - path: "crates/acdd-core/src/errors.rs"
           code: |
             pub fn good(s: &str) -> usize { s.len() }
       skip:
@@ -208,8 +208,8 @@ rules:
     from:
       zones: [index]
     to:
-      zones: [core, spec]
-    message: "crates/acdd-index may only depend on crates/acdd-core and crates/acdd-spec"
+      zones: [core, lint, spec]
+    message: "crates/acdd-index may only depend on crates/acdd-core, crates/acdd-lint, and crates/acdd-spec"
 
   - id: ARCH-INDEX-EXTERNAL-BAN
     severity: error
@@ -275,7 +275,7 @@ rules:
     from:
       zones: [host_engine]
     to:
-      zones: [core, index]
+      zones: [core, index, lint]
     message: "src/engine must stay isolated from acdd-state, state_bridge, format, cli, and mcp"
 
   - id: ARCH-STATE-BRIDGE-NO-TRANSPORT
@@ -556,7 +556,7 @@ rules:
   - id: ARCH-ZONE-DAG-ACYCLIC
     severity: error
     kind: forbid_cycles
-    zones: [core, spec, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
+    zones: [core, lint, spec, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
     message: "Architectural workspace zones must remain an acyclic DAG"
 
   - id: ARCH-ACYCLIC-HOST-MODULES
@@ -571,7 +571,7 @@ rules:
     severity: error
     kind: forbid_cycles
     from:
-      zones: [core, spec, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
+      zones: [core, lint, spec, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
       paths: ["src/*.rs"]
     edge_kinds: [imports]
     message: "Workspace production module import graph must remain acyclic (including same-directory modules)"
@@ -902,7 +902,6 @@ rules:
         - "src/**"
       exclude_paths:
         - "crates/acdd-core/src/fs/**"
-        - "crates/acdd-core/src/lint/positions.rs"
         - "crates/acdd-core/src/platform/**"
         - "crates/acdd-index/src/languages/proto.rs"
         - "crates/acdd-index/src/db/facade/codemap.rs"
@@ -934,7 +933,7 @@ rules:
           code: |
             pub fn good(v: &[u8]) -> Option<u8> { v.first().copied() }
       skip:
-        - path: "crates/acdd-core/src/lint/positions.rs"
+        - path: "crates/acdd-core/src/platform/sys.rs"
           code: |
             pub fn allowed(p: *const u8) -> u8 {
                 unsafe { *p }

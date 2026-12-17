@@ -1,7 +1,7 @@
 //! The revision ratchet rules compare current sources against: a Git ref in live lint, baseline files in examples.
 
-use acdd_core::lint::RuleExampleFile;
 use acdd_core::path_policy::normalize_rel_path;
+use acdd_lint::RuleExampleFile;
 use std::path::Path;
 
 #[derive(Clone, Copy)]

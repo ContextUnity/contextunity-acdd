@@ -72,7 +72,7 @@ pub(super) fn extract_typed_with_cache(
         return Ok(facts);
     }
     let spec_paths = adapter.spec_paths();
-    let zones = adapter.architecture.zone_names();
+    let zones = adapter.index_zones.keys().cloned().collect();
     let facts = extract_typed_source_with_digest(
         file,
         source,

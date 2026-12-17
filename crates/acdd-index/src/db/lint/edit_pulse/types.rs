@@ -3,8 +3,8 @@
 use super::super::duplicates::BaselineCallableEntry;
 use crate::models::DocSection;
 use crate::typed_facts::TypedFacts;
-use acdd_core::lint::{ArchitectureConfig, LintSeverity};
 use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_lint::{ArchitectureConfig, LintSeverity};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};

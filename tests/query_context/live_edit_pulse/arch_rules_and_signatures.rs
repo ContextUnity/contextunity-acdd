@@ -518,9 +518,9 @@ fn live_edit_pulse_persisted_lint_selector_parity_for_edge_kinds_confidences_and
             &acdd_index::db::lint::LintRequest {
                 target: None,
                 paths: None,
-                categories: Some(&[acdd_core::lint::LintCategory::Arch]),
+                categories: Some(&[acdd_lint::LintCategory::Arch]),
                 rule_ids: None,
-                minimum_severity: Some(acdd_core::lint::LintSeverity::Warn),
+                minimum_severity: Some(acdd_lint::LintSeverity::Warn),
                 architecture: Some(&parity_arch),
                 workspace_root: Some(parity_ws.root()),
                 page: &page,
@@ -688,9 +688,9 @@ fn live_edit_pulse_blank_typed_details_are_absent_on_persisted_lint_and_sqlite_l
             &acdd_index::db::lint::LintRequest {
                 target: None,
                 paths: None,
-                categories: Some(&[acdd_core::lint::LintCategory::Arch]),
+                categories: Some(&[acdd_lint::LintCategory::Arch]),
                 rule_ids: None,
-                minimum_severity: Some(acdd_core::lint::LintSeverity::Warn),
+                minimum_severity: Some(acdd_lint::LintSeverity::Warn),
                 architecture: Some(&raw_arch),
                 workspace_root: Some(parity_ws.root()),
                 page: &page,
@@ -1034,7 +1034,7 @@ fn live_edit_pulse_markdown_links_anchors_claims_and_broken_doc_edges() {
 #[test]
 fn live_edit_ast_pattern_combinators_and_node_scope_match_persisted_semantics_and_degrade_non_strict(
 ) {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
@@ -1089,7 +1089,7 @@ fn live_edit_ast_pattern_combinators_and_node_scope_match_persisted_semantics_an
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");

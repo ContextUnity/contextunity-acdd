@@ -7,7 +7,7 @@ use acdd_core::config::{
     resolve_state_db_path, Adapter, SpecConfig, ACDD_CONFIG_FILE,
 };
 use acdd_core::errors::ErrorCode;
-use acdd_core::lint::ArchitectureConfig;
+use acdd_lint::ArchitectureConfig;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -130,7 +130,7 @@ roots: [.]
     )
     .unwrap();
     std::fs::write(dir.join(ACDD_CONFIG_FILE), base_yaml).unwrap();
-    let with_lint = load_adapter(&dir, None).unwrap();
+    let with_lint = acdd_index::scanner::load_adapter(&dir, None).unwrap();
     assert_ne!(with_lint.digest, base.digest);
     // Lint rules, settings, and allow entries are read live: only zone definitions enter the identity.
     let rules_path = dir.join(".acdd/lint/rules.yaml");
@@ -140,7 +140,7 @@ roots: [.]
         ("zones:\n  core: [\"crates/acdd-index/src/**\"]\nrules:\n  - id: r1\n    kind: doc_integrity\n", false),
     ] {
         std::fs::write(&rules_path, yaml).unwrap();
-        let digest = load_adapter(&dir, None).unwrap().digest;
+        let digest = acdd_index::scanner::load_adapter(&dir, None).unwrap().digest;
         assert_eq!(digest == with_lint.digest, same_identity, "{yaml}");
     }
     std::fs::remove_dir_all(dir.join(".acdd/lint")).unwrap();
@@ -200,7 +200,7 @@ fn strict_adapter_rejects_unknown_fields_and_invalid_linked_workspaces() {
         "zones:\n  core: [\"crates/acdd-core/**\"]\nrules:\n  - id: r1\n    kind: forbid_dependency\n    from:\n      zones: [\"missing\"]\n    to:\n      zones: [\"core\"]\n",
     ] {
         std::fs::write(dir.join(".acdd/lint/bad.yaml"), bad_lint_yaml).unwrap();
-        let err = load_adapter(&dir, None).unwrap_err();
+        let err = acdd_index::scanner::load_workspace(&dir, None).unwrap_err();
         assert_eq!(
             err.code,
             ErrorCode::WorkflowSchemaInvalid,
@@ -308,7 +308,7 @@ linked_workspaces:
     .unwrap();
     let mut base_adapter = Adapter {
         roots: vec![dir.clone()],
-        architecture: arch_cfg.clone(),
+        index_zones: arch_cfg.zones.clone(),
         ..Default::default()
     };
     let external_cfg = outside_dir.join("external-adapter.yaml");
@@ -320,7 +320,7 @@ linked_workspaces:
         roundtripped.adapter_path.as_deref(),
         Some(acdd_core::fs::normalize_path(&external_cfg).as_path())
     );
-    assert_eq!(roundtripped.architecture, arch_cfg);
+    assert_eq!(roundtripped.index_zones, arch_cfg.zones);
 
     for (field, bad_value) in [
         ("linked_workspaces", json!("not-an-array")),
@@ -340,19 +340,8 @@ linked_workspaces:
         ("digest", json!(12345)),
         ("adapter_path", json!("")),
         ("adapter_path", json!("../escape.yaml")),
-        ("architecture", json!("not-an-object")),
-        ("architecture", json!({"zones": {"bad": ["../escape"]}})),
-        (
-            "architecture",
-            json!({
-                "rules": [{
-                    "id": "r1",
-                    "kind": "forbid_dependency",
-                    "from": {"zones": ["missing"]},
-                    "to": {"paths": ["src/**"]}
-                }]
-            }),
-        ),
+        ("index_zones", json!("not-an-object")),
+        ("index_zones", json!({"core": "not-a-glob-list"})),
     ] {
         let mut tampered = valid_policy.clone();
         tampered[field] = bad_value;
@@ -604,7 +593,7 @@ fn lint_only_edit_is_incremental_and_read_live_while_zone_edit_rebuilds_once() {
             "zones:\n  core: [\"{zone}\"]\nrules:\n  - id: {rule}\n    severity: warn\n    kind: forbid_dependency\n    from:\n      zones: [core]\n    to:\n      paths: [\"src/io/**\"]\n    message: m\n"
         );
         ws.write(".acdd/lint/rules.yaml", &yaml);
-        load_adapter(ws.root(), None).unwrap()
+        acdd_index::scanner::load_workspace(ws.root(), None).unwrap()
     };
     let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
     let governance = |config: Option<&ArchitectureConfig>| {
@@ -616,10 +605,10 @@ fn lint_only_edit_is_incremental_and_read_live_while_zone_edit_rebuilds_once() {
     let first = lint("src/**", "RULE-ONE");
     ws.build();
     let second = lint("src/**", "RULE-TWO");
-    assert_eq!(second.digest, first.digest);
+    assert_eq!(second.0.digest, first.0.digest);
     assert!(incremental(ws.delta(&["src/lib.rs"])));
     // The caller's live configuration drives governance; a caller without one gets none.
-    let live = governance(Some(&second.architecture));
+    let live = governance(Some(&second.1));
     assert!(rules(&live).contains("RULE-TWO") && !rules(&live).contains("RULE-ONE"));
     assert!(
         rules(&live).contains("DOC-RULE"),
@@ -631,7 +620,7 @@ fn lint_only_edit_is_incremental_and_read_live_while_zone_edit_rebuilds_once() {
     assert_eq!(bare["active_rules"], json!([]));
 
     let zoned = lint("src/lib.rs", "RULE-TWO");
-    assert_ne!(zoned.digest, second.digest);
+    assert_ne!(zoned.0.digest, second.0.digest);
     assert!(
         !incremental(ws.delta(&["src/lib.rs"])),
         "zone edit must rebuild"

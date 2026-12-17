@@ -1,6 +1,6 @@
 //! Constructors of embedded rule pack entries and their example fixtures.
 
-use acdd_core::lint::{
+use acdd_lint::{
     ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, CommonSettings, RuleExampleFile,
     RuleExampleFixture,
 };

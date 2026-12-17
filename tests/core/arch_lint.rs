@@ -1,6 +1,4 @@
 use crate::common::Workspace;
-use acdd_core::config::load_adapter;
-use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::{
     analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
@@ -11,6 +9,7 @@ use acdd_index::db::{
 use acdd_index::docs;
 use acdd_index::models::details::NodeDetailKey;
 use acdd_index::pipeline;
+use acdd_lint::{LintCategory, LintSeverity};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -27,7 +26,7 @@ mod registry_and_examples;
 mod selectors_and_ast_patterns;
 
 /// Ids of the repository rules of `arch`: restricts an eval to them, leaving out the embedded built-in examples.
-fn repository_rule_ids(arch: &acdd_core::lint::ArchitectureConfig) -> Vec<String> {
+fn repository_rule_ids(arch: &acdd_lint::ArchitectureConfig) -> Vec<String> {
     arch.rules.iter().map(|rule| rule.id.clone()).collect()
 }
 
@@ -45,8 +44,7 @@ fn page(limit: usize, offset: usize, generation: Option<&str>) -> QueryOptions {
 /// Evaluates the examples of the rules `ids` declared in `yaml` without a code map.
 #[cfg(feature = "lang-python")]
 fn eval_declared(yaml: &str, ids: &[&str]) -> Value {
-    let arch =
-        acdd_core::config::lint_file::architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
+    let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
     let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
     acdd_index::db::lint::eval_rules(&acdd_index::db::lint::RuleEvalRequest {
         reader: None,

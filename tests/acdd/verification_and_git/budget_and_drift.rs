@@ -532,7 +532,14 @@ fn scoped_prod_net_loc_is_content_bound_and_credits_only_inline_test_lines() {
         }
         let policy = WorkspacePathPolicy::default();
         let tree = current_scope_tree(repo, None, &policy).expect("tree");
-        let provider = build_domain_providers(repo, &adapter, None, Vec::new()).unwrap();
+        let provider = build_domain_providers(
+            repo,
+            &adapter,
+            &crate::common::lint_of(repo, &adapter),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         let facts_req = BudgetFactsReq {
             worktree: repo.to_path_buf(),
             baseline: baseline.clone(),

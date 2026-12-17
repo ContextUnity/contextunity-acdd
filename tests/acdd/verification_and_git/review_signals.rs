@@ -109,7 +109,14 @@ struct Session {
 
 impl Session {
     fn open(root: &Path, cfg: StateEngineConfig) -> Self {
-        let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+        let provider = build_domain_providers(
+            root,
+            &Adapter::default(),
+            &crate::common::lint_of(root, &Adapter::default()),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         Self {
             engine: StateEngine::open(cfg.clone(), provider.clone()).unwrap(),
             q: StateQueryEngine::open_read_only(cfg, provider.clone()).unwrap(),

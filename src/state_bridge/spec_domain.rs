@@ -1,7 +1,7 @@
 //! Host `SpecDomainProvider` (`domain_id = "spec"`) implementing `spec.deltas_applied`.
 
 use super::common::{
-    collect_spec_selectors, compute_specs_digest, resolve_worktree_adapter,
+    collect_spec_selectors, compute_specs_digest, resolve_worktree_config,
     unsupported_domain_action,
 };
 use acdd_core::config::{Adapter, SpecConfig};
@@ -44,7 +44,9 @@ impl SpecDomainProvider {
         req: &DomainCheckReq,
     ) -> Result<DomainCheckOutcome> {
         let parsed = parse_spec_deltas_params(params)?;
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let worktree_adapter =
+            resolve_worktree_config(&self.root, &req.worktree, &self.config, &Default::default())?
+                .adapter;
         let effective_cols = effective_spec_collections(&worktree_adapter.specs);
         let live_digest = compute_specs_digest(
             &req.worktree,
@@ -108,7 +110,9 @@ impl SpecDomainProvider {
         req: &DomainCheckReq,
     ) -> Result<FreshnessObservation> {
         parse_spec_deltas_params(params)?;
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let worktree_adapter =
+            resolve_worktree_config(&self.root, &req.worktree, &self.config, &Default::default())?
+                .adapter;
         let digest = compute_specs_digest(
             &req.worktree,
             &worktree_adapter,

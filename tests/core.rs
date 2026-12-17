@@ -7,10 +7,10 @@ pub(crate) struct LintQuery<'a> {
     page: &'a acdd_core::response::QueryOptions,
     workspace_root: Option<&'a std::path::Path>,
     target: Option<&'a str>,
-    categories: Option<&'a [acdd_core::lint::LintCategory]>,
+    categories: Option<&'a [acdd_lint::LintCategory]>,
     rule_ids: Option<&'a [String]>,
-    minimum_severity: Option<acdd_core::lint::LintSeverity>,
-    architecture: Option<&'a acdd_core::lint::ArchitectureConfig>,
+    minimum_severity: Option<acdd_lint::LintSeverity>,
+    architecture: Option<&'a acdd_lint::ArchitectureConfig>,
 }
 
 impl<'a> LintQuery<'a> {
@@ -36,7 +36,7 @@ impl<'a> LintQuery<'a> {
         self
     }
 
-    pub(crate) fn categories(mut self, categories: &'a [acdd_core::lint::LintCategory]) -> Self {
+    pub(crate) fn categories(mut self, categories: &'a [acdd_lint::LintCategory]) -> Self {
         self.categories = Some(categories);
         self
     }
@@ -46,12 +46,12 @@ impl<'a> LintQuery<'a> {
         self
     }
 
-    pub(crate) fn min_severity(mut self, minimum_severity: acdd_core::lint::LintSeverity) -> Self {
+    pub(crate) fn min_severity(mut self, minimum_severity: acdd_lint::LintSeverity) -> Self {
         self.minimum_severity = Some(minimum_severity);
         self
     }
 
-    pub(crate) fn arch(mut self, architecture: &'a acdd_core::lint::ArchitectureConfig) -> Self {
+    pub(crate) fn arch(mut self, architecture: &'a acdd_lint::ArchitectureConfig) -> Self {
         self.architecture = Some(architecture);
         self
     }
@@ -66,7 +66,7 @@ impl<'a> LintQuery<'a> {
     ) -> anyhow::Result<serde_json::Value> {
         // Like the hosts, resolve the live lint configuration from the workspace unless the test supplies one.
         let live = match (self.architecture, self.workspace_root) {
-            (None, Some(root)) => Some(acdd_core::config::load_adapter(root, None)?.architecture),
+            (None, Some(root)) => Some(acdd_index::scanner::load_workspace(root, None)?.1),
             _ => None,
         };
         acdd_index::db::lint::run_lint_with_diff(

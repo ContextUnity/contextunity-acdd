@@ -81,7 +81,7 @@ impl TestProvider {
                     },
                     CheckCapability {
                         name: "lint".to_owned(),
-                        input_schema: acdd_core::lint::lint_check_input_schema(),
+                        input_schema: acdd_lint::lint_check_input_schema(),
                         observes_changed_paths: true,
                     },
                 ],

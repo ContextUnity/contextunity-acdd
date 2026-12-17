@@ -1,0 +1,17 @@
+[package]
+name = "acdd-lint"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Pure Rust ContextUnity ACDD lint contracts: rule, selector, settings, allow-file, lint-file, and acdd-rule YAML configuration"
+
+[lints]
+workspace = true
+
+[dependencies]
+acdd-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+schemars = { workspace = true }

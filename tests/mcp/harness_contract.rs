@@ -783,6 +783,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     let custom_providers = build_domain_providers(
         workspace.root(),
         &adapter,
+        &crate::common::lint_of(workspace.root(), &adapter),
         Some(custom_code_db.as_path()),
         vec![Arc::new(ProbeProvider)],
     )
@@ -820,8 +821,14 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             .unwrap(),
         DomainCheckOutcome::Passed { .. }
     ));
-    let default_providers =
-        build_domain_providers(workspace.root(), &adapter, None, Vec::new()).unwrap();
+    let default_providers = build_domain_providers(
+        workspace.root(),
+        &adapter,
+        &crate::common::lint_of(workspace.root(), &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let FreshnessObservation::Passed {
         execution_digest_salt: Some(custom_salt),
         ..

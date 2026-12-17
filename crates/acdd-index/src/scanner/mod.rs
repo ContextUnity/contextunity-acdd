@@ -533,6 +533,25 @@ fn collect_candidates(
     Ok((candidates, dependency_manifests))
 }
 
+/// Load the workspace adapter together with its lint configuration; the lint zone definitions that shape
+/// indexed facts are bound into the adapter's index identity. The single loader of lint configuration.
+pub fn load_workspace(
+    root: &Path,
+    adapter_path: Option<&Path>,
+) -> Result<(Adapter, acdd_lint::ArchitectureConfig), acdd_core::errors::AcddError> {
+    let adapter = acdd_core::config::load_adapter(root, adapter_path)?;
+    let lint = acdd_lint::load_architecture(root, &adapter.lint_dirs)?;
+    Ok((adapter.with_index_zones(lint.zones.clone()), lint))
+}
+
+/// Load the workspace adapter with lint zones bound to its index identity.
+pub fn load_adapter(
+    root: &Path,
+    adapter_path: Option<&Path>,
+) -> Result<Adapter, acdd_core::errors::AcddError> {
+    load_workspace(root, adapter_path).map(|(adapter, _)| adapter)
+}
+
 #[cfg(test)]
 mod tests {
     use super::walk::is_milestone_or_plan_path;

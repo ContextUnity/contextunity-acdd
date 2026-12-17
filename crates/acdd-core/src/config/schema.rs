@@ -7,7 +7,6 @@ use super::constants::{
 };
 use crate::contracts::schema::SchemaDef;
 use crate::errors::{AcddError, ErrorCode};
-use crate::lint::ArchitectureConfig;
 use crate::response::ResponsePolicy;
 use crate::subsystems::SubsystemRegistry;
 use anyhow::Result;
@@ -878,8 +877,8 @@ pub struct Adapter {
     pub state_db: String,
     /// Number of retained run trace files.
     pub retain_traces: usize,
-    /// Configured architectural zones and static lint rules (hydrated from `lint_dirs`).
-    pub architecture: ArchitectureConfig,
+    /// Lint zone definitions that shape indexed facts, bound by [`Adapter::with_index_zones`].
+    pub index_zones: BTreeMap<String, Vec<String>>,
     /// Enables daily redacted JSONL CLI/MCP telemetry logs under `.acdd/logs/`.
     pub debug: bool,
 }
@@ -901,6 +900,20 @@ impl Adapter {
         } else {
             base_root.join(p)
         }
+    }
+
+    /// Binds the lint zone definitions that shape indexed facts and folds them into the index `digest`.
+    ///
+    /// Called once by the loader that resolves lint configuration; core never parses lint files.
+    #[must_use]
+    pub fn with_index_zones(mut self, zones: BTreeMap<String, Vec<String>>) -> Self {
+        if !zones.is_empty() {
+            self.digest = crate::format::canonical_json_sha256(
+                &serde_json::json!({ "digest": self.digest, "zones": zones }),
+            );
+            self.index_zones = zones;
+        }
+        self
     }
 }
 
@@ -930,7 +943,7 @@ impl Default for Adapter {
             roadmap: RoadmapDisplayConfig::default(),
             state_db: DEFAULT_STATE_DB.into(),
             retain_traces: DEFAULT_RETAIN_TRACES,
-            architecture: ArchitectureConfig::default(),
+            index_zones: BTreeMap::new(),
             debug: false,
         }
     }

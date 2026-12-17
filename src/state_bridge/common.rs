@@ -14,6 +14,7 @@ use acdd_core::ports::{
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::{reader::SymbolSelector, CodeMapReader, LockedCodeMapSession};
 use acdd_index::scanner::{nested_files_ignoring, skips_rel_path, WalkOptions};
+use acdd_lint::ArchitectureConfig;
 use acdd_spec::SpecStatus;
 use acdd_state::usecases::{StateEngineConfig, StateQuery, StateQueryEngine, StateQueryOutput};
 use serde_json::{json, Value};
@@ -310,23 +311,35 @@ pub(super) fn local_adapter_path_for_worktree(
         .filter(|p| p.is_file())
 }
 
-pub(crate) fn resolve_worktree_adapter(
+/// Worktree workspace adapter with its lint configuration, resolved together.
+pub(crate) struct WorktreeConfig {
+    pub(crate) adapter: Adapter,
+    pub(crate) lint: ArchitectureConfig,
+}
+
+pub(crate) fn resolve_worktree_config(
     root: &Path,
     worktree: &Path,
     fallback: &Adapter,
-) -> anyhow::Result<Adapter> {
+    fallback_lint: &ArchitectureConfig,
+) -> anyhow::Result<WorktreeConfig> {
     let local_path = local_adapter_path_for_worktree(root, worktree, fallback);
     let has_default = acdd_core::fs::checked_child(worktree, Path::new(ACDD_CONFIG_FILE))
         .is_ok_and(|p| p.is_file());
     if local_path.is_some() || has_default {
-        return acdd_core::config::load_adapter(worktree, local_path.as_deref()).map_err(|err| {
-            anyhow::anyhow!(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("failed to load worktree adapter: {err}"),
-            ))
-        });
+        return acdd_index::scanner::load_workspace(worktree, local_path.as_deref())
+            .map(|(adapter, lint)| WorktreeConfig { adapter, lint })
+            .map_err(|err| {
+                anyhow::anyhow!(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("failed to load worktree adapter: {err}"),
+                ))
+            });
     }
-    Ok(fallback.clone())
+    Ok(WorktreeConfig {
+        adapter: fallback.clone(),
+        lint: fallback_lint.clone(),
+    })
 }
 
 pub(super) fn combine_file_hashes(file_hashes: &BTreeMap<String, String>) -> String {

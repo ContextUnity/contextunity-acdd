@@ -28,6 +28,8 @@ fn acdd_state_cargo_dependencies_and_pure_core_import_fence() {
     let parsed_core_cargo: toml::Value = toml::from_str(&core_cargo)
         .unwrap_or_else(|e| panic!("parse {}: {e}", core_cargo_path.display()));
     let core_forbidden_crates = [
+        "acdd-lint",
+        "unsafe-libyaml",
         "acdd-index",
         "acdd-state",
         "rusqlite",
@@ -60,7 +62,14 @@ fn acdd_state_cargo_dependencies_and_pure_core_import_fence() {
     let parsed_cargo: toml::Value = toml::from_str(&state_cargo)
         .unwrap_or_else(|e| panic!("parse {}: {e}", state_cargo_path.display()));
 
-    let forbidden_crates = ["acdd-index", "tree-sitter", "clap", "rmcp", "tokio"];
+    let forbidden_crates = [
+        "acdd-index",
+        "acdd-lint",
+        "tree-sitter",
+        "clap",
+        "rmcp",
+        "tokio",
+    ];
     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(table) = parsed_cargo.get(section).and_then(toml::Value::as_table) {
             for forbidden in forbidden_crates {
@@ -187,6 +196,7 @@ fn three_crate_wiring_and_state_bridge_providers_seam() {
     let providers = contextunity_acdd::state_bridge::build_domain_providers(
         ws.root(),
         &acdd_core::config::Adapter::default(),
+        &Default::default(),
         None,
         Vec::new(),
     )

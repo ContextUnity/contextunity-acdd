@@ -23,8 +23,14 @@ use std::path::Path;
 fn embedded_and_repo_workflows_parse_and_validate_under_v2_swarm_schema() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let adapter = load_adapter(repo_root, None).expect("load repo adapter");
-    let providers =
-        build_domain_providers(repo_root, &adapter, None, Vec::new()).expect("build providers");
+    let providers = build_domain_providers(
+        repo_root,
+        &adapter,
+        &crate::common::lint_of(repo_root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .expect("build providers");
     let opts = WorkflowValidationOptions {
         domain_providers: Some(&providers),
         acdd_modules: Some(&adapter.modules),

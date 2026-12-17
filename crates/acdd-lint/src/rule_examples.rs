@@ -1,7 +1,7 @@
 //! Rule example fixture contracts evaluated in memory by `acdd lint eval`.
 
-use crate::errors::{AcddError, ErrorCode};
-use crate::path_policy::normalize_rel_path;
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::path_policy::normalize_rel_path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

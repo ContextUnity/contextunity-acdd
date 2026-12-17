@@ -1,6 +1,6 @@
 use super::super::common::{
-    combine_file_hashes, local_adapter_path_for_worktree, resolve_worktree_adapter,
-    worktree_code_db_candidate,
+    combine_file_hashes, local_adapter_path_for_worktree, resolve_worktree_config,
+    worktree_code_db_candidate, WorktreeConfig,
 };
 use super::common::{collect_scoped_worktree_files, for_each_candidate_file, CodeDomainProvider};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
@@ -8,7 +8,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::file_roles::classify_path;
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::{checked_child, is_doc_path};
-use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
@@ -16,6 +15,7 @@ use acdd_index::db::{lint as db_lint, CodeMapReader};
 use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
 use acdd_index::pipeline::CodeMapStore;
 use acdd_index::scanner::{self, ScanReport};
+use acdd_lint::{ArchitectureConfig, LintCategory, LintSeverity};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -71,6 +71,7 @@ fn compute_lint_live_digest(
     root: &Path,
     req: &DomainCheckReq,
     worktree_adapter: &Adapter,
+    lint: &ArchitectureConfig,
     scoped_paths: Option<&[String]>,
 ) -> String {
     let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
@@ -87,19 +88,14 @@ fn compute_lint_live_digest(
             hash_file_or_marker(&explicit, "<missing>"),
         );
     }
-    if let Ok(arch_digest) =
-        acdd_core::format::sha256_serde_json_hex(&worktree_adapter.architecture)
-    {
+    if let Ok(arch_digest) = acdd_core::format::sha256_serde_json_hex(lint) {
         file_hashes.insert("__adapter_architecture__".to_owned(), arch_digest);
     }
-    let allow_hash = checked_child(
-        &req.worktree,
-        Path::new(acdd_core::lint::DEFAULT_LINT_ALLOW_PATH),
-    )
-    .map_or_else(
-        |_| "<invalid>".to_owned(),
-        |p| hash_file_or_marker(&p, "<missing>"),
-    );
+    let allow_hash = checked_child(&req.worktree, Path::new(acdd_lint::DEFAULT_LINT_ALLOW_PATH))
+        .map_or_else(
+            |_| "<invalid>".to_owned(),
+            |p| hash_file_or_marker(&p, "<missing>"),
+        );
     file_hashes.insert("__lint_allow__".to_owned(), allow_hash);
     if !req.deferred_public_seams.is_empty() {
         if let Ok(d) = acdd_core::format::sha256_serde_json_hex(&req.deferred_public_seams) {
@@ -267,7 +263,10 @@ impl CodeDomainProvider {
         req: &DomainCheckReq,
     ) -> Result<FreshnessObservation> {
         parse_lint_check_params(params)?;
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let WorktreeConfig {
+            adapter: worktree_adapter,
+            lint,
+        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
         let scoped_paths = resolve_lint_scope_paths(req);
         let (wt_db, _) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
@@ -277,8 +276,13 @@ impl CodeDomainProvider {
         } else {
             "no-index".to_owned()
         };
-        let live_digest =
-            compute_lint_live_digest(&self.root, req, &worktree_adapter, scoped_paths.as_deref());
+        let live_digest = compute_lint_live_digest(
+            &self.root,
+            req,
+            &worktree_adapter,
+            &lint,
+            scoped_paths.as_deref(),
+        );
         Ok(FreshnessObservation::Passed {
             index_generation: Some(index_gen.clone()),
             execution_digest_salt: Some(format!(
@@ -293,12 +297,20 @@ impl CodeDomainProvider {
         req: &DomainCheckReq,
     ) -> Result<DomainCheckOutcome> {
         let parsed = parse_lint_check_params(params)?;
-        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let WorktreeConfig {
+            adapter: worktree_adapter,
+            lint,
+        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
         let local_adapter_path =
             local_adapter_path_for_worktree(&self.root, &req.worktree, &self.config);
         let scoped_paths = resolve_lint_scope_paths(req);
-        let live_digest =
-            compute_lint_live_digest(&self.root, req, &worktree_adapter, scoped_paths.as_deref());
+        let live_digest = compute_lint_live_digest(
+            &self.root,
+            req,
+            &worktree_adapter,
+            &lint,
+            scoped_paths.as_deref(),
+        );
 
         let (wt_db, _) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
@@ -350,7 +362,7 @@ impl CodeDomainProvider {
             categories: parsed.categories.as_deref(),
             rule_ids,
             minimum_severity: parsed.severity,
-            architecture: Some(&worktree_adapter.architecture),
+            architecture: Some(&lint),
             workspace_root: Some(&req.worktree),
             page: &page,
         };
@@ -508,7 +520,7 @@ pub(crate) fn resolve_cli_lint_diff(
 pub(crate) fn write_lint_allow_file(
     root: &Path,
     rel_path: &Path,
-    allow_obj: &acdd_core::lint::LintAllowFile,
+    allow_obj: &acdd_lint::LintAllowFile,
 ) -> Result<()> {
     acdd_core::fs::atomic_write(&root.join(rel_path), allow_obj.to_yaml()?.as_bytes(), false)?;
     Ok(())

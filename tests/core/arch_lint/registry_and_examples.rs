@@ -5,7 +5,7 @@ use super::*;
 #[cfg(feature = "lang-python")]
 #[test]
 fn declared_builtin_examples_run_through_one_registry_for_every_rule_and_family_matrix() {
-    use acdd_core::lint::BuiltinRuleId;
+    use acdd_lint::BuiltinRuleId;
 
     for &id in BuiltinRuleId::ALL {
         let options = match id {
@@ -201,8 +201,8 @@ fn declared_builtin_examples_run_through_one_registry_for_every_rule_and_family_
 /// loading; the eval itself fails closed on a path that never went through validation.
 #[test]
 fn builtin_examples_fail_closed_on_unknown_rule_ids_and_unnormalizable_fixture_paths_matrix() {
-    use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
-    use acdd_core::lint::{RuleExampleFixture, RuleExamples, RuleOverride};
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::validate_lint_file_yaml;
 
     let pass = |fixture: &str| {
         format!("settings:\n  cycles.scc:\n    examples:\n      pass:\n        - {fixture}\n")
@@ -233,22 +233,7 @@ fn builtin_examples_fail_closed_on_unknown_rule_ids_and_unnormalizable_fixture_p
         }
     }
 
-    let mut arch = acdd_core::lint::ArchitectureConfig::default();
-    arch.settings.insert(
-        "cycles.scc".to_owned(),
-        RuleOverride {
-            examples: Some(RuleExamples {
-                pass: vec![RuleExampleFixture {
-                    path: Some("../escape.py".to_owned()),
-                    code: Some("x = 1\n".to_owned()),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
-            source: "t.yaml".to_owned(),
-            ..Default::default()
-        },
-    );
+    let arch: acdd_lint::ArchitectureConfig = serde_yaml::from_str("settings:\n  cycles.scc:\n    source: t.yaml\n    examples:\n      pass:\n        - { path: ../escape.py, code: \"x = 1\\n\" }\n").unwrap();
     let err = acdd_index::db::lint::eval_rules(&acdd_index::db::lint::RuleEvalRequest {
         reader: None,
         architecture: Some(&arch),
@@ -345,8 +330,8 @@ fn embedded_examples_follow_resolved_settings_or_report_not_applicable_matrix() 
 #[cfg(feature = "lang-python")]
 #[test]
 fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skips_disabled_rules() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
     use acdd_index::db::lint::{eval_rules, rule_catalog, RuleEvalRequest};
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ids = |value: &Value, key: &str, field: &str| -> BTreeSet<String> {
         value[key]
@@ -356,7 +341,7 @@ fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skip
             .map(|i| i[field].as_str().unwrap().to_owned())
             .collect()
     };
-    let run = |arch: &acdd_core::lint::ArchitectureConfig, reader| {
+    let run = |arch: &acdd_lint::ArchitectureConfig, reader| {
         eval_rules(&RuleEvalRequest {
             reader,
             architecture: Some(arch),
@@ -410,8 +395,8 @@ fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skip
 #[cfg(feature = "lang-python")]
 #[test]
 fn registry_applies_declared_and_overridden_settings_to_live_findings_of_every_family() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
-    use acdd_core::lint::RuleDecl;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::RuleDecl;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
@@ -488,7 +473,7 @@ fn registry_applies_declared_and_overridden_settings_to_live_findings_of_every_f
 #[cfg(feature = "lang-rust")]
 #[test]
 fn repository_lint_files_declare_passing_examples_for_homonym_and_shallow_module() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".acdd/lint");
     let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
@@ -543,7 +528,7 @@ fn repository_lint_files_declare_passing_examples_for_homonym_and_shallow_module
 /// selector leaves the finding under its built-in `docs.*` rule, a path-only selector claims it under the rule id.
 #[test]
 fn persisted_doc_integrity_selectors_claim_document_findings_only_when_they_match() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
@@ -675,7 +660,7 @@ fn shared_family_passes_run_only_for_enabled_member_rules() {
 #[cfg(feature = "lang-python")]
 #[test]
 fn family_passes_with_every_member_disabled_do_not_run() {
-    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_lint::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");

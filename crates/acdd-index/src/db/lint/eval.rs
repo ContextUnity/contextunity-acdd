@@ -15,10 +15,10 @@ use crate::models::details::NodeDetailKey;
 use crate::models::FileEntry;
 use crate::models::{compact_graph::CompactGraph, stable_hash64};
 use crate::typed_facts::TypedFacts;
-use acdd_core::lint::{
+use acdd_core::path_policy::normalize_rel_path;
+use acdd_lint::{
     ArchRuleKind, ArchitectureConfig, BuiltinRuleId, RuleExampleFixture, RuleExamples,
 };
-use acdd_core::path_policy::normalize_rel_path;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use serde::Serialize;

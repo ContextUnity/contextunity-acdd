@@ -14,7 +14,6 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
- "unsafe-libyaml",
 ]
 
 [[package]]
@@ -22,6 +21,7 @@ name = "acdd-index"
 version = "0.9.1"
 dependencies = [
  "acdd-core",
+ "acdd-lint",
  "acdd-spec",
  "anyhow",
  "cc",
@@ -61,6 +61,17 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-yaml",
  "zstd",
+]
+
+[[package]]
+name = "acdd-lint"
+version = "0.9.1"
+dependencies = [
+ "acdd-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
@@ -316,6 +327,7 @@ version = "0.9.1"
 dependencies = [
  "acdd-core",
  "acdd-index",
+ "acdd-lint",
  "acdd-spec",
  "acdd-state",
  "anyhow",

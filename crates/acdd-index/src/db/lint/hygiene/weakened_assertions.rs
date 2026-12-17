@@ -2,7 +2,7 @@
 
 use super::baseline_source::BaselineSource;
 use crate::db::lint::types::{LintIndexData, LintViolation};
-use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
+use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
 
 #[derive(Default)]
 struct AssertionStats {

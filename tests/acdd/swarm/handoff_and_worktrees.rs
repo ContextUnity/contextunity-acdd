@@ -210,7 +210,14 @@ fn handoff_scope_mode_and_worktree_repack_matrix() {
     gcmd(&primary, &["add", ".acdd/workflows/er.yaml"]);
     gcmd(&primary, &["commit", "-m", "add er"]);
     let ad = load_adapter(&primary, None).unwrap();
-    let pv = build_domain_providers(&primary, &ad, None, vec![]).unwrap();
+    let pv = build_domain_providers(
+        &primary,
+        &ad,
+        &crate::common::lint_of(&primary, &ad),
+        None,
+        vec![],
+    )
+    .unwrap();
     let eng = StateEngine::open(super::super::support::base_engine_config(&primary), pv).unwrap();
     let cr = CreateWorktreeReq {
         primary_worktree: primary,
@@ -907,7 +914,14 @@ gates:
         git_cmd(ws.root(), &["commit", "-m", "seed close lock"]);
 
         let adapter = load_adapter(ws.root(), None).unwrap();
-        let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+        let providers = build_domain_providers(
+            ws.root(),
+            &adapter,
+            &crate::common::lint_of(ws.root(), &adapter),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         let engine = StateEngine::open(base_engine_config(ws.root()), providers).unwrap();
         let StateCommandOutput::Start(start) = engine
             .execute(StateCommand::Start(StartReq {

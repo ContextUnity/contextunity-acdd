@@ -134,7 +134,14 @@ findings:
 
 fn open_engine_for_root(root: &Path) -> StateEngine {
     let adapter = load_adapter(root, None).unwrap();
-    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let cfg = StateEngineConfig {
         workspace_root: root.to_path_buf(),
         worktree: root.to_path_buf(),
@@ -278,7 +285,14 @@ acceptance_criteria: [ok]
 ",
     )
     .unwrap();
-    let providers = build_domain_providers(&root, &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        &root,
+        &adapter,
+        &crate::common::lint_of(&root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let ok_resp = validate_workspace(&root, None, None, &providers).unwrap();
     assert!(ok_resp.valid, "RES-001#probe-a should pass: {ok_resp:?}");
 
@@ -553,7 +567,14 @@ status: planned
 
     // Tight Claim budget trims/omits attached_specs cleanly without GuidanceBudgetExceeded.
     let tight_adapter = load_adapter(&root, None).unwrap();
-    let tight_providers = build_domain_providers(&root, &tight_adapter, None, Vec::new()).unwrap();
+    let tight_providers = build_domain_providers(
+        &root,
+        &tight_adapter,
+        &crate::common::lint_of(&root, &tight_adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let mut tight_policy = tight_adapter.response.clone();
     let tight_cap = claim.total_bytes.saturating_sub(700);
     tight_policy.max_output_bytes = tight_cap;
@@ -813,7 +834,14 @@ fn docs_specs_parameterized_required_and_freshness_matrix() {
     write_research_workspace(&root, false);
 
     let adapter = load_adapter(&root, None).unwrap();
-    let providers = build_domain_providers(&root, &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        &root,
+        &adapter,
+        &crate::common::lint_of(&root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     providers
         .validate_check_ref("docs.specs", &json!({"spec": "research", "required": true}))
         .expect("docs.specs schema accepts spec + required");

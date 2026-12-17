@@ -1,5 +1,5 @@
 use crate::models::StatementFingerprint;
-use acdd_core::lint::{
+use acdd_lint::{
     ArchitectureConfig, BuiltinRuleId, RuleOption, DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES,
     DUPLICATE_SIMILAR_PERCENT,
 };
@@ -106,7 +106,7 @@ pub(crate) struct DuplicateScanRequest<'a> {
     pub(crate) thresholds: DuplicateThresholds,
 }
 
-/// Named duplicate-detection thresholds; defaults live in `acdd_core::lint`, overrides in `.acdd/lint/zones.yaml`.
+/// Named duplicate-detection thresholds; defaults live in `acdd_lint`, overrides in `.acdd/lint/zones.yaml`.
 #[derive(Clone, Copy)]
 pub(crate) struct DuplicateThresholds {
     pub(crate) min_lines: usize,

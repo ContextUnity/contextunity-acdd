@@ -76,7 +76,7 @@ fn extract_candidate(
         return Ok((file, facts, true, encoded, components, skeleton_blob, key));
     }
     let spec_paths = adapter.spec_paths();
-    let zones = adapter.architecture.zone_names();
+    let zones = adapter.index_zones.keys().cloned().collect();
     let facts = extract_typed_source_with_digest(
         &file,
         source,

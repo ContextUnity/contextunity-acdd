@@ -7,6 +7,7 @@ use acdd_index::{
     },
     scanner::{self, Adapter},
 };
+use acdd_lint::ArchitectureConfig;
 use acdd_state::types::RunStatus;
 use acdd_state::usecases::{ListReq, StateQuery, StateQueryOutput};
 use anyhow::Result;
@@ -21,11 +22,11 @@ pub(crate) fn overview(
     reader: &CodeMapReader,
     root: &Path,
     adapter: Option<&Adapter>,
+    lint: Option<&ArchitectureConfig>,
     aspects: Option<&[String]>,
     path: Option<&str>,
     page: &QueryOptions,
 ) -> Result<Value> {
-    let lint = adapter.map(|a| &a.architecture);
     if let Some(scoped) = path {
         let mut result = reader.overview_for_path(scoped, page, lint)?;
         result["workspace_root"] = json!(root.display().to_string());
@@ -113,11 +114,13 @@ fn active_runs(root: &Path, adapter: Option<&Adapter>, page: &QueryOptions) -> V
             std::sync::Arc::new(super::code_domain::CodeDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
+                ArchitectureConfig::default(),
                 None,
             )),
             std::sync::Arc::new(super::docs_domain::DocsDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
+                ArchitectureConfig::default(),
                 None,
             )),
         ],

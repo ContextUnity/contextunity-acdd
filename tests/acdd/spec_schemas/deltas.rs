@@ -350,7 +350,14 @@ fn spec_deltas_applied_provider_workflow_freshness_and_gate_matrix() {
     );
 
     let adapter = load_adapter(&root, None).unwrap();
-    let providers = build_domain_providers(&root, &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        &root,
+        &adapter,
+        &crate::common::lint_of(&root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     assert!(providers.is_domain_enabled("spec"));
 
     // Preset `index` disables `spec` domain both in CompositeDomainProvider and workflow validation.
@@ -359,7 +366,14 @@ fn spec_deltas_applied_provider_workflow_freshness_and_gate_matrix() {
         preset: acdd_core::subsystems::SubsystemPreset::Index,
         ..SubsystemRegistry::default()
     };
-    let index_providers = build_domain_providers(&root, &index_adapter, None, Vec::new()).unwrap();
+    let index_providers = build_domain_providers(
+        &root,
+        &index_adapter,
+        &crate::common::lint_of(&root, &index_adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     assert!(!index_providers.is_domain_enabled("spec"));
 
     let wf_yaml = r#"version: 2
@@ -753,7 +767,13 @@ gates:
         disabled: BTreeSet::from(["spec".to_owned()]),
         ..SubsystemRegistry::default()
     };
-    let explicit_disabled_providers =
-        build_domain_providers(&root, &explicit_disabled, None, Vec::new()).unwrap();
+    let explicit_disabled_providers = build_domain_providers(
+        &root,
+        &explicit_disabled,
+        &crate::common::lint_of(&root, &explicit_disabled),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     assert!(!explicit_disabled_providers.is_domain_enabled("spec"));
 }

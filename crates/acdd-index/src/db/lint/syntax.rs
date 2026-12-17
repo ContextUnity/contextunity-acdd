@@ -9,10 +9,10 @@ use crate::models::{
     tags::{EdgeKind, NodeKind},
 };
 use acdd_core::contracts::facts::FileRole;
-use acdd_core::lint::{
+use acdd_core::response::{Detail, QueryOptions};
+use acdd_lint::{
     ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity, ResolvedRule, RuleOption,
 };
-use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, ToSql};
 use serde_json::{json, Value};

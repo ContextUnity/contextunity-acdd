@@ -263,7 +263,14 @@ gates:
         git_cmd(ws.root(), &["commit", "-m", "seed telemetry run"]);
 
         let adapter = load_adapter(ws.root(), None).unwrap();
-        let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+        let providers = build_domain_providers(
+            ws.root(),
+            &adapter,
+            &crate::common::lint_of(ws.root(), &adapter),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         let mut cfg = base_engine_config(ws.root());
         let state_db_path = ws.root().join(".acdd/state.db");
         cfg.state_db_override = Some(state_db_path.clone());
@@ -382,7 +389,14 @@ gates:
         git_cmd(ws.root(), &["commit", "-m", "seed claim telemetry"]);
 
         let adapter = load_adapter(ws.root(), None).unwrap();
-        let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+        let providers = build_domain_providers(
+            ws.root(),
+            &adapter,
+            &crate::common::lint_of(ws.root(), &adapter),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         let mut cfg = base_engine_config(ws.root());
         cfg.state_db_override = Some(ws.root().join(".acdd/state.db"));
         let engine = StateEngine::open(cfg, providers).unwrap();

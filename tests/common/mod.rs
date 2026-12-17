@@ -181,3 +181,11 @@ pub fn analyze_summary(
         },
     )
 }
+
+/// Lint configuration of `root` for an already loaded `adapter`, loaded as production loads it.
+pub fn lint_of(
+    root: &std::path::Path,
+    adapter: &acdd_core::config::Adapter,
+) -> acdd_lint::ArchitectureConfig {
+    acdd_lint::load_architecture(root, &adapter.lint_dirs).unwrap()
+}

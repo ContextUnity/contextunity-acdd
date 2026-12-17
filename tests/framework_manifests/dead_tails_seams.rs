@@ -1,7 +1,7 @@
 use super::*;
-use acdd_core::lint::LintCategory;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
+use acdd_lint::LintCategory;
 use std::collections::BTreeSet;
 
 fn dead_tail_symbols(workspace: &Workspace) -> BTreeSet<String> {

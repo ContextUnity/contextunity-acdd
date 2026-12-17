@@ -4,7 +4,7 @@ use crate::db::reader::selectors::SymbolSelector;
 use crate::db::schema::not_archived_sql;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{EdgeConfidence, EdgeKind};
-use acdd_core::lint::{
+use acdd_lint::{
     external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId,
     BuiltinRuleKind, EffectiveSetting, LintCategory, LintSeverity, RuleDecl, ZoneSelector,
 };

@@ -1,7 +1,7 @@
 //! Settings-aware `fail` / `pass` / `skip` examples of the embedded built-in rules, built only when `acdd lint eval` runs.
 
 use super::fixtures::{fixture_file, multi_fixture, single_fixture};
-use acdd_core::lint::{
+use acdd_lint::{
     ArchitectureConfig, BuiltinRuleId, ResolvedRule, RuleExampleFixture, RuleExamples, RuleOption,
 };
 use std::ops::RangeInclusive;

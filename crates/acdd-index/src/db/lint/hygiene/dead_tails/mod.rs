@@ -1,6 +1,6 @@
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::db::reader::selectors as reader;
-use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
+use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;

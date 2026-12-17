@@ -49,8 +49,6 @@ zones:
     - "crates/acdd-core/src/errors.rs"
     - "crates/acdd-core/src/format.rs"
     - "crates/acdd-core/src/contracts/ids.rs"
-    - "crates/acdd-core/src/lint.rs"
-    - "crates/acdd-core/src/lint/**"
     - "crates/acdd-core/src/path_policy.rs"
     - "crates/acdd-core/src/ports/**"
     - "crates/acdd-core/src/response.rs"
@@ -59,6 +57,8 @@ zones:
     - "crates/acdd-core/src/config/schema.rs"
   spec:
     - "crates/acdd-spec/src/**"
+  lint:
+    - "crates/acdd-lint/src/**"
   index:
     - "crates/acdd-index/src/**"
   state:

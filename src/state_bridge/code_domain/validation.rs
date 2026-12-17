@@ -2,9 +2,9 @@
 
 use super::common::CodeDomainProvider;
 use crate::state_bridge::common::open_strict_readonly_code_snapshot;
-use acdd_core::config::lint_file::validate_lint_file_yaml;
 use acdd_core::ports::{is_rel_under_dirs, ConfigDiagnostic, ConfigScope, ConfigValidation};
 use acdd_index::db::lint::collect_unmatched_rule_selector_warnings;
+use acdd_lint::validate_lint_file_yaml;
 use anyhow::Result;
 
 impl CodeDomainProvider {
@@ -32,7 +32,19 @@ impl CodeDomainProvider {
                 });
             }
             ConfigScope::Workspace => {
-                let arch = &self.config.architecture;
+                let arch = match acdd_lint::load_architecture(&self.root, &self.config.lint_dirs) {
+                    Ok(arch) => arch,
+                    Err(err) => {
+                        found.diagnostics.push(ConfigDiagnostic {
+                            path: acdd_core::config::ACDD_CONFIG_FILE.to_owned(),
+                            passed: false,
+                            code: err.effective_diag_code().to_owned(),
+                            message: err.to_string(),
+                        });
+                        return Ok(Some(found));
+                    }
+                };
+                let arch = &arch;
                 found.diagnostics.push(ConfigDiagnostic {
                     path: acdd_core::config::ACDD_CONFIG_FILE.to_owned(),
                     passed: true,

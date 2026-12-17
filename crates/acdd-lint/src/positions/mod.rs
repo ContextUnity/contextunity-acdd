@@ -1,14 +1,15 @@
 //! Declaring file and line of repository rules and zones: the single pure position owner for
-//! `.acdd/lint/*.yaml` files and `acdd-rule` blocks. Positions come from the libyaml event stream,
-//! the same parser `serde_yaml` deserialises with, so layout and lexing match the parsed value.
+//! `.acdd/lint/*.yaml` files and `acdd-rule` blocks. Positions come from a safe structure scan of the
+//! YAML text whose layout and lexing follow the YAML the parsed value was deserialised from.
 
+mod node;
+mod scanner;
+
+use node::NodeKind;
+use scanner::Scanner;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::ffi::CStr;
-use std::marker::PhantomData;
-use std::mem::MaybeUninit;
-use unsafe_libyaml as unsafe_yaml;
 
 /// Declaring file and 1-based line of a rule or zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -24,161 +25,6 @@ impl RuleSource {
     /// `path:line` of the recorded declaration.
     pub fn location(&self) -> String {
         format!("{}:{}", self.path, self.line)
-    }
-}
-
-/// Owned libyaml parser over borrowed input; dropping it releases the parser.
-struct Parser<'a> {
-    sys: Box<MaybeUninit<unsafe_yaml::yaml_parser_t>>,
-    input: PhantomData<&'a str>,
-    /// Value of each scalar anchor seen so far, in document order.
-    anchors: BTreeMap<String, String>,
-}
-
-/// One parsed libyaml event; dropping it releases the event.
-struct EventGuard(unsafe_yaml::yaml_event_t);
-
-impl Drop for EventGuard {
-    fn drop(&mut self) {
-        // SAFETY: the event was filled by a successful `yaml_parser_parse` and is deleted exactly once.
-        unsafe { unsafe_yaml::yaml_event_delete(&mut self.0) }
-    }
-}
-
-impl Drop for Parser<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the parser was initialised in `Parser::new` and is deleted exactly once.
-        unsafe { unsafe_yaml::yaml_parser_delete(self.sys.as_mut_ptr()) }
-    }
-}
-
-impl<'a> Parser<'a> {
-    fn new(yaml: &'a str) -> Option<Self> {
-        let mut parser = Box::new(MaybeUninit::<unsafe_yaml::yaml_parser_t>::uninit());
-        // SAFETY: the boxed parser has a stable address; a failed initialise releases its own buffers,
-        // and the input outlives the parser through `PhantomData<&'a str>`.
-        unsafe {
-            if unsafe_yaml::yaml_parser_initialize(parser.as_mut_ptr()).fail {
-                return None;
-            }
-            unsafe_yaml::yaml_parser_set_encoding(
-                parser.as_mut_ptr(),
-                unsafe_yaml::YAML_UTF8_ENCODING,
-            );
-            let (input, len) = (yaml.as_ptr(), yaml.len() as u64);
-            unsafe_yaml::yaml_parser_set_input_string(parser.as_mut_ptr(), input, len);
-        }
-        Some(Self {
-            sys: parser,
-            input: PhantomData,
-            anchors: BTreeMap::new(),
-        })
-    }
-
-    /// Next event type, its 0-based start line, and the value of a scalar or of an alias to an anchored
-    /// scalar; `None` on a parse error.
-    fn next_event(&mut self) -> Option<(unsafe_yaml::yaml_event_type_t, usize, Option<String>)> {
-        let mut raw = MaybeUninit::<unsafe_yaml::yaml_event_t>::uninit();
-        // SAFETY: the parser is initialised; on success the event is fully written and owned by the guard.
-        // Union data is read only for its own event type: scalar values within their reported length, and
-        // anchors as NUL-terminated strings only when non-null.
-        unsafe {
-            if unsafe_yaml::yaml_parser_parse(self.sys.as_mut_ptr(), raw.as_mut_ptr()).fail {
-                return None;
-            }
-            let event = EventGuard(raw.assume_init());
-            let text = |ptr: *const u8| {
-                (!ptr.is_null()).then(|| CStr::from_ptr(ptr.cast()).to_string_lossy().into_owned())
-            };
-            let value = match event.0.type_ {
-                unsafe_yaml::YAML_SCALAR_EVENT => {
-                    let data = event.0.data.scalar;
-                    let bytes =
-                        std::slice::from_raw_parts(data.value, usize::try_from(data.length).ok()?);
-                    let value = String::from_utf8_lossy(bytes).into_owned();
-                    if let Some(anchor) = text(data.anchor) {
-                        self.anchors.insert(anchor, value.clone());
-                    }
-                    Some(value)
-                }
-                unsafe_yaml::YAML_ALIAS_EVENT => text(event.0.data.alias.anchor)
-                    .and_then(|anchor| self.anchors.get(&anchor).cloned()),
-                _ => None,
-            };
-            Some((
-                event.0.type_,
-                usize::try_from(event.0.start_mark.line).ok()?,
-                value,
-            ))
-        }
-    }
-}
-
-/// Node of the first YAML document with the 0-based line its own event starts on.
-struct Node {
-    line: usize,
-    kind: NodeKind,
-}
-
-enum NodeKind {
-    Scalar(String),
-    Sequence(Vec<Node>),
-    Mapping(Vec<(Node, Node)>),
-    Alias,
-}
-
-impl Node {
-    /// First document root of `yaml`, or `None` when it does not parse.
-    fn parse(yaml: &str) -> Option<Node> {
-        let mut parser = Parser::new(yaml)?;
-        Self::read(&mut parser)
-    }
-
-    /// Next complete node; `None` at a collection or document end, or on a parse error.
-    fn read(parser: &mut Parser<'_>) -> Option<Node> {
-        loop {
-            let (event, line, scalar) = parser.next_event()?;
-            let kind = match event {
-                unsafe_yaml::YAML_STREAM_START_EVENT | unsafe_yaml::YAML_DOCUMENT_START_EVENT => {
-                    continue
-                }
-                unsafe_yaml::YAML_SCALAR_EVENT => NodeKind::Scalar(scalar?),
-                unsafe_yaml::YAML_ALIAS_EVENT => scalar.map_or(NodeKind::Alias, NodeKind::Scalar),
-                unsafe_yaml::YAML_SEQUENCE_START_EVENT => {
-                    NodeKind::Sequence(std::iter::from_fn(|| Self::read(parser)).collect())
-                }
-                unsafe_yaml::YAML_MAPPING_START_EVENT => NodeKind::Mapping(
-                    std::iter::from_fn(|| Some((Self::read(parser)?, Self::read(parser)?)))
-                        .collect(),
-                ),
-                // Collection, document, and stream ends close the enclosing node.
-                _ => return None,
-            };
-            return Some(Node { line, kind });
-        }
-    }
-
-    /// Key node and value of the mapping entry whose scalar key is `key`.
-    fn entry(&self, key: &str) -> Option<&(Node, Node)> {
-        self.pairs()
-            .iter()
-            .find(|(name, _)| matches!(&name.kind, NodeKind::Scalar(n) if n == key))
-    }
-
-    /// Key and value pairs of a mapping node (empty for any other node).
-    fn pairs(&self) -> &[(Node, Node)] {
-        match &self.kind {
-            NodeKind::Mapping(pairs) => pairs,
-            _ => &[],
-        }
-    }
-
-    /// Start lines of the items of a sequence node (empty for any other node).
-    fn item_lines(&self) -> Vec<usize> {
-        match &self.kind {
-            NodeKind::Sequence(items) => items.iter().map(|item| item.line).collect(),
-            _ => Vec::new(),
-        }
     }
 }
 
@@ -200,7 +46,7 @@ pub fn rule_entry_lines(
     layout: RuleLayout,
 ) -> Vec<usize> {
     let root = (layout != RuleLayout::SingleRule)
-        .then(|| Node::parse(yaml))
+        .then(|| Scanner::parse(yaml))
         .flatten();
     let (exact, enclosing) = match (layout, &root) {
         (RuleLayout::RootSequence, Some(root)) => (root.item_lines(), 0),
@@ -226,7 +72,7 @@ pub fn zone_key_lines<'a>(
     base_line: usize,
     names: impl IntoIterator<Item = &'a String>,
 ) -> BTreeMap<String, usize> {
-    let root = Node::parse(yaml);
+    let root = Scanner::parse(yaml);
     let zones = root.as_ref().and_then(|root| root.entry("zones"));
     let mut exact = BTreeMap::new();
     for (key, _) in zones.map_or(&[][..], |(_, zones)| zones.pairs()) {
@@ -280,6 +126,7 @@ mod tests {
             ("anchor_and_alias", "rules: &r\n  [&a {id: a},\n  *a]\n", &[2, 3]),
             ("entry_without_event", "# c\nrules:\n- id: a\n", &[3, 2]),
             ("no_rules_key", "# c\nzones: {}\n", &[1]),
+            ("shadowed_scalar_anchor", "x: &r rules\ny: &r {a: 1}\n*r :\n- id: a\n", &[1]),
         ];
         for &(name, yaml, want) in cases {
             assert_eq!(

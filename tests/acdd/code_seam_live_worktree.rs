@@ -132,7 +132,14 @@ impl Fx {
         )
         .unwrap();
 
-        let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+        let provider = build_domain_providers(
+            root,
+            &Adapter::default(),
+            &crate::common::lint_of(root, &Adapter::default()),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         let seam_req = DomainCheckReq {
             run_id: RunId::new("r1").unwrap(),
             node_cursor: "t1.build".parse().unwrap(),
@@ -1036,7 +1043,14 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
                 DomainCheckOutcome::Passed { .. }
             )
         };
-    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+    let provider = build_domain_providers(
+        root,
+        &Adapter::default(),
+        &crate::common::lint_of(root, &Adapter::default()),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
 
     let entry_req = req("src/engine.rs", "tests/seam_test.rs::calls_entry");
     for (symbol, expect) in [
@@ -1065,7 +1079,14 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
         sensitive: vec!["src/secret.rs".to_owned()],
         ..Adapter::default()
     };
-    let guarded = build_domain_providers(root, &sensitive, None, Vec::new()).unwrap();
+    let guarded = build_domain_providers(
+        root,
+        &sensitive,
+        &crate::common::lint_of(root, &sensitive),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     assert!(!passes(&guarded, &secret_req, &hidden), "sensitive path");
     assert!(
         !passes(&guarded, &secret_req, &json!({})),

@@ -136,7 +136,14 @@ fn memory_synthesis_gate_evidence_and_context_delivery_matrix() {
     init_git_repo_on_branch(root, "main");
 
     let adapter = load_adapter(root, None).unwrap();
-    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let mut cfg = base_engine_config(root);
     cfg.spec_collections = adapter.specs.clone();
     let engine = StateEngine::open(cfg, providers).unwrap();
@@ -567,7 +574,14 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         .any(|s| s.rel_path.contains(".processed/")));
 
     init_git_repo_on_branch(root, "main");
-    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let make_req = |scope: Vec<String>| DomainContextReq {
         run_id: RunId::new("run-diff").unwrap(),
         node_cursor: "t1.review".parse().unwrap(),
@@ -651,8 +665,14 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         "pub fn refund() {\n    let _ = 1;\n}\n\npub fn charge() {\n    let _ = 99;\n}\n",
     )
     .unwrap();
-    let providers_code =
-        build_domain_providers(root, &adapter, Some(&code_db), Vec::new()).unwrap();
+    let providers_code = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        Some(&code_db),
+        Vec::new(),
+    )
+    .unwrap();
     let sym_diff = providers_code
         .provide_context(
             "specs.memories",
@@ -738,7 +758,14 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
 
     let mut wt_cfg = base_engine_config(root);
     wt_cfg.spec_collections = adapter.specs.clone();
-    let providers_wt = build_domain_providers(root, &adapter, Some(&code_db), Vec::new()).unwrap();
+    let providers_wt = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        Some(&code_db),
+        Vec::new(),
+    )
+    .unwrap();
     let wt_engine = StateEngine::open(wt_cfg, providers_wt).unwrap();
     let wt_run_id = match wt_engine
         .execute(StateCommand::Start(StartReq {

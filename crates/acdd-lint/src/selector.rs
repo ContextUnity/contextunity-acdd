@@ -1,8 +1,10 @@
 //! Language-agnostic lint selector: schema, matching of paths, and validation.
 
-use crate::contracts::facts::{EntrypointCategory, NodeDetailKey, NodeKind, TestRole, Visibility};
-use crate::errors::{AcddError, ErrorCode};
-use crate::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
+use acdd_core::contracts::facts::{
+    EntrypointCategory, NodeDetailKey, NodeKind, TestRole, Visibility,
+};
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

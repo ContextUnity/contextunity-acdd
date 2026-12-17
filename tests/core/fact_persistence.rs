@@ -220,7 +220,7 @@ fn cross_module_macro_projection_keeps_delta_builds_identical_to_cold_builds() {
             .collect()
     }
     fn unused_public_api(ws: &Workspace) -> Vec<String> {
-        let arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
             "t.yaml",
             "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
         )])
@@ -232,9 +232,9 @@ fn cross_module_macro_projection_keeps_delta_builds_identical_to_cold_builds() {
             generation: None,
         };
         let report = crate::LintQuery::new(&ws.open(), Some(ws.root()), &page)
-            .categories(&[acdd_core::lint::LintCategory::DeadTails])
+            .categories(&[acdd_lint::LintCategory::DeadTails])
             .rule_ids(&["dead_tails.unused_public_api".to_owned()])
-            .min_severity(acdd_core::lint::LintSeverity::Error)
+            .min_severity(acdd_lint::LintSeverity::Error)
             .arch(&arch)
             .run()
             .unwrap();

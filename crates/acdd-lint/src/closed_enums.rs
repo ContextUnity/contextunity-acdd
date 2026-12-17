@@ -1,6 +1,6 @@
 //! Closed lint category and severity enums plus the `closed_lint_enum!` generator shared by lint contracts.
 
-use crate::errors::{AcddError, ErrorCode};
+use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;

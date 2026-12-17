@@ -307,7 +307,10 @@ fn dispatch_read_with_session(
     let run_read = |reader: Option<&CodeMapReader>| {
         acdd_index::reader::acdd_read_tool(
             ctx.root,
-            ctx.adapter,
+            acdd_index::reader::ReadConfig {
+                adapter: ctx.adapter,
+                lint: ctx.services.lint(),
+            },
             request,
             page,
             source,
@@ -360,6 +363,7 @@ fn dispatch_query(
                 reader,
                 ctx.root,
                 Some(ctx.adapter),
+                Some(ctx.services.lint()),
                 aspects.as_deref(),
                 None,
                 &page,
@@ -522,6 +526,7 @@ fn dispatch_query(
                 reader,
                 ctx.root,
                 ctx.adapter,
+                ctx.services.lint(),
                 ctx.state_db,
                 Some(ctx.db),
                 &crate::state_bridge::AnalyzeDispatchInput {
@@ -583,7 +588,7 @@ fn dispatch_query(
                     effective_selector,
                     path.as_deref(),
                     &traversal::GraphQueryOptions {
-                        lint: Some(&ctx.adapter.architecture),
+                        lint: Some(ctx.services.lint()),
                         depth,
                         direction: traversal::ImpactDirection::Inbound,
                         coverage: CoverageOptions::default(),
@@ -673,7 +678,7 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
                 scope,
                 include_preview,
                 include_pulse: true,
-                lint: Some(&ctx.adapter.architecture),
+                lint: Some(ctx.services.lint()),
             },
         )
     };

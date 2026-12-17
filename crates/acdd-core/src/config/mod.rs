@@ -2,7 +2,6 @@
 
 pub mod constants;
 pub mod linked;
-pub mod lint_file;
 pub mod loader;
 pub mod paths;
 pub mod refs;
@@ -14,7 +13,6 @@ pub use constants::{
     ACDD_CONFIG_FILE, ACDD_DIR, CLAIM_TRAILER_KEY, DEFAULT_CODE_DB, DEFAULT_RETAIN_TRACES,
     DEFAULT_STATE_DB, ENGINE_SCHEMA_VERSION, MAX_FILE_BYTES, SNAPSHOT_REF_PREFIX, WORKTREES_DIR,
 };
-pub use lint_file::validate_lint_file_yaml;
 pub use loader::{
     load_adapter, load_adapter_report, load_checkout_adapter, persisted_adapter_path, policy,
     read_policy_from_value, validate_external_spec_yaml,

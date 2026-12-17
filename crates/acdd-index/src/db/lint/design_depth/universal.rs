@@ -9,7 +9,7 @@ use crate::db::source::VerifiedSourceCache;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
-use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};

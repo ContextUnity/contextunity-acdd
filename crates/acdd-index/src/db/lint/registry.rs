@@ -9,7 +9,7 @@ use super::duplicates::LintDiffContext;
 use super::hygiene::baseline_source::BaselineSource;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use super::{design_depth, duplicates, hygiene, syntax};
-use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId};
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;

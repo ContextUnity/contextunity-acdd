@@ -10,10 +10,10 @@ use crate::db::{
 use crate::languages::{self, dependency_registry::DependencyRegistry};
 use crate::models::FileEntry;
 use crate::models::SourceSnapshotMismatch;
-use crate::scanner;
+use crate::scanner::{self, load_adapter};
 use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
-    config::{self, checked_child, load_adapter, ENGINE_SCHEMA_VERSION},
+    config::{self, checked_child, ENGINE_SCHEMA_VERSION},
     errors::{AcddError, ErrorCode},
     fs::canonical_root,
 };

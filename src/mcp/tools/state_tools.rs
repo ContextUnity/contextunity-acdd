@@ -309,6 +309,12 @@ async fn run_state_blocking(
             .unwrap_or_else(|| primary_workspace_root_for(&server.root, &target_root));
         let state_db = server.state_db().map(Path::to_path_buf);
         let code_db = Some(server.db.as_path());
+        let lint = match server.lint(&adapter) {
+            Ok(lint) => lint,
+            Err(err) => {
+                return response::state_result(Err(err), &adapter.response, output_format, title);
+            }
+        };
         let providers = match server.domain_providers_for(&workspace_root, code_db, &adapter) {
             Ok(providers) => providers,
             Err(err) => {
@@ -335,6 +341,7 @@ async fn run_state_blocking(
             state_db,
             code_db.map(Path::to_path_buf),
             std::sync::Arc::new(inner_adapter),
+            std::sync::Arc::new(lint),
             providers,
         );
         let result = op(McpStateScope {

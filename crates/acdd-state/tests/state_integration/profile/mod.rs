@@ -44,7 +44,7 @@ pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
     let mut code_checks = empty_checks(&["seam", "signature_scope"]);
     code_checks.push(CheckCapability {
         name: "lint".to_owned(),
-        input_schema: acdd_core::lint::lint_check_input_schema(),
+        input_schema: SchemaDef::object(),
         observes_changed_paths: true,
     });
     let node_ctx = |name: &str| ContextCapability {

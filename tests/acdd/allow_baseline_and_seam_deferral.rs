@@ -2,11 +2,11 @@ use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json};
 use crate::common::Workspace;
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, RunName, WorkerId};
 use acdd_core::errors::ErrorCode;
-use acdd_core::lint::{LintCategory, LintSeverity, DEFAULT_LINT_ALLOW_PATH};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::{lint as db_lint, CodeMapReader};
+use acdd_lint::{LintCategory, LintSeverity, DEFAULT_LINT_ALLOW_PATH};
 use acdd_state::types::SubmitAction;
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
@@ -17,7 +17,14 @@ use std::path::Path;
 
 fn open_engine(ws: &Workspace) -> StateEngine {
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        ws.root(),
+        &adapter,
+        &crate::common::lint_of(ws.root(), &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let mut cfg = super::support::base_engine_config(ws.root());
     cfg.code_db_path = Some(acdd_core::config::resolve_code_db_path(ws.root(), None));
     cfg.spec_collections = adapter.specs.clone();
@@ -52,7 +59,7 @@ fn claim_node(
 }
 
 fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>) -> Value {
-    let adapter = acdd_core::config::load_adapter(root, None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(root, None).unwrap();
     let session = CodeMapReader::open_locked(db_path, root).unwrap();
     let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
     let cats = [LintCategory::DeadTails];
@@ -62,7 +69,7 @@ fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>)
         categories: Some(&cats),
         rule_ids: None,
         minimum_severity: Some(LintSeverity::Error),
-        architecture: Some(&adapter.architecture),
+        architecture: Some(&lint),
         workspace_root: Some(root),
         page: &page,
     };
@@ -106,14 +113,14 @@ fn write_allow_cli(root: &Path) -> Value {
 #[test]
 fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adapter() {
     // 0. LintAllowFile schema validation & roundtrip matrix.
-    let allow = acdd_core::lint::LintAllowFile::from_entries(vec![
-        acdd_core::lint::LintAllowEntry::from_parts(
+    let allow = acdd_lint::LintAllowFile::from_entries(vec![
+        acdd_lint::LintAllowEntry::from_parts(
             "dead_tails.unreachable",
             "./src\\lib.rs",
             Some("src.lib.old"),
             None,
         ),
-        acdd_core::lint::LintAllowEntry::from_parts(
+        acdd_lint::LintAllowEntry::from_parts(
             "dead_tails.unreachable",
             "src/lib.rs",
             Some("src.lib.old"),
@@ -126,13 +133,13 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         "a legacy entry has no reason"
     );
     assert_eq!(
-        acdd_core::lint::LintAllowFile::parse_yaml(&allow.to_yaml().unwrap()).unwrap(),
+        acdd_lint::LintAllowFile::parse_yaml(&allow.to_yaml().unwrap()).unwrap(),
         allow
     );
     // A reason is kept verbatim, survives the YAML roundtrip, and never splits one finding into two
     // entries: an explicit reason wins over a legacy reasonless copy in any input order, and
     // conflicting reasons resolve to the lexicographically first one.
-    let with_reason = |reason: &str| acdd_core::lint::LintAllowEntry {
+    let with_reason = |reason: &str| acdd_lint::LintAllowEntry {
         reason: Some(reason.to_owned()),
         ..allow.entries[0].clone()
     };
@@ -153,11 +160,11 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
             "owner accepted",
         ),
     ] {
-        let reasoned = acdd_core::lint::LintAllowFile::from_entries(entries);
+        let reasoned = acdd_lint::LintAllowFile::from_entries(entries);
         assert_eq!(reasoned.entries.len(), 1);
         assert_eq!(reasoned.entries[0].reason.as_deref(), Some(kept));
         assert_eq!(
-            acdd_core::lint::LintAllowFile::parse_yaml(&reasoned.to_yaml().unwrap()).unwrap(),
+            acdd_lint::LintAllowFile::parse_yaml(&reasoned.to_yaml().unwrap()).unwrap(),
             reasoned
         );
     }
@@ -169,9 +176,7 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         "version: 1\nentries:\n  - rule_id: x\n    path: src/lib.rs\n    reason: \" \"\n",
     ] {
         assert_eq!(
-            acdd_core::lint::LintAllowFile::parse_yaml(raw)
-                .unwrap_err()
-                .code,
+            acdd_lint::LintAllowFile::parse_yaml(raw).unwrap_err().code,
             ErrorCode::WorkflowSchemaInvalid
         );
     }
@@ -261,8 +266,7 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     //     that finding as a legacy reasonless entry, and drops removed findings.
     let allow_path = root.join(DEFAULT_LINT_ALLOW_PATH);
     let mut reasoned_allow =
-        acdd_core::lint::LintAllowFile::parse_yaml(&fs::read_to_string(&allow_path).unwrap())
-            .unwrap();
+        acdd_lint::LintAllowFile::parse_yaml(&fs::read_to_string(&allow_path).unwrap()).unwrap();
     let mut legacy_copies = String::new();
     for entry in &mut reasoned_allow.entries {
         let symbol = entry.symbol.clone().unwrap();
@@ -279,7 +283,7 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     .unwrap();
     assert_eq!(write_allow_cli(root)["allow_baseline"]["entries"], 1);
     let regenerated = fs::read_to_string(&allow_path).unwrap();
-    let kept = acdd_core::lint::LintAllowFile::parse_yaml(&regenerated).unwrap();
+    let kept = acdd_lint::LintAllowFile::parse_yaml(&regenerated).unwrap();
     assert_eq!(kept.entries.len(), 1, "{regenerated}");
     assert_eq!(
         kept.entries[0].reason.as_deref(),
@@ -317,14 +321,14 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
 #[test]
 fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
     // 0. LintAllowFile schema validation & roundtrip matrix.
-    let allow = acdd_core::lint::LintAllowFile::from_entries(vec![
-        acdd_core::lint::LintAllowEntry::from_parts(
+    let allow = acdd_lint::LintAllowFile::from_entries(vec![
+        acdd_lint::LintAllowEntry::from_parts(
             "dead_tails.unreachable",
             "./src\\lib.rs",
             Some("src.lib.old"),
             None,
         ),
-        acdd_core::lint::LintAllowEntry::from_parts(
+        acdd_lint::LintAllowEntry::from_parts(
             "dead_tails.unreachable",
             "src/lib.rs",
             Some("src.lib.old"),
@@ -333,7 +337,7 @@ fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
     ]);
     assert_eq!(allow.entries.len(), 1);
     assert_eq!(
-        acdd_core::lint::LintAllowFile::parse_yaml(&allow.to_yaml().unwrap()).unwrap(),
+        acdd_lint::LintAllowFile::parse_yaml(&allow.to_yaml().unwrap()).unwrap(),
         allow
     );
     for raw in [
@@ -343,9 +347,7 @@ fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
         "version: 1\nentries:\n  - rule_id: \" \"\n    path: src/lib.rs\n",
     ] {
         assert_eq!(
-            acdd_core::lint::LintAllowFile::parse_yaml(raw)
-                .unwrap_err()
-                .code,
+            acdd_lint::LintAllowFile::parse_yaml(raw).unwrap_err().code,
             ErrorCode::WorkflowSchemaInvalid
         );
     }
@@ -487,7 +489,14 @@ scope: [src/lib.rs]
     ws.build();
 
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(
+        ws.root(),
+        &adapter,
+        &crate::common::lint_of(ws.root(), &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
     let engine = open_engine(&ws);
 
     let StateCommandOutput::Start(started) = engine

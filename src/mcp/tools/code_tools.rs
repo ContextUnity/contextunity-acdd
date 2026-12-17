@@ -170,8 +170,9 @@ pub(super) async fn code_map_overview(server: &Server, p: OverviewInput) -> Call
     responding_blocking(server, Presentation { output_format: format, uri_options: p.page.uri_options(None), operation: OperationKind::Navigation, title: "code_map_overview", explain: None, discovery: Some(DiscoveryKind::Overview) }, move |server, adapter, policy| {
         let path = p.path()?;
         let page = p.page.resolve(policy, None)?;
+        let lint = server.lint(adapter)?;
         let mut result = server.read_with_adapter(adapter, |c| {
-            state_bridge::overview(c, &server.root, Some(adapter), p.aspects.as_deref(), path, &page)
+            state_bridge::overview(c, &server.root, Some(adapter), Some(&lint), p.aspects.as_deref(), path, &page)
         })?;
         if format == OutputFormat::Markdown {
             result["request_scope"] = serde_json::json!({"workspace_root": server.root.display().to_string(), "aspects": p.aspects, "path": path});
@@ -254,10 +255,14 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             )
             .ok()
             .flatten();
+            let lint = server.lint(adapter)?;
             let read = |reader: Option<&acdd_index::db::CodeMapReader>| {
                 acdd_index::reader::acdd_read_tool_with_digest(
                     &server.root,
-                    adapter,
+                    acdd_index::reader::ReadConfig {
+                        adapter,
+                        lint: &lint,
+                    },
                     &p.read,
                     &page,
                     &source,
@@ -340,11 +345,12 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
             let code_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
             let docs_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
             ensure_search_scope_enabled(scope, code_ok, docs_ok)?;
+            let lint = server.lint(adapter)?;
             server.read_with_adapter(adapter, |c| {
                 let default_detail =
                     (p.page.limit.unwrap_or(policy.page_size) > 10).then_some(Detail::Compact);
                 let page = p.page.resolve(policy, default_detail)?;
-                execute_acdd_search_read(&server.root, c, &p, &page, adapter, format)
+                execute_acdd_search_read(&server.root, c, &p, &page, adapter, &lint, format)
             })
         },
     )
@@ -357,12 +363,13 @@ fn execute_acdd_search_read(
     p: &SearchSymbols,
     page: &acdd_core::response::QueryOptions,
     adapter: &acdd_index::scanner::Adapter,
+    lint: &acdd_lint::ArchitectureConfig,
     format: OutputFormat,
 ) -> anyhow::Result<Value> {
     let pattern = p.pattern()?;
     let code_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
     let docs_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
-    let lint = &adapter.architecture;
+
     let path = p.path()?;
     let scope = p.resolve_scope()?;
     let doc_sections = || -> anyhow::Result<Value> {
@@ -592,6 +599,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
         move |server, adapter, policy, operation| {
             let selector = p.selector()?;
             let path = p.path()?;
+            let lint = server.lint(adapter)?;
             server.read_with_adapter(adapter, |c| {
                 let request = state_bridge::resolve_query_request(
                     c,
@@ -640,7 +648,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
                         effective_selector,
                         path,
                         &traversal::GraphQueryOptions {
-                            lint: Some(&adapter.architecture),
+                            lint: Some(&lint),
                             depth: p.depth,
                             direction: traversal::ImpactDirection::parse_optional(
                                 p.direction.as_deref(),
@@ -677,12 +685,14 @@ pub(super) async fn code_map_analyze(server: &Server, p: Analyze) -> CallToolRes
         },
         move |server, adapter, policy, operation| {
             let target = p.target()?;
+            let lint = server.lint(adapter)?;
             server.read_with_adapter(adapter, |c| {
                 let options = p.page.resolve(policy, None)?;
                 let (mode, result) = state_bridge::dispatch_analyze(
                     c,
                     &server.root,
                     adapter,
+                    &lint,
                     server.state_db(),
                     Some(&server.db),
                     &state_bridge::AnalyzeDispatchInput {
@@ -721,6 +731,7 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
         move |server, adapter, policy| {
             let target = p.target()?.map(str::trim).filter(|s| !s.is_empty());
             let page = p.page.resolve(policy, None)?;
+            let lint = server.lint(adapter)?;
             server.read_with_adapter(adapter, |c| {
                 let rule_ids: Option<Vec<String>> = p.rules.as_ref().map(|list| {
                     list.iter()
@@ -735,7 +746,7 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                 if p.list_rules {
                     let catalog = acdd_index::db::lint::rule_catalog(
                         Some(c),
-                        Some(&adapter.architecture),
+                        Some(&lint),
                         p.categories.as_deref(),
                         rule_ids.as_deref().filter(|r| !r.is_empty()),
                         p.severity,
@@ -748,7 +759,7 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                     categories: p.categories.as_deref(),
                     rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
                     minimum_severity: p.severity,
-                    architecture: Some(&adapter.architecture),
+                    architecture: Some(&lint),
                     workspace_root: Some(&server.root),
                     page: &page,
                 };
@@ -901,6 +912,7 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
                 &topic,
                 p.force,
                 adapter,
+                &server.lint(adapter)?,
                 snapshot.as_ref().map(|session| session.reader()),
             )
         },

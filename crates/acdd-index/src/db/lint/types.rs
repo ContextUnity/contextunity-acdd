@@ -12,9 +12,9 @@ use crate::models::{
 };
 use acdd_core::config::LinkedWorkspace;
 use acdd_core::contracts::facts::{EntrypointCategory, FileRole, TestRole, Visibility};
-pub use acdd_core::lint::RuleSource;
-use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
+pub use acdd_lint::RuleSource;
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::{ensure, Context as _, Result};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -432,11 +432,11 @@ pub(super) struct ExternalOccurrence {
 
 impl ExternalOccurrence {
     pub(super) fn matches_prefix(&self, prefix: &str) -> bool {
-        acdd_core::lint::external_symbol_matches_prefix(&self.symbol, prefix)
+        acdd_lint::external_symbol_matches_prefix(&self.symbol, prefix)
             || self
                 .module_symbol
                 .as_deref()
-                .is_some_and(|m| acdd_core::lint::external_symbol_matches_prefix(m, prefix))
+                .is_some_and(|m| acdd_lint::external_symbol_matches_prefix(m, prefix))
     }
 
     pub(super) fn display_symbol(&self) -> &str {

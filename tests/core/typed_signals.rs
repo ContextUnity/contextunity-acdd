@@ -1,10 +1,9 @@
 //! Typed-signal seams: configurable duplicate thresholds governing live lint findings.
 
 use crate::common::Workspace;
-use acdd_core::config::lint_file::architecture_from_lint_yaml;
-use acdd_core::config::load_adapter;
-use acdd_core::lint::{BuiltinRuleId, LintCategory, RuleOption};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
+use acdd_lint::lint_file::architecture_from_lint_yaml;
+use acdd_lint::{BuiltinRuleId, LintCategory, RuleOption};
 
 #[test]
 fn duplicate_thresholds_apply_valid_overrides_and_reject_out_of_range_values() {
@@ -66,10 +65,10 @@ fn zones_yaml_duplicate_thresholds_govern_persisted_lint_findings() {
             ".acdd/lint/zones.yaml",
             &format!("settings: {{{settings}}}\n"),
         );
-        let adapter = load_adapter(ws.root(), None).unwrap();
+        let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
         let res = crate::LintQuery::new(&conn, Some(ws.root()), &page)
             .categories(&[LintCategory::Duplicates])
-            .arch(&adapter.architecture)
+            .arch(&lint)
             .run()
             .unwrap();
         let items = res["items"].as_array().unwrap();
@@ -131,10 +130,10 @@ fn duplicate_prefilter_counts_capped_posting_lists() {
                 "settings:\n  duplicates.similar: {{ min_lines: 4, min_similar_percent: 60 }}\n  duplicates.reuse_hint: {{ min_similar_percent: {hint} }}\n"
             ),
         );
-        let adapter = load_adapter(ws.root(), None).unwrap();
+        let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
         let res = crate::LintQuery::new(&conn, Some(ws.root()), &page)
             .categories(&[LintCategory::Duplicates])
-            .arch(&adapter.architecture)
+            .arch(&lint)
             .run()
             .unwrap();
         let items = res["items"].as_array().unwrap();

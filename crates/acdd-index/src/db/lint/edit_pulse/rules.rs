@@ -27,7 +27,7 @@ use crate::models::details::live_detail_keys;
 use crate::models::tags::{CoverageStatus, LanguageId, NodeKind};
 use crate::models::{Facts, Node};
 use crate::typed_facts::TypedFacts;
-use acdd_core::lint::{ArchRuleKind, ArchRuleSpec, ArchitectureConfig};
+use acdd_lint::{ArchRuleKind, ArchRuleSpec, ArchitectureConfig};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::Value;
