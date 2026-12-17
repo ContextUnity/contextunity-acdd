@@ -9,6 +9,7 @@ mod review_signals;
 mod review_signals_tests;
 mod seam;
 mod signature_scope;
+mod validation;
 
 pub use common::CodeDomainProvider;
 pub(crate) use lint::{ensure_fresh_worktree_index, resolve_cli_lint_diff, write_lint_allow_file};
@@ -16,9 +17,9 @@ pub(crate) use lint::{ensure_fresh_worktree_index, resolve_cli_lint_diff, write_
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
-    CheckCapability, ContextCapability, ContextScopeMode, DomainActionReq, DomainActionResult,
-    DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
-    FreshnessObservation,
+    CheckCapability, ConfigScope, ConfigValidation, ContextCapability, ContextScopeMode,
+    DomainActionReq, DomainActionResult, DomainCapabilities, DomainCheckOutcome, DomainCheckReq,
+    DomainContextReq, DomainProvider, FreshnessObservation,
 };
 use acdd_core::subsystems::SubsystemId;
 use anyhow::Result;
@@ -125,6 +126,10 @@ impl DomainProvider for CodeDomainProvider {
             )
             .into()),
         }
+    }
+
+    fn validate_config(&self, scope: &ConfigScope<'_>) -> Result<Option<ConfigValidation>> {
+        self.validate_config_scope(scope)
     }
 
     fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value> {

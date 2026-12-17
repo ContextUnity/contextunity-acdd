@@ -13,8 +13,10 @@ use std::sync::Arc;
 
 mod budget;
 mod capabilities;
+mod validation;
 
 pub use budget::{BudgetFactsReq, BudgetSpansProvider, BudgetTestFacts};
+pub use validation::{is_rel_under_dirs, ConfigDiagnostic, ConfigScope, ConfigValidation};
 
 use capabilities::split_qualified;
 pub use capabilities::{
@@ -279,6 +281,14 @@ pub trait DomainProvider: Send + Sync {
 
     /// Materialize a `context: [<domain>.<lens>]` section for `ClaimResp` / `ShowResp`.
     fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value>;
+
+    /// Validate configuration files this provider owns (default: owns nothing, `Ok(None)`).
+    ///
+    /// `Ok(None)` means the scope is not owned by this provider; errors are reported by the
+    /// composite as failing findings, never swallowed.
+    fn validate_config(&self, _scope: &ConfigScope<'_>) -> Result<Option<ConfigValidation>> {
+        Ok(None)
+    }
 
     /// Optional read-only domain health projection for `acdd swarm pulse`.
     fn swarm_health(&self, _run_id: &str, _container: Option<&str>) -> Result<Option<Value>> {
@@ -758,6 +768,45 @@ impl CompositeDomainProvider {
             .input_schema
             .validate_value(args, &format!("tool.{full_name}.args"))?;
         entry.provider.call_tool(&tool.def.name, args, req)
+    }
+
+    /// Route configuration validation to enabled providers: a file goes to the first provider that
+    /// owns it (`None` when unowned, even if its findings are empty); workspace scope merges every
+    /// provider's findings. Provider errors become failing diagnostics.
+    pub fn validate_config(&self, scope: &ConfigScope<'_>) -> Option<ConfigValidation> {
+        let (is_file, path) = match scope {
+            ConfigScope::File { rel_path, .. } => (true, *rel_path),
+            ConfigScope::Workspace => (false, crate::config::ACDD_CONFIG_FILE),
+        };
+        let mut merged: Option<ConfigValidation> = None;
+        for (domain_id, entry) in self.providers.iter().filter(|(_, e)| e.enabled) {
+            let found = match entry.provider.validate_config(scope) {
+                Ok(None) => continue,
+                Ok(Some(found)) => found,
+                Err(err) => ConfigValidation {
+                    diagnostics: vec![ConfigDiagnostic {
+                        path: path.to_owned(),
+                        code: err
+                            .downcast_ref::<AcddError>()
+                            .map_or(
+                                ErrorCode::DomainCapabilityUnavailable.as_str(),
+                                AcddError::effective_diag_code,
+                            )
+                            .to_owned(),
+                        message: format!("domain '{domain_id}' config validation failed: {err}"),
+                        passed: false,
+                    }],
+                    ..Default::default()
+                },
+            };
+            let total = merged.get_or_insert_with(Default::default);
+            total.diagnostics.extend(found.diagnostics);
+            total.warnings.extend(found.warnings);
+            if is_file {
+                break;
+            }
+        }
+        merged
     }
 
     /// Collect optional read-only `DomainProvider::swarm_health` projections across enabled domains.

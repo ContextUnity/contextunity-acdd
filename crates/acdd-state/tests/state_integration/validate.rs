@@ -899,3 +899,133 @@ fn validate_workspace_linked_workspace_lint_contract_matrix() {
         );
     }
 }
+
+/// Provider owning `owned/*.yaml`; `fail_with` makes validation return an error instead of findings.
+struct ConfigOwnerProvider {
+    fail_with: Option<&'static str>,
+}
+
+impl acdd_core::ports::DomainProvider for ConfigOwnerProvider {
+    fn domain_id(&self) -> &str {
+        "cfgowner"
+    }
+    fn capabilities(&self) -> DomainCapabilities {
+        DomainCapabilities::default()
+    }
+    fn execute_action(
+        &self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &str,
+        _: &acdd_core::ports::DomainActionReq,
+    ) -> anyhow::Result<acdd_core::ports::DomainActionResult> {
+        unreachable!("not exercised")
+    }
+    fn run_check(
+        &self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &acdd_core::ports::DomainCheckReq,
+    ) -> anyhow::Result<acdd_core::ports::DomainCheckOutcome> {
+        unreachable!("not exercised")
+    }
+    fn provide_context(
+        &self,
+        _: &str,
+        _: &acdd_core::ports::DomainContextReq,
+    ) -> anyhow::Result<serde_json::Value> {
+        unreachable!("not exercised")
+    }
+    fn validate_config(
+        &self,
+        scope: &acdd_core::ports::ConfigScope<'_>,
+    ) -> anyhow::Result<Option<acdd_core::ports::ConfigValidation>> {
+        use acdd_core::ports::{ConfigDiagnostic, ConfigScope, ConfigValidation};
+        if let Some(msg) = self.fail_with {
+            return Err(anyhow::anyhow!(msg));
+        }
+        Ok(match *scope {
+            ConfigScope::File { rel_path, .. } if rel_path.starts_with("owned/") => {
+                Some(ConfigValidation {
+                    diagnostics: vec![ConfigDiagnostic {
+                        path: rel_path.to_owned(),
+                        code: "OWNED_BAD".to_owned(),
+                        message: "owned file rejected".to_owned(),
+                        passed: false,
+                    }],
+                    warnings: Vec::new(),
+                })
+            }
+            ConfigScope::File { .. } => None,
+            ConfigScope::Workspace => Some(ConfigValidation {
+                diagnostics: Vec::new(),
+                warnings: vec![serde_json::json!({"code": "OWNED_WARN"})],
+            }),
+        })
+    }
+}
+
+#[test]
+fn validate_routes_provider_owned_config_matrix() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_acdd_yaml(root, "modules:\n  state: false\n");
+    fs::create_dir_all(root.join("owned")).unwrap();
+    fs::create_dir_all(root.join("other")).unwrap();
+    fs::write(root.join("owned/a.yaml"), "x: 1\n").unwrap();
+    fs::write(root.join("other/b.yaml"), "x: 1\n").unwrap();
+    let flags = BTreeMap::from([("cfgowner".to_owned(), true)]);
+    let with = |fail_with| {
+        CompositeDomainProvider::with_module_flags(
+            vec![Arc::new(ConfigOwnerProvider { fail_with })],
+            flags.clone(),
+        )
+        .unwrap()
+    };
+    let none = CompositeDomainProvider::default();
+
+    // (provider, path, expected diagnostic code, expected failed, expected warnings)
+    let provider_ok = with(None);
+    let provider_err = with(Some("boom"));
+    let rows: [(&CompositeDomainProvider, &str, Option<&str>, usize); 4] = [
+        (&provider_ok, "owned/a.yaml", Some("OWNED_BAD"), 1),
+        (&provider_ok, "other/b.yaml", None, 0),
+        (&none, "owned/a.yaml", None, 0),
+        (
+            &provider_err,
+            "owned/a.yaml",
+            Some("DOMAIN_CAPABILITY_UNAVAILABLE"),
+            1,
+        ),
+    ];
+    for (providers, rel, code, failed) in rows {
+        let resp = validate_document(root, Path::new(rel), None, None, providers).unwrap();
+        let found = resp
+            .diagnostics
+            .iter()
+            .find(|d| code == Some(d.code.as_str()));
+        assert_eq!(found.is_some(), code.is_some(), "{rel}: {resp:?}");
+        if code.is_some() {
+            assert_eq!(resp.summary.failed, failed, "{rel}: {resp:?}");
+        } else {
+            assert!(
+                resp.diagnostics.iter().all(|d| d.code != "OWNED_BAD"),
+                "{rel}: {resp:?}"
+            );
+        }
+    }
+    let err =
+        validate_document(root, Path::new("owned/a.yaml"), None, None, &provider_err).unwrap();
+    assert!(
+        err.diagnostics.iter().any(|d| d.message.contains("boom")),
+        "{err:?}"
+    );
+
+    let ws = validate_workspace(root, None, None, &provider_ok).unwrap();
+    assert_eq!(ws.summary.warnings, 1, "{ws:?}");
+    assert_eq!(ws.warnings[0]["code"], "OWNED_WARN");
+    let ws_err = validate_workspace(root, None, None, &provider_err).unwrap();
+    assert!(!ws_err.valid, "{ws_err:?}");
+    let ws_none = validate_workspace(root, None, None, &none).unwrap();
+    assert_eq!(ws_none.summary.warnings, 0, "{ws_none:?}");
+}
