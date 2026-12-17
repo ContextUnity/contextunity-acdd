@@ -1,16 +1,126 @@
+//! Duplicate detection facts: byte-identical files, symbol clones, similar callables, and reuse hints.
+
+mod baseline;
+mod provenance;
+mod similarity;
+mod types;
+
 use super::types::{normalize_scope, page_bounds};
-use crate::db::{
-    lint::{
-        collect_file_duplicates, collect_symbol_duplicates, format_duplicate_suggestion,
-        DuplicateScanRequest, DuplicateThresholds,
-    },
-    paging,
-};
+use crate::db::paging;
+use crate::db::reader::selectors as reader;
+use crate::db::test_scope::FileRoles;
+use acdd_core::contracts::facts::FileRole;
 use acdd_core::response::QueryOptions;
-use acdd_lint::DUPLICATE_MIN_LINES;
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[cfg(feature = "lint")]
+pub(crate) use baseline::{
+    callable_baseline_set, changed_candidates_vs_baseline, BaselineCallableEntry,
+};
+pub(crate) use similarity::collect_symbol_duplicates;
+#[cfg(feature = "lint")]
+pub(crate) use similarity::collect_symbol_duplicates_with_live;
+pub(crate) use types::{
+    DuplicateCandidate, DuplicateLocation, DuplicateScanRequest, DuplicateThresholds,
+    FileDuplicateGroup, DUPLICATE_MIN_LINES,
+};
+#[cfg(feature = "lint")]
+pub(crate) use types::{LiveDuplicateFile, MatchType, ReuseHint};
+
+pub(crate) fn format_duplicate_suggestion(
+    name: &str,
+    candidates: &[DuplicateCandidate],
+    locations: &[DuplicateLocation],
+) -> String {
+    let best_owner = locations
+        .iter()
+        .map(|l| &candidates[l.candidate_idx])
+        .max_by(|a, b| {
+            let a_pub = a.signature.trim_start().starts_with("pub");
+            let b_pub = b.signature.trim_start().starts_with("pub");
+            a.inbound_callers
+                .cmp(&b.inbound_callers)
+                .then_with(|| a_pub.cmp(&b_pub))
+                .then_with(|| b.path.cmp(&a.path))
+        });
+    if let Some(owner) = best_owner {
+        if owner.inbound_callers > 0 {
+            return format!(
+                "Reuse canonical owner '{}' at {}:{} ({} inbound callers) instead of duplicating '{name}'.",
+                owner.name, owner.path, owner.line, owner.inbound_callers
+            );
+        }
+        return format!(
+            "Consolidate duplicate '{name}' into a shared helper (e.g. alongside '{}:{}').",
+            owner.path, owner.line
+        );
+    }
+    format!("Consolidate duplicate '{name}' into a single shared helper.")
+}
+pub(crate) fn collect_file_duplicates(
+    conn: &Connection,
+    scope: &str,
+) -> Result<(Vec<FileDuplicateGroup>, u64)> {
+    let include_tests = FileRoles::load(conn)?.scope_is_test(scope);
+    let (lower, upper) = reader::path_bounds(scope);
+    let mut stmt = conn.prepare(
+        "SELECT f.digest, f.size, f.path, f.file_role
+         FROM files f
+         WHERE (?1 = '' OR f.path = ?1 OR (f.path >= ?2 AND f.path < ?3))
+           AND (?4 = 1 OR f.is_test = 0)
+           AND f.digest IN (
+               SELECT digest FROM files
+               WHERE (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
+                 AND (?4 = 1 OR is_test = 0)
+               GROUP BY digest HAVING count(*) > 1
+           )
+         ORDER BY f.size DESC, f.digest, f.path",
+    )?;
+    let mut groups: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
+    let mut rows = stmt.query(rusqlite::params![
+        scope,
+        lower,
+        upper,
+        i64::from(include_tests)
+    ])?;
+    while let Some(row) = rows.next()? {
+        let digest: String = row.get(0)?;
+        let size: u64 = row.get(1)?;
+        let p: String = row.get(2)?;
+        let role = FileRole::parse(&row.get::<_, String>(3)?).unwrap_or_default();
+        if role.is_archive() || (!include_tests && role.is_test()) {
+            continue;
+        }
+        groups.entry(digest).or_insert((size, Vec::new())).1.push(p);
+    }
+    drop(rows);
+    drop(stmt);
+
+    let mut file_groups = Vec::new();
+    let mut total_duplicated_bytes: u64 = 0;
+    for (digest, (size_bytes, mut locations)) in groups {
+        if locations.len() < 2 {
+            continue;
+        }
+        locations.sort();
+        total_duplicated_bytes += size_bytes * (locations.len() as u64 - 1);
+        file_groups.push(FileDuplicateGroup {
+            digest,
+            size_bytes,
+            locations,
+        });
+    }
+    file_groups.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| b.locations.len().cmp(&a.locations.len()))
+            .then_with(|| a.digest.cmp(&b.digest))
+    });
+    Ok((file_groups, total_duplicated_bytes))
+}
 
 fn file_duplicates_paged(
     conn: &Connection,

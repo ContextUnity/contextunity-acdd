@@ -29,6 +29,8 @@ pub enum ErrorCode {
     RunSelectorAmbiguous,
     /// The requested subsystem or tool is disabled in `modules:`.
     FeatureDisabled,
+    /// The requested subsystem is not compiled into this binary (cargo feature off).
+    FeatureNotCompiled,
     /// A role-assigned gate requires a configured runner command during automated `acdd run`.
     WorkflowRunnerRequired,
 
@@ -75,7 +77,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Complete ordered list of all canonical error codes.
-    pub const ALL: [ErrorCode; 29] = [
+    pub const ALL: [ErrorCode; 30] = [
         Self::ConfigMigrationRequired,
         Self::WorkflowSchemaInvalid,
         Self::SpecSchemaInvalid,
@@ -86,6 +88,7 @@ impl ErrorCode {
         Self::GuidanceBudgetExceeded,
         Self::RunSelectorAmbiguous,
         Self::FeatureDisabled,
+        Self::FeatureNotCompiled,
         Self::WorkflowRunnerRequired,
         Self::TaskAlreadyClaimed,
         Self::StaleClaimRevision,
@@ -122,6 +125,7 @@ impl ErrorCode {
             Self::GuidanceBudgetExceeded => "GUIDANCE_BUDGET_EXCEEDED",
             Self::RunSelectorAmbiguous => "RUN_SELECTOR_AMBIGUOUS",
             Self::FeatureDisabled => "FEATURE_DISABLED",
+            Self::FeatureNotCompiled => "FEATURE_NOT_COMPILED",
             Self::WorkflowRunnerRequired => "WORKFLOW_RUNNER_REQUIRED",
             Self::TaskAlreadyClaimed => "TASK_ALREADY_CLAIMED",
             Self::StaleClaimRevision => "STALE_CLAIM_REVISION",
@@ -157,6 +161,7 @@ impl ErrorCode {
             | Self::GuidanceBudgetExceeded
             | Self::RunSelectorAmbiguous
             | Self::FeatureDisabled
+            | Self::FeatureNotCompiled
             | Self::WorkflowRunnerRequired => 2,
             Self::TaskAlreadyClaimed
             | Self::StaleClaimRevision
@@ -322,6 +327,7 @@ mod tests {
             ),
             (ErrorCode::RunSelectorAmbiguous, "RUN_SELECTOR_AMBIGUOUS", 2),
             (ErrorCode::FeatureDisabled, "FEATURE_DISABLED", 2),
+            (ErrorCode::FeatureNotCompiled, "FEATURE_NOT_COMPILED", 2),
             (
                 ErrorCode::WorkflowRunnerRequired,
                 "WORKFLOW_RUNNER_REQUIRED",

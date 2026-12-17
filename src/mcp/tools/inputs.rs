@@ -3,7 +3,13 @@ use acdd_core::contracts::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
 use acdd_core::response::{
     Detail, QueryOptions, ResponsePolicy, SourceOptions, SymbolClassification,
 };
+#[cfg(feature = "lint")]
 use acdd_lint::{LintCategory, LintSeverity};
+// Without the `lint` feature `code_map_lint` keeps its input shape and answers `FEATURE_NOT_COMPILED`.
+#[cfg(not(feature = "lint"))]
+type LintCategory = String;
+#[cfg(not(feature = "lint"))]
+type LintSeverity = String;
 use acdd_state::types::{RejectionFindings, SubmitAction};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -680,6 +686,7 @@ pub struct Lint {
     /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
+#[cfg(feature = "lint")]
 impl Lint {
     pub(super) fn target(&self) -> anyhow::Result<Option<&str>> {
         aliased_value(

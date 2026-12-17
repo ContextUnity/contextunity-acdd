@@ -345,6 +345,16 @@ fn lint_enablement_matrix_gates_cli_mcp_and_reports_skipped_docs_category() {
                 assert!(cli.status.success(), "{label}: {:?}", cli.stderr);
                 let cli_json: Value = serde_json::from_slice(&cli.stdout).unwrap();
                 let mcp_json = mcp_result.unwrap_or_else(|e| panic!("{label}: {e}"));
+                let markdown = run_cli(
+                    &ws,
+                    &["--format", "markdown", "lint", "--categories", categories],
+                );
+                let markdown = String::from_utf8_lossy(&markdown.stdout);
+                assert_eq!(
+                    markdown.contains("**Skipped category:** `docs`"),
+                    skipped,
+                    "{label}: {markdown}"
+                );
                 for report in [&cli_json, &mcp_json] {
                     assert_eq!(
                         report["skipped_categories"][0]["category"] == "docs",

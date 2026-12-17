@@ -363,7 +363,7 @@ fn execute_acdd_search_read(
     p: &SearchSymbols,
     page: &acdd_core::response::QueryOptions,
     adapter: &acdd_index::scanner::Adapter,
-    lint: &acdd_lint::ArchitectureConfig,
+    lint: &acdd_index::lint_config::LintConfig,
     format: OutputFormat,
 ) -> anyhow::Result<Value> {
     let pattern = p.pattern()?;
@@ -728,58 +728,77 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
             explain: None,
             discovery: None,
         },
-        move |server, adapter, policy| {
-            let target = p.target()?.map(str::trim).filter(|s| !s.is_empty());
-            let page = p.page.resolve(policy, None)?;
-            let lint = server.lint(adapter)?;
-            let gated = state_bridge::lint_domain::GatedCategories::resolve(
-                &adapter.modules,
-                p.categories.as_deref(),
-            )?;
-            server.read_with_adapter(adapter, |c| {
-                let rule_ids: Option<Vec<String>> = p.rules.as_ref().map(|list| {
-                    list.iter()
-                        .map(|r| r.trim().to_owned())
-                        .filter(|r| !r.is_empty())
-                        .collect()
-                });
-                anyhow::ensure!(
-                    !(p.list_rules && p.no_baseline),
-                    "no_baseline cannot be combined with list_rules"
-                );
-                if p.list_rules {
-                    let catalog = acdd_index::db::lint::rule_catalog(
-                        Some(c),
-                        Some(&lint),
-                        gated.categories.as_deref(),
-                        rule_ids.as_deref().filter(|r| !r.is_empty()),
-                        p.severity,
-                    )?;
-                    let mut catalog = serde_json::to_value(&catalog)?;
-                    gated.annotate(&mut catalog);
-                    return Ok(catalog);
-                }
-                let req = acdd_index::db::lint::LintRequest {
-                    target,
-                    paths: None,
-                    categories: gated.categories.as_deref(),
-                    rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
-                    minimum_severity: p.severity,
-                    architecture: Some(&lint),
-                    workspace_root: Some(&server.root),
-                    page: &page,
-                };
-                let diff = acdd_index::db::lint::LintDiffContext {
-                    no_baseline: p.no_baseline,
-                    ..Default::default()
-                };
-                let mut report = c.run_lint_with_diff(&req, Some(&diff))?;
-                gated.annotate(&mut report);
-                Ok(report)
-            })
-        },
+        move |server, adapter, policy| run_lint_tool(server, adapter, policy, &p),
     )
     .await
+}
+
+/// `code_map_lint` body; a binary built without the `lint` feature answers `FEATURE_NOT_COMPILED`.
+#[cfg(feature = "lint")]
+fn run_lint_tool(
+    server: &Server,
+    adapter: &scanner::Adapter,
+    policy: &ResponsePolicy,
+    p: &Lint,
+) -> anyhow::Result<Value> {
+    let target = p.target()?.map(str::trim).filter(|s| !s.is_empty());
+    let page = p.page.resolve(policy, None)?;
+    let lint = server.lint(adapter)?;
+    let gated = state_bridge::lint_domain::GatedCategories::resolve(
+        &adapter.modules,
+        p.categories.as_deref(),
+    )?;
+    server.read_with_adapter(adapter, |c| {
+        let rule_ids: Option<Vec<String>> = p.rules.as_ref().map(|list| {
+            list.iter()
+                .map(|r| r.trim().to_owned())
+                .filter(|r| !r.is_empty())
+                .collect()
+        });
+        anyhow::ensure!(
+            !(p.list_rules && p.no_baseline),
+            "no_baseline cannot be combined with list_rules"
+        );
+        if p.list_rules {
+            let catalog = acdd_index::db::lint::rule_catalog(
+                Some(c),
+                Some(&lint),
+                gated.categories.as_deref(),
+                rule_ids.as_deref().filter(|r| !r.is_empty()),
+                p.severity,
+            )?;
+            let mut catalog = serde_json::to_value(&catalog)?;
+            gated.annotate(&mut catalog);
+            return Ok(catalog);
+        }
+        let req = acdd_index::db::lint::LintRequest {
+            target,
+            paths: None,
+            categories: gated.categories.as_deref(),
+            rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
+            minimum_severity: p.severity,
+            architecture: Some(&lint),
+            workspace_root: Some(&server.root),
+            page: &page,
+        };
+        let diff = acdd_index::db::lint::LintDiffContext {
+            no_baseline: p.no_baseline,
+            ..Default::default()
+        };
+        let mut report = c.run_lint_with_diff(&req, Some(&diff))?;
+        gated.annotate(&mut report);
+        Ok(report)
+    })
+}
+
+#[cfg(not(feature = "lint"))]
+fn run_lint_tool(
+    _: &Server,
+    _: &scanner::Adapter,
+    _: &ResponsePolicy,
+    _: &Lint,
+) -> anyhow::Result<Value> {
+    Err(state_bridge::lint_not_compiled().into())
 }
 
 const DEFAULT_AST_SEARCH_LIMIT: usize = 15;

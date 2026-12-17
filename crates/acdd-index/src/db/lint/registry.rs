@@ -5,8 +5,8 @@
 //! takes its rule's resolved `severity` and `invariant`, except a rule-specific escalation, which keeps its severity.
 
 use super::docs_lint::{self, DocIntegrityFinding};
-use super::duplicates::LintDiffContext;
 use super::hygiene::baseline_source::BaselineSource;
+use super::types::LintDiffContext;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use super::{design_depth, duplicates, hygiene, syntax};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
@@ -102,7 +102,7 @@ impl Cx<'_> {
         let hints_only = enabled.iter().all(|&id| id == hint);
         let scope = &self.index.scope;
         let root = self.sources.root();
-        let thresholds = duplicates::DuplicateThresholds::from_arch(self.arch);
+        let thresholds = duplicates::duplicate_thresholds(self.arch);
         let reuse_hints = duplicates::collect_duplicate_violations(
             self.conn, scope, self.diff, root, hints_only, thresholds, out,
         )?;

@@ -1142,7 +1142,7 @@ fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair()
 #[cfg(all(feature = "lang-java", feature = "lang-rust"))]
 #[test]
 fn public_signature_diff_keeps_overloads_and_skips_test_surface() {
-    use acdd_index::db::lint::changed_public_signatures;
+    use acdd_index::db::symbols::changed_public_signatures;
     let java = |first: &str, last: &str| {
         format!("public class A {{\n    public void run({first}) {{}}\n    public void run({last}) {{}}\n}}\n")
     };

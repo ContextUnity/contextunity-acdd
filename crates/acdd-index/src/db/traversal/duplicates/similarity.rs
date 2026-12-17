@@ -6,14 +6,13 @@ use super::types::{
     DuplicateScanRequest, DuplicateThresholds, LiveDuplicateFile, MatchType, ReuseHint,
     SymbolDuplicateReport,
 };
-use crate::db::lint::types::{
-    is_test_line, load_test_line_spans, node_test_spans, FileRoles, TestLineSpans,
-};
+use crate::db::test_scope::{load_test_line_spans, node_test_spans, FileRoles};
 use crate::models::{
     details::NodeDetailKey,
     tags::{EdgeKind, NodeKind},
     StatementFingerprint,
 };
+use acdd_core::file_roles::{is_test_line, TestLineSpans};
 use anyhow::Result;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -754,7 +753,7 @@ fn collect_live_duplicate_candidates(
     }
 }
 
-pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
+pub(crate) fn collect_symbol_duplicates_with_live(
     conn: Option<&Connection>,
     req: &DuplicateScanRequest<'_>,
     live_files: &[LiveDuplicateFile<'_>],

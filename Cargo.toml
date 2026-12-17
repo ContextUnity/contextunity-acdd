@@ -19,7 +19,7 @@ repository = "https://github.com/ContextUnity/contextunity-acdd"
 acdd-core = { path = "crates/acdd-core" }
 acdd-spec = { path = "crates/acdd-spec" }
 acdd-lint = { path = "crates/acdd-lint" }
-acdd-index = { path = "crates/acdd-index" }
+acdd-index = { path = "crates/acdd-index", default-features = false }
 acdd-state = { path = "crates/acdd-state" }
 indexmap = { version = "2", features = ["serde"] }
 rmcp = { version = "3.4", features = ["transport-io", "schemars"] }
@@ -91,7 +91,8 @@ path = "src/main.rs"
 
 
 [features]
-default = ["lang-python", "lang-rust", "lang-typescript", "lang-vue", "lang-proto", "lang-html", "lang-yaml", "lang-toml", "lang-bash", "lang-css", "lang-json"]
+default = ["lint", "lang-python", "lang-rust", "lang-typescript", "lang-vue", "lang-proto", "lang-html", "lang-yaml", "lang-toml", "lang-bash", "lang-css", "lang-json"]
+lint = ["dep:acdd-lint", "acdd-index/lint"]
 all-languages = ["lang-python", "lang-rust", "lang-typescript", "lang-vue", "lang-proto", "lang-html", "lang-yaml", "lang-toml", "lang-bash", "lang-css", "lang-json", "lang-go", "lang-java", "lang-csharp", "lang-kotlin", "lang-php", "lang-ruby", "lang-c", "lang-cpp"]
 lang-html = ["acdd-index/lang-html"]
 lang-yaml = ["acdd-index/lang-yaml"]
@@ -99,8 +100,8 @@ lang-toml = ["acdd-index/lang-toml"]
 lang-bash = ["acdd-index/lang-bash"]
 lang-css = ["acdd-index/lang-css"]
 lang-json = ["acdd-index/lang-json"]
-lang-python = ["acdd-index/lang-python", "acdd-index/lang-toml"]
-lang-rust = ["acdd-index/lang-rust", "acdd-index/lang-toml"]
+lang-python = ["acdd-index/lang-python"]
+lang-rust = ["acdd-index/lang-rust"]
 lang-typescript = ["acdd-index/lang-typescript"]
 lang-vue = ["lang-typescript", "acdd-index/lang-vue"]
 lang-proto = ["acdd-index/lang-proto"]
@@ -118,7 +119,7 @@ failpoints = ["acdd-core/failpoints", "acdd-state/failpoints"]
 [dependencies]
 acdd-core = { workspace = true }
 acdd-spec = { workspace = true }
-acdd-lint = { workspace = true }
+acdd-lint = { workspace = true, optional = true }
 acdd-index = { workspace = true }
 acdd-state = { workspace = true }
 indexmap = { workspace = true }
@@ -142,7 +143,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 acdd-state = { path = "crates/acdd-state", features = ["test-support"] }
-contextunity-acdd = { path = ".", features = ["test-support"] }
+contextunity-acdd = { path = ".", default-features = false, features = ["test-support"] }
 rusqlite = { workspace = true }
 tree-sitter = { workspace = true }
 

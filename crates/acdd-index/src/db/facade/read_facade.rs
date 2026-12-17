@@ -4,10 +4,9 @@ use crate::db::reader::{
     batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range,
     inspect_paged_with_path, preload_governance, EnclosingSymbol, PreloadedGovernance,
 };
-use acdd_core::config::Adapter;
+use crate::lint_config::LintConfig;
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::response::{QueryOptions, SourceOptions};
-use acdd_lint::ArchitectureConfig;
 use rusqlite::{params, Connection, Row};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -62,7 +61,7 @@ impl PreloadedReadData {
     pub(crate) fn load(
         reader: &CodeMapReader,
         // Caller lint configuration; `Some` exactly when the code subsystem is enabled.
-        codemap_lint: Option<&ArchitectureConfig>,
+        codemap_lint: Option<&LintConfig>,
         paths: &[String],
         snippet_ids: &[String],
         protected: &[String],
@@ -301,11 +300,12 @@ pub(crate) fn batch_enclosing_for_paths_for_read(
     batch_enclosing_for_paths(reader.conn(), paths).map_err(IndexError::from_anyhow)
 }
 
+#[cfg(feature = "lint")]
 pub(crate) fn evaluate_edit_pulse_for_read(
     reader: Option<&CodeMapReader>,
     root: &Path,
-    adapter: &Adapter,
-    lint: &ArchitectureConfig,
+    adapter: &acdd_core::config::Adapter,
+    lint: &LintConfig,
     path: &str,
     revision: &str,
 ) -> Result<crate::db::lint::edit_pulse::types::EditPulseReport, IndexError> {

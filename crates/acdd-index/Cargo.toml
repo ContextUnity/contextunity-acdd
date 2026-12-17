@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 acdd-core = { workspace = true }
-acdd-lint = { workspace = true }
+acdd-lint = { workspace = true, optional = true }
 acdd-spec = { workspace = true }
 rusqlite = { workspace = true }
 tree-sitter = { workspace = true }
@@ -58,7 +58,7 @@ cc = { workspace = true }
 sha2 = { workspace = true }
 
 [features]
-default = ["lang-html", "lang-yaml", "lang-toml", "lang-bash", "lang-css", "lang-json", "lang-python", "lang-rust", "lang-typescript", "lang-vue", "lang-proto"]
+default = ["lint", "lang-html", "lang-yaml", "lang-toml", "lang-bash", "lang-css", "lang-json", "lang-python", "lang-rust", "lang-typescript", "lang-vue", "lang-proto"]
 all-languages = [
     "default",
     "lang-go",
@@ -76,8 +76,8 @@ lang-toml = ["dep:tree-sitter-toml-ng"]
 lang-bash = ["dep:tree-sitter-bash"]
 lang-css = ["dep:tree-sitter-css"]
 lang-json = ["dep:tree-sitter-json"]
-lang-python = ["dep:tree-sitter-python"]
-lang-rust = ["dep:tree-sitter-rust"]
+lang-python = ["dep:tree-sitter-python", "dep:tree-sitter-toml-ng"]
+lang-rust = ["dep:tree-sitter-rust", "dep:tree-sitter-toml-ng"]
 lang-typescript = ["dep:tree-sitter-typescript", "dep:tree-sitter-javascript"]
 lang-vue = ["lang-typescript", "dep:tree-sitter-html"]
 lang-proto = []
@@ -90,3 +90,4 @@ lang-ruby = ["dep:tree-sitter-ruby"]
 lang-c = ["dep:tree-sitter-c"]
 lang-cpp = ["dep:tree-sitter-cpp"]
 test-support = []
+lint = ["dep:acdd-lint"]

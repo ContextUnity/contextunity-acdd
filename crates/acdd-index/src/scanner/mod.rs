@@ -538,10 +538,27 @@ fn collect_candidates(
 pub fn load_workspace(
     root: &Path,
     adapter_path: Option<&Path>,
-) -> Result<(Adapter, acdd_lint::ArchitectureConfig), acdd_core::errors::AcddError> {
+) -> Result<(Adapter, crate::lint_config::LintConfig), acdd_core::errors::AcddError> {
     let adapter = acdd_core::config::load_adapter(root, adapter_path)?;
-    let lint = acdd_lint::load_architecture(root, &adapter.lint_dirs)?;
-    Ok((adapter.with_index_zones(lint.zones.clone()), lint))
+    let lint = load_lint_config(root, &adapter.lint_dirs)?;
+    #[cfg(feature = "lint")]
+    let adapter = adapter.with_index_zones(lint.zones.clone());
+    Ok((adapter, lint))
+}
+
+/// Load the lint configuration under `lint_dirs`; the empty stand-in when the `lint` feature is not compiled.
+pub fn load_lint_config(
+    root: &Path,
+    lint_dirs: &[String],
+) -> Result<crate::lint_config::LintConfig, acdd_core::errors::AcddError> {
+    #[cfg(feature = "lint")]
+    let lint = acdd_lint::load_architecture(root, lint_dirs)?;
+    #[cfg(not(feature = "lint"))]
+    let lint = {
+        let _ = (root, lint_dirs);
+        crate::lint_config::LintConfig
+    };
+    Ok(lint)
 }
 
 /// Load the workspace adapter with lint zones bound to its index identity.

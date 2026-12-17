@@ -1,9 +1,11 @@
 //! Typed registries shared by ACDD workflows and workspace adapters.
 
+use crate::errors::{AcddError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 /// Typed identifier for built-in ACDD subsystems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -184,7 +186,7 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
         lenses: &["edit_pulse"],
         retired_keys: &[],
         cli_groups: &["lint"],
-        cargo_feature: None,
+        cargo_feature: Some("lint"),
     },
 ];
 
@@ -315,27 +317,46 @@ fn set_contains_subsystem(set: &BTreeSet<String>, id: SubsystemId) -> bool {
 }
 
 impl SubsystemRegistry {
-    /// Validate names and fail closed on contradictory, unsatisfied, or dependency-less enablement.
-    pub fn validate(&self) -> anyhow::Result<()> {
+    /// Validate names and fail closed on contradictory, unsatisfied, dependency-less, or not-compiled
+    /// enablement against the subsystems compiled into the running binary.
+    pub fn validate(&self) -> Result<(), AcddError> {
+        self.validate_compiled(ResolvedSubsystems::compiled())
+    }
+
+    /// [`Self::validate`] against an explicit compiled subsystem set: explicit enablement or a
+    /// requirement of a compiled-out subsystem fails `FEATURE_NOT_COMPILED`, other defects
+    /// `WORKFLOW_SCHEMA_INVALID`.
+    pub fn validate_compiled(&self, compiled: ResolvedSubsystems) -> Result<(), AcddError> {
+        let invalid = |message: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, message);
+        let parse = |name: &str| {
+            name.parse::<SubsystemId>()
+                .map_err(|e| invalid(e.to_string()))
+        };
         for name in self
             .enabled
             .iter()
             .chain(&self.disabled)
             .chain(&self.required)
         {
-            name.parse::<SubsystemId>()?;
+            parse(name)?;
         }
         for name in &self.enabled {
-            let id = name.parse::<SubsystemId>()?;
-            if set_contains_subsystem(&self.disabled, id) {
-                anyhow::bail!("ACDD subsystem '{name}' cannot be both enabled and disabled");
+            if set_contains_subsystem(&self.disabled, parse(name)?) {
+                return Err(invalid(format!(
+                    "ACDD subsystem '{name}' cannot be both enabled and disabled"
+                )));
             }
         }
-        let resolved = self.resolve();
+        let resolved = self.resolve_compiled(compiled);
         for id in SubsystemId::ALL {
             let required = set_contains_subsystem(&self.required, id);
             if !(required || set_contains_subsystem(&self.enabled, id)) {
                 continue;
+            }
+            let state = if required { "required" } else { "enabled" };
+            if !compiled.contains(id) {
+                let message = format!("{} (it is {state})", not_compiled_message(id));
+                return Err(AcddError::new(ErrorCode::FeatureNotCompiled, message));
             }
             if let Some(missing) = id
                 .decl()
@@ -343,36 +364,58 @@ impl SubsystemRegistry {
                 .iter()
                 .find(|&&dep| !resolved.contains(dep))
             {
-                anyhow::bail!(
-                    "FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '{id}' is {} but requires subsystem '{missing}', which is disabled",
-                    if required { "required" } else { "enabled" }
-                );
+                return Err(invalid(format!(
+                    "FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '{id}' is {state} but requires subsystem '{missing}', which is disabled"
+                )));
             }
             if required && !resolved.contains(id) {
-                anyhow::bail!(
+                return Err(invalid(format!(
                     "FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '{id}' is required but disabled"
-                );
+                )));
             }
         }
         Ok(())
     }
 
     /// Resolve the enabled subsystem set once from presets, overrides, and declared requirements
-    /// over the compiled subsystems (every declared row until a cargo feature gates it out).
+    /// over the subsystems compiled into the running binary ([`ResolvedSubsystems::compiled`]).
     /// Declaration order guarantees a requirement is resolved before its dependents.
     /// Consumers with several lookups resolve once and reuse the `Copy` result; the registry
     /// keeps no cache because its public fields stay mutable after construction.
     pub fn resolve(&self) -> ResolvedSubsystems {
+        self.resolve_compiled(ResolvedSubsystems::compiled())
+    }
+
+    /// [`Self::resolve`] over an explicit compiled subsystem set.
+    pub fn resolve_compiled(&self, compiled: ResolvedSubsystems) -> ResolvedSubsystems {
         let mut resolved = ResolvedSubsystems::default();
-        for decl in &SUBSYSTEMS {
-            let on = !set_contains_subsystem(&self.disabled, decl.id)
-                && (set_contains_subsystem(&self.enabled, decl.id)
-                    || decl.presets.contains(&self.preset));
-            if on && decl.requires.iter().all(|&dep| resolved.contains(dep)) {
+        for decl in SUBSYSTEMS.iter().filter(|decl| compiled.contains(decl.id)) {
+            if self.selects(decl) && decl.requires.iter().all(|&dep| resolved.contains(dep)) {
                 resolved.0 |= ResolvedSubsystems::bit(decl.id);
             }
         }
         resolved
+    }
+
+    fn selects(&self, decl: &SubsystemDecl) -> bool {
+        !set_contains_subsystem(&self.disabled, decl.id)
+            && (set_contains_subsystem(&self.enabled, decl.id)
+                || decl.presets.contains(&self.preset))
+    }
+
+    /// Subsystems the preset or overrides select that `compiled` leaves out: reported, never enabled.
+    pub fn compiled_out(&self, compiled: ResolvedSubsystems) -> Vec<SubsystemId> {
+        let selected = SUBSYSTEMS.iter().filter(|decl| self.selects(decl));
+        (selected.map(|decl| decl.id))
+            .filter(|&id| !compiled.contains(id))
+            .collect()
+    }
+
+    /// Names of [`Self::compiled_out`] for the running binary, reported by overview, guide, and validate (`None` when none).
+    pub fn compiled_out_names(&self) -> Option<Vec<&'static str>> {
+        let compiled_out = self.compiled_out(ResolvedSubsystems::compiled());
+        let names: Vec<_> = compiled_out.into_iter().map(SubsystemId::as_str).collect();
+        (!names.is_empty()).then_some(names)
     }
 
     /// Return whether a typed built-in subsystem is enabled by the preset, overrides, and requirements.
@@ -421,9 +464,33 @@ impl SubsystemRegistry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResolvedSubsystems(u8);
 
+/// Subsystems the host compiled into the running binary, installed once at process start.
+static COMPILED: OnceLock<ResolvedSubsystems> = OnceLock::new();
+
 impl ResolvedSubsystems {
     const fn bit(id: SubsystemId) -> u8 {
         1 << id as u8
+    }
+
+    /// Declared subsystems whose cargo feature `is_compiled` reports on (always-compiled rows included).
+    pub fn with_features(is_compiled: impl Fn(&str) -> bool) -> Self {
+        let compiled = SUBSYSTEMS
+            .iter()
+            .filter(|decl| decl.cargo_feature.is_none_or(&is_compiled));
+        Self(compiled.fold(0, |bits, decl| bits | Self::bit(decl.id)))
+    }
+
+    /// Subsystems compiled into the running binary: the host-installed set, else every declared one.
+    pub fn compiled() -> Self {
+        COMPILED
+            .get()
+            .copied()
+            .unwrap_or_else(|| Self::with_features(|_| true))
+    }
+
+    /// Install the host's compiled subsystem set once per process; later calls keep the first set.
+    pub fn install_compiled(self) {
+        let _first_wins = COMPILED.set(self);
     }
 
     /// Return whether `id` is enabled in this resolved set.
@@ -450,11 +517,29 @@ pub fn filter_subsystem_tools<'a>(
         .collect()
 }
 
-/// Return a stable error when a request names a tool in a disabled subsystem.
-pub fn disabled_tool_error(tool: &str, registry: &SubsystemRegistry) -> Option<String> {
+/// Stable `FEATURE_NOT_COMPILED` message naming `id` and its cargo feature.
+pub fn not_compiled_message(id: SubsystemId) -> String {
+    let feature = id.decl().cargo_feature.unwrap_or(id.as_str());
+    format!("FEATURE_NOT_COMPILED: ACDD subsystem '{id}' is not compiled into this binary (cargo feature '{feature}')")
+}
+
+/// Return a stable `FEATURE_NOT_COMPILED` error when `name` is a subsystem the running binary does not compile.
+pub fn not_compiled_error(name: &str) -> Option<String> {
+    let id = name.parse::<SubsystemId>().ok()?;
+    (!ResolvedSubsystems::compiled().contains(id)).then(|| not_compiled_message(id))
+}
+
+/// Return a stable typed error when a request names a tool of a compiled-out or disabled subsystem.
+pub fn disabled_tool_error(tool: &str, registry: &SubsystemRegistry) -> Option<AcddError> {
     let subsystem = SubsystemRegistry::subsystem_id_for_tool(tool)?;
+    if let Some(message) = not_compiled_error(subsystem.as_str()) {
+        return Some(AcddError::new(ErrorCode::FeatureNotCompiled, message));
+    }
     (!registry.is_subsystem_enabled(subsystem)).then(|| {
-        format!("FEATURE_DISABLED: MCP tool '{tool}' belongs to disabled subsystem '{subsystem}'")
+        let message = format!(
+            "FEATURE_DISABLED: MCP tool '{tool}' belongs to disabled subsystem '{subsystem}'"
+        );
+        AcddError::new(ErrorCode::FeatureDisabled, message)
     })
 }
 
@@ -712,6 +797,54 @@ mod tests {
             assert_eq!(ids.map(|id| resolved.contains(id)), expected, "{preset:?}");
             assert_eq!(resolved.is_tool_enabled("code_map_overview"), expected[0]);
             assert!(resolved.is_tool_enabled("unowned_future_tool"));
+        }
+    }
+
+    #[test]
+    fn compiled_out_subsystem_fails_explicit_enablement_and_skips_presets() {
+        use SubsystemPreset::{Full, Index, Minimal};
+        let without_lint = ResolvedSubsystems::with_features(|feature| feature != "lint");
+        let not_compiled =
+            "FEATURE_NOT_COMPILED: ACDD subsystem 'lint' is not compiled into this binary";
+        type Row = (
+            &'static [&'static str],
+            &'static [&'static str],
+            SubsystemPreset,
+            Option<&'static str>,
+        );
+        let rows: &[Row] = &[
+            (&["lint"], &[], Minimal, Some("(it is enabled)")),
+            (&[], &["lint"], Full, Some("(it is required)")),
+            (&[], &[], Full, None),
+            (&[], &[], Index, None),
+        ];
+        for &(enabled, required, preset, error) in rows {
+            let collect = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+            let reg = SubsystemRegistry {
+                preset,
+                enabled: collect(enabled),
+                required: collect(required),
+                ..Default::default()
+            };
+            match (reg.validate_compiled(without_lint), error) {
+                (Ok(()), None) => {}
+                (Err(err), Some(tail)) => {
+                    assert_eq!(err.code, ErrorCode::FeatureNotCompiled);
+                    let msg = err.message;
+                    assert!(
+                        msg.starts_with(not_compiled) && msg.ends_with(tail),
+                        "{msg}"
+                    );
+                }
+                (other, _) => panic!("{enabled:?}/{required:?}/{preset:?}: {other:?}"),
+            }
+            let resolved = reg.resolve_compiled(without_lint);
+            assert!(
+                !resolved.contains(SubsystemId::Lint)
+                    && resolved.contains(SubsystemId::Code) != (preset == Minimal)
+            );
+            assert_eq!(reg.compiled_out(without_lint), [SubsystemId::Lint]);
+            assert!(reg.compiled_out(ResolvedSubsystems::compiled()).is_empty());
         }
     }
 }

@@ -8,7 +8,7 @@ use acdd_core::fs::checked_child;
 use acdd_core::git::{git_command, read_git_blob_utf8};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
-use acdd_index::db::lint::changed_public_signatures;
+use acdd_index::db::symbols::changed_public_signatures;
 use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;

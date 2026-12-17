@@ -8,8 +8,8 @@ use crate::typed_facts::TypedFacts;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-pub(in crate::db::lint) type CallableFingerprintSeq = Vec<(u64, u64, usize)>;
-pub(in crate::db::lint) type BaselineCallableEntry = (
+pub(crate) type CallableFingerprintSeq = Vec<(u64, u64, usize)>;
+pub(crate) type BaselineCallableEntry = (
     String,
     String,
     Option<String>,
@@ -31,7 +31,7 @@ fn statement_seq(stmts: &[StatementFingerprint], include_skeleton: bool) -> Call
         .collect()
 }
 
-pub(in crate::db::lint) fn method_impl_traits(typed: &TypedFacts) -> HashMap<&str, &str> {
+pub(crate) fn method_impl_traits(typed: &TypedFacts) -> HashMap<&str, &str> {
     let impl_trait_by_owner: HashMap<&str, &str> = typed
         .facts
         .nodes
@@ -55,9 +55,7 @@ pub(in crate::db::lint) fn method_impl_traits(typed: &TypedFacts) -> HashMap<&st
     method_impl_trait
 }
 
-pub(in crate::db::lint) fn callable_baseline_set(
-    typed: &TypedFacts,
-) -> HashSet<BaselineCallableEntry> {
+pub(crate) fn callable_baseline_set(typed: &TypedFacts) -> HashSet<BaselineCallableEntry> {
     let mut fp_map: HashMap<&str, &[StatementFingerprint]> = HashMap::new();
     for entry in &typed.facts.statement_fingerprints {
         fp_map.insert(entry.node_id.as_str(), entry.statements.as_slice());
@@ -86,7 +84,7 @@ pub(in crate::db::lint) fn callable_baseline_set(
     callables
 }
 
-pub(in crate::db::lint) fn callable_matches_baseline(
+pub(crate) fn callable_matches_baseline(
     baseline_set: &HashSet<BaselineCallableEntry>,
     qualname: &str,
     kind: &str,
@@ -111,7 +109,7 @@ pub(in crate::db::lint) fn callable_matches_baseline(
 
 /// Computes the set of candidate indices in `diff_paths` that are newly introduced or
 /// structurally modified compared to `baseline_ref` (immune to comments and line shifts).
-pub(super) fn changed_candidates_vs_baseline(
+pub(crate) fn changed_candidates_vs_baseline(
     report: &SymbolDuplicateReport,
     diff_paths: &[String],
     baseline_ref: &str,

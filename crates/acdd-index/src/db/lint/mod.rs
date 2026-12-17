@@ -31,24 +31,15 @@ pub use catalog::rules::{
     collect_unmatched_rule_selector_warnings, enforced_invariant_ids, rule_catalog,
 };
 pub(crate) use catalog::rules::{
-    load_validated_architecture_and_rules, resolve_architecture, selector_matches_file,
-    ValidatedArchitectureRules,
+    load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
 };
 pub use docs_catalog::collect_doc_catalog_errors;
 pub(crate) use docs_lint::document_diagnostics_paged;
-pub use duplicates::LintDiffContext;
-pub(crate) use duplicates::{
-    collect_file_duplicates, collect_symbol_duplicates, format_duplicate_suggestion,
-    DuplicateScanRequest, DuplicateThresholds,
-};
-pub use edit_pulse::{
-    changed_public_signatures, normalize_sig, public_callable_nodes, EditPulseRequest,
-};
+pub use edit_pulse::EditPulseRequest;
 pub use eval::{eval_rules, RuleEvalRequest};
 use hygiene::baseline_source::BaselineSource;
-pub(crate) use hygiene::dead_tails::{collect_dead_tails_with_root, DeadTailsNode};
 pub use syntax::syntax_paged;
-pub use types::source_test_spans;
+pub use types::LintDiffContext;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 
 /// Request parameters for [`run_lint_with_diff`].

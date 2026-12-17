@@ -6,15 +6,15 @@ use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::git::{git_command, git_common_dir, primary_worktree_root};
 use acdd_core::path_policy::{
-    expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
+    expand_glob_braces, glob_matches, normalize_rel_path, WorkspacePathPolicy,
 };
 use acdd_core::ports::{
     CompositeDomainProvider, DomainActionResult, DomainCheckReq, DomainProvider,
 };
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::{reader::SymbolSelector, CodeMapReader, LockedCodeMapSession};
+use acdd_index::lint_config::LintConfig;
 use acdd_index::scanner::{nested_files_ignoring, skips_rel_path, WalkOptions};
-use acdd_lint::ArchitectureConfig;
 use acdd_spec::SpecStatus;
 use acdd_state::usecases::{StateEngineConfig, StateQuery, StateQueryEngine, StateQueryOutput};
 use serde_json::{json, Value};
@@ -314,14 +314,14 @@ pub(super) fn local_adapter_path_for_worktree(
 /// Worktree workspace adapter with its lint configuration, resolved together.
 pub(crate) struct WorktreeConfig {
     pub(crate) adapter: Adapter,
-    pub(crate) lint: ArchitectureConfig,
+    pub(crate) lint: LintConfig,
 }
 
 pub(crate) fn resolve_worktree_config(
     root: &Path,
     worktree: &Path,
     fallback: &Adapter,
-    fallback_lint: &ArchitectureConfig,
+    fallback_lint: &LintConfig,
 ) -> anyhow::Result<WorktreeConfig> {
     let local_path = local_adapter_path_for_worktree(root, worktree, fallback);
     let has_default = acdd_core::fs::checked_child(worktree, Path::new(ACDD_CONFIG_FILE))
@@ -462,6 +462,7 @@ fn collect_git_diff_paths_raw(
 }
 
 /// Collect workspace-relative staged changes (`--cached`) against `HEAD`.
+#[cfg(feature = "lint")]
 pub(super) fn collect_staged_diff_paths(worktree: &Path) -> BTreeSet<String> {
     collect_nul_git_paths_raw(
         worktree,
@@ -618,6 +619,7 @@ pub(super) struct SpecCollectionEntry {
     pub(super) payload: Value,
 }
 
+#[cfg(feature = "lint")]
 pub(super) struct SpecMemoryOverlap {
     pub(super) spec_id: String,
     pub(super) item_ref: String,
@@ -1009,6 +1011,7 @@ fn push_spec_document_entries(
     }
 }
 
+#[cfg(feature = "lint")]
 pub(super) fn collect_memory_owner_overlaps(
     workspace_root: &Path,
     worktree: &Path,
@@ -1033,7 +1036,7 @@ pub(super) fn collect_memory_owner_overlaps(
             .collect();
         let scope_hit = !target_paths.is_empty()
             && !non_global_scopes.is_empty()
-            && scopes_overlap(target_paths, &non_global_scopes);
+            && acdd_core::path_policy::scopes_overlap(target_paths, &non_global_scopes);
         let symbol_hit = !target_symbols.is_empty()
             && candidate_matches_diff_symbols(&entry.explicit_symbols, target_symbols);
         if scope_hit || symbol_hit {

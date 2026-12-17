@@ -557,17 +557,17 @@ impl Server {
         #[cfg(not(any(test, feature = "test-support")))]
         let extras = Vec::new();
         {
-            let lint = acdd_lint::load_architecture(&self.root, &adapter.lint_dirs)?;
+            let lint = scanner::load_lint_config(&self.root, &adapter.lint_dirs)?;
             crate::state_bridge::build_domain_providers(root, adapter, &lint, code_db, extras)
         }
     }
 
     /// Lint configuration of the server root for an already loaded `adapter`.
-    pub(crate) fn lint(&self, adapter: &scanner::Adapter) -> Result<acdd_lint::ArchitectureConfig> {
-        Ok(acdd_lint::load_architecture(
-            &self.root,
-            &adapter.lint_dirs,
-        )?)
+    pub(crate) fn lint(
+        &self,
+        adapter: &scanner::Adapter,
+    ) -> Result<acdd_index::lint_config::LintConfig> {
+        Ok(scanner::load_lint_config(&self.root, &adapter.lint_dirs)?)
     }
 
     pub(crate) fn load_adapter(&self, root: &std::path::Path) -> Result<scanner::Adapter> {

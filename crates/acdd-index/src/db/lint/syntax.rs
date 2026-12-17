@@ -1,6 +1,6 @@
 use super::hygiene::baseline_source::BaselineSource;
 use super::types::{manifest_package_scope, LintIndexData, LintScope, LintViolation};
-use crate::db::analyze::file_domains::classify_files;
+use crate::db::analyze::file_domains::{classify_files, cognitive_complexity_limit};
 use crate::db::paging::{self, QueryBudget};
 use crate::db::reader::{selectors::path_bounds, sql::rows};
 use crate::languages::dependency_registry::DependencyRegistry;
@@ -450,7 +450,8 @@ pub(super) fn collect_file_prod_lines_violations(
     }
     // One batched file-domain pass for every violating file (no per-file graph loads).
     let paths: Vec<&str> = pending.iter().map(|(path, ..)| *path).collect();
-    let reports = classify_files(conn, &paths, arch, &QueryBudget::new(conn))?;
+    let limit = cognitive_complexity_limit(Some(arch));
+    let reports = classify_files(conn, &paths, limit, &QueryBudget::new(conn))?;
     for (path, max_end, escalated, detail) in pending {
         let report = &reports[path];
         push_syntax(

@@ -5,15 +5,13 @@ mod rules;
 mod signatures;
 pub mod types;
 
-pub use signatures::{changed_public_signatures, normalize_sig, public_callable_nodes};
 pub use types::EditPulseRequest;
 
-use super::duplicates::{
+use crate::db::test_scope::compute_test_scope;
+use crate::db::traversal::duplicates::{
     callable_baseline_set, collect_symbol_duplicates_with_live, DuplicateScanRequest,
-    DuplicateThresholds, LiveDuplicateFile,
+    LiveDuplicateFile,
 };
-use super::types::test_span;
-use crate::models::{details::NodeDetailFlags, tags::NodeKind};
 use crate::typed_facts::TypedFacts;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::path_policy::normalize_rel_path;
@@ -26,33 +24,6 @@ use types::{
     severity_priority, EditPulseFinding, EditPulseReport, LiveCodeFile, LiveDocFile,
     MAX_PULSE_LINES, PRIORITY_CLONE, PRIORITY_REUSE_HINT, PRIORITY_WARN_RULE,
 };
-
-/// Test scope encoded in the extracted facts: node test flags carry the effective file role applied at extraction.
-fn compute_test_scope(typed: &TypedFacts) -> (bool, Vec<(usize, usize)>) {
-    let mut test_spans = Vec::new();
-    let mut non_module_total = 0usize;
-    let mut non_module_test = 0usize;
-    for node in &typed.facts.nodes {
-        if node.kind != NodeKind::Module {
-            non_module_total += 1;
-            if node.is_test {
-                non_module_test += 1;
-            }
-        }
-        if let Some(span) = test_span(
-            node.is_test,
-            &NodeDetailFlags::from_value(&node.details),
-            node.line,
-            node.end_line,
-        ) {
-            test_spans.push(span);
-        }
-    }
-    (
-        non_module_total > 0 && non_module_total == non_module_test,
-        test_spans,
-    )
-}
 
 /// Live `syntax.parse` finding at the resolved severity priority (`None` priority = rule disabled).
 fn parse_finding(
@@ -85,7 +56,7 @@ fn push_duplicate_advisories(
     let scan = DuplicateScanRequest {
         scope: "",
         probe_paths: Some(&dirty_paths),
-        thresholds: DuplicateThresholds::from_arch(arch),
+        thresholds: super::duplicates::duplicate_thresholds(arch),
     };
     let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
     let Ok(dups) =
@@ -94,7 +65,9 @@ fn push_duplicate_advisories(
         return;
     };
     let clone_groups = dups.groups.iter().filter_map(|group| {
-        let rule = arch.settings.rule(group.match_type.rule_id());
+        let rule = arch
+            .settings
+            .rule(super::duplicates::match_rule_id(group.match_type));
         let priority = severity_priority(rule.severity(), PRIORITY_CLONE);
         rule.enabled().then_some((group, priority))
     });

@@ -9,7 +9,7 @@ use acdd_core::config::SpecConfig;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::fs::is_doc_path;
 use acdd_index::db::CodeMapReader;
-use acdd_lint::ArchitectureConfig;
+use acdd_index::lint_config::LintConfig;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,19 +98,31 @@ pub(super) fn collect_fallback_db_invariants(
     Ok(())
 }
 
-pub(super) fn collect_configured_enforced_ids(
-    arch: &ArchitectureConfig,
-    enforced_ids: &mut BTreeSet<String>,
-) {
+/// Invariant ids enforced by the caller's lint configuration: indexed doc rules when a code map is open,
+/// otherwise the configured rules and setting overrides. None without the `lint` feature.
+#[cfg(feature = "lint")]
+pub(super) fn enforced_invariant_ids(
+    reader: Option<&CodeMapReader>,
+    arch: &LintConfig,
+) -> BTreeSet<String> {
+    if let Some(reader) = reader {
+        return reader.enforced_invariant_ids(arch).unwrap_or_default();
+    }
     let rules = arch
         .rules
         .iter()
         .filter_map(|spec| spec.enforced_invariant());
-    enforced_ids.extend(
-        rules
-            .chain(arch.settings.override_invariants())
-            .map(str::to_owned),
-    );
+    (rules.chain(arch.settings.override_invariants()))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(not(feature = "lint"))]
+pub(super) fn enforced_invariant_ids(
+    _: Option<&CodeMapReader>,
+    _: &LintConfig,
+) -> BTreeSet<String> {
+    BTreeSet::new()
 }
 
 pub(super) fn collect_filesystem_invariants(

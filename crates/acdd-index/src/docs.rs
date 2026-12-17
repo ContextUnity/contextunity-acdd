@@ -146,6 +146,17 @@ fn is_rule_id_ref(token: &str) -> bool {
     {
         return false;
     }
+    is_builtin_rule_ref(token)
+}
+
+/// Built-in lint rule id or namespaced finding key; none exist without the `lint` feature.
+#[cfg(not(feature = "lint"))]
+fn is_builtin_rule_ref(_: &str) -> bool {
+    false
+}
+
+#[cfg(feature = "lint")]
+fn is_builtin_rule_ref(token: &str) -> bool {
     use acdd_lint::RuleDecl;
     if RuleDecl::is_non_rule_key(token) {
         return false;
@@ -198,6 +209,11 @@ impl SectionEventScanner<'_> {
         self.out
             .fenced_line_ranges
             .push((start_line, self.line_at(end_offset)));
+        // `acdd-rule` fences are parsed only when the `lint` feature is compiled; the compiled subsystem set
+        // is part of the index identity, so toggling `lint` rebuilds the index.
+        #[cfg(not(feature = "lint"))]
+        let _ = (is_acdd_rule, yaml);
+        #[cfg(feature = "lint")]
         if is_acdd_rule {
             let block = acdd_lint::parse_acdd_rule_block(
                 &yaml,

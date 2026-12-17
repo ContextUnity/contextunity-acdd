@@ -141,6 +141,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     enum SchemaMutation {
         UnsupportedSchemaVersion,
         LegacyIndexSemantics,
+        ForeignCompiledCapability,
     }
 
     let edge_mutations = [
@@ -150,6 +151,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     let schema_mutations = [
         SchemaMutation::UnsupportedSchemaVersion,
         SchemaMutation::LegacyIndexSemantics,
+        SchemaMutation::ForeignCompiledCapability,
     ];
     let edge_sql = |mutation| {
         match mutation {
@@ -169,6 +171,9 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
         SchemaMutation::LegacyIndexSemantics => {
             "UPDATE metadata SET value='15' WHERE key='schema_version'; UPDATE metadata SET value='old-v15-semantics' WHERE key='index_semantics_version'"
         }
+        SchemaMutation::ForeignCompiledCapability => {
+            "UPDATE metadata SET value='languages=go;subsystems=' WHERE key='compiled_capability'"
+        }
     }
     };
     let edge_label = |mutation| match mutation {
@@ -178,6 +183,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     let schema_label = |mutation| match mutation {
         SchemaMutation::UnsupportedSchemaVersion => "unsupported schema version",
         SchemaMutation::LegacyIndexSemantics => "legacy index semantics",
+        SchemaMutation::ForeignCompiledCapability => "foreign compiled capability",
     };
     let read_owner_leaf = |path: &std::path::Path| -> (i64, Vec<u8>) {
         let conn = Connection::open(path).unwrap();
@@ -262,7 +268,8 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
         conn.execute_batch(schema_sql(mutation)).unwrap();
         drop(conn);
         assert!(
-            reader::open(&legacy, &source).is_err(),
+            reader::open(&legacy, &source).is_err()
+                && reader::open_strict_readonly_snapshot(&legacy, &source, None).is_err(),
             "{}",
             schema_label(mutation)
         );

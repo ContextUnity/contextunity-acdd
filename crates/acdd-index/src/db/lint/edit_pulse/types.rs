@@ -1,6 +1,6 @@
 //! Shared advisory finding and live-file overlay types for `evaluate_edit_pulse`.
 
-use super::super::duplicates::BaselineCallableEntry;
+use crate::db::traversal::duplicates::BaselineCallableEntry;
 use crate::models::DocSection;
 use crate::typed_facts::TypedFacts;
 use acdd_core::path_policy::WorkspacePathPolicy;

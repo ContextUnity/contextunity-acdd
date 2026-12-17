@@ -182,6 +182,7 @@ fn exit_on_cli_error(error: anyhow::Error) -> Result<()> {
 
 /// Parses CLI arguments from the process environment and executes the selected command.
 pub async fn run_from_env() -> Result<()> {
+    crate::state_bridge::compiled_subsystems().install_compiled();
     use clap::{parser::ValueSource, CommandFactory, FromArgMatches};
     let matches = Cli::command().get_matches();
     let root_from_cli = matches.value_source("root") == Some(ValueSource::CommandLine);
@@ -402,16 +403,13 @@ impl Cli {
         output: &mut dyn io::Write,
     ) -> Result<()> {
         let explicit_config = self.config.as_deref().map(|p| root.join(p));
-        let spec_disabled =
-            acdd_core::config::load_adapter_report(root, explicit_config.as_deref()).is_ok_and(
-                |report| {
-                    !report
-                        .adapter
-                        .modules
-                        .is_subsystem_enabled(SubsystemId::Spec)
-                },
-            );
-        if spec_disabled {
+        let modules = acdd_core::config::load_adapter_report(root, explicit_config.as_deref())
+            .ok()
+            .map(|report| report.adapter.modules);
+        if modules
+            .as_ref()
+            .is_some_and(|m| !m.is_subsystem_enabled(SubsystemId::Spec))
+        {
             return Err(AcddError::new(
                 ErrorCode::FeatureDisabled,
                 "FEATURE_DISABLED: 'spec' subsystem is disabled in modules:",
@@ -422,12 +420,15 @@ impl Cli {
             .workflow
             .as_deref()
             .map(|p| p.to_string_lossy().into_owned());
-        let result = validate::run_with_options(
+        let mut result = validate::run_with_options(
             root,
             path,
             explicit_config.as_deref(),
             explicit_workflow.as_deref(),
         )?;
+        if let Some(names) = modules.and_then(|m| m.compiled_out_names()) {
+            result["compiled_out"] = serde_json::json!(names);
+        }
         let formatted = format::render_for_operation(
             &result,
             OutputFormat::from(self.format),

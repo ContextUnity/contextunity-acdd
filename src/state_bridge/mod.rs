@@ -3,6 +3,7 @@
 pub(crate) mod code_domain;
 mod common;
 pub(crate) mod docs_domain;
+#[cfg(feature = "lint")]
 pub(crate) mod lint_domain;
 mod overview;
 pub mod services;
@@ -14,8 +15,11 @@ pub(crate) use common::open_strict_readonly_code_snapshot;
 pub(crate) use common::state_engine_config;
 pub use common::InvocationSettings;
 pub(crate) use overview::overview;
+#[cfg(not(feature = "lint"))]
+pub(crate) use services::lint_not_compiled;
 pub use services::{
-    active_node_context, build_domain_providers, lint_if_enabled, WorkspaceServices,
+    active_node_context, build_domain_providers, compiled_subsystems, lint_if_enabled,
+    WorkspaceServices,
 };
 
 use acdd_core::config::Adapter;
@@ -23,7 +27,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
 use acdd_core::platform::telemetry::WorktreeSpanContext;
 use acdd_core::subsystems::SubsystemId;
-use acdd_lint::ArchitectureConfig;
+use acdd_index::lint_config::LintConfig;
 use acdd_state::types::NodeStatus;
 use std::path::Path;
 
@@ -437,7 +441,7 @@ pub(crate) fn dispatch_analyze(
     reader: &acdd_index::db::CodeMapReader,
     root: &Path,
     adapter: &Adapter,
-    lint: &ArchitectureConfig,
+    lint: &LintConfig,
     state_db: Option<&Path>,
     code_db: Option<&Path>,
     input: &AnalyzeDispatchInput<'_>,
@@ -449,6 +453,11 @@ pub(crate) fn dispatch_analyze(
         .map(str::parse::<AnalyzeMode>)
         .transpose()?
         .unwrap_or_default();
+    #[cfg(not(feature = "lint"))]
+    if input.lint {
+        return Err(lint_not_compiled().into());
+    }
+    #[cfg(feature = "lint")]
     if input.lint {
         anyhow::ensure!(
             mode == AnalyzeMode::Summary,

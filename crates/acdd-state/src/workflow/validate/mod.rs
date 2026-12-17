@@ -33,19 +33,19 @@ pub fn validate_workflow(
         ));
     }
 
-    profile.modules.validate().map_err(|err| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid workflow modules: {err}"),
-        )
-    })?;
+    // Prefix the registry's own typed error so FEATURE_NOT_COMPILED survives workflow validation.
+    let scoped = |scope: &str, err: AcddError| AcddError {
+        message: format!("invalid {scope} modules: {}", err.message),
+        ..err
+    };
+    profile
+        .modules
+        .validate()
+        .map_err(|err| scoped("workflow", err))?;
     if let Some(acdd_mods) = opts.acdd_modules {
-        acdd_mods.validate().map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("invalid workspace modules: {err}"),
-            )
-        })?;
+        acdd_mods
+            .validate()
+            .map_err(|err| scoped("workspace", err))?;
     }
 
     for req in &profile.modules.required {
