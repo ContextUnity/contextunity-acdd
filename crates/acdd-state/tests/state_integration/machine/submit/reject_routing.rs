@@ -1,37 +1,66 @@
 use super::*;
+use acdd_state::context::ClaimResp;
+use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq};
+use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngineConfig};
+use std::path::PathBuf;
+use std::sync::Arc;
 
-#[test]
-fn submit_reject_routing_reset_context_and_when_fallback_matrix() {
-    let t_a = tree('a');
-    let obs_a = obs_with_tree(t_a.clone());
+fn route(kind: RejectionKind, to: &str, reset_context: bool) -> MachineFailRoute {
+    MachineFailRoute {
+        kind,
+        to: to.to_owned(),
+        reset_context,
+    }
+}
 
-    // Verify `architectural_drift -> rearchitect -> build` resets stale `build`/`review` and
-    // unused `rearchitect` becomes `Cancelled` when `deliver` completes the task.
-    let mut drift_profile = RunHarness::canonical_machine_profile(IsolationMode::Worktree);
-    drift_profile.gates.remove(0);
-    if let Some(ref mut sw) = drift_profile.gates[0].swarm {
-        sw.gates[1].fail = Some(MachineFailRouting::Routes(vec![
-            MachineFailRoute {
-                kind: RejectionKind::architectural_drift(),
-                to: "rearchitect".to_owned(),
-                reset_context: true,
-            },
-            MachineFailRoute {
-                kind: RejectionKind::defect(),
-                to: "build".to_owned(),
-                reset_context: false,
-            },
-        ]));
+fn set_review_routes(profile: &mut MachineProfileInput, routes: Vec<MachineFailRoute>) {
+    if let Some(ref mut sw) = profile.gates[0].swarm {
+        sw.gates[1].fail = Some(MachineFailRouting::Routes(routes));
+    }
+}
+
+/// Canonical swarm profile whose `review` fails through `routes` into the extra `recovery` gate.
+fn routed_profile(
+    routes: Vec<MachineFailRoute>,
+    recovery: &str,
+    recovery_pass: &str,
+) -> MachineProfileInput {
+    let mut profile = RunHarness::canonical_machine_profile(IsolationMode::Worktree);
+    profile.gates.remove(0);
+    set_review_routes(&mut profile, routes);
+    if let Some(ref mut sw) = profile.gates[0].swarm {
         sw.gates.push(MachineGateDef {
             agent: Some("architect".to_owned()),
-            pass: Some("build".to_owned()),
+            pass: Some(recovery_pass.to_owned()),
             max_attempts: 3,
-            ..MachineGateDef::minimal(g("rearchitect"))
+            ..MachineGateDef::minimal(g(recovery))
         });
     }
-    let drift_run = RunId::new("run-drift").unwrap();
-    let drift_input = BuildGraphInput {
-        run_id: drift_run.clone(),
+    profile
+}
+
+fn drift_profile() -> MachineProfileInput {
+    routed_profile(
+        vec![
+            route(RejectionKind::architectural_drift(), "rearchitect", true),
+            route(RejectionKind::defect(), "build", false),
+        ],
+        "rearchitect",
+        "build",
+    )
+}
+
+fn architecture_routes() -> Vec<MachineFailRoute> {
+    vec![
+        route(RejectionKind::new("architecture").unwrap(), "retry", true),
+        route(RejectionKind::new("bugfix").unwrap(), "build", false),
+    ]
+}
+
+fn drift_input() -> BuildGraphInput {
+    let run = RunId::new("run-drift").unwrap();
+    BuildGraphInput {
+        run_id: run.clone(),
         run_name: RunName::new("AC-102").unwrap(),
         collection: Some("milestones".to_owned()),
         workspace: "/repo".to_owned(),
@@ -45,104 +74,169 @@ fn submit_reject_routing_reset_context_and_when_fallback_matrix() {
         created_at: "2026-11-17T09:00:00.000Z".to_owned(),
         spec: MachineSpecInput {
             tasks: vec![
-                make_task("T1", &["code"], &["crates/a/**"], &[], &drift_run),
-                make_task("T2", &["code"], &["crates/b/**"], &[], &drift_run),
+                make_task("T1", &["code"], &["crates/a/**"], &[], &run),
+                make_task("T2", &["code"], &["crates/b/**"], &[], &run),
             ],
             spec_digest: "drift-sha".to_owned(),
         },
-    };
-    let mut d_snap = build_initial_run_graph(&drift_profile, &drift_input).unwrap();
-    // Simulate completed build & active review on T1, then reject with ArchitecturalDrift.
-    {
-        let build_n = d_snap
-            .nodes
-            .iter_mut()
-            .find(|n| n.node_id == "task:T1:build")
-            .unwrap();
-        build_n.status = NodeStatus::Completed;
-        build_n.accepted_tree = Some(t_a.clone());
-        build_n.accepted_definition_digest = Some("def:build".to_owned());
-        build_n.worker_id = Some(w("b1"));
-        d_snap
-            .nodes
-            .iter_mut()
-            .find(|n| n.node_id == "task:T1:review")
-            .unwrap()
-            .status = NodeStatus::Ready;
     }
-    let c_dr = admit_claim(
-        &d_snap,
-        &drift_profile,
-        &obs_a,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            worker_id: w("rev-drift"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T1".to_owned(),
-            branch: Some("task/T1".to_owned()),
-            baseline_commit: Some(commit('1')),
-            claim_tree: t_a.clone(),
-            span_id: "1000000000000200".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
-    )
-    .unwrap();
-    apply_claim_in_memory(&mut d_snap, &c_dr);
-    let rej_drift = evaluate_submit_plan(
-        &d_snap,
-        &drift_profile,
-        &obs_a,
-        &SubmitInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            action: SubmitAction::Reject,
-            worker_id: w("rev-drift"),
-            claim_revision: Some(1),
-            expected_execution_digest: None,
-            rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::architectural_drift(),
-                summary: "shadow resolver introduced".to_owned(),
-                blackboard_message_id: None,
-                items: vec![FindingItem {
-                    severity: FindingSeverity::High,
-                    path: Some("crates/a/src/lib.rs".to_owned()),
-                    message: "bypassed canonical owner".to_owned(),
-                    remediation: "rearchitect around canonical owner".to_owned(),
-                }],
-            }),
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            snapshot_commit: None,
-            summary: None,
-        },
-    )
-    .unwrap();
-    apply_plan_in_memory(&mut d_snap, &rej_drift);
+}
 
-    let findings_art = d_snap
+fn findings(
+    kind: RejectionKind,
+    summary: &str,
+    severity: FindingSeverity,
+    path: Option<&str>,
+    message: &str,
+    remediation: &str,
+) -> RejectionFindings {
+    RejectionFindings {
+        kind,
+        summary: summary.to_owned(),
+        blackboard_message_id: None,
+        items: vec![FindingItem {
+            severity,
+            path: path.map(str::to_owned),
+            message: message.to_owned(),
+            remediation: remediation.to_owned(),
+        }],
+    }
+}
+
+fn simple_findings(kind: &str, summary: &str) -> RejectionFindings {
+    findings(
+        RejectionKind::new(kind).unwrap(),
+        summary,
+        FindingSeverity::High,
+        None,
+        "m",
+        "r",
+    )
+}
+
+fn reject_t1_review(
+    snap: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    worker: &str,
+    claim_revision: u32,
+    rejection: RejectionFindings,
+) -> Result<TransitionPlan, acdd_core::errors::AcddError> {
+    evaluate_submit_plan(
+        snap,
+        profile,
+        &obs_with_tree(tree('a')),
+        &SubmitInput {
+            rejection_findings: Some(rejection),
+            ..task_submit_input(
+                "T1",
+                "review",
+                SubmitAction::Reject,
+                worker,
+                Some(claim_revision),
+            )
+        },
+    )
+}
+
+fn claim_and_reject_t1_review(
+    snap: &mut RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    worker: &str,
+    span: &str,
+    claim_revision: u32,
+    rejection: RejectionFindings,
+) {
+    claim_and_apply(
+        snap,
+        profile,
+        &obs_with_tree(tree('a')),
+        &task_claim_input("T1", "review", worker, span),
+    );
+    let plan = reject_t1_review(snap, profile, worker, claim_revision, rejection).unwrap();
+    apply_plan_in_memory(snap, &plan);
+}
+
+fn latest_review_findings(snap: &RunGraphSnapshot) -> serde_json::Value {
+    let art = snap
         .artifacts
         .iter()
-        .find(|a| a.node_id == "task:T1:review" && a.kind == ArtifactKind::Findings)
+        .filter(|a| a.node_id == "task:T1:review" && a.kind == ArtifactKind::Findings)
+        .max_by_key(|a| a.claim_revision)
         .unwrap();
-    let f_json: serde_json::Value = serde_json::from_str(&findings_art.payload_json).unwrap();
+    serde_json::from_str(&art.payload_json).unwrap()
+}
+
+/// T1 build Completed + review claimed and rejected with `architectural_drift` (rearchitect route).
+fn drift_review_rejected() -> (MachineProfileInput, RunGraphSnapshot) {
+    let profile = drift_profile();
+    let mut snap = build_initial_run_graph(&profile, &drift_input()).unwrap();
+    let build_n = find_node_mut(&mut snap, "task:T1:build");
+    build_n.status = NodeStatus::Completed;
+    build_n.accepted_tree = Some(tree('a'));
+    build_n.accepted_definition_digest = Some("def:build".to_owned());
+    build_n.worker_id = Some(w("b1"));
+    find_node_mut(&mut snap, "task:T1:review").status = NodeStatus::Ready;
+    claim_and_reject_t1_review(
+        &mut snap,
+        &profile,
+        "rev-drift",
+        "1000000000000200",
+        1,
+        findings(
+            RejectionKind::architectural_drift(),
+            "shadow resolver introduced",
+            FindingSeverity::High,
+            Some("crates/a/src/lib.rs"),
+            "bypassed canonical owner",
+            "rearchitect around canonical owner",
+        ),
+    );
+    (profile, snap)
+}
+
+/// Drift reject after `rearchitect` was excluded by `when:` falls back to the `fail` route (`build`).
+fn drift_fallback_rejected() -> (MachineProfileInput, RunGraphSnapshot) {
+    let (profile, mut snap) = drift_review_rejected();
+    snap.nodes.retain(|n| n.node_id != "task:T1:rearchitect");
+    snap.claims.retain(|c| c.node_id != "task:T1:rearchitect");
+    snap.artifacts
+        .retain(|a| a.node_id != "task:T1:rearchitect");
+    let build = find_node_mut(&mut snap, "task:T1:build");
+    build.status = NodeStatus::Completed;
+    build.accepted_tree = Some(tree('a'));
+    find_node_mut(&mut snap, "task:T1:review").status = NodeStatus::Ready;
+    claim_and_reject_t1_review(
+        &mut snap,
+        &profile,
+        "rev-drift-fb",
+        "1000000000000203",
+        2,
+        findings(
+            RejectionKind::architectural_drift(),
+            "drift without rearchitect sibling",
+            FindingSeverity::High,
+            Some("crates/a/src/lib.rs"),
+            "bypassed owner",
+            "reset and rebuild",
+        ),
+    );
+    (profile, snap)
+}
+
+#[test]
+fn architectural_drift_reject_resets_build_and_review_then_rearchitect_pass_reopens_build() {
+    let (profile, mut snap) = drift_review_rejected();
+    let obs_a = obs_with_tree(tree('a'));
+
+    let f_json = latest_review_findings(&snap);
     assert_eq!(f_json["kind"], "architectural_drift");
     assert_eq!(f_json["reset_worker_context"], true);
     assert_eq!(f_json["reset_gate_id"], "build");
     assert_eq!(
-        d_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:rearchitect")
-            .unwrap()
-            .status,
+        find_node(&snap, "task:T1:rearchitect").status,
         NodeStatus::Ready
     );
-    let reset_build = d_snap
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap();
+    let reset_build = find_node(&snap, "task:T1:build");
     assert_eq!(reset_build.status, NodeStatus::Pending);
     assert_eq!(reset_build.accepted_tree, None);
     assert_eq!(reset_build.accepted_definition_digest, None);
@@ -150,229 +244,80 @@ fn submit_reject_routing_reset_context_and_when_fallback_matrix() {
     assert_eq!(reset_build.session_fingerprint, None);
     assert_eq!(reset_build.active_span_id, None);
     assert_eq!(
-        d_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:review")
-            .unwrap()
-            .status,
+        find_node(&snap, "task:T1:review").status,
         NodeStatus::Pending
     );
 
     // Passing `rearchitect` advances `pass: build` to Ready.
-    let c_arch = admit_claim(
-        &d_snap,
-        &drift_profile,
+    claim_and_apply(
+        &mut snap,
+        &profile,
         &obs_a,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("rearchitect")]),
-            worker_id: w("arch-1"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T1".to_owned(),
-            branch: Some("task/T1".to_owned()),
-            baseline_commit: Some(commit('1')),
-            claim_tree: t_a.clone(),
-            span_id: "1000000000000201".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
-    )
-    .unwrap();
-    apply_claim_in_memory(&mut d_snap, &c_arch);
-    let pass_arch = evaluate_submit_plan(
-        &d_snap,
-        &drift_profile,
-        &obs_a,
-        &SubmitInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("rearchitect")]),
-            action: SubmitAction::Pass,
-            worker_id: w("arch-1"),
-            claim_revision: Some(1),
-            expected_execution_digest: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            snapshot_commit: None,
-            summary: Some("rearchitected".to_owned()),
-        },
-    )
-    .unwrap();
-    apply_plan_in_memory(&mut d_snap, &pass_arch);
-    assert_eq!(
-        d_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:build")
-            .unwrap()
-            .status,
-        NodeStatus::Ready
+        &task_claim_input("T1", "rearchitect", "arch-1", "1000000000000201"),
     );
-
-    // Happy-path deliver on T2 cancels unused Pending `rearchitect`.
-    {
-        for gid in ["build", "review"] {
-            let n = d_snap
-                .nodes
-                .iter_mut()
-                .find(|n| n.node_id == format!("task:T2:{gid}"))
-                .unwrap();
-            n.status = NodeStatus::Completed;
-            n.accepted_tree = Some(t_a.clone());
-            if gid == "build" {
-                n.worker_id = Some(w("b2"));
-            }
-        }
-        d_snap
-            .nodes
-            .iter_mut()
-            .find(|n| n.node_id == "task:T2:deliver")
-            .unwrap()
-            .status = NodeStatus::Ready;
-    }
-    let c_d2 = admit_claim(
-        &d_snap,
-        &drift_profile,
+    let pass_arch = evaluate_submit_plan(
+        &snap,
+        &profile,
         &obs_a,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T2"), vec![g("deliver")]),
-            worker_id: w("rev-t2"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T2".to_owned(),
-            branch: Some("task/T2".to_owned()),
-            baseline_commit: Some(commit('1')),
-            claim_tree: t_a.clone(),
-            span_id: "1000000000000202".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
+        &SubmitInput {
+            summary: Some("rearchitected".to_owned()),
+            ..task_submit_input("T1", "rearchitect", SubmitAction::Pass, "arch-1", Some(1))
         },
     )
     .unwrap();
-    apply_claim_in_memory(&mut d_snap, &c_d2);
+    apply_plan_in_memory(&mut snap, &pass_arch);
+    assert_eq!(find_node(&snap, "task:T1:build").status, NodeStatus::Ready);
+}
+
+#[test]
+fn deliver_cancels_unused_pending_rearchitect() {
+    let profile = drift_profile();
+    let obs_a = obs_with_tree(tree('a'));
+    let mut snap = build_initial_run_graph(&profile, &drift_input()).unwrap();
+    for gid in ["build", "review"] {
+        let n = find_node_mut(&mut snap, &format!("task:T2:{gid}"));
+        n.status = NodeStatus::Completed;
+        n.accepted_tree = Some(tree('a'));
+        if gid == "build" {
+            n.worker_id = Some(w("b2"));
+        }
+    }
+    find_node_mut(&mut snap, "task:T2:deliver").status = NodeStatus::Ready;
+    claim_and_apply(
+        &mut snap,
+        &profile,
+        &obs_a,
+        &task_claim_input("T2", "deliver", "rev-t2", "1000000000000202"),
+    );
     let pass_d2 = evaluate_submit_plan(
-        &d_snap,
-        &drift_profile,
+        &snap,
+        &profile,
         &obs_a,
         &SubmitInput {
-            node_cursor: NodeCursor::task(t("T2"), vec![g("deliver")]),
-            action: SubmitAction::Pass,
-            worker_id: w("rev-t2"),
-            claim_revision: Some(1),
-            expected_execution_digest: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
             snapshot_commit: Some(commit('8')),
             summary: Some("delivered".to_owned()),
+            ..task_submit_input("T2", "deliver", SubmitAction::Pass, "rev-t2", Some(1))
         },
     )
     .unwrap();
-    apply_plan_in_memory(&mut d_snap, &pass_d2);
+    apply_plan_in_memory(&mut snap, &pass_d2);
     assert_eq!(
-        d_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T2:rearchitect")
-            .unwrap()
-            .status,
+        find_node(&snap, "task:T2:rearchitect").status,
         NodeStatus::Cancelled
     );
+}
 
-    // ArchitecturalDrift when `fail_drift` sibling (`rearchitect`) was excluded by `when:` falls back to `fail` (`build`).
-    d_snap.nodes.retain(|n| n.node_id != "task:T1:rearchitect");
-    d_snap.claims.retain(|c| c.node_id != "task:T1:rearchitect");
-    d_snap
-        .artifacts
-        .retain(|a| a.node_id != "task:T1:rearchitect");
-    d_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap()
-        .status = NodeStatus::Completed;
-    d_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap()
-        .accepted_tree = Some(t_a.clone());
-    d_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:review")
-        .unwrap()
-        .status = NodeStatus::Ready;
-    let c_rev_fallback = admit_claim(
-        &d_snap,
-        &drift_profile,
-        &obs_a,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            worker_id: w("rev-drift-fb"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T1".to_owned(),
-            branch: Some("task/T1".to_owned()),
-            baseline_commit: Some(commit('1')),
-            claim_tree: t_a,
-            span_id: "1000000000000203".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
-    )
-    .unwrap();
-    apply_claim_in_memory(&mut d_snap, &c_rev_fallback);
-    let rej_fallback = evaluate_submit_plan(
-        &d_snap,
-        &drift_profile,
-        &obs_a,
-        &SubmitInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            action: SubmitAction::Reject,
-            worker_id: w("rev-drift-fb"),
-            claim_revision: Some(2),
-            expected_execution_digest: None,
-            rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::architectural_drift(),
-                summary: "drift without rearchitect sibling".to_owned(),
-                blackboard_message_id: None,
-                items: vec![FindingItem {
-                    severity: FindingSeverity::High,
-                    path: Some("crates/a/src/lib.rs".to_owned()),
-                    message: "bypassed owner".to_owned(),
-                    remediation: "reset and rebuild".to_owned(),
-                }],
-            }),
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            snapshot_commit: None,
-            summary: None,
-        },
-    )
-    .unwrap();
-    apply_plan_in_memory(&mut d_snap, &rej_fallback);
-    assert_eq!(
-        d_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:build")
-            .unwrap()
-            .status,
-        NodeStatus::Ready
-    );
-    let fb_art = d_snap
-        .artifacts
-        .iter()
-        .filter(|a| a.node_id == "task:T1:review" && a.kind == ArtifactKind::Findings)
-        .max_by_key(|a| a.claim_revision)
-        .unwrap();
-    let fb_stored: serde_json::Value = serde_json::from_str(&fb_art.payload_json).unwrap();
+#[test]
+fn architectural_drift_without_rearchitect_sibling_falls_back_to_fail_route() {
+    let (_, snap) = drift_fallback_rejected();
+    assert_eq!(find_node(&snap, "task:T1:build").status, NodeStatus::Ready);
+    let fb_stored = latest_review_findings(&snap);
     assert_eq!(fb_stored["reset_worker_context"], serde_json::json!(true));
     assert_eq!(fb_stored["reset_gate_id"], serde_json::json!("build"));
+}
 
-    // Custom declarative rejection kinds dispatch to custom routes, fail closed on undeclared kind,
-    // and RejectionFindings defaults missing kind to "defect" while rejecting blank kinds.
+#[test]
+fn rejection_findings_default_missing_kind_to_defect_and_reject_blank_kind() {
     let parsed_default: RejectionFindings = serde_json::from_value(serde_json::json!({
         "summary": "s",
         "items": [{ "severity": "low", "message": "m", "remediation": "r" }]
@@ -387,219 +332,216 @@ fn submit_reject_routing_reset_context_and_when_fallback_matrix() {
         }))
         .is_err()
     );
+}
 
-    if let Some(ref mut sw) = drift_profile.gates[0].swarm {
-        sw.gates[1].fail = Some(MachineFailRouting::Routes(vec![
-            MachineFailRoute {
-                kind: RejectionKind::new("architecture").unwrap(),
-                to: "rearchitect".to_owned(),
-                reset_context: true,
-            },
-            MachineFailRoute {
-                kind: RejectionKind::new("bugfix").unwrap(),
-                to: "build".to_owned(),
-                reset_context: false,
-            },
-        ]));
-    }
-    d_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap()
-        .status = NodeStatus::Completed;
-    d_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:review")
-        .unwrap()
-        .status = NodeStatus::Ready;
-    let c_undecl = admit_claim(
-        &d_snap,
-        &drift_profile,
-        &obs_a,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            worker_id: w("rev-drift-fb"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T1".to_owned(),
-            branch: Some("task/T1".to_owned()),
-            baseline_commit: Some(commit('1')),
-            claim_tree: tree('a'),
-            span_id: "1000000000000204".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
-    )
-    .unwrap();
-    apply_claim_in_memory(&mut d_snap, &c_undecl);
-    let bad_kind_err = evaluate_submit_plan(
-        &d_snap,
-        &drift_profile,
-        &obs_a,
-        &SubmitInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            action: SubmitAction::Reject,
-            worker_id: w("rev-drift-fb"),
-            claim_revision: Some(3),
-            expected_execution_digest: None,
-            rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::new("undeclared_kind").unwrap(),
-                summary: "undeclared".to_owned(),
-                blackboard_message_id: None,
-                items: vec![FindingItem {
-                    severity: FindingSeverity::Low,
-                    path: None,
-                    message: "m".to_owned(),
-                    remediation: "r".to_owned(),
-                }],
-            }),
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            snapshot_commit: None,
-            summary: None,
-        },
+#[test]
+fn undeclared_rejection_kind_fails_closed_with_workflow_schema_invalid() {
+    let (mut profile, mut snap) = drift_fallback_rejected();
+    set_review_routes(
+        &mut profile,
+        vec![
+            route(
+                RejectionKind::new("architecture").unwrap(),
+                "rearchitect",
+                true,
+            ),
+            route(RejectionKind::new("bugfix").unwrap(), "build", false),
+        ],
+    );
+    find_node_mut(&mut snap, "task:T1:build").status = NodeStatus::Completed;
+    find_node_mut(&mut snap, "task:T1:review").status = NodeStatus::Ready;
+    claim_and_apply(
+        &mut snap,
+        &profile,
+        &obs_with_tree(tree('a')),
+        &task_claim_input("T1", "review", "rev-drift-fb", "1000000000000204"),
+    );
+    let bad_kind_err = reject_t1_review(
+        &snap,
+        &profile,
+        "rev-drift-fb",
+        3,
+        findings(
+            RejectionKind::new("undeclared_kind").unwrap(),
+            "undeclared",
+            FindingSeverity::Low,
+            None,
+            "m",
+            "r",
+        ),
     )
     .unwrap_err();
     assert_eq!(bad_kind_err.code, ErrorCode::WorkflowSchemaInvalid);
+}
 
+#[test]
+fn forward_route_reset_context_resets_recovery_gate_not_unrelated_build() {
     // Forward route `architecture -> { to: retry, reset_context: true }` beside `bugfix -> build`
-    // where `retry` passes forward to `deliver` must reset `retry` (not unrelated `build`) and
-    // surface `context_reset_required: true` when `retry` is claimed.
-    let mut fwd_profile = RunHarness::canonical_machine_profile(IsolationMode::Worktree);
-    fwd_profile.gates.remove(0);
-    if let Some(ref mut sw) = fwd_profile.gates[0].swarm {
-        sw.gates[1].fail = Some(MachineFailRouting::Routes(vec![
-            MachineFailRoute {
-                kind: RejectionKind::new("architecture").unwrap(),
-                to: "retry".to_owned(),
-                reset_context: true,
-            },
-            MachineFailRoute {
-                kind: RejectionKind::new("bugfix").unwrap(),
-                to: "build".to_owned(),
-                reset_context: false,
-            },
-        ]));
-        sw.gates.push(MachineGateDef {
-            agent: Some("architect".to_owned()),
-            pass: Some("deliver".to_owned()),
-            max_attempts: 3,
-            ..MachineGateDef::minimal(g("retry"))
-        });
-    }
-    let mut fwd_snap = build_initial_run_graph(&fwd_profile, &drift_input).unwrap();
-    fwd_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap()
-        .status = NodeStatus::Completed;
-    fwd_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap()
-        .accepted_tree = Some(tree('a'));
-    fwd_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:review")
-        .unwrap()
-        .status = NodeStatus::Ready;
-    let c_fwd_rev = admit_claim(
-        &fwd_snap,
-        &fwd_profile,
-        &obs_a,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            worker_id: w("rev-fwd"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T1".to_owned(),
-            branch: Some("task/T1".to_owned()),
-            baseline_commit: Some(commit('1')),
-            claim_tree: tree('a'),
-            span_id: "1000000000000205".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
-    )
-    .unwrap();
-    apply_claim_in_memory(&mut fwd_snap, &c_fwd_rev);
-    let rej_fwd = evaluate_submit_plan(
-        &fwd_snap,
-        &fwd_profile,
-        &obs_a,
-        &SubmitInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("review")]),
-            action: SubmitAction::Reject,
-            worker_id: w("rev-fwd"),
-            claim_revision: Some(1),
-            expected_execution_digest: None,
-            rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::new("architecture").unwrap(),
-                summary: "forward recovery".to_owned(),
-                blackboard_message_id: None,
-                items: vec![FindingItem {
-                    severity: FindingSeverity::High,
-                    path: None,
-                    message: "m".to_owned(),
-                    remediation: "r".to_owned(),
-                }],
-            }),
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            snapshot_commit: None,
-            summary: None,
-        },
-    )
-    .unwrap();
-    apply_plan_in_memory(&mut fwd_snap, &rej_fwd);
+    // where `retry` passes forward to `deliver` must reset `retry` (not unrelated `build`).
+    let profile = routed_profile(architecture_routes(), "retry", "deliver");
+    let mut snap = build_initial_run_graph(&profile, &drift_input()).unwrap();
+    let build = find_node_mut(&mut snap, "task:T1:build");
+    build.status = NodeStatus::Completed;
+    build.accepted_tree = Some(tree('a'));
+    find_node_mut(&mut snap, "task:T1:review").status = NodeStatus::Ready;
+    claim_and_reject_t1_review(
+        &mut snap,
+        &profile,
+        "rev-fwd",
+        "1000000000000205",
+        1,
+        simple_findings("architecture", "forward recovery"),
+    );
 
-    let fwd_build = fwd_snap
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap();
+    let fwd_build = find_node(&snap, "task:T1:build");
     assert_eq!(fwd_build.status, NodeStatus::Completed);
     assert_eq!(fwd_build.accepted_tree, Some(tree('a')));
+    assert_eq!(find_node(&snap, "task:T1:retry").status, NodeStatus::Ready);
     assert_eq!(
-        fwd_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:retry")
-            .unwrap()
-            .status,
-        NodeStatus::Ready
-    );
-    assert_eq!(
-        fwd_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:review")
-            .unwrap()
-            .status,
+        find_node(&snap, "task:T1:review").status,
         NodeStatus::Pending
     );
-    let fwd_art = fwd_snap
-        .artifacts
-        .iter()
-        .find(|a| a.node_id == "task:T1:review" && a.kind == ArtifactKind::Findings)
-        .unwrap();
-    let fwd_val: serde_json::Value = serde_json::from_str(&fwd_art.payload_json).unwrap();
+    let fwd_val = latest_review_findings(&snap);
     assert_eq!(fwd_val["reset_worker_context"], serde_json::json!(true));
     assert_eq!(fwd_val["reset_gate_id"], serde_json::json!("retry"));
+}
 
+/// Temp git repo + config for end-to-end `RunHarness` workflow runs.
+struct WfEnv {
+    root: PathBuf,
+    cfg: StateEngineConfig,
+    prov: Arc<acdd_core::ports::CompositeDomainProvider>,
+    _tmp: Box<dyn std::any::Any>,
+}
+
+struct WfRun<'a> {
+    env: &'a WfEnv,
+    h: RunHarness,
+    run: String,
+}
+
+impl WfEnv {
+    fn new(label: &str) -> Self {
+        let tmp = make_temp_dir(label);
+        let root = tmp.path().to_path_buf();
+        init_git_repo(&root, "main");
+        std::fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+        let cfg = base_config(&root);
+        let (_, prov) = build_provider_with_mock(&cfg.modules);
+        Self {
+            root,
+            cfg,
+            prov,
+            _tmp: Box::new(tmp),
+        }
+    }
+
+    fn start(&self, wf_rel: &str, goal: &str, inputs: Option<serde_json::Value>) -> WfRun<'_> {
+        let h = RunHarness::in_memory().unwrap();
+        let out = h
+            .execute(
+                &self.cfg,
+                &self.prov,
+                StateCommand::Start(StartReq {
+                    workflow: Some(wf_rel.to_owned()),
+                    goal: Some(goal.to_owned()),
+                    in_place: true,
+                    inputs,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let StateCommandOutput::Start(s) = out else {
+            panic!("expected Start: {out:?}");
+        };
+        let run = s.run.run_id.to_string();
+        WfRun { env: self, h, run }
+    }
+}
+
+impl WfRun<'_> {
+    fn exec(&self, cmd: StateCommand) -> Result<StateCommandOutput, acdd_core::errors::AcddError> {
+        self.h.execute(&self.env.cfg, &self.env.prov, cmd)
+    }
+
+    fn claim(&self, node: &str, worker: &str) -> Box<ClaimResp> {
+        let out = self
+            .exec(StateCommand::Claim(ClaimReq {
+                run: Some(self.run.clone()),
+                node: Some(node.to_owned()),
+                worker_id: w(worker),
+                session_fingerprint: None,
+                force: false,
+                steal_remote: false,
+                worktree: None,
+                detail: acdd_core::response::Detail::Compact,
+            }))
+            .unwrap();
+        let StateCommandOutput::Claim(c) = out else {
+            panic!("expected Claim: {out:?}");
+        };
+        c
+    }
+
+    fn submit(
+        &self,
+        node: &str,
+        worker: &str,
+        action: SubmitAction,
+        rejection_findings: Option<RejectionFindings>,
+    ) -> Result<StateCommandOutput, acdd_core::errors::AcddError> {
+        self.exec(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(self.run.clone()),
+            node: node.to_owned(),
+            action,
+            worker_id: w(worker),
+            claim_revision: None,
+            test_target: None,
+            rejection_findings,
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+            worktree: None,
+        })))
+    }
+
+    fn pass(&self, node: &str, worker: &str) {
+        self.submit(node, worker, SubmitAction::Pass, None).unwrap();
+    }
+
+    /// build -> pass, then `wr` claims review and rejects with `architecture`.
+    fn reject_review_after_build(
+        &self,
+        summary: &str,
+    ) -> Result<StateCommandOutput, acdd_core::errors::AcddError> {
+        self.claim("build", "wb");
+        self.pass("build", "wb");
+        self.claim("review", "wr");
+        self.submit(
+            "review",
+            "wr",
+            SubmitAction::Reject,
+            Some(simple_findings("architecture", summary)),
+        )
+    }
+
+    fn graph(&self) -> RunGraphSnapshot {
+        self.h
+            .reader()
+            .load_run_graph(&RunId::new(&self.run).unwrap())
+            .unwrap()
+            .unwrap()
+    }
+}
+
+#[test]
+fn claiming_forward_recovery_gate_requires_context_reset_with_fresh_session() {
     // End-to-end RunHarness check: claiming `retry` surfaces `context_reset_required: true`
     // and `session_action: Fresh` while `build` remains `Completed`.
-    let tmp_fwd = make_temp_dir("fwd-reset");
-    let root_fwd = tmp_fwd.path();
-    init_git_repo(root_fwd, "main");
-    std::fs::create_dir_all(root_fwd.join(".acdd/workflows")).unwrap();
+    let env = WfEnv::new("fwd-reset");
     std::fs::write(
-        root_fwd.join(".acdd/workflows/fwd_reset.yaml"),
+        env.root.join(".acdd/workflows/fwd_reset.yaml"),
         r#"version: 2
 inherit: none
 agents:
@@ -635,125 +577,64 @@ gates:
 "#,
     )
     .unwrap();
-    let cfg_fwd = base_config(root_fwd);
-    let (_, prov_fwd) = build_provider_with_mock(&cfg_fwd.modules);
-    let h_fwd = RunHarness::in_memory().unwrap();
-    let run_fwd = match h_fwd
-        .execute(
-            &cfg_fwd,
-            &prov_fwd,
-            acdd_state::usecases::StateCommand::Start(acdd_state::usecases::dto::StartReq {
-                workflow: Some(".acdd/workflows/fwd_reset.yaml".to_owned()),
-                goal: Some("fwd-reset".to_owned()),
-                in_place: true,
-                ..Default::default()
-            }),
-        )
-        .unwrap()
-    {
-        acdd_state::usecases::StateCommandOutput::Start(s) => s.run.run_id.to_string(),
-        other => panic!("expected Start: {other:?}"),
-    };
-    let claim_fwd = |node: &str, worker: &str| {
-        acdd_state::usecases::StateCommand::Claim(acdd_state::usecases::dto::ClaimReq {
-            run: Some(run_fwd.clone()),
-            node: Some(node.to_owned()),
-            worker_id: w(worker),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: acdd_core::response::Detail::Compact,
-        })
-    };
-    h_fwd
-        .execute(&cfg_fwd, &prov_fwd, claim_fwd("build", "wb"))
-        .unwrap();
-    h_fwd
-        .execute(
-            &cfg_fwd,
-            &prov_fwd,
-            acdd_state::usecases::StateCommand::Submit(Box::new(
-                acdd_state::usecases::dto::SubmitReq {
-                    run: Some(run_fwd.clone()),
-                    node: "build".to_owned(),
-                    action: SubmitAction::Pass,
-                    worker_id: w("wb"),
-                    claim_revision: None,
-                    test_target: None,
-                    rejection_findings: None,
-                    custom_evidence: None,
-                    verified_invariants: Vec::new(),
-                    summary: None,
-                    allow_main: false,
-                    worktree: None,
-                },
-            )),
-        )
-        .unwrap();
-    h_fwd
-        .execute(&cfg_fwd, &prov_fwd, claim_fwd("review", "wr"))
-        .unwrap();
-    h_fwd
-        .execute(
-            &cfg_fwd,
-            &prov_fwd,
-            acdd_state::usecases::StateCommand::Submit(Box::new(
-                acdd_state::usecases::dto::SubmitReq {
-                    run: Some(run_fwd.clone()),
-                    node: "review".to_owned(),
-                    action: SubmitAction::Reject,
-                    worker_id: w("wr"),
-                    claim_revision: None,
-                    test_target: None,
-                    rejection_findings: Some(RejectionFindings {
-                        kind: RejectionKind::new("architecture").unwrap(),
-                        summary: "fwd".to_owned(),
-                        blackboard_message_id: None,
-                        items: vec![FindingItem {
-                            severity: FindingSeverity::High,
-                            path: None,
-                            message: "m".to_owned(),
-                            remediation: "r".to_owned(),
-                        }],
-                    }),
-                    custom_evidence: None,
-                    verified_invariants: Vec::new(),
-                    summary: None,
-                    allow_main: false,
-                    worktree: None,
-                },
-            )),
-        )
-        .unwrap();
-    let retry_claim = match h_fwd
-        .execute(&cfg_fwd, &prov_fwd, claim_fwd("retry", "wretry"))
-        .unwrap()
-    {
-        acdd_state::usecases::StateCommandOutput::Claim(c) => c,
-        other => panic!("expected Claim: {other:?}"),
-    };
+    let run = env.start(".acdd/workflows/fwd_reset.yaml", "fwd-reset", None);
+    run.reject_review_after_build("fwd").unwrap();
+    let retry_claim = run.claim("retry", "wretry");
     assert!(retry_claim.context_reset_required);
     assert_eq!(
         retry_claim.session_action,
         Some(acdd_state::runner::waves::SessionAction::Fresh)
     );
-    let snap_after = h_fwd
-        .reader()
-        .load_run_graph(&RunId::new(&run_fwd).unwrap())
-        .unwrap()
-        .unwrap();
     assert_eq!(
-        snap_after
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:build")
-            .unwrap()
-            .status,
+        find_node(&run.graph(), "root:build").status,
         NodeStatus::Completed
     );
+}
 
+fn when_workflow_yaml(label: &str, fail_block: &str, with_retry_pass: bool) -> String {
+    let reentry = label == "when_leaf_reentry_skip";
+    let pre = if reentry {
+        "  - id: pre_build\n    agent: worker\n    when: input.enabled\n    proof: none\n    save: none\n"
+    } else {
+        ""
+    };
+    let tail = if reentry {
+        "  - id: rearchitect\n    agent: worker\n    proof: none\n    save: none\n    pass: pre_build\n  - id: done\n    proof: none\n    save: none\n"
+    } else if with_retry_pass {
+        "  - id: retry\n    agent: worker\n    when: input.enabled\n    proof: none\n    save: none\n    pass: done\n  - id: done\n    proof: none\n    save: none\n"
+    } else {
+        "  - id: done\n    proof: none\n    save: none\n  - id: retry\n    agent: worker\n    when: input.enabled\n    proof: none\n    save: none\n"
+    };
+    format!(
+        r#"version: 2
+inherit: none
+agents:
+  worker: {{ mode: subagent, reuse: on_reject }}
+proofs:
+  rev_custom:
+    rejection_kinds: [architecture, bugfix]
+    schema: {{ type: object }}
+gates:
+{pre}  - id: build
+    agent: worker
+    proof: none
+    save: none
+    pass: review
+  - id: review
+    agent: worker
+    proof: rev_custom
+    save: none
+    fail:
+{fail_block}
+    pass: done
+{tail}"#
+    )
+}
+
+#[test]
+fn when_excluded_leaf_recovery_targets_fall_back_or_fail_closed() {
     // #1008 leaf `when:`-excluded recovery targets: fallback (with/without retry.pass), no-fallback atomicity, and re-entry skip.
+    let env = WfEnv::new("fwd-reset");
     let when_cases = [
         (
             "when_leaf_fallback_final_retry",
@@ -782,143 +663,22 @@ gates:
     ];
     for (label, fail_block, with_retry_pass, has_fallback) in when_cases {
         let wf_rel = format!(".acdd/workflows/{label}.yaml");
-        let pre = if label == "when_leaf_reentry_skip" {
-            "  - id: pre_build\n    agent: worker\n    when: input.enabled\n    proof: none\n    save: none\n"
-        } else {
-            ""
-        };
-        let tail = if label == "when_leaf_reentry_skip" {
-            "  - id: rearchitect\n    agent: worker\n    proof: none\n    save: none\n    pass: pre_build\n  - id: done\n    proof: none\n    save: none\n"
-        } else if with_retry_pass {
-            "  - id: retry\n    agent: worker\n    when: input.enabled\n    proof: none\n    save: none\n    pass: done\n  - id: done\n    proof: none\n    save: none\n"
-        } else {
-            "  - id: done\n    proof: none\n    save: none\n  - id: retry\n    agent: worker\n    when: input.enabled\n    proof: none\n    save: none\n"
-        };
         std::fs::write(
-            root_fwd.join(&wf_rel),
-            format!(
-                r#"version: 2
-inherit: none
-agents:
-  worker: {{ mode: subagent, reuse: on_reject }}
-proofs:
-  rev_custom:
-    rejection_kinds: [architecture, bugfix]
-    schema: {{ type: object }}
-gates:
-{pre}  - id: build
-    agent: worker
-    proof: none
-    save: none
-    pass: review
-  - id: review
-    agent: worker
-    proof: rev_custom
-    save: none
-    fail:
-{fail_block}
-    pass: done
-{tail}"#
-            ),
+            env.root.join(&wf_rel),
+            when_workflow_yaml(label, fail_block, with_retry_pass),
         )
         .unwrap();
-        let h_w = RunHarness::in_memory().unwrap();
-        let w_run = match h_w
-            .execute(
-                &cfg_fwd,
-                &prov_fwd,
-                acdd_state::usecases::StateCommand::Start(acdd_state::usecases::dto::StartReq {
-                    workflow: Some(wf_rel),
-                    goal: Some(label.to_owned()),
-                    in_place: true,
-                    inputs: Some(serde_json::json!({ "enabled": false })),
-                    ..Default::default()
-                }),
-            )
-            .unwrap()
-        {
-            acdd_state::usecases::StateCommandOutput::Start(s) => s.run.run_id.to_string(),
-            other => panic!("expected Start: {other:?}"),
-        };
-        let claim_w = |node: &str, worker: &str| {
-            acdd_state::usecases::StateCommand::Claim(acdd_state::usecases::dto::ClaimReq {
-                run: Some(w_run.clone()),
-                node: Some(node.to_owned()),
-                worker_id: w(worker),
-                session_fingerprint: None,
-                force: false,
-                steal_remote: false,
-                worktree: None,
-                detail: acdd_core::response::Detail::Compact,
-            })
-        };
-        let pass_w = |node: &str, worker: &str| {
-            acdd_state::usecases::StateCommand::Submit(Box::new(
-                acdd_state::usecases::dto::SubmitReq {
-                    run: Some(w_run.clone()),
-                    node: node.to_owned(),
-                    action: SubmitAction::Pass,
-                    worker_id: w(worker),
-                    claim_revision: None,
-                    test_target: None,
-                    rejection_findings: None,
-                    custom_evidence: None,
-                    verified_invariants: Vec::new(),
-                    summary: None,
-                    allow_main: false,
-                    worktree: None,
-                },
-            ))
-        };
-        h_w.execute(&cfg_fwd, &prov_fwd, claim_w("build", "wb"))
-            .unwrap();
-        h_w.execute(&cfg_fwd, &prov_fwd, pass_w("build", "wb"))
-            .unwrap();
-        h_w.execute(&cfg_fwd, &prov_fwd, claim_w("review", "wr"))
-            .unwrap();
-        let rej_res = h_w.execute(
-            &cfg_fwd,
-            &prov_fwd,
-            acdd_state::usecases::StateCommand::Submit(Box::new(
-                acdd_state::usecases::dto::SubmitReq {
-                    run: Some(w_run.clone()),
-                    node: "review".to_owned(),
-                    action: SubmitAction::Reject,
-                    worker_id: w("wr"),
-                    claim_revision: None,
-                    test_target: None,
-                    rejection_findings: Some(RejectionFindings {
-                        kind: RejectionKind::new("architecture").unwrap(),
-                        summary: label.to_owned(),
-                        blackboard_message_id: None,
-                        items: vec![FindingItem {
-                            severity: FindingSeverity::High,
-                            path: None,
-                            message: "m".to_owned(),
-                            remediation: "r".to_owned(),
-                        }],
-                    }),
-                    custom_evidence: None,
-                    verified_invariants: Vec::new(),
-                    summary: None,
-                    allow_main: false,
-                    worktree: None,
-                },
-            )),
+        let run = env.start(
+            &wf_rel,
+            label,
+            Some(serde_json::json!({ "enabled": false })),
         );
-        let w_snap = h_w
-            .reader()
-            .load_run_graph(&RunId::new(&w_run).unwrap())
-            .unwrap()
-            .unwrap();
+        let rej_res = run.reject_review_after_build(label);
+        let w_snap = run.graph();
         if !has_fallback {
             let err = rej_res.expect_err("{label}: no available fallback must fail closed");
             assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}");
-            let rev_node = w_snap
-                .nodes
-                .iter()
-                .find(|n| n.node_id == "root:review")
-                .unwrap();
+            let rev_node = find_node(&w_snap, "root:review");
             assert_eq!(rev_node.status, NodeStatus::InProgress, "{label}");
             assert_eq!(rev_node.attempt, 0, "{label}");
             assert!(
@@ -944,28 +704,15 @@ gates:
         );
         assert_eq!(aval["reset_gate_id"], serde_json::json!("build"), "{label}");
         assert_eq!(
-            w_snap
-                .nodes
-                .iter()
-                .find(|n| n.node_id == "root:done")
-                .unwrap()
-                .status,
+            find_node(&w_snap, "root:done").status,
             NodeStatus::Pending,
             "{label}: done must stay Pending"
         );
         if label == "when_leaf_reentry_skip" {
-            h_w.execute(&cfg_fwd, &prov_fwd, claim_w("rearchitect", "warch"))
-                .unwrap();
-            h_w.execute(&cfg_fwd, &prov_fwd, pass_w("rearchitect", "warch"))
-                .unwrap();
+            run.claim("rearchitect", "warch");
+            run.pass("rearchitect", "warch");
         }
-        let b_claim = match h_w
-            .execute(&cfg_fwd, &prov_fwd, claim_w("build", "wb2"))
-            .unwrap()
-        {
-            acdd_state::usecases::StateCommandOutput::Claim(c) => c,
-            other => panic!("expected Claim: {other:?}"),
-        };
+        let b_claim = run.claim("build", "wb2");
         assert!(
             b_claim.context_reset_required,
             "{label}: fallback/reentry claim must require context reset"

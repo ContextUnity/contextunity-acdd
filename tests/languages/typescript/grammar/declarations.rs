@@ -197,8 +197,7 @@ fn static_dispatch_contract_matrix() {
 ("class Worker { work() {} static make(): Worker { return new Worker(); } } function run() { const client = Worker.make(); client.work(); }", "client.work", true)] {
         assert_eq!(resolves(source, expression), expected, "{source}");
     }
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
+    let conn = crate::languages::harness::index_in_memory(&[(
         "view.ts",
         r#"
 class View {
@@ -216,9 +215,7 @@ class View {
   }
 }
 "#,
-    );
-    workspace.build();
-    let conn = workspace.open();
+    )]);
     for (expression, expected, origin) in [
         ("leaked.appendChild", "unresolved", None),
         ("built.appendChild", "external", Some("builtin:web_api")),
@@ -234,13 +231,10 @@ class View {
 
 #[test]
 fn typescript_optional_call_keeps_its_persisted_expression() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
+    let conn = crate::languages::harness::index_in_memory(&[(
         "optional.ts",
         "const client: { run(): void } = { run() {} };\nclient?.run();",
-    );
-    workspace.build();
-    let conn = workspace.open();
+    )]);
     let expressions: Vec<String> = conn.prepare(
         "SELECT (SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) FROM resolution_coverage c WHERE (SELECT path FROM path_dictionary WHERE path_id=c.path_id)='optional.ts' AND c.line=2",
     ).unwrap().query_map([], |row| row.get(0)).unwrap()
@@ -318,10 +312,10 @@ fn finite_standard_static_members_require_unshadowed_globals() {
 
 #[test]
 fn persisted_constructor_field_matrix() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "table.ts",
-        r#"
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "table.ts",
+            r#"
 class TableView {
   constructor(element: HTMLElement) {
     this.tbody = element;
@@ -333,10 +327,10 @@ class TableView {
   }
 }
 "#,
-    );
-    workspace.write(
-        "later.ts",
-        r#"
+        ),
+        (
+            "later.ts",
+            r#"
 class LaterTableView {
   constructor(element: HTMLElement) {
     this.tbody = element;
@@ -352,9 +346,8 @@ class LaterTableView {
   }
 }
 "#,
-    );
-    workspace.build();
-    let conn = workspace.open();
+        ),
+    ]);
     // Verify tbody and activeRow are indexed as fields under TableView
     let mut stmt = conn.prepare("SELECT name, kind, qualname FROM nodes WHERE path_id=(SELECT path_id FROM path_dictionary WHERE path='table.ts') AND kind='field' ORDER BY name").unwrap();
     let fields: Vec<(String, String, String)> = stmt
@@ -407,7 +400,6 @@ class LaterTableView {
 
 #[test]
 fn typescript_destructuring_callback_and_interface_polymorphism_matrix() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
     let mut overflow_ts = String::from("interface ManyRenderer { render(): void; }\n");
     for idx in 0..9 {
         overflow_ts.push_str(&format!(
@@ -415,10 +407,11 @@ fn typescript_destructuring_callback_and_interface_polymorphism_matrix() {
         ));
     }
     overflow_ts.push_str("function drawMany(m: ManyRenderer) { m.render(); }\n");
-    w.write("overflow.ts", &overflow_ts);
-    w.write(
-        "app.ts",
-        r#"
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("overflow.ts", overflow_ts.as_str()),
+        (
+            "app.ts",
+            r#"
 class User { save() {} }
 class Ctx { user: User; constructor() { this.user = new User(); } }
 function withUser(cb: (u: User) => void) {}
@@ -432,9 +425,8 @@ class HtmlRenderer implements Renderer { render() {} }
 class JsonRenderer implements Renderer { render() {} }
 function draw(r: Renderer) { r.render(); }
 "#,
-    );
-    w.build();
-    let conn = w.open();
+        ),
+    ]);
     for expr in ["user.save", "cbUser.save"] {
         let (status, evidence): (String, String) = conn
             .query_row(

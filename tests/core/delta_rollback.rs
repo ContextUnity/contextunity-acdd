@@ -1,7 +1,7 @@
 //! Delta rollback receipt trust and cleanup matrix over a real code-map database and injected pipeline faults.
 
 use acdd_index::pipeline::{
-    build, delta_with_selection, delta_with_test_hooks, hooks::PipelineTestHooks,
+    build_with_cache_dir, delta_with_selection, delta_with_test_hooks, hooks::PipelineTestHooks,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -73,7 +73,13 @@ fn delta_rollback_receipt_verification_matrix() {
     let base = acdd_core::fs::ScopedTempDir::create("acdd-delta-rollback-base").unwrap();
     fs::write(base.path().join("main.rs"), "pub fn before() {}\n").unwrap();
     let base_database = base.path().join(".acdd/code-map.sqlite");
-    let first = build(base.path(), &base_database, None).unwrap();
+    let first = build_with_cache_dir(
+        base.path(),
+        &base_database,
+        None,
+        &base.path().join(".acdd/extraction-cache"),
+    )
+    .unwrap();
     let conn = Connection::open(&base_database).unwrap();
     conn.execute_batch("CREATE TRIGGER reject_file_delete BEFORE DELETE ON files BEGIN SELECT RAISE(ABORT, 'forced delta rollback'); END;").unwrap();
     drop(conn);

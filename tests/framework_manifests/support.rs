@@ -19,7 +19,7 @@ mod virtual_workspace;
 pub(crate) use virtual_workspace::VirtualWorkspace;
 
 pub(super) struct FrameworkHarness {
-    pub(super) registry: DependencyRegistry,
+    pub(super) registry: std::sync::Arc<DependencyRegistry>,
 }
 impl FrameworkHarness {
     pub(super) fn persisted(files: &[(&str, &str)]) -> Workspace {
@@ -32,20 +32,36 @@ impl FrameworkHarness {
         use acdd_index::languages::dependency_registry::{
             ManifestSource, WorkspaceManifestSources,
         };
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        type RegistryCacheMap = BTreeMap<Vec<(String, String)>, Arc<DependencyRegistry>>;
+        static REGISTRY_CACHE: OnceLock<Mutex<RegistryCacheMap>> = OnceLock::new();
+        let mut key: Vec<(String, String)> = files
+            .iter()
+            .map(|&(path, source)| (path.to_owned(), source.to_owned()))
+            .collect();
+        key.sort();
+        let cache = REGISTRY_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+        if let Some(cached) = cache.lock().unwrap().get(&key).cloned() {
+            return Ok(Self { registry: cached });
+        }
         let manifests: Vec<_> = files
             .iter()
             .map(|&(path, source)| ManifestSource { path, source })
             .collect();
-        let registry = DependencyRegistry::try_collect_from_sources([WorkspaceManifestSources {
-            name: "",
-            manifests: &manifests,
-        }])?;
+        let registry = Arc::new(DependencyRegistry::try_collect_from_sources([
+            WorkspaceManifestSources {
+                name: "",
+                manifests: &manifests,
+            },
+        ])?);
+        cache.lock().unwrap().insert(key, Arc::clone(&registry));
         Ok(Self { registry })
     }
 
     pub(super) fn published(files: &[(&str, &str)]) -> Workspace {
         let workspace = Self::persisted(files);
-        workspace.build();
+        crate::languages::support::with_build_permit(|| workspace.build());
         workspace
     }
 
@@ -54,7 +70,7 @@ impl FrameworkHarness {
         for (path, source) in sources.files {
             workspace.write(path, &source);
         }
-        workspace.build();
+        crate::languages::support::with_build_permit(|| workspace.build());
         workspace
     }
 
@@ -81,8 +97,7 @@ impl FrameworkHarness {
     }
 
     pub(super) fn bundled_registry() -> &'static DependencyRegistry {
-        static REGISTRY: std::sync::OnceLock<DependencyRegistry> = std::sync::OnceLock::new();
-        REGISTRY.get_or_init(|| DependencyRegistry::collect(None))
+        crate::common::bundled_dependency_registry()
     }
 
     pub(super) fn extract(

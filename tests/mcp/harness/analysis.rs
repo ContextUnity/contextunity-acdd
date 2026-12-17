@@ -8,6 +8,12 @@ pub struct AnalysisFixture {
     workspace: Workspace,
 }
 
+const DEFAULT_ANALYSIS_FILES: &[(&str, &str)] = &[
+    ("acdd.yaml", "state_db: .acdd/state.sqlite\n"),
+    ("cycle.py", "def a(): b()\ndef b(): a()\n"),
+    ("other.py", "def idle(): pass\n"),
+];
+
 impl AnalysisFixture {
     pub fn from_workspace(workspace: Workspace) -> Self {
         Self { workspace }
@@ -16,14 +22,25 @@ impl AnalysisFixture {
     pub fn indexed_files(files: &[(&str, &str)]) -> Self {
         let workspace = Workspace::new();
         workspace.write_all(files);
-        workspace.build();
+        crate::harness::build_workspace(&workspace);
         Self { workspace }
     }
 
     pub fn indexed() -> Self {
-        let workspace = analysis_workspace();
-        workspace.build();
-        Self { workspace }
+        static SNAPSHOT: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+            std::sync::OnceLock::new();
+        let snapshot = SNAPSHOT.get_or_init(|| {
+            crate::harness::WorkspaceSnapshot::capture_indexed(DEFAULT_ANALYSIS_FILES, false)
+        });
+        Self {
+            workspace: snapshot.materialize(),
+        }
+    }
+
+    pub fn shared_mcp() -> crate::harness::SharedReadonlyMcpHarness {
+        static SHARED: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+            std::sync::OnceLock::new();
+        crate::harness::SharedReadonlyMcpHarness::shared(&SHARED, DEFAULT_ANALYSIS_FILES, false)
     }
 
     pub fn workspace(&self) -> &Workspace {
@@ -136,12 +153,4 @@ pub fn persisted_state(workspace: &Workspace) -> anyhow::Result<Value> {
             "user_version": connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?,
         },
     }))
-}
-
-fn analysis_workspace() -> Workspace {
-    let workspace = Workspace::new();
-    workspace.write("acdd.yaml", "state_db: .acdd/state.sqlite\n");
-    workspace.write("cycle.py", "def a(): b()\ndef b(): a()\n");
-    workspace.write("other.py", "def idle(): pass\n");
-    workspace
 }

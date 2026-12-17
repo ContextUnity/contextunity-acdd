@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use crate::languages::harness::{coverage_in, CoverageObservation};
 pub(super) use rusqlite::{params, Connection};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
@@ -27,21 +28,12 @@ pub(super) struct HtmlNodeObservation {
     pub(super) details: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct HtmlCoverageObservation {
-    pub(super) path: String,
-    pub(super) line: usize,
-    pub(super) expression: String,
-    pub(super) status: String,
-    pub(super) evidence: String,
-}
-
 pub(super) struct HtmlWorkspaceObservations {
     connection: Connection,
     validity: OnceLock<ValidityObservations>,
     edges: OnceLock<Vec<HtmlEdgeObservation>>,
     nodes: OnceLock<Vec<HtmlNodeObservation>>,
-    coverage: OnceLock<Vec<HtmlCoverageObservation>>,
+    coverage: OnceLock<Vec<CoverageObservation>>,
     persisted_facts: OnceLock<Vec<acdd_index::models::Facts>>,
 }
 
@@ -61,9 +53,8 @@ impl HtmlWorkspaceObservations {
             .get_or_init(|| html_node_observations(&self.connection))
     }
 
-    pub(super) fn coverage(&self) -> &[HtmlCoverageObservation] {
-        self.coverage
-            .get_or_init(|| html_coverage_observations(&self.connection))
+    pub(super) fn coverage(&self) -> &[CoverageObservation] {
+        self.coverage.get_or_init(|| coverage_in(&self.connection))
     }
 
     pub(super) fn persisted_facts(&self) -> &[acdd_index::models::Facts] {
@@ -135,12 +126,12 @@ impl HtmlWorkspaceHarness {
         }
     }
 
-    pub(super) fn file_edge_observations(&self, path: &str) -> HtmlFileEdgeObservations {
-        file_edge_observations(&self.workspace, path)
-    }
-
     pub(super) fn assert_cold_parity(&self) {
         assert_complete_cold(&self.workspace);
+    }
+
+    pub(super) fn persisted(&self) -> &PersistedWorkspaceHarness {
+        &self.workspace
     }
 }
 
@@ -191,31 +182,6 @@ pub(super) fn html_node_observations(connection: &Connection) -> Vec<HtmlNodeObs
                 kind: row.get(2)?,
                 name: row.get(3)?,
                 details: row.get(4)?,
-            })
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap()
-}
-
-pub(super) fn html_coverage_observations(connection: &Connection) -> Vec<HtmlCoverageObservation> {
-    connection
-        .prepare(
-            "SELECT path.path,coverage.line,expression.expression,coverage.status,evidence.evidence \
-             FROM resolution_coverage coverage \
-             JOIN path_dictionary path ON path.path_id=coverage.path_id \
-             JOIN coverage_expressions expression ON expression.expression_id=coverage.expression_id \
-             JOIN coverage_evidence evidence ON evidence.evidence_id=coverage.evidence_id \
-             ORDER BY path.path,coverage.line,expression.expression,coverage.status,evidence.evidence",
-        )
-        .unwrap()
-        .query_map([], |row| {
-            Ok(HtmlCoverageObservation {
-                path: row.get(0)?,
-                line: row.get(1)?,
-                expression: row.get(2)?,
-                status: row.get(3)?,
-                evidence: row.get(4)?,
             })
         })
         .unwrap()
@@ -280,9 +246,39 @@ pub(super) fn assert_complete_cold(workspace: &PersistedWorkspaceHarness) {
 pub(super) fn assert_cold_observations<T: Debug + PartialEq>(
     parity: crate::languages::support::ColdObservations<T>,
 ) {
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_observations(parity);
+}
+
+pub(super) fn assert_rendered_template_edge(
+    workspace: &PersistedWorkspaceHarness,
+    source_path: &str,
+    target: Option<&str>,
+) {
+    let edge_observations = file_edge_observations(workspace, source_path);
+    edge_observations.validity.assert_valid();
+    if let Some(target) = target {
+        assert_eq!(
+            edge_observations.page_ids.len(),
+            1,
+            "unique persisted page node at {source_path}: {:?}",
+            edge_observations.page_ids
+        );
+        assert_eq!(
+            edge_observations.edges,
+            [(
+                edge_observations.page_ids[0].clone(),
+                format!("module:{target}"),
+                4
+            )],
+            "persisted file edge at {source_path}"
+        );
+    } else {
+        assert!(
+            edge_observations.edges.is_empty(),
+            "unexpected persisted file edges at {source_path}: {:?}",
+            edge_observations.edges
+        );
+    }
 }
 
 pub(super) fn file_edge_observations(

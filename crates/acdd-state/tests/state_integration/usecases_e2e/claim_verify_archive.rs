@@ -1,13 +1,26 @@
 use super::*;
+use acdd_state::context::ClaimResp;
+use acdd_state::usecases::dto::{StartResp, VerifyResp};
+use acdd_state::usecases::StateEngineConfig;
 
-#[test]
-fn seam_git_e2e_claim_verify_submit_and_archive() {
-    // 1. Full Git E2E run: pre_verify (call+check+recovery), build, immutable, reject, need: stale, archive, landing, depends_on.
+/// Full Git E2E run `AC-020`: `pre_verify` (call + check), swarm `t1.build` -> `t1.review`, then `handoff` (archive).
+struct E2e {
+    _tmp: tempfile::TempDir,
+    repo: PathBuf,
+    cfg: StateEngineConfig,
+    provider: Arc<acdd_core::ports::CompositeDomainProvider>,
+    mock: Arc<MockHttpProvider>,
+    engine: StateEngine,
+    start: StartResp,
+    rid: String,
+}
+
+fn e2e_fixture() -> E2e {
     let tmp = make_temp_dir("git-e2e");
-    let repo = tmp.path();
-    let _initial_head = init_git_repo(repo, "feat/phase2-e2e");
+    let repo = tmp.path().to_path_buf();
+    let _initial_head = init_git_repo(&repo, "feat/phase2-e2e");
     let e2e_p = write_profile(
-        repo,
+        &repo,
         "e2e.yaml",
         r#"version: 2
 inherit: code
@@ -67,10 +80,10 @@ gates:
     fs::create_dir_all(repo.join("docs/milestones")).unwrap();
     fs::write(repo.join("docs/milestones/AC-020-e2e.md"), "---\nid: AC-020\ntitle: Full Phase 2 E2E Run\nstatus: planned\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [src/lib.rs]\nacceptance_criteria:\n  - Function returns 42\n```\n").unwrap();
 
-    let cfg = base_config(repo);
+    let cfg = base_config(&repo);
     let (mock, provider) = build_provider_with_mock(&cfg.modules);
     let engine = StateEngine::open(cfg.clone(), provider.clone()).unwrap();
-    let start_resp = start_run(
+    let start = start_run(
         &engine,
         StartReq {
             spec_path: Some("docs/milestones/AC-020-e2e.md".to_owned()),
@@ -80,48 +93,168 @@ gates:
         },
     )
     .unwrap();
-    let rid = start_resp.run.run_id.to_string();
-    assert_eq!(start_resp.ready_nodes, vec!["pre_verify".to_owned()]);
+    let rid = start.run.run_id.to_string();
+    assert_eq!(start.ready_nodes, vec!["pre_verify".to_owned()]);
+    E2e {
+        _tmp: tmp,
+        repo,
+        cfg,
+        provider,
+        mock,
+        engine,
+        start,
+        rid,
+    }
+}
 
-    let unclaimed = pass_req(&rid, "pre_verify", "worker-pre", None, false);
+const BUILD_TEST: Option<&str> = Some("t1_tests");
+
+impl E2e {
+    fn claim(&self, node: &str, worker: &str, fp: &str) -> ClaimResp {
+        claim_node(
+            &self.engine,
+            &self.rid,
+            node,
+            worker,
+            Some(fp),
+            false,
+            false,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn verify(
+        &self,
+        node: &str,
+        worker: &str,
+        test: Option<&str>,
+        rev: u32,
+    ) -> Result<VerifyResp, acdd_core::errors::AcddError> {
+        verify_node(&self.engine, &self.rid, node, worker, test, Some(rev))
+    }
+
+    fn pass_req(&self, node: &str, worker: &str, rev: u32, summary: &str) -> SubmitReq {
+        SubmitReq {
+            summary: Some(summary.to_owned()),
+            ..pass_req(&self.rid, node, worker, Some(rev), false)
+        }
+    }
+
+    fn node_status(&self, node_id: &str) -> NodeStatus {
+        reader_for(&self.cfg)
+            .load_run_graph(&self.start.run.run_id)
+            .unwrap()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| n.node_id == node_id)
+            .unwrap()
+            .status
+    }
+
+    /// `pre_verify` claim -> verify -> pass (summary only; no interrupted-trace recovery).
+    fn pass_pre_verify(&self, worker: &str, fp: &str, summary: &str) {
+        let claim = self.claim("pre_verify", worker, fp);
+        self.verify("pre_verify", worker, None, claim.claim_revision)
+            .unwrap();
+        let pass = self.pass_req("pre_verify", worker, claim.claim_revision, summary);
+        submit_req(&self.engine, pass).unwrap();
+    }
+
+    /// `t1.build` verified (auto-admitting `README.md`) and passed with a lib edit; returns the task worktree.
+    fn pass_build_with_lazy_readme(&self) -> PathBuf {
+        let first = self.claim("t1.build", "builder-1", "host-a:200:1");
+        let task_wt = PathBuf::from(&first.worktree);
+        fs::write(task_wt.join("README.md"), "# Out of scope edit\n").unwrap();
+        fs::write(task_wt.join("src/lib.rs"), "pub fn feat() -> i32 { 42 }\n").unwrap();
+        // Immutable gate: rebind the claim tree to the edited candidate.
+        let claim = claim_node(
+            &self.engine,
+            &self.rid,
+            "t1.build",
+            "builder-1",
+            Some("host-a:200:2"),
+            true,
+            false,
+            None,
+        )
+        .unwrap();
+        self.verify("t1.build", "builder-1", BUILD_TEST, claim.claim_revision)
+            .unwrap();
+        let pass = self.pass_req(
+            "t1.build",
+            "builder-1",
+            claim.claim_revision,
+            "build contract verified",
+        );
+        submit_req(&self.engine, pass).unwrap();
+        task_wt
+    }
+
+    fn review_evidence() -> serde_json::Value {
+        pass_review_json(&["claims"], "LGTM")
+    }
+
+    fn pass_review(&self, claim: &ClaimResp) -> acdd_state::usecases::dto::SubmitResp {
+        let req = SubmitReq {
+            custom_evidence: Some(Self::review_evidence()),
+            ..self.pass_req(
+                "t1.review",
+                "reviewer-1",
+                claim.claim_revision,
+                "review passed",
+            )
+        };
+        submit_req(&self.engine, req).unwrap()
+    }
+
+    /// Pre-verified, built, reviewed and delivered; returns the task worktree.
+    fn deliver_task(&self) -> PathBuf {
+        self.pass_pre_verify("worker-pre", "host-a:999999:1", "pre verified");
+        let task_wt = self.pass_build_with_lazy_readme();
+        let rev = self.claim("t1.review", "reviewer-1", "host-a:201:1");
+        self.pass_review(&rev);
+        task_wt
+    }
+}
+
+fn extended_scope_has_lazy_readme(claim: &ClaimResp) -> bool {
+    claim.contract["extended_scope"]
+        .as_array()
+        .is_some_and(|arr| {
+            arr.iter().any(|e| {
+                e["path"].as_str() == Some("README.md")
+                    && e["reason"].as_str() == Some("auto:lazy_scope")
+            })
+        })
+}
+
+#[test]
+fn seam_git_e2e_pre_verify_ownership_unobserved_proof_and_interrupted_trace_recovery() {
+    // 1. Full Git E2E run: pre_verify (call+check+recovery).
+    let f = e2e_fixture();
+    let (engine, rid, cfg, mock, start_resp) = (&f.engine, &f.rid, &f.cfg, &f.mock, &f.start);
+
+    let unclaimed = pass_req(rid, "pre_verify", "worker-pre", None, false);
     assert_eq!(
-        submit_req(&engine, unclaimed).unwrap_err().code,
+        submit_req(engine, unclaimed).unwrap_err().code,
         ErrorCode::StaleClaimRevision
     );
 
-    let pre_claim = claim_node(
-        &engine,
-        &rid,
-        "pre_verify",
-        "worker-pre",
-        Some("host-a:999999:1"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
+    let pre_claim = f.claim("pre_verify", "worker-pre", "host-a:999999:1");
     assert!(pre_claim
         .context_lenses
         .contains_key("http.endpoint_summary"));
     assert_eq!(
-        claim_node(
-            &engine,
-            &rid,
-            "pre_verify",
-            "worker-pre",
-            Some("host-a:999999:1"),
-            false,
-            false,
-            None
-        )
-        .unwrap()
-        .claim_revision,
+        f.claim("pre_verify", "worker-pre", "host-a:999999:1")
+            .claim_revision,
         pre_claim.claim_revision
     );
     assert_eq!(
         claim_node(
-            &engine,
-            &rid,
+            engine,
+            rid,
             "pre_verify",
             "thief",
             Some("host-b:111:1"),
@@ -135,48 +268,42 @@ gates:
     );
 
     let wrong_worker = pass_req(
-        &rid,
+        rid,
         "pre_verify",
         "thief",
         Some(pre_claim.claim_revision),
         false,
     );
     assert_eq!(
-        submit_req(&engine, wrong_worker).unwrap_err().code,
+        submit_req(engine, wrong_worker).unwrap_err().code,
         ErrorCode::TaskAlreadyClaimed
     );
     let stale_rev = pass_req(
-        &rid,
+        rid,
         "pre_verify",
         "worker-pre",
         Some(pre_claim.claim_revision + 1),
         false,
     );
     assert_eq!(
-        submit_req(&engine, stale_rev).unwrap_err().code,
+        submit_req(engine, stale_rev).unwrap_err().code,
         ErrorCode::StaleClaimRevision
     );
     let no_trace = pass_req(
-        &rid,
+        rid,
         "pre_verify",
         "worker-pre",
         Some(pre_claim.claim_revision),
         false,
     );
-    let err = submit_req(&engine, no_trace).unwrap_err();
+    let err = submit_req(engine, no_trace).unwrap_err();
     assert_eq!(err.code, ErrorCode::TaskProofUnobserved);
     assert!(err.message.contains("run verify"));
     assert_eq!(mock.action_calls(), 0);
 
-    let pre_verify_resp = verify_node(
-        &engine,
-        &rid,
-        "pre_verify",
-        "worker-pre",
-        None,
-        Some(pre_claim.claim_revision),
-    )
-    .unwrap();
+    let pre_verify_resp = f
+        .verify("pre_verify", "worker-pre", None, pre_claim.claim_revision)
+        .unwrap();
     assert!(
         pre_verify_resp.passed
             && pre_verify_resp.check_results.len() == 1
@@ -184,7 +311,7 @@ gates:
     );
 
     // Inject interrupted Running trace and verify idempotency recovery.
-    let pre_backend = backend_for(&cfg);
+    let pre_backend = backend_for(cfg);
     let pre_snap = pre_backend
         .load_run_graph(&start_resp.run.run_id)
         .unwrap()
@@ -230,46 +357,36 @@ gates:
         .unwrap();
     let action_before = mock.action_calls();
     assert!(
-        verify_node(
-            &engine,
-            &rid,
-            "pre_verify",
-            "worker-pre",
-            None,
-            Some(pre_claim.claim_revision)
-        )
-        .unwrap()
-        .passed
+        f.verify("pre_verify", "worker-pre", None, pre_claim.claim_revision)
+            .unwrap()
+            .passed
     );
     assert_eq!(
         (mock.action_calls(), mock.lookup_calls()),
         (action_before, 1)
     );
 
-    let mut pre_pass = pass_req(
-        &rid,
+    let pre_pass = f.pass_req(
         "pre_verify",
         "worker-pre",
-        Some(pre_claim.claim_revision),
-        false,
+        pre_claim.claim_revision,
+        "pre verified",
     );
-    pre_pass.summary = Some("pre verified".to_owned());
-    assert!(submit_req(&engine, pre_pass)
+    assert!(submit_req(engine, pre_pass)
         .unwrap()
         .committed_oid
         .is_none());
+}
 
-    let t1_claim = claim_node(
-        &engine,
-        &rid,
-        "t1.build",
-        "builder-1",
-        Some("host-a:200:1"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
+#[test]
+fn seam_git_e2e_build_protected_scope_lazy_admission_and_immutable_candidate() {
+    // 1. Full Git E2E run: build under lazy scope, protected-path reject, immutable candidate.
+    let f = e2e_fixture();
+    let (engine, rid, cfg, start_resp) = (&f.engine, &f.rid, &f.cfg, &f.start);
+    f.pass_pre_verify("worker-pre", "host-a:999999:1", "pre verified");
+    let pre_backend = backend_for(cfg);
+
+    let t1_claim = f.claim("t1.build", "builder-1", "host-a:200:1");
     let task_wt = PathBuf::from(&t1_claim.worktree);
     assert!(task_wt.is_dir());
     // Under IsolationMode::Worktree (`ScopeMode::Lazy`), mixed protected + eligible edits fail
@@ -282,16 +399,9 @@ gates:
     .unwrap();
     fs::write(task_wt.join("README.md"), "# Out of scope edit\n").unwrap();
     assert_eq!(
-        verify_node(
-            &engine,
-            &rid,
-            "t1.build",
-            "builder-1",
-            Some("t1_tests"),
-            Some(t1_claim.claim_revision),
-        )
-        .unwrap_err()
-        .code,
+        f.verify("t1.build", "builder-1", BUILD_TEST, t1_claim.claim_revision)
+            .unwrap_err()
+            .code,
         ErrorCode::OutOfScopeChanges
     );
     let after_mixed_reject = pre_backend
@@ -315,15 +425,9 @@ gates:
 
     // With protected path removed, the eligible out-of-scope edit (`README.md`) auto-admits cleanly
     // and persists `extended_scope` (`auto:lazy_scope`), surviving through review and delivery commit.
-    let lazy_verify = verify_node(
-        &engine,
-        &rid,
-        "t1.build",
-        "builder-1",
-        Some("t1_tests"),
-        Some(t1_claim.claim_revision),
-    )
-    .unwrap();
+    let lazy_verify = f
+        .verify("t1.build", "builder-1", BUILD_TEST, t1_claim.claim_revision)
+        .unwrap();
     assert!(lazy_verify.passed);
     let lazy_trace = pre_backend
         .latest_trace(
@@ -342,41 +446,19 @@ gates:
         lazy_trace.command_line
     );
 
-    let t1_c2 = claim_node(
-        &engine,
-        &rid,
-        "t1.build",
-        "builder-1",
-        Some("host-a:200:1"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
+    let t1_c2 = f.claim("t1.build", "builder-1", "host-a:200:1");
     assert!(
-        t1_c2.contract["extended_scope"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|e| {
-                e["path"].as_str() == Some("README.md")
-                    && e["reason"].as_str() == Some("auto:lazy_scope")
-            })),
+        extended_scope_has_lazy_readme(&t1_c2),
         "expected README.md persisted in extended_scope after lazy verify"
     );
     assert!(
-        verify_node(
-            &engine,
-            &rid,
-            "t1.build",
-            "builder-1",
-            Some("t1_tests"),
-            Some(t1_c2.claim_revision)
-        )
-        .unwrap()
-        .passed
+        f.verify("t1.build", "builder-1", BUILD_TEST, t1_c2.claim_revision)
+            .unwrap()
+            .passed
     );
     fs::write(task_wt.join("src/lib.rs"), "pub fn feat() -> i32 { 42 }\n").unwrap();
     let mut immut_req = pass_req(
-        &rid,
+        rid,
         "t1.build",
         "builder-1",
         Some(t1_c2.claim_revision),
@@ -384,13 +466,13 @@ gates:
     );
     immut_req.test_target = Some("t1_tests".to_owned());
     assert_eq!(
-        submit_req(&engine, immut_req).unwrap_err().code,
+        submit_req(engine, immut_req).unwrap_err().code,
         ErrorCode::TaskCandidateMismatch
     );
 
     let t1_c3 = claim_node(
-        &engine,
-        &rid,
+        engine,
+        rid,
         "t1.build",
         "builder-1",
         Some("host-a:200:2"),
@@ -401,44 +483,33 @@ gates:
     .unwrap();
     assert!(t1_c3.claim_revision > t1_c2.claim_revision);
     assert!(
-        verify_node(
-            &engine,
-            &rid,
-            "t1.build",
-            "builder-1",
-            Some("t1_tests"),
-            Some(t1_c3.claim_revision)
-        )
-        .unwrap()
-        .passed
+        f.verify("t1.build", "builder-1", BUILD_TEST, t1_c3.claim_revision)
+            .unwrap()
+            .passed
     );
-    let mut b_pass = pass_req(
-        &rid,
+    let b_pass = f.pass_req(
         "t1.build",
         "builder-1",
-        Some(t1_c3.claim_revision),
-        false,
+        t1_c3.claim_revision,
+        "build contract verified",
     );
-    b_pass.summary = Some("build contract verified".to_owned());
-    submit_req(&engine, b_pass).unwrap();
+    submit_req(engine, b_pass).unwrap();
+}
 
-    // Independence check -> force steal reject -> rework -> review pass -> integrate -> need drift -> reopen -> handoff archive.
-    let same_rev_c = claim_node(
-        &engine,
-        &rid,
-        "t1.review",
-        "builder-1",
-        Some("host-a:200:2"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
-    let review_ev = pass_review_json(&["claims"], "LGTM");
+#[test]
+fn seam_git_e2e_review_independence_reject_rework_and_delivery_commit() {
+    // Independence check -> force steal reject -> rework -> review pass -> delivery commit.
+    let f = e2e_fixture();
+    let (engine, rid) = (&f.engine, &f.rid);
+    f.pass_pre_verify("worker-pre", "host-a:999999:1", "pre verified");
+    let task_wt = f.pass_build_with_lazy_readme();
+
+    let same_rev_c = f.claim("t1.review", "builder-1", "host-a:200:2");
+    let review_ev = E2e::review_evidence();
     let same_worker_req = SubmitReq {
         custom_evidence: Some(review_ev.clone()),
         ..pass_req(
-            &rid,
+            rid,
             "t1.review",
             "builder-1",
             Some(same_rev_c.claim_revision),
@@ -446,13 +517,13 @@ gates:
         )
     };
     assert_eq!(
-        submit_req(&engine, same_worker_req).unwrap_err().code,
+        submit_req(engine, same_worker_req).unwrap_err().code,
         ErrorCode::TaskReviewNotIndependent
     );
 
     let rev_c = claim_node(
-        &engine,
-        &rid,
+        engine,
+        rid,
         "t1.review",
         "reviewer-1",
         Some("host-a:201:1"),
@@ -462,7 +533,7 @@ gates:
     )
     .unwrap();
     submit_req(
-        &engine,
+        engine,
         SubmitReq {
             action: SubmitAction::Reject,
             rejection_findings: Some(RejectionFindings {
@@ -477,7 +548,7 @@ gates:
                 }],
             }),
             ..pass_req(
-                &rid,
+                rid,
                 "t1.review",
                 "reviewer-1",
                 Some(rev_c.claim_revision),
@@ -487,82 +558,30 @@ gates:
     )
     .unwrap();
 
-    let b2 = claim_node(
-        &engine,
-        &rid,
-        "t1.build",
-        "builder-1",
-        Some("host-a:200:1"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
+    let b2 = f.claim("t1.build", "builder-1", "host-a:200:1");
     assert_eq!(
         b2.unresolved_findings
             .as_ref()
-            .and_then(|f| f["findings"]["summary"].as_str()),
+            .and_then(|u| u["findings"]["summary"].as_str()),
         Some("need cleaner docs comment")
     );
-    verify_node(
-        &engine,
-        &rid,
-        "t1.build",
-        "builder-1",
-        Some("t1_tests"),
-        Some(b2.claim_revision),
-    )
-    .unwrap();
-    let mut b2_pass = pass_req(
-        &rid,
-        "t1.build",
-        "builder-1",
-        Some(b2.claim_revision),
-        false,
-    );
+    f.verify("t1.build", "builder-1", BUILD_TEST, b2.claim_revision)
+        .unwrap();
+    let mut b2_pass = pass_req(rid, "t1.build", "builder-1", Some(b2.claim_revision), false);
     b2_pass.test_target = Some("t1_tests".to_owned());
-    submit_req(&engine, b2_pass).unwrap();
+    submit_req(engine, b2_pass).unwrap();
 
-    let r2 = claim_node(
-        &engine,
-        &rid,
-        "t1.review",
-        "reviewer-1",
-        Some("host-a:201:1"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
+    let r2 = f.claim("t1.review", "reviewer-1", "host-a:201:1");
     assert!(
         r2.unresolved_findings.is_none(),
         "expected resolved findings cleared after passing build, got: {:?}",
         r2.unresolved_findings
     );
     assert!(
-        r2.contract["extended_scope"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|e| {
-                e["path"].as_str() == Some("README.md")
-                    && e["reason"].as_str() == Some("auto:lazy_scope")
-            })),
+        extended_scope_has_lazy_readme(&r2),
         "expected README.md auto:lazy_scope entry to survive into review contract"
     );
-    let rev_pass = submit_req(
-        &engine,
-        SubmitReq {
-            custom_evidence: Some(review_ev),
-            summary: Some("review passed".to_owned()),
-            ..pass_req(
-                &rid,
-                "t1.review",
-                "reviewer-1",
-                Some(r2.claim_revision),
-                false,
-            )
-        },
-    )
-    .unwrap();
+    let rev_pass = f.pass_review(&r2);
     let committed_oid = rev_pass.committed_oid.as_ref().unwrap();
     let committed_files = git_ok(
         &task_wt,
@@ -579,11 +598,19 @@ gates:
             .any(|line| line.trim() == "README.md"),
         "expected lazy-scope edit README.md in delivery commit, got: {committed_files}"
     );
+}
+
+#[test]
+fn seam_git_e2e_handoff_integration_pre_verify_drift_reopen_and_archive_landing() {
+    // integrate -> need drift -> reopen -> handoff archive -> landing -> depends_on.
+    let f = e2e_fixture();
+    let (engine, rid, cfg, start_resp, repo) = (&f.engine, &f.rid, &f.cfg, &f.start, &f.repo);
+    let task_wt = f.deliver_task();
 
     assert_eq!(
         claim_node(
-            &engine,
-            &rid,
+            engine,
+            rid,
             "handoff",
             "handoff-1",
             Some("host-a:202:1"),
@@ -599,41 +626,18 @@ gates:
     let t1_branch = git_ok(&task_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
     git_ok(&run_wt, &["merge", "--ff-only", t1_branch.trim()]);
 
-    let h_claim = claim_node(
-        &engine,
-        &rid,
+    let h_claim = f.claim("handoff", "handoff-1", "host-a:202:1");
+    let drift_req = f.pass_req(
         "handoff",
         "handoff-1",
-        Some("host-a:202:1"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
-    let mut drift_req = pass_req(
-        &rid,
-        "handoff",
-        "handoff-1",
-        Some(h_claim.claim_revision),
-        false,
+        h_claim.claim_revision,
+        "should detect pre_verify drift",
     );
-    drift_req.summary = Some("should detect pre_verify drift".to_owned());
     assert_eq!(
-        submit_req(&engine, drift_req).unwrap_err().code,
+        submit_req(engine, drift_req).unwrap_err().code,
         ErrorCode::TaskCandidateMismatch
     );
-    assert_eq!(
-        reader_for(&cfg)
-            .load_run_graph(&start_resp.run.run_id)
-            .unwrap()
-            .unwrap()
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:pre_verify")
-            .unwrap()
-            .status,
-        NodeStatus::Stale
-    );
+    assert_eq!(f.node_status("root:pre_verify"), NodeStatus::Stale);
 
     engine
         .execute(StateCommand::Reopen(ReopenReq {
@@ -643,45 +647,15 @@ gates:
             reason: Some("reopen stale".to_owned()),
         }))
         .unwrap();
-    let pre2 = claim_node(
-        &engine,
-        &rid,
-        "pre_verify",
-        "worker-pre",
-        Some("host-a:999999:2"),
-        false,
-        false,
-        None,
-    )
-    .unwrap();
-    verify_node(
-        &engine,
-        &rid,
-        "pre_verify",
-        "worker-pre",
-        None,
-        Some(pre2.claim_revision),
-    )
-    .unwrap();
-    let mut pre2_pass = pass_req(
-        &rid,
-        "pre_verify",
-        "worker-pre",
-        Some(pre2.claim_revision),
-        false,
-    );
-    pre2_pass.summary = Some("re-verified".to_owned());
-    submit_req(&engine, pre2_pass).unwrap();
+    f.pass_pre_verify("worker-pre", "host-a:999999:2", "re-verified");
 
-    let mut h_pass = pass_req(
-        &rid,
+    let h_pass = f.pass_req(
         "handoff",
         "handoff-1",
-        Some(h_claim.claim_revision),
-        false,
+        h_claim.claim_revision,
+        "all tasks shipped",
     );
-    h_pass.summary = Some("all tasks shipped".to_owned());
-    let h_sub = submit_req(&engine, h_pass).unwrap();
+    let h_sub = submit_req(engine, h_pass).unwrap();
     assert_eq!(h_sub.run_status, RunStatus::Completed);
     assert_eq!(
         h_sub.archive_path.as_deref(),
@@ -708,14 +682,14 @@ gates:
     .contains("id: AC-020"));
 
     let pre_land_doc = acdd_spec::parse_spec("---\nid: AC-021\ntitle: Dependent Before Landing\nstatus: planned\ndepends_on: [\"AC-020:t1\"]\n---\n### task: t1\n```yaml\ntarget: consume AC-020\nscope: [src/]\n```\n").unwrap();
-    acdd_state::usecases::deps::verify_run_level_depends_on(&cfg, &reader_for(&cfg), &pre_land_doc)
+    acdd_state::usecases::deps::verify_run_level_depends_on(cfg, &reader_for(cfg), &pre_land_doc)
         .expect("closed_commit archive satisfies depends_on before landing");
     git_ok(repo, &["merge", "--ff-only", "refs/heads/run/AC-020"]);
     assert!(repo.join("docs/milestones/archive/AC-020-e2e.md").is_file());
     assert!(!repo.join("docs/milestones/AC-020-e2e.md").exists());
     match query_with(
-        &cfg,
-        &provider,
+        cfg,
+        &f.provider,
         StateQuery::List(ListReq {
             include_tombstones: true,
             ..ListReq::default()

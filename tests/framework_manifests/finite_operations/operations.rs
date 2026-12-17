@@ -225,23 +225,22 @@ pub(super) fn verify(
     check_cold(fixture.observe_cold(), "filesystem cold");
 }
 
-pub(super) fn for_each_fixture(
+pub(super) fn for_fixture(
     kind: OperationKind,
     name: &str,
-    mut scenario: impl FnMut(&OperationFixture, &str),
+    renamed: bool,
+    scenario: impl FnOnce(&OperationFixture, &str),
 ) {
     let workspace = FrameworkHarness::persisted(&[]);
-    for renamed in [false, true] {
-        for_fixture_variant_in(
-            &workspace,
-            operation_kind_name(kind),
-            name,
-            renamed,
-            |fixture| {
-                scenario(&fixture, &fixture.label);
-            },
-        );
-    }
+    for_fixture_variant_in(
+        &workspace,
+        operation_kind_name(kind),
+        name,
+        renamed,
+        |fixture| {
+            scenario(&fixture, &fixture.label);
+        },
+    );
 }
 
 pub(super) fn for_fixture_variant_in(
@@ -423,12 +422,14 @@ pub(super) fn rejected(
     for invalid in [unknown, boundary].into_iter().chain(additional_invalids) {
         fixture.install_manifest(&invalid);
         assert!(
-            acdd_index::pipeline::build_with_cache_dir(
-                fixture.workspace.root(),
-                &fixture.workspace.db(),
-                None,
-                &fixture.workspace.path(".acdd/extraction-cache"),
-            )
+            crate::languages::support::with_build_permit(|| {
+                acdd_index::pipeline::build_with_cache_dir(
+                    fixture.workspace.root(),
+                    &fixture.workspace.db(),
+                    None,
+                    &fixture.workspace.path(".acdd/extraction-cache"),
+                )
+            })
             .is_err(),
             "{phase}: unknown field or invalid boundary must fail closed"
         );
@@ -512,12 +513,14 @@ impl OperationFixture<'_> {
     }
 
     pub(super) fn build(&self) -> Value {
-        self.workspace.build()
+        crate::languages::support::with_build_permit(|| self.workspace.build())
     }
 
     pub(super) fn apply_manifest(&self, value: &Value) -> Value {
         self.install_manifest(value);
-        self.workspace.delta(&[(self.rewrite)(self.manifest)])
+        crate::languages::support::with_build_permit(|| {
+            self.workspace.delta(&[(self.rewrite)(self.manifest)])
+        })
     }
 
     pub(super) fn apply_source_edit(&self, path: &str, source: &str) -> Value {
@@ -525,9 +528,19 @@ impl OperationFixture<'_> {
     }
 
     pub(super) fn apply_physical_source_edit(&self, path: &str, source: &str) -> Value {
-        let path = (self.rewrite)(path);
-        self.workspace.write(&path, source);
-        self.workspace.delta(&[path])
+        self.apply_physical_source_edits(&[(path, source)])
+    }
+
+    pub(super) fn apply_physical_source_edits(&self, edits: &[(&str, &str)]) -> Value {
+        let paths: Vec<_> = edits
+            .iter()
+            .map(|(path, source)| {
+                let path = (self.rewrite)(path);
+                self.workspace.write(&path, source);
+                path
+            })
+            .collect();
+        crate::languages::support::with_build_permit(|| self.workspace.delta(&paths))
     }
 
     pub(super) fn append_noop_comment(&self, path: &str) -> Value {
@@ -549,13 +562,23 @@ impl OperationFixture<'_> {
                 path
             })
             .collect();
-        self.workspace.delta(&paths)
+        crate::languages::support::with_build_permit(|| self.workspace.delta(&paths))
     }
 
     pub(super) fn remove_input(&self, path: &str) -> Value {
         let path = (self.rewrite)(path);
         self.workspace.remove(&path);
-        self.workspace.delta(&[path])
+        crate::languages::support::with_build_permit(|| self.workspace.delta(&[path]))
+    }
+
+    pub(super) fn reset_before_build(&self, remove: &[&str], rewrite: &[(&str, &str)]) {
+        for path in remove {
+            self.workspace.remove((self.rewrite)(path));
+        }
+        for (path, source) in rewrite {
+            self.workspace
+                .write((self.rewrite)(path), &(self.rewrite)(source));
+        }
     }
 
     pub(super) fn read_source(&self, path: &str) -> String {

@@ -318,21 +318,12 @@ fn main() {
     let conn = ws.open();
     let opts = page(100, 0, None);
 
-    let default_disabled = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::DeadTails]),
-            rule_ids: Some(&["dead_tails.unused_public_api".to_owned()]),
-            minimum_severity: Some(LintSeverity::Error),
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let default_disabled = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::DeadTails])
+        .rule_ids(&["dead_tails.unused_public_api".to_owned()])
+        .min_severity(LintSeverity::Error)
+        .run()
+        .unwrap();
     assert!(
         default_disabled["items"].as_array().unwrap().is_empty(),
         "dead_tails.unused_public_api must be opt-in (false by default): {default_disabled:?}"
@@ -343,21 +334,13 @@ fn main() {
         "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
     )])
     .unwrap();
-    let res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::DeadTails]),
-            rule_ids: Some(&["dead_tails.unused_public_api".to_owned()]),
-            minimum_severity: Some(LintSeverity::Error),
-            architecture: Some(&opt_in_arch),
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::DeadTails])
+        .rule_ids(&["dead_tails.unused_public_api".to_owned()])
+        .min_severity(LintSeverity::Error)
+        .arch(&opt_in_arch)
+        .run()
+        .unwrap();
     let items = res["items"].as_array().unwrap();
 
     let expect_flagged = [
@@ -457,21 +440,12 @@ fn main() {
         "dead_tails.unused_public_api must emit error severity: {items:?}"
     );
 
-    let warn_res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::DeadTails]),
-            rule_ids: None,
-            minimum_severity: Some(LintSeverity::Warn),
-            architecture: Some(&opt_in_arch),
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let warn_res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::DeadTails])
+        .min_severity(LintSeverity::Warn)
+        .arch(&opt_in_arch)
+        .run()
+        .unwrap();
     let warn_items = warn_res["items"].as_array().unwrap();
     assert!(
         !warn_items
@@ -716,21 +690,11 @@ pub fn maybe_call(flag: bool) {
     ws.build();
     let conn = ws.open();
     let opts = page(100, 0, None);
-    let res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: Some(LintSeverity::Error),
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::Arch])
+        .min_severity(LintSeverity::Error)
+        .run()
+        .unwrap();
     let items = res["items"].as_array().unwrap();
 
     for rule_id in [
@@ -1069,27 +1033,17 @@ doc_type: architecture
     ws.build();
     let conn = ws.open();
     let opts = page(100, 0, None);
-    let res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[
-                LintCategory::Docs,
-                LintCategory::Syntax,
-                LintCategory::Duplicates,
-                LintCategory::DeadTails,
-                LintCategory::Cycles,
-            ]),
-            rule_ids: None,
-            minimum_severity: Some(LintSeverity::Warn),
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[
+            LintCategory::Docs,
+            LintCategory::Syntax,
+            LintCategory::Duplicates,
+            LintCategory::DeadTails,
+            LintCategory::Cycles,
+        ])
+        .min_severity(LintSeverity::Warn)
+        .run()
+        .unwrap();
     let items = res["items"].as_array().unwrap();
 
     assert!(

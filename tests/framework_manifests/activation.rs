@@ -587,3 +587,30 @@ operation = { kind = \"attribute_registration\", modules = [\"sig\"], attributes
         );
     }
 }
+
+#[test]
+fn bundled_framework_manifest_inventory_matches_source_directory() {
+    use sha2::{Digest, Sha256};
+
+    let out = acdd_core::fs::ScopedTempDir::create("acdd-bundled-manifests").unwrap();
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/acdd-index/src/languages/manifests");
+    let mut hasher = Sha256::new();
+    hasher.update(b"acdd-standard-framework-manifests-v1\0");
+    let paths = build_manifests::generate_framework_manifests_to(&directory, out.path());
+    assert!(!paths.is_empty(), "bundled framework manifests discovered");
+    for path in paths {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let extension = path.extension().unwrap().to_str().unwrap();
+        let source = std::fs::read_to_string(&path).unwrap();
+        for part in [name, extension, source.as_str()] {
+            hasher.update((part.len() as u64).to_be_bytes());
+            hasher.update(part.as_bytes());
+        }
+    }
+    assert_eq!(
+        hex::encode(hasher.finalize()),
+        acdd_index::languages::dependency_registry::DependencyRegistry::standard_manifests_digest_static(),
+        "every bundled manifest source file is embedded in the registry inventory"
+    );
+}

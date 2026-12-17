@@ -12,6 +12,7 @@ use acdd_index::db::{
         SearchScope,
     },
 };
+use serde_json::json;
 
 fn page_at(limit: usize, offset: usize, generation: Option<&str>) -> QueryOptions {
     QueryOptions::resolve(
@@ -25,111 +26,117 @@ fn page_at(limit: usize, offset: usize, generation: Option<&str>) -> QueryOption
 }
 
 fn seeded_workspace() -> crate::common::Workspace {
-    let ws = crate::common::Workspace::with_files(&[
-        ("acdd.yaml", "sensitive:\n  - secrets.env\n"),
-        (
-            ".acdd/lint/architecture.yaml",
-            concat!(
-                "zones:\n",
-                "  core_zone:\n",
-                "    - \"src/core/**\"\n",
-                "  py_zone:\n",
-                "    - \"src/core/**/*.py\"\n",
-                "rules:\n",
-                "  - id: ARCH-CORE-NO-IO\n",
-                "    severity: error\n",
-                "    kind: forbid_dependency\n",
-                "    from:\n",
-                "      zones: [core_zone]\n",
-                "      languages: [\"rust\"]\n",
-                "      exclude_paths: [\"src/core/excluded.rs\"]\n",
-                "    to:\n",
-                "      paths: [\"src/io/**\"]\n",
-                "    message: \"Core must not import IO\"\n",
-                "    invariant: INV-CORE-PURE\n",
-                "  - id: ARCH-PY-PURE\n",
-                "    severity: warn\n",
-                "    kind: forbid_dependency\n",
-                "    from:\n",
-                "      zones: [py_zone]\n",
-                "    to:\n",
-                "      paths: [\"src/io/**\"]\n",
-                "    message: \"Python core helpers remain pure\"\n",
-            ),
-        ),
-        (
-            "src/core/lib.rs",
-            concat!(
-                "pub fn core_outer() -> u32 {\n",
-                "    fn inner() -> u32 {\n",
-                "        42\n",
-                "    }\n",
-                "    inner()\n",
-                "}\n",
-                "pub fn core_unused() -> u32 { 7 }\n",
-                "#[cfg(test)]\n",
-                "mod tests {\n",
-                "    use super::core_outer;\n",
-                "    #[test]\n",
-                "    fn test_alpha() { let _ = core_outer(); }\n",
-                "    #[test]\n",
-                "    fn test_beta() { let _ = core_outer(); }\n",
-                "}\n",
-            ),
-        ),
-        (
-            "src/core/excluded.rs",
-            "pub fn excluded_fn() -> u32 { 1 }\n",
-        ),
-        ("src/core/sub/helper.py", "def py_helper():\n    return 1\n"),
-        (
-            "Cargo.toml",
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        ),
-        ("src/lib.rs", "pub mod core;\n"),
-        ("src/core/mod.rs", "pub mod lib;\n"),
-        (
-            "tests/ext_core.rs",
-            concat!(
-                "use demo::core::lib::core_outer;\n",
-                "fn relay_cycle() -> u32 { relay_helper() }\n",
-                "fn relay_helper() -> u32 { if false { relay_cycle() } else { core_outer() } }\n",
-                "#[test]\n",
-                "fn test_transitive_ext() { let _ = relay_helper(); }\n",
-            ),
-        ),
-        (
-            "docs/arch.md",
-            concat!(
-                "# Core Architecture\n\n",
-                "## Invariants\n\n",
-                "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
-                "- INV-CORE-EXTRA: Core extra rule through [`core_unused`](../src/core/lib.rs#L7).\n",
-            ),
-        ),
-        (
-            "docs/arch_dup1.md",
-            "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
-        ),
-        (
-            "docs/arch_dup2.md",
-            "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
-        ),
-        (
-            "docs/arch_dup3.md",
-            "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
-        ),
-        (
-            "docs/arch_dup4.md",
-            "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
-        ),
-        (
-            "docs/arch_zebra.md",
-            "- INV-ZEBRA: Late invariant through [`core_outer`](../src/core/lib.rs#L1).\n",
-        ),
-    ]);
-    ws.build();
-    ws
+    static SNAPSHOT: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+        std::sync::OnceLock::new();
+    let snapshot = SNAPSHOT.get_or_init(|| {
+        crate::harness::WorkspaceSnapshot::capture_indexed(
+            &[
+                ("acdd.yaml", "sensitive:\n  - secrets.env\n"),
+                (
+                    ".acdd/lint/architecture.yaml",
+                    concat!(
+                        "zones:\n",
+                        "  core_zone:\n",
+                        "    - \"src/core/**\"\n",
+                        "  py_zone:\n",
+                        "    - \"src/core/**/*.py\"\n",
+                        "rules:\n",
+                        "  - id: ARCH-CORE-NO-IO\n",
+                        "    severity: error\n",
+                        "    kind: forbid_dependency\n",
+                        "    from:\n",
+                        "      zones: [core_zone]\n",
+                        "      languages: [\"rust\"]\n",
+                        "      exclude_paths: [\"src/core/excluded.rs\"]\n",
+                        "    to:\n",
+                        "      paths: [\"src/io/**\"]\n",
+                        "    message: \"Core must not import IO\"\n",
+                        "    invariant: INV-CORE-PURE\n",
+                        "  - id: ARCH-PY-PURE\n",
+                        "    severity: warn\n",
+                        "    kind: forbid_dependency\n",
+                        "    from:\n",
+                        "      zones: [py_zone]\n",
+                        "    to:\n",
+                        "      paths: [\"src/io/**\"]\n",
+                        "    message: \"Python core helpers remain pure\"\n",
+                    ),
+                ),
+                (
+                    "src/core/lib.rs",
+                    concat!(
+                        "pub fn core_outer() -> u32 {\n",
+                        "    fn inner() -> u32 {\n",
+                        "        42\n",
+                        "    }\n",
+                        "    inner()\n",
+                        "}\n",
+                        "pub fn core_unused() -> u32 { 7 }\n",
+                        "#[cfg(test)]\n",
+                        "mod tests {\n",
+                        "    use super::core_outer;\n",
+                        "    #[test]\n",
+                        "    fn test_alpha() { let _ = core_outer(); }\n",
+                        "    #[test]\n",
+                        "    fn test_beta() { let _ = core_outer(); }\n",
+                        "}\n",
+                    ),
+                ),
+                (
+                    "src/core/excluded.rs",
+                    "pub fn excluded_fn() -> u32 { 1 }\n",
+                ),
+                ("src/core/sub/helper.py", "def py_helper():\n    return 1\n"),
+                (
+                    "Cargo.toml",
+                    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+                ),
+                ("src/lib.rs", "pub mod core;\n"),
+                ("src/core/mod.rs", "pub mod lib;\n"),
+                (
+                    "tests/ext_core.rs",
+                    concat!(
+                        "use demo::core::lib::core_outer;\n",
+                        "fn relay_cycle() -> u32 { relay_helper() }\n",
+                        "fn relay_helper() -> u32 { if false { relay_cycle() } else { core_outer() } }\n",
+                        "#[test]\n",
+                        "fn test_transitive_ext() { let _ = relay_helper(); }\n",
+                    ),
+                ),
+                (
+                    "docs/arch.md",
+                    concat!(
+                        "# Core Architecture\n\n",
+                        "## Invariants\n\n",
+                        "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
+                        "- INV-CORE-EXTRA: Core extra rule through [`core_unused`](../src/core/lib.rs#L7).\n",
+                    ),
+                ),
+                (
+                    "docs/arch_dup1.md",
+                    "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
+                ),
+                (
+                    "docs/arch_dup2.md",
+                    "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
+                ),
+                (
+                    "docs/arch_dup3.md",
+                    "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
+                ),
+                (
+                    "docs/arch_dup4.md",
+                    "- INV-CORE-PURE: Core remains pure through [`core_outer`](../src/core/lib.rs#L1).\n",
+                ),
+                (
+                    "docs/arch_zebra.md",
+                    "- INV-ZEBRA: Late invariant through [`core_outer`](../src/core/lib.rs#L1).\n",
+                ),
+            ],
+            false,
+        )
+    });
+    snapshot.materialize()
 }
 
 fn count_executed_stmts<F, T>(conn: &rusqlite::Connection, f: F) -> (usize, T)
@@ -651,8 +658,9 @@ fn batched_inbound_callers_and_federated_search_buckets() {
         .is_empty());
 }
 
-#[test]
-fn live_mcp_mode_aware_read_and_search_contract() {
+const LIVE_RULE_COUNT: usize = 20;
+
+fn live_long_file() -> String {
     let mut long_file = String::from("pub trait Greeter { fn greet(&self); }\n");
     long_file.push_str("pub struct Alpha;\nimpl Greeter for Alpha { fn greet(&self) {} }\n");
     long_file.push_str("pub fn prod_target() -> usize { 42 }\n");
@@ -661,39 +669,58 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         long_file.push_str(&format!("// padding line {i}\n"));
     }
     long_file.push_str("#[cfg(test)]\nmod inline_tests {\n    #[test]\n    fn test_target() { let _ = super::prod_target(); }\n}\n");
+    long_file
+}
 
+fn live_long_rules_yaml() -> String {
     let mut long_rules_yaml = String::from("zones:\n  shield_zone:\n    - \"src/a.rs\"\nrules:\n");
-    for i in 1..=20 {
+    for i in 1..=LIVE_RULE_COUNT {
         long_rules_yaml.push_str(&format!(
             "  - id: ARCH-SHIELD-BOUNDARY-RULE-{i:02}\n    severity: warn\n    kind: forbid_dependency\n    from:\n      zones: [shield_zone]\n    to:\n      paths: [\"src/io/**\"]\n    message: \"Shield boundary {i:02}\"\n"
         ));
     }
+    long_rules_yaml
+}
 
-    let (ws, harness) = crate::harness::McpTestHarness::with_files(&[
-        ("acdd.yaml", "roots: [.]\nlint_dirs: [.acdd/lint]\n"),
-        (".acdd/lint/zones.yaml", &long_rules_yaml),
-        (
-            "Cargo.toml",
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
-        ),
-        (
-            "docs/rules.md",
-            "# Architecture Rules\n\n## Core Invariant\n\n- INV-CORE-PURE: Core stays deterministic and pure. See `src.a.prod_target`.\n",
-        ),
-        ("src/a.rs", &long_file),
-        ("src/b.rs", "pub fn beta_target() -> usize { 7 }\n"),
-        ("src/c.rs", "pub fn gamma_target() -> usize { 8 }\n"),
-        ("src/d.rs", "pub fn delta_target() -> usize { 9 }\n"),
-        ("src/other.rs", "pub fn prod_target() -> usize { 99 }\n"),
-        ("extra/sub.rs", "pub fn extra_target() -> usize { 11 }\n"),
-    ]);
-    let mut mcp = harness.unwrap();
+/// Per-test MCP harness over a process-wide indexed snapshot of the live read/search fixture.
+fn live_mcp() -> crate::harness::SharedReadonlyMcpHarness {
+    static SLOT: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+        std::sync::OnceLock::new();
+    let long_file = live_long_file();
+    let long_rules_yaml = live_long_rules_yaml();
+    crate::harness::SharedReadonlyMcpHarness::shared(
+        &SLOT,
+        &[
+            ("acdd.yaml", "roots: [.]\nlint_dirs: [.acdd/lint]\n"),
+            (".acdd/lint/zones.yaml", &long_rules_yaml),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "docs/rules.md",
+                "# Architecture Rules\n\n## Core Invariant\n\n- INV-CORE-PURE: Core stays deterministic and pure. See `src.a.prod_target`.\n",
+            ),
+            ("src/a.rs", &long_file),
+            ("src/b.rs", "pub fn beta_target() -> usize { 7 }\n"),
+            ("src/c.rs", "pub fn gamma_target() -> usize { 8 }\n"),
+            ("src/d.rs", "pub fn delta_target() -> usize { 9 }\n"),
+            ("src/other.rs", "pub fn prod_target() -> usize { 99 }\n"),
+            ("extra/sub.rs", "pub fn extra_target() -> usize { 11 }\n"),
+        ],
+        false,
+    )
+}
 
+#[test]
+fn live_lines_read_pages_dedups_and_invalidates_on_tail_mutation() {
+    let mut mcp = live_mcp();
+    let root = mcp.workspace().root().to_path_buf();
     // F1: default Lines paging -> repeat dedup -> adjacent start_line=101 emits slice_tip
     let first = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "mode": "lines", "format": "json" }),
+            json!({ "path": "src/a.rs", "mode": "lines", "format": "json" }),
         )
         .unwrap();
     assert_eq!(first["next_start_line"], 101);
@@ -702,7 +729,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let repeat = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "mode": "lines", "format": "json" }),
+            json!({ "path": "src/a.rs", "mode": "lines", "format": "json" }),
         )
         .unwrap();
     assert_eq!(repeat["dedup_unchanged"], true);
@@ -710,7 +737,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let adj = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "mode": "lines", "start_line": 101, "format": "json" }),
+            json!({ "path": "src/a.rs", "mode": "lines", "start_line": 101, "format": "json" }),
         )
         .unwrap();
     assert!(
@@ -722,14 +749,14 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let lit = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "mode": "search", "pattern": "prod_target", "regex": false, "format": "json" }),
+            json!({ "path": "src/a.rs", "mode": "search", "pattern": "prod_target", "regex": false, "format": "json" }),
         )
         .unwrap();
     assert!(lit.get("dedup_unchanged").is_none());
     let rx = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "mode": "search", "pattern": "prod_target", "regex": true, "format": "json" }),
+            json!({ "path": "src/a.rs", "mode": "search", "pattern": "prod_target", "regex": true, "format": "json" }),
         )
         .unwrap();
     assert!(
@@ -737,7 +764,32 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         "regex=true must not collapse against regex=false: {rx}"
     );
 
+    // F1: mutation outside visible slice invalidates full-file digest
+    let mut mutated = live_long_file();
+    mutated.push_str("// tail mutation outside lines 1..100\n");
+    std::fs::write(root.join("src/a.rs"), &mutated).unwrap();
+    let after_mut = mcp
+        .payload(
+            "acdd_read",
+            json!({ "path": "src/a.rs", "mode": "lines", "format": "json" }),
+        )
+        .unwrap();
+    assert!(
+        after_mut.get("dedup_unchanged").is_none(),
+        "tail mutation must invalidate full-file digest: {after_mut}"
+    );
+}
+
+#[test]
+fn live_search_annotates_prod_and_test_hits_and_snippet_shield_is_bounded() {
+    let mut mcp = live_mcp();
     // F2: live single-file + glob search annotations with [prod] and [test], plus Snippet trait siblings
+    let lit = mcp
+        .payload(
+            "acdd_read",
+            json!({ "path": "src/a.rs", "mode": "search", "pattern": "prod_target", "regex": false, "format": "json" }),
+        )
+        .unwrap();
     let content = lit["content"].as_str().unwrap_or("");
     assert!(content.contains("[prod] prod_target"), "got: {content}");
     assert!(content.contains("[test] test_target"), "got: {content}");
@@ -745,7 +797,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let glob = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/*.rs", "mode": "search", "pattern": "target", "format": "json" }),
+            json!({ "path": "src/*.rs", "mode": "search", "pattern": "target", "format": "json" }),
         )
         .unwrap();
     let glob_content = glob["content"].as_str().unwrap_or("");
@@ -762,7 +814,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let snip = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "selector": "Greeter", "mode": "snippet", "format": "json" }),
+            json!({ "path": "src/a.rs", "selector": "Greeter", "mode": "snippet", "format": "json" }),
         )
         .unwrap();
     let shield = snip["pre_edit_shield"].as_str().unwrap_or("");
@@ -773,7 +825,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let prod_snip = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "selector": "prod_target", "mode": "snippet", "format": "json" }),
+            json!({ "path": "src/a.rs", "selector": "prod_target", "mode": "snippet", "format": "json" }),
         )
         .unwrap();
     let prod_shield = prod_snip["pre_edit_shield"].as_str().unwrap_or("");
@@ -782,22 +834,15 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         "raised PRE_EDIT_SHIELD_MAX_BYTES (512 B) must preserve >250 B shield without exceeding 512 B: len={}, shield={prod_shield:?}",
         prod_shield.len()
     );
+}
 
-    // F1: mutation outside visible slice invalidates full-file digest
-    let mut mutated = long_file.clone();
-    mutated.push_str("// tail mutation outside lines 1..100\n");
-    std::fs::write(ws.root().join("src/a.rs"), &mutated).unwrap();
-    let after_mut = mcp
-        .payload(
-            "acdd_read",
-            serde_json::json!({ "path": "src/a.rs", "mode": "lines", "format": "json" }),
-        )
-        .unwrap();
-    assert!(
-        after_mut.get("dedup_unchanged").is_none(),
-        "tail mutation must invalidate full-file digest: {after_mut}"
-    );
+#[test]
+fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
+    use acdd_core::contracts::model::ReadMode;
+    use acdd_index::reader::{acdd_read_tool, ReadRequest};
 
+    let mcp = live_mcp();
+    let ws = mcp.workspace();
     // F3: multi-path batch Search + include_hints through acdd_read_tool
     let adapter = acdd_index::scanner::Adapter::default();
     let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
@@ -810,72 +855,45 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         0,
     )
     .unwrap();
-    let single_req = acdd_index::reader::ReadRequest {
-        paths: Some(vec!["src/a.rs".into()]),
-        mode: acdd_core::contracts::model::ReadMode::Search,
+    let run = |req: ReadRequest| {
+        codemap.count_executed_statements(|| {
+            acdd_read_tool(
+                ws.root(),
+                &adapter,
+                &req,
+                &page,
+                &source,
+                Some(&codemap),
+                None,
+            )
+            .unwrap()
+        })
+    };
+    let search_req = |paths: &[&str]| ReadRequest {
+        paths: Some(paths.iter().map(|p| (*p).into()).collect()),
+        mode: ReadMode::Search,
         pattern: Some("target".into()),
         include_hints: true,
         ..Default::default()
     };
-    let (single_stmts, _) = codemap.count_executed_statements(|| {
-        acdd_index::reader::acdd_read_tool(
-            ws.root(),
-            &adapter,
-            &single_req,
-            &page,
-            &source,
-            Some(&codemap),
-            None,
-        )
-        .unwrap()
-    });
-    let req = acdd_index::reader::ReadRequest {
-        paths: Some(vec![
-            "src/a.rs".into(),
-            "src/b.rs".into(),
-            "src/c.rs".into(),
-            "src/d.rs".into(),
-        ]),
-        mode: acdd_core::contracts::model::ReadMode::Search,
-        pattern: Some("target".into()),
-        include_hints: true,
-        ..Default::default()
-    };
-    let (batch_stmts, batch) = codemap.count_executed_statements(|| {
-        acdd_index::reader::acdd_read_tool(
-            ws.root(),
-            &adapter,
-            &req,
-            &page,
-            &source,
-            Some(&codemap),
-            None,
-        )
-        .unwrap()
-    });
+    let snippet_req =
+        |selector: &str, path: Option<&str>, paths: Option<Vec<String>>| ReadRequest {
+            selector: Some(selector.into()),
+            path: path.map(Into::into),
+            paths,
+            mode: ReadMode::Snippet,
+            include_hints: true,
+            ..Default::default()
+        };
+    let (single_stmts, _) = run(search_req(&["src/a.rs"]));
+    let (batch_stmts, batch) = run(search_req(&[
+        "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs",
+    ]));
     assert_eq!(
         batch_stmts, single_stmts,
         "4-path Search+hints batch must execute identical O(1) SQL statements as 1-path ({batch_stmts} vs {single_stmts})"
     );
-    let glob_batch_req = acdd_index::reader::ReadRequest {
-        paths: Some(vec!["src/*.rs".into(), "extra".into()]),
-        mode: acdd_core::contracts::model::ReadMode::Search,
-        pattern: Some("target".into()),
-        include_hints: true,
-        ..Default::default()
-    };
-    let (glob_stmts, glob_batch) = codemap.count_executed_statements(|| {
-        acdd_index::reader::acdd_read_tool(
-            ws.root(),
-            &adapter,
-            &glob_batch_req,
-            &page,
-            &source,
-            Some(&codemap),
-            None,
-        )
-        .unwrap()
-    });
+    let (glob_stmts, glob_batch) = run(search_req(&["src/*.rs", "extra"]));
     assert!(
         glob_stmts <= single_stmts,
         "multi-scope glob+dir Search batch must preload once with zero per-entry SQL ({glob_stmts} vs {single_stmts})"
@@ -886,27 +904,9 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         "multi-scope Search batch must include both src/*.rs annotated and extra/ unannotated hits: {glob_batch}"
     );
     // Path-discriminated Snippet resolves owning file once at request boundary, emits selected-symbol doc hit, and avoids same-file doc bleed
-    let sym_snip_req = acdd_index::reader::ReadRequest {
-        selector: Some("prod_target".into()),
-        path: Some("src/a.rs".into()),
-        mode: acdd_core::contracts::model::ReadMode::Snippet,
-        include_hints: true,
-        ..Default::default()
-    };
-    let (snip_stmts, sym_snip) = codemap.count_executed_statements(|| {
-        acdd_index::reader::acdd_read_tool(
-            ws.root(),
-            &adapter,
-            &sym_snip_req,
-            &page,
-            &source,
-            Some(&codemap),
-            None,
-        )
-        .unwrap()
-    });
-    assert_eq!(sym_snip["node"]["name"], serde_json::json!("prod_target"));
-    assert_eq!(sym_snip["node"]["path"], serde_json::json!("src/a.rs"));
+    let (snip_stmts, sym_snip) = run(snippet_req("prod_target", Some("src/a.rs"), None));
+    assert_eq!(sym_snip["node"]["name"], json!("prod_target"));
+    assert_eq!(sym_snip["node"]["path"], json!("src/a.rs"));
     assert!(
         sym_snip["Hints"].to_string().contains("docs/rules.md"),
         "selected-symbol Snippet must include confirmed doc hint: {sym_snip}"
@@ -915,29 +915,8 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         snip_stmts <= 25,
         "path-discriminated Snippet+hints must stay bounded ({snip_stmts} stmts)"
     );
-    let same_file_miss_req = acdd_index::reader::ReadRequest {
-        selector: Some("unannotated_in_a".into()),
-        path: Some("src/a.rs".into()),
-        mode: acdd_core::contracts::model::ReadMode::Snippet,
-        include_hints: true,
-        ..Default::default()
-    };
-    let (miss_stmts, same_file_miss) = codemap.count_executed_statements(|| {
-        acdd_index::reader::acdd_read_tool(
-            ws.root(),
-            &adapter,
-            &same_file_miss_req,
-            &page,
-            &source,
-            Some(&codemap),
-            None,
-        )
-        .unwrap()
-    });
-    assert_eq!(
-        same_file_miss["node"]["name"],
-        serde_json::json!("unannotated_in_a")
-    );
+    let (miss_stmts, same_file_miss) = run(snippet_req("unannotated_in_a", Some("src/a.rs"), None));
+    assert_eq!(same_file_miss["node"]["name"], json!("unannotated_in_a"));
     assert!(
         !same_file_miss["Hints"]
             .to_string()
@@ -948,25 +927,11 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         miss_stmts <= 25,
         "same-file Snippet+hints must stay bounded ({miss_stmts} stmts)"
     );
-    let batch_snip_req = acdd_index::reader::ReadRequest {
-        paths: Some(vec!["src/a.rs".into(), "src/other.rs".into()]),
-        selector: Some("prod_target".into()),
-        mode: acdd_core::contracts::model::ReadMode::Snippet,
-        include_hints: true,
-        ..Default::default()
-    };
-    let (batch_snip_stmts, batch_snip) = codemap.count_executed_statements(|| {
-        acdd_index::reader::acdd_read_tool(
-            ws.root(),
-            &adapter,
-            &batch_snip_req,
-            &page,
-            &source,
-            Some(&codemap),
-            None,
-        )
-        .unwrap()
-    });
+    let (batch_snip_stmts, batch_snip) = run(snippet_req(
+        "prod_target",
+        None,
+        Some(vec!["src/a.rs".into(), "src/other.rs".into()]),
+    ));
     assert_eq!(batch_snip["batch"].as_array().map(Vec::len), Some(2));
     assert!(
         batch_snip_stmts <= snip_stmts * 2,
@@ -975,13 +940,16 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let batch_md = batch["content"].as_str().unwrap_or("");
     assert!(batch_md.contains("[prod] prod_target"), "got: {batch_md}");
     assert!(batch_md.contains("[prod] delta_target"), "got: {batch_md}");
-    drop(codemap);
+}
 
+#[test]
+fn live_search_config_rules_and_all_scopes_render_file_uris() {
+    let mut mcp = live_mcp();
     // F5: live acdd_search Config/Rules/All Markdown with file_uris=true and excerpts
     let cfg_md = mcp
         .text(
             "acdd_search",
-            serde_json::json!({ "pattern": "Cargo.toml", "scope": "config", "file_uris": true }),
+            json!({ "pattern": "Cargo.toml", "scope": "config", "file_uris": true }),
         )
         .unwrap();
     assert!(
@@ -992,7 +960,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let rules_md = mcp
         .text(
             "acdd_search",
-            serde_json::json!({ "pattern": "INV-CORE-PURE", "scope": "rules", "file_uris": true }),
+            json!({ "pattern": "INV-CORE-PURE", "scope": "rules", "file_uris": true }),
         )
         .unwrap();
     assert!(
@@ -1003,14 +971,19 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let all_md = mcp
         .text(
             "acdd_search",
-            serde_json::json!({ "pattern": "Core", "scope": "all", "include_excerpt": true, "limit": 1, "file_uris": true }),
+            json!({ "pattern": "Core", "scope": "all", "include_excerpt": true, "limit": 1, "file_uris": true }),
         )
         .unwrap();
     assert!(all_md.contains("### Docs"), "got: {all_md}");
     assert!(all_md.contains("file://"), "got: {all_md}");
+}
 
+#[test]
+fn live_batch_reads_dedup_collapse_and_refresh_on_mutation() {
+    let mut mcp = live_mcp();
+    let root = mcp.workspace().root().to_path_buf();
     // F1: live MCP batch dedup (repeat collapses aggregate + strips _file_digest; mutation refreshes)
-    let batch_req = serde_json::json!({
+    let batch_req = json!({
         "paths": ["src/b.rs", "src/c.rs"],
         "mode": "lines",
         "start_line": 1,
@@ -1028,7 +1001,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         "batch must strip _file_digest: {batch1}"
     );
     let batch2 = mcp.payload("acdd_read", batch_req.clone()).unwrap();
-    assert_eq!(batch2["dedup_unchanged"], serde_json::json!(true));
+    assert_eq!(batch2["dedup_unchanged"], json!(true));
     assert!(
         batch2["content"]
             .as_str()
@@ -1037,7 +1010,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         "expected collapsed aggregate content: {batch2}"
     );
     std::fs::write(
-        ws.root().join("src/b.rs"),
+        root.join("src/b.rs"),
         "pub fn delta_target() -> i64 { 99 }\n",
     )
     .unwrap();
@@ -1050,25 +1023,29 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         batch3["content"].as_str().unwrap_or("").contains("99"),
         "expected refreshed b.rs content: {batch3}"
     );
+}
 
+#[test]
+fn live_partial_raw_batch_and_glob_search_bypass_dedup_after_edits() {
+    let mut mcp = live_mcp();
+    let root = mcp.workspace().root().to_path_buf();
+    let write_b = |value: u32| {
+        std::fs::write(
+            root.join("src/b.rs"),
+            format!("// header\n\n---\n\npub fn delta_target() -> i64 {{ {value} }}\n"),
+        )
+        .unwrap();
+    };
     // F1a: partial Raw batch with '---' inside file content preserves changed file without delimiter corruption
-    std::fs::write(
-        ws.root().join("src/b.rs"),
-        "// header\n\n---\n\npub fn delta_target() -> i64 { 101 }\n",
-    )
-    .unwrap();
-    let raw_req = serde_json::json!({
+    write_b(101);
+    let raw_req = json!({
         "paths": ["src/b.rs", "src/c.rs"],
         "mode": "raw",
         "format": "json"
     });
     let raw1 = mcp.payload("acdd_read", raw_req.clone()).unwrap();
     assert!(raw1["content"].as_str().unwrap_or("").contains("101"));
-    std::fs::write(
-        ws.root().join("src/b.rs"),
-        "// header\n\n---\n\npub fn delta_target() -> i64 { 202 }\n",
-    )
-    .unwrap();
+    write_b(202);
     let raw2 = mcp.payload("acdd_read", raw_req).unwrap();
     assert!(
         raw2.get("dedup_unchanged").is_none()
@@ -1077,7 +1054,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     );
 
     // F1a: glob Search (no _file_digest) bypasses dedup and reflects intervening edits
-    let glob_req = serde_json::json!({
+    let glob_req = json!({
         "path": "src/*.rs",
         "mode": "search",
         "pattern": "delta_target",
@@ -1085,11 +1062,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     });
     let g1 = mcp.payload("acdd_read", glob_req.clone()).unwrap();
     assert!(g1["content"].as_str().unwrap_or("").contains("202"));
-    std::fs::write(
-        ws.root().join("src/b.rs"),
-        "// header\n\n---\n\npub fn delta_target() -> i64 { 303 }\n",
-    )
-    .unwrap();
+    write_b(303);
     let g2 = mcp.payload("acdd_read", glob_req).unwrap();
     assert!(
         g1.get("dedup_unchanged").is_none()
@@ -1097,7 +1070,12 @@ fn live_mcp_mode_aware_read_and_search_contract() {
             && g2["content"].as_str().unwrap_or("").contains("303"),
         "glob Search without _file_digest must bypass dedup and return edited match: {g2}"
     );
+}
 
+#[test]
+fn live_delta_read_under_local_lock_diffs_against_active_task_baseline() {
+    let mut mcp = live_mcp();
+    let root = mcp.workspace().root().to_path_buf();
     // F4: deterministic linked-worktree live MCP ReadMode::Delta under exclusive local .lock contention
     let run_git = |dir: &std::path::Path, args: &[&str]| -> String {
         let out = std::process::Command::new("git")
@@ -1116,33 +1094,29 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         );
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
+    std::fs::write(root.join("src/a.rs"), "pub fn prod_target() -> i64 { 1 }\n").unwrap();
     std::fs::write(
-        ws.root().join("src/a.rs"),
-        "pub fn prod_target() -> i64 { 1 }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        ws.root().join("src/caller.rs"),
+        root.join("src/caller.rs"),
         "pub fn invoke_prod() -> i64 { crate::a::prod_target() }\n",
     )
     .unwrap();
-    ws.build();
-    std::fs::create_dir_all(ws.root().join(".acdd/workflows")).unwrap();
+    crate::harness::build_workspace(mcp.workspace());
+    std::fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
     std::fs::write(
-        ws.root().join(".acdd/workflows/default.yaml"),
+        root.join(".acdd/workflows/default.yaml"),
         "version: 2\ninherit: base\ngates:\n  - id: build\n    proof: none\n",
     )
     .unwrap();
-    run_git(ws.root(), &["init", "-q"]);
-    run_git(ws.root(), &["config", "commit.gpgsign", "false"]);
-    run_git(ws.root(), &["add", "-A"]);
-    run_git(ws.root(), &["commit", "-q", "-m", "baseline"]);
-    let baseline_sha = run_git(ws.root(), &["rev-parse", "HEAD"]);
+    run_git(&root, &["init", "-q"]);
+    run_git(&root, &["config", "commit.gpgsign", "false"]);
+    run_git(&root, &["add", "-A"]);
+    run_git(&root, &["commit", "-q", "-m", "baseline"]);
+    let baseline_sha = run_git(&root, &["rev-parse", "HEAD"]);
     // Seed a real active task with a managed linked worktree and claim goal.build at baseline_sha
     let start_resp = mcp
         .payload(
             "acdd_state",
-            serde_json::json!({
+            json!({
                 "action": "start",
                 "goal": "delta-proof",
                 "worktree": true
@@ -1168,7 +1142,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         .to_owned();
     mcp.payload(
         "acdd_claim",
-        serde_json::json!({
+        json!({
             "run": run_id,
             "node": ready_node,
             "worker_id": "test-worker"
@@ -1177,10 +1151,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     .unwrap();
     // Seed a readable local snapshot in the linked worktree before acquiring its exclusive .lock
     let _ = mcp
-        .payload(
-            "code_map_overview",
-            serde_json::json!({ "worktree": wt_name }),
-        )
+        .payload("code_map_overview", json!({ "worktree": wt_name }))
         .unwrap();
     assert!(
         wt_dir.join(".acdd/code-map.sqlite").exists(),
@@ -1210,7 +1181,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let delta_under_lock = mcp
         .payload(
             "acdd_read",
-            serde_json::json!({
+            json!({
                 "path": "src/a.rs",
                 "mode": "delta",
                 "worktree": wt_name,
@@ -1250,6 +1221,6 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     );
     assert!(!wt_dir.join(".acdd/code-map.sqlite-wal").exists());
     assert!(!wt_dir.join(".acdd/code-map.sqlite-shm").exists());
-    assert!(!ws.root().join(".acdd/code-map.sqlite-wal").exists());
-    assert!(!ws.root().join(".acdd/code-map.sqlite-shm").exists());
+    assert!(!root.join(".acdd/code-map.sqlite-wal").exists());
+    assert!(!root.join(".acdd/code-map.sqlite-shm").exists());
 }

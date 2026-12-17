@@ -112,21 +112,24 @@ fn runtime_stub_and_child_precedence() {
             false,
         ),
     ];
-    let w = fixture_workspace(&[]);
+    let mut mem_files: Vec<(String, String)> = Vec::new();
     for (index, (_, files, source, ..)) in cases.iter().enumerate() {
         let package = format!("package_{index}");
         for (path, source) in *files {
-            w.write(path.replace("pkg", &package), source);
+            mem_files.push((path.replace("pkg", &package), (*source).to_owned()));
         }
         let consumer = if index == 0 {
             "consumer.py".to_owned()
         } else {
             format!("consumer_{index}.py")
         };
-        w.write(&consumer, &source.replace("pkg", &package));
+        mem_files.push((consumer, source.replace("pkg", &package)));
     }
-    w.build();
-    let conn = w.open();
+    let borrowed: Vec<(&str, &str)> = mem_files
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let conn = crate::languages::harness::index_in_memory(&borrowed);
     for (
         index,
         (case_id, _, _, expression, expected, imports, import_names, calls, call_paths, check_stub),
@@ -209,16 +212,10 @@ fn paired_stub_supplies_declaration_missing_from_generated_runtime() {
     drop(conn);
     w.write("pkg/child.py", "def __getattr__(name): return name\n");
     w.delta(&["pkg/child.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
     w.write("pkg/child.py", "def __getattr__(name): return None\n");
     w.delta(&["pkg/child.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
 }
 
 #[test]
@@ -235,14 +232,8 @@ fn child_edit_and_restore_match_cold_graph() {
     w.build();
     w.write("pkg/child.py", "def value(arg=1): return arg\n");
     w.delta(&["pkg/child.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
     w.write("pkg/child.py", "def value(): return 1\n");
     w.delta(&["pkg/child.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
 }

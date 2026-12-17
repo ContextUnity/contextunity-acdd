@@ -1,15 +1,9 @@
 use super::*;
+use crate::harness::{SharedReadonlyMcpHarness, WorkspaceSnapshot};
+use std::sync::OnceLock;
 
-#[test]
-fn overview_markdown_reports_workspace_inventory() {
-    let mut client = McpTestHarness::indexed(&[("src/lib.rs", "pub fn sample() {}\n")]).unwrap();
-    let response = client.text("code_map_overview", json!({})).unwrap();
-    assert!(response.contains("Workspace"));
-    client.finish().unwrap();
-}
-
-#[test]
-fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
+fn compaction_mcp() -> SharedReadonlyMcpHarness {
+    static SHARED: OnceLock<WorkspaceSnapshot> = OnceLock::new();
     let mut service = String::from("pub fn core_target(x: i32) -> i32 { x + 1 }\n");
     for i in 0..24 {
         service.push_str(&format!(
@@ -17,17 +11,30 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
         ));
     }
     let tests_src = "use crate::service::{core_target, service_op_00};\nfn helper_bridge(v: i32) -> i32 { core_target(v) }\n#[test]\nfn test_core_target_direct() { assert_eq!(core_target(1), 2); }\n#[test]\nfn test_core_target_via_helper() { assert_eq!(helper_bridge(1) + service_op_00(1), 4); }\n";
-    let mut client = McpTestHarness::indexed(&[
+    let files = [
         ("src/lib.rs", "pub mod service;\n#[cfg(test)]\nmod tests;\n"),
-        ("src/service.rs", &service),
+        ("src/service.rs", service.as_str()),
         ("src/tests.rs", tests_src),
         ("src/other/util.rs", "pub fn other_util() -> usize { 7 }\n"),
         (
             "docs/guide.md",
             "---\ntitle: Guide\ndoc_type: guide\n---\n# Guide\nCalls `core_target`.\n",
         ),
-    ])
-    .unwrap();
+    ];
+    SharedReadonlyMcpHarness::shared(&SHARED, &files, false)
+}
+
+#[test]
+fn overview_markdown_reports_workspace_inventory() {
+    let mut client = compaction_mcp();
+    let response = client.text("code_map_overview", json!({})).unwrap();
+    assert!(response.contains("Workspace"));
+    client.finish().unwrap();
+}
+
+#[test]
+fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
+    let mut client = compaction_mcp();
 
     // 1. Representative compact Markdown payloads must stay under 4096 bytes,
     //    omit no-op matched/none freshness, and omit unrequested file:// URIs.

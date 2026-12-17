@@ -1,236 +1,265 @@
 use super::*;
+use std::path::PathBuf;
 
-struct RestoreCwd(Option<std::path::PathBuf>);
-impl Drop for RestoreCwd {
-    #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
-    fn drop(&mut self) {
-        if let Some(dir) = self.0.take() {
-            let _ = std::env::set_current_dir(dir);
+const LINKED_ACDD_YAML: &str = "state_db: .acdd/foreign.sqlite\nworkflows_dirs: [workflows]\nspecs:\n  custom: {path: work}\nlinked_workspaces:\n  - name: configured\n    path: .\n";
+
+/// Primary repository plus a linked checkout that owns specs, workflows and an archived producer run.
+struct Checkout {
+    tmp: tempfile::TempDir,
+    primary: PathBuf,
+    linked: PathBuf,
+    head: String,
+    cfg: acdd_state::usecases::StateEngineConfig,
+    provider: std::sync::Arc<acdd_core::ports::CompositeDomainProvider>,
+    shared: StateEngine,
+    backend: acdd_state::store::sqlite::SqliteStateBackend,
+    foreign: PathBuf,
+    owned_alias: PathBuf,
+}
+
+impl Checkout {
+    fn new() -> Self {
+        let tmp = make_temp_dir("source-checkout");
+        let primary = tmp.path().join("primary");
+        init_git_repo(&primary, "primary");
+        let primary = primary.canonicalize().unwrap();
+        let linked = primary.join(".worktrees/linked");
+        git_ok(
+            &primary,
+            &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+        );
+        for (path, body) in [
+            (
+                "work/AC-001.md",
+                "---\nid: AC-001\ntitle: Linked checkout\nstatus: active\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
+            ),
+            (".acdd/workflows/default.yaml", "version: 2\ninherit: shared\n"),
+            (
+                "work/AC-003.md",
+                "---\nid: AC-003\ntitle: Linked dependency\nstatus: active\ndepends_on: [AC-002]\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
+            ),
+            (
+                "work/AC-010.md",
+                "---\nid: AC-010\ntitle: Taskless lineage\nstatus: active\n---\n",
+            ),
+            (
+                "work/archive/AC-002.md",
+                "---\nid: AC-002\ntitle: Linked archive\nstatus: completed\n---\n",
+            ),
+            (
+                "workflows/shared.yaml",
+                "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          save: commit\n  - id: handoff\n",
+            ),
+            ("acdd.yaml", LINKED_ACDD_YAML),
+            (
+                "work/AC-004.md",
+                "---\nid: AC-004\ntitle: Alias dependency\nstatus: active\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"alias/producer-case:build\"]\n```\n",
+            ),
+            (
+                "work/AC-005.md",
+                "---\nid: AC-005\ntitle: Relative alias\nstatus: active\nrepositories:\n  - name: alias\n    path: ../linked\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"alias/producer-case:build\"]\n```\n",
+            ),
+            (
+                "work/archive/AC-006.md",
+                "---\nid: AC-006\ntitle: Archived task\nstatus: completed\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\nstatus: completed\n```\n",
+            ),
+            (
+                "work/archive/AC-PRODUCER.md",
+                "---\nid: AC-PRODUCER\ntitle: Archived producer\nstatus: completed\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\nstatus: completed\n```\n",
+            ),
+            (
+                "work/AC-007.md",
+                "---\nid: AC-007\ntitle: Archive dependency\nstatus: active\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"AC-006:build\"]\n```\n",
+            ),
+            (
+                "work/AC-008.md",
+                "---\nid: AC-008\ntitle: Rebind task\nstatus: active\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
+            ),
+            (
+                "work/AC-009.md",
+                "---\nid: AC-009\ntitle: Configured alias\nstatus: active\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"configured/AC-006:build\"]\n```\n",
+            ),
+        ] {
+            let path = linked.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        git_ok(&linked, &["add", "work/archive", "workflows"]);
+        git_ok(&linked, &["commit", "-m", "linked inputs"]);
+        let head = git_ok(&linked, &["rev-parse", "HEAD"]);
+        fs::create_dir_all(primary.join("work")).unwrap();
+        fs::write(
+            primary.join("work/AC-006.md"),
+            "---\nid: AC-006\ntitle: Active substitute\nstatus: active\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
+        )
+        .unwrap();
+        fs::create_dir_all(primary.join("workflows")).unwrap();
+        fs::write(
+            primary.join("workflows/new-parent.yaml"),
+            "version: 2\ninherit: none\nprotected_paths: [src/]\n",
+        )
+        .unwrap();
+        git_ok(
+            &primary,
+            &["add", "workflows/new-parent.yaml", "work/AC-006.md"],
+        );
+        git_ok(&primary, &["commit", "-m", "primary profile"]);
+
+        let mut cfg = base_config(&primary);
+        cfg.linked_workspaces
+            .insert("alias".to_owned(), linked.clone());
+        let (_, provider) = build_provider_with_mock(&cfg.modules);
+        let shared = StateEngine::open(cfg.clone(), provider.clone()).unwrap();
+        let mut producer = build_rich_graph(&primary, "producer-id", IsolationMode::InPlace);
+        producer.run.worktree = Some(linked.display().to_string());
+        producer.run.run_name = RunName::new("producer-case").unwrap();
+        producer.run.spec_id = Some("AC-PRODUCER".to_owned());
+        let mut completed = producer
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "task:t1")
+            .unwrap()
+            .clone();
+        completed.node_id = "task:build".into();
+        completed.task_ref = Some(TaskRef::new("build").unwrap());
+        completed.status = NodeStatus::Completed;
+        producer.nodes.push(completed);
+        let producer_tomb = sample_tombstone(
+            "producer-id",
+            "producer-case",
+            Some("AC-PRODUCER"),
+            TerminalStatus::Completed,
+            Some("work/archive/AC-PRODUCER.md"),
+        );
+        let backend = backend_for(&cfg);
+        backend
+            .exec_tx(|tx| {
+                tx.insert_run_graph(&producer)?;
+                tx.archive_and_prune_run(&empty_preconditions(1), &producer_tomb)
+            })
+            .unwrap();
+        assert!(!primary.join("work/AC-001.md").exists());
+        assert!(!primary.join(".acdd/workflows/default.yaml").exists());
+
+        let foreign = tmp.path().join("foreign");
+        init_git_repo(&foreign, "foreign");
+        let alias = primary.join("alias");
+        std::os::unix::fs::symlink(&foreign, &alias).unwrap();
+        let owned_alias = primary.join("owned-alias");
+        std::os::unix::fs::symlink(&linked, &owned_alias).unwrap();
+        Self {
+            tmp,
+            primary,
+            linked,
+            head,
+            cfg,
+            provider,
+            shared,
+            backend,
+            foreign,
+            owned_alias,
+        }
+    }
+
+    fn restore_linked_acdd_yaml(&self) {
+        fs::write(self.linked.join("acdd.yaml"), LINKED_ACDD_YAML).unwrap();
+    }
+
+    fn case(&self, name: &'static str) -> Case {
+        let (p, l) = (&self.primary, &self.linked);
+        let worktree = match name {
+            "configured" | "explicit" | "unowned" | "foreign" | "subdirectory" | "escape"
+            | "owned-symlink" | "trailing-dot" => p.clone(),
+            _ => l.clone(),
+        };
+        let explicit = match name {
+            "create" => Some(p.join(".worktrees/custom-destination")),
+            "configured" | "explicit" => Some(PathBuf::from(".worktrees/linked")),
+            "unowned" => Some(self.tmp.path().to_path_buf()),
+            "foreign" => Some(self.foreign.clone()),
+            "subdirectory" => Some(l.join("src")),
+            "escape" => Some(PathBuf::from("alias")),
+            "owned-symlink" => Some(self.owned_alias.clone()),
+            "trailing-dot" => Some(self.owned_alias.join(".")),
+            _ => None,
+        };
+        let expected = match name {
+            "caller" | "relative" | "archive-task" | "dependencies" | "configured" | "explicit" => {
+                Some(l.clone())
+            }
+            "create" => explicit.clone(),
+            "managed" | "alias-case" | "rebind-worktree" | "lineage" => {
+                Some(p.join(".worktrees").join(name))
+            }
+            _ => None,
+        };
+        Case {
+            name,
+            worktree,
+            explicit,
+            expected,
         }
     }
 }
 
-#[test]
-fn seam_start_and_sync_owned_worktree_checkout_matrix() {
-    use std::path::PathBuf;
+/// One start/sync scenario: caller checkout, explicit destination, and expected run worktree.
+struct Case {
+    name: &'static str,
+    worktree: PathBuf,
+    explicit: Option<PathBuf>,
+    expected: Option<PathBuf>,
+}
 
-    let tmp = make_temp_dir("source-checkout");
-    let primary = tmp.path().join("primary");
-    init_git_repo(&primary, "primary");
-    let primary = primary.canonicalize().unwrap();
-    let linked = primary.join(".worktrees/linked");
-    git_ok(
-        &primary,
-        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
-    );
-    let spec = "work/AC-001.md";
-    let dependent = "work/AC-003.md";
-    for (path, body) in [
-        (
-            spec,
-            "---\nid: AC-001\ntitle: Linked checkout\nstatus: active\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
-        ),
-        (".acdd/workflows/default.yaml", "version: 2\ninherit: shared\n"),
-        (
-            dependent,
-            "---\nid: AC-003\ntitle: Linked dependency\nstatus: active\ndepends_on: [AC-002]\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
-        ),
-        (
-            "work/AC-010.md",
-            "---\nid: AC-010\ntitle: Taskless lineage\nstatus: active\n---\n",
-        ),
-        (
-            "work/archive/AC-002.md",
-            "---\nid: AC-002\ntitle: Linked archive\nstatus: completed\n---\n",
-        ),
-        (
-            "workflows/shared.yaml",
-            "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          save: commit\n  - id: handoff\n",
-        ),
-        (
-            "acdd.yaml",
-            "state_db: .acdd/foreign.sqlite\nworkflows_dirs: [workflows]\nspecs:\n  custom: {path: work}\nlinked_workspaces:\n  - name: configured\n    path: .\n",
-        ),
-        (
-            "work/AC-004.md",
-            "---\nid: AC-004\ntitle: Alias dependency\nstatus: active\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"alias/producer-case:build\"]\n```\n",
-        ),
-        (
-            "work/AC-005.md",
-            "---\nid: AC-005\ntitle: Relative alias\nstatus: active\nrepositories:\n  - name: alias\n    path: ../linked\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"alias/producer-case:build\"]\n```\n",
-        ),
-        (
-            "work/archive/AC-006.md",
-            "---\nid: AC-006\ntitle: Archived task\nstatus: completed\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\nstatus: completed\n```\n",
-        ),
-        (
-            "work/archive/AC-PRODUCER.md",
-            "---\nid: AC-PRODUCER\ntitle: Archived producer\nstatus: completed\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\nstatus: completed\n```\n",
-        ),
-        (
-            "work/AC-007.md",
-            "---\nid: AC-007\ntitle: Archive dependency\nstatus: active\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"AC-006:build\"]\n```\n",
-        ),
-        (
-            "work/AC-008.md",
-            "---\nid: AC-008\ntitle: Rebind task\nstatus: active\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
-        ),
-        (
-            "work/AC-009.md",
-            "---\nid: AC-009\ntitle: Configured alias\nstatus: active\n---\n### task: consume\n```yaml\ntask_ref: consume\ntarget: consume\nscope: [src/]\ndepends_on: [\"configured/AC-006:build\"]\n```\n",
-        ),
-    ] {
-        let path = linked.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, body).unwrap();
+impl Checkout {
+    fn start(
+        engine: &StateEngine,
+        name: &str,
+        case_spec: &str,
+        worktree_path: Option<PathBuf>,
+    ) -> Result<acdd_state::usecases::dto::StartResp, acdd_core::errors::AcddError> {
+        start_run(
+            engine,
+            StartReq {
+                spec_path: Some(case_spec.to_owned()),
+                run_name: Some(RunName::new(name).unwrap()),
+                worktree_path,
+                worktree: matches!(
+                    name,
+                    "managed"
+                        | "alias-case"
+                        | "lineage"
+                        | "base-missing"
+                        | "archive-base"
+                        | "rebind-worktree"
+                ),
+                target_base: matches!(name, "base-missing" | "lineage" | "archive-base")
+                    .then(|| "primary".to_owned()),
+                ..StartReq::default()
+            },
+        )
     }
-    git_ok(&linked, &["add", "work/archive", "workflows"]);
-    git_ok(&linked, &["commit", "-m", "linked inputs"]);
-    let head = git_ok(&linked, &["rev-parse", "HEAD"]);
-    fs::create_dir_all(primary.join("work")).unwrap();
-    fs::write(
-        primary.join("work/AC-006.md"),
-        "---\nid: AC-006\ntitle: Active substitute\nstatus: active\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
-    )
-    .unwrap();
-    fs::create_dir_all(primary.join("workflows")).unwrap();
-    fs::write(
-        primary.join("workflows/new-parent.yaml"),
-        "version: 2\ninherit: none\nprotected_paths: [src/]\n",
-    )
-    .unwrap();
-    git_ok(
-        &primary,
-        &["add", "workflows/new-parent.yaml", "work/AC-006.md"],
-    );
-    git_ok(&primary, &["commit", "-m", "primary profile"]);
-    assert!(!primary.join(spec).exists());
-    assert!(!primary.join(".acdd/workflows/default.yaml").exists());
 
-    let foreign = tmp.path().join("foreign");
-    init_git_repo(&foreign, "foreign");
-    let alias = primary.join("alias");
-    std::os::unix::fs::symlink(&foreign, &alias).unwrap();
-    let owned_alias = primary.join("owned-alias");
-    std::os::unix::fs::symlink(&linked, &owned_alias).unwrap();
-    let mut cfg = base_config(&primary);
-    cfg.linked_workspaces
-        .insert("alias".to_owned(), linked.clone());
-    let (_, provider) = build_provider_with_mock(&cfg.modules);
-    let shared = StateEngine::open(cfg.clone(), provider.clone()).unwrap();
-    let mut producer = build_rich_graph(&primary, "producer-id", IsolationMode::InPlace);
-    producer.run.worktree = Some(linked.display().to_string());
-    producer.run.run_name = RunName::new("producer-case").unwrap();
-    producer.run.spec_id = Some("AC-PRODUCER".to_owned());
-    let mut completed = producer
-        .nodes
-        .iter()
-        .find(|node| node.node_id == "task:t1")
-        .unwrap()
-        .clone();
-    completed.node_id = "task:build".into();
-    completed.task_ref = Some(TaskRef::new("build").unwrap());
-    completed.status = NodeStatus::Completed;
-    producer.nodes.push(completed);
-    let producer_tomb = sample_tombstone(
-        "producer-id",
-        "producer-case",
-        Some("AC-PRODUCER"),
-        TerminalStatus::Completed,
-        Some("work/archive/AC-PRODUCER.md"),
-    );
-    let shared_backend = backend_for(&cfg);
-    shared_backend
-        .exec_tx(|tx| {
-            tx.insert_run_graph(&producer)?;
-            tx.archive_and_prune_run(&empty_preconditions(1), &producer_tomb)
+    fn sync_cmd(run: &RunId) -> StateCommand {
+        StateCommand::Sync(SyncReq {
+            run: Some(run.to_string()),
+            rebind_workflow: true,
+            rebind_base: false,
         })
-        .unwrap();
-    let mut started_run = None;
-    let created = primary.join(".worktrees/custom-destination");
-    let managed = primary.join(".worktrees/managed");
-    let cases = [
-        ("caller", linked.clone(), None, Some(&linked)),
-        (
-            "create",
-            linked.clone(),
-            Some(created.clone()),
-            Some(&created),
-        ),
-        ("managed", linked.clone(), None, Some(&managed)),
-        (
-            "alias-case",
-            linked.clone(),
-            None,
-            Some(&primary.join(".worktrees/alias-case")),
-        ),
-        ("relative", linked.clone(), None, Some(&linked)),
-        ("relative-cwd", linked.clone(), None, Some(&linked)),
-        ("archive-task", linked.clone(), None, Some(&linked)),
-        (
-            "configured",
-            primary.clone(),
-            Some(PathBuf::from(".worktrees/linked")),
-            Some(&linked),
-        ),
-        ("archive-base", linked.clone(), None, None),
-        (
-            "rebind-worktree",
-            linked.clone(),
-            None,
-            Some(&primary.join(".worktrees/rebind-worktree")),
-        ),
-        (
-            "lineage",
-            linked.clone(),
-            None,
-            Some(&primary.join(".worktrees/lineage")),
-        ),
-        ("base-missing", linked.clone(), None, None),
-        ("dependencies", linked.clone(), None, Some(&linked)),
-        (
-            "explicit",
-            primary.clone(),
-            Some(PathBuf::from(".worktrees/linked")),
-            Some(&linked),
-        ),
-        (
-            "unowned",
-            primary.clone(),
-            Some(tmp.path().to_path_buf()),
-            None,
-        ),
-        ("foreign", primary.clone(), Some(foreign), None),
-        (
-            "subdirectory",
-            primary.clone(),
-            Some(linked.join("src")),
-            None,
-        ),
-        (
-            "escape",
-            primary.clone(),
-            Some(PathBuf::from("alias")),
-            None,
-        ),
-        (
-            "owned-symlink",
-            primary.clone(),
-            Some(owned_alias.clone()),
-            None,
-        ),
-        (
-            "trailing-dot",
-            primary.clone(),
-            Some(owned_alias.join(".")),
-            None,
-        ),
-    ];
-    for case in cases {
-        let (name, worktree, explicit, expected) = case;
-        let mut caller = cfg.clone();
-        caller.worktree = worktree;
-        if name == "relative" || name == "relative-cwd" {
+    }
+
+    fn assert_producer_dependency(&self, run: &RunId, name: &str) {
+        let graph = self.backend.load_run_graph(run).unwrap().unwrap();
+        assert_eq!(
+            graph.dependencies[0].depends_on_run_id.as_str(),
+            "producer-id"
+        );
+        assert!(graph.dependencies[0].satisfied, "{name}");
+    }
+
+    /// Mutates the linked checkout the way each scenario needs before starting.
+    fn prepare_case(&self, name: &str, caller: &mut acdd_state::usecases::StateEngineConfig) {
+        let linked = &self.linked;
+        if name == "relative" {
             caller.linked_workspaces.remove("alias");
             fs::write(
                 linked.join("acdd.yaml"),
@@ -257,58 +286,43 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
             )
             .unwrap();
         }
+    }
+
+    /// Runs the named scenarios in order; returns the run kept by the `explicit` scenario.
+    fn run_cases(&self, names: &[&'static str]) -> Option<RunId> {
+        let mut started_run = None;
+        for &name in names {
+            if let Some(run) = self.run_case(self.case(name), started_run.as_ref()) {
+                started_run = Some(run);
+            }
+        }
+        started_run
+    }
+
+    fn run_case(&self, case: Case, started_run: Option<&RunId>) -> Option<RunId> {
+        let Case {
+            name,
+            worktree,
+            explicit,
+            expected,
+        } = case;
+        let (primary, linked) = (&self.primary, &self.linked);
+        let mut caller = self.cfg.clone();
+        caller.worktree = worktree;
+        self.prepare_case(name, &mut caller);
         let case_spec = match name {
-            "dependencies" | "base-missing" => dependent,
+            "dependencies" | "base-missing" => "work/AC-003.md",
             "alias-case" => "work/AC-004.md",
-            "relative" | "relative-cwd" => "work/AC-005.md",
+            "relative" => "work/AC-005.md",
             "archive-task" | "archive-base" => "work/AC-007.md",
             "configured" => "work/AC-009.md",
             "rebind-worktree" => "work/AC-008.md",
             "lineage" => "work/AC-010.md",
-            _ => spec,
+            _ => "work/AC-001.md",
         };
-        let start = |engine: &StateEngine, worktree_path| {
-            start_run(
-                engine,
-                StartReq {
-                    spec_path: Some(case_spec.to_owned()),
-                    run_name: Some(RunName::new(name).unwrap()),
-                    worktree_path,
-                    worktree: matches!(
-                        name,
-                        "managed"
-                            | "alias-case"
-                            | "lineage"
-                            | "base-missing"
-                            | "archive-base"
-                            | "rebind-worktree"
-                    ),
-                    target_base: matches!(name, "base-missing" | "lineage" | "archive-base")
-                        .then(|| "primary".to_owned()),
-                    ..StartReq::default()
-                },
-            )
-        };
-        let sync = |run: &RunId| {
-            StateCommand::Sync(SyncReq {
-                run: Some(run.to_string()),
-                rebind_workflow: true,
-                rebind_base: false,
-            })
-        };
-
         if let Some(expected) = expected {
-            let mut restore_cwd = RestoreCwd(None);
-            if name == "relative-cwd" {
-                restore_cwd.0 = Some(std::env::current_dir().unwrap());
-                std::env::set_current_dir(&linked).unwrap();
-            }
-            let engine = StateEngine::open(caller, provider.clone()).unwrap();
-            let started = start(&engine, explicit.clone());
-            if name == "relative-cwd" {
-                std::env::set_current_dir(&primary).unwrap();
-            }
-            let started = started.expect(name);
+            let engine = StateEngine::open(caller, self.provider.clone()).unwrap();
+            let started = Self::start(&engine, name, case_spec, explicit.clone()).expect(name);
             let ready_nodes = started.ready_nodes.clone();
             let run = started.run;
             assert_eq!(run.collection.as_deref(), Some("custom"));
@@ -321,32 +335,25 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
                     "linked"
                 })
             );
-            assert_eq!(run.target_base_commit.as_ref().unwrap().as_str(), head);
+            assert_eq!(run.target_base_commit.as_ref().unwrap().as_str(), self.head);
             assert_eq!(run.worktree.as_deref(), expected.to_str());
-            assert!(matches!(shared.execute(sync(&run.run_id)).unwrap(),
-                StateCommandOutput::Sync(output) if output.rebound_workflow));
+            assert!(
+                matches!(self.shared.execute(Self::sync_cmd(&run.run_id)).unwrap(),
+                StateCommandOutput::Sync(output) if output.rebound_workflow)
+            );
             if name == "explicit" {
-                started_run = Some(run.run_id);
-            } else if expected == &linked {
-                if name == "relative" || name == "relative-cwd" {
-                    let graph = shared_backend.load_run_graph(&run.run_id).unwrap().unwrap();
-                    assert_eq!(
-                        graph.dependencies[0].depends_on_run_id.as_str(),
-                        "producer-id"
-                    );
-                    assert!(graph.dependencies[0].satisfied, "{name}");
-                    fs::write(
-                        linked.join("acdd.yaml"),
-                        "state_db: .acdd/foreign.sqlite\nworkflows_dirs: [workflows]\nspecs:\n  custom: {path: work}\nlinked_workspaces:\n  - name: configured\n    path: .\n",
-                    )
-                    .unwrap();
+                return Some(run.run_id);
+            } else if &expected == linked {
+                if name == "relative" {
+                    self.assert_producer_dependency(&run.run_id, name);
+                    self.restore_linked_acdd_yaml();
                 }
                 if name == "configured" {
-                    let graph = shared_backend.load_run_graph(&run.run_id).unwrap().unwrap();
+                    let graph = self.backend.load_run_graph(&run.run_id).unwrap().unwrap();
                     assert_eq!(graph.dependencies[0].depends_on_ref.as_str(), "build");
                     assert!(graph.dependencies[0].satisfied, "{name}");
                 }
-                clear_run(&shared, run.run_id.as_str());
+                clear_run(&self.shared, run.run_id.as_str());
             } else {
                 if name == "rebind-worktree" {
                     assert_eq!(run.isolation, IsolationMode::Worktree);
@@ -355,7 +362,8 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
                         .find(|cursor| cursor.as_str().ends_with(".build"))
                         .expect("ready task gate")
                         .clone();
-                    let claimed = shared
+                    let claimed = self
+                        .shared
                         .execute(StateCommand::Claim(ClaimReq {
                             run: Some(run.run_id.to_string()),
                             node: Some(node),
@@ -379,12 +387,7 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
                     )
                     .unwrap();
                 } else if name == "alias-case" {
-                    let graph = shared_backend.load_run_graph(&run.run_id).unwrap().unwrap();
-                    assert_eq!(
-                        graph.dependencies[0].depends_on_run_id.as_str(),
-                        "producer-id"
-                    );
-                    assert!(graph.dependencies[0].satisfied);
+                    self.assert_producer_dependency(&run.run_id, name);
                 } else {
                     assert_eq!(
                         fs::read(expected.join(case_spec)).unwrap(),
@@ -409,60 +412,202 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
                 .unwrap();
             }
         } else if name == "base-missing" || name == "archive-base" {
-            let engine = StateEngine::open(caller, provider.clone()).unwrap();
-            assert!(start(&engine, None).is_err(), "{name}");
+            let engine = StateEngine::open(caller, self.provider.clone()).unwrap();
+            assert!(
+                Self::start(&engine, name, case_spec, None).is_err(),
+                "{name}"
+            );
             assert!(!primary.join(".worktrees").join(name).exists(), "{name}");
             assert!(
-                git_ok(&primary, &["branch", "--list", &format!("run/{name}")]).is_empty(),
+                git_ok(primary, &["branch", "--list", &format!("run/{name}")]).is_empty(),
                 "{name}"
             );
         } else {
-            let path = explicit.unwrap();
-            assert_eq!(
-                start(&shared, Some(path.clone())).unwrap_err().code,
-                ErrorCode::ExternalGitDrift,
-                "{name}"
-            );
-            caller.worktree = primary.join(path);
-            let engine = StateEngine::open(caller.clone(), provider.clone()).unwrap();
-            assert_eq!(
-                start(&engine, None).unwrap_err().code,
-                ErrorCode::ExternalGitDrift,
-                "{name}"
-            );
-            let run = started_run.as_ref().unwrap();
-            assert_eq!(
-                engine.execute(sync(run)).unwrap_err().code,
-                ErrorCode::ExternalGitDrift,
-                "{name}"
-            );
-
-            let mut graph = shared_backend.load_run_graph(run).unwrap().unwrap();
-            graph.run.run_id = RunId::new(format!("invalid-{name}")).unwrap();
-            graph.run.run_name = RunName::new(format!("invalid-{name}")).unwrap();
-            graph.run.worktree = Some(caller.worktree.display().to_string());
-            graph.nodes.clear();
-            shared_backend
-                .exec_tx(|tx| tx.insert_run_graph(&graph))
-                .unwrap();
-            assert_eq!(
-                shared.execute(sync(&graph.run.run_id)).unwrap_err().code,
-                ErrorCode::ExternalGitDrift,
-                "{name}"
-            );
-            assert_eq!(
-                shared_backend
-                    .load_run_graph(&graph.run.run_id)
-                    .unwrap()
-                    .unwrap()
-                    .run
-                    .generation,
-                graph.run.generation
-            );
+            self.assert_unowned_rejected(caller, name, case_spec, explicit.unwrap(), started_run);
         }
+        None
     }
-    assert!(primary.join(".acdd/state.sqlite").is_file());
-    assert!(!linked.join(".acdd/state.sqlite").exists());
+
+    fn assert_unowned_rejected(
+        &self,
+        mut caller: acdd_state::usecases::StateEngineConfig,
+        name: &str,
+        case_spec: &str,
+        path: PathBuf,
+        started_run: Option<&RunId>,
+    ) {
+        assert_eq!(
+            Self::start(&self.shared, name, case_spec, Some(path.clone()))
+                .unwrap_err()
+                .code,
+            ErrorCode::ExternalGitDrift,
+            "{name}"
+        );
+        caller.worktree = self.primary.join(path);
+        let engine = StateEngine::open(caller.clone(), self.provider.clone()).unwrap();
+        assert_eq!(
+            Self::start(&engine, name, case_spec, None)
+                .unwrap_err()
+                .code,
+            ErrorCode::ExternalGitDrift,
+            "{name}"
+        );
+        let run = started_run.unwrap();
+        assert_eq!(
+            engine.execute(Self::sync_cmd(run)).unwrap_err().code,
+            ErrorCode::ExternalGitDrift,
+            "{name}"
+        );
+
+        let mut graph = self.backend.load_run_graph(run).unwrap().unwrap();
+        graph.run.run_id = RunId::new(format!("invalid-{name}")).unwrap();
+        graph.run.run_name = RunName::new(format!("invalid-{name}")).unwrap();
+        graph.run.worktree = Some(caller.worktree.display().to_string());
+        graph.nodes.clear();
+        self.backend
+            .exec_tx(|tx| tx.insert_run_graph(&graph))
+            .unwrap();
+        assert_eq!(
+            self.shared
+                .execute(Self::sync_cmd(&graph.run.run_id))
+                .unwrap_err()
+                .code,
+            ErrorCode::ExternalGitDrift,
+            "{name}"
+        );
+        assert_eq!(
+            self.backend
+                .load_run_graph(&graph.run.run_id)
+                .unwrap()
+                .unwrap()
+                .run
+                .generation,
+            graph.run.generation
+        );
+    }
+
+    fn assert_state_db_confined(&self) {
+        assert!(self.primary.join(".acdd/state.sqlite").is_file());
+        assert!(!self.linked.join(".acdd/state.sqlite").exists());
+    }
+}
+
+#[test]
+fn seam_start_in_linked_checkout_resolves_specs_and_dependencies() {
+    let fx = Checkout::new();
+    fx.run_cases(&[
+        "caller",
+        "relative",
+        "archive-task",
+        "configured",
+        "dependencies",
+    ]);
+    fx.assert_state_db_confined();
+}
+
+#[test]
+fn seam_start_creates_owned_worktree_checkouts_and_rebinds_workflow() {
+    let fx = Checkout::new();
+    fx.run_cases(&[
+        "create",
+        "managed",
+        "alias-case",
+        "rebind-worktree",
+        "lineage",
+    ]);
+    fx.assert_state_db_confined();
+}
+
+#[test]
+fn seam_start_rejects_unresolvable_target_base_without_side_effects() {
+    let fx = Checkout::new();
+    fx.run_cases(&["archive-base", "base-missing"]);
+}
+
+#[test]
+fn seam_start_and_sync_reject_unowned_checkout_destinations() {
+    let fx = Checkout::new();
+    fx.run_cases(&[
+        "explicit",
+        "unowned",
+        "foreign",
+        "subdirectory",
+        "escape",
+        "owned-symlink",
+        "trailing-dot",
+    ]);
+    fx.assert_state_db_confined();
+}
+
+#[test]
+fn seam_start_with_relative_cwd_inherits_linked_target_base() {
+    if let (Some(primary), Some(linked), Some(head)) = (
+        std::env::var_os("ACDD_TEST_RELATIVE_CWD_PRIMARY"),
+        std::env::var_os("ACDD_TEST_RELATIVE_CWD_LINKED"),
+        std::env::var_os("ACDD_TEST_RELATIVE_CWD_HEAD"),
+    ) {
+        let (primary, linked, head) = (
+            PathBuf::from(primary),
+            PathBuf::from(linked),
+            head.to_string_lossy().into_owned(),
+        );
+        let mut caller = base_config(&primary);
+        caller.worktree = linked.clone();
+        let (_, provider) = build_provider_with_mock(&caller.modules);
+        let engine = StateEngine::open(caller, provider).unwrap();
+        let run = start_run(
+            &engine,
+            StartReq {
+                spec_path: Some("work/AC-005.md".to_owned()),
+                run_name: Some(RunName::new("relative-cwd").unwrap()),
+                ..StartReq::default()
+            },
+        )
+        .expect("relative-cwd")
+        .run;
+        assert_eq!(run.collection.as_deref(), Some("custom"));
+        assert_eq!(run.profile_id, ".acdd/workflows/default.yaml");
+        assert_eq!(run.target_base.as_deref(), Some("linked"));
+        assert_eq!(run.target_base_commit.as_ref().unwrap().as_str(), head);
+        assert_eq!(run.worktree.as_deref(), linked.to_str());
+        fs::write(primary.join("relative-cwd.run_id"), run.run_id.as_str()).unwrap();
+        return;
+    }
+
+    let fx = Checkout::new();
+    let (primary, linked) = (&fx.primary, &fx.linked);
+    fs::write(
+        linked.join("acdd.yaml"),
+        "state_db: .acdd/foreign.sqlite\nworkflows_dirs: [workflows]\nspecs:\n  custom: {path: work}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(linked)
+        .env("ACDD_TEST_RELATIVE_CWD_PRIMARY", primary)
+        .env("ACDD_TEST_RELATIVE_CWD_LINKED", linked)
+        .env("ACDD_TEST_RELATIVE_CWD_HEAD", &fx.head)
+        .args([
+            "--exact",
+            "state_integration::usecases_queries_lifecycle::lifecycle_and_verify::seam_start_with_relative_cwd_inherits_linked_target_base",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "isolated relative-cwd child failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run_id_raw = fs::read_to_string(primary.join("relative-cwd.run_id")).unwrap();
+    let run_id = RunId::new(run_id_raw.trim()).unwrap();
+    fx.assert_producer_dependency(&run_id, "relative-cwd");
+    assert!(matches!(
+        fx.shared.execute(Checkout::sync_cmd(&run_id)).unwrap(),
+        StateCommandOutput::Sync(output) if output.rebound_workflow
+    ));
+    clear_run(&fx.shared, run_id.as_str());
+    fx.restore_linked_acdd_yaml();
+    fx.assert_state_db_confined();
 }
 
 #[test]

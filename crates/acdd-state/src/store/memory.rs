@@ -26,18 +26,6 @@ impl MemoryStateBackend {
     pub fn read_meta(&self) -> Result<SqliteMeta, AcddError> {
         self.inner.read_meta()
     }
-
-    /// Return all non-internal SQLite table names currently present in the schema.
-    #[cfg(test)]
-    pub(crate) fn table_names(&self) -> Result<Vec<String>, AcddError> {
-        self.inner.table_names()
-    }
-
-    /// Execute a raw SQL statement batch (intended for negative DDL / constraint harness tests).
-    #[cfg(test)]
-    pub(crate) fn execute_raw_sql(&self, sql: &str) -> Result<(), AcddError> {
-        self.inner.execute_raw_sql(sql)
-    }
 }
 
 crate::store::impl_state_reader_delegate!(MemoryStateBackend, with_reader | s | s.inner);

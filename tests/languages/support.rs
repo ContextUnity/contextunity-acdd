@@ -10,6 +10,15 @@ use std::{
     },
 };
 
+static DISK_BUILD_GATE: crate::common::workspace::ConcurrencyGate =
+    crate::common::workspace::ConcurrencyGate::new(4);
+
+/// Bounds concurrent cold/delta pipeline builds inside the `languages` test binary so
+/// multi-threaded `cargo test` does not spawn hundreds of OS threads against 8 cores.
+pub(crate) fn with_build_permit<T>(run: impl FnOnce() -> T) -> T {
+    DISK_BUILD_GATE.run(run)
+}
+
 pub(crate) fn fresh_cold(workspace: &Workspace) -> Connection {
     let database = fresh_cold_database(workspace);
     let conn = reader::open(&database, workspace.root()).unwrap();
@@ -35,7 +44,9 @@ pub(crate) fn fresh_cold_database(workspace: &Workspace) -> PathBuf {
     let database = workspace.path(format!(".acdd/cold-{sequence}.sqlite"));
     let cache = workspace.path(".acdd/cold-cache");
     assert!(!database.exists(), "cold database must be new");
-    pipeline::build_with_cache_dir(workspace.root(), &database, None, &cache).unwrap();
+    with_build_permit(|| {
+        pipeline::build_with_cache_dir(workspace.root(), &database, None, &cache).unwrap();
+    });
     database
 }
 
@@ -207,7 +218,7 @@ pub(crate) fn delta_rows(connection: &Connection) -> DeltaRows {
 }
 
 pub(crate) fn delta_cold(workspace: &Workspace, path: &str) -> ColdObservations<DeltaRows> {
-    workspace.delta(&[path]);
+    with_build_permit(|| workspace.delta(&[path]));
     ColdObservations::from_connections(workspace.open(), fresh_cold(workspace), delta_rows)
 }
 

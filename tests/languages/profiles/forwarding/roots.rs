@@ -69,9 +69,8 @@ fn root_cases() -> Vec<RootCase> {
     ]
 }
 
-#[test]
-fn cargo_root_accept_reject() {
-    for &(phase, manifest, library, expected) in &root_cases() {
+fn run_root_cases(cases: &[RootCase]) {
+    for &(phase, manifest, library, expected) in cases {
         let w = root_workspace(manifest, library);
         let conn = w.open();
         commitments::verify(&conn).unwrap();
@@ -122,6 +121,35 @@ fn cargo_root_accept_reject() {
 }
 
 #[test]
+fn cargo_root_accepts_declared_crates() {
+    let accepted: Vec<_> = root_cases()
+        .into_iter()
+        .filter(|&(_, _, _, expected)| expected)
+        .collect();
+    run_root_cases(&accepted);
+}
+
+#[test]
+fn cargo_root_rejects_mismatched_and_absent_crates() {
+    let cases: Vec<_> = root_cases()
+        .into_iter()
+        .filter(|&(_, _, _, expected)| !expected)
+        .take(3)
+        .collect();
+    run_root_cases(&cases);
+}
+
+#[test]
+fn cargo_root_rejects_missing_inherited_and_custom_crates() {
+    let cases: Vec<_> = root_cases()
+        .into_iter()
+        .filter(|&(_, _, _, expected)| !expected)
+        .skip(3)
+        .collect();
+    run_root_cases(&cases);
+}
+
+#[test]
 fn cargo_root_restore_and_isolation() {
     for (phase, manifest, library, expected) in root_cases() {
         if !expected {
@@ -162,7 +190,10 @@ fn cargo_root_restore_and_isolation() {
         commitments::verify(&cold).unwrap();
         assert_eq!(snapshot(&conn), snapshot(&cold), "{phase}");
     }
+}
 
+#[test]
+fn cargo_root_nested_isolation() {
     let w = crate::languages::PersistedWorkspaceHarness::new();
     w.write("Cargo.toml", "[package]\nname='root-kit'\n");
     w.write("src/lib.rs", "pub mod provider;\n");

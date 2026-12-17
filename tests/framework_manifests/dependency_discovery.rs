@@ -152,7 +152,8 @@ fn manifest_discovery_matrix() {
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn npm_lockfile_imports_record_manifest_external_origin_in_build() {
-    let workspace = FrameworkHarness::persisted(&[
+    let workspace = crate::languages::PersistedWorkspaceHarness::new();
+    workspace.write_all(&[
         (
             "package-lock.json",
             r#"{"lockfileVersion":3,"packages":{"node_modules/@vue/runtime-core":{"version":"3.5.0"},"node_modules/axios":{"version":"1.0.0"},"node_modules/local-link":{"resolved":"packages/local","link":true}}}"#,

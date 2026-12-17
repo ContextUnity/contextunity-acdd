@@ -551,3 +551,51 @@ impl Drop for Workspace {
         }
     }
 }
+
+/// Bounds concurrent cold/delta pipeline builds inside a test binary so multi-threaded
+/// `cargo test` does not spawn hundreds of extraction threads against limited CPU cores.
+pub struct ConcurrencyGate {
+    max_concurrent: usize,
+    state: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+}
+
+impl ConcurrencyGate {
+    pub const fn new(max_concurrent: usize) -> Self {
+        Self {
+            max_concurrent,
+            state: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub fn run<T>(&self, action: impl FnOnce() -> T) -> T {
+        struct Permit<'a>(&'a (std::sync::Mutex<usize>, std::sync::Condvar));
+        impl Drop for Permit<'_> {
+            fn drop(&mut self) {
+                let mut active = self
+                    .0
+                     .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *active = active.saturating_sub(1);
+                self.0 .1.notify_one();
+            }
+        }
+        let pair = self
+            .state
+            .get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
+        let mut active = pair
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *active >= self.max_concurrent {
+            active = pair
+                .1
+                .wait(active)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *active += 1;
+        drop(active);
+        let _permit = Permit(pair);
+        action()
+    }
+}

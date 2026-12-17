@@ -80,10 +80,8 @@ fn go_sibling_functions_in_same_package_link() {
     assert_eq!(resolved, 1, "expected Helper to be resolved");
 }
 
-#[cfg(feature = "lang-rust")]
-#[test]
-fn root_cargo_import_contract() {
-    for &(manifest, crate_name, library, expected) in ROOT_IMPORT_CASES {
+fn run_root_cargo_import_cases(cases: &[(&str, &str, bool, usize)]) {
+    for &(manifest, crate_name, library, expected) in cases {
         let w = PersistedWorkspaceHarness::new();
         if !manifest.is_empty() {
             w.write("Cargo.toml", manifest);
@@ -118,17 +116,10 @@ fn root_cargo_import_contract() {
             "Cargo import {crate_name}, library={library}, manifest={manifest}"
         );
         w.write("src/api.rs", "pub fn route() -> usize { 2 }\n");
-        let parity = w.delta_cold("src/api.rs");
-        assert_eq!(parity.incremental_verification, Ok(()));
-        assert_eq!(parity.cold_verification, Ok(()));
-        assert_eq!(parity.incremental, parity.cold);
-        drop(parity);
+        crate::languages::harness::assert_cold_observations(w.delta_cold("src/api.rs"));
         if expected > 0 {
             w.write("Cargo.toml", "[package]\nname='renamed-fixture'\n");
-            let parity = w.delta_cold("Cargo.toml");
-            assert_eq!(parity.incremental_verification, Ok(()));
-            assert_eq!(parity.cold_verification, Ok(()));
-            assert_eq!(parity.incremental, parity.cold);
+            crate::languages::harness::assert_cold_observations(w.delta_cold("Cargo.toml"));
             let stale = w
                 .calls()
                 .into_iter()
@@ -144,6 +135,41 @@ fn root_cargo_import_contract() {
             );
         }
     }
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn root_cargo_import_accepts_declared_crates() {
+    let accepted: Vec<_> = ROOT_IMPORT_CASES
+        .iter()
+        .copied()
+        .filter(|&(_, _, _, expected)| expected > 0)
+        .collect();
+    run_root_cargo_import_cases(&accepted);
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn root_cargo_import_rejects_mismatched_crates() {
+    let rejected: Vec<_> = ROOT_IMPORT_CASES
+        .iter()
+        .copied()
+        .filter(|&(_, _, _, expected)| expected == 0)
+        .take(5)
+        .collect();
+    run_root_cargo_import_cases(&rejected);
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn root_cargo_import_rejects_missing_or_disabled_crates() {
+    let rejected: Vec<_> = ROOT_IMPORT_CASES
+        .iter()
+        .copied()
+        .filter(|&(_, _, _, expected)| expected == 0)
+        .skip(5)
+        .collect();
+    run_root_cargo_import_cases(&rejected);
 }
 
 #[test]

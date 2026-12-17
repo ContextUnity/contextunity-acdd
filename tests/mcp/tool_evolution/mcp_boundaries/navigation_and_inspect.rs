@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn ergonomic_search_parameters_preserve_scope_and_paging() {
-    let mut m = McpTestHarness::indexed(&[
+    let mut m = crate::harness::McpTestHarness::indexed(&[
         ("src/app.py", "def first(): pass\ndef second(): pass\n"),
         ("other.py", "def outside(): pass\n"),
     ])
@@ -91,15 +91,55 @@ fn ergonomic_search_parameters_preserve_scope_and_paging() {
     m.finish().expect("server must finish successfully");
 }
 
-#[test]
-fn ergonomic_source_budgets_preserve_defaults_and_explicit_limits_at_mcp_boundary() {
-    let source = format!(
+fn shared_nav_mcp() -> crate::harness::SharedReadonlyMcpHarness {
+    static SHARED: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
+        std::sync::OnceLock::new();
+    let app_source = format!(
         "{}def preview():\n{}",
         "# context\n".repeat(30),
         "    x=1\n".repeat(510)
     );
-    assert!(source.len() < 8 * 1024);
-    let mut m = McpTestHarness::indexed(&[("app.py", source.as_str())]).expect("MCP initialize");
+    assert!(app_source.len() < 8 * 1024);
+    let mut files = vec![
+        ("app.py", app_source.as_str()),
+        (
+            "alias.py",
+            "from typing import Literal\nStrategy = Literal['direct', 'fallback']; neighbor = 1\n",
+        ),
+        ("variable.py", "pool_size = 3; neighbor = 1\n"),
+        (
+            "fields.py",
+            "class Pool:\n    size = (\n        3\n    )\n    def __init__(self):\n        self.strategy = 'direct'\n",
+        ),
+        (
+            "instance.py",
+            "class Pool:\n    def __init__(self):\n        self.strategy = 'direct'\n",
+        ),
+        (
+            "target.py",
+            "def target(): return missing_target()\ndef spare(): return 1\n",
+        ),
+        (
+            "caller_a.py",
+            "from target import target\ndef caller_a(): return target()\n",
+        ),
+        (
+            "caller_b.py",
+            "from target import target\ndef caller_b(): return target()\n",
+        ),
+    ];
+    if cfg!(feature = "lang-html") {
+        files.push((
+            "template.html",
+            "<main>\n{% set strategy = 'direct' %}\n</main>\n",
+        ));
+    }
+    crate::harness::SharedReadonlyMcpHarness::shared(&SHARED, &files, false)
+}
+
+#[test]
+fn ergonomic_source_budgets_preserve_defaults_and_explicit_limits_at_mcp_boundary() {
+    let mut m = shared_nav_mcp();
     for tool in ["code_map_inspect", "code_map_explain"] {
         let clamped = m.payload(tool, json!({"selector":"app.py:preview","show_source":true,"leading_lines":30,"max_body_lines":501})).expect("MCP tool should succeed");
         let bounded = m.payload(tool, json!({"selector":"app.py:preview","show_source":true,"leading_lines":20,"max_body_lines":500})).expect("MCP tool should succeed");
@@ -148,7 +188,8 @@ fn ergonomic_source_budgets_preserve_defaults_and_explicit_limits_at_mcp_boundar
 #[test]
 fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
     use acdd_core::response::{QueryOptions, ResponsePolicy, SourceOptions};
-    let cases = [
+
+    let mut cases = vec![
         (
             "alias.py",
             "from typing import Literal\nStrategy = Literal['direct', 'fallback']; neighbor = 1\n",
@@ -178,38 +219,37 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
             "        self.strategy = 'direct'\n",
         ),
     ];
-    for (path, text, name, kind, expected) in
-        cases
-            .into_iter()
-            .chain(cfg!(feature = "lang-html").then_some((
-                "template.html",
-                "<main>\n{% set strategy = 'direct' %}\n</main>\n",
-                "strategy",
-                "variable",
-                "{% set strategy = 'direct' %}\n",
-            )))
-    {
-        let (w, harness) = McpTestHarness::indexed_workspace(&[(path, text)]);
-        let conn = w.open();
+    if cfg!(feature = "lang-html") {
+        cases.push((
+            "template.html",
+            "<main>\n{% set strategy = 'direct' %}\n</main>\n",
+            "strategy",
+            "variable",
+            "{% set strategy = 'direct' %}\n",
+        ));
+    }
+    let mut m = shared_nav_mcp();
+    let conn = m.workspace().open();
+    let page = QueryOptions::resolve(&ResponsePolicy::default(), None, 0, None, None).unwrap();
+    let source = SourceOptions {
+        enabled: true,
+        leading_lines: 0,
+        max_body_lines: 35,
+        offset: 0,
+    };
+    for (path, _, name, kind, expected) in cases {
         let rows = reader::rows(
             &conn,
-            "SELECT id,line,end_line FROM nodes WHERE name=?1 AND kind=?2",
-            &[&name, &kind],
+            "SELECT n.id,n.line,n.end_line FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.name=?1 AND n.kind=?2 AND p.path=?3",
+            &[&name, &kind, &path],
             10,
         )
         .unwrap();
         assert_eq!(rows.len(), 1, "{path}: {rows:?}");
         let id = rows[0]["id"].as_str().unwrap();
-        let page = QueryOptions::resolve(&ResponsePolicy::default(), None, 0, None, None).unwrap();
-        let source = SourceOptions {
-            enabled: true,
-            leading_lines: 0,
-            max_body_lines: 35,
-            offset: 0,
-        };
         let snippet = acdd_index::db::symbols::snippet_paged_with_response_budget(
             &conn,
-            w.root(),
+            m.workspace().root(),
             id,
             None,
             &source,
@@ -218,7 +258,6 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
         )
         .unwrap();
         assert_eq!(snippet["source"], expected, "{path}: {snippet}");
-        let mut m = harness.expect("MCP initialize");
         for tool in ["code_map_inspect", "code_map_explain", "acdd_read"] {
             let result = m
                 .payload(
@@ -231,18 +270,22 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
             assert_eq!(result["source_preview"]["end_line"], rows[0]["end_line"]);
         }
         let result = m
-            .payload("acdd_search", json!({"pattern":name,"exact":true}))
+            .payload(
+                "acdd_search",
+                json!({"pattern":name,"path":path,"exact":true}),
+            )
             .expect("MCP tool should succeed");
         let hit = &result["nodes"]["items"][0];
         assert_eq!(hit["id"], id);
         assert!(hit["source"].as_str().unwrap().contains(expected));
-        m.finish().expect("server must finish successfully");
     }
+    drop(conn);
+    m.finish().expect("server must finish successfully");
 }
 
 #[test]
 fn mcp_selector_and_source_boundaries() {
-    let (w, m) = McpTestHarness::with_files(&[
+    let (w, m) = McpTestHarness::indexed_workspace(&[
         ("scanner.py", "def scanner():\n    return 42\n"),
         (
             "src/app.py",
@@ -398,21 +441,7 @@ fn mcp_selector_and_source_boundaries() {
 
 #[test]
 fn removal_proof_normalizes_file_selector_aliases_before_scoping() {
-    let mut m = McpTestHarness::indexed(&[
-        (
-            "target.py",
-            "def target(): return missing_target()\ndef spare(): return 1\n",
-        ),
-        (
-            "caller_a.py",
-            "from target import target\ndef caller_a(): return target()\n",
-        ),
-        (
-            "caller_b.py",
-            "from target import target\ndef caller_b(): return target()\n",
-        ),
-    ])
-    .expect("MCP initialize");
+    let mut m = shared_nav_mcp();
     let full = m
         .payload(
             "code_map_query",

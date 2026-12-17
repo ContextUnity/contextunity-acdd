@@ -86,13 +86,13 @@ fn guide_configuration_matrix() {
         .as_array()
         .unwrap()
         .contains(&json!("code")));
+    let mut harness = McpTestHarness::new(&workspace).expect("module configuration");
     for bits in 0u8..16 {
         let codemap = bits & 1 != 0;
         let docs = bits & 2 != 0;
         let acdd = bits & 4 != 0;
         let blackboard = bits & 8 != 0;
         workspace.write("acdd.yaml", &format!("roots: [src/]\nmodules:\n  codemap: {codemap}\n  docs: {docs}\n  acdd: {acdd}\n  blackboard: {blackboard}\n"));
-        let mut harness = McpTestHarness::new(&workspace).expect("module configuration");
         let query = harness
             .payload("acdd_guide", json!({}))
             .expect("default query");
@@ -168,8 +168,8 @@ fn guide_configuration_matrix() {
         }
         assert_eq!(query.get("documents").is_some(), docs);
         assert_eq!(query.get("pages").is_some(), codemap || docs);
-        harness.finish().expect("guide cleanup");
     }
+    harness.finish().expect("guide cleanup");
 }
 
 #[test]

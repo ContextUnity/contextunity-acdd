@@ -169,3 +169,73 @@ pub(super) fn make_task(
 ) -> MachineTaskSpec {
     RunHarness::make_sample_task(name, tags, scope, deps, run_id)
 }
+
+pub(super) fn find_node<'a>(snap: &'a RunGraphSnapshot, id: &str) -> &'a GateNodeRecord {
+    snap.nodes.iter().find(|n| n.node_id == id).unwrap()
+}
+
+pub(super) fn find_node_mut<'a>(
+    snap: &'a mut RunGraphSnapshot,
+    id: &str,
+) -> &'a mut GateNodeRecord {
+    snap.nodes.iter_mut().find(|n| n.node_id == id).unwrap()
+}
+
+pub(super) fn set_nodes_status(
+    snap: &mut RunGraphSnapshot,
+    ids: &[&str],
+    status: acdd_state::types::NodeStatus,
+) {
+    for id in ids {
+        find_node_mut(snap, id).status = status;
+    }
+}
+
+/// Non-forced `tree('a')` claim of `task:<task>:<gate>` inside `/repo/.worktrees/<task>`.
+pub(super) fn task_claim_input(task: &str, gate: &str, worker: &str, span: &str) -> ClaimInput {
+    ClaimInput {
+        node_cursor: acdd_core::contracts::ids::NodeCursor::task(t(task), vec![g(gate)]),
+        worker_id: w(worker),
+        session_fingerprint: None,
+        worktree: format!("/repo/.worktrees/{task}"),
+        branch: Some(format!("task/{task}")),
+        baseline_commit: Some(commit('1')),
+        claim_tree: tree('a'),
+        span_id: span.to_owned(),
+        force: false,
+        steal_remote: false,
+        previous_local_pid_alive: None,
+    }
+}
+
+pub(super) fn claim_and_apply(
+    snap: &mut RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    input: &ClaimInput,
+) {
+    let decision = admit_claim(snap, profile, obs, input).unwrap();
+    apply_claim_in_memory(snap, &decision);
+}
+
+/// Bare submit of `task:<task>:<gate>`; callers fill evidence/findings via struct update.
+pub(super) fn task_submit_input(
+    task: &str,
+    gate: &str,
+    action: acdd_state::types::SubmitAction,
+    worker: &str,
+    claim_revision: Option<u32>,
+) -> SubmitInput {
+    SubmitInput {
+        node_cursor: acdd_core::contracts::ids::NodeCursor::task(t(task), vec![g(gate)]),
+        action,
+        worker_id: w(worker),
+        claim_revision,
+        expected_execution_digest: None,
+        rejection_findings: None,
+        custom_evidence: None,
+        verified_invariants: Vec::new(),
+        snapshot_commit: None,
+        summary: None,
+    }
+}

@@ -2,13 +2,16 @@ use super::{
     setup_swarm_test_repo, start_in_mem_run, swarm_claim_cmd, swarm_pass_cmd, swarm_reject_cmd,
 };
 use acdd_core::contracts::ids::{NodeCursor, RunId, RunName, TaskRef, WorkerId};
+use acdd_core::fs::ScopedTempDir;
+use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::WithSource;
 use acdd_state::harness::RunHarness;
 use acdd_state::machine::graph::{is_post_task_root_node, is_pre_task_root_node};
 use acdd_state::types::{
-    ArtifactKind, IsolationMode, NodeKind, NodeStatus, RunStatus, SubmitAction,
+    ArtifactKind, IsolationMode, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus, SubmitAction,
 };
 use acdd_state::usecases::dto::{StartReq, StateCommand, StateCommandOutput, SubmitReq, SyncReq};
+use acdd_state::usecases::StateEngineConfig;
 use serde_json::json;
 
 #[test]
@@ -425,14 +428,79 @@ gates:
     );
 }
 
-#[test]
-fn container_when_skip_and_mid_run_activation_contracts() {
-    let (tmp, cfg, provider) = setup_swarm_test_repo("wave3-r4-mid-container");
-    let root = tmp.path();
+struct ContainerFx {
+    tmp: ScopedTempDir,
+    cfg: StateEngineConfig,
+    provider: CompositeDomainProvider,
+}
 
-    // 1. `Container` skipped via `when:` at Start and mid-run `cascade_next_activation` settles all descendants.
-    std::fs::write(
-        root.join(".acdd/workflows/skip_container.yaml"),
+impl ContainerFx {
+    fn new() -> Self {
+        let (tmp, cfg, provider) = setup_swarm_test_repo("wave3-r4-mid-container");
+        Self { tmp, cfg, provider }
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        std::fs::write(self.tmp.path().join(rel), content).unwrap();
+    }
+
+    /// Writes `.acdd/workflows/<file>` and starts an in-memory run on it.
+    fn start(&self, file: &str, yaml: &str, goal: &str) -> (RunHarness, String) {
+        let workflow = format!(".acdd/workflows/{file}");
+        self.write(&workflow, yaml);
+        let h = RunHarness::in_memory().unwrap();
+        let run = start_in_mem_run(&h, &self.cfg, &self.provider, &workflow, goal)
+            .as_str()
+            .to_owned();
+        (h, run)
+    }
+
+    fn exec(&self, h: &RunHarness, cmd: StateCommand) -> StateCommandOutput {
+        h.execute(&self.cfg, &self.provider, cmd).unwrap()
+    }
+
+    fn claim(&self, h: &RunHarness, run: &str, cursor: &str, worker: &str) -> StateCommandOutput {
+        self.exec(h, swarm_claim_cmd(run, Some(cursor), worker))
+    }
+
+    fn claim_pass(&self, h: &RunHarness, run: &str, cursor: &str, worker: &str) {
+        self.claim(h, run, cursor, worker);
+        self.exec(h, swarm_pass_cmd(run, cursor, worker));
+    }
+}
+
+fn run_graph(h: &RunHarness, run: &str) -> RunGraphSnapshot {
+    h.reader()
+        .load_run_graph(&RunId::new(run).unwrap())
+        .unwrap()
+        .unwrap()
+}
+
+fn node_status(g: &RunGraphSnapshot, node_id: &str) -> NodeStatus {
+    g.nodes
+        .iter()
+        .find(|n| n.node_id == node_id)
+        .unwrap()
+        .status
+}
+
+fn assert_nodes_status(
+    g: &RunGraphSnapshot,
+    ids: &[&str],
+    expected: NodeStatus,
+    (prefix, suffix): (&str, &str),
+) {
+    for nid in ids {
+        assert_eq!(node_status(g, nid), expected, "{prefix} {nid} {suffix}");
+    }
+}
+
+#[test]
+fn skipped_container_descendants_complete_at_start_and_mid_run() {
+    // `Container` skipped via `when:` at Start and mid-run `cascade_next_activation` settles all descendants.
+    let fx = ContainerFx::new();
+    let (h3, run3) = fx.start(
+        "skip_container.yaml",
         r#"version: 2
 agents:
   a1: { mode: inline }
@@ -465,69 +533,35 @@ gates:
             agent: a1
             save: none
 "#,
-    )
-    .unwrap();
-    let h3 = RunHarness::in_memory().unwrap();
-    let run3 = start_in_mem_run(
-        &h3,
-        &cfg,
-        &provider,
-        ".acdd/workflows/skip_container.yaml",
         "skip-box",
-    )
-    .as_str()
-    .to_owned();
-    let g3_start = h3
-        .reader()
-        .load_run_graph(&RunId::new(&run3).unwrap())
-        .unwrap()
-        .unwrap();
-    for nid in ["root:pre_box", "root:pre_box.s1", "root:pre_box.s2"] {
-        assert_eq!(
-            g3_start
-                .nodes
-                .iter()
-                .find(|n| n.node_id == nid)
-                .unwrap()
-                .status,
-            NodeStatus::Completed,
-            "skipped Start container descendant {nid} must be Completed"
-        );
-    }
-    h3.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run3, Some("outer.mid"), "a1"),
-    )
-    .unwrap();
-    h3.execute(&cfg, &provider, swarm_pass_cmd(&run3, "outer.mid", "a1"))
-        .unwrap();
-    let g3_done = h3
-        .reader()
-        .load_run_graph(&RunId::new(&run3).unwrap())
-        .unwrap()
-        .unwrap();
-    for nid in [
-        "root:outer.post_box",
-        "root:outer.post_box.c1",
-        "root:outer.post_box.c2",
-    ] {
-        assert_eq!(
-            g3_done
-                .nodes
-                .iter()
-                .find(|n| n.node_id == nid)
-                .unwrap()
-                .status,
-            NodeStatus::Completed,
-            "skipped mid-run container descendant {nid} must be Completed"
-        );
-    }
+    );
+    assert_nodes_status(
+        &run_graph(&h3, &run3),
+        &["root:pre_box", "root:pre_box.s1", "root:pre_box.s2"],
+        NodeStatus::Completed,
+        ("skipped Start container descendant", "must be Completed"),
+    );
+    fx.claim_pass(&h3, &run3, "outer.mid", "a1");
+    let g3_done = run_graph(&h3, &run3);
+    assert_nodes_status(
+        &g3_done,
+        &[
+            "root:outer.post_box",
+            "root:outer.post_box.c1",
+            "root:outer.post_box.c2",
+        ],
+        NodeStatus::Completed,
+        ("skipped mid-run container descendant", "must be Completed"),
+    );
     assert_eq!(g3_done.run.status, RunStatus::Completed);
+}
 
-    // 2. Nested `swarm:` inside `mode: parallel`, sequential top-level `swarm:`, and `sync` rebind.
-    std::fs::write(
-        root.join(".acdd/workflows/nested_and_seq_swarm.yaml"),
+#[test]
+fn nested_swarm_in_parallel_and_sequential_swarm_with_sync_rebind() {
+    // Nested `swarm:` inside `mode: parallel`, sequential top-level `swarm:`, and `sync` rebind.
+    let fx = ContainerFx::new();
+    let (h4, run4) = fx.start(
+        "nested_and_seq_swarm.yaml",
         r#"version: 2
 agents:
   agent_a: { mode: inline }
@@ -556,45 +590,22 @@ gates:
     agent: agent_a
     save: none
 "#,
-    )
-    .unwrap();
-    let h4 = RunHarness::in_memory().unwrap();
-    let run4 = start_in_mem_run(
-        &h4,
-        &cfg,
-        &provider,
-        ".acdd/workflows/nested_and_seq_swarm.yaml",
         "nested-seq",
-    )
-    .as_str()
-    .to_owned();
-    let g4_start = h4
-        .reader()
-        .load_run_graph(&RunId::new(&run4).unwrap())
-        .unwrap()
-        .unwrap();
-    let inner_node = g4_start
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "root:outer_par.inner_swarm")
-        .unwrap();
-    let inner_shard_gate = g4_start
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "task:0:inner_swarm")
-        .unwrap();
-    let post_node = g4_start
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "root:post_gate")
-        .unwrap();
+    );
+    let g4_start = run_graph(&h4, &run4);
+    let find = |node_id: &str| {
+        g4_start
+            .nodes
+            .iter()
+            .find(|n| n.node_id == node_id)
+            .unwrap()
+    };
+    let inner_node = find("root:outer_par.inner_swarm");
+    let inner_shard_gate = find("task:0:inner_swarm");
+    let post_node = find("root:post_gate");
     assert!(!is_post_task_root_node(&g4_start, inner_node));
     assert!(!is_post_task_root_node(&g4_start, inner_shard_gate));
-    let peer_node = g4_start
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "root:outer_par.peer_gate")
-        .unwrap();
+    let peer_node = find("root:outer_par.peer_gate");
     assert!(
         !is_pre_task_root_node(&g4_start, peer_node)
             && !is_post_task_root_node(&g4_start, peer_node),
@@ -605,57 +616,24 @@ gates:
         "post_gate after nested swarm TaskGate must be recognized as post-task root"
     );
 
-    h4.execute(
-        &cfg,
-        &provider,
+    fx.exec(
+        &h4,
         StateCommand::Sync(SyncReq {
             run: Some(run4.clone()),
             rebind_workflow: true,
             rebind_base: false,
         }),
-    )
-    .unwrap();
-    let StateCommandOutput::Claim(c4_inner) = h4
-        .execute(
-            &cfg,
-            &provider,
-            swarm_claim_cmd(&run4, Some("0.inner_swarm"), "agent_a"),
-        )
-        .unwrap()
+    );
+    let StateCommandOutput::Claim(c4_inner) = fx.claim(&h4, &run4, "0.inner_swarm", "agent_a")
     else {
         panic!("expected Claim");
     };
     assert_eq!(c4_inner.node_cursor.to_string(), "0.inner_swarm");
-    h4.execute(
-        &cfg,
-        &provider,
-        swarm_pass_cmd(&run4, "0.inner_swarm", "agent_a"),
-    )
-    .unwrap();
-    h4.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run4, Some("outer_par.peer_gate"), "agent_b"),
-    )
-    .unwrap();
-    h4.execute(
-        &cfg,
-        &provider,
-        swarm_pass_cmd(&run4, "outer_par.peer_gate", "agent_b"),
-    )
-    .unwrap();
-    let g4_mid = h4
-        .reader()
-        .load_run_graph(&RunId::new(&run4).unwrap())
-        .unwrap()
-        .unwrap();
+    fx.exec(&h4, swarm_pass_cmd(&run4, "0.inner_swarm", "agent_a"));
+    fx.claim_pass(&h4, &run4, "outer_par.peer_gate", "agent_b");
+    let g4_mid = run_graph(&h4, &run4);
     assert_eq!(
-        g4_mid
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:outer_par")
-            .unwrap()
-            .status,
+        node_status(&g4_mid, "root:outer_par"),
         NodeStatus::Completed,
         "outer_par must complete once nested swarm and peer_gate complete"
     );
@@ -668,40 +646,17 @@ gates:
     let second_cursor = NodeCursor::from_node_id(&second_shard_gate.node_id)
         .unwrap()
         .to_string();
-    h4.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run4, Some(&second_cursor), "agent_b"),
-    )
-    .unwrap();
-    h4.execute(
-        &cfg,
-        &provider,
-        swarm_pass_cmd(&run4, &second_cursor, "agent_b"),
-    )
-    .unwrap();
-    h4.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run4, Some("post_gate"), "agent_a"),
-    )
-    .unwrap();
-    h4.execute(
-        &cfg,
-        &provider,
-        swarm_pass_cmd(&run4, "post_gate", "agent_a"),
-    )
-    .unwrap();
-    let g4_done = h4
-        .reader()
-        .load_run_graph(&RunId::new(&run4).unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(g4_done.run.status, RunStatus::Completed);
+    fx.claim_pass(&h4, &run4, &second_cursor, "agent_b");
+    fx.claim_pass(&h4, &run4, "post_gate", "agent_a");
+    assert_eq!(run_graph(&h4, &run4).run.status, RunStatus::Completed);
+}
 
-    // 3. Mid-run non-swarm Container activation & static `spec.tasks` swarm activation.
-    std::fs::write(
-        root.join("docs/milestones/AC-997.md"),
+#[test]
+fn static_spec_tasks_swarm_activates_after_pre_gate() {
+    // Static `spec.tasks` swarm activation.
+    let fx = ContainerFx::new();
+    fx.write(
+        "docs/milestones/AC-997.md",
         r#"---
 id: AC-997
 title: Spec tasks with max_concurrency
@@ -718,10 +673,9 @@ scope: [src/lib.rs]
 scope: [src/lib.rs]
 ```
 "#,
-    )
-    .unwrap();
-    std::fs::write(
-        root.join(".acdd/workflows/r6_mid_container_and_static_swarm.yaml"),
+    );
+    fx.write(
+        ".acdd/workflows/r6_mid_container_and_static_swarm.yaml",
         r#"version: 2
 agents:
   a1: { mode: inline }
@@ -738,56 +692,36 @@ gates:
           agent: a1
           save: none
 "#,
-    )
-    .unwrap();
+    );
     let h9 = RunHarness::in_memory().unwrap();
-    let StateCommandOutput::Start(s9) = h9
-        .execute(
-            &cfg,
-            &provider,
-            StateCommand::Start(StartReq {
-                spec_path: Some("docs/milestones/AC-997.md".to_owned()),
-                workflow: Some(".acdd/workflows/r6_mid_container_and_static_swarm.yaml".to_owned()),
-                in_place: true,
-                ..Default::default()
-            }),
-        )
-        .unwrap()
-    else {
+    let StateCommandOutput::Start(s9) = fx.exec(
+        &h9,
+        StateCommand::Start(StartReq {
+            spec_path: Some("docs/milestones/AC-997.md".to_owned()),
+            workflow: Some(".acdd/workflows/r6_mid_container_and_static_swarm.yaml".to_owned()),
+            in_place: true,
+            ..Default::default()
+        }),
+    ) else {
         panic!("expected Start");
     };
     let run9 = s9.run.run_id.as_str().to_owned();
-    h9.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run9, Some("pre_gate"), "a1"),
-    )
-    .unwrap();
-    h9.execute(&cfg, &provider, swarm_pass_cmd(&run9, "pre_gate", "a1"))
-        .unwrap();
-    let g9_mid = h9.reader().load_run_graph(&s9.run.run_id).unwrap().unwrap();
+    fx.claim_pass(&h9, &run9, "pre_gate", "a1");
+    let g9_mid = run_graph(&h9, &run9);
     assert_eq!(
-        g9_mid
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T-01:build")
-            .unwrap()
-            .status,
+        node_status(&g9_mid, "task:T-01:build"),
         NodeStatus::Ready,
         "passing pre_gate must activate static_tasks and unlock T-01.build"
     );
-    assert_eq!(
-        g9_mid
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T-02:build")
-            .unwrap()
-            .status,
-        NodeStatus::Pending
-    );
+    assert_eq!(node_status(&g9_mid, "task:T-02:build"), NodeStatus::Pending);
+}
 
-    std::fs::write(
-        root.join(".acdd/workflows/r6_mid_container_when.yaml"),
+#[test]
+fn mid_run_container_activation_readies_parallel_children() {
+    // Mid-run non-swarm Container activation.
+    let fx = ContainerFx::new();
+    let (h10, run10) = fx.start(
+        "r6_mid_container_when.yaml",
         r#"version: 2
 agents:
   a1: { mode: inline }
@@ -813,51 +747,30 @@ gates:
             agent: a1
             save: none
 "#,
-    )
-    .unwrap();
-    let h10 = RunHarness::in_memory().unwrap();
-    let run10 = start_in_mem_run(
-        &h10,
-        &cfg,
-        &provider,
-        ".acdd/workflows/r6_mid_container_when.yaml",
         "r6-mid-box",
-    )
-    .as_str()
-    .to_owned();
-    h10.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run10, Some("outer.gate0"), "a1"),
-    )
-    .unwrap();
-    h10.execute(&cfg, &provider, swarm_pass_cmd(&run10, "outer.gate0", "a1"))
-        .unwrap();
-    let g10_mid = h10
-        .reader()
-        .load_run_graph(&RunId::new(&run10).unwrap())
-        .unwrap()
-        .unwrap();
-    for nid in [
-        "root:outer.mid_box",
-        "root:outer.mid_box.c1",
-        "root:outer.mid_box.c2",
-    ] {
-        assert_eq!(
-            g10_mid
-                .nodes
-                .iter()
-                .find(|n| n.node_id == nid)
-                .unwrap()
-                .status,
-            NodeStatus::Ready,
-            "mid-run activated Container {nid} and its parallel children must be Ready"
-        );
-    }
+    );
+    fx.claim_pass(&h10, &run10, "outer.gate0", "a1");
+    assert_nodes_status(
+        &run_graph(&h10, &run10),
+        &[
+            "root:outer.mid_box",
+            "root:outer.mid_box.c1",
+            "root:outer.mid_box.c2",
+        ],
+        NodeStatus::Ready,
+        (
+            "mid-run activated Container",
+            "and its parallel children must be Ready",
+        ),
+    );
+}
 
-    // 4. Final active sibling inside `mode: parallel` skipping via `when:` triggers barrier when parked sibling exists.
-    std::fs::write(
-        root.join(".acdd/workflows/r6_par_when_barrier.yaml"),
+#[test]
+fn parallel_barrier_fires_when_final_sibling_skips_via_when() {
+    // Final active sibling inside `mode: parallel` skipping via `when:` triggers barrier when parked sibling exists.
+    let fx = ContainerFx::new();
+    let (h11, run11) = fx.start(
+        "r6_par_when_barrier.yaml",
         r#"version: 2
 agents:
   a1: { mode: inline }
@@ -878,46 +791,15 @@ gates:
         save: none
         when: "spec.tasks"
 "#,
-    )
-    .unwrap();
-    let h11 = RunHarness::in_memory().unwrap();
-    let run11 = start_in_mem_run(
-        &h11,
-        &cfg,
-        &provider,
-        ".acdd/workflows/r6_par_when_barrier.yaml",
         "r6-par-barrier",
-    )
-    .as_str()
-    .to_owned();
-    h11.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run11, Some("par.b1"), "a1"),
-    )
-    .unwrap();
-    h11.execute(
-        &cfg,
-        &provider,
-        swarm_claim_cmd(&run11, Some("par.b2"), "a2"),
-    )
-    .unwrap();
-    h11.execute(&cfg, &provider, swarm_reject_cmd(&run11, "par.b1", "a1"))
-        .unwrap();
-    h11.execute(&cfg, &provider, swarm_pass_cmd(&run11, "par.b2", "a2"))
-        .unwrap();
-    let g11_after = h11
-        .reader()
-        .load_run_graph(&RunId::new(&run11).unwrap())
-        .unwrap()
-        .unwrap();
+    );
+    fx.claim(&h11, &run11, "par.b1", "a1");
+    fx.claim(&h11, &run11, "par.b2", "a2");
+    fx.exec(&h11, swarm_reject_cmd(&run11, "par.b1", "a1"));
+    fx.exec(&h11, swarm_pass_cmd(&run11, "par.b2", "a2"));
+    let g11_after = run_graph(&h11, &run11);
     assert_eq!(
-        g11_after
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:par.b1")
-            .unwrap()
-            .status,
+        node_status(&g11_after, "root:par.b1"),
         NodeStatus::Ready,
         "parallel barrier must fire and reset par.b1 to Ready when final active sibling skips via when:"
     );

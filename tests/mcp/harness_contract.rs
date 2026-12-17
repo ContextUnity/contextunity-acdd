@@ -89,7 +89,7 @@ use serde_json::{json, Value};
 #[test]
 fn shared_mcp_harness_supports_server_rpc_and_cli_seams() {
     let workspace = Workspace::with_files(&[("service.py", "def entry(): return 1\n")]);
-    workspace.build();
+    crate::harness::build_workspace(&workspace);
 
     let server =
         in_process_server(&workspace).with_cache_dir(workspace.path(".acdd/extraction-cache"));
@@ -120,7 +120,7 @@ fn shared_mcp_harness_supports_server_rpc_and_cli_seams() {
         .unwrap();
     assert!(stored_nodes.as_i64().unwrap() > 0);
 
-    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    let mut client = McpTestHarness::from_server(server);
     let response = client
         .request_value("tools/list", json!({}))
         .expect("MCP transport");
@@ -142,8 +142,7 @@ fn shared_mcp_harness_supports_server_rpc_and_cli_seams() {
 
 #[test]
 fn mcp_claim_and_next_preserve_worker_independence_and_session_metadata() {
-    let workspace =
-        crate::harness::session_workspace().expect("real session fixture should initialize");
+    let workspace = crate::harness::session_workspace();
     let root_rules = "# Rules\n\nKeep shared interfaces stable.\n";
     let local_rules = format!(
         "# Source rules\n\nKeep domain checks in their owner.\n{}",
@@ -357,8 +356,7 @@ fn mcp_claim_and_next_preserve_worker_independence_and_session_metadata() {
 #[test]
 fn mcp_submission_uses_claimed_worker_proof_across_transports() {
     for automatic in [false, true] {
-        let workspace =
-            crate::harness::session_workspace().expect("real session fixture should initialize");
+        let workspace = crate::harness::session_workspace();
         let mut builder =
             McpTestHarness::with_session(&workspace, "builder-session").expect("MCP initialize");
         builder
@@ -448,7 +446,7 @@ fn mcp_submission_uses_claimed_worker_proof_across_transports() {
 #[test]
 fn mcp_session_context_is_absent_from_schemas_and_rejected_in_json() {
     let workspace = Workspace::with_files(&[]);
-    workspace.build();
+    crate::harness::build_workspace(&workspace);
     let mut client =
         McpTestHarness::with_session(&workspace, "trusted-session").expect("MCP initialize");
     let catalog = client
@@ -542,11 +540,6 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         mcp::server::Server,
         state_bridge::{build_domain_providers, resolve_worktree_span_context, InvocationSettings},
     };
-    use rmcp::{
-        model::{CallToolRequestParams, CallToolResponse, NumberOrString},
-        service::{serve_directly, RequestContext, RoleServer},
-        ServerHandler,
-    };
     use std::sync::Arc;
 
     struct ProbeProvider;
@@ -630,8 +623,16 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         rel_wt.join(".acdd/custom-code.sqlite"),
         workspace.path(".acdd/custom-state.sqlite"),
     );
-    workspace.build_to(&custom_code_db);
-    acdd_index::pipeline::build(&rel_wt, &wt_code_db, None).unwrap();
+    crate::harness::with_build_permit(|| workspace.build_to(&custom_code_db));
+    crate::harness::with_build_permit(|| {
+        acdd_index::pipeline::build_with_cache_dir(
+            &rel_wt,
+            &wt_code_db,
+            None,
+            &workspace.path(".acdd/extraction-cache"),
+        )
+        .unwrap();
+    });
 
     let server = Server::new(workspace.root().to_path_buf(), custom_code_db.clone())
         .with_cache_dir(workspace.path(".acdd/extraction-cache"))
@@ -643,30 +644,8 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             state_db: Some(custom_state_db.clone()),
             code_db: custom_code_db.clone(),
         });
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let invoke_server = |srv: &Server, id: i64, name: &str, args: Value| -> (bool, String) {
-        rt.block_on(async {
-            let (_c, tr) = tokio::io::duplex(4096);
-            let running = serve_directly(
-                Server::new(Default::default(), Default::default()),
-                tokio::io::split(tr),
-                None,
-            );
-            let ctx = RequestContext::<RoleServer>::new(
-                NumberOrString::Number(id),
-                running.peer().clone(),
-            );
-            let req = CallToolRequestParams::new(name.to_owned())
-                .with_arguments(args.as_object().cloned().unwrap_or_default());
-            let CallToolResponse::Complete(res) = srv.call_tool(req, ctx).await.unwrap() else {
-                panic!("incomplete");
-            };
-            let text = res.content[0].as_text().unwrap().text.clone();
-            (res.is_error == Some(true), text)
-        })
+        McpTestHarness::invoke_server_direct(srv, id, name, args)
     };
     let call_raw = |id: i64, name: &str, args: Value| -> (bool, String) {
         invoke_server(&server, id, name, args)
@@ -890,6 +869,11 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     assert!(adrs["items"]
         .as_array()
         .is_some_and(|a| a.iter().any(|i| i["path"] == "docs/adr/0001-custom-db.md")));
+}
+
+#[test]
+fn mcp_verify_diff_xray_cochange_and_reuse_hint_parity() {
+    use contextunity_acdd::mcp::server::Server;
 
     // Real passing CLI/MCP `VerifyResp` Diff X-Ray parity (both `[xray.cochange]` and `[xray.reuse_hint]`, zero mocks).
     let xray_ws = Workspace::with_files(&[
@@ -949,10 +933,12 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     xray_git(&["config", "commit.gpgsign", "false"]);
     xray_git(&["add", "."]);
     xray_git(&["commit", "-m", "init xray"]);
-    xray_ws.build();
-    let xray_server = Server::new(xray_ws.root().to_path_buf(), xray_ws.db());
+    crate::harness::build_workspace(&xray_ws);
+    let xray_server = Server::new(xray_ws.root().to_path_buf(), xray_ws.db())
+        .with_cache_dir(xray_ws.path(".acdd/extraction-cache"));
     let call_xray = |id: i64, name: &str, args: Value| -> String {
-        let (is_err, text) = invoke_server(&xray_server, id, name, args.clone());
+        let (is_err, text) =
+            McpTestHarness::invoke_server_direct(&xray_server, id, name, args.clone());
         assert!(!is_err, "{name}({args}) failed: {text}");
         text
     };
@@ -1175,8 +1161,7 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
 
 #[test]
 fn mcp_claim_oversized_envelope_aborts_before_committing_json_and_markdown() {
-    let workspace =
-        crate::harness::session_workspace().expect("real session fixture should initialize");
+    let workspace = crate::harness::session_workspace();
     workspace.write(
         ".acdd/workflows/quote-heavy.yaml",
         r#"version: 2

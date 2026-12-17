@@ -59,28 +59,23 @@ fn plan_reopen(
     Ok(*plan)
 }
 
-#[test]
-fn extend_scope_reopen_cascade_and_sync_matrices() {
-    let (profile, mut snap) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
-    let t_a = tree('a');
-    let obs = obs_with_tree(t_a.clone());
+const OWNERS: &[&str] = &["crates/", "docs/"];
 
-    // Simulate blueprint_synthesis completion with a `tasks:` fan-out artifact.
-    snap.nodes
-        .iter_mut()
-        .find(|n| n.node_id == "root:blueprint_synthesis.synthesize")
-        .unwrap()
-        .status = NodeStatus::Completed;
-    snap.nodes
-        .iter_mut()
-        .find(|n| n.node_id == "root:blueprint_synthesis.review")
-        .unwrap()
-        .status = NodeStatus::Completed;
-    snap.nodes
-        .iter_mut()
-        .find(|n| n.node_id == "root:blueprint_synthesis")
-        .unwrap()
-        .status = NodeStatus::Completed;
+type Fixture = (MachineProfileInput, RunGraphSnapshot, ValidatedObservations);
+
+/// Worktree sample graph after `blueprint_synthesis` completed with a `tasks:` fan-out artifact,
+/// T1/T3 `Ready` and T2 pending behind T1.
+fn blueprint_done_fixture() -> Fixture {
+    let (profile, mut snap) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
+    set_nodes_status(
+        &mut snap,
+        &[
+            "root:blueprint_synthesis.synthesize",
+            "root:blueprint_synthesis.review",
+            "root:blueprint_synthesis",
+        ],
+        NodeStatus::Completed,
+    );
     snap.artifacts.push(acdd_state::types::GateArtifactRecord {
         run_id: snap.run.run_id.clone(),
         node_id: "root:blueprint_synthesis.synthesize".to_owned(),
@@ -90,31 +85,305 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         snapshot_commit: None,
         created_at: "2026-11-17T09:10:00.000Z".to_owned(),
     });
-    for tid in ["task:T1", "task:T1:build", "task:T3", "task:T3:build"] {
-        snap.nodes
-            .iter_mut()
-            .find(|n| n.node_id == tid)
-            .unwrap()
-            .status = NodeStatus::Ready;
-    }
+    set_nodes_status(
+        &mut snap,
+        &["task:T1", "task:T1:build", "task:T3", "task:T3:build"],
+        NodeStatus::Ready,
+    );
+    (profile, snap, obs_with_tree(tree('a')))
+}
 
-    // 1. `sync` adding a new task T4 after pre-task `tasks:` fan-out fails with PreTaskArtifactStale.
-    let mut spec_with_t4 = MachineSpecInput {
+/// Spec with T1..T4 where T2 depends on `t2_deps`; T1's subtask is reset to Pending without evidence.
+fn spec_t1_to_t4(run_id: &RunId, digest: &str, t2_deps: &[&str]) -> MachineSpecInput {
+    let mut spec = MachineSpecInput {
         tasks: vec![
-            make_task("T1", &["code"], &["crates/a/**"], &[], &snap.run.run_id),
-            make_task("T2", &["code"], &["crates/b/**"], &["T1"], &snap.run.run_id),
-            make_task("T3", &["docs"], &["docs/guide/**"], &[], &snap.run.run_id),
-            make_task("T4", &["docs"], &["docs/extra/**"], &[], &snap.run.run_id),
+            make_task("T1", &["code"], &["crates/a/**"], &[], run_id),
+            make_task("T2", &["code"], &["crates/b/**"], t2_deps, run_id),
+            make_task("T3", &["docs"], &["docs/guide/**"], &[], run_id),
+            make_task("T4", &["docs"], &["docs/extra/**"], &[], run_id),
         ],
-        spec_digest: "spec-v2".to_owned(),
+        spec_digest: digest.to_owned(),
     };
+    spec.tasks[0].subtasks[0].status = SubtaskStatus::Pending;
+    spec.tasks[0].subtasks[0].evidence = None;
+    spec
+}
+
+fn build_claim(task: &str, worker: &str, span: &str) -> ClaimInput {
+    ClaimInput {
+        branch: None,
+        baseline_commit: None,
+        ..task_claim_input(task, "build", worker, span)
+    }
+}
+
+fn extend_t1(
+    snap: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    path: &str,
+    owners: &[&str],
+) -> Result<TransitionPlan, acdd_core::errors::AcddError> {
+    plan_extend_scope(
+        snap,
+        profile,
+        &ExtendScopeInput {
+            node_cursor: NodeCursor::task(t("T1"), vec![g("build")]),
+            paths: vec![path.to_owned()],
+            reason: "scope matrix".to_owned(),
+            worker_id: Some(w("w1")),
+            owners: owners.iter().map(|o| (*o).to_owned()).collect(),
+        },
+    )
+}
+
+/// `blueprint_done_fixture` with T1.build claimed by `w1`.
+fn t1_claimed_fixture() -> Fixture {
+    let (profile, mut snap, obs) = blueprint_done_fixture();
+    claim_and_apply(
+        &mut snap,
+        &profile,
+        &obs,
+        &build_claim("T1", "w1", "aaaaaaaaaaaaaaaa"),
+    );
+    (profile, snap, obs)
+}
+
+/// T1.build claimed and extended with `crates/shared/**`, T3.build claimed by `w3`.
+fn scope_extended_fixture() -> Fixture {
+    let (profile, mut snap, obs) = t1_claimed_fixture();
+    let ext_ok = extend_t1(&snap, &profile, "crates/shared/**", OWNERS).unwrap();
+    apply_plan_in_memory(&mut snap, &ext_ok);
+    claim_and_apply(
+        &mut snap,
+        &profile,
+        &obs,
+        &build_claim("T3", "w3", "bbbbbbbbbbbbbbbb"),
+    );
+    (profile, snap, obs)
+}
+
+fn root_polish_extend(
+    snap: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    cursor: NodeCursor,
+    path: &str,
+    reason: &str,
+) -> Result<TransitionPlan, acdd_core::errors::AcddError> {
+    plan_extend_scope(
+        snap,
+        profile,
+        &ExtendScopeInput {
+            node_cursor: cursor,
+            paths: vec![path.to_owned()],
+            reason: reason.to_owned(),
+            worker_id: None,
+            owners: Vec::new(),
+        },
+    )
+}
+
+fn reopen_t1(
+    snap: &RunGraphSnapshot,
+    obs: &ValidatedObservations,
+    cascade: bool,
+    reason: Option<&str>,
+) -> Result<TransitionPlan, acdd_core::errors::AcddError> {
+    plan_reopen(
+        snap,
+        obs,
+        &ReopenInput {
+            node_cursor: NodeCursor::task(t("T1"), vec![]),
+            cascade,
+            reason: reason.map(str::to_owned),
+        },
+    )
+}
+
+fn complete_t1_with_t2_in_progress(snap: &mut RunGraphSnapshot) {
+    find_node_mut(snap, "task:T1").status = NodeStatus::Completed;
+    snap.dependencies[0].satisfied = true;
+    find_node_mut(snap, "task:T2").status = NodeStatus::InProgress;
+}
+
+/// T1 completed, T2 in progress, then T1 reopened with `--cascade` (T2 turns Stale) and
+/// T1/T2 carrying overlapping `src/t2.rs` extended scopes.
+fn cascade_reopened_fixture() -> Fixture {
+    let (profile, mut snap, obs) = scope_extended_fixture();
+    complete_t1_with_t2_in_progress(&mut snap);
+    let cascade_plan = reopen_t1(&snap, &obs, true, Some("fix T1")).unwrap();
+    apply_plan_in_memory(&mut snap, &cascade_plan);
+    let shared_entry = acdd_spec::ExtendedScopeEntry {
+        path: "src/t2.rs".to_owned(),
+        reason: "overlap check".to_owned(),
+    };
+    find_node_mut(&mut snap, "task:T1")
+        .extended_scope
+        .push(shared_entry);
+    let t2_task = find_node_mut(&mut snap, "task:T2");
+    t2_task.claim_revision = 1;
+    t2_task.extended_scope.push(acdd_spec::ExtendedScopeEntry {
+        path: "src/t2.rs".to_owned(),
+        reason: "downstream prior claim".to_owned(),
+    });
+    (profile, snap, obs)
+}
+
+/// Reopens `blueprint_synthesis.synthesize` (T3 stays Completed), then plans a `sync` that adds T4,
+/// drops the T2 -> T1 edge and rebinds a profile with a new TaskGate `lint` + RootGate `audit`.
+fn plan_rebind_sync_after_reopen(
+    snap: &mut RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+) -> (SyncPlan, MachineProfileInput) {
+    find_node_mut(snap, "task:T3").status = NodeStatus::Completed;
+    let reopen_pre = plan_reopen(
+        snap,
+        obs,
+        &ReopenInput {
+            node_cursor: NodeCursor::root(vec![g("blueprint_synthesis"), g("synthesize")]).unwrap(),
+            cascade: false,
+            reason: None,
+        },
+    )
+    .unwrap();
+    apply_plan_in_memory(snap, &reopen_pre);
+    assert_eq!(snap.run.root_cycle_count, 0);
+
+    // Preserve runtime subtask status/evidence on T1 and remove T2->T1 dependency to promote T2 Ready.
+    let t1_sub = snap
+        .subtasks
+        .iter_mut()
+        .find(|s| s.node_id == "task:T1")
+        .unwrap();
+    t1_sub.status = SubtaskStatus::InProgress;
+    t1_sub.evidence = Some("runtime wip".to_owned());
+    let mut spec = spec_t1_to_t4(&snap.run.run_id, "spec-v2", &[]); // Remove T2 -> T1 edge (#17).
+    spec.tasks[2].scope = vec!["docs/should-not-overwrite-completed/**".to_owned()];
+
+    let mut rebound_profile = profile.clone();
+    if let Some(ref mut sw) = rebound_profile.gates[1].swarm {
+        sw.gates.insert(1, MachineGateDef::minimal(g("lint")));
+    }
+    rebound_profile
+        .gates
+        .insert(3, MachineGateDef::minimal(g("audit")));
+    let plan = plan_sync(
+        snap,
+        profile,
+        obs,
+        &SyncInput {
+            spec,
+            new_profile: Some(rebound_profile.clone()),
+            rebind_workflow: true,
+        },
+    )
+    .unwrap();
+    (plan, rebound_profile)
+}
+
+fn t1_only_spec(snap: &RunGraphSnapshot, digest: &str) -> MachineSpecInput {
+    MachineSpecInput {
+        tasks: vec![make_task(
+            "T1",
+            &[],
+            &["crates/a/**"],
+            &[],
+            &snap.run.run_id,
+        )],
+        spec_digest: digest.to_owned(),
+    }
+}
+
+/// Prunes the sample graph to T1, then applies a `rebind_workflow` sync onto `rebound`.
+fn rebind_t1_only(
+    snap: &mut RunGraphSnapshot,
+    base: &MachineProfileInput,
+    rebound: MachineProfileInput,
+    digest: &str,
+    obs: &ValidatedObservations,
+) {
+    let spec = t1_only_spec(snap, digest);
+    snap.nodes
+        .retain(|n| n.task_ref.as_ref().is_none_or(|tr| *tr == t("T1")));
+    snap.subtasks.retain(|s| s.node_id == "task:T1");
+    let plan = plan_sync(
+        snap,
+        base,
+        obs,
+        &SyncInput {
+            spec,
+            new_profile: Some(rebound),
+            rebind_workflow: true,
+        },
+    )
+    .unwrap();
+    apply_sync_plan_in_memory(snap, &plan);
+}
+
+/// Prepending a top-level root gate before the unclaimed `blueprint_synthesis` container.
+fn prepended_root_gate_fixture() -> Fixture {
+    let (base, mut snap) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
+    let mut rebound = base.clone();
+    rebound
+        .gates
+        .insert(0, MachineGateDef::minimal(g("pre_root")));
+    rebind_t1_only(&mut snap, &base, rebound, "rc5", &obs_with_tree(tree('a')));
+    (base, snap, obs_with_tree(tree('a')))
+}
+
+fn completed_t4_node(
+    run_id: &RunId,
+    node_id: &str,
+    parent_id: &str,
+    kind: NodeKind,
+    gate_id: &str,
+    seq_order: u32,
+) -> GateNodeRecord {
+    GateNodeRecord {
+        run_id: run_id.clone(),
+        node_id: node_id.to_owned(),
+        parent_id: Some(parent_id.to_owned()),
+        kind,
+        task_ref: Some(t("T4")),
+        gate_id: gate_id.to_owned(),
+        seq_order,
+        status: NodeStatus::Completed,
+        node_version: 1,
+        isolation: IsolationMode::Worktree,
+        attempt: 0,
+        cycle_count: 0,
+        max_attempts: 3,
+        claim_revision: 0,
+        contract_revision: 1,
+        worker_id: None,
+        session_fingerprint: None,
+        branch: None,
+        worktree: None,
+        baseline_commit: None,
+        claim_tree: None,
+        accepted_tree: None,
+        accepted_definition_digest: None,
+        tags: vec!["code".to_owned()],
+        invariants: InvariantsState::default(),
+        scope: vec!["crates/c/**".to_owned()],
+        extended_scope: Vec::new(),
+        active_span_id: None,
+        last_session_id: None,
+        reuse_count: 0,
+        last_context_tokens: None,
+    }
+}
+
+#[test]
+fn sync_adding_task_after_pretask_fan_out_fails_with_stale_artifact() {
+    let (profile, snap, obs) = blueprint_done_fixture();
     assert_eq!(
         plan_sync(
             &snap,
             &profile,
             &obs,
             &SyncInput {
-                spec: spec_with_t4.clone(),
+                spec: spec_t1_to_t4(&snap.run.run_id, "spec-v2", &["T1"]),
                 new_profile: None,
                 rebind_workflow: false,
             },
@@ -123,44 +392,13 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         .code,
         ErrorCode::PreTaskArtifactStale
     );
+}
 
-    // 2. `extend_scope` (INV-RESERVED-TASK-SCOPES): with T1.build claimed, T2 pending and T3 ready,
+#[test]
+fn extend_scope_reserves_task_scopes_and_lazy_admission_matches_manual_policy() {
+    // `extend_scope` (INV-RESERVED-TASK-SCOPES): with T1.build claimed, T2 pending and T3 ready,
     // every non-terminal task's declared scope is reserved and extensions stay inside spec owners.
-    let c1 = admit_claim(
-        &snap,
-        &profile,
-        &obs,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("build")]),
-            worker_id: w("w1"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T1".to_owned(),
-            branch: None,
-            baseline_commit: None,
-            claim_tree: t_a.clone(),
-            span_id: "aaaaaaaaaaaaaaaa".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
-    )
-    .unwrap();
-    apply_claim_in_memory(&mut snap, &c1);
-
-    let extend_t1 = |snap: &RunGraphSnapshot, path: &str, owners: &[&str]| {
-        plan_extend_scope(
-            snap,
-            &profile,
-            &ExtendScopeInput {
-                node_cursor: NodeCursor::task(t("T1"), vec![g("build")]),
-                paths: vec![path.to_owned()],
-                reason: "scope matrix".to_owned(),
-                worker_id: Some(w("w1")),
-                owners: owners.iter().map(|o| (*o).to_owned()).collect(),
-            },
-        )
-    };
-    let owners: &[&str] = &["crates/", "docs/"];
+    let (profile, mut snap, obs) = t1_claimed_fixture();
     for (path, owners, expected) in [
         ("Cargo.toml", &[][..], Some(ErrorCode::OutOfScopeChanges)),
         (
@@ -168,13 +406,13 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
             &[][..],
             Some(ErrorCode::TaskScopeConflict),
         ),
-        ("docs/guide/**", owners, Some(ErrorCode::TaskScopeConflict)),
-        ("src/outside.rs", owners, Some(ErrorCode::OutOfScopeChanges)),
-        ("crates/shared/**", owners, None),
+        ("docs/guide/**", OWNERS, Some(ErrorCode::TaskScopeConflict)),
+        ("src/outside.rs", OWNERS, Some(ErrorCode::OutOfScopeChanges)),
+        ("crates/shared/**", OWNERS, None),
         // A single-segment owner glob never admits recursive widening.
         ("lib/**", &["lib/*"][..], Some(ErrorCode::OutOfScopeChanges)),
     ] {
-        match (extend_t1(&snap, path, owners), expected) {
+        match (extend_t1(&snap, &profile, path, owners), expected) {
             (Ok(_), None) => {}
             (Err(err), Some(code)) => assert_eq!(err.code, code, "{path}: {err}"),
             (res, exp) => panic!("{path}: expected {exp:?}, got {res:?}"),
@@ -183,19 +421,15 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
 
     // Lazy verify auto-admission shares the policy: same error (code, message, hint) as manual
     // `extend_scope` for owners and pending/claimed reservations; passing paths admit silently.
-    let t1_build = snap
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "task:T1:build")
-        .unwrap();
+    let t1_build = find_node(&snap, "task:T1:build");
     for (path, owners) in [
         ("crates/b/lib.rs", &[][..]),
-        ("docs/guide/page.md", owners),
-        ("src/outside.rs", owners),
+        ("docs/guide/page.md", OWNERS),
+        ("src/outside.rs", OWNERS),
         ("lib/a/b.rs", &["lib/*"][..]),
-        ("crates/shared/x.rs", owners),
+        ("crates/shared/x.rs", OWNERS),
     ] {
-        let manual = extend_t1(&snap, path, owners);
+        let manual = extend_t1(&snap, &profile, path, owners);
         let lazy = acdd_state::machine::scope::plan_auto_admit_lazy_scope(
             &snap,
             &profile,
@@ -218,95 +452,63 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         }
     }
 
-    let ext_ok = extend_t1(&snap, "crates/shared/**", owners).unwrap();
+    let ext_ok = extend_t1(&snap, &profile, "crates/shared/**", OWNERS).unwrap();
     apply_plan_in_memory(&mut snap, &ext_ok);
-    assert_eq!(
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:build")
-            .unwrap()
-            .contract_revision,
-        2
-    );
+    assert_eq!(find_node(&snap, "task:T1:build").contract_revision, 2);
 
-    let c3 = admit_claim(
-        &snap,
+    claim_and_apply(
+        &mut snap,
         &profile,
         &obs,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T3"), vec![g("build")]),
-            worker_id: w("w3"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T3".to_owned(),
-            branch: None,
-            baseline_commit: None,
-            claim_tree: t_a,
-            span_id: "bbbbbbbbbbbbbbbb".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
-    )
-    .unwrap();
-    apply_claim_in_memory(&mut snap, &c3);
+        &build_claim("T3", "w3", "bbbbbbbbbbbbbbbb"),
+    );
 
     // Claimed T3 in a distinct worktree still reserves its scope against extend_scope.
     assert_eq!(
-        extend_t1(&snap, "docs/guide/page.md", owners)
+        extend_t1(&snap, &profile, "docs/guide/page.md", OWNERS)
             .unwrap_err()
             .code,
         ErrorCode::TaskScopeConflict
     );
+}
 
-    // 2b. `#459`: `extend_scope` supports non-terminal `root:polish`, rejects other `RootGate`s and `protected_paths`, and rejects terminal `root:polish`.
+#[test]
+fn extend_scope_supports_non_terminal_root_polish_only() {
+    // `#459`: `extend_scope` supports non-terminal `root:polish`, rejects other `RootGate`s and `protected_paths`, and rejects terminal `root:polish`.
+    let (profile, snap, _) = scope_extended_fixture();
     let mut polish_snap = snap.clone();
+    let polish_scope = vec![
+        "docs/**".to_owned(),
+        "ROADMAP.md".to_owned(),
+        "TESTS.md".to_owned(),
+    ];
     if let Some(existing) = polish_snap
         .nodes
         .iter_mut()
         .find(|n| n.node_id == "root:polish")
     {
         existing.status = NodeStatus::Ready;
-        existing.scope = vec![
-            "docs/**".to_owned(),
-            "ROADMAP.md".to_owned(),
-            "TESTS.md".to_owned(),
-        ];
+        existing.scope = polish_scope;
     } else {
-        let mut polish_node = polish_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:handoff")
-            .unwrap()
-            .clone();
+        let mut polish_node = find_node(&polish_snap, "root:handoff").clone();
         polish_node.node_id = "root:polish".to_owned();
         polish_node.gate_id = "polish".to_owned();
         polish_node.status = NodeStatus::Ready;
-        polish_node.scope = vec![
-            "docs/**".to_owned(),
-            "ROADMAP.md".to_owned(),
-            "TESTS.md".to_owned(),
-        ];
+        polish_node.scope = polish_scope;
         polish_snap.nodes.push(polish_node);
     }
+    let polish_cursor = || NodeCursor::root(vec![g("polish")]).unwrap();
 
-    let polish_ext = plan_extend_scope(
+    let polish_ext = root_polish_extend(
         &polish_snap,
         &profile,
-        &ExtendScopeInput {
-            node_cursor: NodeCursor::root(vec![g("polish")]).unwrap(),
-            paths: vec!["crates/polish-extra.md".to_owned()],
-            reason: "polish extra".to_owned(),
-            worker_id: None,
-            owners: Vec::new(),
-        },
+        polish_cursor(),
+        "crates/polish-extra.md",
+        "polish extra",
     )
     .unwrap();
     apply_plan_in_memory(&mut polish_snap, &polish_ext);
-    let updated_polish = polish_snap
-        .nodes
-        .iter()
-        .find(|n| n.node_id == "root:polish")
-        .unwrap();
+    let updated_polish = find_node(&polish_snap, "root:polish");
     assert_eq!(updated_polish.contract_revision, 2);
     assert!(
         acdd_state::machine::container_scope(&polish_snap, updated_polish)
@@ -319,243 +521,71 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
             "docs/x.md",
             ErrorCode::WorkflowSchemaInvalid,
         ),
-        (
-            NodeCursor::root(vec![g("polish")]).unwrap(),
-            "Cargo.toml",
-            ErrorCode::OutOfScopeChanges,
-        ),
+        (polish_cursor(), "Cargo.toml", ErrorCode::OutOfScopeChanges),
     ] {
         assert_eq!(
-            plan_extend_scope(
-                &polish_snap,
-                &profile,
-                &ExtendScopeInput {
-                    node_cursor: cursor,
-                    paths: vec![path.to_owned()],
-                    reason: "negative check".to_owned(),
-                    worker_id: None,
-                    owners: Vec::new(),
-                },
-            )
-            .unwrap_err()
-            .code,
+            root_polish_extend(&polish_snap, &profile, cursor, path, "negative check")
+                .unwrap_err()
+                .code,
             exp_code
         );
     }
-    polish_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "root:polish")
-        .unwrap()
-        .status = NodeStatus::Completed;
+    find_node_mut(&mut polish_snap, "root:polish").status = NodeStatus::Completed;
     assert_eq!(
-        plan_extend_scope(
+        root_polish_extend(
             &polish_snap,
             &profile,
-            &ExtendScopeInput {
-                node_cursor: NodeCursor::root(vec![g("polish")]).unwrap(),
-                paths: vec!["docs/late.md".to_owned()],
-                reason: "terminal polish".to_owned(),
-                worker_id: None,
-                owners: Vec::new(),
-            },
+            polish_cursor(),
+            "docs/late.md",
+            "terminal polish"
         )
         .unwrap_err()
         .code,
         ErrorCode::GateVerificationFailed
     );
+}
 
-    // 3. `reopen` completed T1 when dependent T2 is `InProgress` requires `--cascade`.
-    snap.nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1")
-        .unwrap()
-        .status = NodeStatus::Completed;
-    snap.dependencies[0].satisfied = true;
-    snap.nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T2")
-        .unwrap()
-        .status = NodeStatus::InProgress;
-
+#[test]
+fn reopen_requires_cascade_when_dependent_task_in_progress() {
+    // `reopen` completed T1 when dependent T2 is `InProgress` requires `--cascade`.
+    let (_, mut snap, obs) = scope_extended_fixture();
+    complete_t1_with_t2_in_progress(&mut snap);
     assert_eq!(
-        plan_reopen(
-            &snap,
-            &obs,
-            &ReopenInput {
-                node_cursor: NodeCursor::task(t("T1"), vec![]),
-                cascade: false,
-                reason: None,
-            },
-        )
-        .unwrap_err()
-        .code,
+        reopen_t1(&snap, &obs, false, None).unwrap_err().code,
         ErrorCode::DependentTaskCompleted
     );
+}
 
-    let cascade_plan = plan_reopen(
-        &snap,
-        &obs,
-        &ReopenInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![]),
-            cascade: true,
-            reason: Some("fix T1".to_owned()),
-        },
-    )
-    .unwrap();
-    apply_plan_in_memory(&mut snap, &cascade_plan);
+#[test]
+fn reopen_cascade_stales_dependents_and_stale_overlap_does_not_block_claim() {
+    let (profile, snap, obs) = cascade_reopened_fixture();
     assert!(!snap.dependencies[0].satisfied);
-    assert_eq!(
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "task:T2")
-            .unwrap()
-            .status,
-        NodeStatus::Stale
-    );
-    assert_eq!(
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1")
-            .unwrap()
-            .status,
-        NodeStatus::Ready
-    );
-    assert_eq!(
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1")
-            .unwrap()
-            .claim_revision,
-        2
-    );
-    assert_eq!(
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:build")
-            .unwrap()
-            .claim_revision,
-        2
-    );
+    assert_eq!(find_node(&snap, "task:T2").status, NodeStatus::Stale);
+    assert_eq!(find_node(&snap, "task:T1").status, NodeStatus::Ready);
+    assert_eq!(find_node(&snap, "task:T1").claim_revision, 2);
+    assert_eq!(find_node(&snap, "task:T1:build").claim_revision, 2);
 
     // A cascade-Stale downstream task with claim_revision >= 1 and overlapping extended_scope must NOT block claiming reopened T1.
-    let shared_entry = acdd_spec::ExtendedScopeEntry {
-        path: "src/t2.rs".to_owned(),
-        reason: "overlap check".to_owned(),
-    };
-    snap.nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1")
-        .unwrap()
-        .extended_scope
-        .push(shared_entry);
-    let t2_task = snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T2")
-        .unwrap();
-    t2_task.claim_revision = 1;
-    t2_task.extended_scope.push(acdd_spec::ExtendedScopeEntry {
-        path: "src/t2.rs".to_owned(),
-        reason: "downstream prior claim".to_owned(),
-    });
     admit_claim(
         &snap,
         &profile,
         &obs,
-        &ClaimInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("build")]),
-            worker_id: w("w1"),
-            session_fingerprint: None,
-            worktree: "/repo/.worktrees/T1".to_owned(),
-            branch: None,
-            baseline_commit: None,
-            claim_tree: tree('a'),
-            span_id: "cccccccccccccccc".to_owned(),
-            force: false,
-            steal_remote: false,
-            previous_local_pid_alive: None,
-        },
+        &build_claim("T1", "w1", "cccccccccccccccc"),
     )
     .unwrap();
+}
 
-    // 4. Reopen `blueprint_synthesis.synthesize` -> allows syncing new task T4 without resetting Completed T3!
-    snap.nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T3")
-        .unwrap()
-        .status = NodeStatus::Completed;
-    let reopen_pre = plan_reopen(
-        &snap,
-        &obs,
-        &ReopenInput {
-            node_cursor: NodeCursor::root(vec![g("blueprint_synthesis"), g("synthesize")]).unwrap(),
-            cascade: false,
-            reason: None,
-        },
-    )
-    .unwrap();
-    apply_plan_in_memory(&mut snap, &reopen_pre);
-    assert_eq!(snap.run.root_cycle_count, 0);
-
-    spec_with_t4.tasks[2].scope = vec!["docs/should-not-overwrite-completed/**".to_owned()];
-
-    // Preserve runtime subtask status/evidence on T1, remove T2->T1 dependency to promote T2 Ready,
-    // and test `sync --rebind-profile` instantiating new TaskGate `lint` + RootGate `audit`.
-    snap.subtasks
-        .iter_mut()
-        .find(|s| s.node_id == "task:T1")
-        .unwrap()
-        .status = SubtaskStatus::InProgress;
-    snap.subtasks
-        .iter_mut()
-        .find(|s| s.node_id == "task:T1")
-        .unwrap()
-        .evidence = Some("runtime wip".to_owned());
-    spec_with_t4.tasks[0].subtasks[0].status = SubtaskStatus::Pending;
-    spec_with_t4.tasks[0].subtasks[0].evidence = None;
-    spec_with_t4.tasks[1].depends_on.clear(); // Remove T2 -> T1 edge (#17).
-
-    let mut rebound_profile = profile.clone();
-    if let Some(ref mut sw) = rebound_profile.gates[1].swarm {
-        let lint_gate = MachineGateDef::minimal(g("lint"));
-        sw.gates.insert(1, lint_gate);
-    }
-    let audit_gate = MachineGateDef::minimal(g("audit"));
-    rebound_profile.gates.insert(3, audit_gate);
-
-    let sync_ok = plan_sync(
-        &snap,
-        &profile,
-        &obs,
-        &SyncInput {
-            spec: spec_with_t4,
-            new_profile: Some(rebound_profile.clone()),
-            rebind_workflow: true,
-        },
-    )
-    .unwrap();
-    assert!(sync_ok.added_nodes.iter().any(|n| n.node_id == "task:T4"));
-    assert!(sync_ok
-        .added_nodes
-        .iter()
-        .any(|n| n.node_id == "task:T1:lint"));
-    assert!(sync_ok
-        .added_nodes
-        .iter()
-        .any(|n| n.node_id == "task:T2:lint"));
-    assert!(sync_ok
-        .added_nodes
-        .iter()
-        .any(|n| n.node_id == "task:T4:lint"));
-    assert!(!sync_ok
-        .added_nodes
-        .iter()
-        .any(|n| n.node_id == "task:T3:lint"));
-    assert!(sync_ok
-        .added_nodes
-        .iter()
-        .any(|n| n.node_id == "root:audit"));
+#[test]
+fn sync_rebind_after_reopening_synthesize_adds_nodes_and_preserves_runtime_state() {
+    let (profile, mut snap, obs) = cascade_reopened_fixture();
+    let (sync_ok, _) = plan_rebind_sync_after_reopen(&mut snap, &profile, &obs);
+    let added = |id: &str| sync_ok.added_nodes.iter().any(|n| n.node_id == id);
+    assert!(added("task:T4"));
+    assert!(added("task:T1:lint"));
+    assert!(added("task:T2:lint"));
+    assert!(added("task:T4:lint"));
+    assert!(!added("task:T3:lint"));
+    assert!(added("root:audit"));
     assert_eq!(sync_ok.removed_dependencies.len(), 1);
     assert_eq!(sync_ok.removed_dependencies[0].task_ref, t("T2"));
     // Completed T3 must NOT appear in `node_patches`!
@@ -574,25 +604,29 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         .unwrap();
     assert_eq!(t1_sub.status, SubtaskStatus::InProgress);
     assert_eq!(t1_sub.evidence.as_deref(), Some("runtime wip"));
+}
+
+#[test]
+fn sync_dependency_removal_promotes_pending_task_and_post_task_roots() {
+    let (profile, mut snap, obs) = cascade_reopened_fixture();
+    let (sync_ok, rebound_profile) = plan_rebind_sync_after_reopen(&mut snap, &profile, &obs);
+    apply_sync_plan_in_memory(&mut snap, &sync_ok);
+
     // Re-complete pre-task barrier and place Pending T2 behind T2->T1 to verify dependency removal promotion.
-    for nid in [
-        "root:blueprint_synthesis.synthesize",
-        "root:blueprint_synthesis.review",
-        "root:blueprint_synthesis",
-    ] {
-        snap.nodes
-            .iter_mut()
-            .find(|n| n.node_id == nid)
-            .unwrap()
-            .status = NodeStatus::Completed;
-    }
-    for nid in ["task:T2", "task:T2:build"] {
-        snap.nodes
-            .iter_mut()
-            .find(|n| n.node_id == nid)
-            .unwrap()
-            .status = NodeStatus::Pending;
-    }
+    set_nodes_status(
+        &mut snap,
+        &[
+            "root:blueprint_synthesis.synthesize",
+            "root:blueprint_synthesis.review",
+            "root:blueprint_synthesis",
+        ],
+        NodeStatus::Completed,
+    );
+    set_nodes_status(
+        &mut snap,
+        &["task:T2", "task:T2:build"],
+        NodeStatus::Pending,
+    );
     snap.dependencies.push(TaskDependencyRecord {
         run_id: snap.run.run_id.clone(),
         task_ref: t("T2"),
@@ -601,23 +635,12 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         depends_on_ref: t("T1"),
         satisfied: false,
     });
-    let mut spec_remove_dep = MachineSpecInput {
-        tasks: vec![
-            make_task("T1", &["code"], &["crates/a/**"], &[], &snap.run.run_id),
-            make_task("T2", &["code"], &["crates/b/**"], &[], &snap.run.run_id),
-            make_task("T3", &["docs"], &["docs/guide/**"], &[], &snap.run.run_id),
-            make_task("T4", &["docs"], &["docs/extra/**"], &[], &snap.run.run_id),
-        ],
-        spec_digest: "spec-v3".to_owned(),
-    };
-    spec_remove_dep.tasks[0].subtasks[0].status = SubtaskStatus::Pending;
-    spec_remove_dep.tasks[0].subtasks[0].evidence = None;
     let sync_promote = plan_sync(
         &snap,
         &rebound_profile,
         &obs,
         &SyncInput {
-            spec: spec_remove_dep,
+            spec: spec_t1_to_t4(&snap.run.run_id, "spec-v3", &[]),
             new_profile: None,
             rebind_workflow: false,
         },
@@ -625,134 +648,57 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     .unwrap();
     apply_sync_plan_in_memory(&mut snap, &sync_promote);
     assert!(snap.dependencies.is_empty());
-    assert_eq!(
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "task:T2")
-            .unwrap()
-            .status,
-        NodeStatus::Ready
-    );
-    assert_eq!(
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "task:T2:build")
-            .unwrap()
-            .status,
-        NodeStatus::Ready
-    );
+    assert_eq!(find_node(&snap, "task:T2").status, NodeStatus::Ready);
+    assert_eq!(find_node(&snap, "task:T2:build").status, NodeStatus::Ready);
     assert!(is_post_task_root_node(
         &snap,
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "root:verify")
-            .unwrap()
+        find_node(&snap, "root:verify")
     ));
     assert!(is_post_task_root_node(
         &snap,
-        snap.nodes
-            .iter()
-            .find(|n| n.node_id == "root:audit")
-            .unwrap()
+        find_node(&snap, "root:audit")
     ));
+}
 
-    // 5. #19: Transitive A -> B -> C cascade reopen clears B -> C satisfaction and schedule blocks C until B completes.
+#[test]
+fn transitive_cascade_reopen_keeps_downstream_task_blocked_until_dependency_completes() {
+    // #19: Transitive A -> B -> C cascade reopen clears B -> C satisfaction and schedule blocks C until B completes.
+    let (profile, _, obs) = blueprint_done_fixture();
     let (_, mut chain_snap) =
         RunHarness::build_machine_sample_graph(IsolationMode::Worktree, false);
     let t4 = t("T4");
-    chain_snap.nodes.push(GateNodeRecord {
-        run_id: chain_snap.run.run_id.clone(),
-        node_id: "task:T4".to_owned(),
-        parent_id: Some("tasks#0".to_owned()),
-        kind: NodeKind::Container,
-        task_ref: Some(t4.clone()),
-        gate_id: "__task__".to_owned(),
-        seq_order: 50,
-        status: NodeStatus::Completed,
-        node_version: 1,
-        isolation: IsolationMode::Worktree,
-        attempt: 0,
-        cycle_count: 0,
-        max_attempts: 3,
-        claim_revision: 0,
-        contract_revision: 1,
-        worker_id: None,
-        session_fingerprint: None,
-        branch: None,
-        worktree: None,
-        baseline_commit: None,
-        claim_tree: None,
-        accepted_tree: None,
-        accepted_definition_digest: None,
-        tags: vec!["code".to_owned()],
-        invariants: InvariantsState::default(),
-        scope: vec!["crates/c/**".to_owned()],
-        extended_scope: Vec::new(),
-        active_span_id: None,
-        last_session_id: None,
-        reuse_count: 0,
-        last_context_tokens: None,
-    });
-    chain_snap.nodes.push(GateNodeRecord {
-        run_id: chain_snap.run.run_id.clone(),
-        node_id: "task:T4:build".to_owned(),
-        parent_id: Some("task:T4".to_owned()),
-        kind: NodeKind::Gate,
-        task_ref: Some(t4.clone()),
-        gate_id: "build".to_owned(),
-        seq_order: 51,
-        status: NodeStatus::Completed,
-        node_version: 1,
-        isolation: IsolationMode::Worktree,
-        attempt: 0,
-        cycle_count: 0,
-        max_attempts: 3,
-        claim_revision: 0,
-        contract_revision: 1,
-        worker_id: None,
-        session_fingerprint: None,
-        branch: None,
-        worktree: None,
-        baseline_commit: None,
-        claim_tree: None,
-        accepted_tree: None,
-        accepted_definition_digest: None,
-        tags: vec!["code".to_owned()],
-        invariants: InvariantsState::default(),
-        scope: vec!["crates/c/**".to_owned()],
-        extended_scope: Vec::new(),
-        active_span_id: None,
-        last_session_id: None,
-        reuse_count: 0,
-        last_context_tokens: None,
-    });
-    for tid in ["task:T1", "task:T2", "task:T3"] {
-        chain_snap
-            .nodes
-            .iter_mut()
-            .find(|n| n.node_id == tid)
-            .unwrap()
-            .status = NodeStatus::Completed;
-    }
+    let run_id = chain_snap.run.run_id.clone();
+    chain_snap.nodes.push(completed_t4_node(
+        &run_id,
+        "task:T4",
+        "tasks#0",
+        NodeKind::Container,
+        "__task__",
+        50,
+    ));
+    chain_snap.nodes.push(completed_t4_node(
+        &run_id,
+        "task:T4:build",
+        "task:T4",
+        NodeKind::Gate,
+        "build",
+        51,
+    ));
+    set_nodes_status(
+        &mut chain_snap,
+        &["task:T1", "task:T2", "task:T3"],
+        NodeStatus::Completed,
+    );
     chain_snap.dependencies[0].satisfied = true; // T2 -> T1
     chain_snap.dependencies.push(TaskDependencyRecord {
-        run_id: chain_snap.run.run_id.clone(),
+        run_id: run_id.clone(),
         task_ref: t4.clone(),
         depends_on_workspace: "/repo".to_owned(),
-        depends_on_run_id: chain_snap.run.run_id.clone(),
+        depends_on_run_id: run_id,
         depends_on_ref: t("T2"),
         satisfied: true,
     });
-    let chain_cascade = plan_reopen(
-        &chain_snap,
-        &obs,
-        &ReopenInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![]),
-            cascade: true,
-            reason: Some("reopen root".to_owned()),
-        },
-    )
-    .unwrap();
+    let chain_cascade = reopen_t1(&chain_snap, &obs, true, Some("reopen root")).unwrap();
     apply_plan_in_memory(&mut chain_snap, &chain_cascade);
     assert!(chain_snap.dependencies.iter().all(|d| !d.satisfied));
 
@@ -781,221 +727,92 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
             &chain_snap,
             &profile,
             &obs,
-            &ClaimInput {
-                node_cursor: NodeCursor::task(t4, vec![g("build")]),
-                worker_id: w("w4"),
-                session_fingerprint: None,
-                worktree: "/repo/.worktrees/T4".to_owned(),
-                branch: None,
-                baseline_commit: None,
-                claim_tree: tree('a'),
-                span_id: "cccccccccccccccc".to_owned(),
-                force: false,
-                steal_remote: false,
-                previous_local_pid_alive: None,
-            },
+            &build_claim("T4", "w4", "cccccccccccccccc"),
         )
         .unwrap_err()
         .code,
         ErrorCode::GateVerificationFailed
     );
+}
 
-    // 6. #9: `rebind_profile` inserting a new gate ahead of an unclaimed `Ready` sibling gate
+#[test]
+fn rebind_profile_inserting_task_gate_demotes_unclaimed_ready_sibling() {
+    // #9: `rebind_profile` inserting a new gate ahead of an unclaimed `Ready` sibling gate
     // demotes that unclaimed sibling back to `Pending` and activates the newly inserted gate first.
-    let (p9_base_profile, mut p9_snap) =
-        RunHarness::build_machine_sample_graph(IsolationMode::Worktree, false);
-    if let Some(b) = p9_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:build")
-    {
-        b.status = NodeStatus::Completed;
-    }
-    if let Some(r) = p9_snap
-        .nodes
-        .iter_mut()
-        .find(|n| n.node_id == "task:T1:review")
-    {
-        r.status = NodeStatus::Ready;
-        r.claim_revision = 0;
-    }
-    let mut p9_rebound = p9_base_profile.clone();
-    for item in &mut p9_rebound.gates {
+    let (base, mut snap) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, false);
+    find_node_mut(&mut snap, "task:T1:build").status = NodeStatus::Completed;
+    let review = find_node_mut(&mut snap, "task:T1:review");
+    review.status = NodeStatus::Ready;
+    review.claim_revision = 0;
+    let mut rebound = base.clone();
+    for item in &mut rebound.gates {
         if let Some(ref mut sw) = item.swarm {
             sw.gates.insert(1, MachineGateDef::minimal(g("check")));
             break;
         }
     }
-    let p9_spec = MachineSpecInput {
-        tasks: vec![make_task(
-            "T1",
-            &[],
-            &["crates/a/**"],
-            &[],
-            &p9_snap.run.run_id,
-        )],
-        spec_digest: "p9".to_owned(),
-    };
-    p9_snap
-        .nodes
-        .retain(|n| n.task_ref.as_ref().is_none_or(|tr| *tr == t("T1")));
-    p9_snap.subtasks.retain(|s| s.node_id == "task:T1");
-    let p9_sync = plan_sync(
-        &p9_snap,
-        &p9_base_profile,
-        &obs,
-        &SyncInput {
-            spec: p9_spec,
-            new_profile: Some(p9_rebound),
-            rebind_workflow: true,
-        },
-    )
-    .unwrap();
-    apply_sync_plan_in_memory(&mut p9_snap, &p9_sync);
+    rebind_t1_only(&mut snap, &base, rebound, "p9", &obs_with_tree(tree('a')));
     assert_eq!(
-        p9_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:check")
-            .unwrap()
-            .status,
+        find_node(&snap, "task:T1:check").status,
         NodeStatus::Ready,
         "newly inserted earlier gate must become Ready"
     );
     assert_eq!(
-        p9_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "task:T1:review")
-            .unwrap()
-            .status,
+        find_node(&snap, "task:T1:review").status,
         NodeStatus::Pending,
         "unclaimed later Ready sibling gate must demote to Pending"
     );
+}
 
+#[test]
+fn rebind_profile_inserting_root_child_gate_demotes_unclaimed_ready_sibling() {
     // #5: Root gate demotion when `rebind_profile` inserts an earlier root sibling gate ahead of unclaimed `Ready` sibling.
-    let (r_base, mut r_snap) =
-        RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
-    let mut r_rebound = r_base.clone();
-    if let Some(bp) = r_rebound.gates.first_mut() {
+    let (base, mut snap) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
+    let mut rebound = base.clone();
+    if let Some(bp) = rebound.gates.first_mut() {
         bp.children.insert(0, MachineGateDef::minimal(g("early")));
     }
-    let mut r_spec = MachineSpecInput {
-        tasks: vec![make_task(
-            "T1",
-            &[],
-            &["crates/a/**"],
-            &[],
-            &r_snap.run.run_id,
-        )],
-        spec_digest: "r5".to_owned(),
-    };
-    r_spec.tasks[0].depends_on.clear();
-    r_snap
-        .nodes
-        .retain(|n| n.task_ref.as_ref().is_none_or(|tr| *tr == t("T1")));
-    r_snap.subtasks.retain(|s| s.node_id == "task:T1");
-    let r_sync = plan_sync(
-        &r_snap,
-        &r_base,
-        &obs,
-        &SyncInput {
-            spec: r_spec,
-            new_profile: Some(r_rebound),
-            rebind_workflow: true,
-        },
-    )
-    .unwrap();
-    apply_sync_plan_in_memory(&mut r_snap, &r_sync);
+    rebind_t1_only(&mut snap, &base, rebound, "r5", &obs_with_tree(tree('a')));
     assert_eq!(
-        r_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:blueprint_synthesis.early")
-            .unwrap()
-            .status,
+        find_node(&snap, "root:blueprint_synthesis.early").status,
         NodeStatus::Ready,
         "newly inserted earlier root child gate must become Ready"
     );
     assert_eq!(
-        r_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:blueprint_synthesis.synthesize")
-            .unwrap()
-            .status,
+        find_node(&snap, "root:blueprint_synthesis.synthesize").status,
         NodeStatus::Pending,
         "unclaimed later Ready root sibling gate must demote to Pending"
     );
+}
 
+#[test]
+fn rebind_profile_prepending_root_gate_demotes_container_and_its_unclaimed_child() {
     // Prepending a top-level root gate before unclaimed `blueprint_synthesis` container must
     // demote BOTH the container and its unclaimed `Ready` child gate, making the prepended root gate Ready.
-    let (rc_base, mut rc_snap) =
-        RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
-    let mut rc_rebound = rc_base.clone();
-    rc_rebound
-        .gates
-        .insert(0, MachineGateDef::minimal(g("pre_root")));
-    let mut rc_spec = MachineSpecInput {
-        tasks: vec![make_task(
-            "T1",
-            &[],
-            &["crates/a/**"],
-            &[],
-            &rc_snap.run.run_id,
-        )],
-        spec_digest: "rc5".to_owned(),
-    };
-    rc_spec.tasks[0].depends_on.clear();
-    rc_snap
-        .nodes
-        .retain(|n| n.task_ref.as_ref().is_none_or(|tr| *tr == t("T1")));
-    rc_snap.subtasks.retain(|s| s.node_id == "task:T1");
-    let rc_sync = plan_sync(
-        &rc_snap,
-        &rc_base,
-        &obs,
-        &SyncInput {
-            spec: rc_spec.clone(),
-            new_profile: Some(rc_rebound),
-            rebind_workflow: true,
-        },
-    )
-    .unwrap();
-    apply_sync_plan_in_memory(&mut rc_snap, &rc_sync);
+    let (_, snap, _) = prepended_root_gate_fixture();
     assert_eq!(
-        rc_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:pre_root")
-            .unwrap()
-            .status,
+        find_node(&snap, "root:pre_root").status,
         NodeStatus::Ready,
         "prepended top-level root gate must become Ready"
     );
     assert_eq!(
-        rc_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:blueprint_synthesis")
-            .unwrap()
-            .status,
+        find_node(&snap, "root:blueprint_synthesis").status,
         NodeStatus::Pending,
         "unclaimed root container following prepended root gate must demote to Pending"
     );
     assert_eq!(
-        rc_snap
-            .nodes
-            .iter()
-            .find(|n| n.node_id == "root:blueprint_synthesis.synthesize")
-            .unwrap()
-            .status,
+        find_node(&snap, "root:blueprint_synthesis.synthesize").status,
         NodeStatus::Pending,
         "unclaimed descendant of demoted root container must also demote to Pending"
     );
+}
 
+#[test]
+fn rebind_profile_fails_closed_on_kind_change_and_skips_children_under_completed_ancestor() {
     // Rebinding Container <-> RootGate fails closed (`WorkflowSchemaInvalid`), and adding child gates
     // under a Completed/Cancelled ancestor never inserts orphaned children.
+    let (rc_base, mut rc_snap, obs) = prepended_root_gate_fixture();
+    let rc_spec = t1_only_spec(&rc_snap, "rc5");
     let mut kind_flip = rc_base.clone();
     kind_flip.gates[0] = MachineGateDef::minimal(g("blueprint_synthesis"));
     let flip_err = plan_sync(
@@ -1012,18 +829,15 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     assert_eq!(flip_err.code, ErrorCode::WorkflowSchemaInvalid);
     assert!(flip_err.message.contains("across node kind change"));
 
-    for nid in [
-        "root:blueprint_synthesis",
-        "root:blueprint_synthesis.synthesize",
-        "root:blueprint_synthesis.review",
-    ] {
-        rc_snap
-            .nodes
-            .iter_mut()
-            .find(|n| n.node_id == nid)
-            .unwrap()
-            .status = NodeStatus::Completed;
-    }
+    set_nodes_status(
+        &mut rc_snap,
+        &[
+            "root:blueprint_synthesis",
+            "root:blueprint_synthesis.synthesize",
+            "root:blueprint_synthesis.review",
+        ],
+        NodeStatus::Completed,
+    );
     let mut add_under_done = rc_base.clone();
     add_under_done.gates[0]
         .children

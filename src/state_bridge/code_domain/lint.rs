@@ -317,12 +317,15 @@ impl CodeDomainProvider {
         } else {
             None
         };
+        let cache_dir = acdd_index::db::writer::cache::cache_root_or(Some(
+            req.worktree.join(".acdd/extraction-cache"),
+        ));
         ensure_fresh_worktree_index(
             &req.worktree,
             &wt_db,
             &worktree_adapter,
             local_adapter_path.as_deref(),
-            None,
+            cache_dir.as_deref(),
             pre_scan.as_ref(),
         )?;
 

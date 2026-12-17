@@ -102,6 +102,7 @@ fn acdd_read_core_modes_and_cli_share_bounded_text() {
         json!({"path":"notes.txt","mode":"raw","start_line":2,"line_count":1}),
     );
     assert_eq!(mcp["content"], "Привіт 42\r\n", "{mcp}");
+    parity_client.finish().expect("parity client finish");
     let output = run_cli_json(&w, &read_args);
     assert!(
         output.status.success(),

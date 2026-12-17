@@ -2,12 +2,12 @@ use super::super::*;
 
 #[test]
 fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
-    let (w, harness) = McpTestHarness::indexed_workspace(&[
+    let (w, m) = McpTestHarness::indexed_workspace(&[
         ("src/app.py", "def first(): return 1\n"),
         ("docs/contract.md", "# Contract\n\nA documented contract.\n"),
         ("other/contract.md", "# Outside\n\nAnother contract.\n"),
     ]);
-    let mut m = harness.expect("MCP initialize");
+    let mut m = m.expect("MCP initialize");
     let catalog = m
         .request_value("tools/list", json!({}))
         .expect("MCP transport");
@@ -321,12 +321,9 @@ fn analyze_sql_rejects_writes_and_administrative_statements_without_mutation() {
     targets.push(format!("ATTACH DATABASE '{}' AS pwn", attachment.display()));
     let before = persisted_state(w).expect("capture persisted SQLite state");
     let marker = PersistedWriteMarker::new(w);
-    for (idx, target) in targets.iter().enumerate() {
-        let _ = idx;
-        assert!(
-            w.query(&["query", "run", target]).is_err(),
-            "CLI accepted unsafe SQL: {target}"
-        );
+    // Run all MCP checks first, then CLI checks, so CLI's explicit config-path
+    // metadata does not force repeated full-index rebuilds between iterations.
+    for target in &targets {
         let (_, response) = m
             .call("code_map_analyze", json!({"target":target}))
             .expect("MCP transport");
@@ -429,14 +426,35 @@ fn analyze_sql_rejects_writes_and_administrative_statements_without_mutation() {
         before
     );
     m.finish().expect("server must finish successfully");
+
+    // Align persisted adapter_path cleanly via cache before running CLI read-only checks.
+    w.build_with_adapter(w.db(), Some(&w.path("acdd.yaml")));
+    let cli_before = persisted_state(w).expect("capture CLI persisted SQLite state");
+    let cli_marker = PersistedWriteMarker::new(w);
+    for target in &targets {
+        assert!(
+            w.query(&["query", "run", target]).is_err(),
+            "CLI accepted unsafe SQL: {target}"
+        );
+        assert_eq!(
+            cli_marker.current(),
+            *cli_marker.baseline(),
+            "CLI read-only query must not mutate SQLite state: {target}"
+        );
+        assert!(
+            !attachment.exists(),
+            "SQL created attached database: {target}"
+        );
+    }
+    assert_eq!(
+        persisted_state(w).expect("capture CLI persisted SQLite state"),
+        cli_before
+    );
 }
 
 #[test]
 fn sql_tools_preserve_literal_public_values_and_internal_structural_rows() {
-    let fixture = AnalysisFixture::indexed();
-    let mut m = fixture
-        .start_mcp()
-        .expect("indexed MCP fixture should initialize");
+    let mut m = AnalysisFixture::shared_mcp();
     let count = m
         .payload(
             "code_map_analyze",
@@ -481,13 +499,15 @@ fn sql_tools_preserve_literal_public_values_and_internal_structural_rows() {
             "{tool}"
         );
     }
-    let structural_rows = fixture
-        .rows(
-            "SELECT 1 AS path_id, 2 AS owner_path_id, 'node' AS node_hash, 'path' AS path_hash, '{\"a\":1}' AS details, 'null' AS invariants, '[\"symbol\"]' AS referenced_symbols",
-            &[],
-            1,
-        )
-        .expect("read structural literal rows from the indexed fixture");
+    let conn = m.workspace().open();
+    let structural_rows = acdd_index::db::reader::rows(
+        &conn,
+        "SELECT 1 AS path_id, 2 AS owner_path_id, 'node' AS node_hash, 'path' AS path_hash, '{\"a\":1}' AS details, 'null' AS invariants, '[\"symbol\"]' AS referenced_symbols",
+        &[],
+        1,
+    )
+    .expect("read structural literal rows from the indexed fixture");
+    drop(conn);
     assert_eq!(
         structural_rows[0],
         json!({
@@ -509,10 +529,7 @@ fn sql_tools_preserve_literal_public_values_and_internal_structural_rows() {
 
 #[test]
 fn query_router_accepts_registered_operations_and_rejects_invalid_sql_and_names() {
-    let fixture = AnalysisFixture::indexed();
-    let mut m = fixture
-        .start_mcp()
-        .expect("indexed MCP fixture should initialize");
+    let mut m = AnalysisFixture::shared_mcp();
     for (operation, selector) in [
         ("overview", ""),
         ("inspect", "cycle.py:a"),
@@ -886,38 +903,48 @@ fn query_mode_resolves_identically_through_cli_and_mcp() {
             Err("PATH_NOT_INDEXED"),
         ),
     ];
-    for (cli, tool, args, expected) in cases {
+    let mut mcp_rows = Vec::with_capacity(cases.len());
+    for (_, tool, args, expected) in &cases {
         let mcp_result = m.payload(tool, args.clone());
-        let cli_result = w.query(&cli);
         match expected {
             Ok(is_sql) => {
                 let mcp_value = mcp_result.unwrap();
                 assert_eq!(
                     sql_rows(&mcp_value).is_some(),
-                    is_sql,
+                    *is_sql,
                     "{args}: {mcp_value}"
                 );
-                let cli_value = cli_result.unwrap();
-                assert_eq!(
-                    sql_rows(&cli_value).is_some(),
-                    is_sql,
-                    "{cli:?}: {cli_value}"
-                );
-                if is_sql {
-                    assert_eq!(
-                        cli_value["rows"]["items"], mcp_value["rows"]["items"],
-                        "{cli:?}"
-                    );
-                }
+                mcp_rows.push(is_sql.then(|| mcp_value["rows"]["items"].clone()));
             }
             Err(message) => {
                 let mcp_error = mcp_result.unwrap_err();
                 let mcp_error = mcp_error.tool_message().unwrap_or_default();
                 assert!(mcp_error.contains(message), "{args}: {mcp_error}");
+                mcp_rows.push(None);
+            }
+        }
+    }
+    m.finish().expect("server must finish successfully");
+
+    w.build_with_adapter(w.db(), Some(&w.path("acdd.yaml")));
+    for ((cli, _, _, expected), expected_rows) in cases.iter().zip(mcp_rows) {
+        let cli_result = w.query(cli);
+        match expected {
+            Ok(is_sql) => {
+                let cli_value = cli_result.unwrap();
+                assert_eq!(
+                    sql_rows(&cli_value).is_some(),
+                    *is_sql,
+                    "{cli:?}: {cli_value}"
+                );
+                if let Some(mcp_items) = expected_rows {
+                    assert_eq!(cli_value["rows"]["items"], mcp_items, "{cli:?}");
+                }
+            }
+            Err(message) => {
                 let cli_error = cli_result.unwrap_err().to_string();
                 assert!(cli_error.contains(message), "{cli:?}: {cli_error}");
             }
         }
     }
-    m.finish().expect("server must finish successfully");
 }

@@ -7,12 +7,11 @@ use acdd_core::ports::{
     DomainToolOutput, DomainToolReq,
 };
 use contextunity_acdd::mcp::server::Server;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, NumberOrString};
-use rmcp::service::{serve_directly, Peer, RequestContext, RoleServer};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::ServerHandler;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 struct MockHttpProvider;
@@ -80,22 +79,6 @@ impl DomainProvider for MockHttpProvider {
     }
 }
 
-async fn make_peer_ctx(
-    id: i64,
-) -> (
-    rmcp::service::RunningService<RoleServer, Server>,
-    tokio::io::DuplexStream,
-    RequestContext<RoleServer>,
-) {
-    let (client, transport) = tokio::io::duplex(4096);
-    let (reader, writer) = tokio::io::split(transport);
-    let dummy = Server::new(PathBuf::new(), PathBuf::new());
-    let running = serve_directly(dummy, (reader, writer), None);
-    let peer: Peer<RoleServer> = running.peer().clone();
-    let ctx = RequestContext::new(NumberOrString::Number(id), peer);
-    (running, client, ctx)
-}
-
 async fn call_raw(
     server: &Server,
     name: &str,
@@ -121,32 +104,36 @@ async fn mcp_18_builtin_tools_and_plugin_tool_contract() {
     let mut server = Server::new(
         ws.path().to_path_buf(),
         ws.path().join(".acdd/code-map.sqlite"),
-    );
+    )
+    .with_cache_dir(ws.path().join(".acdd/extraction-cache"));
+    let base_ctx = crate::harness::McpTestHarness::direct_request_context(0);
+    let builtin_count = server.list_tools(None, base_ctx).await.unwrap().tools.len();
     server = server.with_extra_domain_providers(vec![Arc::new(MockHttpProvider)]);
 
     let info = server.get_info();
     assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
     let instructions = info.instructions.as_deref().unwrap_or("");
+    let expected_total = builtin_count + 1;
     assert!(
-        instructions.contains("18 tools"),
-        "expected dynamic 17+1=18 tools in instructions: {instructions}"
+        instructions.contains(&format!("{expected_total} tools")),
+        "expected dynamic {builtin_count}+1={expected_total} tools in instructions: {instructions}"
     );
 
-    let (_running, _client, ctx) = make_peer_ctx(1).await;
-    let listed = server.list_tools(None, ctx.clone()).await.unwrap();
+    let ctx = crate::harness::McpTestHarness::direct_request_context(1);
+    let listed = server.list_tools(None, ctx).await.unwrap();
     let names: BTreeSet<String> = listed
         .tools
         .iter()
         .map(|t| t.name.as_ref().to_owned())
         .collect();
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), expected_total);
     assert!(names.contains("http_probe"));
     assert_eq!(
         names
             .iter()
             .filter(|name| name.as_str() != "http_probe" && is_builtin_mcp_tool(name))
             .count(),
-        17
+        builtin_count
     );
     for legacy in [
         "code_map_tests",
@@ -178,7 +165,7 @@ async fn mcp_18_builtin_tools_and_plugin_tool_contract() {
     assert!(server.get_tool("http_probe").is_some());
 
     // Typo rejected with Levenshtein suggestion
-    let (_, _, c1) = make_peer_ctx(2).await;
+    let c1 = crate::harness::McpTestHarness::direct_request_context(2);
     let typo = call_raw(
         &server,
         "http_probe",
@@ -191,12 +178,12 @@ async fn mcp_18_builtin_tools_and_plugin_tool_contract() {
     assert!(typo_text.contains("rejected_arguments") && typo_text.contains("url"));
 
     // Invalid schema type fails closed
-    let (_, _, c2) = make_peer_ctx(3).await;
+    let c2 = crate::harness::McpTestHarness::direct_request_context(3);
     let bad_type = call_raw(&server, "http_probe", serde_json::json!({"url": 123}), c2).await;
     assert_eq!(bad_type.is_error, Some(true));
 
     // Markdown & JSON output parity
-    let (_, _, c3) = make_peer_ctx(4).await;
+    let c3 = crate::harness::McpTestHarness::direct_request_context(4);
     let md = call_raw(
         &server,
         "http_probe",
@@ -211,7 +198,7 @@ async fn mcp_18_builtin_tools_and_plugin_tool_contract() {
         .text
         .contains("OK: https://example.com"));
 
-    let (_, _, c4) = make_peer_ctx(5).await;
+    let c4 = crate::harness::McpTestHarness::direct_request_context(5);
     let js = call_raw(
         &server,
         "http_probe",
@@ -225,7 +212,7 @@ async fn mcp_18_builtin_tools_and_plugin_tool_contract() {
     assert_eq!(parsed["status"], 200);
 
     // Oversized plugin output clamped by response::enforce
-    let (_, _, c5) = make_peer_ctx(6).await;
+    let c5 = crate::harness::McpTestHarness::direct_request_context(6);
     let big = call_raw(
         &server,
         "http_probe",
@@ -256,15 +243,20 @@ async fn mcp_disabled_http_domain_hides_plugin_tool_and_fails_closed() {
         let mut s = Server::new(
             ws.path().to_path_buf(),
             ws.path().join(".acdd/code-map.sqlite"),
-        );
+        )
+        .with_cache_dir(ws.path().join(".acdd/extraction-cache"));
         s = s.with_extra_domain_providers(vec![Arc::new(MockHttpProvider)]);
-        let (_, _, ctx) = make_peer_ctx(100 + i64::try_from(idx).unwrap()).await;
+        let ctx = crate::harness::McpTestHarness::direct_request_context(
+            100 + i64::try_from(idx).unwrap(),
+        );
         let listed = s.list_tools(None, ctx).await.unwrap();
         assert!(
             !listed.tools.iter().any(|t| t.name.as_ref() == "http_probe"),
             "http_probe should be hidden for {yaml}"
         );
-        let (_, _, c2) = make_peer_ctx(200 + i64::try_from(idx).unwrap()).await;
+        let c2 = crate::harness::McpTestHarness::direct_request_context(
+            200 + i64::try_from(idx).unwrap(),
+        );
         let res = call_raw(
             &s,
             "http_probe",
@@ -276,7 +268,9 @@ async fn mcp_disabled_http_domain_hides_plugin_tool_and_fails_closed() {
         let text = res.content[0].as_text().unwrap().text.as_str();
         assert!(text.contains("DOMAIN_CAPABILITY_UNAVAILABLE"), "{text}");
         // An unregistered tool whose rejection text mentions "disabled" never takes the plugin route.
-        let (_, _, c3) = make_peer_ctx(300 + i64::try_from(idx).unwrap()).await;
+        let c3 = crate::harness::McpTestHarness::direct_request_context(
+            300 + i64::try_from(idx).unwrap(),
+        );
         let unregistered = call_raw(&s, "http_disabled", serde_json::json!({}), c3).await;
         assert_eq!(unregistered.is_error, Some(true));
         let text = unregistered.content[0].as_text().unwrap().text.as_str();

@@ -618,9 +618,6 @@ fn configured_property_disable_restore() {
             );
         }
 
-        let parity = crate::languages::harness::cold_relations(&fixture.workspace);
-        assert_eq!(parity.incremental_verification, Ok(()));
-        assert_eq!(parity.cold_verification, Ok(()));
-        assert_eq!(parity.incremental, parity.cold);
+        crate::languages::harness::assert_cold_relations(&fixture.workspace);
     }
 }

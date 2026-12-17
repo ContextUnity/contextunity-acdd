@@ -53,8 +53,13 @@ fn oversized_python_flow_keeps_type_only_imports_fail_closed_after_persistence()
     let mut oversized = String::from(
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pkg.model import Client\n",
     );
-    for _ in 0..65_536 {
-        oversized.push_str("x = 0\n");
+    let lhs = (0..32)
+        .map(|i| format!("v{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let row = format!("{lhs} = src\n");
+    for _ in 0..2_049 {
+        oversized.push_str(&row);
     }
     let call_line = oversized.lines().count() + 1;
     oversized.push_str("Client()\n");

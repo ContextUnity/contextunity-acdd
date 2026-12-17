@@ -324,7 +324,8 @@ fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
         "def dispatch_hub(item: int) -> str:\n    return str(item)\n",
     )]);
     ws.build();
-    let server = Server::new(ws.root().to_owned(), ws.db());
+    let server = Server::new(ws.root().to_owned(), ws.db())
+        .with_cache_dir(ws.path(".acdd/extraction-cache"));
     let mut attempts: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
     server
         .read(|reader| {

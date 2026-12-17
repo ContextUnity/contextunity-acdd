@@ -22,19 +22,12 @@ fn excluded_entry_does_not_skip_unresolved_symlink_validation() {
     drop(server);
 }
 
-#[test]
-fn same_server_refreshes_exact_spelling_and_alias_renames() {
-    let linked = Workspace::with_files(&[
-        ("Foo.rs", "pub fn linked() {}\n"),
-        ("Parent/Foo.rs", "pub fn parent() {}\n"),
-        ("lib.rs", "pub fn before() {}\n"),
-    ]);
-    let ws = Workspace::with_files(&[
-        ("Main.rs", "pub fn primary() {}\n"),
-        ("case/Foo.rs", "pub fn renamed() {}\n"),
-        ("unicode/caf\u{e9}.rs", "pub fn unicode() {}\n"),
-        ("old.rs", "pub fn coordinate() {}\n"),
-    ]);
+fn alias_spelling_fixture(
+    ws_files: &[(&str, &str)],
+    linked_files: &[(&str, &str)],
+) -> (Workspace, Workspace, PathBuf, PathBuf, Server) {
+    let linked = Workspace::with_files(linked_files);
+    let ws = Workspace::with_files(ws_files);
     fs::create_dir_all(ws.path(".acdd")).unwrap();
     let primary_alias = ws.path(".acdd/primary-alias");
     let linked_alias = ws.path(".acdd/linked-alias");
@@ -54,8 +47,20 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
     );
     let server = Server::new(primary_alias.clone(), ws.db())
         .with_cache_dir(ws.path(".acdd/extraction-cache"));
+    (ws, linked, primary_alias, linked_alias, server)
+}
+
+type AliasRenameCase = (bool, &'static str, &'static str, bool, bool, bool);
+
+fn run_alias_renames(
+    ws_files: &[(&str, &str)],
+    linked_files: &[(&str, &str)],
+    cases: &[AliasRenameCase],
+) {
+    let (ws, linked, primary_alias, linked_alias, server) =
+        alias_spelling_fixture(ws_files, linked_files);
     let mut before = snapshot(&server).unwrap();
-    let mut client = McpTestHarness::new(&ws).unwrap();
+    let mut client = McpTestHarness::from_server(server.clone());
 
     fn spelling(root: &std::path::Path, path: &str) -> String {
         let path = std::path::Path::new(path);
@@ -71,77 +76,25 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
             .map(|name| parent.join(name).to_string_lossy().into_owned())
             .unwrap()
     }
-    #[expect(
-        clippy::struct_excessive_bools,
-        reason = "table-driven fixture row; each bool toggles an independent rename-path dimension"
-    )]
-    struct Rename {
-        linked: bool,
-        old: &'static str,
-        new: &'static str,
-        paired_linked: bool,
-        delete_after: bool,
-        uri: bool,
-    }
-    for case in [
-        Rename {
-            linked: false,
-            old: "Main.rs",
-            new: "main.rs",
-            paired_linked: true,
-            delete_after: false,
-            uri: false,
-        },
-        Rename {
-            linked: false,
-            old: "case/Foo.rs",
-            new: "case/foo.rs",
-            paired_linked: false,
-            delete_after: true,
-            uri: false,
-        },
-        Rename {
-            linked: false,
-            old: "unicode/caf\u{e9}.rs",
-            new: "unicode/cafe\u{301}.rs",
-            paired_linked: false,
-            delete_after: true,
-            uri: false,
-        },
-        Rename {
-            linked: true,
-            old: "Parent",
-            new: "parent",
-            paired_linked: false,
-            delete_after: false,
-            uri: false,
-        },
-        Rename {
-            linked: false,
-            old: "old.rs",
-            new: "a #%.rs",
-            paired_linked: false,
-            delete_after: false,
-            uri: true,
-        },
-    ] {
-        let owner = if case.linked { &linked } else { &ws };
-        let old_key = spelling(owner.root(), case.old);
-        let prefix = if case.linked { "[library]/" } else { "" };
-        let suffix = if case.linked { "/Foo.rs" } else { "" };
+    for &(linked_owner, old, new, paired_linked, delete_after, uri) in cases {
+        let owner = if linked_owner { &linked } else { &ws };
+        let old_key = spelling(owner.root(), old);
+        let prefix = if linked_owner { "[library]/" } else { "" };
+        let suffix = if linked_owner { "/Foo.rs" } else { "" };
         let old_path = format!("{prefix}{old_key}{suffix}");
         assert!(before["nodes"]
             .as_array()
             .unwrap()
             .iter()
             .any(|node| node["path"] == old_path));
-        fs::rename(owner.path(case.old), owner.path(case.new)).unwrap();
-        if case.paired_linked {
+        fs::rename(owner.path(old), owner.path(new)).unwrap();
+        if paired_linked {
             fs::rename(linked.path("Foo.rs"), linked.path("foo.rs")).unwrap();
         }
-        let new_key = spelling(owner.root(), case.new);
+        let new_key = spelling(owner.root(), new);
         let new_path = format!("{prefix}{new_key}{suffix}");
-        if case.uri {
+        invalidate_mcp_connection_cache(&server.db).unwrap();
+        if uri {
             let (_, response) = client
                 .call(
                     "acdd_search",
@@ -149,11 +102,10 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
                 )
                 .unwrap();
             let text = response["result"]["content"][0]["text"].as_str().unwrap();
-            let uri = ws.file_uri(case.new, Some(1));
+            let uri = ws.file_uri(new, Some(1));
             assert!(uri.ends_with("/a%20%23%25.rs#L1"), "{uri}");
             assert!(text.contains(&uri), "{text}");
         }
-        invalidate_mcp_connection_cache(&server.db).unwrap();
         let after = snapshot(&server).unwrap();
         let paths: Vec<_> = after["nodes"]
             .as_array()
@@ -162,17 +114,16 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
             .map(|node| node["path"].as_str().unwrap())
             .collect();
         assert!(paths.contains(&new_path.as_str()), "{paths:?}");
-        if case.paired_linked {
+        if paired_linked {
             assert!(paths.contains(&"[library]/foo.rs"), "{paths:?}");
         }
         if old_key != new_key {
-            // The URI row already refreshed through the MCP search caller.
-            if !case.uri {
+            if !uri {
                 assert_eq!(after["freshness"]["refresh"], "delta");
             }
             assert!(!paths.contains(&old_path.as_str()), "{paths:?}");
         }
-        if case.delete_after {
+        if delete_after {
             fs::remove_file(owner.path(&new_key)).unwrap();
             invalidate_mcp_connection_cache(&server.db).unwrap();
             before = snapshot(&server).unwrap();
@@ -185,42 +136,120 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
             before = after;
         }
     }
-
-    for (first, second, case_sensitive) in [
-        ("Foo.rs", "foo.rs", true),
-        ("caf\u{e9}.rs", "cafe\u{301}.rs", false),
-    ] {
-        if case_sensitive && acdd_core::fs::is_case_insensitive_volume(ws.root()) {
-            continue;
-        }
-        ws.write(first, "pub fn upper() {}\n");
-        invalidate_mcp_connection_cache(&server.db).unwrap();
-        snapshot(&server).unwrap();
-        ws.write(second, "pub fn lower() {}\n");
-        if !case_sensitive {
-            let entries = fs::read_dir(ws.root())
-                .unwrap()
-                .map(|entry| entry.unwrap())
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with("caf"))
-                .count();
-            if entries == 1 {
-                continue;
-            }
-            assert_eq!(entries, 2);
-        }
-        invalidate_mcp_connection_cache(&server.db).unwrap();
-        let after = snapshot(&server).unwrap();
-        for path in [first, second] {
-            assert!(
-                after["nodes"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|node| node["path"] == path),
-                "{after}"
-            );
-        }
+    client.finish().unwrap();
+    drop(server);
+    #[cfg(unix)]
+    {
+        fs::remove_file(primary_alias).unwrap();
+        fs::remove_file(linked_alias).unwrap();
     }
+}
+
+#[test]
+fn same_server_refreshes_exact_spelling_and_linked_renames() {
+    run_alias_renames(
+        &[("Main.rs", "pub fn primary() {}\n")],
+        &[
+            ("Foo.rs", "pub fn linked() {}\n"),
+            ("Parent/Foo.rs", "pub fn parent() {}\n"),
+        ],
+        &[
+            (false, "Main.rs", "main.rs", true, false, false),
+            (true, "Parent", "parent", false, false, false),
+        ],
+    );
+}
+
+#[test]
+fn same_server_refreshes_case_alias_renames() {
+    run_alias_renames(
+        &[("case/Foo.rs", "pub fn renamed() {}\n")],
+        &[],
+        &[(false, "case/Foo.rs", "case/foo.rs", false, true, false)],
+    );
+}
+
+#[test]
+fn same_server_refreshes_unicode_alias_renames() {
+    run_alias_renames(
+        &[("unicode/caf\u{e9}.rs", "pub fn unicode() {}\n")],
+        &[],
+        &[(
+            false,
+            "unicode/caf\u{e9}.rs",
+            "unicode/cafe\u{301}.rs",
+            false,
+            true,
+            false,
+        )],
+    );
+}
+
+#[test]
+fn same_server_refreshes_uri_percent_encoded_rename() {
+    run_alias_renames(
+        &[("old.rs", "pub fn coordinate() {}\n")],
+        &[],
+        &[(false, "old.rs", "a #%.rs", false, false, true)],
+    );
+}
+
+fn assert_distinct_path_pair(first: &str, second: &str, case_sensitive: bool) {
+    let ws = Workspace::with_files(&[("Main.rs", "pub fn primary() {}\n")]);
+    if case_sensitive && acdd_core::fs::is_case_insensitive_volume(ws.root()) {
+        return;
+    }
+    let server = in_process_server(&ws);
+    snapshot(&server).unwrap();
+
+    ws.write(first, "pub fn upper() {}\n");
+    invalidate_mcp_connection_cache(&server.db).unwrap();
+    snapshot(&server).unwrap();
+    ws.write(second, "pub fn lower() {}\n");
+    if !case_sensitive {
+        let entries = fs::read_dir(ws.root())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("caf"))
+            .count();
+        if entries == 1 {
+            return;
+        }
+        assert_eq!(entries, 2);
+    }
+    invalidate_mcp_connection_cache(&server.db).unwrap();
+    let after = snapshot(&server).unwrap();
+    for path in [first, second] {
+        assert!(
+            after["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["path"] == path),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn same_server_preserves_case_distinct_paths() {
+    assert_distinct_path_pair("Foo.rs", "foo.rs", true);
+}
+
+#[test]
+fn same_server_preserves_unicode_distinct_paths() {
+    assert_distinct_path_pair("caf\u{e9}.rs", "cafe\u{301}.rs", false);
+}
+
+#[test]
+fn same_server_refreshes_linked_workspace_mutations_and_cold_parity() {
+    let (ws, linked, primary_alias, linked_alias, server) = alias_spelling_fixture(
+        &[("Main.rs", "pub fn primary() {}\n")],
+        &[
+            ("parent/Foo.rs", "pub fn parent() {}\n"),
+            ("lib.rs", "pub fn before() {}\n"),
+        ],
+    );
 
     enum Mutation {
         Write(&'static str),
@@ -274,7 +303,7 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
     }
     let after = snapshot(&server).unwrap();
     let cold = ws.path(".acdd/cold-spellings.sqlite");
-    ws.build_to(&cold);
+    crate::harness::with_build_permit(|| ws.build_to(&cold));
     let conn = db::reader::open(&cold, ws.root()).unwrap();
     let mut statement = conn
         .prepare("SELECT path FROM files ORDER BY path")
@@ -306,7 +335,6 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
     drop(statement);
     drop(conn);
     fs::remove_file(cold).unwrap();
-    client.finish().unwrap();
     drop(server);
     #[cfg(unix)]
     {
@@ -422,121 +450,129 @@ fn external_delta_invalidates_cached_connection_without_another_write() {
     assert_eq!(identity, db::cache::identity(&server.db).unwrap());
 }
 
-#[test]
 #[cfg(unix)]
-fn cold_rebuild_waits_for_active_mcp_reader_before_rename() {
+fn assert_cold_rebuild_reader_coordination(active: bool) {
     use std::os::unix::fs::MetadataExt;
     let ws = Workspace::with_files(&[("main.rs", "pub fn before() {}\n")]);
     let server = in_process_server(&ws);
     let second = in_process_server(&ws);
-    snapshot(&server).unwrap();
-    for (active, expected_blocked) in [(false, false), (true, true)] {
-        ws.write("main.rs", "pub fn before() {}\n");
-        invalidate_mcp_connection_cache(&server.db).unwrap();
-        assert_eq!(snapshot(&server).unwrap()["nodes"][0]["name"], "before");
-        assert!(snapshot(&second).unwrap()["nodes"][0]["name"] == "before");
-        let inode = fs::metadata(&server.db).unwrap().ino();
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let reader = active.then(|| {
-            let server = server.clone();
-            std::thread::spawn(move || {
-                let page = acdd_core::response::QueryOptions::resolve(
-                    &acdd_core::response::ResponsePolicy::default(),
-                    Some(10),
-                    0,
+    assert_eq!(snapshot(&server).unwrap()["nodes"][0]["name"], "before");
+    assert_eq!(snapshot(&second).unwrap()["nodes"][0]["name"], "before");
+    let inode = fs::metadata(&server.db).unwrap().ino();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reader = active.then(|| {
+        let server = server.clone();
+        std::thread::spawn(move || {
+            let page = acdd_core::response::QueryOptions::resolve(
+                &acdd_core::response::ResponsePolicy::default(),
+                Some(10),
+                0,
+                None,
+                None,
+            )
+            .unwrap();
+            let opts = acdd_index::db::traversal::GraphQueryOptions {
+                depth: 1,
+                direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+                coverage: acdd_core::response::CoverageOptions::default(),
+                page: &page,
+            };
+            server.read(|reader| {
+                let res = reader.query_with_path_options(
+                    "sql",
+                    Some("SELECT name FROM nodes WHERE kind='function' ORDER BY name LIMIT 1"),
                     None,
-                    None,
-                )
-                .unwrap();
-                let opts = acdd_index::db::traversal::GraphQueryOptions {
-                    depth: 1,
-                    direction: acdd_index::db::traversal::ImpactDirection::Inbound,
-                    coverage: acdd_core::response::CoverageOptions::default(),
-                    page: &page,
-                };
-                server.read(|reader| {
-                    let res = reader.query_with_path_options(
-                        "sql",
-                        Some("SELECT name FROM nodes WHERE kind='function' ORDER BY name LIMIT 1"),
-                        None,
-                        &opts,
-                    )?;
-                    let name = res["rows"]["items"][0]["name"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned();
-                    entered_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    Ok(json!({"name": name}))
-                })
+                    &opts,
+                )?;
+                let name = res["rows"]["items"][0]["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(json!({"name": name}))
             })
-        });
-        if active {
-            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        ws.write("main.rs", "pub fn after() {}\n");
-        let root = ws.root().to_path_buf();
-        let db = server.db.clone();
-        let (boundary_tx, boundary_rx) = mpsc::channel();
-        let (done_tx, done_rx) = mpsc::channel();
-        let builder = std::thread::spawn(move || {
-            use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
-            let hooks = PipelineTestHooks::before_generation_lock(move |_| {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the test thread may already have stopped waiting for the boundary"
-                )]
-                let _ = boundary_tx.send(());
-            });
-            let result = build_with_selection_and_guard(&root, &db, None, None, Some(hooks), None);
+        })
+    });
+    if active {
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    ws.write("main.rs", "pub fn after() {}\n");
+    let root = ws.root().to_path_buf();
+    let db = server.db.clone();
+    let (boundary_tx, boundary_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let builder = std::thread::spawn(move || {
+        use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
+        let hooks = PipelineTestHooks::before_generation_lock(move |_| {
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "the test thread may already have stopped waiting after observing the boundary"
+                reason = "the test thread may already have stopped waiting for the boundary"
             )]
-            let _ = done_tx.send(result);
+            let _ = boundary_tx.send(());
         });
-        let reached = boundary_rx.recv_timeout(Duration::from_secs(10));
-        let early = done_rx.recv_timeout(if active {
-            Duration::from_millis(150)
-        } else {
-            Duration::from_secs(30)
-        });
-        let blocked = matches!(&early, Err(mpsc::RecvTimeoutError::Timeout));
-        let inode_while_reading = fs::metadata(&server.db).unwrap().ino();
-        if let Some(reader) = reader {
-            release_tx.send(()).unwrap();
-            assert_eq!(reader.join().unwrap().unwrap()["name"], "before");
-        }
-        let finished = match early {
-            Ok(result) => Some(result),
-            Err(_) => done_rx.recv_timeout(Duration::from_secs(30)).ok(),
-        };
-        assert!(
-            reached.is_ok(),
-            "builder did not reach generation lock: {reached:?}"
-        );
-        assert!(
-            finished.is_some(),
-            "builder did not complete after reader release"
-        );
-        builder.join().unwrap();
-        let report = finished.unwrap().unwrap();
-        assert_eq!(report["verification_cache"], true);
-        assert_eq!(blocked, expected_blocked, "active={active}");
-        if active {
-            assert_eq!(inode_while_reading, inode);
-        }
-        assert_ne!(fs::metadata(&server.db).unwrap().ino(), inode);
-        assert_eq!(snapshot(&server).unwrap()["nodes"][0]["name"], "after");
-        assert_eq!(snapshot(&second).unwrap()["nodes"][0]["name"], "after");
-        let conn = rusqlite::Connection::open(&server.db).unwrap();
-        assert_eq!(
-            conn.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-                .unwrap(),
-            "ok"
-        );
+        let cache_dir = root.join(".acdd/extraction-cache");
+        let result =
+            build_with_selection_and_guard(&root, &db, None, Some(&cache_dir), Some(hooks), None);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test thread may already have stopped waiting after observing the boundary"
+        )]
+        let _ = done_tx.send(result);
+    });
+    let reached = boundary_rx.recv_timeout(Duration::from_secs(10));
+    let early = done_rx.recv_timeout(if active {
+        Duration::from_millis(150)
+    } else {
+        Duration::from_secs(30)
+    });
+    let blocked = matches!(&early, Err(mpsc::RecvTimeoutError::Timeout));
+    let inode_while_reading = fs::metadata(&server.db).unwrap().ino();
+    if let Some(reader) = reader {
+        release_tx.send(()).unwrap();
+        assert_eq!(reader.join().unwrap().unwrap()["name"], "before");
     }
+    let finished = match early {
+        Ok(result) => Some(result),
+        Err(_) => done_rx.recv_timeout(Duration::from_secs(30)).ok(),
+    };
+    assert!(
+        reached.is_ok(),
+        "builder did not reach generation lock: {reached:?}"
+    );
+    assert!(
+        finished.is_some(),
+        "builder did not complete after reader release"
+    );
+    builder.join().unwrap();
+    let report = finished.unwrap().unwrap();
+    assert_eq!(report["verification_cache"], true);
+    assert_eq!(blocked, active, "active={active}");
+    if active {
+        assert_eq!(inode_while_reading, inode);
+    }
+    assert_ne!(fs::metadata(&server.db).unwrap().ino(), inode);
+    assert_eq!(snapshot(&server).unwrap()["nodes"][0]["name"], "after");
+    assert_eq!(snapshot(&second).unwrap()["nodes"][0]["name"], "after");
+    let conn = rusqlite::Connection::open(&server.db).unwrap();
+    assert_eq!(
+        conn.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn cold_rebuild_proceeds_without_active_reader() {
+    assert_cold_rebuild_reader_coordination(false);
+}
+
+#[test]
+#[cfg(unix)]
+fn cold_rebuild_waits_for_active_mcp_reader_before_rename() {
+    assert_cold_rebuild_reader_coordination(true);
 }
 
 #[test]

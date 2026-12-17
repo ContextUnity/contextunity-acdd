@@ -167,8 +167,8 @@ fn commonjs_delta_matrix() {
         #[cfg(feature = "lang-typescript")]
         ProviderBodyEditsPreserveUnchangedConsumerContracts,
     }
-    let workspace = FrameworkHarness::persisted(&[]);
-    let cold_workspace = FrameworkHarness::persisted(&[]);
+    let workspace = crate::languages::PersistedWorkspaceHarness::new();
+    let cold_workspace = crate::languages::PersistedWorkspaceHarness::new();
     for case in [
         #[cfg(feature = "lang-typescript")]
         Case::BindingProvenancePersistsAndDeltaMatchesCold,

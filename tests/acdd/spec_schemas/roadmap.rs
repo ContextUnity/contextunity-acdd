@@ -5,10 +5,13 @@ use acdd_core::fs::ScopedTempDir;
 use acdd_spec::overlay::NoopRuntimeOverlay;
 use acdd_spec::roadmap::{build_roadmap, RoadmapConfig};
 use acdd_spec::types::RoadmapReq;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+const MILESTONE_FRONT: &str = "doc_type: milestone\n";
 
 fn write_files(root: &Path, files: &[(&str, &str)]) {
     for (rel, content) in files {
@@ -18,6 +21,21 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
         }
         fs::write(abs, content).unwrap();
     }
+}
+
+/// Spec markdown: frontmatter (`extra` is pre-formatted `key: value\n` lines) followed by `body`.
+fn spec_md(id: &str, title: &str, status: &str, extra: &str, body: &str) -> String {
+    format!("---\nid: {id}\ntitle: {title}\nstatus: {status}\n{extra}---\n{body}")
+}
+
+fn task_md(task_ref: &str, target: &str, scope: &str, extra: &str) -> String {
+    format!("### task: {task_ref}\n```yaml\ntarget: {target}\nscope: [{scope}]\n{extra}```\n")
+}
+
+fn memory_md(id: &str, title: &str, rule: &str, statement: &str) -> String {
+    format!(
+        "---\nid: {id}\ntitle: {title}\nspec: memories\nstatus: active\nowners: [src/**]\n---\n### rule: {rule}\n```yaml\nscope: [src/**]\nstatement: {statement}\nevidence: [\"1\"]\n```\n"
+    )
 }
 
 fn run_acdd_roadmap(root: &Path, args: &[&str], no_color: Option<&str>) -> Output {
@@ -41,17 +59,77 @@ fn run_acdd_roadmap(root: &Path, args: &[&str], no_color: Option<&str>) -> Outpu
     cmd.output().expect("execute acdd roadmap")
 }
 
-#[test]
-fn roadmap_display_config_schema_filters_badges_grouping_and_no_color_matrix() {
-    let dir = ScopedTempDir::create("acdd_roadmap_ac08").unwrap();
-    let root = dir.path();
+/// Successful `acdd roadmap <args> --color never` markdown stdout.
+fn roadmap_md(root: &Path, args: &[&str]) -> String {
+    let mut full = args.to_vec();
+    full.extend_from_slice(&["--color", "never"]);
+    let out = run_acdd_roadmap(root, &full, None);
+    assert!(out.status.success(), "roadmap {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
 
-    write_files(
-        root,
-        &[
-            (
-                "acdd.yaml",
-                "\
+/// Successful `acdd -C <wt> roadmap <extra> --color never --format json` payload.
+fn roadmap_json(wt: &Path, extra: &[&str]) -> Value {
+    let mut args = vec!["roadmap"];
+    args.extend_from_slice(extra);
+    args.extend_from_slice(&["--color", "never", "--format", "json"]);
+    let out = crate::common::cli::run_acdd_with_root("-C", wt, &args);
+    assert!(
+        out.status.success(),
+        "roadmap {extra:?} from {} failed: {}",
+        wt.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("valid roadmap json");
+    parsed.get("Roadmap").cloned().unwrap_or(parsed)
+}
+
+fn wave_specs(payload: &Value) -> impl Iterator<Item = &Value> {
+    payload["waves"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|w| w["specs"].as_array().into_iter().flatten())
+}
+
+fn payload_warnings(payload: &Value) -> Vec<&str> {
+    payload["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+fn in_progress_worktrees(payload: &Value) -> Vec<String> {
+    payload["in_progress"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["worktree"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn grouped_worktrees(grouped: &Value) -> Vec<String> {
+    grouped["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|g| g["specs"].as_array().into_iter().flatten())
+        .filter_map(|e| e["worktree"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn commit_path(repo: &Path, rel: &str, message: &str) {
+    crate::acdd::support::git_cmd(repo, &["add", rel]);
+    crate::acdd::support::git_cmd(repo, &["commit", "-m", message]);
+}
+
+fn set_cfg(checkout: &Path, cfg: &str) {
+    fs::write(checkout.join("acdd.yaml"), cfg).unwrap();
+}
+
+const AC08_CFG: &str = "\
 preset: full
 roots: [src]
 specs:
@@ -79,103 +157,74 @@ roadmap:
   badges: [services, priority, readiness]
   group_by: wave
   color: always
-",
-            ),
+";
+
+/// Primary checkout with visible milestones, a hidden memory/research collection, and a frontmatter override.
+fn ac08_fixture() -> ScopedTempDir {
+    let dir = ScopedTempDir::create("acdd_roadmap_ac08").unwrap();
+    write_files(
+        dir.path(),
+        &[
+            ("acdd.yaml", AC08_CFG),
             (
                 "docs/milestones/AC-001-auth.md",
-                "\
----
-id: AC-001
-title: Auth Gateway
-status: planned
-priority: high
-services: [auth, billing]
-tags: [security]
----
-### task: T-01
-```yaml
-target: Build auth gateway
-scope: [src/auth/**]
-tags: [default]
-```
-",
+                &spec_md(
+                    "AC-001",
+                    "Auth Gateway",
+                    "planned",
+                    "priority: high\nservices: [auth, billing]\ntags: [security]\n",
+                    &task_md(
+                        "T-01",
+                        "Build auth gateway",
+                        "src/auth/**",
+                        "tags: [default]\n",
+                    ),
+                ),
             ),
             (
                 "docs/milestones/AC-002-cli.md",
-                "\
----
-id: AC-002
-title: CLI Polish
-status: planned
-priority: low
-services: [cli]
-depends_on: [AC-001]
----
-### task: T-01
-```yaml
-target: Polish CLI
-scope: [src/cli/**]
-tags: [backend]
-```
-",
+                &spec_md(
+                    "AC-002",
+                    "CLI Polish",
+                    "planned",
+                    "priority: low\nservices: [cli]\ndepends_on: [AC-001]\n",
+                    &task_md("T-01", "Polish CLI", "src/cli/**", "tags: [backend]\n"),
+                ),
             ),
             (
                 "docs/memories/MEM-001-rule.md",
-                "\
----
-id: MEM-001
-title: Auth Scope Rule
-spec: memories
-status: active
-owners: [src/**]
----
-### rule: R-001
-```yaml
-scope: [src/**]
-statement: Keep auth isolated
-evidence: [\"1\"]
-```
-",
+                &memory_md("MEM-001", "Auth Scope Rule", "R-001", "Keep auth isolated"),
             ),
             (
                 "docs/research/RES-001-probe.md",
-                "\
----
-id: RES-001
-title: Security Probe
-status: planned
-priority: high
-tags: [security]
----
-### task: T-01
-```yaml
-target: Probe auth
-scope: [src/probe/**]
-```
-",
+                &spec_md(
+                    "RES-001",
+                    "Security Probe",
+                    "planned",
+                    "priority: high\ntags: [security]\n",
+                    &task_md("T-01", "Probe auth", "src/probe/**", ""),
+                ),
             ),
             (
                 "docs/milestones/MEM-002-override.md",
-                "\
----
-id: MEM-002
-title: Frontmatter Spec Override Rule
-spec: memories
-status: active
-owners: [src/**]
----
-### rule: R-002
-```yaml
-scope: [src/**]
-statement: 'Frontmatter spec overrides owning collection roadmap: true'
-evidence: [\"1\"]
-```
-",
+                &memory_md(
+                    "MEM-002",
+                    "Frontmatter Spec Override Rule",
+                    "R-002",
+                    "'Frontmatter spec overrides owning collection roadmap: true'",
+                ),
             ),
         ],
     );
+    dir
+}
 
-    // 1. Direct acdd-spec API verifies roadmap: false hiding, --all/--spec/--tag/--field, badges, and group_by.
+#[test]
+fn roadmap_display_config_api_hides_roadmap_false_specs_and_renders_badges() {
+    let dir = ac08_fixture();
+    let root = dir.path();
+
+    // Direct acdd-spec API verifies roadmap: false hiding, badges, and group_by.
     let adapter = load_adapter(root, None).unwrap();
     let linked = BTreeMap::new();
     let cfg = RoadmapConfig {
@@ -220,8 +269,13 @@ evidence: [\"1\"]
             .map(|b| b.value.as_str()),
         Some("blocked")
     );
+}
 
-    // 2. CLI matrix across default hiding, --all, --spec, drill-down, --field, --tag, --group-by, and color/NO_COLOR.
+#[test]
+fn roadmap_display_config_cli_default_listing_and_color_precedence() {
+    let dir = ac08_fixture();
+    let root = dir.path();
+
     let default_cli = run_acdd_roadmap(root, &[], None);
     assert!(default_cli.status.success(), "{:?}", default_cli);
     let default_md = String::from_utf8_lossy(&default_cli.stdout);
@@ -268,18 +322,19 @@ evidence: [\"1\"]
         String::from_utf8_lossy(&color_always_over_no_color.stdout).contains('\x1b'),
         "CLI --color=always must override NO_COLOR=1"
     );
+}
 
-    let all_cli = run_acdd_roadmap(root, &["--all", "--color", "never"], None);
-    assert!(all_cli.status.success());
-    let all_md = String::from_utf8_lossy(&all_cli.stdout);
+#[test]
+fn roadmap_display_config_cli_all_spec_and_drilldown_visibility() {
+    let dir = ac08_fixture();
+    let root = dir.path();
+
+    let all_md = roadmap_md(root, &["--all"]);
     assert!(all_md.contains("MEM-001"));
     assert!(all_md.contains("MEM-002"));
     assert!(all_md.contains("RES-001"));
 
-    let spec_milestones_cli =
-        run_acdd_roadmap(root, &["--spec", "milestones", "--color", "never"], None);
-    assert!(spec_milestones_cli.status.success());
-    let ms_md = String::from_utf8_lossy(&spec_milestones_cli.stdout);
+    let ms_md = roadmap_md(root, &["--spec", "milestones"]);
     assert!(ms_md.contains("AC-001"));
     assert!(ms_md.contains("parallel-safe"));
     assert!(
@@ -295,10 +350,7 @@ evidence: [\"1\"]
         "--spec milestones must exclude frontmatter spec: memories override: {ms_md}"
     );
 
-    let spec_memories_cli =
-        run_acdd_roadmap(root, &["--spec", "memories", "--color", "never"], None);
-    assert!(spec_memories_cli.status.success());
-    let mems_md = String::from_utf8_lossy(&spec_memories_cli.stdout);
+    let mems_md = roadmap_md(root, &["--spec", "memories"]);
     assert!(
         mems_md.contains("MEM-001"),
         "--spec memories must include MEM-001: {mems_md}"
@@ -309,13 +361,7 @@ evidence: [\"1\"]
     );
     assert!(!mems_md.contains("**AC-001**"));
 
-    let grouped_spec_cli = run_acdd_roadmap(
-        root,
-        &["--all", "--group-by", "spec", "--color", "never"],
-        None,
-    );
-    assert!(grouped_spec_cli.status.success());
-    let grouped_spec_md = String::from_utf8_lossy(&grouped_spec_cli.stdout);
+    let grouped_spec_md = roadmap_md(root, &["--all", "--group-by", "spec"]);
     let memories_section = grouped_spec_md
         .split("## spec: memories")
         .nth(1)
@@ -330,10 +376,7 @@ evidence: [\"1\"]
         "MEM-002 must group under ## spec: memories: {grouped_spec_md}"
     );
 
-    let spec_research_cli =
-        run_acdd_roadmap(root, &["--spec", "research", "--color", "never"], None);
-    assert!(spec_research_cli.status.success());
-    let res_md = String::from_utf8_lossy(&spec_research_cli.stdout);
+    let res_md = roadmap_md(root, &["--spec", "research"]);
     assert!(res_md.contains("RES-001"));
     assert!(res_md.contains("parallel-safe"));
     assert!(!res_md.contains("AC-001"));
@@ -346,9 +389,7 @@ evidence: [\"1\"]
         "--spec research must not leak hidden MEM-002 overlap: {res_md}"
     );
 
-    let drill_ac001_cli = run_acdd_roadmap(root, &["AC-001", "--color", "never"], None);
-    assert!(drill_ac001_cli.status.success());
-    let ac001_md = String::from_utf8_lossy(&drill_ac001_cli.stdout);
+    let ac001_md = roadmap_md(root, &["AC-001"]);
     assert!(ac001_md.contains("# AC-001"));
     assert!(
         !ac001_md.contains("MEM-001"),
@@ -359,79 +400,49 @@ evidence: [\"1\"]
         "AC-001 detail must not leak hidden MEM-002 overlap: {ac001_md}"
     );
 
-    let drill_mem_cli = run_acdd_roadmap(root, &["MEM-001", "--color", "never"], None);
-    assert!(drill_mem_cli.status.success());
-    let mem_md = String::from_utf8_lossy(&drill_mem_cli.stdout);
-    assert!(mem_md.contains("# MEM-001"));
+    assert!(roadmap_md(root, &["MEM-001"]).contains("# MEM-001"));
+}
 
-    let field_cli = run_acdd_roadmap(
+#[test]
+fn roadmap_display_config_cli_field_tag_group_filters_and_json() {
+    let dir = ac08_fixture();
+    let root = dir.path();
+
+    let field_md = roadmap_md(
         root,
-        &[
-            "--field",
-            "priority=high",
-            "--field",
-            "services=auth",
-            "--color",
-            "never",
-        ],
-        None,
+        &["--field", "priority=high", "--field", "services=auth"],
     );
-    assert!(field_cli.status.success());
-    let field_md = String::from_utf8_lossy(&field_cli.stdout);
     assert!(field_md.contains("AC-001"));
     assert!(!field_md.contains("AC-002"));
     assert!(!field_md.contains("RES-001"));
 
     // --field status=... matches displayed roadmap status badge consistently (AC-001 is ready, not planned).
-    let status_ready =
-        run_acdd_roadmap(root, &["--field", "status=ready", "--color", "never"], None);
-    assert!(status_ready.status.success());
-    let status_ready_md = String::from_utf8_lossy(&status_ready.stdout);
+    let status_ready_md = roadmap_md(root, &["--field", "status=ready"]);
     assert!(
         status_ready_md.contains("AC-001"),
         "--field status=ready must include ready AC-001: {status_ready_md}"
     );
-    let status_planned = run_acdd_roadmap(
-        root,
-        &["--field", "status=planned", "--color", "never"],
-        None,
-    );
-    assert!(status_planned.status.success());
-    let status_planned_md = String::from_utf8_lossy(&status_planned.stdout);
+    let status_planned_md = roadmap_md(root, &["--field", "status=planned"]);
     assert!(
         !status_planned_md.contains("**AC-001**"),
         "--field status=planned must not match ready AC-001: {status_planned_md}"
     );
 
-    let tag_cli = run_acdd_roadmap(root, &["--tag", "backend", "--color", "never"], None);
-    assert!(tag_cli.status.success());
-    let tag_md = String::from_utf8_lossy(&tag_cli.stdout);
+    let tag_md = roadmap_md(root, &["--tag", "backend"]);
     assert!(tag_md.contains("**AC-002**"));
     assert!(!tag_md.contains("**AC-001**"));
 
-    let fm_tag_cli = run_acdd_roadmap(
-        root,
-        &["--tag", "security", "--all", "--color", "never"],
-        None,
-    );
-    assert!(fm_tag_cli.status.success());
-    let fm_tag_md = String::from_utf8_lossy(&fm_tag_cli.stdout);
+    let fm_tag_md = roadmap_md(root, &["--tag", "security", "--all"]);
     assert!(fm_tag_md.contains("**AC-001**"));
     assert!(fm_tag_md.contains("**RES-001**"));
     assert!(!fm_tag_md.contains("**AC-002**"));
-    assert!(
-        !root.join(".acdd/state.sqlite").exists(),
-        "roadmap must stay read-only without creating state.sqlite"
-    );
 
-    let grouped_cli = run_acdd_roadmap(root, &["--group-by", "priority", "--color", "never"], None);
-    assert!(grouped_cli.status.success());
-    let grouped_md = String::from_utf8_lossy(&grouped_cli.stdout);
+    let grouped_md = roadmap_md(root, &["--group-by", "priority"]);
     assert!(grouped_md.contains("## priority: high"));
     assert!(grouped_md.contains("## priority: low"));
     assert!(grouped_md.contains("[priority: high]"));
 
-    // 3. Invalid --field syntax fails closed, and JSON format remains ANSI-free with badges + groups.
+    // Invalid --field syntax fails closed, and JSON format remains ANSI-free with badges + groups.
     let bad_field = run_acdd_roadmap(root, &["--field", "priority"], None);
     assert!(!bad_field.status.success());
 
@@ -450,149 +461,116 @@ evidence: [\"1\"]
     assert!(json_out.status.success());
     let json_str = String::from_utf8_lossy(&json_out.stdout);
     assert!(!json_str.contains('\x1b'));
-    let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+    let parsed: Value = serde_json::from_str(&json_str).unwrap();
     let payload = parsed.get("Roadmap").unwrap_or(&parsed);
     assert_eq!(payload["group_by"], "priority");
     assert!(payload["groups"].as_array().is_some_and(|g| g.len() >= 2));
 
-    // 4. Two-checkout linked worktree regression:
-    //    - migrated worktree resolves short prefix (`AC-009` -> `AC-009-long-stored-milestone`) structurally
-    //      while primary still has legacy top-level `architecture:`,
-    //    - positional drill-down keeps own-spec divergence evidence and excludes unrelated divergent archives,
-    //    - sibling checkout uses its OWN `specs` collections and `roadmap: false` visibility (`private_specs` ->
-    //      `PRI-777-hidden-sibling` hidden by default, visible under `--all` and `--spec private_specs`),
-    //    - unrelated unknown key (`roadmp: false`) in primary fails closed.
+    assert!(
+        !root.join(".acdd/state.sqlite").exists(),
+        "roadmap must stay read-only without creating state.sqlite"
+    );
+}
+
+/// Two-checkout linked worktree fixture:
+/// - migrated worktree resolves short prefix (`AC-009` -> `AC-009-long-stored-milestone`) structurally
+///   while primary still has legacy top-level `architecture:`,
+/// - divergent milestone `AC-009` and unrelated divergent archive `AR-003` across checkouts,
+/// - primary-only `PRI-777-hidden-sibling` under its own `roadmap: false` collection (`private_specs`).
+struct LinkedFx {
+    dir: ScopedTempDir,
+    _wt_dir: ScopedTempDir,
+    wt: PathBuf,
+}
+
+fn linked_fixture() -> LinkedFx {
+    let dir = ac08_fixture();
+    let root = dir.path();
     crate::acdd::support::init_git_repo_on_branch(root, "main");
     let wt_dir = ScopedTempDir::create("acdd-roadmap-linked-wt").unwrap();
-    let wt_path = wt_dir.path().join("migrated-wt");
-    let add_wt = Command::new("git")
-        .args(["-C"])
-        .arg(root)
-        .args(["worktree", "add", "-b", "migrated-branch"])
-        .arg(&wt_path)
-        .output()
-        .unwrap();
-    assert!(
-        add_wt.status.success(),
-        "git worktree add failed: {}",
-        String::from_utf8_lossy(&add_wt.stderr)
+    let wt = wt_dir.path().join("migrated-wt");
+    crate::acdd::support::git_cmd(
+        root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "migrated-branch",
+            wt.to_str().unwrap(),
+        ],
     );
-    // Add a long-ID milestone in both checkouts with divergent status (planned in primary, active in migrated)
+    // Long-ID milestone in both checkouts with divergent status (planned in primary, active in migrated)
     // plus an unrelated divergent archived spec (`AR-003`) to verify positional drill-down warning scoping.
-    fs::write(
-        root.join("docs/milestones/AC-009-long-stored-milestone.md"),
-        r#"---
-id: AC-009-long-stored-milestone
-title: Long Stored Milestone
-status: planned
-doc_type: milestone
----
-### task: long-task-alpha
-```yaml
-target: Long Task Alpha
-scope: [src/alpha.rs]
-```
-"#,
-    )
-    .unwrap();
-    fs::write(
-        wt_path.join("docs/milestones/AC-009-long-stored-milestone.md"),
-        r#"---
-id: AC-009-long-stored-milestone
-title: Long Stored Milestone
-status: active
-doc_type: milestone
----
-### task: long-task-alpha
-```yaml
-target: Long Task Alpha
-scope: [src/alpha.rs]
-```
-"#,
-    )
-    .unwrap();
-    fs::create_dir_all(root.join("docs/milestones/archive")).unwrap();
-    fs::create_dir_all(wt_path.join("docs/milestones/archive")).unwrap();
-    fs::write(
-        root.join("docs/milestones/archive/AR-003-unrelated.md"),
-        "---\nid: AR-003-unrelated\ntitle: Unrelated Primary\nstatus: completed\ndoc_type: milestone\n---\n",
-    )
-    .unwrap();
-    for args in [
-        &["add", "docs/milestones/archive/AR-003-unrelated.md"][..],
-        &["commit", "-m", "archive AR-003 primary"][..],
+    let ac009 = |status: &str| {
+        spec_md(
+            "AC-009-long-stored-milestone",
+            "Long Stored Milestone",
+            status,
+            MILESTONE_FRONT,
+            &task_md("long-task-alpha", "Long Task Alpha", "src/alpha.rs", ""),
+        )
+    };
+    let ac009_rel = "docs/milestones/AC-009-long-stored-milestone.md";
+    fs::write(root.join(ac009_rel), ac009("planned")).unwrap();
+    fs::write(wt.join(ac009_rel), ac009("active")).unwrap();
+    let ar003_rel = "docs/milestones/archive/AR-003-unrelated.md";
+    for (checkout, title, message) in [
+        (root, "Unrelated Primary", "archive AR-003 primary"),
+        (
+            wt.as_path(),
+            "Unrelated Migrated",
+            "archive AR-003 migrated",
+        ),
     ] {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        fs::create_dir_all(checkout.join("docs/milestones/archive")).unwrap();
+        fs::write(
+            checkout.join(ar003_rel),
+            spec_md("AR-003-unrelated", title, "completed", MILESTONE_FRONT, ""),
+        )
+        .unwrap();
+        commit_path(checkout, ar003_rel, message);
     }
-    fs::write(
-        wt_path.join("docs/milestones/archive/AR-003-unrelated.md"),
-        "---\nid: AR-003-unrelated\ntitle: Unrelated Migrated\nstatus: completed\ndoc_type: milestone\n---\n",
-    )
-    .unwrap();
-    for args in [
-        &["add", "docs/milestones/archive/AR-003-unrelated.md"][..],
-        &["commit", "-m", "archive AR-003 migrated"][..],
-    ] {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&wt_path)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    // Add a primary-only spec under primary's own `roadmap: false` collection (`private_specs`) alongside legacy `architecture:`.
+    // Primary-only spec under primary's own `roadmap: false` collection (`private_specs`) alongside legacy `architecture:`.
     fs::create_dir_all(root.join("docs/private_specs")).unwrap();
     fs::write(
         root.join("docs/private_specs/PRI-777-hidden-sibling.md"),
-        r#"---
-id: PRI-777-hidden-sibling
-title: Hidden Sibling Spec
-status: planned
-doc_type: milestone
----
-### task: sibling-task
-```yaml
-target: Sibling Task
-scope: [src/sibling.rs]
-```
-"#,
+        spec_md(
+            "PRI-777-hidden-sibling",
+            "Hidden Sibling Spec",
+            "planned",
+            MILESTONE_FRONT,
+            &task_md("sibling-task", "Sibling Task", "src/sibling.rs", ""),
+        ),
     )
     .unwrap();
-    let base_primary_cfg = fs::read_to_string(root.join("acdd.yaml")).unwrap();
     // Insert `private_specs` (`roadmap: false`) under `specs:` cleanly and append top-level `architecture:`.
-    let primary_cfg_with_sibling_col = base_primary_cfg
-        .replace(
-            "specs:\n",
-            "specs:\n  private_specs:\n    path: docs/private_specs\n    base: contract\n    prefixes: [PRI]\n    roadmap: false\n",
-        )
-        + "\narchitecture:\n  zones:\n    legacy: [\"src/**\"]\n";
-    fs::write(root.join("acdd.yaml"), &primary_cfg_with_sibling_col).unwrap();
+    let primary_cfg_with_sibling_col = AC08_CFG.replace(
+        "specs:\n",
+        "specs:\n  private_specs:\n    path: docs/private_specs\n    base: contract\n    prefixes: [PRI]\n    roadmap: false\n",
+    ) + "\narchitecture:\n  zones:\n    legacy: [\"src/**\"]\n";
+    set_cfg(root, &primary_cfg_with_sibling_col);
     // The primary also keeps a pre-migration lint file (removed `design_depth:` key).
-    fs::create_dir_all(root.join(".acdd/lint")).unwrap();
-    fs::write(
-        root.join(".acdd/lint/legacy.yaml"),
-        "design_depth:\n  invariant: INV-LEGACY\n",
-    )
-    .unwrap();
+    write_files(
+        root,
+        &[(
+            ".acdd/lint/legacy.yaml",
+            "design_depth:\n  invariant: INV-LEGACY\n",
+        )],
+    );
+    LinkedFx {
+        dir,
+        _wt_dir: wt_dir,
+        wt,
+    }
+}
+
+#[test]
+fn roadmap_linked_worktree_drilldown_resolves_short_prefix_and_scopes_divergence_warnings() {
+    let fx = linked_fixture();
 
     let legacy_out = crate::common::cli::run_acdd_with_root(
         "-C",
-        root,
+        fx.dir.path(),
         &["roadmap", "AC-001", "--color", "never", "--format", "json"],
     );
     assert!(
@@ -602,25 +580,8 @@ scope: [src/sibling.rs]
 
     // Positional drill-down resolves `AC-009` -> `AC-009-long-stored-milestone`, keeps own-spec divergence,
     // and excludes unrelated divergent archive `AR-003-unrelated`.
-    let migrated_out = crate::common::cli::run_acdd_with_root(
-        "-C",
-        &wt_path,
-        &["roadmap", "AC-009", "--color", "never", "--format", "json"],
-    );
-    assert!(
-        migrated_out.status.success(),
-        "migrated linked worktree roadmap must succeed even when primary has legacy architecture: stderr={}",
-        String::from_utf8_lossy(&migrated_out.stderr)
-    );
-    let migrated_json: serde_json::Value =
-        serde_json::from_slice(&migrated_out.stdout).expect("valid roadmap json");
-    let migrated_payload = migrated_json.get("Roadmap").unwrap_or(&migrated_json);
-    let drill_warnings: Vec<&str> = migrated_payload["warnings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str())
-        .collect();
+    let migrated_payload = roadmap_json(&fx.wt, &["AC-009"]);
+    let drill_warnings = payload_warnings(&migrated_payload);
     assert!(
         drill_warnings
             .iter()
@@ -631,46 +592,30 @@ scope: [src/sibling.rs]
         drill_warnings.iter().all(|w| !w.contains("AR-003-unrelated")),
         "positional drill-down must exclude unrelated divergent archive warnings: {drill_warnings:?}"
     );
-    let ac009_entry = migrated_payload["waves"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|w| w["specs"].as_array().into_iter().flatten())
+    let ac009_entry = wave_specs(&migrated_payload)
         .find(|s| s["spec_id"] == "AC-009-long-stored-milestone")
         .expect("short prefix AC-009 must resolve structurally to AC-009-long-stored-milestone");
     assert_eq!(
         ac009_entry["tasks"][0]["task_ref"], "long-task-alpha",
         "resolved AC-009 entry must include its task identity structurally: {ac009_entry}"
     );
+}
+
+#[test]
+fn roadmap_linked_worktree_uses_own_roadmap_false_collection_visibility() {
+    let fx = linked_fixture();
 
     // Default migrated roadmap hides sibling-only `roadmap: false` (`PRI-777-hidden-sibling`) while
     // keeping overview divergence warnings (including `AR-003-unrelated`).
-    let default_wt_out = crate::common::cli::run_acdd_with_root(
-        "-C",
-        &wt_path,
-        &["roadmap", "--color", "never", "--format", "json"],
-    );
-    assert!(default_wt_out.status.success());
-    let default_wt_json: serde_json::Value =
-        serde_json::from_slice(&default_wt_out.stdout).expect("valid default roadmap json");
-    let default_wt_payload = default_wt_json.get("Roadmap").unwrap_or(&default_wt_json);
-    let default_wt_ids: Vec<&str> = default_wt_payload["waves"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|w| w["specs"].as_array().into_iter().flatten())
+    let default_wt_payload = roadmap_json(&fx.wt, &[]);
+    let default_wt_ids: Vec<&str> = wave_specs(&default_wt_payload)
         .filter_map(|s| s["spec_id"].as_str())
         .collect();
     assert!(
         !default_wt_ids.contains(&"PRI-777-hidden-sibling"),
         "sibling-only roadmap: false collection must be hidden by default: {default_wt_ids:?}"
     );
-    let overview_warnings: Vec<&str> = default_wt_payload["warnings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str())
-        .collect();
+    let overview_warnings = payload_warnings(&default_wt_payload);
     assert!(
         overview_warnings
             .iter()
@@ -680,61 +625,34 @@ scope: [src/sibling.rs]
 
     // `--all` and `--spec private_specs` both surface `PRI-777-hidden-sibling` using sibling's own collection.
     for extra_args in [&["--all"][..], &["--spec", "private_specs"][..]] {
-        let mut args = vec!["roadmap"];
-        args.extend_from_slice(extra_args);
-        args.extend_from_slice(&["--color", "never", "--format", "json"]);
-        let sibling_col_out = crate::common::cli::run_acdd_with_root("-C", &wt_path, &args);
-        assert!(
-            sibling_col_out.status.success(),
-            "migrated worktree roadmap {extra_args:?} must succeed: stderr={}",
-            String::from_utf8_lossy(&sibling_col_out.stderr)
-        );
-        let sibling_col_json: serde_json::Value =
-            serde_json::from_slice(&sibling_col_out.stdout).expect("valid sibling roadmap json");
-        let sibling_col_payload = sibling_col_json.get("Roadmap").unwrap_or(&sibling_col_json);
-        let pri777_entry = sibling_col_payload["waves"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|w| w["specs"].as_array().into_iter().flatten())
+        let sibling_col_payload = roadmap_json(&fx.wt, extra_args);
+        let pri777_entry = wave_specs(&sibling_col_payload)
             .find(|s| s["spec_id"] == "PRI-777-hidden-sibling")
             .unwrap_or_else(|| {
                 panic!("PRI-777-hidden-sibling must appear under {extra_args:?}: {sibling_col_payload}")
             });
         assert_eq!(pri777_entry["spec"], "private_specs");
     }
+}
+
+#[test]
+fn roadmap_linked_worktree_fails_closed_on_unrelated_unknown_primary_key() {
+    let fx = linked_fixture();
 
     // Unrelated unknown key (`roadmp: false`) in primary checkout must fail closed from migrated worktree.
-    fs::write(
-        root.join("acdd.yaml"),
-        format!("{base_primary_cfg}\nroadmp: false\n"),
-    )
-    .unwrap();
+    set_cfg(fx.dir.path(), &format!("{AC08_CFG}\nroadmp: false\n"));
     let bad_sibling_out = crate::common::cli::run_acdd_with_root(
         "-C",
-        &wt_path,
+        &fx.wt,
         &["roadmap", "AC-009", "--color", "never", "--format", "json"],
     );
     assert!(
         !bad_sibling_out.status.success(),
         "unrelated unknown key `roadmp: false` in sibling checkout must fail closed"
     );
-
-    Command::new("git")
-        .args(["-C"])
-        .arg(root)
-        .args(["worktree", "remove", "--force"])
-        .arg(&wt_path)
-        .output()
-        .unwrap();
 }
 
-#[test]
-fn roadmap_cross_worktree_run_visibility_and_archive_schema_cache_isolation() {
-    let dir = ScopedTempDir::create("acdd_roadmap_r5_isolation").unwrap();
-    let root = dir.path();
-
-    let strict_cfg = "\
+const STRICT_CFG: &str = "\
 preset: full
 roots: [src]
 specs:
@@ -744,14 +662,95 @@ specs:
     prefixes: [AC]
     roadmap: true
 ";
-    let hidden_cfg = strict_cfg.replace("roadmap: true", "roadmap: false");
-    let custom_field_cfg =
-        format!("{strict_cfg}    fields:\n      priority: {{ type: string, enum: [high, low] }}\n");
 
+fn hidden_cfg() -> String {
+    STRICT_CFG.replace("roadmap: true", "roadmap: false")
+}
+
+fn custom_field_cfg() -> String {
+    format!("{STRICT_CFG}    fields:\n      priority: {{ type: string, enum: [high, low] }}\n")
+}
+
+fn shared_task() -> String {
+    task_md("shared-task", "Shared Task", "src/lib.rs", "")
+}
+
+/// Starts run `name` for `AC-901-shared` from checkout `cwd`.
+fn start_run(cwd: &Path, name: &str, extra: &[&str]) {
+    let mut args = vec!["start", "docs/milestones/AC-901-shared.md"];
+    args.extend_from_slice(extra);
+    args.extend_from_slice(&["--name", name]);
+    let out = crate::common::cli::run_acdd_with_root("-C", cwd, &args);
+    assert!(
+        out.status.success(),
+        "start {name} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Default roadmap from `wt` must show exactly the `b-visible` run.
+fn assert_only_b_visible(wt: &Path, ctx: &str) {
+    let runs = in_progress_worktrees(&roadmap_json(wt, &[]));
+    assert_eq!(
+        runs.len(),
+        1,
+        "{ctx}: default roadmap from {} must show only b-visible: {runs:?}",
+        wt.display()
+    );
+    assert!(
+        runs[0].ends_with("b-visible"),
+        "{ctx}: default roadmap from {} must return b-visible, got {runs:?}",
+        wt.display()
+    );
+}
+
+/// Two active runs for the same `AC-901-shared` milestone in separate managed worktrees:
+/// `a-hidden` sets `roadmap: false` while `b-visible` keeps `roadmap: true`.
+struct RunsFx {
+    dir: ScopedTempDir,
+    wt_a: PathBuf,
+    wt_b: PathBuf,
+}
+
+impl RunsFx {
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// `wt_b` additionally declares the custom `priority` field and a `priority: high` visible milestone.
+    fn with_visible_priority_sibling(self) -> Self {
+        set_cfg(&self.wt_b, &custom_field_cfg());
+        fs::write(
+            self.wt_b.join("docs/milestones/AC-901-shared.md"),
+            spec_md(
+                "AC-901-shared",
+                "Visible Sibling Milestone",
+                "planned",
+                "doc_type: milestone\npriority: high\n",
+                &shared_task(),
+            ),
+        )
+        .unwrap();
+        self
+    }
+
+    /// Replaces `a-hidden`'s recorded worktree directory with a symlink to `b-visible` (unix only).
+    fn symlink_a_to_b(&self) {
+        #[cfg(unix)]
+        {
+            fs::remove_dir_all(&self.wt_a).unwrap();
+            std::os::unix::fs::symlink(&self.wt_b, &self.wt_a).unwrap();
+        }
+    }
+}
+
+fn runs_fixture() -> RunsFx {
+    let dir = ScopedTempDir::create("acdd_roadmap_r5_isolation").unwrap();
+    let root = dir.path();
     write_files(
         root,
         &[
-            ("acdd.yaml", strict_cfg),
+            ("acdd.yaml", STRICT_CFG),
             (
                 ".acdd/workflows/default.yaml",
                 "\
@@ -767,106 +766,56 @@ commands:
             ("src/lib.rs", "pub fn ok() {}\n"),
             (
                 "docs/milestones/AC-901-shared.md",
-                "\
----
-id: AC-901-shared
-title: Shared Active Milestone
-status: planned
-depends_on:
-  - AC-903-done
-doc_type: milestone
----
-### task: shared-task
-```yaml
-target: Shared Task
-scope: [src/lib.rs]
-```
-",
+                &spec_md(
+                    "AC-901-shared",
+                    "Shared Active Milestone",
+                    "planned",
+                    "depends_on:\n  - AC-903-done\ndoc_type: milestone\n",
+                    &shared_task(),
+                ),
             ),
             (
                 "docs/milestones/archive/AC-903-done.md",
-                "---\nid: AC-903-done\ntitle: Done Dependency\nstatus: completed\ndoc_type: milestone\n---\n",
+                &spec_md(
+                    "AC-903-done",
+                    "Done Dependency",
+                    "completed",
+                    MILESTONE_FRONT,
+                    "",
+                ),
             ),
             (
                 "docs/milestones/archive/AC-902-archive.md",
-                "\
----
-id: AC-902-archive
-title: Custom Field Archive
-status: completed
-doc_type: milestone
-priority: high
----
-",
+                &spec_md(
+                    "AC-902-archive",
+                    "Custom Field Archive",
+                    "completed",
+                    "doc_type: milestone\npriority: high\n",
+                    "",
+                ),
             ),
         ],
     );
     crate::acdd::support::init_git_repo_on_branch(root, "main");
-
-    // 1. Two active runs for the same AC-901-shared milestone in separate managed worktrees:
-    //    `a-hidden` sets `roadmap: false` while `b-visible` keeps `roadmap: true`.
     for run_name in ["a-hidden", "b-visible"] {
-        let out = crate::common::cli::run_acdd_with_root(
-            "-C",
-            root,
-            &[
-                "start",
-                "docs/milestones/AC-901-shared.md",
-                "--worktree",
-                "--name",
-                run_name,
-            ],
-        );
-        assert!(
-            out.status.success(),
-            "start {run_name} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        start_run(root, run_name, &["--worktree"]);
     }
     let wt_a = root.join(".worktrees/a-hidden");
     let wt_b = root.join(".worktrees/b-visible");
-    fs::write(wt_a.join("acdd.yaml"), &hidden_cfg).unwrap();
+    set_cfg(&wt_a, &hidden_cfg());
+    RunsFx { dir, wt_a, wt_b }
+}
 
-    let run_roadmap_json = |wt: &Path, extra: &[&str]| -> serde_json::Value {
-        let mut args = vec!["roadmap"];
-        args.extend_from_slice(extra);
-        args.extend_from_slice(&["--color", "never", "--format", "json"]);
-        let out = crate::common::cli::run_acdd_with_root("-C", wt, &args);
-        assert!(
-            out.status.success(),
-            "roadmap {extra:?} from {} failed: {}",
-            wt.display(),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let parsed: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("valid roadmap json");
-        parsed.get("Roadmap").cloned().unwrap_or(parsed)
-    };
-    let in_progress_worktrees = |payload: &serde_json::Value| -> Vec<String> {
-        payload["in_progress"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e["worktree"].as_str().map(str::to_owned))
-            .collect()
-    };
+#[test]
+fn roadmap_hidden_run_visibility_and_dependency_status_ignore_foreign_lint() {
+    let fx = runs_fixture();
+    let (root, wt_a, wt_b) = (fx.root(), &fx.wt_a, &fx.wt_b);
 
-    for wt in [&wt_a, &wt_b] {
-        let runs = in_progress_worktrees(&run_roadmap_json(wt, &[]));
-        assert_eq!(
-            runs.len(),
-            1,
-            "default roadmap from {} must show only b-visible: {runs:?}",
-            wt.display()
-        );
-        assert!(
-            runs[0].ends_with("b-visible"),
-            "default roadmap from {} must return b-visible, got {runs:?}",
-            wt.display()
-        );
+    for wt in [wt_a, wt_b] {
+        assert_only_b_visible(wt, "hidden-run");
     }
     for extra in [&["--all"][..], &["--spec", "milestones"][..]] {
-        let runs = in_progress_worktrees(&run_roadmap_json(&wt_a, extra));
+        let runs = in_progress_worktrees(&roadmap_json(wt_a, extra));
         assert_eq!(
             runs.len(),
             2,
@@ -877,14 +826,15 @@ priority: high
     // The primary checkout keeps a pre-migration lint file (removed `design_depth:` key). Roadmap and
     // state dependency reads never load another checkout's lint configuration, so the active run's
     // dependency keeps its real status with no lint error.
-    fs::create_dir_all(root.join(".acdd/lint")).unwrap();
-    fs::write(
-        root.join(".acdd/lint/legacy.yaml"),
-        "design_depth:\n  invariant: INV-LEGACY\n",
-    )
-    .unwrap();
-    let payload = run_roadmap_json(&wt_b, &[]);
-    let deps: Vec<serde_json::Value> = ["waves", "in_progress"]
+    write_files(
+        root,
+        &[(
+            ".acdd/lint/legacy.yaml",
+            "design_depth:\n  invariant: INV-LEGACY\n",
+        )],
+    );
+    let payload = roadmap_json(wt_b, &[]);
+    let deps: Vec<Value> = ["waves", "in_progress"]
         .into_iter()
         .flat_map(|key| payload[key].as_array().into_iter().flatten())
         .flat_map(|w| {
@@ -903,15 +853,17 @@ priority: high
                 .all(|d| d["status"] != "invalid" && d["satisfied"] == true),
         "active run dependency must keep its real status: {payload}"
     );
-    fs::remove_file(root.join(".acdd/lint/legacy.yaml")).unwrap();
+}
 
-    // 2. Archive schema-registry cache isolation:
-    //    `wt_a` and `wt_b` share the exact same Git HEAD and `docs/milestones` path,
-    //    but only `wt_b` declares custom `priority` field used by archived `AC-902-archive`.
-    //    Querying from strict `wt_a` must not poison `wt_b`'s archive parse.
-    fs::write(wt_b.join("acdd.yaml"), &custom_field_cfg).unwrap();
-    for wt in [&wt_a, &wt_b] {
-        let payload = run_roadmap_json(wt, &["AC-902-archive", "--all"]);
+/// `wt_a` and `wt_b` share the exact same Git HEAD and `docs/milestones` path, but only `wt_b` declares
+/// the custom `priority` field used by archived `AC-902-archive`. Querying from strict `wt_a` must not
+/// poison `wt_b`'s archive parse.
+#[test]
+fn roadmap_archive_schema_registry_cache_is_isolated_per_checkout() {
+    let fx = runs_fixture();
+    set_cfg(&fx.wt_b, &custom_field_cfg());
+    for wt in [&fx.wt_a, &fx.wt_b] {
+        let payload = roadmap_json(wt, &["AC-902-archive", "--all"]);
         assert_eq!(
             payload["archived_count"].as_u64(),
             Some(2), // AC-902-archive plus the AC-903-done dependency
@@ -919,170 +871,101 @@ priority: high
             wt.display()
         );
     }
+}
 
-    // 3. Unresolved active-run checkout isolation (#695):
-    //    Pointing `a-hidden`'s `specs.milestones` collection path to an empty `docs/hidden`
-    //    while its active run and file stay in place must never borrow `b-visible`'s `SpecInfo`.
-    let moved_path_cfg = strict_cfg.replace("path: docs/milestones", "path: docs/hidden");
-    fs::create_dir_all(wt_a.join("docs/hidden")).unwrap();
-    fs::write(wt_a.join("acdd.yaml"), &moved_path_cfg).unwrap();
-    for wt in [&wt_a, &wt_b] {
-        let runs = in_progress_worktrees(&run_roadmap_json(wt, &[]));
-        assert_eq!(
-            runs.len(),
-            1,
-            "default roadmap from {} must still show only b-visible when a-hidden spec is unresolved: {runs:?}",
-            wt.display()
-        );
-        assert!(
-            runs[0].ends_with("b-visible"),
-            "default roadmap from {} must not borrow b-visible for a-hidden, got {runs:?}",
-            wt.display()
-        );
+/// Unresolved active-run checkout isolation (#695): pointing `a-hidden`'s `specs.milestones` collection
+/// path to an empty `docs/hidden` while its active run and file stay in place must never borrow
+/// `b-visible`'s `SpecInfo`.
+#[test]
+fn roadmap_unresolved_active_run_never_borrows_sibling_spec_info() {
+    let fx = runs_fixture();
+    set_cfg(&fx.wt_b, &custom_field_cfg());
+    fs::create_dir_all(fx.wt_a.join("docs/hidden")).unwrap();
+    set_cfg(
+        &fx.wt_a,
+        &STRICT_CFG.replace("path: docs/milestones", "path: docs/hidden"),
+    );
+    for wt in [&fx.wt_a, &fx.wt_b] {
+        assert_only_b_visible(wt, "a-hidden spec unresolved");
     }
+}
 
-    // 4. Swapped linked checkout directories isolation (#700):
-    //    Swapping `wt_a` and `wt_b` on disk without updating `.git/worktrees/*/gitdir`
-    //    must never attribute `b-visible`'s spec metadata (`title`, `priority: high`)
-    //    to `a-hidden` in either default or priority-grouped roadmap JSON.
-    fs::write(wt_a.join("acdd.yaml"), &hidden_cfg).unwrap();
-    fs::write(
-        wt_b.join("docs/milestones/AC-901-shared.md"),
-        "\
----
-id: AC-901-shared
-title: Visible Sibling Milestone
-status: planned
-doc_type: milestone
-priority: high
----
-### task: shared-task
-```yaml
-target: Shared Task
-scope: [src/lib.rs]
-```
-",
-    )
-    .unwrap();
+/// Swapped linked checkout directories isolation (#700): swapping `wt_a` and `wt_b` on disk without
+/// updating `.git/worktrees/*/gitdir` must never attribute `b-visible`'s spec metadata (`title`,
+/// `priority: high`) to `a-hidden` in either default or priority-grouped roadmap JSON.
+#[test]
+fn roadmap_swapped_checkout_directories_never_attribute_sibling_metadata() {
+    let fx = runs_fixture().with_visible_priority_sibling();
+    let (root, wt_a, wt_b) = (fx.root(), &fx.wt_a, &fx.wt_b);
     let swap_tmp = root.join(".worktrees/swap-tmp");
-    fs::rename(&wt_a, &swap_tmp).unwrap();
-    fs::rename(&wt_b, &wt_a).unwrap();
-    fs::rename(&swap_tmp, &wt_b).unwrap();
+    fs::rename(wt_a, &swap_tmp).unwrap();
+    fs::rename(wt_b, wt_a).unwrap();
+    fs::rename(&swap_tmp, wt_b).unwrap();
     for wt in [root, wt_a.as_path(), wt_b.as_path()] {
-        let payload = run_roadmap_json(wt, &[]);
+        let payload = roadmap_json(wt, &[]);
         let runs = in_progress_worktrees(&payload);
         assert!(
             !runs.iter().any(|w| w.ends_with("a-hidden")),
             "swapped checkouts from {} must never attribute b-visible to a-hidden: {payload}",
             wt.display()
         );
-        let grouped = run_roadmap_json(wt, &["--group-by", "priority"]);
-        let grouped_runs: Vec<String> = grouped["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|g| g["specs"].as_array().into_iter().flatten())
-            .filter_map(|e| e["worktree"].as_str().map(str::to_owned))
-            .collect();
+        let grouped = roadmap_json(wt, &["--group-by", "priority"]);
         assert!(
-            !grouped_runs.iter().any(|w| w.ends_with("a-hidden")),
+            !grouped_worktrees(&grouped)
+                .iter()
+                .any(|w| w.ends_with("a-hidden")),
             "grouped roadmap on swapped checkouts from {} must never attribute b-visible to a-hidden: {grouped}",
             wt.display()
         );
     }
-    fs::rename(&wt_a, &swap_tmp).unwrap();
-    fs::rename(&wt_b, &wt_a).unwrap();
-    fs::rename(&swap_tmp, &wt_b).unwrap();
+}
 
-    // 5. Stale symlinked/aliased worktree isolation (#698):
-    //    Replacing `a-hidden`'s recorded worktree directory with a symlink to `b-visible`
-    //    while `a-hidden` has a distinct recorded branch must never emit an entry or group
-    //    borrowing `b-visible`'s metadata.
-    #[cfg(unix)]
-    {
-        fs::remove_dir_all(&wt_a).unwrap();
-        std::os::unix::fs::symlink(&wt_b, &wt_a).unwrap();
-        for wt in [&wt_b, &wt_a] {
-            let payload = run_roadmap_json(wt, &[]);
-            let runs = in_progress_worktrees(&payload);
-            assert_eq!(
-                runs.len(),
-                1,
-                "symlinked a-hidden -> b-visible from {} must show only b-visible: {runs:?}",
-                wt.display()
-            );
-            assert!(
-                runs[0].ends_with("b-visible"),
-                "symlinked a-hidden -> b-visible from {} must return b-visible, got {runs:?}",
-                wt.display()
-            );
-            let grouped = run_roadmap_json(wt, &["--group-by", "priority"]);
-            let grouped_runs: Vec<String> = grouped["groups"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|g| g["specs"].as_array().into_iter().flatten())
-                .filter_map(|e| e["worktree"].as_str().map(str::to_owned))
-                .collect();
-            assert_eq!(
-                grouped_runs.len(),
-                1,
-                "grouped roadmap from {} must show only b-visible: {grouped}",
-                wt.display()
-            );
-            assert!(
-                grouped_runs[0].ends_with("b-visible"),
-                "grouped roadmap from {} must not borrow b-visible for a-hidden: {grouped}",
-                wt.display()
-            );
-        }
-    }
-
-    // 6. Detached linked common-dir alias rejection + valid Git coordinates (#701):
-    //    - A detached linked checkout whose `.git` file is repointed to `<primary>/.git`
-    //      while primary is detached must be omitted in both default and priority-grouped JSON.
-    //    - An intact detached checkout (moved to a `0xFF` Unix name) and a linked checkout
-    //      whose private `HEAD` uses `ref:\trefs/heads/...` must remain discoverable.
-    let wt_det_alias = root.join(".worktrees/det-alias");
-    let wt_det_intact = root.join(".worktrees/det-intact");
-    for wt_path in [&wt_det_alias, &wt_det_intact] {
-        assert!(Command::new("git")
-            .current_dir(root)
-            .args(["worktree", "add", "--detach"])
-            .arg(wt_path)
-            .status()
-            .unwrap()
-            .success());
-    }
-
-    for (wt_path, run_name) in [(&wt_det_alias, "det-alias"), (&wt_det_intact, "det-intact")] {
-        fs::write(wt_path.join("acdd.yaml"), &custom_field_cfg).unwrap();
-        let out = crate::common::cli::run_acdd_with_root(
-            "-C",
-            wt_path,
-            &[
-                "start",
-                "docs/milestones/AC-901-shared.md",
-                "--name",
-                run_name,
-            ],
+/// Stale symlinked/aliased worktree isolation (#698): replacing `a-hidden`'s recorded worktree directory
+/// with a symlink to `b-visible` while `a-hidden` has a distinct recorded branch must never emit an
+/// entry or group borrowing `b-visible`'s metadata.
+#[cfg(unix)]
+#[test]
+fn roadmap_symlinked_worktree_alias_never_borrows_sibling_metadata() {
+    let fx = runs_fixture().with_visible_priority_sibling();
+    fx.symlink_a_to_b();
+    for wt in [&fx.wt_b, &fx.wt_a] {
+        assert_only_b_visible(wt, "symlinked a-hidden -> b-visible");
+        let grouped = roadmap_json(wt, &["--group-by", "priority"]);
+        let grouped_runs = grouped_worktrees(&grouped);
+        assert_eq!(
+            grouped_runs.len(),
+            1,
+            "grouped roadmap from {} must show only b-visible: {grouped}",
+            wt.display()
         );
         assert!(
-            out.status.success(),
-            "start {run_name} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
+            grouped_runs[0].ends_with("b-visible"),
+            "grouped roadmap from {} must not borrow b-visible for a-hidden: {grouped}",
+            wt.display()
         );
     }
+}
 
-    // Rewrite `wt_b`'s private HEAD to use a tab separator (`ref:\trefs/heads/...`).
-    let wt_b_git_dir_out = Command::new("git")
-        .current_dir(&wt_b)
-        .args(["rev-parse", "--path-format=absolute", "--git-dir"])
-        .output()
-        .unwrap();
-    assert!(wt_b_git_dir_out.status.success());
-    let wt_b_git_dir =
-        std::path::PathBuf::from(String::from_utf8_lossy(&wt_b_git_dir_out.stdout).trim_end());
+/// Starts detached runs `det-alias` and `det-intact`, rewrites `b-visible`'s private `HEAD` to use a tab
+/// separator (`ref:\trefs/heads/...`), detaches primary, and repoints `det-alias/.git` to `<primary>/.git`.
+/// Returns `(det-alias path, primary git dir)`.
+fn detached_alias_setup(fx: &RunsFx) -> (PathBuf, PathBuf) {
+    let root = fx.root();
+    let wt_det_alias = root.join(".worktrees/det-alias");
+    let wt_det_intact = root.join(".worktrees/det-intact");
+    for (wt_path, run_name) in [(&wt_det_alias, "det-alias"), (&wt_det_intact, "det-intact")] {
+        crate::acdd::support::git_cmd(
+            root,
+            &["worktree", "add", "--detach", wt_path.to_str().unwrap()],
+        );
+        set_cfg(wt_path, &custom_field_cfg());
+        start_run(wt_path, run_name, &[]);
+    }
+
+    let wt_b_git_dir = PathBuf::from(crate::acdd::support::git_cmd(
+        &fx.wt_b,
+        &["rev-parse", "--path-format=absolute", "--git-dir"],
+    ));
     let orig_head = fs::read_to_string(wt_b_git_dir.join("HEAD")).unwrap();
     assert!(orig_head.starts_with("ref: refs/heads/"));
     fs::write(
@@ -1091,72 +974,88 @@ scope: [src/lib.rs]
     )
     .unwrap();
 
-    // Detach primary and repoint `wt_det_alias/.git` to `<primary>/.git`.
-    assert!(Command::new("git")
-        .current_dir(root)
-        .args(["checkout", "--detach", "HEAD"])
-        .status()
-        .unwrap()
-        .success());
+    crate::acdd::support::git_cmd(root, &["checkout", "--detach", "HEAD"]);
     let primary_git_dir = root.join(".git").canonicalize().unwrap();
     fs::write(
         wt_det_alias.join(".git"),
         format!("gitdir: {}\n", primary_git_dir.display()),
     )
     .unwrap();
+    (wt_det_alias, primary_git_dir)
+}
 
-    // Unix non-UTF-8 (`0xFF`) moved detached checkout remains discoverable from primary root.
-    // macOS APFS rejects non-UTF-8 filenames with EILSEQ.
+/// Adds a detached linked checkout `.worktrees/<src_name>` carrying one active milestone, then returns its path.
+fn add_detached_sibling_spec(root: &Path, src_name: &str, spec_rel: &str, spec: &str) -> PathBuf {
+    let src = root.join(".worktrees").join(src_name);
+    crate::acdd::support::git_cmd(
+        root,
+        &["worktree", "add", "--detach", src.to_str().unwrap()],
+    );
+    fs::write(src.join(spec_rel), spec).unwrap();
+    src
+}
+
+fn active_sibling_spec_md(id: &str, title: &str, task_ref: &str, target: &str) -> String {
+    spec_md(
+        id,
+        title,
+        "active",
+        MILESTONE_FRONT,
+        &task_md(task_ref, target, "src/lib.rs", ""),
+    )
+}
+
+/// Spec must be discoverable from `root` either as a wave spec or an in-progress run.
+fn assert_discoverable_from_root(root: &Path, spec_id: &str, what: &str) {
+    let payload = roadmap_json(root, &[spec_id]);
+    assert!(
+        !payload["waves"].as_array().is_none_or(Vec::is_empty)
+            || !payload["in_progress"].as_array().is_none_or(Vec::is_empty),
+        "{what} must remain discoverable from root: {payload}"
+    );
+}
+
+/// Detached linked common-dir alias rejection + valid Git coordinates (#701):
+/// - A detached linked checkout whose `.git` file is repointed to `<primary>/.git` while primary is
+///   detached must be omitted in both default and priority-grouped JSON.
+/// - An intact detached checkout (moved to a `0xFF` Unix name) and a linked checkout whose private
+///   `HEAD` uses `ref:\trefs/heads/...` must remain discoverable.
+#[test]
+fn roadmap_detached_common_dir_alias_is_rejected_while_valid_git_coordinates_stay_discoverable() {
+    let fx = runs_fixture().with_visible_priority_sibling();
+    fx.symlink_a_to_b();
+    let root = fx.root();
+    // Unix non-UTF-8 (`0xFF`) moved detached checkout. macOS APFS rejects non-UTF-8 filenames with EILSEQ.
+    // Canonical git helpers only take UTF-8 args, so the checkout is renamed on disk and Git repairs its
+    // link records from inside it; this must precede the alias repoint below because `worktree repair`
+    // also re-links every other registered worktree.
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStrExt;
-        let wt_raw_src = root.join(".worktrees/det-raw-src");
-        assert!(Command::new("git")
-            .current_dir(root)
-            .args(["worktree", "add", "--detach"])
-            .arg(&wt_raw_src)
-            .status()
-            .unwrap()
-            .success());
-        fs::write(
-            wt_raw_src.join("docs/milestones/AC-903-nonutf8.md"),
-            "\
----
-id: AC-903-nonutf8
-title: Non-UTF8 Sibling Spec
-status: active
-doc_type: milestone
----
-### task: raw-task
-```yaml
-target: Raw Task
-scope: [src/lib.rs]
-```
-",
-        )
-        .unwrap();
+        let wt_raw_src = add_detached_sibling_spec(
+            root,
+            "det-raw-src",
+            "docs/milestones/AC-903-nonutf8.md",
+            &active_sibling_spec_md(
+                "AC-903-nonutf8",
+                "Non-UTF8 Sibling Spec",
+                "raw-task",
+                "Raw Task",
+            ),
+        );
         let wt_raw_dst = root
             .join(".worktrees")
             .join(std::ffi::OsStr::from_bytes(b"det-raw-\xff"));
-        assert!(Command::new("git")
-            .current_dir(root)
-            .args(["worktree", "move"])
-            .arg(&wt_raw_src)
-            .arg(&wt_raw_dst)
-            .status()
-            .unwrap()
-            .success());
-        let raw_payload = run_roadmap_json(root, &["AC-903-nonutf8"]);
-        assert!(
-            !raw_payload["waves"].as_array().is_none_or(Vec::is_empty)
-                || !raw_payload["in_progress"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty),
-            "moved 0xFF detached checkout spec must remain discoverable from root: {raw_payload}"
-        );
+        fs::rename(&wt_raw_src, &wt_raw_dst).unwrap();
+        crate::acdd::support::git_cmd(&wt_raw_dst, &["worktree", "repair", "."]);
     }
+    let _ = detached_alias_setup(&fx);
 
-    let payload = run_roadmap_json(root, &[]);
+    // Moved 0xFF detached checkout remains discoverable from primary root.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    assert_discoverable_from_root(root, "AC-903-nonutf8", "moved 0xFF detached checkout spec");
+
+    let payload = roadmap_json(root, &[]);
     let runs = in_progress_worktrees(&payload);
     assert!(
         !runs.iter().any(|w| w.contains("det-alias")),
@@ -1171,14 +1070,8 @@ scope: [src/lib.rs]
         "tab-delimited HEAD checkout b-visible must remain discoverable: {payload}"
     );
 
-    let grouped = run_roadmap_json(root, &["--group-by", "priority"]);
-    let grouped_runs: Vec<String> = grouped["groups"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|g| g["specs"].as_array().into_iter().flatten())
-        .filter_map(|e| e["worktree"].as_str().map(str::to_owned))
-        .collect();
+    let grouped = roadmap_json(root, &["--group-by", "priority"]);
+    let grouped_runs = grouped_worktrees(&grouped);
     assert!(
         !grouped_runs.iter().any(|w| w.contains("det-alias")),
         "grouped roadmap must omit detached alias repointed to primary .git: {grouped}"
@@ -1191,85 +1084,69 @@ scope: [src/lib.rs]
         grouped_runs.iter().any(|w| w.ends_with("b-visible")),
         "grouped roadmap must keep tab-delimited HEAD checkout b-visible: {grouped}"
     );
+}
 
-    // 7. Symlinked `.git` alias rejection & trailing `\r` worktree discovery (#703):
-    #[cfg(unix)]
-    {
-        fs::remove_file(wt_det_alias.join(".git")).unwrap();
-        std::os::unix::fs::symlink(&primary_git_dir, wt_det_alias.join(".git")).unwrap();
+/// Symlinked `.git` alias rejection & trailing `\r` worktree discovery (#703).
+#[cfg(unix)]
+#[test]
+fn roadmap_symlinked_git_alias_is_rejected_and_trailing_cr_worktree_is_discovered() {
+    let fx = runs_fixture().with_visible_priority_sibling();
+    fx.symlink_a_to_b();
+    let root = fx.root();
+    let (wt_det_alias, primary_git_dir) = detached_alias_setup(&fx);
 
-        let sym_payload = run_roadmap_json(root, &[]);
-        let sym_runs = in_progress_worktrees(&sym_payload);
+    fs::remove_file(wt_det_alias.join(".git")).unwrap();
+    std::os::unix::fs::symlink(&primary_git_dir, wt_det_alias.join(".git")).unwrap();
+
+    let sym_payload = roadmap_json(root, &[]);
+    let sym_runs = in_progress_worktrees(&sym_payload);
+    assert!(
+        !sym_runs.iter().any(|w| w.contains("det-alias")),
+        "symlinked .git alias must be omitted from default roadmap: {sym_payload}"
+    );
+    assert!(
+        sym_runs.iter().any(|w| w.contains("det-intact")),
+        "intact detached checkout must remain visible with symlinked alias present: {sym_payload}"
+    );
+    for group_by in ["spec", "priority"] {
+        let sym_grouped = roadmap_json(root, &["--group-by", group_by]);
+        let sym_grouped_runs = grouped_worktrees(&sym_grouped);
         assert!(
-            !sym_runs.iter().any(|w| w.contains("det-alias")),
-            "symlinked .git alias must be omitted from default roadmap: {sym_payload}"
+            !sym_grouped_runs.iter().any(|w| w.contains("det-alias")),
+            "--group-by {group_by} must omit symlinked .git alias: {sym_grouped}"
         );
         assert!(
-            sym_runs.iter().any(|w| w.contains("det-intact")),
-            "intact detached checkout must remain visible with symlinked alias present: {sym_payload}"
-        );
-        for group_by in ["spec", "priority"] {
-            let sym_grouped = run_roadmap_json(root, &["--group-by", group_by]);
-            let sym_grouped_runs: Vec<String> = sym_grouped["groups"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|g| g["specs"].as_array().into_iter().flatten())
-                .filter_map(|e| e["worktree"].as_str().map(str::to_owned))
-                .collect();
-            assert!(
-                !sym_grouped_runs.iter().any(|w| w.contains("det-alias")),
-                "--group-by {group_by} must omit symlinked .git alias: {sym_grouped}"
-            );
-            assert!(
-                sym_grouped_runs.iter().any(|w| w.contains("det-intact")),
-                "--group-by {group_by} must keep intact detached checkout: {sym_grouped}"
-            );
-        }
-
-        let wt_cr_src = root.join(".worktrees/det-cr-src");
-        assert!(Command::new("git")
-            .current_dir(root)
-            .args(["worktree", "add", "--detach"])
-            .arg(&wt_cr_src)
-            .status()
-            .unwrap()
-            .success());
-        fs::write(
-            wt_cr_src.join("docs/milestones/AC-904-cr.md"),
-            "\
----
-id: AC-904-cr
-title: Trailing CR Sibling Spec
-status: active
-doc_type: milestone
----
-### task: cr-task
-```yaml
-target: CR Task
-scope: [src/lib.rs]
-```
-",
-        )
-        .unwrap();
-        let wt_cr_dst = root.join(".worktrees/det-cr-\r");
-        assert!(Command::new("git")
-            .current_dir(root)
-            .args(["worktree", "move"])
-            .arg(&wt_cr_src)
-            .arg(&wt_cr_dst)
-            .status()
-            .unwrap()
-            .success());
-        let cr_payload = run_roadmap_json(root, &["AC-904-cr"]);
-        assert!(
-            !cr_payload["waves"].as_array().is_none_or(Vec::is_empty)
-                || !cr_payload["in_progress"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty),
-            "moved trailing-CR detached checkout spec must remain discoverable from root: {cr_payload}"
+            sym_grouped_runs.iter().any(|w| w.contains("det-intact")),
+            "--group-by {group_by} must keep intact detached checkout: {sym_grouped}"
         );
     }
+
+    let wt_cr_src = add_detached_sibling_spec(
+        root,
+        "det-cr-src",
+        "docs/milestones/AC-904-cr.md",
+        &active_sibling_spec_md(
+            "AC-904-cr",
+            "Trailing CR Sibling Spec",
+            "cr-task",
+            "CR Task",
+        ),
+    );
+    let wt_cr_dst = root.join(".worktrees/det-cr-\r");
+    crate::acdd::support::git_cmd(
+        root,
+        &[
+            "worktree",
+            "move",
+            wt_cr_src.to_str().unwrap(),
+            wt_cr_dst.to_str().unwrap(),
+        ],
+    );
+    assert_discoverable_from_root(
+        root,
+        "AC-904-cr",
+        "moved trailing-CR detached checkout spec",
+    );
 }
 
 /// Roadmap discovery fails closed on the typed confinement signal only: a malformed manifest whose error text

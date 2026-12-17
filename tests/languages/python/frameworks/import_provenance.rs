@@ -1,13 +1,10 @@
 use super::*;
 #[test]
 fn known_external_alias_is_external_without_claiming_a_callable_target() {
-    let w = fixture_workspace(&[]);
-    w.write(
+    let conn = crate::languages::harness::index_in_memory(&[(
         "consumer.py",
         "import requests as http\ndef run(): return http.get('https://example.test')\n",
-    );
-    w.build();
-    let conn = w.open();
+    )]);
     assert_eq!(
         persisted_coverage(&conn, "consumer.py", 1, "requests").0,
         "external"
@@ -53,8 +50,7 @@ fn known_external_alias_is_external_without_claiming_a_callable_target() {
 
 #[test]
 fn module_type_aliases_resolve_imports_and_annotation_references() {
-    let w = fixture_workspace(&[]);
-    w.write("aliases.py", "from typing import TypeAlias, TypeVar, NewType\nfrom typing_extensions import TypeAliasType\nimport typing\ntype JsonValue = str | list[JsonValue] | dict[str, JsonValue]\ntype GenericAlias[T] = list[T]\nJsonPrimitive: TypeAlias = str | int\nJsonDict: typing.TypeAlias = dict[str, JsonValue]\nExplicit: TypeAliasType = TypeAliasType('Explicit', str)\nVariable = TypeVar('Variable')\nUserId = NewType('UserId', int)\nConstructed = TypeAliasType('Constructed', list[str])\nordinary = 1\nannotated: int = 2\ndef local():\n    Local: TypeAlias = str\n    LocalVariable = TypeVar('LocalVariable')\n    type LocalPep = int\nclass Container:\n    Nested: TypeAlias = str\n");
+    let aliases = "from typing import TypeAlias, TypeVar, NewType\nfrom typing_extensions import TypeAliasType\nimport typing\ntype JsonValue = str | list[JsonValue] | dict[str, JsonValue]\ntype GenericAlias[T] = list[T]\nJsonPrimitive: TypeAlias = str | int\nJsonDict: typing.TypeAlias = dict[str, JsonValue]\nExplicit: TypeAliasType = TypeAliasType('Explicit', str)\nVariable = TypeVar('Variable')\nUserId = NewType('UserId', int)\nConstructed = TypeAliasType('Constructed', list[str])\nordinary = 1\nannotated: int = 2\ndef local():\n    Local: TypeAlias = str\n    LocalVariable = TypeVar('LocalVariable')\n    type LocalPep = int\nclass Container:\n    Nested: TypeAlias = str\n";
     let names = [
         "JsonValue",
         "GenericAlias",
@@ -72,9 +68,10 @@ fn module_type_aliases_resolve_imports_and_annotation_references() {
         ));
     }
     consumer.push_str("from aliases import Missing\ndef missing(value: Missing): return value\n");
-    w.write("consumer.py", &consumer);
-    w.build();
-    let conn = w.open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("aliases.py", aliases),
+        ("consumer.py", consumer.as_str()),
+    ]);
     for name in names {
         let (kind, qualname): (String, String) = conn
             .query_row("SELECT kind,qualname FROM nodes WHERE path_id=(SELECT path_id FROM path_dictionary WHERE path='aliases.py') AND name=?1", [name], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -132,10 +129,7 @@ fn module_alias_conversion_delta_matches_cold_build() {
     ] {
         w.write("aliases.py", source);
         w.delta(&["aliases.py"]);
-        let parity = crate::languages::harness::cold_relations(&w);
-        assert_eq!(parity.incremental_verification, Ok(()));
-        assert_eq!(parity.cold_verification, Ok(()));
-        assert_eq!(parity.incremental, parity.cold);
+        crate::languages::harness::assert_cold_relations(&w);
         let conn = w.open();
         assert_eq!(
             persisted_coverage(&conn, "consumer.py", 1, "Value").0,
@@ -263,19 +257,22 @@ false)][..]),
 false)][..]),
 
     ];
-    let w = fixture_workspace(&[
-        ("provider.py", "def get(): return 1\n"),
-        ("pkg/__init__.py", ""),
+    let mut mem_files: Vec<(String, &'static str)> = vec![
+        ("provider.py".to_owned(), "def get(): return 1\n"),
+        ("pkg/__init__.py".to_owned(), ""),
         (
-            "pkg/models.py",
+            "pkg/models.py".to_owned(),
             "from pydantic import BaseModel\nclass Record(BaseModel):\n    pass\n",
         ),
-    ]);
+    ];
     for (case_id, source, _) in &cases {
-        w.write(format!("{case_id}.py"), source);
+        mem_files.push((format!("{case_id}.py"), *source));
     }
-    w.build();
-    let conn = w.open();
+    let borrowed: Vec<(&str, &str)> = mem_files
+        .iter()
+        .map(|(path, source)| (path.as_str(), *source))
+        .collect();
+    let conn = crate::languages::harness::index_in_memory(&borrowed);
     for (case_id, _, checks) in cases {
         let path = format!("{case_id}.py");
         for &(line, expression, expected, rule, text, no_call) in checks {
@@ -324,10 +321,7 @@ fn changing_import_provenance_preserves_cold_delta_equivalence() {
     w.build();
     w.write("consumer.py", unknown);
     w.delta(&["consumer.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
     assert_eq!(
         persisted_coverage(&w.open(), "consumer.py", 2, "client.get").0,
         "external"
@@ -338,10 +332,7 @@ fn changing_import_provenance_preserves_cold_delta_equivalence() {
     );
     w.write("consumer.py", external);
     w.delta(&["consumer.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
     assert_eq!(
         persisted_coverage(&w.open(), "consumer.py", 2, "client.get").1,
         "call through external import requests; callable target unverified"

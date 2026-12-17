@@ -1,4 +1,6 @@
 use super::*;
+use crate::harness::{SharedReadonlyMcpHarness, WorkspaceSnapshot};
+use std::sync::OnceLock;
 
 const DOCUMENT_FILES: &[(&str, &str)] = &[
     ("main.py", "def target(): pass\ndef caller(): target()\n"),
@@ -12,10 +14,22 @@ const DOCUMENT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-fn document_workspace() -> Workspace {
-    let workspace = Workspace::with_files(DOCUMENT_FILES);
-    workspace.build();
-    workspace
+const REFERENCE_FILES: &[(&str, &str)] = &[
+    ("acdd.yaml", "roots: [src]\ndocs: [docs/reference]\n"),
+    ("src/overview.py", "def code_map_overview(): pass\n"),
+    (
+        "src/candidates.py",
+        "def shared(): return 'first'\ndef shared(): return 'second'\n",
+    ),
+    (
+        "docs/reference/mcp-tools.md",
+        "---\ntitle: MCP tools\ndoc_type: reference\n---\n# MCP tools\n## Overview one\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Overview two\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Overview three\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Overview four\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Ambiguous candidates\n[`shared`](../../src/candidates.py#L1)\n",
+    ),
+];
+
+fn document_mcp() -> SharedReadonlyMcpHarness {
+    static SHARED: OnceLock<WorkspaceSnapshot> = OnceLock::new();
+    SharedReadonlyMcpHarness::shared(&SHARED, DOCUMENT_FILES, false)
 }
 
 fn response_text(client: &mut McpTestHarness, tool: &str, arguments: Value) -> String {
@@ -24,21 +38,9 @@ fn response_text(client: &mut McpTestHarness, tool: &str, arguments: Value) -> S
         .expect("MCP tool should succeed")
 }
 
-fn reference_workspace() -> Workspace {
-    let workspace = Workspace::with_files(&[
-        ("acdd.yaml", "roots: [src]\ndocs: [docs/reference]\n"),
-        ("src/overview.py", "def code_map_overview(): pass\n"),
-        (
-            "src/candidates.py",
-            "def shared(): return 'first'\ndef shared(): return 'second'\n",
-        ),
-        (
-            "docs/reference/mcp-tools.md",
-            "---\ntitle: MCP tools\ndoc_type: reference\n---\n# MCP tools\n## Overview one\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Overview two\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Overview three\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Overview four\n[`code_map_overview`](../../src/overview.py#L1)\n\n## Ambiguous candidates\n[`shared`](../../src/candidates.py#L1)\n",
-        ),
-    ]);
-    workspace.build();
-    workspace
+fn reference_mcp() -> SharedReadonlyMcpHarness {
+    static SHARED: OnceLock<WorkspaceSnapshot> = OnceLock::new();
+    SharedReadonlyMcpHarness::shared(&SHARED, REFERENCE_FILES, false)
 }
 
 #[path = "document_responses.rs"]

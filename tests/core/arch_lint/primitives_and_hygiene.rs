@@ -135,8 +135,21 @@ kind: doc_integrity
     assert_eq!(stored_errors.len(), 3, "{stored_errors:?}");
 }
 
-#[test]
-fn unified_lint_all_eight_arch_primitives_and_multi_language_matrix() {
+/// Read-surface rows at the production owner paths of `.acdd/lint/rules.yaml`:
+/// read/query/guide/CLI-dispatch owners fire; init and index-build writers stay silent.
+const READ_SURFACE_ROWS: [(&str, bool); 8] = [
+    ("src/cli/dispatch_code.rs", true),
+    ("src/engine/guide.rs", true),
+    ("crates/acdd-index/src/reader/mod.rs", true),
+    ("src/state_bridge/overview.rs", true),
+    ("src/state_bridge/mod.rs", true),
+    ("crates/acdd-index/src/db/lint/rogue.rs", true),
+    ("src/engine/init.rs", false),
+    ("crates/acdd-index/src/pipeline/publish.rs", false),
+];
+
+/// Workspace with all eight arch primitives across Rust, Python, TypeScript, and docs; indexed.
+fn eight_primitive_fixture() -> Workspace {
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
     ws.write(
@@ -220,19 +233,7 @@ rules:
         "src/owners/rogue.rs",
         "use ignore::WalkBuilder;\npub fn rogue_walk() { let _ = WalkBuilder::new(\".\"); }\npub fn rogue_trim(p: &str) -> &str { p.trim_start_matches(\"./\") }\n#[cfg(test)]\nmod tests {\n    use tempfile::TempDir;\n    #[test]\n    fn rogue_temp() { let _ = std::env::temp_dir(); }\n    #[test]\n    fn rogue_tempfile() { let _ = TempDir::new(); }\n}\n",
     );
-    // Read-surface rows at the production owner paths of `.acdd/lint/rules.yaml` (asserted below):
-    // read/query/guide/CLI-dispatch owners fire; init and index-build writers stay silent.
-    let read_surface_rows = [
-        ("src/cli/dispatch_code.rs", true),
-        ("src/engine/guide.rs", true),
-        ("crates/acdd-index/src/reader/mod.rs", true),
-        ("src/state_bridge/overview.rs", true),
-        ("src/state_bridge/mod.rs", true),
-        ("crates/acdd-index/src/db/lint/rogue.rs", true),
-        ("src/engine/init.rs", false),
-        ("crates/acdd-index/src/pipeline/publish.rs", false),
-    ];
-    for (path, _) in read_surface_rows {
+    for (path, _) in READ_SURFACE_ROWS {
         ws.write(
             path,
             "pub fn export(p: &std::path::Path, o: &mut std::fs::OpenOptions) { let _ = std::fs::write(p, b\"x\"); let _ = std::fs::File::create(p); o.append(true); }\n",
@@ -395,57 +396,56 @@ doc_type: architecture
     );
 
     ws.build();
-    let conn = ws.open();
-    let adapter = load_adapter(ws.root(), None).unwrap();
+    ws
+}
 
-    // 1. Fail-closed when ast_pattern is evaluated with workspace_root: None
-    let no_root_err = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: Some(&["INV-AST-GIT".to_owned()]),
-            minimum_severity: None,
-            architecture: Some(&adapter.architecture),
-            workspace_root: None,
-            page: &page(50, 0, None),
-        },
-        None,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(no_root_err.contains("workspace_root"), "{no_root_err}");
-
-    // 2. Fallback to persisted MetadataKey::Adapter when architecture: None
-    let full_default = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: None, // defaults to LintCategory::DEFAULT_VERIFY = [Arch, Syntax, Docs]
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &page(100, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+fn default_lint(conn: &rusqlite::Connection, ws: &Workspace) -> Value {
+    // Fallback to persisted MetadataKey::Adapter when architecture: None
+    let full_default = crate::LintQuery::new(conn, Some(ws.root()), &page(100, 0, None))
+        .run()
+        .unwrap();
     assert_eq!(
         full_default["categories"],
         json!(["arch", "syntax", "docs"])
     );
+    full_default
+}
+
+fn default_lint_fixture() -> (Workspace, rusqlite::Connection, Value) {
+    let ws = eight_primitive_fixture();
+    let conn = ws.open();
+    let full_default = default_lint(&conn, &ws);
+    (ws, conn, full_default)
+}
+
+fn rule_fired(items: &[Value], rule_id: &str, path_substr: &str) -> bool {
+    items.iter().any(|item| {
+        item["rule_id"] == rule_id
+            && item["path"]
+                .as_str()
+                .is_some_and(|p| p.contains(path_substr))
+    })
+}
+
+#[test]
+fn unified_lint_fails_closed_without_workspace_root_and_fires_each_primitive_per_language() {
+    let ws = eight_primitive_fixture();
+    let conn = ws.open();
+    let adapter = load_adapter(ws.root(), None).unwrap();
+
+    // 1. Fail-closed when ast_pattern is evaluated with workspace_root: None
+    let no_root_err = crate::LintQuery::new(&conn, None, &page(50, 0, None))
+        .categories(&[LintCategory::Arch])
+        .rule_ids(&["INV-AST-GIT".to_owned()])
+        .arch(&adapter.architecture)
+        .run()
+        .unwrap_err()
+        .to_string();
+    assert!(no_root_err.contains("workspace_root"), "{no_root_err}");
+
+    let full_default = default_lint(&conn, &ws);
     let items = full_default["items"].as_array().unwrap();
-    let has_rule_at = |rule_id: &str, path_substr: &str| {
-        items.iter().any(|item| {
-            item["rule_id"] == rule_id
-                && item["path"]
-                    .as_str()
-                    .is_some_and(|p| p.contains(path_substr))
-        })
-    };
+    let has_rule_at = |rule_id: &str, path_substr: &str| rule_fired(items, rule_id, path_substr);
 
     // Assert every primitive and language fired where expected (and stayed silent on clean cases)
     assert!(
@@ -491,32 +491,37 @@ doc_type: architecture
     );
     assert!(has_rule_at("INV-AST-GIT", "src/app/entry.rs"), "{items:?}");
     assert!(!has_rule_at("INV-AST-GIT", "src/core/git_owner.rs"));
+    // Arch violations carry a recorded rule_source { path, line } unless the rule is lint configuration.
+    for item in items.iter().filter(|it| it["category"] == "arch") {
+        let src = &item["rule_source"];
+        let recorded =
+            src["path"].as_str().is_some_and(|p| p != "acdd.yaml") && src["line"].is_u64();
+        assert!(src.is_null() || recorded, "{item}");
+    }
+}
+
+#[test]
+fn unified_lint_read_surface_and_canonical_owner_rules_fire_only_outside_owners() {
     let repo_arch = load_adapter(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), None)
         .unwrap()
         .architecture;
+    let (ws, conn, full_default) = default_lint_fixture();
+    let items = full_default["items"].as_array().unwrap();
+    let has_rule_at = |rule_id: &str, path_substr: &str| rule_fired(items, rule_id, path_substr);
     let read_rule_ids: Vec<String> = repo_arch
         .rules
         .iter()
         .map(|rule| rule.id.clone())
         .filter(|id| id.starts_with("ARCH-READ-SURFACE-"))
         .collect();
-    let read_lint = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: Some(&read_rule_ids),
-            minimum_severity: None,
-            architecture: Some(&repo_arch),
-            workspace_root: Some(ws.root()),
-            page: &page(100, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let read_lint = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+        .categories(&[LintCategory::Arch])
+        .rule_ids(&read_rule_ids)
+        .arch(&repo_arch)
+        .run()
+        .unwrap();
     let read_items = read_lint["items"].as_array().unwrap();
-    for (path, owned) in read_surface_rows {
+    for (path, owned) in READ_SURFACE_ROWS {
         for rule_id in [
             "ARCH-READ-SURFACE-NO-WRITE",
             "ARCH-READ-SURFACE-NO-FILE-CREATE",
@@ -540,6 +545,13 @@ doc_type: architecture
         );
         assert!(!has_rule_at(rule_id, owner), "{rule_id}: {items:?}");
     }
+}
+
+#[test]
+fn unified_lint_doc_integrity_duplicate_orphan_and_governs_invariants() {
+    let (_ws, conn, full_default) = default_lint_fixture();
+    let items = full_default["items"].as_array().unwrap();
+    let has_rule_at = |rule_id: &str, path_substr: &str| rule_fired(items, rule_id, path_substr);
     assert!(
         has_rule_at("INV-DOC-CHECK", "docs/broken_claim.md"),
         "{items:?}"
@@ -606,13 +618,13 @@ doc_type: architecture
         governs_count, 1,
         "expected unique governs edge for GoodProvider"
     );
-    // Arch violations carry a recorded rule_source { path, line } unless the rule is lint configuration.
-    for item in items.iter().filter(|it| it["category"] == "arch") {
-        let src = &item["rule_source"];
-        let recorded =
-            src["path"].as_str().is_some_and(|p| p != "acdd.yaml") && src["line"].is_u64();
-        assert!(src.is_null() || recorded, "{item}");
-    }
+}
+
+#[test]
+fn enforced_invariant_ids_include_config_and_doc_rules_and_skip_disabled() {
+    let ws = eight_primitive_fixture();
+    let conn = ws.open();
+    let adapter = load_adapter(ws.root(), None).unwrap();
 
     // 3. enforced_invariant_ids returns both config and doc rule invariants
     let enforced = enforced_invariant_ids(&conn, &adapter.architecture.rules).unwrap();
@@ -632,23 +644,22 @@ doc_type: architecture
     for disabled in ["INV-OFF-CFG", "INV-OFF-DOC"] {
         assert!(!enforced.contains(disabled), "{disabled}: {enforced:?}");
     }
+}
+
+#[test]
+fn unified_lint_scope_category_and_rule_filters_keep_doc_integrity_and_fail_closed_paths() {
+    let ws = eight_primitive_fixture();
+    let conn = ws.open();
+    let adapter = load_adapter(ws.root(), None).unwrap();
 
     // 4. Scope filtering, category non-leak, --rule doc_integrity filtering, [linked] validation & pagination
-    let scoped = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: Some("py/"),
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: Some(LintSeverity::Error),
-            architecture: Some(&adapter.architecture),
-            workspace_root: Some(ws.root()),
-            page: &page(2, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let scoped = crate::LintQuery::new(&conn, Some(ws.root()), &page(2, 0, None))
+        .target(Some("py/"))
+        .categories(&[LintCategory::Arch])
+        .min_severity(LintSeverity::Error)
+        .arch(&adapter.architecture)
+        .run()
+        .unwrap();
     assert!(scoped["items"]
         .as_array()
         .unwrap()
@@ -661,21 +672,13 @@ doc_type: architecture
     assert_eq!(scoped["summary"]["warnings"], 0);
 
     // Filtered doc_integrity must still know all loaded acdd-rule invariants (no false orphan_invariant).
-    let doc_rule_only = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: Some("docs/"),
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: Some(&["INV-DOC-CHECK".to_owned()]),
-            minimum_severity: None,
-            architecture: Some(&adapter.architecture),
-            workspace_root: Some(ws.root()),
-            page: &page(50, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let doc_rule_only = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+        .target(Some("docs/"))
+        .categories(&[LintCategory::Arch])
+        .rule_ids(&["INV-DOC-CHECK".to_owned()])
+        .arch(&adapter.architecture)
+        .run()
+        .unwrap();
     let doc_rule_items = doc_rule_only["items"].as_array().unwrap();
     assert!(
         !doc_rule_items.iter().any(|it| {
@@ -690,26 +693,28 @@ doc_type: architecture
         .is_none());
 
     // [linked]/... paths are non-glob targets and enforce PATH_NOT_INDEXED fail-closed.
-    let linked_missing = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: Some("[repo]/missing.rs"),
-            paths: None,
-            categories: None,
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &page(10, 0, None),
-        },
-        None,
-    )
-    .unwrap_err()
-    .to_string();
+    let linked_missing = crate::LintQuery::new(&conn, Some(ws.root()), &page(10, 0, None))
+        .target(Some("[repo]/missing.rs"))
+        .run()
+        .unwrap_err()
+        .to_string();
     assert!(
         linked_missing.contains("PATH_NOT_INDEXED"),
         "{linked_missing}"
     );
+    let missing_err = crate::LintQuery::new(&conn, Some(ws.root()), &page(10, 0, None))
+        .target(Some("does/not/exist.rs"))
+        .run()
+        .unwrap_err()
+        .to_string();
+    assert!(missing_err.contains("PATH_NOT_INDEXED"), "{missing_err}");
+}
+
+#[test]
+fn must_implement_enforces_to_zones_even_when_symbols_match_in_another_zone() {
+    let ws = eight_primitive_fixture();
+    let conn = ws.open();
+    let adapter = load_adapter(ws.root(), None).unwrap();
 
     // must_implement must still enforce `to.zones` even when `to.symbols` matches in another zone.
     let mut strict_zone_arch = adapter.architecture.clone();
@@ -742,21 +747,13 @@ doc_type: architecture
         fix: None,
         examples: None,
     });
-    let zone_res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: Some("src/providers/impls.rs"),
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: Some(&["INV-MUST-IMPL-ZONE".to_owned()]),
-            minimum_severity: None,
-            architecture: Some(&strict_zone_arch),
-            workspace_root: Some(ws.root()),
-            page: &page(50, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let zone_res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+        .target(Some("src/providers/impls.rs"))
+        .categories(&[LintCategory::Arch])
+        .rule_ids(&["INV-MUST-IMPL-ZONE".to_owned()])
+        .arch(&strict_zone_arch)
+        .run()
+        .unwrap();
     assert!(
         zone_res["items"]
             .as_array()
@@ -767,55 +764,28 @@ doc_type: architecture
                 .is_some_and(|s| s.ends_with("GoodProvider"))),
         "to.zones must not be bypassed by to.symbols match: {zone_res}"
     );
+}
 
-    let missing_err = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: Some("does/not/exist.rs"),
-            paths: None,
-            categories: None,
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &page(10, 0, None),
-        },
-        None,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(missing_err.contains("PATH_NOT_INDEXED"), "{missing_err}");
+#[test]
+fn unified_lint_paginates_all_categories_with_stable_generation() {
+    let ws = eight_primitive_fixture();
+    let conn = ws.open();
+    let adapter = load_adapter(ws.root(), None).unwrap();
 
-    let p1 = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(LintCategory::ALL),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&adapter.architecture),
-            workspace_root: Some(ws.root()),
-            page: &page(2, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let p1 = crate::LintQuery::new(&conn, Some(ws.root()), &page(2, 0, None))
+        .categories(LintCategory::ALL)
+        .arch(&adapter.architecture)
+        .run()
+        .unwrap();
     assert_eq!(p1["has_more"], true);
-    let p2 = run_lint_with_diff(
+    let p2 = crate::LintQuery::new(
         &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(LintCategory::ALL),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&adapter.architecture),
-            workspace_root: Some(ws.root()),
-            page: &page(2, 2, p1["generation"].as_str()),
-        },
-        None,
+        Some(ws.root()),
+        &page(2, 2, p1["generation"].as_str()),
     )
+    .categories(LintCategory::ALL)
+    .arch(&adapter.architecture)
+    .run()
     .unwrap();
     assert_ne!(p1["items"], p2["items"]);
 }
@@ -859,21 +829,10 @@ fn dead_helper() -> i32 {
     let conn = ws.open();
     let opts = page(50, 0, None);
 
-    let all = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(LintCategory::ALL),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let all = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(LintCategory::ALL)
+        .run()
+        .unwrap();
     let items: &[Value] = all["items"].as_array().unwrap();
     assert!(items
         .iter()
@@ -1040,21 +999,10 @@ pub fn mutual_pong(n: u32) -> u32 {
     assert_eq!(dup_items[0]["match_type"], "similar");
     assert_eq!(dup_items[0]["line_count"], 12);
 
-    let lint_res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Duplicates, LintCategory::Cycles]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let lint_res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::Duplicates, LintCategory::Cycles])
+        .run()
+        .unwrap();
     let items = lint_res["items"].as_array().unwrap();
     let cycle_items: Vec<&Value> = items.iter().filter(|v| v["category"] == "cycles").collect();
     assert_eq!(
@@ -1084,21 +1032,12 @@ rules:
 "#,
     )
     .unwrap();
-    let arch_res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: Some(LintSeverity::Error),
-            architecture: Some(&arch_cfg),
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let arch_res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::Arch])
+        .min_severity(LintSeverity::Error)
+        .arch(&arch_cfg)
+        .run()
+        .unwrap();
     let arch_items = arch_res["items"].as_array().unwrap();
     assert_eq!(
         arch_items.len(),
@@ -1215,21 +1154,11 @@ doc_type: architecture
         "settings:\n  syntax.fact_budget_exceeded:\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n",
     )])
     .unwrap();
-    let mem_lint = run_lint_with_diff(
-        &mem_conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Syntax]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&mem_cfg),
-            workspace_root: None,
-            page: &page(20, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let mem_lint = crate::LintQuery::new(&mem_conn, None, &page(20, 0, None))
+        .categories(&[LintCategory::Syntax])
+        .arch(&mem_cfg)
+        .run()
+        .unwrap();
     let mem_items = mem_lint["items"].as_array().unwrap();
     assert!(
         mem_items.iter().any(|v| {
@@ -1249,21 +1178,9 @@ doc_type: architecture
     assert!(enforced.contains("INV-USED-ONLY"));
 
     let opts = page(100, 0, None);
-    let full = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: None,
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let full = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .run()
+        .unwrap();
     let items = full["items"].as_array().unwrap();
     let has = |rule_id: &str, sym_substr: &str| {
         items.iter().any(|v| {

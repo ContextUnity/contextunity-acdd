@@ -52,8 +52,8 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
         .iter()
         .map(|(path, source)| (*path, source.as_str()))
         .collect();
-    let (w, harness) = McpTestHarness::indexed_workspace(&file_refs);
-    let mut client = harness.expect("MCP initialize");
+    let (w, client) = McpTestHarness::indexed_workspace(&file_refs);
+    let mut client = client.expect("MCP initialize");
     for (arguments, expected) in [
         (
             json!({"path":"model.py","mode":"outline","include_hints":true}),
@@ -104,7 +104,7 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
         vec!["read", "model.py", "--mode", "outline", "--include-hints"],
         vec!["read", "model.py", "--selector", "Base", "--include-hints"],
     ] {
-        let output = run_cli_json(&w, &args);
+        let output = run_cli_json(client.workspace(), &args);
         assert!(
             output.status.success(),
             "{}",
@@ -137,7 +137,7 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
         vec!["read", "--selector", "compute"],
         vec!["read", "--selector", "compute", "--path", "service.py"],
     ] {
-        let cli_read_out = run_cli_json(&w, &cli_args);
+        let cli_read_out = run_cli_json(client.workspace(), &cli_args);
         assert!(
             cli_read_out.status.success(),
             "{cli_args:?}: {}",
@@ -150,7 +150,7 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
         );
     }
     let cli_search_out = run_cli_json(
-        &w,
+        client.workspace(),
         &[
             "read",
             "--mode",
@@ -174,7 +174,7 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
             .contains("return 42"),
         "{cli_search}"
     );
-    let cli_inspect_out = run_cli_json(&w, &["query", "inspect", "compute"]);
+    let cli_inspect_out = run_cli_json(client.workspace(), &["query", "inspect", "compute"]);
     assert!(
         cli_inspect_out.status.success(),
         "{}",
@@ -363,23 +363,7 @@ fn acdd_read_acdd_badges_and_hints_follow_the_unique_claimed_worktree() {
                 "---\nid: m-reader\ntitle: Reader\ndoc_type: milestone\nstatus: active\n---\n\n### task: read\n```yaml\ntask_ref: read\ntarget: Read scoped text\nscope: [allowed.txt]\n```\n",
             ),
         ]);
-        for args in [
-            vec!["init", "-q"],
-            vec!["config", "user.email", "test@example.com"],
-            vec!["config", "user.name", "Test"],
-            vec!["add", "-A"],
-            vec!["commit", "-q", "-m", "init"],
-        ] {
-            assert!(
-                std::process::Command::new("git")
-                    .args(&args)
-                    .current_dir(w.root())
-                    .status()
-                    .unwrap()
-                    .success(),
-                "git {args:?} failed"
-            );
-        }
+        w.seed_git().expect("seed git");
         let start = run_cli_json(
             &w,
             &["start", "docs/milestones/010-reader.md", "--in-place"],

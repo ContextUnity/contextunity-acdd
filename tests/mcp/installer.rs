@@ -119,6 +119,7 @@ pub(super) fn release_fixture() -> &'static ReleaseFixture {
         let archive = workspace.path("release.tar.gz");
         setup_output(
             Command::new("tar")
+                .env("GZIP", "-1")
                 .args(["-hczf"])
                 .arg(&archive)
                 .arg("-C")

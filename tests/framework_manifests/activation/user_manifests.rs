@@ -324,12 +324,14 @@ fn invalid_user_framework_manifest_fails_before_index_publication() {
         }
         let manifest_path = format!(".acdd/frameworks/django.{extension}");
         workspace.write(manifest_path.as_str(), manifest.as_str());
-        let result = acdd_index::pipeline::build_with_cache_dir(
-            workspace.root(),
-            &workspace.db(),
-            None,
-            &workspace.path(".acdd/extraction-cache"),
-        );
+        let result = crate::languages::support::with_build_permit(|| {
+            acdd_index::pipeline::build_with_cache_dir(
+                workspace.root(),
+                &workspace.db(),
+                None,
+                &workspace.path(".acdd/extraction-cache"),
+            )
+        });
         if result.is_ok() || workspace.db().exists() {
             failures.push(format!("a declared Django project with {invalid_kind} in its .{extension} manifest was accepted or published index"));
         }

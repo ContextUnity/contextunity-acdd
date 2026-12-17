@@ -12,7 +12,7 @@ fn typed_expected(key_name: &str, caller: &str) -> bool {
 }
 
 #[test]
-fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
+fn live_edit_pulse_unborn_head_emits_no_signature_findings() {
     // 1. Fresh git repo with unborn HEAD returns cleanly without signature findings.
     let unborn = Workspace::with_files(&[("src/lib.rs", "pub fn f() -> i32 { 1 }\n")]);
     unborn.run_git(&["init", "-q"]).unwrap();
@@ -34,9 +34,9 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         .findings
         .iter()
         .any(|f| f.kind == "signature_changed"));
+}
 
-    // 2. Single-file arch rules (AstPattern, ForbidDependency, AllowOnlyDependencies, SingleOwner)
-    //    in BOTH DB snapshot mode and RAM-only (conn: None) mode + signature_changed callers/tests.
+fn arch_signature_workspace() -> Workspace {
     let ws = Workspace::with_files(&[
         (
             "Cargo.toml",
@@ -72,6 +72,13 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     ]);
     ws.seed_git().unwrap();
     ws.build();
+    ws
+}
+
+#[test]
+fn live_edit_pulse_single_file_arch_rules_in_db_and_ram_modes() {
+    let policy = WorkspacePathPolicy::default();
+    let ws = arch_signature_workspace();
 
     ws.write(
         "src/core_mod.rs",
@@ -257,9 +264,11 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             ram_report.findings
         );
     }
+}
 
-    // F1: equivalent qualified and aliased calls with ForbidDependency edge_kinds=[calls]
-    // in both DB snapshot and RAM-only modes.
+#[test]
+fn live_edit_pulse_forbid_calls_matches_qualified_and_aliased_calls_in_db_and_ram_modes() {
+    let policy = WorkspacePathPolicy::default();
     let alias_ws = Workspace::with_files(&[
         ("src/lib.rs", "pub mod owner;\npub mod caller;\n"),
         ("src/owner.rs", "pub fn target(x: i32) -> i32 { x + 1 }\n"),
@@ -314,10 +323,9 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             );
         }
     }
+}
 
-    // F1 selector parity: discriminating default-excluded edge kind (`mutates`),
-    // enclosing-symbol external selector, and explicit confidence filter across
-    // persisted run_lint_with_diff and live SQLite/RAM evaluate_edit_pulse.
+fn parity_fixture() -> (Workspace, ArchitectureConfig) {
     let parity_ws = Workspace::with_files(&[
         ("src/lib.rs", "pub mod owner;\npub mod ext_sel;\npub mod typed;\npub mod raw;\n"),
         (
@@ -491,21 +499,19 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             ));
         }
     }
+    (parity_ws, parity_arch)
+}
 
+#[test]
+fn live_edit_pulse_persisted_lint_selector_parity_for_edge_kinds_confidences_and_details_keys() {
+    let (parity_ws, parity_arch) = parity_fixture();
     let parity_conn = LockedCodeMapSession::open_strict_readonly_snapshot(
         &parity_ws.db(),
         parity_ws.root(),
         None,
     )
     .unwrap();
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(100),
-        0,
-        None,
-        None,
-    )
-    .unwrap();
+    let page = crate::options(100);
     let persisted = parity_conn
         .reader()
         .run_lint_with_diff(
@@ -627,6 +633,13 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             );
         }
     }
+}
+
+#[test]
+fn live_edit_pulse_blank_typed_details_are_absent_on_persisted_lint_and_sqlite_live() {
+    let (parity_ws, _) = parity_fixture();
+    let policy = WorkspacePathPolicy::default();
+    let page = crate::options(100);
     // Stored blank typed values (null, "", [], {}) are absent and a populated control is present, on persisted lint
     // and on the SQLite-live pulse reading the unmodified tracked `src/raw.rs` nodes. Real extractors cannot emit
     // these raw values, so they are written to a copy of the index that the strict snapshot never sees.
@@ -724,6 +737,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             assert_eq!(live, expected, "sqlite-live {id}: {:?}", raw_live.findings);
         }
     }
+}
+
+#[test]
+fn live_edit_pulse_live_selector_parity_matches_persisted_lint_in_db_and_ram_modes() {
+    let (parity_ws, parity_arch) = parity_fixture();
+    let policy = WorkspacePathPolicy::default();
+    let parity_conn = LockedCodeMapSession::open_strict_readonly_snapshot(
+        &parity_ws.db(),
+        parity_ws.root(),
+        None,
+    )
+    .unwrap();
     for (mode, conn_opt) in [("db", Some(parity_conn.reader())), ("ram", None)] {
         let rep = evaluate_edit_pulse(
             conn_opt,
@@ -857,7 +882,12 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             rep.findings
         );
     }
+}
 
+#[test]
+fn live_edit_pulse_shifted_public_signature_keeps_callers_and_covering_tests() {
+    let policy = WorkspacePathPolicy::default();
+    let ws = arch_signature_workspace();
     // F2: shifting a modified public declaration (`compute`) below a newly added #[cfg(test)]
     // module covering its baseline line must preserve signature_changed at its new line with
     // external_callers and covering_tests.

@@ -1,9 +1,26 @@
 use super::*;
+use crate::harness::{SharedReadonlyMcpHarness, WorkspaceSnapshot};
+use std::sync::OnceLock;
+
+fn shared_policy_mcp() -> SharedReadonlyMcpHarness {
+    static SHARED: OnceLock<WorkspaceSnapshot> = OnceLock::new();
+    SharedReadonlyMcpHarness::shared(
+        &SHARED,
+        &[
+            ("main.py", "def main(): pass\n"),
+            ("README.md", "# Indexed document\n"),
+            (
+                "guide.md",
+                "# Guide\nThis document contains quasarneedle for search.\n",
+            ),
+        ],
+        false,
+    )
+}
 
 #[test]
 fn mcp_budget_and_query_errors_explain_how_to_retry() {
-    let mut client =
-        McpTestHarness::indexed(&[("README.md", "# Indexed document\n")]).expect("MCP initialize");
+    let mut client = shared_policy_mcp();
     for (name, arguments, expected) in [
         (
             "code_map_analyze",
@@ -108,8 +125,7 @@ fn mcp_budget_and_query_errors_explain_how_to_retry() {
 
 #[test]
 fn mcp_analyze_preserves_sql_columns_named_like_metadata() {
-    let mut client =
-        McpTestHarness::indexed(&[("main.py", "def main(): pass\n")]).expect("MCP initialize");
+    let mut client = shared_policy_mcp();
     let details = json!({
         "nodes": {"items": [{"output_root": "node-root-12345", "corpus_hash": "node-hash-123456"}]},
         "symbols": [{"output_root": "symbol-root-123", "corpus_hash": "symbol-hash-1234"}],
@@ -248,13 +264,6 @@ fn mcp_analyze_preserves_sql_columns_named_like_metadata() {
             _ => unreachable!(),
         }
     }
-    client.finish().expect("server must finish successfully");
-}
-
-#[test]
-fn mcp_analyze_rejects_oversized_intermediate_sql_values() {
-    let mut client =
-        McpTestHarness::indexed(&[("main.py", "def main(): pass\n")]).expect("MCP initialize");
     let exact = client
         .payload(
             "code_map_analyze",
@@ -274,11 +283,7 @@ fn mcp_analyze_rejects_oversized_intermediate_sql_values() {
 
 #[test]
 fn cold_build_populates_document_fts_search() {
-    let (_workspace, harness) = McpTestHarness::with_files(&[(
-        "guide.md",
-        "# Guide\nThis document contains quasarneedle for search.\n",
-    )]);
-    let mut client = harness.expect("MCP initialize");
+    let mut client = shared_policy_mcp();
     let result = client.payload(
         "code_map_analyze",
         json!({"target":"SELECT count(*) AS matches FROM doc_search WHERE doc_search MATCH 'quasarneedle'"}),
@@ -290,7 +295,7 @@ fn cold_build_populates_document_fts_search() {
 #[test]
 fn mcp_caps_documents_scalars_checkpoints_and_tool_errors() {
     let readme = format!("# Huge document\n{}", "\"\\Привіт\t".repeat(30_000));
-    let (workspace, harness) = McpTestHarness::with_files(&[
+    let (workspace, harness) = McpTestHarness::indexed_workspace(&[
         (
             "acdd.yaml",
             "roots: [.]\nstate_db: .acdd/state.sqlite\nresponse:\n  max_output_bytes: 1024\n",
@@ -366,8 +371,7 @@ fn mcp_caps_documents_scalars_checkpoints_and_tool_errors() {
 
 #[test]
 fn mcp_byte_pruning_continues_after_exactly_the_emitted_rows() {
-    let (_workspace, harness) = McpTestHarness::with_files(&[("README.md", "# Small\nindexed\n")]);
-    let mut client = harness.expect("MCP initialize");
+    let mut client = shared_policy_mcp();
     let sql = "WITH RECURSIVE t(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM t WHERE n<16) SELECT n,replace(hex(zeroblob(1800)), '0', char(34)) AS escaped FROM t ORDER BY n";
     let mut offset = 0;
     let mut generation = Value::Null;
@@ -400,7 +404,7 @@ fn mcp_byte_pruning_continues_after_exactly_the_emitted_rows() {
 
 #[test]
 fn adapter_response_policy_reloads_without_reindexing_and_rejects_invalid_settings() {
-    let (workspace, harness) = McpTestHarness::with_files(&[
+    let (workspace, harness) = McpTestHarness::indexed_workspace(&[
         (
             "acdd.yaml",
             "roots: [.]\nresponse:\n  page_size: 2\n  max_output_bytes: 4096\n",
@@ -505,7 +509,7 @@ fn mcp_default_pages_and_stale_continuation_are_explicit() {
 
 #[test]
 fn mcp_tool_catalog_allows_optional_json_and_markdown_formats() {
-    let mut client = McpTestHarness::indexed(&[]).expect("MCP initialize");
+    let mut client = shared_policy_mcp();
     let listed = client
         .request_value("tools/list", json!({}))
         .expect("MCP transport");

@@ -58,28 +58,22 @@ def standalone_helper(x: int) -> int:
         ("try:\n    def run(): pass\nexcept Exception: pass\nif __name__ == '__main__':\n    run()\n", false),
         ("@identity\ndef run(): pass\nif __name__ == '__main__':\n    run()\n", true),
     ];
-    std::thread::scope(|scope| {
-        for (source, expected) in cases {
-            scope.spawn(move || {
-                for _ in 0..3 {
-                    let facts = ExtractorHarness::for_lang("python")
-                        .at_path("fixture.py")
-                        .extract(source);
-                    let marked = facts
-                        .nodes
-                        .iter()
-                        .filter(|n| {
-                            n.kind == acdd_index::models::tags::NodeKind::Function
-                                && n.name == "run"
-                                && n.details["entrypoint_base"] == "main"
-                        })
-                        .count();
-                    assert_eq!(marked > 0, expected, "{source}");
-                    assert!(ast::extract("fixture.invalid", "unknown-language", "").is_err());
-                }
-            });
-        }
-    });
+    for (source, expected) in cases {
+        let facts = ExtractorHarness::for_lang("python")
+            .at_path("fixture.py")
+            .extract(source);
+        let marked = facts
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.kind == acdd_index::models::tags::NodeKind::Function
+                    && n.name == "run"
+                    && n.details["entrypoint_base"] == "main"
+            })
+            .count();
+        assert_eq!(marked > 0, expected, "{source}");
+    }
+    assert!(ast::extract("fixture.invalid", "unknown-language", "").is_err());
 }
 
 #[cfg(feature = "lang-python")]

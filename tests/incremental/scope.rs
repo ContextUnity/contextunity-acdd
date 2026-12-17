@@ -10,7 +10,13 @@ fn delta(
     db: &std::path::Path,
     modified: &[std::path::PathBuf],
 ) -> anyhow::Result<serde_json::Value> {
-    delta_with_selection(root, db, modified, None, None)
+    delta_with_selection(
+        root,
+        db,
+        modified,
+        None,
+        Some(&root.join(".acdd/extraction-cache")),
+    )
 }
 
 use crate::common::Workspace;

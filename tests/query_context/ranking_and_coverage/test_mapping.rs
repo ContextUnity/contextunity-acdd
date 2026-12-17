@@ -1,8 +1,7 @@
 use super::*;
 
-#[test]
-fn test_mapping_marks_direct_evidence_and_does_not_invent_transitive_paths() {
-    let mut failures = Vec::new();
+/// Python, Rust, and TypeScript fixture mixing verified call paths, helpers, fixtures, and possible-only dispatch.
+fn mapping_fixture() -> Workspace {
     let workspace = Workspace::new();
     workspace.write(
         "service.py",
@@ -134,7 +133,57 @@ function shadowed(test: Function) {
         );
     }
     workspace.build();
+    workspace
+}
+
+fn declared_public_expectations() -> Vec<(&'static str, bool)> {
+    let mut visibility = vec![
+        ("surface.py:covered", true),
+        ("surface.py:untouched", true),
+        ("surface.py:_internal", false),
+        ("nested", false),
+        ("application.py:test_noncase", true),
+    ];
+    #[cfg(feature = "lang-rust")]
+    visibility.extend([
+        ("rust_covered", true),
+        ("rust_untouched", true),
+        ("rust_declared_public", true),
+        ("rust_crate_only", false),
+        ("rust_parent_only", false),
+        ("rust_private", false),
+    ]);
+    #[cfg(feature = "lang-typescript")]
+    visibility.extend([
+        ("ts_covered", true),
+        ("ts_untouched", true),
+        ("ts_named", true),
+        ("ts_default", true),
+        ("ts_internal", false),
+        ("ts_public_member", true),
+        ("ts_implicit_member", true),
+        ("ts_private_member", false),
+        ("ts_protected_member", false),
+        ("ts_hash_private", false),
+        ("src/visibility.ts:8", true),
+        ("src/visibility.ts:10", false),
+        ("ts_static_hash_private", false),
+        ("false_covered", true),
+        ("src/visibility.ts:13", false),
+        ("src/visibility.ts:15", true),
+        ("src/visibility.ts:16", true),
+        ("src/visibility.ts:19", false),
+        ("src/visibility.ts:20", false),
+    ]);
+    visibility
+}
+
+#[test]
+fn test_mapping_marks_direct_evidence_and_keeps_case_to_target_orientation() {
+    let mut failures = Vec::new();
+    let workspace = mapping_fixture();
     let conn = workspace.open();
+    let node = |selector: &str| crate::common::select_node(&conn, selector).unwrap();
     let inbound =
         symbols::tests_paged_with_path(&conn, "target", None, "inbound", &options(10)).unwrap();
     let items = inbound["nodes"]["items"].as_array().unwrap();
@@ -175,6 +224,24 @@ function shadowed(test: Function) {
         .find(|item| item["name"] == "test_direct")
         .unwrap();
     assert_eq!(direct["connection"]["path"], "tests/test_service.py");
+    if target["connection"]["call_path"]
+        != serde_json::json!([
+            node("tests/test_service.py:test_direct")["id"],
+            node("service.py:target")["id"]
+        ])
+    {
+        failures.push(format!(
+            "outbound path must retain case-to-target orientation: {target}"
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn test_mapping_does_not_invent_transitive_paths_and_hydrates_exact_call_paths() {
+    let mut failures = Vec::new();
+    let workspace = mapping_fixture();
+    let conn = workspace.open();
     let node = |selector: &str| crate::common::select_node(&conn, selector).unwrap();
     for detail in [Detail::Compact, Detail::Full] {
         let mut query = options(100);
@@ -342,16 +409,15 @@ function shadowed(test: Function) {
             }
         }
     }
-    if target["connection"]["call_path"]
-        != serde_json::json!([
-            node("tests/test_service.py:test_direct")["id"],
-            node("service.py:target")["id"]
-        ])
-    {
-        failures.push(format!(
-            "outbound path must retain case-to-target orientation: {target}"
-        ));
-    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn test_mapping_assigns_test_roles_and_language_profile_call_paths() {
+    let mut failures = Vec::new();
+    let workspace = mapping_fixture();
+    let conn = workspace.open();
+    let node = |selector: &str| crate::common::select_node(&conn, selector).unwrap();
     let mut roles = vec![
         ("tests/test_service.py:test_direct", Some("test_case")),
         ("tests/test_surface.py:helper_one", Some("test_helper")),
@@ -421,44 +487,16 @@ function shadowed(test: Function) {
             ));
         }
     }
-    let mut visibility = vec![
-        ("surface.py:covered", true),
-        ("surface.py:untouched", true),
-        ("surface.py:_internal", false),
-        ("nested", false),
-        ("application.py:test_noncase", true),
-    ];
-    #[cfg(feature = "lang-rust")]
-    visibility.extend([
-        ("rust_covered", true),
-        ("rust_untouched", true),
-        ("rust_declared_public", true),
-        ("rust_crate_only", false),
-        ("rust_parent_only", false),
-        ("rust_private", false),
-    ]);
-    #[cfg(feature = "lang-typescript")]
-    visibility.extend([
-        ("ts_covered", true),
-        ("ts_untouched", true),
-        ("ts_named", true),
-        ("ts_default", true),
-        ("ts_internal", false),
-        ("ts_public_member", true),
-        ("ts_implicit_member", true),
-        ("ts_private_member", false),
-        ("ts_protected_member", false),
-        ("ts_hash_private", false),
-        ("src/visibility.ts:8", true),
-        ("src/visibility.ts:10", false),
-        ("ts_static_hash_private", false),
-        ("false_covered", true),
-        ("src/visibility.ts:13", false),
-        ("src/visibility.ts:15", true),
-        ("src/visibility.ts:16", true),
-        ("src/visibility.ts:19", false),
-        ("src/visibility.ts:20", false),
-    ]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn test_mapping_declared_public_surface_and_non_verified_evidence_boundaries() {
+    let mut failures = Vec::new();
+    let workspace = mapping_fixture();
+    let conn = workspace.open();
+    let node = |selector: &str| crate::common::select_node(&conn, selector).unwrap();
+    let visibility = declared_public_expectations();
     for (selector, public) in &visibility {
         let selected = node(selector);
         if selected["details"]["is_public"].as_bool().unwrap_or(false) != *public {
@@ -467,20 +505,13 @@ function shadowed(test: Function) {
     }
     let source =
         SourceOptions::resolve(&ResponsePolicy::default(), Some(false), None, None, 0).unwrap();
-    let dispatch = symbols::explain_with_path_options(
+    let dispatch = crate::explain_default(
         &conn,
         workspace.root(),
         "surface.py:dispatch",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Outgoing,
-                show_doc: false,
-                page: &options(100),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Outgoing,
+        &options(100),
+        &source,
     )
     .unwrap();
     let possible = dispatch["outgoing"]["items"]
@@ -534,6 +565,16 @@ function shadowed(test: Function) {
             "a block-shadowed runner must not establish verified coverage: {shadowed}"
         ));
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn test_mapping_untested_public_surface_pages_and_cross_file_roots() {
+    let visibility = declared_public_expectations();
+    let mut failures = Vec::new();
+    let workspace = mapping_fixture();
+    let conn = workspace.open();
+    let node = |selector: &str| crate::common::select_node(&conn, selector).unwrap();
     // Test roots outside the selected production path still establish coverage.
     for limit in [1, 100] {
         let mut query = options(limit);
@@ -724,20 +765,14 @@ fn analyze_cycles_option_and_explain_direction_filtering() {
     let source =
         SourceOptions::resolve(&ResponsePolicy::default(), Some(false), None, None, 0).unwrap();
     let empty_root = std::path::Path::new(".");
-    let both = symbols::explain_with_path_options(
+    let both = crate::explain_symbol(
         &conn,
         empty_root,
         "a",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Both,
-                show_doc: true,
-                page: &options(10),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Both,
+        true,
+        &options(10),
+        &source,
     )
     .unwrap();
     assert!(both["incoming"]["total"].as_u64().unwrap() >= 1);
@@ -745,40 +780,28 @@ fn analyze_cycles_option_and_explain_direction_filtering() {
     assert!(both["incoming"]["omitted"].is_null());
     assert!(both["outgoing"]["omitted"].is_null());
 
-    let incoming_only = symbols::explain_with_path_options(
+    let incoming_only = crate::explain_symbol(
         &conn,
         empty_root,
         "a",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Incoming,
-                show_doc: true,
-                page: &options(10),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Incoming,
+        true,
+        &options(10),
+        &source,
     )
     .unwrap();
     assert!(incoming_only["incoming"]["total"].as_u64().unwrap() >= 1);
     assert!(incoming_only["incoming"]["omitted"].is_null());
     assert_eq!(incoming_only["outgoing"]["omitted"], true);
 
-    let outgoing_only = symbols::explain_with_path_options(
+    let outgoing_only = crate::explain_symbol(
         &conn,
         empty_root,
         "a",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Outgoing,
-                show_doc: true,
-                page: &options(10),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Outgoing,
+        true,
+        &options(10),
+        &source,
     )
     .unwrap();
     assert_eq!(outgoing_only["incoming"]["omitted"], true);
@@ -888,17 +911,13 @@ fn coverage_is_opt_in_and_snippet_preserves_source_continuation() {
     let conn = workspace.open();
     let policy = ResponsePolicy::default();
     let source = SourceOptions::resolve(&policy, Some(true), Some(0), Some(35), 0).unwrap();
-    let inspect = symbols::inspect_with_path_options(
+    let inspect = crate::inspect_symbol(
         &conn,
         workspace.root(),
         "target",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
+        CoverageOptions::default(),
+        &source,
+        &options(30),
     )
     .unwrap();
     conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
@@ -914,51 +933,30 @@ fn coverage_is_opt_in_and_snippet_preserves_source_continuation() {
         }
         _ => Authorization::Allow,
     }));
-    let compact = symbols::inspect_with_path_options(
-        &conn,
-        workspace.root(),
-        "target",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &options(30),
-        },
-    )
-    .unwrap();
+    let compact =
+        crate::inspect_default(&conn, workspace.root(), "target", &source, &options(30)).unwrap();
     assert!(compact.get("coverage").is_none());
     assert_eq!(compact["analysis_gaps"]["total"], 0);
-    let explained = symbols::explain_with_path_options(
+    let explained = crate::explain_symbol(
         &conn,
         workspace.root(),
         "target",
-        None,
-        &symbols::SymbolExplainOptions {
-            explain: reader::ExplainOptions {
-                direction: reader::ExplainDirection::Both,
-                show_doc: true,
-                page: &options(30),
-            },
-            source: &source,
-            coverage: CoverageOptions::default(),
-        },
+        reader::ExplainDirection::Both,
+        true,
+        &options(30),
+        &source,
     )
     .unwrap();
     assert!(explained.get("coverage").is_none());
-    assert!(symbols::inspect_with_path_options(
+    assert!(crate::inspect_symbol(
         &conn,
         workspace.root(),
         "target",
-        None,
-        &symbols::InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions {
-                include_coverage: true,
-            },
-            page: &options(30)
-        }
+        CoverageOptions {
+            include_coverage: true,
+        },
+        &source,
+        &options(30),
     )
     .is_err());
     let snippet = symbols::snippet_paged_with_response_budget(

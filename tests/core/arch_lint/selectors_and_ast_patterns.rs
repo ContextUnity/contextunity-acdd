@@ -108,21 +108,10 @@ mod nest {
     );
     ws.build();
     let conn = ws.open();
-    let lint = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &page(100, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+        .categories(&[LintCategory::Arch])
+        .run()
+        .unwrap();
     let hit = |rule: &str, needle: &str| {
         lint["items"].as_array().unwrap().iter().any(|v| {
             v["rule_id"] == rule && v["message"].as_str().is_some_and(|m| m.contains(needle))
@@ -266,21 +255,11 @@ fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval(
     ];
     for (label, yaml, cognitive_expected, repo_expected) in cases {
         let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
-        let res = run_lint_with_diff(
-            &conn,
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[LintCategory::Syntax, LintCategory::Arch]),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: Some(&arch),
-                workspace_root: Some(ws.root()),
-                page: &page(100, 0, None),
-            },
-            None,
-        )
-        .unwrap();
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+            .categories(&[LintCategory::Syntax, LintCategory::Arch])
+            .arch(&arch)
+            .run()
+            .unwrap();
         let reported = |id: &str| {
             res["items"]
                 .as_array()
@@ -440,21 +419,10 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     );
     ws.build();
     let conn = ws.open();
-    let lint = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Docs]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &page(50, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+        .categories(&[LintCategory::Docs])
+        .run()
+        .unwrap();
     let message = lint["items"].to_string();
     assert!(
         message.contains("docs.stored_error")
@@ -667,21 +635,11 @@ fn persisted_lint_ignores_blank_typed_semantic_values_in_stored_details() {
         }
     }
     let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
-    let lint = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&arch),
-            workspace_root: Some(ws.root()),
-            page: &page(100, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+        .categories(&[LintCategory::Arch])
+        .arch(&arch)
+        .run()
+        .unwrap();
     let hits: BTreeSet<&str> = lint["items"]
         .as_array()
         .unwrap()
@@ -786,21 +744,10 @@ fn ast_pattern_combinators_and_node_scope_match_exact_spans_across_languages_mat
     ws.write(".acdd/lint/t.yaml", &yaml);
     ws.build();
     let conn = ws.open();
-    let res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &page(100, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+        .categories(&[LintCategory::Arch])
+        .run()
+        .unwrap();
     let hits = |rule: &str| -> Vec<(u64, String)> {
         let text = |m: &str| m.split('`').nth(1).unwrap_or_default().to_owned();
         let mut found: Vec<_> = res["items"]
@@ -891,20 +838,10 @@ fn ast_pattern_strict_limits_fail_closed_on_every_leaf_and_plain_strings_keep_ca
     for (label, pattern, fails) in cases {
         let yaml = format!("rules:\n  - id: R-{label}\n    kind: ast_pattern\n    from: {{ paths: [\"src/**\"], languages: [rust] }}\n    ast_pattern: {pattern}\n");
         let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
-        let outcome = run_lint_with_diff(
-            &conn,
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[LintCategory::Arch]),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: Some(&arch),
-                workspace_root: Some(ws.root()),
-                page: &page(100, 0, None),
-            },
-            None,
-        );
+        let outcome = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+            .categories(&[LintCategory::Arch])
+            .arch(&arch)
+            .run();
         assert_eq!(outcome.is_err(), fails, "{label}: {outcome:?}");
         if fails {
             let err = outcome.unwrap_err().to_string();
@@ -941,22 +878,12 @@ fn ast_pattern_strict_grammar_compile_failure_names_rule_and_file() {
     ws.build();
     let yaml = "rules:\n  - id: TS-BAD\n    kind: ast_pattern\n    from: { paths: [\"src/*\"], languages: [typescript] }\n    ast_pattern: { any_of: ['foo($$$)', '<Foo>bar'] }\n";
     let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
-    let err = run_lint_with_diff(
-        &ws.open(),
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&arch),
-            workspace_root: Some(ws.root()),
-            page: &page(100, 0, None),
-        },
-        None,
-    )
-    .unwrap_err()
-    .to_string();
+    let err = crate::LintQuery::new(&ws.open(), Some(ws.root()), &page(100, 0, None))
+        .categories(&[LintCategory::Arch])
+        .arch(&arch)
+        .run()
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("TS-BAD") && err.contains("src/b.tsx"), "{err}");
 }
 

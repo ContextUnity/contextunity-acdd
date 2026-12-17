@@ -2,7 +2,7 @@ use super::super::*;
 
 #[test]
 fn checkpoint_crud_enforces_scope_and_uses_sqlite_instead_of_legacy_json() {
-    let (w, m) = McpTestHarness::with_files(&[
+    let w = Workspace::with_files(&[
         ("acdd.yaml", "state_db: .acdd/state.sqlite\nmodules: {state: true, blackboard: true}\n"),
         (".gitignore", ".acdd/\n"),
         (
@@ -11,7 +11,7 @@ fn checkpoint_crud_enforces_scope_and_uses_sqlite_instead_of_legacy_json() {
         ),
     ]);
     w.seed_git().unwrap();
-    let mut m = m.expect("MCP initialize");
+    let mut m = McpTestHarness::new(&w).expect("MCP initialize");
     assert!(m
         .payload("acdd_state", json!({"action":"list"}))
         .expect("MCP tool should succeed")
@@ -72,7 +72,7 @@ fn checkpoint_crud_enforces_scope_and_uses_sqlite_instead_of_legacy_json() {
 fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
     use std::collections::BTreeSet;
 
-    let (w, m) = McpTestHarness::with_files(&[
+    let w = Workspace::with_files(&[
         (
             "acdd.yaml",
             "roots: [.]\nstate_db: var/custom-state.sqlite\nsensitive: [\".env\"]\nmodules: {code: true, docs: true, state: true, blackboard: true}\n",
@@ -116,9 +116,9 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         "src/core.py",
         "def leaf(delta=0):\n    return 2 + delta\n\ndef compute():\n    return leaf()\n",
     );
-    w.build();
+    crate::harness::build_workspace(&w);
 
-    let mut m = m.expect("MCP initialize");
+    let mut m = McpTestHarness::new(&w).expect("MCP initialize");
     let listed = m
         .request_value("tools/list", json!({}))
         .expect("tools/list");
@@ -298,28 +298,14 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             json!({"operation": "tests", "selector": "src/core.py:compute"}),
         )
         .expect("mcp tests");
-    let cli_tests = w
-        .query(&["query", "tests", "src/core.py:compute"])
-        .expect("cli tests");
-    assert_eq!(mcp_tests["nodes"]["total"], cli_tests["nodes"]["total"]);
-    assert_eq!(mcp_tests["discovery_method"], cli_tests["discovery_method"]);
-
     let mcp_remove = m
         .payload(
             "code_map_query",
             json!({"operation": "prove_removal", "selector": "src/core.py:compute"}),
         )
         .expect("mcp prove_removal");
-    let cli_remove = w
-        .query(&["query", "remove", "src/core.py:compute"])
-        .expect("cli remove");
-    assert_eq!(mcp_remove["safe_to_remove"], cli_remove["safe_to_remove"]);
-    assert_eq!(
-        mcp_remove["incoming_dependencies"]["total"],
-        cli_remove["incoming_dependencies"]["total"]
-    );
 
-    for (mcp_args, cli_args, expected_mode) in [
+    let analyze_cases = [
         (
             json!({"mode": "hotspots", "target": "src"}),
             vec!["query", "analyze", "src", "--mode", "hotspots"],
@@ -369,43 +355,30 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             vec!["query", "analyze", "src/core.py", "--mode", "file_domains"],
             "file_domains",
         ),
-    ] {
-        let mcp_val = m
-            .payload("code_map_analyze", mcp_args.clone())
-            .unwrap_or_else(|e| panic!("MCP analyze {expected_mode} failed: {e}"));
-        assert_eq!(mcp_val["mode"], expected_mode);
-        let mut md_args = mcp_args;
-        md_args["format"] = json!("markdown");
-        let md = m
-            .text("code_map_analyze", md_args)
-            .expect("markdown analyze");
-        assert!(md.contains(expected_mode), "{expected_mode}: {md}");
-        let cli_val = w
-            .query(&cli_args)
-            .unwrap_or_else(|e| panic!("CLI analyze {expected_mode} failed: {e}"));
-        assert_eq!(cli_val["mode"], expected_mode);
-        if expected_mode == "file_domains" {
-            assert_eq!(mcp_val["files"]["items"], cli_val["files"]["items"]);
-            assert_eq!(mcp_val["summary"], cli_val["summary"]);
-        }
-        let mcp_json = serde_json::to_string(&mcp_val).unwrap();
-        let cli_json = serde_json::to_string(&cli_val).unwrap();
-        for excluded in [".env", "custom-state.sqlite-wal"] {
-            assert!(
-                !md.contains(excluded)
-                    && !mcp_json.contains(excluded)
-                    && !cli_json.contains(excluded),
-                "excluded path '{excluded}' leaked in {expected_mode}: md={md}"
-            );
-        }
-    }
+    ];
+    let mcp_analyze: Vec<(Value, String)> = analyze_cases
+        .iter()
+        .map(|(mcp_args, _, expected_mode)| {
+            let mcp_val = m
+                .payload("code_map_analyze", mcp_args.clone())
+                .unwrap_or_else(|e| panic!("MCP analyze {expected_mode} failed: {e}"));
+            assert_eq!(mcp_val["mode"], *expected_mode);
+            let mut md_args = mcp_args.clone();
+            md_args["format"] = json!("markdown");
+            let md = m
+                .text("code_map_analyze", md_args)
+                .expect("markdown analyze");
+            assert!(md.contains(expected_mode), "{expected_mode}: {md}");
+            (mcp_val, md)
+        })
+        .collect();
     assert!(
         !w.path("var/custom-state.sqlite").exists() && !w.path(".acdd/state.sqlite").exists(),
-        "read-only analyze must succeed without creating missing state DB"
+        "read-only MCP analyze must succeed without creating missing state DB"
     );
 
     w.write("var/custom-state.sqlite", "not-a-valid-sqlite-database");
-    for (mcp_args, cli_args) in [
+    let corrupt_cases = [
         (
             json!({"mode": "diff_impact"}),
             vec!["query", "analyze", "--mode", "diff_impact"],
@@ -414,20 +387,14 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             json!({"mode": "cochange", "target": "src/core.py"}),
             vec!["query", "analyze", "src/core.py", "--mode", "cochange"],
         ),
-    ] {
+    ];
+    for (mcp_args, _) in &corrupt_cases {
         let mcp_err = m
-            .text("code_map_analyze", mcp_args)
+            .text("code_map_analyze", mcp_args.clone())
             .expect_err("corrupt state DB must fail closed over MCP");
         assert!(
             mcp_err.tool_message().is_some(),
             "expected MCP tool error on corrupt state DB: {mcp_err}"
-        );
-        let cli_err = w
-            .query(&cli_args)
-            .expect_err("corrupt state DB must fail closed over CLI");
-        assert!(
-            !cli_err.to_string().contains("custom-state.sqlite-wal"),
-            "CLI error must not leak excluded paths: {cli_err}"
         );
     }
 
@@ -468,6 +435,59 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
     }
 
     m.finish().expect("server must finish successfully");
+
+    // Run CLI parity and negative checks after MCP pass; align adapter_path cleanly via cache.
+    w.build_with_adapter(w.db(), Some(&w.path("acdd.yaml")));
+    let cli_tests = w
+        .query(&["query", "tests", "src/core.py:compute"])
+        .expect("cli tests");
+    assert_eq!(mcp_tests["nodes"]["total"], cli_tests["nodes"]["total"]);
+    assert_eq!(mcp_tests["discovery_method"], cli_tests["discovery_method"]);
+
+    let cli_remove = w
+        .query(&["query", "remove", "src/core.py:compute"])
+        .expect("cli remove");
+    assert_eq!(mcp_remove["safe_to_remove"], cli_remove["safe_to_remove"]);
+    assert_eq!(
+        mcp_remove["incoming_dependencies"]["total"],
+        cli_remove["incoming_dependencies"]["total"]
+    );
+
+    for (_, cli_args) in &corrupt_cases {
+        let cli_err = w
+            .query(cli_args)
+            .expect_err("corrupt state DB must fail closed over CLI");
+        assert!(
+            !cli_err.to_string().contains("custom-state.sqlite-wal"),
+            "CLI error must not leak excluded paths: {cli_err}"
+        );
+    }
+    crate::common::remove_file_if_exists(w.path("var/custom-state.sqlite"));
+
+    for ((_, cli_args, expected_mode), (mcp_val, md)) in analyze_cases.iter().zip(mcp_analyze) {
+        let cli_val = w
+            .query(cli_args)
+            .unwrap_or_else(|e| panic!("CLI analyze {expected_mode} failed: {e}"));
+        assert_eq!(cli_val["mode"], *expected_mode);
+        if *expected_mode == "file_domains" {
+            assert_eq!(mcp_val["files"]["items"], cli_val["files"]["items"]);
+            assert_eq!(mcp_val["summary"], cli_val["summary"]);
+        }
+        let mcp_json = serde_json::to_string(&mcp_val).unwrap();
+        let cli_json = serde_json::to_string(&cli_val).unwrap();
+        for excluded in [".env", "custom-state.sqlite-wal"] {
+            assert!(
+                !md.contains(excluded)
+                    && !mcp_json.contains(excluded)
+                    && !cli_json.contains(excluded),
+                "excluded path '{excluded}' leaked in {expected_mode}: md={md}"
+            );
+        }
+    }
+    assert!(
+        !w.path("var/custom-state.sqlite").exists() && !w.path(".acdd/state.sqlite").exists(),
+        "read-only CLI analyze must succeed without creating missing state DB"
+    );
 }
 
 #[test]
@@ -490,7 +510,7 @@ gates:
         proof: none
         save: none
 "#;
-    let (w, m) = McpTestHarness::with_files(&[
+    let w = Workspace::with_files(&[
         (
             "acdd.yaml",
             "roots: [.]\nmodules: {state: true, blackboard: true}\n",
@@ -498,7 +518,7 @@ gates:
         (".acdd/workflows/ops.yaml", wf),
     ]);
     w.seed_git().expect("seed git repo");
-    let mut m = m.expect("MCP initialize");
+    let mut m = McpTestHarness::new(&w).expect("MCP initialize");
 
     let started = m
         .payload(

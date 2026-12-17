@@ -11,7 +11,8 @@ fn navigation_storage_preserves_compressed_analysis_and_delta_calls() {
     ws.write("service.py", "class Service:\n    def execute(self):\n        \"\"\"Execute the request.\"\"\"\n        return 42\n");
     ws.write("caller.py", "from service import Service\n\ndef run():\n    service = Service()\n    return service.execute()\n");
     let db_path = ws.root().join(".acdd/code-map.sqlite");
-    writer::build(ws.root(), &db_path, None).unwrap();
+    let cache_dir = ws.path(".acdd/extraction-cache");
+    writer::build_with_cache_dir(ws.root(), &db_path, None, &cache_dir).unwrap();
     let conn = reader::open(&db_path, ws.root()).unwrap();
     let blob: Vec<u8> = conn
         .query_row(
@@ -54,7 +55,7 @@ fn navigation_storage_preserves_compressed_analysis_and_delta_calls() {
         &db_path,
         &[PathBuf::from("service.py")],
         None,
-        None,
+        Some(&cache_dir),
     )
     .unwrap();
     let conn = reader::open(&db_path, ws.root()).unwrap();
@@ -72,7 +73,7 @@ fn navigation_storage_preserves_compressed_analysis_and_delta_calls() {
         )
         .unwrap();
     drop(conn);
-    writer::build(ws.root(), &db_path, None).unwrap();
+    writer::build_with_cache_dir(ws.root(), &db_path, None, &cache_dir).unwrap();
     let rebuilt = reader::open(&db_path, ws.root()).unwrap();
     let cold_root: String = rebuilt
         .query_row(
@@ -103,7 +104,7 @@ fn navigation_storage_preserves_compressed_analysis_and_delta_calls() {
             &db_path,
             &[PathBuf::from("service.py")],
             None,
-            None
+            Some(&cache_dir)
         )
         .is_err(),
         "truncated durable facts fail closed before graph publication"
@@ -206,7 +207,7 @@ fn extraction_cache_round_trips_encoded_facts_components_and_skeletons() {
 #[cfg(feature = "lang-rust")]
 #[test]
 fn cross_module_macro_projection_keeps_delta_builds_identical_to_cold_builds() {
-    use acdd_index::db::{commitments, lint};
+    use acdd_index::db::commitments;
     fn snapshot(conn: &Connection) -> Vec<String> {
         commitments::verify(conn).unwrap();
         ["SELECT json_array(id,kind,qualname,line,details) FROM nodes ORDER BY id",
@@ -230,21 +231,13 @@ fn cross_module_macro_projection_keeps_delta_builds_identical_to_cold_builds() {
             detail: acdd_core::response::Detail::Compact,
             generation: None,
         };
-        let report = lint::run_lint_with_diff(
-            &ws.open(),
-            &lint::LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[acdd_core::lint::LintCategory::DeadTails]),
-                rule_ids: Some(&["dead_tails.unused_public_api".to_owned()]),
-                minimum_severity: Some(acdd_core::lint::LintSeverity::Error),
-                architecture: Some(&arch),
-                workspace_root: Some(ws.root()),
-                page: &page,
-            },
-            None,
-        )
-        .unwrap();
+        let report = crate::LintQuery::new(&ws.open(), Some(ws.root()), &page)
+            .categories(&[acdd_core::lint::LintCategory::DeadTails])
+            .rule_ids(&["dead_tails.unused_public_api".to_owned()])
+            .min_severity(acdd_core::lint::LintSeverity::Error)
+            .arch(&arch)
+            .run()
+            .unwrap();
         report["items"]
             .as_array()
             .unwrap()

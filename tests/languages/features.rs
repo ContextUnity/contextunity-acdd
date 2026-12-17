@@ -399,57 +399,53 @@ fn scanner_and_database_keep_documents_and_only_compiled_languages() {
 
 #[test]
 fn cross_layer_seams_endpoint_vue_alpine() {
-    let workspace = PersistedWorkspaceHarness::new();
-
-    // Existing Nuxt builtins require actual project activation.
-    workspace.write("package.json", r#"{"name":"cross-layer-seam","dependencies":{"nuxt":"3.21.9","vue":"3.5.0","alpinejs":"3.14.9"}}"#);
-    workspace.write("nuxt.config.ts", "export default defineNuxtConfig({});\n");
-
-    // 1. Python Django backend route + view
-    workspace.write(
-        "urls.py",
-        "from django.urls import path\ndef order_list(request): pass\nurlpatterns = [\n    path('api/v1/orders/', order_list, name='order-list'),\n]\n",
-    );
-
-    // 2. TypeScript client calling endpoint via fetch
-    workspace.write(
-        "api.ts",
-        "export async function fetchOrders() {\n    return fetch('/api/v1/orders/');\n}\n",
-    );
-
-    // 3. HTML calling endpoint via HTMX and Alpine.js component
-    workspace.write(
-        "index.html",
-        concat!(
-            "<div>\n",
-            "  <button hx-get=\"/api/v1/orders/\">Load</button>\n",
-            "  <div x-data=\"{ draft: null, save() { this.draft = 1; } }\">\n",
-            "    <button @click=\"save()\">Save</button>\n",
-            "  </div>\n",
-            "</div>\n",
+    let conn = crate::languages::harness::index_in_memory(&[
+        // Existing Nuxt builtins require actual project activation.
+        (
+            "package.json",
+            r#"{"name":"cross-layer-seam","dependencies":{"nuxt":"3.21.9","vue":"3.5.0","alpinejs":"3.14.9"}}"#,
         ),
-    );
-
-    // 4. Pinia store
-    workspace.write(
-        "stores/admin.ts",
-        "export function useAdminStore() {\n    return { bookmarks: [] };\n}\n",
-    );
-
-    // 5. Vue component explicitly imports its store and uses an activated Nuxt builtin.
-    workspace.write(
-        "Admin.vue",
-        concat!(
-            "<script setup>\n",
-            "import { useAdminStore } from './stores/admin';\n",
-            "const adminStore = useAdminStore();\n",
-            "navigateTo('/dashboard');\n",
-            "</script>\n",
-            "<template><div>Admin</div></template>\n",
+        ("nuxt.config.ts", "export default defineNuxtConfig({});\n"),
+        // 1. Python Django backend route + view
+        (
+            "urls.py",
+            "from django.urls import path\ndef order_list(request): pass\nurlpatterns = [\n    path('api/v1/orders/', order_list, name='order-list'),\n]\n",
         ),
-    );
-
-    let conn = workspace.build_and_open();
+        // 2. TypeScript client calling endpoint via fetch
+        (
+            "api.ts",
+            "export async function fetchOrders() {\n    return fetch('/api/v1/orders/');\n}\n",
+        ),
+        // 3. HTML calling endpoint via HTMX and Alpine.js component
+        (
+            "index.html",
+            concat!(
+                "<div>\n",
+                "  <button hx-get=\"/api/v1/orders/\">Load</button>\n",
+                "  <div x-data=\"{ draft: null, save() { this.draft = 1; } }\">\n",
+                "    <button @click=\"save()\">Save</button>\n",
+                "  </div>\n",
+                "</div>\n",
+            ),
+        ),
+        // 4. Pinia store
+        (
+            "stores/admin.ts",
+            "export function useAdminStore() {\n    return { bookmarks: [] };\n}\n",
+        ),
+        // 5. Vue component explicitly imports its store and uses an activated Nuxt builtin.
+        (
+            "Admin.vue",
+            concat!(
+                "<script setup>\n",
+                "import { useAdminStore } from './stores/admin';\n",
+                "const adminStore = useAdminStore();\n",
+                "navigateTo('/dashboard');\n",
+                "</script>\n",
+                "<template><div>Admin</div></template>\n",
+            ),
+        ),
+    ]);
 
     // Verify calls_endpoint edges
     let endpoint_edges: Vec<String> = conn

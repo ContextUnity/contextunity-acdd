@@ -2,17 +2,16 @@ use super::*;
 
 #[test]
 fn alpine_magic_members_require_declared_alpine_dependency() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
     let script = "<script>const refs = this.$refs; this.$dispatch('shown');</script>\n";
-    workspace.write(
-        "declared/package.json",
-        r#"{"dependencies":{"alpinejs":"^3.14.0"}}"#,
-    );
-    workspace.write("declared/index.html", script);
-    workspace.write("plain/package.json", r#"{"dependencies":{"vue":"^3.5.0"}}"#);
-    workspace.write("plain/index.html", script);
-
-    let conn = workspace.build_and_open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "declared/package.json",
+            r#"{"dependencies":{"alpinejs":"^3.14.0"}}"#,
+        ),
+        ("declared/index.html", script),
+        ("plain/package.json", r#"{"dependencies":{"vue":"^3.5.0"}}"#),
+        ("plain/index.html", script),
+    ]);
     let observations = [
         ("declared/index.html", "this.$refs", "external"),
         ("declared/index.html", "this.$dispatch", "external"),

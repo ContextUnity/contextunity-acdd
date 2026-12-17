@@ -1,7 +1,6 @@
 use super::*;
 
-#[test]
-fn factory_members_preserve_canonical_targets_and_delta() {
+fn run_factory_members(renamed: bool) {
     let mut observe_specific = |observed: &operations::OperationPhase<'_>, _active| {
         let conn = &observed.conn;
         let durable_facts = &observed.durable_facts;
@@ -101,9 +100,10 @@ fn factory_members_preserve_canonical_targets_and_delta() {
         );
     };
 
-    operations::for_each_fixture(
+    operations::for_fixture(
         operations::OperationKind::FactoryMembers,
         "factory_members",
+        renamed,
         |fixture, label| {
             let mut verify =
                 |phase: &str, active: bool, changed_target: operations::ChangedTarget| {
@@ -140,4 +140,14 @@ fn factory_members_preserve_canonical_targets_and_delta() {
             );
         },
     );
+}
+
+#[test]
+fn factory_members_preserve_canonical_targets_and_delta_default() {
+    run_factory_members(false);
+}
+
+#[test]
+fn factory_members_preserve_canonical_targets_and_delta_renamed() {
+    run_factory_members(true);
 }

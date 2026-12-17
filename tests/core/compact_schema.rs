@@ -149,7 +149,8 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
     workspace.write("source/models.py", "class Service:\n    def execute(self, value: int) -> str:\n        result = value\n        result = str(result)\n        return result\n");
     let source = workspace.path("source");
     let db = workspace.path("index.sqlite");
-    writer::build(&source, &db, None)?;
+    let cache = workspace.path(".acdd/extraction-cache");
+    writer::build_with_cache_dir(&source, &db, None, &cache)?;
     let conn = Connection::open(&db)?;
     let owned: i64 = conn.query_row(
         "SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.owner_path_id
@@ -179,8 +180,10 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
             assert!(details.get(key).is_some(), "missing {key}: {details}");
         }
         workspace.write("source/models.py", "class Service:\n    def execute(self, value: int) -> str:\n        result = value\n        result = str(result)\n        return f'{result}'\n");
-        let delta = writer::delta_with_selection(&source, &db, &["models.py".into()], None, None)?;
-        let fresh = writer::build(&source, &workspace.path("fresh.sqlite"), None)?;
+        let delta =
+            writer::delta_with_selection(&source, &db, &["models.py".into()], None, Some(&cache))?;
+        let fresh =
+            writer::build_with_cache_dir(&source, &workspace.path("fresh.sqlite"), None, &cache)?;
         assert_eq!(delta["output_root"], fresh["output_root"]);
     }
     commitments::verify(&conn)?;

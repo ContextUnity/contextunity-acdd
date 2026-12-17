@@ -1,4 +1,4 @@
-use crate::common::Workspace;
+use crate::Workspace;
 use acdd_core::{
     format::stable_hash64,
     response::{Detail, QueryOptions, ResponsePolicy},
@@ -6,8 +6,8 @@ use acdd_core::{
 use acdd_index::db::{schema::SCHEMA_DDL, traversal};
 use anyhow::Result;
 use rusqlite::{params, Connection};
-fn database(workspace: &Workspace) -> Result<Connection> {
-    let conn = Connection::open(workspace.path("graph.sqlite"))?;
+fn database() -> Result<Connection> {
+    let conn = Connection::open_in_memory()?;
     conn.execute_batch(SCHEMA_DDL)?;
     conn.execute(
         "INSERT INTO metadata(key,value) VALUES('output_root','test-generation')",
@@ -40,22 +40,51 @@ fn options(limit: usize, offset: usize, detail: Detail) -> Result<QueryOptions> 
     )
 }
 
-#[test]
-fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Result<()> {
-    let workspace = Workspace::new();
-    let conn = database(&workspace)?;
-    let first = traversal::impact::traverse_with_path_options(
-        &conn,
-        "a",
+fn impact_calls(
+    conn: &Connection,
+    id: &str,
+    depth: u32,
+    direction: traversal::ImpactDirection,
+    limit: usize,
+    offset: usize,
+    detail: Detail,
+) -> Result<serde_json::Value> {
+    traversal::impact::traverse_with_path_options(
+        conn,
+        id,
         None,
         &traversal::TraversalOptions {
-            depth: 16,
-            direction: traversal::ImpactDirection::Outbound,
+            depth,
+            direction,
             mode: traversal::TraversalMode::Calls,
             edge_types: None,
-            page: &options(2, 0, Detail::Compact)?,
+            page: &options(limit, offset, detail)?,
         },
-    )?;
+    )
+}
+
+fn impact_out(
+    conn: &Connection,
+    id: &str,
+    depth: u32,
+    limit: usize,
+    offset: usize,
+) -> Result<serde_json::Value> {
+    impact_calls(
+        conn,
+        id,
+        depth,
+        traversal::ImpactDirection::Outbound,
+        limit,
+        offset,
+        Detail::Compact,
+    )
+}
+
+#[test]
+fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Result<()> {
+    let conn = database()?;
+    let first = impact_out(&conn, "a", 16, 2, 0)?;
     assert_eq!(first["nodes"]["total"], 5);
     assert_eq!(first["nodes"]["items"][0]["id"], "a");
     assert_eq!(first["nodes"]["items"][0]["is_seed"], true);
@@ -81,18 +110,7 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
         "depth-grouped paths retain their relation without invented edge coordinates: {markdown}"
     );
 
-    let second = traversal::impact::traverse_with_path_options(
-        &conn,
-        "a",
-        None,
-        &traversal::TraversalOptions {
-            depth: 16,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(3, 2, Detail::Compact)?,
-        },
-    )?;
+    let second = impact_out(&conn, "a", 16, 3, 2)?;
     assert_eq!(second["nodes"]["total"], 5);
     let items = second["nodes"]["items"].as_array().expect("page items");
     assert_eq!(
@@ -108,32 +126,18 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     assert_eq!(items[2]["via"]["kind"], "decorates");
     assert_eq!(second["nodes"]["has_more"], false);
 
-    let full = traversal::impact::traverse_with_path_options(
+    let full = impact_calls(
         &conn,
         "a",
-        None,
-        &traversal::TraversalOptions {
-            depth: 16,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(5, 0, Detail::Full)?,
-        },
+        16,
+        traversal::ImpactDirection::Outbound,
+        5,
+        0,
+        Detail::Full,
     )?;
     assert_eq!(full["nodes"]["items"][4]["via"], items[2]["via"]);
     assert_eq!(full["nodes"]["items"][4]["is_seed"], false);
-    let beyond = traversal::impact::traverse_with_path_options(
-        &conn,
-        "a",
-        None,
-        &traversal::TraversalOptions {
-            depth: 16,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(2, 100, Detail::Compact)?,
-        },
-    )?;
+    let beyond = impact_out(&conn, "a", 16, 2, 100)?;
     assert_eq!(beyond["nodes"]["total"], 5);
     assert!(beyond["nodes"]["items"]
         .as_array()
@@ -148,18 +152,7 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     for (from, to) in [("first", second), (second, "third")] {
         conn.execute("INSERT INTO edges(src_hash,dst_hash,kind,path_id,line,evidence_id,confidence_id,occurrence_count) VALUES(?1,?2,'calls',1,1,1,2,1)", params![stable_hash64(from), stable_hash64(to)])?;
     }
-    let chain = traversal::impact::traverse_with_path_options(
-        &conn,
-        "first",
-        None,
-        &traversal::TraversalOptions {
-            depth: 2,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(5, 0, Detail::Compact)?,
-        },
-    )?;
+    let chain = impact_out(&conn, "first", 2, 5, 0)?;
     let third = &chain["nodes"]["items"][2];
     assert_eq!(
         (third["id"].as_str(), third["distance"].as_u64()),
@@ -168,31 +161,17 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     let via = serde_json::json!({"id": second, "name": "second", "kind": "calls"});
     assert_eq!(third["via"], via);
 
-    let zero = traversal::impact::traverse_with_path_options(
-        &conn,
-        "a",
-        None,
-        &traversal::TraversalOptions {
-            depth: 0,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(5, 0, Detail::Compact)?,
-        },
-    )?;
+    let zero = impact_out(&conn, "a", 0, 5, 0)?;
     assert_eq!(zero["nodes"]["total"], 1);
     assert_eq!(zero["nodes"]["items"][0]["is_seed"], true);
-    let inbound = traversal::impact::traverse_with_path_options(
+    let inbound = impact_calls(
         &conn,
         "a",
-        None,
-        &traversal::TraversalOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(5, 0, Detail::Compact)?,
-        },
+        1,
+        traversal::ImpactDirection::Inbound,
+        5,
+        0,
+        Detail::Compact,
     )?;
     assert_eq!(inbound["nodes"]["items"][1]["id"], "d");
     assert_eq!(inbound["nodes"]["items"][1]["is_seed"], false);
@@ -201,18 +180,7 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     assert_eq!(inbound["nodes"]["items"][1]["edge"]["direction"], "inbound");
     assert_eq!(inbound["nodes"]["items"][1]["edge"]["path"], "fixture.py");
     assert_eq!(inbound["nodes"]["items"][1]["edge"]["line"], 1);
-    let shallow_reverse = traversal::impact::traverse_with_path_options(
-        &conn,
-        "b",
-        None,
-        &traversal::TraversalOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(5, 0, Detail::Compact)?,
-        },
-    )?;
+    let shallow_reverse = impact_out(&conn, "b", 1, 5, 0)?;
     let decorator = shallow_reverse["nodes"]["items"]
         .as_array()
         .expect("page items")
@@ -226,18 +194,7 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     assert_eq!(decorator["edge"]["path"], "fixture.py");
     assert_eq!(decorator["edge"]["line"], 1);
     conn.execute("INSERT INTO edges(src_hash,dst_hash,kind,path_id,line,evidence_id,confidence_id,occurrence_count) VALUES(?1,?1,'calls',1,1,3,2,1)",[stable_hash64("a")])?;
-    let shallow_self = traversal::impact::traverse_with_path_options(
-        &conn,
-        "a",
-        None,
-        &traversal::TraversalOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(5, 0, Detail::Compact)?,
-        },
-    )?;
+    let shallow_self = impact_out(&conn, "a", 1, 5, 0)?;
     assert_eq!(shallow_self["nodes"]["total"], 3);
     assert_eq!(shallow_self["nodes"]["items"][0]["distance"], 0);
     Ok(())
@@ -245,21 +202,17 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
 
 #[test]
 fn structural_dependency_uses_the_same_edge_kind_for_reachability_and_explanation() -> Result<()> {
-    let workspace = Workspace::new();
-    let conn = database(&workspace)?;
+    let conn = database()?;
     conn.execute("INSERT INTO nodes(id,kind,name,qualname,path_id,line,end_line,is_test,language,generated,details,node_hash,owner_path_id) VALUES('module','module','module','module',2,1,1,0,'python',0,'{}',?1,2)", [stable_hash64("module")])?;
     conn.execute("INSERT INTO edges(src_hash,dst_hash,kind,path_id,line,evidence_id,confidence_id,occurrence_count) VALUES(?1,?2,'imports',1,1,1,2,1)",params![stable_hash64("a"),stable_hash64("module")])?;
-    let page = traversal::impact::traverse_with_path_options(
+    let page = impact_calls(
         &conn,
         "a",
-        None,
-        &traversal::TraversalOptions {
-            depth: 16,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(10, 0, Detail::Compact)?,
-        },
+        16,
+        traversal::ImpactDirection::Outbound,
+        10,
+        0,
+        Detail::Compact,
     )?;
     let imported = page["nodes"]["items"]
         .as_array()
@@ -275,8 +228,7 @@ fn structural_dependency_uses_the_same_edge_kind_for_reachability_and_explanatio
 
 #[test]
 fn removal_assessment_names_each_indexed_blocker_without_changing_verdict() -> Result<()> {
-    let workspace = Workspace::new();
-    let conn = database(&workspace)?;
+    let conn = database()?;
     conn.execute_batch("INSERT INTO path_dictionary(path_id,path) VALUES(3,'orphan.py'),(4,'other.py'),(5,'caller.py'); INSERT INTO coverage_expressions(expression_id,expression) VALUES(1,'dynamic()'),(2,'orphan');")?;
     conn.execute("INSERT INTO nodes(id,kind,name,qualname,path_id,line,end_line,is_test,language,generated,details,node_hash,owner_path_id) VALUES('orphan','function','orphan','orphan',3,1,1,0,'python',0,'{}',?1,3)", [stable_hash64("orphan")])?;
     let clean = traversal::removal_paged_with_path(
@@ -287,18 +239,7 @@ fn removal_assessment_names_each_indexed_blocker_without_changing_verdict() -> R
     )?;
     assert_eq!(clean["assessment"]["verdict"], "no_indexed_blockers");
     assert_eq!(clean["safe_to_remove"], true);
-    let isolated = traversal::impact::traverse_with_path_options(
-        &conn,
-        "orphan",
-        None,
-        &traversal::TraversalOptions {
-            depth: 16,
-            direction: traversal::ImpactDirection::Outbound,
-            mode: traversal::TraversalMode::Calls,
-            edge_types: None,
-            page: &options(10, 0, Detail::Compact)?,
-        },
-    )?;
+    let isolated = impact_out(&conn, "orphan", 16, 10, 0)?;
     assert_eq!(isolated["nodes"]["total"], 1);
     assert_eq!(isolated["nodes"]["items"][0]["distance"], 0);
     assert_eq!(isolated["nodes"]["items"][0]["is_seed"], true);
@@ -445,8 +386,7 @@ fn candidate_only_callers_appear_in_impact_and_block_removal() -> Result<()> {
 #[test]
 fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling_calls(
 ) -> Result<()> {
-    let workspace = Workspace::new();
-    let conn = Connection::open(workspace.path("dead_tails.sqlite"))?;
+    let conn = Connection::open_in_memory()?;
     conn.execute_batch(SCHEMA_DDL)?;
     conn.execute(
         "INSERT INTO metadata(key,value) VALUES('output_root','test-generation')",
@@ -461,179 +401,52 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
          INSERT INTO coverage_evidence(evidence_id,evidence) VALUES(1,'fixture'),(2,'exact');",
     )?;
 
-    let insert_node = |id: &str,
-                       kind: &str,
-                       name: &str,
-                       path_id: i64,
-                       line: i64,
-                       end_line: i64,
-                       is_test: i64,
-                       details: &str|
-     -> Result<()> {
+    for (id, kind, name, path_id, line, end_line) in [
+        ("a_main", "function", "main", 1, 1, 5),
+        ("a_entry", "function", "entry_hook", 1, 7, 10),
+        ("b_cross_live", "function", "cross_live", 2, 10, 15),
+        (
+            "b_cross_live_leaf",
+            "function",
+            "cross_live_leaf",
+            2,
+            17,
+            20,
+        ),
+        ("b_dead_chain_a", "function", "dead_chain_a", 2, 22, 35),
+        ("b_dead_chain_b", "function", "dead_chain_b", 2, 37, 42),
+        ("b_phantom_a", "function", "phantom_a", 2, 44, 60),
+        ("b_phantom_b", "function", "phantom_b", 2, 62, 68),
+        ("b_serde_hook", "function", "serde_hook", 2, 70, 72),
+        ("b_cfg_struct", "struct", "Cfg", 2, 74, 78),
+        ("b_trait_impl", "impl", "Cfg", 2, 80, 86),
+        ("b_trait_method", "method", "impl_trait_method", 2, 81, 85),
+        ("b_implemented_fn", "method", "implemented_fn", 2, 88, 91),
+        ("b_trait_decl", "trait", "MyTrait", 2, 93, 97),
+        ("b_dead_cycle_a", "function", "dead_cycle_a", 2, 98, 104),
+        ("b_dead_cycle_b", "function", "dead_cycle_b", 2, 106, 110),
+        ("b_status_field", "field", "status", 2, 75, 75),
+        ("b_gen_macro", "function", "gen_macro_fn", 2, 112, 115),
+        ("b_gen_callee", "function", "gen_callee", 2, 117, 120),
+        ("b_local_impl", "impl", "LocalHelper", 2, 12, 14),
+        ("b_nested_reap", "method", "nested_reap", 2, 13, 14),
+        ("b_decode_row", "function", "decode_row", 2, 122, 126),
+        ("b_apply_v2", "function", "apply_v2", 2, 128, 132),
+        ("b_test_case", "function", "test_phantom_entry", 3, 5, 12),
+        ("mcp_tool", "method", "code_map_query", 4, 10, 20),
+    ] {
         conn.execute(
             "INSERT INTO nodes(id,kind,name,qualname,path_id,line,end_line,is_test,language,generated,details,node_hash,owner_path_id)
-             VALUES(?1,?2,?3,?1,?4,?5,?6,?7,'rust',0,?8,?9,?4)",
-            params![
-                id,
-                kind,
-                name,
-                path_id,
-                line,
-                end_line,
-                is_test,
-                details,
-                stable_hash64(id)
-            ],
+             VALUES(?1,?2,?3,?1,?4,?5,?6,0,'rust',0,'{}',?7,?4)",
+            params![id, kind, name, path_id, line, end_line, stable_hash64(id)],
         )?;
-        Ok(())
-    };
-
-    // Roots: main in main.rs, explicit entrypoint, trait impl container + implements, struct + serde ref, #[tool]
-    insert_node("a_main", "function", "main", 1, 1, 5, 0, "{}")?;
-    insert_node(
-        "a_entry",
-        "function",
-        "entry_hook",
-        1,
-        7,
-        10,
-        0,
-        r#"{"entrypoint":"cli"}"#,
-    )?;
-    insert_node("b_cross_live", "function", "cross_live", 2, 10, 15, 0, "{}")?;
-    insert_node(
-        "b_cross_live_leaf",
-        "function",
-        "cross_live_leaf",
-        2,
-        17,
-        20,
-        0,
-        "{}",
-    )?;
-    insert_node(
-        "b_dead_chain_a",
-        "function",
-        "dead_chain_a",
-        2,
-        22,
-        35,
-        0,
-        "{}",
-    )?;
-    insert_node(
-        "b_dead_chain_b",
-        "function",
-        "dead_chain_b",
-        2,
-        37,
-        42,
-        0,
-        "{}",
-    )?;
-    insert_node("b_phantom_a", "function", "phantom_a", 2, 44, 60, 0, "{}")?;
-    insert_node("b_phantom_b", "function", "phantom_b", 2, 62, 68, 0, "{}")?;
-    insert_node("b_serde_hook", "function", "serde_hook", 2, 70, 72, 0, "{}")?;
-    insert_node("b_cfg_struct", "struct", "Cfg", 2, 74, 78, 0, "{}")?;
-    insert_node(
-        "b_trait_impl",
-        "impl",
-        "Cfg",
-        2,
-        80,
-        86,
-        0,
-        r#"{"impl_trait":"MyTrait"}"#,
-    )?;
-    insert_node(
-        "b_trait_method",
-        "method",
-        "impl_trait_method",
-        2,
-        81,
-        85,
-        0,
-        "{}",
-    )?;
-    insert_node(
-        "b_implemented_fn",
-        "method",
-        "implemented_fn",
-        2,
-        88,
-        91,
-        0,
-        "{}",
-    )?;
-    insert_node("b_trait_decl", "trait", "MyTrait", 2, 93, 97, 0, "{}")?;
-    insert_node(
-        "b_dead_cycle_a",
-        "function",
-        "dead_cycle_a",
-        2,
-        98,
-        104,
-        0,
-        "{}",
-    )?;
-    insert_node(
-        "b_dead_cycle_b",
-        "function",
-        "dead_cycle_b",
-        2,
-        106,
-        110,
-        0,
-        "{}",
-    )?;
-    insert_node("b_status_field", "field", "status", 2, 75, 75, 0, "{}")?;
-    conn.execute(
-        "INSERT INTO nodes(id,kind,name,qualname,path_id,line,end_line,is_test,language,generated,details,node_hash,owner_path_id)
-         VALUES('b_gen_macro','function','gen_macro_fn','b_gen_macro',2,112,115,0,'rust',1,'{}',?1,2)",
-        params![stable_hash64("b_gen_macro")],
-    )?;
-    insert_node(
-        "b_gen_callee",
-        "function",
-        "gen_callee",
-        2,
-        117,
-        120,
-        0,
-        "{}",
-    )?;
-    insert_node("b_local_impl", "impl", "LocalHelper", 2, 12, 14, 0, "{}")?;
-    insert_node("b_nested_reap", "method", "nested_reap", 2, 13, 14, 0, "{}")?;
-    insert_node(
-        "b_decode_row",
-        "function",
-        "decode_row",
-        2,
-        122,
-        126,
-        0,
-        "{}",
-    )?;
-    insert_node("b_apply_v2", "function", "apply_v2", 2, 128, 132, 0, "{}")?;
-    insert_node(
-        "b_test_case",
-        "function",
-        "test_phantom_entry",
-        3,
-        5,
-        12,
-        1,
-        "{}",
-    )?;
-    insert_node(
-        "mcp_tool",
-        "method",
-        "code_map_query",
-        4,
-        10,
-        20,
-        0,
-        r##"{"decorators":["#[tool(description=\"x\")]"]}"##,
+    }
+    conn.execute_batch(
+        r##"UPDATE nodes SET is_test=1 WHERE id='b_test_case';
+           UPDATE nodes SET generated=1 WHERE id IN ('b_gen_macro','b_gen_callee');
+           UPDATE nodes SET details='{"entrypoint":"cli"}' WHERE id='a_entry';
+           UPDATE nodes SET details='{"impl_trait":"MyTrait"}' WHERE id='b_trait_impl';
+           UPDATE nodes SET details='{"decorators":["#[tool(description=\"x\")]"]}' WHERE id='mcp_tool';"##,
     )?;
 
     for (src, dst, kind, path_id) in [
@@ -720,103 +533,76 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
             .collect()
     };
 
-    struct DeadTailsCase<'a> {
-        selector: Option<&'a str>,
-        path: Option<&'a str>,
-        limit: usize,
-        offset: usize,
-        exp_phantom: &'a [&'a str],
-        exp_dead: &'a [&'a str],
-        exp_dangling: &'a [&'a str],
-    }
-
-    let cases = &[
-        DeadTailsCase {
-            selector: None,
-            path: None,
-            limit: 30,
-            offset: 0,
-            exp_phantom: &["phantom_a", "phantom_b"],
-            exp_dead: &[
-                "dead_chain_a",
-                "dead_cycle_a",
-                "dead_chain_b",
-                "dead_cycle_b",
-            ],
-            exp_dangling: &[
+    let dead_all: &[&str] = &[
+        "dead_chain_a",
+        "dead_cycle_a",
+        "dead_chain_b",
+        "dead_cycle_b",
+    ];
+    let b_dangling: &[&str] = &[
+        "crate::missing::deleted_fn",
+        "crate::missing::status",
+        "super::gone_helper",
+    ];
+    for (selector, path, limit, offset, exp_phantom, exp_dead, exp_dangling) in [
+        (
+            None,
+            None,
+            30usize,
+            0usize,
+            &["phantom_a", "phantom_b"][..],
+            dead_all,
+            &[
                 "self::removed_local",
                 "crate::missing::deleted_fn",
                 "crate::missing::status",
                 "super::gone_helper",
-            ],
-        },
-        DeadTailsCase {
-            selector: Some("crates/b"),
-            path: None,
-            limit: 30,
-            offset: 0,
-            exp_phantom: &["phantom_a", "phantom_b"],
-            exp_dead: &[
-                "dead_chain_a",
-                "dead_cycle_a",
-                "dead_chain_b",
-                "dead_cycle_b",
-            ],
-            exp_dangling: &[
-                "crate::missing::deleted_fn",
-                "crate::missing::status",
-                "super::gone_helper",
-            ],
-        },
-        DeadTailsCase {
-            selector: None,
-            path: Some("crates/b"),
-            limit: 30,
-            offset: 0,
-            exp_phantom: &["phantom_a", "phantom_b"],
-            exp_dead: &[
-                "dead_chain_a",
-                "dead_cycle_a",
-                "dead_chain_b",
-                "dead_cycle_b",
-            ],
-            exp_dangling: &[
-                "crate::missing::deleted_fn",
-                "crate::missing::status",
-                "super::gone_helper",
-            ],
-        },
-        DeadTailsCase {
-            selector: Some("crates/b"),
-            path: Some("crates/b"),
-            limit: 2,
-            offset: 2,
-            exp_phantom: &[],
-            exp_dead: &["dead_chain_b", "dead_cycle_b"],
-            exp_dangling: &["super::gone_helper"],
-        },
-    ];
-
-    for case in cases {
-        let page = options(case.limit, case.offset, Detail::Compact)?;
-        let res = traversal::query_with_path_options(
+            ][..],
+        ),
+        (
+            Some("crates/b"),
+            None,
+            30,
+            0,
+            &["phantom_a", "phantom_b"],
+            dead_all,
+            b_dangling,
+        ),
+        (
+            None,
+            Some("crates/b"),
+            30,
+            0,
+            &["phantom_a", "phantom_b"],
+            dead_all,
+            b_dangling,
+        ),
+        (
+            Some("crates/b"),
+            Some("crates/b"),
+            2,
+            2,
+            &[],
+            &["dead_chain_b", "dead_cycle_b"],
+            &["super::gone_helper"],
+        ),
+    ] {
+        let page = options(limit, offset, Detail::Compact)?;
+        let res = crate::query_op(
             &conn,
             "dead_tails",
-            case.selector,
-            case.path,
-            &traversal::GraphQueryOptions {
-                depth: 2,
-                direction: traversal::ImpactDirection::Inbound,
-                coverage: acdd_core::response::CoverageOptions::default(),
-                page: &page,
-            },
+            selector,
+            path,
+            2,
+            traversal::ImpactDirection::Inbound,
+            &page,
         )?;
         assert_eq!(res["operation"], "dead_tails");
-        assert_eq!(names(&res["phantom_tested"]), case.exp_phantom);
-        assert_eq!(names(&res["dead_tails"]), case.exp_dead);
-        assert_eq!(symbols(&res["dangling_calls"]), case.exp_dangling);
+        assert_eq!(names(&res["phantom_tested"]), exp_phantom);
+        assert_eq!(names(&res["dead_tails"]), exp_dead);
+        assert_eq!(symbols(&res["dangling_calls"]), exp_dangling);
 
-        if case.offset == 0 {
+        if offset == 0 {
             let p0 = &res["phantom_tested"]["items"][0];
             assert_eq!(p0["test_caller_count"], 1);
             assert_eq!(p0["test_callers"][0]["name"], "test_phantom_entry");
@@ -855,26 +641,45 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
             "dead_tails markdown must use repo-relative paths: {md}"
         );
         assert!(md.contains("## Dangling internal calls"), "{md}");
-        if case.selector == Some("crates/b") && case.offset == 0 {
+        if selector == Some("crates/b") && offset == 0 {
             assert!(md.contains("crate::missing::deleted_fn"), "{md}");
         }
     }
 
-    let conflict = traversal::query_with_path_options(
+    let conflict = crate::query_op(
         &conn,
         "dead_tails",
         Some("crates/a"),
         Some("crates/b"),
-        &traversal::GraphQueryOptions {
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: Default::default(),
-            page: &options(10, 0, Detail::Compact)?,
-        },
+        1,
+        traversal::ImpactDirection::Inbound,
+        &options(10, 0, Detail::Compact)?,
     );
     assert!(conflict.is_err(), "conflicting target vs path must fail");
 
     Ok(())
+}
+
+#[cfg(any(
+    feature = "lang-rust",
+    all(feature = "lang-python", feature = "lang-proto")
+))]
+fn dead_tails_names(conn: &Connection) -> Result<Vec<String>> {
+    let res = crate::query_op(
+        conn,
+        "dead_tails",
+        None,
+        None,
+        2,
+        traversal::ImpactDirection::Inbound,
+        &options(50, 0, Detail::Compact)?,
+    )?;
+    Ok(res["dead_tails"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_owned())
+        .collect())
 }
 
 #[cfg(feature = "lang-rust")]
@@ -930,24 +735,8 @@ pub fn unused_cfg() {}
     );
     workspace.build();
     let conn = workspace.open();
-    let res = traversal::query_with_path_options(
-        &conn,
-        "dead_tails",
-        None,
-        None,
-        &traversal::GraphQueryOptions {
-            depth: 2,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: Default::default(),
-            page: &options(50, 0, Detail::Compact)?,
-        },
-    )?;
-    let dead: Vec<&str> = res["dead_tails"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item["name"].as_str().unwrap())
-        .collect();
+    let dead = dead_tails_names(&conn)?;
+    let dead: Vec<&str> = dead.iter().map(String::as_str).collect();
     for live_fn in [
         "apply_v1",
         "apply_v2",
@@ -1092,24 +881,8 @@ class GreeterServicer:
         );
     }
 
-    let res = traversal::query_with_path_options(
-        &conn,
-        "dead_tails",
-        None,
-        None,
-        &traversal::GraphQueryOptions {
-            depth: 2,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: Default::default(),
-            page: &options(50, 0, Detail::Compact)?,
-        },
-    )?;
-    let dead: Vec<&str> = res["dead_tails"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item["name"].as_str().unwrap())
-        .collect();
+    let dead = dead_tails_names(&conn)?;
+    let dead: Vec<&str> = dead.iter().map(String::as_str).collect();
 
     for live_sym in [
         "check_name",

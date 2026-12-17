@@ -35,6 +35,10 @@ fn acdd_cmd(cwd: &Path, envs: &[(&str, &str)], args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
     crate::common::isolate_acdd_env(&mut cmd)
         .current_dir(cwd)
+        .env(
+            "ACDD_EXTRACTION_CACHE_DIR",
+            cwd.join(".acdd/extraction-cache"),
+        )
         .args(args);
     for (k, v) in envs {
         cmd.env(k, v);

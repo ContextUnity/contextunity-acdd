@@ -1,232 +1,254 @@
 use super::*;
+use acdd_core::contracts::ids::TreeOid;
+use acdd_core::errors::AcddError;
 
-#[test]
-fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
-    let run_id = RunId::new("run-int-01").expect("run_id");
-    let policy = WorkspacePathPolicy::default();
-
-    // 1. Happy-path rebase-ff integration with Acdd-Integrated trailer and completeness check.
-    {
-        let tmp = TempDir::new().expect("tempdir");
-        let primary = tmp.path().join("primary");
-        let _main_head = init_test_repo(&primary);
-
-        let run_wt = tmp.path().join("run-wt");
-        let created_run = create_managed_worktree(
-            &CreateWorktreeReq {
-                primary_worktree: primary.clone(),
-                worktree_path: run_wt,
-                branch_name: "milestone/run-0".to_owned(),
-                base_ref: "main".to_owned(),
-                copy_uncommitted_paths: vec![],
-            },
-            None,
-        )
-        .expect("run wt");
-
-        let task_wt = tmp.path().join("task-wt");
-        let task_branch = "task/t-0".to_owned();
-        let created_task = create_task_worktree(
-            &CreateWorktreeReq {
-                primary_worktree: primary.clone(),
-                worktree_path: task_wt,
-                branch_name: task_branch.clone(),
-                base_ref: "milestone/run-0".to_owned(),
-                copy_uncommitted_paths: vec![],
-            },
-            None,
-        )
-        .expect("task wt");
-
-        let initial_claim_tree =
-            current_scope_tree(&created_task.worktree, None, &policy).expect("claim tree");
-        fs::write(
-            created_task.worktree.join("src/feature_0.rs"),
-            "pub fn f0() -> i32 { 0 }\n",
-        )
-        .expect("write task file");
-        let accepted_tree =
-            current_scope_tree(&created_task.worktree, None, &policy).expect("accepted tree");
-        create_scoped_commit_with_expected(
-            &ScopedCommitReq {
-                worktree: created_task.worktree.clone(),
-                run_id: run_id.clone(),
-                node_id: "task:t0:deliver".to_owned(),
-                claim_revision: 1,
-                base_head: created_task.head_commit.clone(),
-                admitted_scope: vec!["src/**".to_owned()],
-                path_policy: policy.clone(),
-                message: "task 0".to_owned(),
-                allow_main: false,
-            },
-            None,
-        )
-        .expect("commit task");
-
-        // Advance run_wt with a non-conflicting commit so rebase-ff must rebase + fast-forward.
-        fs::write(
-            created_run.worktree.join("src/unrelated_run.rs"),
-            "pub fn u() {}\n",
-        )
-        .expect("unrelated");
-        git_ok(&created_run.worktree, &["add", "src/unrelated_run.rs"]);
-        git_ok(&created_run.worktree, &["commit", "-m", "run advance"]);
-
-        let task_ref = TaskRef::new("t0").expect("task ref");
-        let resp = integrate_task_branch(&IntegrateTaskReq {
-            target_worktree: created_run.worktree.clone(),
-            source_worktree: Some(created_task.worktree.clone()),
-            source_branch: task_branch,
-            run_id: run_id.clone(),
-            task_ref: task_ref.clone(),
-            accepted_tree: accepted_tree.clone(),
-            allow_main: false,
-        })
-        .expect("integrate rebase-ff");
-
-        let check_input = [TaskIntegrationCheckInput {
-            task_ref: task_ref.clone(),
-            initial_claim_tree,
-            accepted_tree: accepted_tree.clone(),
-            admitted_scope: vec!["src/**".to_owned()],
-            downstream_tasks: vec![],
-        }];
-        let missing = verify_tasks_integrated(&run_id, &created_run.worktree, &check_input)
-            .expect("verify integrated");
-
-        let landed = resp.integrated_commit.expect("landed commit");
-        assert_eq!(missing, Vec::<TaskRef>::new());
-        let msg = git_ok(
-            &created_run.worktree,
-            &["show", "-s", "--format=%B", landed.as_str()],
-        );
-        let expected_trailer =
-            format!("Acdd-Integrated: {}/{}/{}", run_id, task_ref, accepted_tree);
-        assert!(msg.contains(&expected_trailer), "{msg}");
-    }
-
-    // 2. Conflict abort cleanly restores worktrees on rebase-ff conflict.
-    {
-        let tmp = TempDir::new().expect("tempdir");
-        let primary = tmp.path().join("primary");
-        let _ = init_test_repo(&primary);
-        let run_wt = tmp.path().join("run-wt");
-        let created_run = create_managed_worktree(
-            &CreateWorktreeReq {
-                primary_worktree: primary.clone(),
-                worktree_path: run_wt,
-                branch_name: "milestone/conflict".to_owned(),
-                base_ref: "main".to_owned(),
-                copy_uncommitted_paths: vec![],
-            },
-            None,
-        )
-        .expect("run wt");
-        let task_wt = tmp.path().join("task-wt");
-        let created_task = create_task_worktree(
-            &CreateWorktreeReq {
-                primary_worktree: primary.clone(),
-                worktree_path: task_wt,
-                branch_name: "task/conflict".to_owned(),
-                base_ref: "milestone/conflict".to_owned(),
-                copy_uncommitted_paths: vec![],
-            },
-            None,
-        )
-        .expect("task wt");
-
-        fs::write(
-            created_task.worktree.join("src/lib.rs"),
-            "pub fn task_side() {}\n",
-        )
-        .expect("t");
-        let accepted_tree =
-            current_scope_tree(&created_task.worktree, None, &policy).expect("accepted");
-        git_ok(&created_task.worktree, &["add", "src/lib.rs"]);
-        git_ok(&created_task.worktree, &["commit", "-m", "task conflict"]);
-
-        fs::write(
-            created_run.worktree.join("src/lib.rs"),
-            "pub fn run_side() {}\n",
-        )
-        .expect("r");
-        git_ok(&created_run.worktree, &["add", "src/lib.rs"]);
-        git_ok(&created_run.worktree, &["commit", "-m", "run conflict"]);
-
-        let err = integrate_task_branch(&IntegrateTaskReq {
-            target_worktree: created_run.worktree.clone(),
-            source_worktree: Some(created_task.worktree.clone()),
-            source_branch: "task/conflict".to_owned(),
-            run_id: run_id.clone(),
-            task_ref: TaskRef::new("t-conf").expect("t"),
-            accepted_tree,
-            allow_main: false,
-        })
-        .expect_err("conflict expected");
-        assert_eq!(err.code, ErrorCode::GitIntegrationConflict);
-        assert!(
-            err.message.contains("src/lib.rs"),
-            "expected conflicting path in error: {}",
-            err.message
-        );
-        assert!(git_ok(&created_run.worktree, &["status", "--porcelain"]).is_empty());
-        assert!(git_ok(&created_task.worktree, &["status", "--porcelain"]).is_empty());
-        let run_gd = git_dir_path(&created_run.worktree);
-        let task_gd = git_dir_path(&created_task.worktree);
-        assert!(!run_gd.join("MERGE_HEAD").exists());
-        assert!(!run_gd.join("SQUASH_MSG").exists());
-        assert!(!task_gd.join("rebase-merge").exists());
-        assert!(!task_gd.join("rebase-apply").exists());
-    }
-
-    // 3. TASK_NOT_INTEGRATED revert detection & transitive downstream takeover.
-    let tmp = TempDir::new().expect("tempdir");
-    let primary = tmp.path().join("primary");
-    let _ = init_test_repo(&primary);
-    let run_wt = tmp.path().join("run-wt");
-    let created_run = create_managed_worktree(
+fn mk_run_wt(tmp: &Path, primary: &Path, branch: &str) -> CreatedWorktree {
+    create_managed_worktree(
         &CreateWorktreeReq {
-            primary_worktree: primary.clone(),
-            worktree_path: run_wt,
-            branch_name: "milestone/complete-check".to_owned(),
+            primary_worktree: primary.to_path_buf(),
+            worktree_path: tmp.join("run-wt"),
+            branch_name: branch.to_owned(),
             base_ref: "main".to_owned(),
             copy_uncommitted_paths: vec![],
         },
         None,
     )
-    .expect("run wt");
+    .expect("run wt")
+}
 
-    let task_a_wt = tmp.path().join("task-a");
-    let created_a = create_task_worktree(
+fn mk_task_wt(
+    tmp: &Path,
+    primary: &Path,
+    dir: &str,
+    branch: &str,
+    base_ref: &str,
+) -> CreatedWorktree {
+    create_task_worktree(
         &CreateWorktreeReq {
-            primary_worktree: primary.clone(),
-            worktree_path: task_a_wt,
-            branch_name: "task/a".to_owned(),
-            base_ref: "milestone/complete-check".to_owned(),
+            primary_worktree: primary.to_path_buf(),
+            worktree_path: tmp.join(dir),
+            branch_name: branch.to_owned(),
+            base_ref: base_ref.to_owned(),
             copy_uncommitted_paths: vec![],
         },
         None,
     )
-    .expect("wt a");
-    let init_a = current_scope_tree(&created_a.worktree, None, &policy).expect("init a");
-    fs::write(
-        created_a.worktree.join("src/lib.rs"),
-        "pub fn a() -> i32 { 10 }\n",
-    )
-    .expect("a");
-    let acc_a = current_scope_tree(&created_a.worktree, None, &policy).expect("acc a");
-    git_ok(&created_a.worktree, &["add", "src/lib.rs"]);
-    git_ok(&created_a.worktree, &["commit", "-m", "a"]);
+    .expect("task wt")
+}
 
-    let int_a = integrate_task_branch(&IntegrateTaskReq {
-        target_worktree: created_run.worktree.clone(),
-        source_worktree: Some(created_a.worktree.clone()),
-        source_branch: "task/a".to_owned(),
+/// Creates a task worktree, applies `edit` to it, and returns it with its claim/accepted trees.
+fn task_with_edit(
+    tmp: &Path,
+    primary: &Path,
+    dir: &str,
+    branch: &str,
+    base_ref: &str,
+    edit: impl FnOnce(&Path),
+) -> (CreatedWorktree, TreeOid, TreeOid) {
+    let policy = WorkspacePathPolicy::default();
+    let task = mk_task_wt(tmp, primary, dir, branch, base_ref);
+    let init = current_scope_tree(&task.worktree, None, &policy).expect("init tree");
+    edit(&task.worktree);
+    let acc = current_scope_tree(&task.worktree, None, &policy).expect("accepted tree");
+    (task, init, acc)
+}
+
+fn write_lib(worktree: &Path, body: &str) {
+    fs::write(worktree.join("src/lib.rs"), body).expect("write lib");
+}
+
+fn commit_lib(worktree: &Path, msg: &str) {
+    git_ok(worktree, &["add", "src/lib.rs"]);
+    git_ok(worktree, &["commit", "-m", msg]);
+}
+
+fn try_integrate(
+    run: &CreatedWorktree,
+    task: &CreatedWorktree,
+    branch: &str,
+    run_id: &RunId,
+    task_ref: &TaskRef,
+    tree: &TreeOid,
+) -> Result<IntegrateTaskResp, AcddError> {
+    integrate_task_branch(&IntegrateTaskReq {
+        target_worktree: run.worktree.clone(),
+        source_worktree: Some(task.worktree.clone()),
+        source_branch: branch.to_owned(),
         run_id: run_id.clone(),
-        task_ref: TaskRef::new("t-a").expect("t-a"),
-        accepted_tree: acc_a.clone(),
+        task_ref: task_ref.clone(),
+        accepted_tree: tree.clone(),
         allow_main: false,
     })
+}
+
+fn check_input(
+    task_ref: &TaskRef,
+    init: &TreeOid,
+    acc: &TreeOid,
+    downstream: Vec<TaskRef>,
+) -> TaskIntegrationCheckInput {
+    TaskIntegrationCheckInput {
+        task_ref: task_ref.clone(),
+        initial_claim_tree: init.clone(),
+        accepted_tree: acc.clone(),
+        admitted_scope: vec!["src/**".to_owned()],
+        downstream_tasks: downstream,
+    }
+}
+
+fn missing_tasks(
+    run_id: &RunId,
+    worktree: &Path,
+    inputs: &[TaskIntegrationCheckInput],
+) -> Vec<TaskRef> {
+    verify_tasks_integrated(run_id, worktree, inputs).expect("verify integrated")
+}
+
+#[test]
+fn integrate_rebase_ff_lands_with_trailer_and_completeness_check() {
+    let run_id = RunId::new("run-int-01").expect("run_id");
+    let tmp = TempDir::new().expect("tempdir");
+    let primary = tmp.path().join("primary");
+    let _main_head = init_test_repo(&primary);
+    let created_run = mk_run_wt(tmp.path(), &primary, "milestone/run-0");
+    let (created_task, initial_claim_tree, accepted_tree) = task_with_edit(
+        tmp.path(),
+        &primary,
+        "task-wt",
+        "task/t-0",
+        "milestone/run-0",
+        |wt| {
+            fs::write(wt.join("src/feature_0.rs"), "pub fn f0() -> i32 { 0 }\n")
+                .expect("write task file");
+        },
+    );
+    create_scoped_commit_with_expected(
+        &ScopedCommitReq {
+            worktree: created_task.worktree.clone(),
+            run_id: run_id.clone(),
+            node_id: "task:t0:deliver".to_owned(),
+            claim_revision: 1,
+            base_head: created_task.head_commit.clone(),
+            admitted_scope: vec!["src/**".to_owned()],
+            path_policy: WorkspacePathPolicy::default(),
+            message: "task 0".to_owned(),
+            allow_main: false,
+        },
+        None,
+    )
+    .expect("commit task");
+
+    // Advance run_wt with a non-conflicting commit so rebase-ff must rebase + fast-forward.
+    fs::write(
+        created_run.worktree.join("src/unrelated_run.rs"),
+        "pub fn u() {}\n",
+    )
+    .expect("unrelated");
+    git_ok(&created_run.worktree, &["add", "src/unrelated_run.rs"]);
+    git_ok(&created_run.worktree, &["commit", "-m", "run advance"]);
+
+    let task_ref = TaskRef::new("t0").expect("task ref");
+    let resp = try_integrate(
+        &created_run,
+        &created_task,
+        "task/t-0",
+        &run_id,
+        &task_ref,
+        &accepted_tree,
+    )
+    .expect("integrate rebase-ff");
+
+    let missing = missing_tasks(
+        &run_id,
+        &created_run.worktree,
+        &[check_input(
+            &task_ref,
+            &initial_claim_tree,
+            &accepted_tree,
+            vec![],
+        )],
+    );
+
+    let landed = resp.integrated_commit.expect("landed commit");
+    assert_eq!(missing, Vec::<TaskRef>::new());
+    let msg = git_ok(
+        &created_run.worktree,
+        &["show", "-s", "--format=%B", landed.as_str()],
+    );
+    let expected_trailer = format!("Acdd-Integrated: {}/{}/{}", run_id, task_ref, accepted_tree);
+    assert!(msg.contains(&expected_trailer), "{msg}");
+}
+
+#[test]
+fn integrate_rebase_ff_conflict_aborts_cleanly() {
+    let run_id = RunId::new("run-int-01").expect("run_id");
+    let tmp = TempDir::new().expect("tempdir");
+    let primary = tmp.path().join("primary");
+    let _ = init_test_repo(&primary);
+    let created_run = mk_run_wt(tmp.path(), &primary, "milestone/conflict");
+    let (created_task, _, accepted_tree) = task_with_edit(
+        tmp.path(),
+        &primary,
+        "task-wt",
+        "task/conflict",
+        "milestone/conflict",
+        |wt| write_lib(wt, "pub fn task_side() {}\n"),
+    );
+    commit_lib(&created_task.worktree, "task conflict");
+
+    write_lib(&created_run.worktree, "pub fn run_side() {}\n");
+    commit_lib(&created_run.worktree, "run conflict");
+
+    let err = try_integrate(
+        &created_run,
+        &created_task,
+        "task/conflict",
+        &run_id,
+        &TaskRef::new("t-conf").expect("t"),
+        &accepted_tree,
+    )
+    .expect_err("conflict expected");
+    assert_eq!(err.code, ErrorCode::GitIntegrationConflict);
+    assert!(
+        err.message.contains("src/lib.rs"),
+        "expected conflicting path in error: {}",
+        err.message
+    );
+    assert!(git_ok(&created_run.worktree, &["status", "--porcelain"]).is_empty());
+    assert!(git_ok(&created_task.worktree, &["status", "--porcelain"]).is_empty());
+    let run_gd = git_dir_path(&created_run.worktree);
+    let task_gd = git_dir_path(&created_task.worktree);
+    assert!(!run_gd.join("MERGE_HEAD").exists());
+    assert!(!run_gd.join("SQUASH_MSG").exists());
+    assert!(!task_gd.join("rebase-merge").exists());
+    assert!(!task_gd.join("rebase-apply").exists());
+}
+
+#[test]
+fn verify_tasks_integrated_detects_reverts_downstream_takeover_and_drift() {
+    let run_id = RunId::new("run-int-01").expect("run_id");
+    // TASK_NOT_INTEGRATED revert detection & transitive downstream takeover.
+    let tmp = TempDir::new().expect("tempdir");
+    let primary = tmp.path().join("primary");
+    let _ = init_test_repo(&primary);
+    let created_run = mk_run_wt(tmp.path(), &primary, "milestone/complete-check");
+    let base = "milestone/complete-check";
+    let (created_a, init_a, acc_a) =
+        task_with_edit(tmp.path(), &primary, "task-a", "task/a", base, |wt| {
+            write_lib(wt, "pub fn a() -> i32 { 10 }\n")
+        });
+    commit_lib(&created_a.worktree, "a");
+
+    let task_a_ref = TaskRef::new("t-a").expect("t-a");
+    let task_b_ref = TaskRef::new("t-b").expect("t-b");
+    let int_a = try_integrate(
+        &created_run,
+        &created_a,
+        "task/a",
+        &run_id,
+        &task_a_ref,
+        &acc_a,
+    )
     .expect("integrate a");
     let merge_a = int_a.integrated_commit.expect("merge a");
 
@@ -235,76 +257,34 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
         &created_run.worktree,
         &["revert", "--no-edit", merge_a.as_str()],
     );
-    let task_a_ref = TaskRef::new("t-a").expect("t-a");
-    let task_b_ref = TaskRef::new("t-b").expect("t-b");
-    let missing_after_revert = verify_tasks_integrated(
-        &run_id,
-        &created_run.worktree,
-        &[TaskIntegrationCheckInput {
-            task_ref: task_a_ref.clone(),
-            initial_claim_tree: init_a.clone(),
-            accepted_tree: acc_a.clone(),
-            admitted_scope: vec!["src/**".to_owned()],
-            downstream_tasks: vec![],
-        }],
-    )
-    .expect("check after revert");
+    let a_alone = [check_input(&task_a_ref, &init_a, &acc_a, vec![])];
+    let missing_after_revert = missing_tasks(&run_id, &created_run.worktree, &a_alone);
     assert_eq!(missing_after_revert, vec![task_a_ref.clone()]);
 
     // Transitive downstream task B overwrites src/lib.rs -> satisfies A via rule (c)!
-    let task_b_wt = tmp.path().join("task-b");
-    let created_b = create_task_worktree(
-        &CreateWorktreeReq {
-            primary_worktree: primary,
-            worktree_path: task_b_wt,
-            branch_name: "task/b".to_owned(),
-            base_ref: "milestone/complete-check".to_owned(),
-            copy_uncommitted_paths: vec![],
-        },
-        None,
+    let (created_b, init_b, acc_b) =
+        task_with_edit(tmp.path(), &primary, "task-b", "task/b", base, |wt| {
+            write_lib(wt, "pub fn b() -> i32 { 20 }\n")
+        });
+    commit_lib(&created_b.worktree, "b");
+    try_integrate(
+        &created_run,
+        &created_b,
+        "task/b",
+        &run_id,
+        &task_b_ref,
+        &acc_b,
     )
-    .expect("wt b");
-    let init_b = current_scope_tree(&created_b.worktree, None, &policy).expect("init b");
-    fs::write(
-        created_b.worktree.join("src/lib.rs"),
-        "pub fn b() -> i32 { 20 }\n",
-    )
-    .expect("b");
-    let acc_b = current_scope_tree(&created_b.worktree, None, &policy).expect("acc b");
-    git_ok(&created_b.worktree, &["add", "src/lib.rs"]);
-    git_ok(&created_b.worktree, &["commit", "-m", "b"]);
-    integrate_task_branch(&IntegrateTaskReq {
-        target_worktree: created_run.worktree.clone(),
-        source_worktree: Some(created_b.worktree),
-        source_branch: "task/b".to_owned(),
-        run_id: run_id.clone(),
-        task_ref: task_b_ref.clone(),
-        accepted_tree: acc_b.clone(),
-        allow_main: false,
-    })
     .expect("integrate b");
 
-    let missing_with_downstream = verify_tasks_integrated(
+    let missing_with_downstream = missing_tasks(
         &run_id,
         &created_run.worktree,
         &[
-            TaskIntegrationCheckInput {
-                task_ref: task_a_ref.clone(),
-                initial_claim_tree: init_a.clone(),
-                accepted_tree: acc_a.clone(),
-                admitted_scope: vec!["src/**".to_owned()],
-                downstream_tasks: vec![task_b_ref.clone()],
-            },
-            TaskIntegrationCheckInput {
-                task_ref: task_b_ref.clone(),
-                initial_claim_tree: init_b.clone(),
-                accepted_tree: acc_b.clone(),
-                admitted_scope: vec!["src/**".to_owned()],
-                downstream_tasks: vec![],
-            },
+            check_input(&task_a_ref, &init_a, &acc_a, vec![task_b_ref.clone()]),
+            check_input(&task_b_ref, &init_b, &acc_b, vec![]),
         ],
-    )
-    .expect("check downstream");
+    );
     assert_eq!(missing_with_downstream, Vec::<TaskRef>::new());
 
     // Hardened Rule (c): downstream task with empty admitted_scope OR unmodified tree must NOT satisfy an unintegrated upstream task.
@@ -318,53 +298,24 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
             vec!["src/**".to_owned()],
         ),
     ] {
-        let missing_rule_c = verify_tasks_integrated(
+        let missing_rule_c = missing_tasks(
             &run_id,
             &created_run.worktree,
             &[
+                check_input(&unintegrated_ref, &init_a, &acc_a, vec![task_b_ref.clone()]),
                 TaskIntegrationCheckInput {
-                    task_ref: unintegrated_ref.clone(),
-                    initial_claim_tree: init_a.clone(),
-                    accepted_tree: acc_a.clone(),
-                    admitted_scope: vec!["src/**".to_owned()],
-                    downstream_tasks: vec![task_b_ref.clone()],
-                },
-                TaskIntegrationCheckInput {
-                    task_ref: task_b_ref.clone(),
-                    initial_claim_tree: ds_init,
-                    accepted_tree: ds_acc,
                     admitted_scope: ds_scope,
-                    downstream_tasks: vec![],
+                    ..check_input(&task_b_ref, &ds_init, &ds_acc, vec![])
                 },
             ],
-        )
-        .expect("check hardened rule c");
+        );
         assert_eq!(missing_rule_c, vec![unintegrated_ref.clone()], "{label}");
     }
 
     // Rule (a): manual post-integration overwrite (not reverting to initial_claim_tree) passes via Acdd-Integrated trailer.
-    fs::write(
-        created_run.worktree.join("src/lib.rs"),
-        "pub fn drifted() -> i32 { 99 }\n",
-    )
-    .expect("drift");
-    git_ok(&created_run.worktree, &["add", "src/lib.rs"]);
-    git_ok(
-        &created_run.worktree,
-        &["commit", "-m", "manual drift after integrate"],
-    );
-    let missing_after_drift = verify_tasks_integrated(
-        &run_id,
-        &created_run.worktree,
-        &[TaskIntegrationCheckInput {
-            task_ref: task_a_ref.clone(),
-            initial_claim_tree: init_a.clone(),
-            accepted_tree: acc_a.clone(),
-            admitted_scope: vec!["src/**".to_owned()],
-            downstream_tasks: vec![],
-        }],
-    )
-    .expect("check after drift");
+    write_lib(&created_run.worktree, "pub fn drifted() -> i32 { 99 }\n");
+    commit_lib(&created_run.worktree, "manual drift after integrate");
+    let missing_after_drift = missing_tasks(&run_id, &created_run.worktree, &a_alone);
     assert_eq!(missing_after_drift, Vec::<TaskRef>::new());
 
     // Rule (a) revert guard: reverting `src/lib.rs` back to initial_claim_tree triggers TASK_NOT_INTEGRATED.
@@ -376,184 +327,112 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
         &created_run.worktree,
         &["commit", "-m", "revert src/lib.rs to initial"],
     );
-    let missing_after_second_revert = verify_tasks_integrated(
-        &run_id,
-        &created_run.worktree,
-        &[TaskIntegrationCheckInput {
-            task_ref: task_a_ref.clone(),
-            initial_claim_tree: init_a,
-            accepted_tree: acc_a,
-            admitted_scope: vec!["src/**".to_owned()],
-            downstream_tasks: vec![],
-        }],
-    )
-    .expect("check after revert to initial");
+    let missing_after_second_revert = missing_tasks(&run_id, &created_run.worktree, &a_alone);
     assert_eq!(missing_after_second_revert, vec![task_a_ref]);
+}
 
-    // 4. File-mode-only `(mode, oid)` checks for Rules (b) and (c): 100644 -> 100755 without blob change.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp_mode = TempDir::new().expect("tempdir mode");
-        let primary_mode = tmp_mode.path().join("primary");
-        let _ = init_test_repo(&primary_mode);
-        let created_run_mode = create_managed_worktree(
-            &CreateWorktreeReq {
-                primary_worktree: primary_mode.clone(),
-                worktree_path: tmp_mode.path().join("run-wt"),
-                branch_name: "milestone/mode-check".to_owned(),
-                base_ref: "main".to_owned(),
-                copy_uncommitted_paths: vec![],
-            },
-            None,
-        )
-        .expect("run wt mode");
-
-        let created_t1 = create_task_worktree(
-            &CreateWorktreeReq {
-                primary_worktree: primary_mode.clone(),
-                worktree_path: tmp_mode.path().join("task-m1"),
-                branch_name: "task/m1".to_owned(),
-                base_ref: "milestone/mode-check".to_owned(),
-                copy_uncommitted_paths: vec![],
-            },
-            None,
-        )
-        .expect("wt m1");
-        let init_m1 = current_scope_tree(&created_t1.worktree, None, &policy).expect("init m1");
-        let lib_path = created_t1.worktree.join("src/lib.rs");
+/// File-mode-only `(mode, oid)` checks for Rules (b) and (c): 100644 -> 100755 without blob change.
+#[cfg(unix)]
+#[test]
+fn verify_tasks_integrated_honors_file_mode_only_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let run_id = RunId::new("run-int-01").expect("run_id");
+    let chmod_lib = |wt: &Path| {
+        let lib_path = wt.join("src/lib.rs");
         let mut perms = fs::metadata(&lib_path).expect("meta").permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&lib_path, perms).expect("chmod 755");
-        let acc_m1 = current_scope_tree(&created_t1.worktree, None, &policy).expect("acc m1");
-        let m1_ref = TaskRef::new("t-m1").expect("t-m1");
-        let m2_ref = TaskRef::new("t-m2").expect("t-m2");
+    };
+    let tmp_mode = TempDir::new().expect("tempdir mode");
+    let primary_mode = tmp_mode.path().join("primary");
+    let _ = init_test_repo(&primary_mode);
+    let created_run_mode = mk_run_wt(tmp_mode.path(), &primary_mode, "milestone/mode-check");
+    let base = "milestone/mode-check";
 
-        // Before integrating t-m1, mode-only change must NOT pass Rule (b) via identical blob OID.
-        let unlanded_mode = verify_tasks_integrated(
-            &run_id,
-            &created_run_mode.worktree,
-            &[TaskIntegrationCheckInput {
-                task_ref: m1_ref.clone(),
-                initial_claim_tree: init_m1.clone(),
-                accepted_tree: acc_m1.clone(),
-                admitted_scope: vec!["src/**".to_owned()],
-                downstream_tasks: vec![],
-            }],
-        )
-        .expect("verify unlanded mode");
-        assert_eq!(unlanded_mode, vec![m1_ref.clone()]);
+    let (_created_t1, init_m1, acc_m1) = task_with_edit(
+        tmp_mode.path(),
+        &primary_mode,
+        "task-m1",
+        "task/m1",
+        base,
+        chmod_lib,
+    );
+    let m1_ref = TaskRef::new("t-m1").expect("t-m1");
+    let m2_ref = TaskRef::new("t-m2").expect("t-m2");
 
-        // Downstream task t-m2 applies a mode-only change (`100644 -> 100755`) and integrates -> Rule (c) covers t-m1!
-        let created_t2 = create_task_worktree(
-            &CreateWorktreeReq {
-                primary_worktree: primary_mode,
-                worktree_path: tmp_mode.path().join("task-m2"),
-                branch_name: "task/m2".to_owned(),
-                base_ref: "milestone/mode-check".to_owned(),
-                copy_uncommitted_paths: vec![],
-            },
-            None,
-        )
-        .expect("wt m2");
-        let init_m2 = current_scope_tree(&created_t2.worktree, None, &policy).expect("init m2");
-        let lib_path2 = created_t2.worktree.join("src/lib.rs");
-        let mut perms2 = fs::metadata(&lib_path2).expect("meta2").permissions();
-        perms2.set_mode(0o755);
-        fs::set_permissions(&lib_path2, perms2).expect("chmod 755 2");
-        let acc_m2 = current_scope_tree(&created_t2.worktree, None, &policy).expect("acc m2");
-        git_ok(&created_t2.worktree, &["add", "src/lib.rs"]);
-        git_ok(
-            &created_t2.worktree,
-            &["commit", "-m", "chmod +x in downstream"],
-        );
-        integrate_task_branch(&IntegrateTaskReq {
-            target_worktree: created_run_mode.worktree.clone(),
-            source_worktree: Some(created_t2.worktree),
-            source_branch: "task/m2".to_owned(),
-            run_id: run_id.clone(),
-            task_ref: m2_ref.clone(),
-            accepted_tree: acc_m2.clone(),
-            allow_main: false,
-        })
-        .expect("integrate m2");
+    // Before integrating t-m1, mode-only change must NOT pass Rule (b) via identical blob OID.
+    let unlanded_mode = missing_tasks(
+        &run_id,
+        &created_run_mode.worktree,
+        &[check_input(&m1_ref, &init_m1, &acc_m1, vec![])],
+    );
+    assert_eq!(unlanded_mode, vec![m1_ref.clone()]);
 
-        let covered_mode = verify_tasks_integrated(
-            &run_id,
-            &created_run_mode.worktree,
-            &[
-                TaskIntegrationCheckInput {
-                    task_ref: m1_ref,
-                    initial_claim_tree: init_m1,
-                    accepted_tree: acc_m1,
-                    admitted_scope: vec!["src/**".to_owned()],
-                    downstream_tasks: vec![m2_ref.clone()],
-                },
-                TaskIntegrationCheckInput {
-                    task_ref: m2_ref,
-                    initial_claim_tree: init_m2,
-                    accepted_tree: acc_m2,
-                    admitted_scope: vec!["src/**".to_owned()],
-                    downstream_tasks: vec![],
-                },
-            ],
-        )
-        .expect("verify covered mode");
-        assert_eq!(covered_mode, Vec::<TaskRef>::new());
-    }
+    // Downstream task t-m2 applies a mode-only change (`100644 -> 100755`) and integrates -> Rule (c) covers t-m1!
+    let (created_t2, init_m2, acc_m2) = task_with_edit(
+        tmp_mode.path(),
+        &primary_mode,
+        "task-m2",
+        "task/m2",
+        base,
+        chmod_lib,
+    );
+    git_ok(&created_t2.worktree, &["add", "src/lib.rs"]);
+    git_ok(
+        &created_t2.worktree,
+        &["commit", "-m", "chmod +x in downstream"],
+    );
+    try_integrate(
+        &created_run_mode,
+        &created_t2,
+        "task/m2",
+        &run_id,
+        &m2_ref,
+        &acc_m2,
+    )
+    .expect("integrate m2");
 
-    // 5. Rebase-ff integration failure on dirty tracked local edits must NEVER wipe them.
+    let covered_mode = missing_tasks(
+        &run_id,
+        &created_run_mode.worktree,
+        &[
+            check_input(&m1_ref, &init_m1, &acc_m1, vec![m2_ref.clone()]),
+            check_input(&m2_ref, &init_m2, &acc_m2, vec![]),
+        ],
+    );
+    assert_eq!(covered_mode, Vec::<TaskRef>::new());
+}
+
+#[test]
+fn integrate_failure_on_dirty_tracked_edits_preserves_them() {
+    let run_id = RunId::new("run-int-01").expect("run_id");
+    // Rebase-ff integration failure on dirty tracked local edits must NEVER wipe them.
     let tmp_dirty = TempDir::new().expect("tempdir dirty");
     let primary_dirty = tmp_dirty.path().join("primary");
     let _ = init_test_repo(&primary_dirty);
-    let created_run_dirty = create_managed_worktree(
-        &CreateWorktreeReq {
-            primary_worktree: primary_dirty.clone(),
-            worktree_path: tmp_dirty.path().join("run-dirty"),
-            branch_name: "milestone/dirty-rebase".to_owned(),
-            base_ref: "main".to_owned(),
-            copy_uncommitted_paths: vec![],
-        },
-        None,
-    )
-    .expect("run wt dirty");
-    let created_task_dirty = create_task_worktree(
-        &CreateWorktreeReq {
-            primary_worktree: primary_dirty,
-            worktree_path: tmp_dirty.path().join("task-dirty"),
-            branch_name: "task/dirty".to_owned(),
-            base_ref: "milestone/dirty-rebase".to_owned(),
-            copy_uncommitted_paths: vec![],
-        },
-        None,
-    )
-    .expect("task wt dirty");
-    fs::write(
-        created_task_dirty.worktree.join("src/lib.rs"),
-        "pub fn task_edit() {}\n",
-    )
-    .expect("t");
-    let dirty_acc = current_scope_tree(&created_task_dirty.worktree, None, &policy).expect("acc");
-    git_ok(&created_task_dirty.worktree, &["add", "src/lib.rs"]);
-    git_ok(
-        &created_task_dirty.worktree,
-        &["commit", "-m", "task dirty"],
+    let created_run_dirty = mk_run_wt(tmp_dirty.path(), &primary_dirty, "milestone/dirty-rebase");
+    let (created_task_dirty, _, dirty_acc) = task_with_edit(
+        tmp_dirty.path(),
+        &primary_dirty,
+        "task-dirty",
+        "task/dirty",
+        "milestone/dirty-rebase",
+        |wt| write_lib(wt, "pub fn task_edit() {}\n"),
     );
+    commit_lib(&created_task_dirty.worktree, "task dirty");
 
-    fs::write(
-        created_run_dirty.worktree.join("src/lib.rs"),
+    write_lib(
+        &created_run_dirty.worktree,
         "pub fn local_dirty_edit() {}\n",
+    );
+    let dirty_err = try_integrate(
+        &created_run_dirty,
+        &created_task_dirty,
+        "task/dirty",
+        &run_id,
+        &TaskRef::new("t-dirty").expect("t-dirty"),
+        &dirty_acc,
     )
-    .expect("local dirty");
-    let dirty_err = integrate_task_branch(&IntegrateTaskReq {
-        target_worktree: created_run_dirty.worktree.clone(),
-        source_worktree: Some(created_task_dirty.worktree),
-        source_branch: "task/dirty".to_owned(),
-        run_id,
-        task_ref: TaskRef::new("t-dirty").expect("t-dirty"),
-        accepted_tree: dirty_acc,
-        allow_main: false,
-    })
     .unwrap_err();
     assert_eq!(dirty_err.code, ErrorCode::GitIntegrationConflict);
     assert_eq!(
@@ -561,8 +440,11 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
         "pub fn local_dirty_edit() {}\n",
         "integration failure must preserve pre-existing tracked local edits"
     );
+}
 
-    // #6: A cleanly staged manual `git merge --squash` (`SQUASH_MSG` with zero unmerged paths)
+#[test]
+fn abort_in_progress_git_ops_preserves_cleanly_staged_manual_squash() {
+    // A cleanly staged manual `git merge --squash` (`SQUASH_MSG` with zero unmerged paths)
     // must NOT be wiped by `abort_in_progress_git_ops`.
     let manual_squash_tmp = TempDir::new().expect("manual squash tempdir");
     let mrepo = manual_squash_tmp.path();
@@ -574,179 +456,146 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
     assert!(!abort_in_progress_git_ops(mrepo).expect("abort check"));
     assert!(m_git_dir.join("SQUASH_MSG").is_file());
     assert!(git_ok(mrepo, &["diff", "--cached", "--name-only"]).contains("src/lib.rs"));
+}
 
-    // #7: Rule (a) fallback to `Acdd-Claim: <run_id>/task:<task_ref>:deliver/<rev>` with
+#[test]
+fn verify_tasks_integrated_acdd_claim_deliver_trailer_rule_a_fallback() {
+    // Rule (a) fallback to `Acdd-Claim: <run_id>/task:<task_ref>:deliver/<rev>` with
     // post-delivery polish, anti-revert guard, and rejection of foreign run_id / non-deliver gates.
-    {
-        let claim_tmp = TempDir::new().expect("claim tempdir");
-        let crepo = claim_tmp.path();
-        let _ = init_test_repo(crepo);
-        git_ok(crepo, &["checkout", "-b", "milestone/claim-rule-a"]);
+    let policy = WorkspacePathPolicy::default();
+    let claim_tmp = TempDir::new().expect("claim tempdir");
+    let crepo = claim_tmp.path();
+    let _ = init_test_repo(crepo);
+    git_ok(crepo, &["checkout", "-b", "milestone/claim-rule-a"]);
 
-        let claim_run_id = RunId::new("run-claim-07").expect("claim run_id");
-        let t_claim = TaskRef::new("t-claim").expect("t-claim");
-        let init_tree = current_scope_tree(crepo, None, &policy).expect("init tree");
-        let base_head = CommitOid::new(git_ok(crepo, &["rev-parse", "HEAD"]).trim()).expect("head");
+    let claim_run_id = RunId::new("run-claim-07").expect("claim run_id");
+    let t_claim = TaskRef::new("t-claim").expect("t-claim");
+    let init_tree = current_scope_tree(crepo, None, &policy).expect("init tree");
+    let base_head = CommitOid::new(git_ok(crepo, &["rev-parse", "HEAD"]).trim()).expect("head");
 
-        fs::write(
-            crepo.join("src/lib.rs"),
-            "pub fn delivered() -> i32 { 1 }\n",
-        )
-        .unwrap();
-        let acc_tree = current_scope_tree(crepo, None, &policy).expect("acc tree");
+    write_lib(crepo, "pub fn delivered() -> i32 { 1 }\n");
+    let acc_tree = current_scope_tree(crepo, None, &policy).expect("acc tree");
+    let scoped_commit = |base_head: CommitOid, node_id: String, message: String| {
         create_scoped_commit_with_expected(
             &ScopedCommitReq {
                 worktree: crepo.to_path_buf(),
                 run_id: claim_run_id.clone(),
-                node_id: "task:t-claim:deliver".to_owned(),
+                node_id,
                 claim_revision: 1,
                 base_head,
                 admitted_scope: vec!["src/**".to_owned()],
                 path_policy: policy.clone(),
-                message: "deliver t-claim".to_owned(),
+                message,
                 allow_main: false,
             },
             None,
         )
-        .expect("deliver commit");
+    };
+    scoped_commit(
+        base_head,
+        "task:t-claim:deliver".to_owned(),
+        "deliver t-claim".to_owned(),
+    )
+    .expect("deliver commit");
 
-        // Follow-up polish/fmt commit modifying the delivered file passes Rule (a) via Acdd-Claim.
+    // Follow-up polish/fmt commit modifying the delivered file passes Rule (a) via Acdd-Claim.
+    write_lib(crepo, "pub fn delivered() -> i32 {\n    1\n}\n");
+    commit_lib(crepo, "cargo fmt polish");
+
+    let check = [check_input(&t_claim, &init_tree, &acc_tree, vec![])];
+    assert_eq!(
+        missing_tasks(&claim_run_id, crepo, &check),
+        Vec::<TaskRef>::new()
+    );
+
+    // Different run_id MUST NOT match the Acdd-Claim deliver trailer.
+    let other_run = RunId::new("run-other-99").expect("other run_id");
+    assert_eq!(
+        missing_tasks(&other_run, crepo, &check),
+        vec![t_claim.clone()]
+    );
+
+    // Non-deliver gates (`build`, `review`) MUST NOT satisfy Rule (a).
+    for gate in ["build", "review"] {
+        let t_gate = TaskRef::new(format!("t-{gate}")).expect("t-gate");
+        let file_rel = format!("src/{gate}_only.rs");
+        let gate_init = current_scope_tree(crepo, None, &policy).expect("gate init");
+        let gate_head = CommitOid::new(git_ok(crepo, &["rev-parse", "HEAD"]).trim()).expect("head");
         fs::write(
-            crepo.join("src/lib.rs"),
-            "pub fn delivered() -> i32 {\n    1\n}\n",
+            crepo.join(&file_rel),
+            format!("pub fn {gate}() -> i32 {{ 1 }}\n"),
         )
         .unwrap();
-        git_ok(crepo, &["add", "src/lib.rs"]);
-        git_ok(crepo, &["commit", "-m", "cargo fmt polish"]);
-
-        let check_input = [TaskIntegrationCheckInput {
-            task_ref: t_claim.clone(),
-            initial_claim_tree: init_tree.clone(),
-            accepted_tree: acc_tree.clone(),
-            admitted_scope: vec!["src/**".to_owned()],
-            downstream_tasks: vec![],
-        }];
+        let gate_acc = current_scope_tree(crepo, None, &policy).expect("gate acc");
+        scoped_commit(
+            gate_head,
+            format!("task:t-{gate}:{gate}"),
+            format!("{gate} commit"),
+        )
+        .expect("non-deliver commit");
+        fs::write(
+            crepo.join(&file_rel),
+            format!("pub fn {gate}() -> i32 {{ 2 }}\n"),
+        )
+        .unwrap();
+        git_ok(crepo, &["add", &file_rel]);
+        git_ok(crepo, &["commit", "-m", "modify non-deliver file"]);
         assert_eq!(
-            verify_tasks_integrated(&claim_run_id, crepo, &check_input).expect("claim polish pass"),
-            Vec::<TaskRef>::new()
-        );
-
-        // Different run_id MUST NOT match the Acdd-Claim deliver trailer.
-        let other_run = RunId::new("run-other-99").expect("other run_id");
-        assert_eq!(
-            verify_tasks_integrated(&other_run, crepo, &check_input).expect("foreign run reject"),
-            vec![t_claim.clone()]
-        );
-
-        // Non-deliver gates (`build`, `review`) MUST NOT satisfy Rule (a).
-        for gate in ["build", "review"] {
-            let t_gate = TaskRef::new(format!("t-{gate}")).expect("t-gate");
-            let file_rel = format!("src/{gate}_only.rs");
-            let gate_init = current_scope_tree(crepo, None, &policy).expect("gate init");
-            let gate_head =
-                CommitOid::new(git_ok(crepo, &["rev-parse", "HEAD"]).trim()).expect("head");
-            fs::write(
-                crepo.join(&file_rel),
-                format!("pub fn {gate}() -> i32 {{ 1 }}\n"),
-            )
-            .unwrap();
-            let gate_acc = current_scope_tree(crepo, None, &policy).expect("gate acc");
-            create_scoped_commit_with_expected(
-                &ScopedCommitReq {
-                    worktree: crepo.to_path_buf(),
-                    run_id: claim_run_id.clone(),
-                    node_id: format!("task:t-{gate}:{gate}"),
-                    claim_revision: 1,
-                    base_head: gate_head,
-                    admitted_scope: vec!["src/**".to_owned()],
-                    path_policy: policy.clone(),
-                    message: format!("{gate} commit"),
-                    allow_main: false,
-                },
-                None,
-            )
-            .expect("non-deliver commit");
-            fs::write(
-                crepo.join(&file_rel),
-                format!("pub fn {gate}() -> i32 {{ 2 }}\n"),
-            )
-            .unwrap();
-            git_ok(crepo, &["add", &file_rel]);
-            git_ok(crepo, &["commit", "-m", "modify non-deliver file"]);
-            assert_eq!(
-                verify_tasks_integrated(
-                    &claim_run_id,
-                    crepo,
-                    &[TaskIntegrationCheckInput {
-                        task_ref: t_gate.clone(),
-                        initial_claim_tree: gate_init,
-                        accepted_tree: gate_acc,
-                        admitted_scope: vec!["src/**".to_owned()],
-                        downstream_tasks: vec![],
-                    }],
-                )
-                .expect("non-deliver reject"),
-                vec![t_gate],
-                "non-deliver gate {gate} must not satisfy Rule (a)"
-            );
-        }
-
-        // Invalid deliver revision suffixes (`0`, `abc`, `1/extra`) MUST NOT satisfy Rule (a).
-        for (idx, bad_rev) in ["0", "abc", "1/extra"].iter().enumerate() {
-            let t_bad = TaskRef::new(format!("t-bad-{idx}")).expect("t-bad");
-            let file_rel = format!("src/bad_{idx}.rs");
-            let bad_init = current_scope_tree(crepo, None, &policy).expect("bad init");
-            fs::write(
-                crepo.join(&file_rel),
-                format!("pub fn bad_{idx}() -> i32 {{ 1 }}\n"),
-            )
-            .unwrap();
-            let bad_acc = current_scope_tree(crepo, None, &policy).expect("bad acc");
-            git_ok(crepo, &["add", &file_rel]);
-            git_ok(
+            missing_tasks(
+                &claim_run_id,
                 crepo,
-                &[
-                    "commit",
-                    "-m",
-                    &format!(
-                        "bad rev commit\n\nAcdd-Claim: {}/task:t-bad-{idx}:deliver/{bad_rev}",
-                        claim_run_id.as_str()
-                    ),
-                ],
-            );
-            fs::write(
-                crepo.join(&file_rel),
-                format!("pub fn bad_{idx}() -> i32 {{ 2 }}\n"),
-            )
-            .unwrap();
-            git_ok(crepo, &["add", &file_rel]);
-            git_ok(crepo, &["commit", "-m", "modify bad rev file"]);
-            assert_eq!(
-                verify_tasks_integrated(
-                    &claim_run_id,
-                    crepo,
-                    &[TaskIntegrationCheckInput {
-                        task_ref: t_bad.clone(),
-                        initial_claim_tree: bad_init,
-                        accepted_tree: bad_acc,
-                        admitted_scope: vec!["src/**".to_owned()],
-                        downstream_tasks: vec![],
-                    }],
-                )
-                .expect("bad rev reject"),
-                vec![t_bad],
-                "invalid deliver revision '{bad_rev}' must not satisfy Rule (a)"
-            );
-        }
-
-        // Reverting `src/lib.rs` back to initial_claim_tree still fails TASK_NOT_INTEGRATED.
-        git_ok(crepo, &["checkout", "main", "--", "src/lib.rs"]);
-        git_ok(crepo, &["commit", "-m", "revert delivered file to initial"]);
-        assert_eq!(
-            verify_tasks_integrated(&claim_run_id, crepo, &check_input).expect("revert reject"),
-            vec![t_claim]
+                &[check_input(&t_gate, &gate_init, &gate_acc, vec![])],
+            ),
+            vec![t_gate],
+            "non-deliver gate {gate} must not satisfy Rule (a)"
         );
     }
+
+    // Invalid deliver revision suffixes (`0`, `abc`, `1/extra`) MUST NOT satisfy Rule (a).
+    for (idx, bad_rev) in ["0", "abc", "1/extra"].iter().enumerate() {
+        let t_bad = TaskRef::new(format!("t-bad-{idx}")).expect("t-bad");
+        let file_rel = format!("src/bad_{idx}.rs");
+        let bad_init = current_scope_tree(crepo, None, &policy).expect("bad init");
+        fs::write(
+            crepo.join(&file_rel),
+            format!("pub fn bad_{idx}() -> i32 {{ 1 }}\n"),
+        )
+        .unwrap();
+        let bad_acc = current_scope_tree(crepo, None, &policy).expect("bad acc");
+        git_ok(crepo, &["add", &file_rel]);
+        git_ok(
+            crepo,
+            &[
+                "commit",
+                "-m",
+                &format!(
+                    "bad rev commit\n\nAcdd-Claim: {}/task:t-bad-{idx}:deliver/{bad_rev}",
+                    claim_run_id.as_str()
+                ),
+            ],
+        );
+        fs::write(
+            crepo.join(&file_rel),
+            format!("pub fn bad_{idx}() -> i32 {{ 2 }}\n"),
+        )
+        .unwrap();
+        git_ok(crepo, &["add", &file_rel]);
+        git_ok(crepo, &["commit", "-m", "modify bad rev file"]);
+        assert_eq!(
+            missing_tasks(
+                &claim_run_id,
+                crepo,
+                &[check_input(&t_bad, &bad_init, &bad_acc, vec![])],
+            ),
+            vec![t_bad],
+            "invalid deliver revision '{bad_rev}' must not satisfy Rule (a)"
+        );
+    }
+
+    // Reverting `src/lib.rs` back to initial_claim_tree still fails TASK_NOT_INTEGRATED.
+    git_ok(crepo, &["checkout", "main", "--", "src/lib.rs"]);
+    git_ok(crepo, &["commit", "-m", "revert delivered file to initial"]);
+    assert_eq!(missing_tasks(&claim_run_id, crepo, &check), vec![t_claim]);
 }
 
 #[test]

@@ -9,7 +9,7 @@ pub enum MetadataVersion {
     Semantics,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum IndexCorruption {
     Freelist,
     DocumentSearchData,

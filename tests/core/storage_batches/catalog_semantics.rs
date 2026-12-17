@@ -319,7 +319,7 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
         &cold_db,
         &[std::path::PathBuf::from("src/models.py")],
         None,
-        None,
+        Some(&workspace.path(".acdd/extraction-cache")),
     )?;
     let delta_details = node_details(&cold_connection, "execute")?;
 

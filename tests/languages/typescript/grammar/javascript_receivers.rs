@@ -107,8 +107,7 @@ function use() { const receiver = new Legacy(); receiver.run(); }
 
 #[test]
 fn javascript_returned_object_members() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for (path, source) in [
+    let conn = crate::languages::harness::index_in_memory(&[
         (
             "objects.js",
             r#"function make() {
@@ -139,11 +138,7 @@ function shadow(Object) {
 }
 "#,
         ),
-    ] {
-        workspace.write(path, source);
-    }
-    workspace.build();
-    let conn = workspace.open();
+    ]);
     {
         let source = r#"function make() {
   return {
@@ -348,8 +343,7 @@ function branch(flag) { if (flag) return { count: 0 }; return { count: 1, inc() 
 
 #[test]
 fn javascript_and_typescript_chained_call_return_value_flow() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for (path, source) in [
+    let conn = crate::languages::harness::index_in_memory(&[
         (
             "chain.js",
             "function run() {\n  const el = document.createElement('div').appendChild(document.createElement('span'));\n  document.querySelector('#root').classList.add('active');\n  el.classList.add('child');\n}\n",
@@ -358,11 +352,7 @@ fn javascript_and_typescript_chained_call_return_value_flow() {
             "chain.ts",
             "function run() {\n  const el = document.createElement('div').appendChild(document.createElement('span'));\n  document.querySelector('#root').classList.add('active');\n  el.classList.add('child');\n}\n",
         ),
-    ] {
-        workspace.write(path, source);
-    }
-    workspace.build();
-    let conn = workspace.open();
+    ]);
     for path in ["chain.js", "chain.ts"] {
         for expression in [
             "document.createElement('div').appendChild",

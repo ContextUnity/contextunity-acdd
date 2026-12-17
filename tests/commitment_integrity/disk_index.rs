@@ -12,7 +12,13 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
         "pub fn stable_build_fixture() -> &'static str { \"unchanged\" }\n",
     );
     let first_db = workspace.path("first.sqlite");
-    let first_report = writer::build(&source, &first_db, None).unwrap();
+    let first_report = writer::build_with_cache_dir(
+        &source,
+        &first_db,
+        None,
+        &workspace.path("extraction-cache"),
+    )
+    .unwrap();
     let first_root = first_report["output_root"].as_str().unwrap().to_owned();
     let first_conn = Connection::open(&first_db).unwrap();
     first_conn
@@ -33,7 +39,13 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
     drop(first_conn);
 
     let second_db = workspace.path("second.sqlite");
-    let second_report = writer::build(&source, &second_db, None).unwrap();
+    let second_report = writer::build_with_cache_dir(
+        &source,
+        &second_db,
+        None,
+        &workspace.path("extraction-cache"),
+    )
+    .unwrap();
     let second_root = second_report["output_root"].as_str().unwrap();
     assert_eq!(
         second_root, first_root,
@@ -199,8 +211,9 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     workspace.write("source/a.rs", "pub fn exported() {}\n");
     let first = workspace.path("first.sqlite");
     let second = workspace.path("second.sqlite");
-    writer::build(&source, &first, None).unwrap();
-    writer::build(&source, &second, None).unwrap();
+    let cache_dir = workspace.path("extraction-cache");
+    writer::build_with_cache_dir(&source, &first, None, &cache_dir).unwrap();
+    writer::build_with_cache_dir(&source, &second, None, &cache_dir).unwrap();
 
     let (first_node_count, first_digest) = read_owner_leaf(&first);
     let (_second_node_count, second_digest) = read_owner_leaf(&second);
@@ -253,7 +266,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
             "{}",
             schema_label(mutation)
         );
-        writer::build(&source, &legacy, None).unwrap();
+        writer::build_with_cache_dir(&source, &legacy, None, &cache_dir).unwrap();
         let conn = reader::open(&legacy, &source).unwrap();
         let schema_after_rebuild: String = conn
             .query_row(
@@ -279,7 +292,7 @@ fn read_only_query_only_verification_uses_temporary_logical_fts_views() {
         ("docs/17.md", "# Stable title\n\nstable content\n"),
     ]);
     let path = workspace.db();
-    acdd_index::pipeline::build(workspace.root(), &path, None).unwrap();
+    workspace.build_to(&path);
 
     // Keep a writer connection open in WAL mode so `-shm` remains materialized for `SQLITE_OPEN_READ_ONLY` on macOS
     // and the writer can commit concurrently with `reader`'s snapshot.

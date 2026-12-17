@@ -139,25 +139,22 @@ fn cargo_policy_controls_statement_return_authority() {
             "s.execute",
         ),
     ] {
-        let workspace = crate::languages::PersistedWorkspaceHarness::new();
-        workspace.write(".acdd/frameworks/rust-cargo.toml", manifest);
-        let catalog = ExtractorHarness::linked_with_root("rust", &[("src/lib.rs", source)], Some(workspace.root()));
-        let graph = &catalog.graph;
-        let row = graph
-            .coverage
-            .iter()
-            .find(|r| r.expression == expression)
-            .unwrap_or_else(|| panic!("missing {expression}"));
+        let db = crate::languages::harness::index_in_memory(&[
+            (".acdd/frameworks/rust-cargo.toml", manifest),
+            ("src/lib.rs", source),
+        ]);
+        let evidence: String = db
+            .query_row(
+                "SELECT v.evidence FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE x.expression=?1",
+                [expression],
+                |row| row.get(0),
+            )
+            .unwrap_or_else(|e| panic!("missing {expression}: {e}"));
         assert!(
-            !row.evidence.contains("rusqlite::Statement"),
-            "{label}: disabled rust-cargo pack must NOT infer rusqlite::Statement: {row:#?}"
+            !evidence.contains("rusqlite::Statement"),
+            "{label}: disabled rust-cargo pack must NOT infer rusqlite::Statement: {evidence}"
         );
     }
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "Cargo.toml",
-        "[package]\nname='seam-r2'\nversion='0.1.0'\n[dependencies]\nrusqlite='0.31'\n",
-    );
     let manifest = r#"enabled = true
 replace = true
 [[class_hierarchy_receivers]]
@@ -171,22 +168,25 @@ bases = ['rusqlite::Row', 'Row']
 provider = 'rusqlite'
 members = ['get']
 "#;
-    workspace.write(".acdd/frameworks/rust-cargo.toml", manifest);
     let source = "use rusqlite::Connection;\nfn f(conn: Connection) { let value = conn.prepare_cached(\"SELECT 1\").unwrap(); value.get(0); }";
-    let catalog = ExtractorHarness::linked_with_root(
-        "rust",
-        &[("src/lib.rs", source)],
-        Some(workspace.root()),
-    );
-    let graph = &catalog.graph;
-    let row = graph
-        .coverage
-        .iter()
-        .find(|r| r.expression == "value.get")
+    let db = crate::languages::harness::index_in_memory(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='seam-r2'\nversion='0.1.0'\n[dependencies]\nrusqlite='0.31'\n",
+        ),
+        (".acdd/frameworks/rust-cargo.toml", manifest),
+        ("src/lib.rs", source),
+    ]);
+    let evidence: String = db
+        .query_row(
+            "SELECT v.evidence FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE x.expression='value.get'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert!(
-        row.evidence.contains("rusqlite::Row"),
-        "effective return policy for prepare_cached -> Row must resolve on value.get: {row:#?}"
+        evidence.contains("rusqlite::Row"),
+        "effective return policy for prepare_cached -> Row must resolve on value.get: {evidence}"
     );
 }
 #[test]
@@ -198,14 +198,7 @@ fn crate_paths_link_to_their_actual_workspace_owner() {
         workspace.write(target, "pub fn work() {}\n");
         let catalog = ExtractorHarness::linked_with_root(
             "rust",
-            &[
-                (owner, source.as_str()),
-                (
-                    target,
-                    "pub fn work() {}
-",
-                ),
-            ],
+            &[(owner, source.as_str()), (target, "pub fn work() {}\n")],
             Some(workspace.root()),
         );
         let graph = &catalog.graph;
@@ -228,65 +221,76 @@ fn crate_paths_link_to_their_actual_workspace_owner() {
             graph.coverage
         );
     }
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "Cargo.toml",
-        "[package]\nname='my_root_crate'\nversion='0.1.0'\nedition='2021'\n",
-    );
-    workspace.write("src/lib.rs", "pub mod engine;");
-    let catalog = ExtractorHarness::linked_with_root(
-        "rust",
-        &[
-            (
-                "src/main.rs",
-                "use my_root_crate::engine::ast; fn run() { ast::extract(\"test.rs\", \"rust\", \"fn main() {}\"); }",
-            ),
-            ("src/engine/ast.rs", "pub fn extract(_path: &str, _lang: &str, _code: &str) {}"),
-            ("src/lib.rs", "pub mod engine;"),
-        ],
-        Some(workspace.root()),
-    );
-    let resolved_cov = catalog
-        .graph
-        .coverage
-        .iter()
-        .find(|row| row.expression == "ast::extract")
+    let db = crate::languages::harness::index_in_memory(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='my_root_crate'\nversion='0.1.0'\nedition='2021'\n",
+        ),
+        (
+            "src/main.rs",
+            "use my_root_crate::engine::ast; fn run() { ast::extract(\"test.rs\", \"rust\", \"fn main() {}\"); }",
+        ),
+        ("src/engine/ast.rs", "pub fn extract(_path: &str, _lang: &str, _code: &str) {}"),
+        ("src/lib.rs", "pub mod engine;"),
+    ]);
+    let resolved_cov: String = db
+        .query_row(
+            "SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='ast::extract'",
+            [],
+            |row| row.get(0),
+        )
         .expect("missing coverage for ast::extract with manifest");
     assert_eq!(
-        resolved_cov.status, "resolved",
-        "ast::extract with valid manifest and src/lib.rs must resolve locally: {resolved_cov:#?}"
+        resolved_cov, "resolved",
+        "ast::extract with valid manifest and src/lib.rs must resolve locally: {resolved_cov}"
     );
 }
 
 #[test]
 fn rows_next_obeys_effective_return_policy_after_persistence() {
     for (policy, manifest, expected) in [
-            ("default", None, Some("rusqlite::Row")),
-            ("disabled", Some("enabled = false\n".to_owned()), None),
-            ("no-return", Some("enabled = true\nreplace = true\n[[class_hierarchy_receivers]]\nbases = ['rusqlite::Rows']\nprovider = 'rusqlite'\nmembers = ['next']\n".to_owned()), None),
-            ("remapped", Some("enabled = true\nreplace = true\n[[class_hierarchy_receivers]]\nbases = ['rusqlite::Rows']\nprovider = 'rusqlite'\nmembers = ['next']\n[class_hierarchy_receivers.returns]\nnext = { kind = 'receiver', base = 'tree_sitter::Node' }\n[[class_hierarchy_receivers]]\nbases = ['tree_sitter::Node']\nprovider = 'tree-sitter'\nmembers = ['kind']\n".to_owned()), Some("tree_sitter::Node")),
-        ] {
-            let workspace = crate::languages::PersistedWorkspaceHarness::new();
-            workspace.write("Cargo.toml", "[package]\nname='row-policy'\nversion='0.1.0'\n[dependencies]\nrusqlite='0.31'\ntree-sitter='0.22'\n");
-            if let Some(manifest) = manifest { workspace.write(".acdd/frameworks/rust-cargo.toml", &manifest); }
-            workspace.write("src/lib.rs", "use rusqlite::{Rows, Row};\nfn assigned(rows: &mut Rows<'_>) { let row = rows.next().unwrap().unwrap(); row.get(0); row.kind(); }\nfn computed(rows: &mut Rows<'_>) { rows.next().unwrap().unwrap().get(0); rows.next().unwrap().unwrap().kind(); }\nfn generic(row: &Row) { let value = row.get(0).unwrap(); value.kind(); }\n");
-            workspace.build();
-            let db = workspace.open();
-            for expression in ["row.get", "rows.next().unwrap().unwrap().get"] {
-                let evidence: String = db.query_row("SELECT v.evidence FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE x.expression=?1", [expression], |row| row.get(0)).unwrap();
-                assert_eq!(evidence.contains("rusqlite::Row"), expected == Some("rusqlite::Row"), "{policy}: {expression}: {evidence}");
-            }
-            if expected == Some("tree_sitter::Node") {
-                let status: String = db.query_row("SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='row.kind'", [], |row| row.get(0)).unwrap();
-                assert_eq!(status, "external", "{policy}");
-            }
-            let status: String = db.query_row("SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='value.kind'", [], |row| row.get(0)).unwrap();
-            assert_eq!(status, "unresolved", "{policy}: generic Row.get payload must remain unknown");
+        ("default", None, Some("rusqlite::Row")),
+        ("disabled", Some("enabled = false\n"), None),
+        ("no-return", Some("enabled = true\nreplace = true\n[[class_hierarchy_receivers]]\nbases = ['rusqlite::Rows']\nprovider = 'rusqlite'\nmembers = ['next']\n"), None),
+        ("remapped", Some("enabled = true\nreplace = true\n[[class_hierarchy_receivers]]\nbases = ['rusqlite::Rows']\nprovider = 'rusqlite'\nmembers = ['next']\n[class_hierarchy_receivers.returns]\nnext = { kind = 'receiver', base = 'tree_sitter::Node' }\n[[class_hierarchy_receivers]]\nbases = ['tree_sitter::Node']\nprovider = 'tree-sitter'\nmembers = ['kind']\n"), Some("tree_sitter::Node")),
+    ] {
+        let mut files = vec![
+            ("Cargo.toml", "[package]\nname='row-policy'\nversion='0.1.0'\n[dependencies]\nrusqlite='0.31'\ntree-sitter='0.22'\n"),
+            ("src/lib.rs", "use rusqlite::{Rows, Row};\nfn assigned(rows: &mut Rows<'_>) { let row = rows.next().unwrap().unwrap(); row.get(0); row.kind(); }\nfn computed(rows: &mut Rows<'_>) { rows.next().unwrap().unwrap().get(0); rows.next().unwrap().unwrap().kind(); }\nfn generic(row: &Row) { let value = row.get(0).unwrap(); value.kind(); }\n"),
+        ];
+        if let Some(manifest) = manifest {
+            files.push((".acdd/frameworks/rust-cargo.toml", manifest));
         }
+        let db = crate::languages::harness::index_in_memory(&files);
+        for expression in ["row.get", "rows.next().unwrap().unwrap().get"] {
+            let evidence: String = db.query_row("SELECT v.evidence FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE x.expression=?1", [expression], |row| row.get(0)).unwrap();
+            assert_eq!(evidence.contains("rusqlite::Row"), expected == Some("rusqlite::Row"), "{policy}: {expression}: {evidence}");
+        }
+        if expected == Some("tree_sitter::Node") {
+            let status: String = db.query_row("SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='row.kind'", [], |row| row.get(0)).unwrap();
+            assert_eq!(status, "external", "{policy}");
+        }
+        let status: String = db.query_row("SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='value.kind'", [], |row| row.get(0)).unwrap();
+        assert_eq!(status, "unresolved", "{policy}: generic Row.get payload must remain unknown");
+    }
 }
 
 #[test]
 fn visibility_and_public_facades_bound_cross_crate_calls() {
+    let base_manifests = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers=['crates/left','crates/right']\n",
+        ),
+        (
+            "crates/left/Cargo.toml",
+            "[package]\nname='left'\nversion='0.1.0'\n",
+        ),
+        (
+            "crates/right/Cargo.toml",
+            "[package]\nname='right'\nversion='0.1.0'\n[dependencies]\nleft={path='../left'}\n",
+        ),
+    ];
     for (visibility, outer_allowed, root_allowed, external_allowed) in [
         ("pub", true, true, true),
         ("pub(crate)", true, true, false),
@@ -294,30 +298,29 @@ fn visibility_and_public_facades_bound_cross_crate_calls() {
         ("pub(in crate::outer)", true, false, false),
         ("pub(self)", false, false, false),
     ] {
-        let workspace = two_crate_workspace();
-        workspace.write(
-            "crates/left/src/lib.rs",
-            "pub mod outer;\nuse crate::outer::api::work;\nfn root_probe(){ work(); }\n",
-        );
-        workspace.write(
-            "crates/left/src/outer/mod.rs",
-            "pub mod api;\npub mod inner;\nuse self::api::work;\nfn allowed(){ work(); }\n",
-        );
-        workspace.write("crates/left/src/outer/inner.rs", "pub fn work() {}\n");
-        workspace.write(
-            "crates/left/src/outer/api.rs",
-            &format!("{visibility} use crate::outer::inner::work;\nmod leaf;\n"),
-        );
-        workspace.write(
-            "crates/left/src/outer/api/leaf.rs",
-            "use super::work;\nfn nested(){ work(); }\n",
-        );
-        workspace.write(
-            "crates/right/src/lib.rs",
-            "use left::outer::api::work;\nfn foreign(){ work(); }\n",
-        );
-        workspace.build();
-        let db = workspace.open();
+        let api_src = format!("{visibility} use crate::outer::inner::work;\nmod leaf;\n");
+        let mut files: Vec<(&str, &str)> = base_manifests.to_vec();
+        files.extend([
+            (
+                "crates/left/src/lib.rs",
+                "pub mod outer;\nuse crate::outer::api::work;\nfn root_probe(){ work(); }\n",
+            ),
+            (
+                "crates/left/src/outer/mod.rs",
+                "pub mod api;\npub mod inner;\nuse self::api::work;\nfn allowed(){ work(); }\n",
+            ),
+            ("crates/left/src/outer/inner.rs", "pub fn work() {}\n"),
+            ("crates/left/src/outer/api.rs", api_src.as_str()),
+            (
+                "crates/left/src/outer/api/leaf.rs",
+                "use super::work;\nfn nested(){ work(); }\n",
+            ),
+            (
+                "crates/right/src/lib.rs",
+                "use left::outer::api::work;\nfn foreign(){ work(); }\n",
+            ),
+        ]);
+        let db = crate::languages::harness::index_in_memory(&files);
         for (caller, allowed) in [
             ("allowed", outer_allowed),
             ("root_probe", root_allowed),
@@ -338,34 +341,33 @@ fn visibility_and_public_facades_bound_cross_crate_calls() {
         for &(case, declarations, providers, foreign_import, foreign_call) in
             MODULE_VISIBILITY_CASES
         {
-            let workspace = two_crate_workspace();
             let local_call = match case {
                 "file-reexport" => "api::work()",
                 "ancestor-module" => "work()",
                 "public-facade" => "work()",
                 _ => "inner::work()",
             };
-            workspace.write(
-                "crates/left/src/lib.rs",
-                &format!(
-                    "{}\nfn local() {{ {local_call}; }}\n",
-                    declarations.replace("VIS", visibility)
-                        + if case == "ancestor-module" {
-                            " use crate::outer::inner::work;"
-                        } else {
-                            ""
-                        }
-                ),
+            let lib_src = format!(
+                "{}\nfn local() {{ {local_call}; }}\n",
+                declarations.replace("VIS", visibility)
+                    + if case == "ancestor-module" {
+                        " use crate::outer::inner::work;"
+                    } else {
+                        ""
+                    }
             );
-            for (path, source) in providers {
-                workspace.write(format!("crates/left/src/{path}"), source);
+            let right_src = format!("{foreign_import}\nfn foreign() {{ {foreign_call}; }}\n");
+            let owned_providers: Vec<(String, &str)> = providers
+                .iter()
+                .map(|(path, source)| (format!("crates/left/src/{path}"), *source))
+                .collect();
+            let mut files: Vec<(&str, &str)> = base_manifests.to_vec();
+            files.push(("crates/left/src/lib.rs", lib_src.as_str()));
+            for (path, source) in &owned_providers {
+                files.push((path.as_str(), *source));
             }
-            workspace.write(
-                "crates/right/src/lib.rs",
-                &format!("{foreign_import}\nfn foreign() {{ {foreign_call}; }}\n"),
-            );
-            workspace.build();
-            let db = workspace.open();
+            files.push(("crates/right/src/lib.rs", right_src.as_str()));
+            let db = crate::languages::harness::index_in_memory(&files);
             for (caller, expected) in [
                 ("local", true),
                 ("foreign", visibility == "pub" || case == "public-facade"),
@@ -400,6 +402,10 @@ fn explicit_root_is_independent_of_process_cwd() {
         let db_path = workspace.path(format!(".acdd/cwd-{index}.sqlite"));
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_acdd"));
         let output = crate::common::isolate_acdd_env(&mut cmd)
+            .env(
+                "ACDD_EXTRACTION_CACHE_DIR",
+                workspace.path(".acdd/extraction-cache"),
+            )
             .arg("--root")
             .arg(workspace.root())
             .arg("--db")
@@ -456,23 +462,23 @@ fn explicit_root_is_independent_of_process_cwd() {
 
 #[test]
 fn workspace_factories_preserve_return_identity_across_aliases() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "tests/common/mod.rs",
-        "#[path = \"workspace.rs\"] mod workspace; pub use workspace::Workspace;",
-    );
-    workspace.write(
-        "tests/common/workspace.rs",
-        include_str!("../../common/workspace.rs"),
-    );
-    workspace.write("tests/acdd/mod.rs", "pub(crate) mod support;");
-    workspace.write(
-        "tests/acdd/support.rs",
-        "use crate::common::Workspace;\npub(crate) const DEFAULT_SEAM: &str = \"tests/seam.rs\";\npub(crate) fn acdd_workspace(_seam: &str, _body: &str) -> Workspace { Workspace::new() }",
-    );
-    workspace.write(
-        "tests/helpers.rs",
-        r#"mod common; mod acdd;
+    let conn_helpers = crate::languages::harness::index_in_memory(&[
+        (
+            "tests/common/mod.rs",
+            "#[path = \"workspace.rs\"] mod workspace; pub use workspace::Workspace;",
+        ),
+        (
+            "tests/common/workspace.rs",
+            include_str!("../../common/workspace.rs"),
+        ),
+        ("tests/acdd/mod.rs", "pub(crate) mod support;"),
+        (
+            "tests/acdd/support.rs",
+            "use crate::common::Workspace;\npub(crate) const DEFAULT_SEAM: &str = \"tests/seam.rs\";\npub(crate) fn acdd_workspace(_seam: &str, _body: &str) -> Workspace { Workspace::new() }",
+        ),
+        (
+            "tests/helpers.rs",
+            r#"mod common; mod acdd;
 use common::Workspace;
 use acdd::support::{acdd_workspace, DEFAULT_SEAM};
 fn probe() {
@@ -488,9 +494,8 @@ fn probe() {
     projections.0.join("child");
     projections.1.write("wrapped.rs", "");
 }"#,
-    );
-    workspace.build();
-    let db = workspace.open();
+        ),
+    ]);
     for (expression, expected) in [
         ("workspace.write", "resolved"),
         ("workspace.delta", "resolved"),
@@ -502,7 +507,7 @@ fn probe() {
         ("projections.0.join", "external"),
         ("projections.1.write", "resolved"),
     ] {
-        let status: String = db
+        let status: String = conn_helpers
             .query_row(
                 "SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x USING(expression_id) JOIN path_dictionary p USING(path_id) WHERE p.path='tests/helpers.rs' AND x.expression=?1",
                 [expression],
@@ -511,34 +516,38 @@ fn probe() {
             .unwrap();
         assert_eq!(status, expected, "workspace factory return: {expression}");
     }
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "src/lib.rs",
-        "use tree_sitter::Node as Syntax; mod a; pub mod support; mod consumer; mod shadow;\n",
-    );
-    workspace.write("src/a/mod.rs", "use super::Syntax as Tree; mod b;\n");
-    workspace.write(
-        "src/a/b/mod.rs",
-        "use super::Tree as Syntax; mod named; mod glob; mod shadow;\n",
-    );
-    for (file, import) in [("named", "use super::{Syntax};"), ("glob", "use super::*;")] {
-        workspace.write(format!("src/a/b/{file}.rs"), &format!("{import} fn probe(node: Syntax<'_>) {{ node.kind(); node.child_by_field_name(\"body\"); node.walk(); }}"));
-    }
-    workspace.write(
-        "src/a/b/shadow.rs",
-        "use super::*; struct Syntax; fn probe(node: Syntax) { node.kind(); }",
-    );
-    workspace.write("src/support.rs", "pub struct Root(pub std::path::PathBuf); impl Root { pub fn write(&self) {} } pub struct Store; impl Store { pub fn sync(&mut self) {} } pub struct Milestone; impl Milestone { pub fn task_id(&self) {} } pub fn fixture() -> (Root, Store, Milestone) { panic!() }");
-    workspace.write(
-        "src/consumer.rs",
-        "use crate::support::fixture as setup; fn probe() { let (root, mut store, milestone) = setup(); root.write(); root.0.join(\"child\"); store.sync(); milestone.task_id(); }",
-    );
-    workspace.write(
-        "src/shadow.rs",
-        "use crate::support::fixture; fn negative() { let fixture = || ((), (), ()); let (root, store, milestone) = fixture(); root.write(); store.sync(); milestone.task_id(); }",
-    );
-    workspace.build();
-    let db = workspace.open();
+    let db = crate::languages::harness::index_in_memory(&[
+        (
+            "src/lib.rs",
+            "use tree_sitter::Node as Syntax; mod a; pub mod support; mod consumer; mod shadow;\n",
+        ),
+        ("src/a/mod.rs", "use super::Syntax as Tree; mod b;\n"),
+        (
+            "src/a/b/mod.rs",
+            "use super::Tree as Syntax; mod named; mod glob; mod shadow;\n",
+        ),
+        (
+            "src/a/b/named.rs",
+            "use super::{Syntax}; fn probe(node: Syntax<'_>) { node.kind(); node.child_by_field_name(\"body\"); node.walk(); }",
+        ),
+        (
+            "src/a/b/glob.rs",
+            "use super::*; fn probe(node: Syntax<'_>) { node.kind(); node.child_by_field_name(\"body\"); node.walk(); }",
+        ),
+        (
+            "src/a/b/shadow.rs",
+            "use super::*; struct Syntax; fn probe(node: Syntax) { node.kind(); }",
+        ),
+        ("src/support.rs", "pub struct Root(pub std::path::PathBuf); impl Root { pub fn write(&self) {} } pub struct Store; impl Store { pub fn sync(&mut self) {} } pub struct Milestone; impl Milestone { pub fn task_id(&self) {} } pub fn fixture() -> (Root, Store, Milestone) { panic!() }"),
+        (
+            "src/consumer.rs",
+            "use crate::support::fixture as setup; fn probe() { let (root, mut store, milestone) = setup(); root.write(); root.0.join(\"child\"); store.sync(); milestone.task_id(); }",
+        ),
+        (
+            "src/shadow.rs",
+            "use crate::support::fixture; fn negative() { let fixture = || ((), (), ()); let (root, store, milestone) = fixture(); root.write(); store.sync(); milestone.task_id(); }",
+        ),
+    ]);
     for (path, expression, expected) in [
         ("src/a/b/named.rs", "node.kind", "external"),
         ("src/a/b/named.rs", "node.child_by_field_name", "external"),
@@ -611,11 +620,7 @@ fn module_imports_preserve_visibility_and_receiver_boundaries() {
             "struct A;\nimpl A { fn finish(&self) {} }\nstruct B;\nimpl B { fn finish(&self) {} }\nfn probe(opt: Option<A>) { let result = opt.and_then(|_| Some(B)).unwrap(); result.finish(); }\n",
         ),
     ];
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for (path, source) in &files {
-        workspace.write(path, source);
-    }
-    let graph = ExtractorHarness::linked_with_root("rust", &files, Some(workspace.root())).graph;
+    let graph = ExtractorHarness::linked_with_root("rust", &files, None).graph;
     for expression in ["Workspace::new", "w.write", "helper", "par_work", "work"] {
         let entry = coverage(&graph, expression);
         assert_eq!(
@@ -692,11 +697,7 @@ fn rust_compound_manifest_returns_tuple_option_result_and_sha2() {
             ),
         ),
     ];
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for (path, source) in &files {
-        workspace.write(path, source);
-    }
-    let graph = ExtractorHarness::linked_with_root("rust", &files, Some(workspace.root())).graph;
+    let graph = ExtractorHarness::linked_with_root("rust", &files, None).graph;
     for expression in [
         "s.rsplit_once",
         "left.trim",

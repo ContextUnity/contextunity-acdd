@@ -54,21 +54,11 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
     let conn = ws.open();
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
     let opts = page(50, 0, None);
-    let res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Syntax]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&adapter.architecture),
-            workspace_root: Some(ws.root()),
-            page: &opts,
-        },
-        None,
-    )
-    .unwrap();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::Syntax])
+        .arch(&adapter.architecture)
+        .run()
+        .unwrap();
     let items = res["items"].as_array().unwrap();
     assert!(
         items
@@ -277,21 +267,11 @@ rules:
     );
     ws.build();
     let conn = ws.open();
-    let lint_res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch, LintCategory::Docs]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&arch),
-            workspace_root: Some(ws.root()),
-            page: &page(50, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let lint_res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+        .categories(&[LintCategory::Arch, LintCategory::Docs])
+        .arch(&arch)
+        .run()
+        .unwrap();
     let items = lint_res["items"].as_array().unwrap();
     let fs_item = items.iter().find(|v| v["rule_id"] == "TEST-NO-FS").unwrap();
     assert_eq!(
@@ -369,21 +349,11 @@ fn lint_file_rule_and_zone_sources_reach_violations_warnings_and_catalog() {
     );
     ws.build();
     let conn = ws.open();
-    let res = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Arch, LintCategory::Docs]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(&arch),
-            workspace_root: Some(ws.root()),
-            page: &page(50, 0, None),
-        },
-        None,
-    )
-    .unwrap();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+        .categories(&[LintCategory::Arch, LintCategory::Docs])
+        .arch(&arch)
+        .run()
+        .unwrap();
     let items = res["items"].as_array().unwrap();
     let by_rule = |id: &str| {
         items
@@ -634,24 +604,16 @@ fn complexity_baseline_follows_renames_splits_and_moves_matrix() {
         ws.build();
         let conn = ws.open();
         let reported = |no_baseline: bool| {
-            let res = run_lint_with_diff(
-                &conn,
-                &LintRequest {
-                    target,
-                    paths: None,
-                    categories: Some(&[LintCategory::Syntax]),
-                    rule_ids: None,
-                    minimum_severity: None,
-                    architecture: Some(&acdd_core::lint::ArchitectureConfig::default()),
-                    workspace_root: Some(ws.root()),
-                    page: &page(50, 0, None),
-                },
-                Some(&acdd_index::db::lint::LintDiffContext {
-                    no_baseline,
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
+            let diff = acdd_index::db::lint::LintDiffContext {
+                no_baseline,
+                ..Default::default()
+            };
+            let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+                .target(target)
+                .categories(&[LintCategory::Syntax])
+                .arch(&acdd_core::lint::ArchitectureConfig::default())
+                .run_with_diff(Some(&diff))
+                .unwrap();
             res["items"]
                 .as_array()
                 .unwrap()

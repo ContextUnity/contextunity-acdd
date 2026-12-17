@@ -1,7 +1,6 @@
 #[test]
 fn nuxt_autoimports_require_declared_project_and_preserve_local_shadow() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for (path, source) in [
+    let conn = crate::languages::harness::index_in_memory(&[
         (
             "acdd.yaml",
             "roots: [src, composables, nuxt/src, nuxt/composables, plain/src, nuxt.config.ts, nuxt/nuxt.config.ts]\ndocs: []\n",
@@ -67,10 +66,7 @@ fn nuxt_autoimports_require_declared_project_and_preserve_local_shadow() {
             "plain/src/plain.ts",
             "const value = computed(() => 1); const state = ref(0);",
         ),
-    ] {
-        workspace.write(path, source);
-    }
-    let conn = workspace.build_and_open();
+    ]);
     let coverage = |path: &str, expression: &str| -> Vec<(String, String)> {
         let mut stmt = conn.prepare("SELECT status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2").unwrap();
         let rows = stmt
@@ -360,18 +356,18 @@ fn nuxt_autoimports_require_declared_project_and_preserve_local_shadow() {
 
 #[test]
 fn nuxt_pinia_options_store_and_store_to_refs_resolve() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "package.json",
-        r#"{"dependencies":{"nuxt":"^3.13.0","@pinia/nuxt":"^0.5.0","pinia":"^2.2.0"}}"#,
-    );
-    workspace.write(
-        "nuxt.config.ts",
-        "export default defineNuxtConfig({ modules: ['@pinia/nuxt'] });\n",
-    );
-    workspace.write(
-        "stores/cart.ts",
-        r#"
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "package.json",
+            r#"{"dependencies":{"nuxt":"^3.13.0","@pinia/nuxt":"^0.5.0","pinia":"^2.2.0"}}"#,
+        ),
+        (
+            "nuxt.config.ts",
+            "export default defineNuxtConfig({ modules: ['@pinia/nuxt'] });\n",
+        ),
+        (
+            "stores/cart.ts",
+            r#"
 export const useCartStore = defineStore('cart', {
   state: () => ({ count: 0 }),
   actions: {
@@ -381,10 +377,10 @@ export const useCartStore = defineStore('cart', {
   },
 });
 "#,
-    );
-    workspace.write(
-        "composables/useCheckout.ts",
-        r#"
+        ),
+        (
+            "composables/useCheckout.ts",
+            r#"
 export function useCheckout() {
   const cart = useCartStore();
   const { count } = storeToRefs(cart);
@@ -392,9 +388,8 @@ export function useCheckout() {
   return count;
 }
 "#,
-    );
-    workspace.build();
-    let conn = workspace.open();
+        ),
+    ]);
     let status = |path: &str, expression: &str| -> String {
         conn.query_row(
             "SELECT rc.status FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions ce ON ce.expression_id=rc.expression_id WHERE pd.path=?1 AND ce.expression=?2",

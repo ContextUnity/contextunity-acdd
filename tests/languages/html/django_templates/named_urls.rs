@@ -53,7 +53,7 @@ fn django_named_url_references_resolve_only_to_unique_routes() {
         let conn = workspace.open();
         let validity = validity_observations(&conn);
         validity.assert_valid();
-        let coverage_observations = html_coverage_observations(&conn);
+        let coverage_observations = coverage_in(&conn);
         let product_routes = named_route_ids(&conn, "product-list");
         assert_eq!(product_routes.len(), 1, "one named route must be indexed");
         assert_eq!(named_route_ids(&conn, "duplicate").len(), 2);

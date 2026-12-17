@@ -4,7 +4,7 @@ use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::{
     analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
-    lint::{enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintRequest},
+    lint::{enforced_invariant_ids, syntax_paged},
     reader,
     traversal::{duplicates_paged, query_with_path_options, GraphQueryOptions, ImpactDirection},
 };

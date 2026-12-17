@@ -1,7 +1,6 @@
 use super::*;
 
-#[test]
-fn endpoint_projection_preserves_canonical_targets_and_delta() {
+fn run_endpoint_projection(renamed: bool) {
     let mut observe_specific = |observed: &operations::OperationPhase<'_>, active| {
         if active {
             if let Some(vector) = observed.case.vector {
@@ -17,9 +16,10 @@ fn endpoint_projection_preserves_canonical_targets_and_delta() {
         }
     };
 
-    operations::for_each_fixture(
+    operations::for_fixture(
         operations::OperationKind::EndpointProjection,
         "endpoint_projection",
+        renamed,
         |fixture, label| {
             let mut verify =
                 |phase: &str, active: bool, changed_target: operations::ChangedTarget| {
@@ -79,4 +79,14 @@ fn endpoint_projection_preserves_canonical_targets_and_delta() {
             );
         },
     );
+}
+
+#[test]
+fn endpoint_projection_preserves_canonical_targets_and_delta_default() {
+    run_endpoint_projection(false);
+}
+
+#[test]
+fn endpoint_projection_preserves_canonical_targets_and_delta_renamed() {
+    run_endpoint_projection(true);
 }

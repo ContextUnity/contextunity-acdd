@@ -30,3 +30,4 @@ __pycache__/
 /docs/memories/retrospectives/
 website/public/
 website/content/docs/
+.acdd/extraction-cache/

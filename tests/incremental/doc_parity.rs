@@ -64,8 +64,32 @@ fn delta_and_cold_roots_match_after_document_rowid_changes() {
 }
 
 #[cfg(feature = "lang-python")]
-#[test]
-fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
+const HEADER_SOURCE: &str =
+    "class GridViewHeader:\n    content: str = ''\ndef linked_only(): return 3\n";
+
+#[cfg(feature = "lang-python")]
+const EXACT_DOC: &str =
+    "# Exact file\n[`shared_target`](../provider.py)\n[`shared_target`](../provider.py#L1)\n";
+
+#[cfg(feature = "lang-python")]
+fn doc_page() -> QueryOptions {
+    QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap()
+}
+
+#[cfg(feature = "lang-python")]
+fn full_doc_page() -> QueryOptions {
+    QueryOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(100),
+        0,
+        Some(acdd_core::response::Detail::Full),
+        None,
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "lang-python")]
+fn bare_suffix_workspace() -> Workspace {
     let workspace = Workspace::new();
     workspace.write("provider.py", "def target(): return 1\n");
     workspace.write(
@@ -77,6 +101,13 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         "# Guide\nUse `target` and configure `ruff` and `AND`.\n",
     );
     workspace.build();
+    workspace
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
+    let workspace = bare_suffix_workspace();
     let baseline = doc_edges(&workspace.db());
     assert!(
         ["tool.ruff", "tool.AND"].iter().all(|name| {
@@ -102,7 +133,12 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         assert_eq!(doc_edges(&workspace.db()), doc_edges(&cold));
     }
     assert_eq!(doc_edges(&workspace.db()), baseline);
+}
 
+#[cfg(feature = "lang-python")]
+#[test]
+fn source_delta_keeps_documentary_claim_diagnostics_in_parity_with_cold_builds() {
+    let workspace = bare_suffix_workspace();
     // Documentary claims are checked against the current source snapshot, not mtimes.
     let original_doc = "# Guide\nUse `target` and configure `ruff` and `AND`.\n- INV-STABLE: Preserve [`target`](../provider.py#L1).\n[Other](other.md#other)\n";
     workspace.write("docs/guide.md", original_doc);
@@ -111,8 +147,7 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
     let linked = doc_edges(&workspace.db());
     assert!(linked.iter().any(|(_, _, kind)| kind == "cites_doc"));
     assert!(linked.iter().any(|(_, _, kind)| kind == "governs"));
-    let options =
-        QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
+    let options = doc_page();
     for (source, document, other, stale_count, dead_count, broken_count) in [
         ("# shifted\n# valid line claim\ndef target(): return 1\ndef marker(): pass\n", original_doc, "# Other\n[Guide](guide.md#guide)\n", 1, 0, 0),
         ("# shifted\n# valid line claim\ndef target(): return 1\ndef marker(): pass\n", "# Guide\nUse `target` and configure `ruff` and `AND`.\n- INV-STABLE: Preserve [`target`](../provider.py#L3).\n[Other](other.md#other)\n", "# Other\n[Guide](guide.md#guide)\n", 0, 0, 0),
@@ -157,7 +192,11 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         }
     }
     assert_eq!(doc_edges(&workspace.db()), linked);
+}
 
+#[cfg(feature = "lang-python")]
+/// Primary + linked workspaces covering explicit file claims, qualified identities, and ambiguous linked headers.
+fn identity_fixture() -> (Workspace, Workspace) {
     let identity_workspace = Workspace::new();
     let linked = Workspace::new();
     identity_workspace.write("acdd.yaml", &format!("roots: [.]\ndocs: [docs]\nlinked_workspaces:\n  - name: library\n    path: '{}'\n    roots: [src, frontend]\n    docs: [docs]\n", linked.root().display()));
@@ -176,9 +215,7 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
     linked.write("src/validate.py", "# validation module\n");
     linked.write("src/validate/__init__.py", "# validation package\n");
     linked.write("src/validate/validate.py", "# nested validation module\n");
-    let header_source =
-        "class GridViewHeader:\n    content: str = ''\ndef linked_only(): return 3\n";
-    linked.write("src/header.py", header_source);
+    linked.write("src/header.py", HEADER_SOURCE);
     linked.write(
         "frontend/header.ts",
         "export interface GridViewHeader {\n  content: string;\n}\n",
@@ -200,9 +237,7 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         "claims.py",
         "# range has no declaration\ndef alpha(): return 1\ndef beta(): return 2\n",
     );
-    let exact_doc =
-        "# Exact file\n[`shared_target`](../provider.py)\n[`shared_target`](../provider.py#L1)\n";
-    identity_workspace.write("docs/exact-file.md", exact_doc);
+    identity_workspace.write("docs/exact-file.md", EXACT_DOC);
     identity_workspace.write(
         "docs/missing-file.md",
         "# Missing file\n[`unique`](../absent.py#L1)\n",
@@ -260,6 +295,14 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         "# Separate claims\n[`alpha`](../claims.py#L1) [`beta`](../claims.py#L1)\n",
     );
     identity_workspace.build();
+    (identity_workspace, linked)
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn document_identity_resolution_prefers_explicit_files_and_never_promotes_other_paths() {
+    let options = doc_page();
+    let (identity_workspace, _linked) = identity_fixture();
     let live = reader::open(&identity_workspace.db(), identity_workspace.root()).unwrap();
     let mut regressions = Vec::new();
     let exact = reader::get_doc_paged(&live, "docs/exact-file.md", None, false, &options).unwrap();
@@ -347,6 +390,19 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
             "a missing same-token link must not erase or authorize another path; edges store one row per document-section/symbol, so line 2 is the valid canonical source line, got {mixed_lines:?}: {mixed_occurrences}"
         ));
     }
+    assert!(
+        regressions.is_empty(),
+        "Task5 incremental documentary regressions: {regressions:#?}"
+    );
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_labels() {
+    let options = doc_page();
+    let (identity_workspace, _linked) = identity_fixture();
+    let live = reader::open(&identity_workspace.db(), identity_workspace.root()).unwrap();
+    let mut regressions = Vec::new();
     let module =
         reader::get_doc_paged(&live, "docs/module-identity.md", None, false, &options).unwrap();
     if !module["referenced_symbols"]["items"]
@@ -477,13 +533,21 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
     if separate_count != 2 {
         regressions.push(format!("separate one-symbol links should be independently stale, got {separate_count}: {separate}"));
     }
+    assert!(
+        regressions.is_empty(),
+        "Task5 incremental documentary regressions: {regressions:#?}"
+    );
+}
 
-    drop(statement);
-    drop(conn);
-    drop(live);
+#[cfg(feature = "lang-python")]
+#[test]
+fn document_delta_on_identity_fixture_matches_cold_readback_and_analysis() {
+    let options = doc_page();
+    let (identity_workspace, _linked) = identity_fixture();
+    let mut regressions = Vec::new();
     identity_workspace.write(
         "docs/exact-file.md",
-        &format!("{exact_doc}\nA harmless delta keeps the same explicit source claim.\n"),
+        &format!("{EXACT_DOC}\nA harmless delta keeps the same explicit source claim.\n"),
     );
     let delta = identity_workspace.delta(&["docs/exact-file.md"]);
     let cold_path = identity_workspace.path(".acdd/cold-identities.sqlite");
@@ -587,14 +651,19 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
             "{path}"
         );
     }
-    let full_options = QueryOptions::resolve(
-        &ResponsePolicy::default(),
-        Some(100),
-        0,
-        Some(acdd_core::response::Detail::Full),
-        None,
-    )
-    .unwrap();
+    assert!(
+        regressions.is_empty(),
+        "Task5 incremental documentary regressions: {regressions:#?}"
+    );
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn document_workspace_and_path_eligibility_precede_name_tiers() {
+    let (identity_workspace, _linked) = identity_fixture();
+    let live = reader::open(&identity_workspace.db(), identity_workspace.root()).unwrap();
+    let full_options = full_doc_page();
+    let mut regressions = Vec::new();
     for (path, verified_paths, candidate_paths) in [
         ("docs/context-primary.md", vec!["primary.py"], vec![]),
         (
@@ -635,18 +704,28 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
             regressions.push(format!("document workspace/path eligibility must precede name tiers for {path}: {document}"));
         }
     }
-    drop(live);
-    drop(cold);
+    assert!(
+        regressions.is_empty(),
+        "Task5 incremental documentary regressions: {regressions:#?}"
+    );
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn linked_source_only_transitions_match_cold_and_distinguish_verified_from_ambiguous_discovery() {
+    let (identity_workspace, linked) = identity_fixture();
+    let full_options = full_doc_page();
+    let mut regressions = Vec::new();
     let unchanged_document = std::fs::read(linked.path("docs/header.md")).unwrap();
     for (source, expected_verified, expected_candidates) in [
-        (Some(header_source), 0, 2),
+        (Some(HEADER_SOURCE), 0, 2),
         (
             Some("class GridViewHeader:\n    renamed: str = ''\ndef linked_only(): return 3\n"),
             1,
             0,
         ),
         (None, 1, 0),
-        (Some(header_source), 0, 2),
+        (Some(HEADER_SOURCE), 0, 2),
     ] {
         match source {
             Some(source) => linked.write("src/header.py", source),

@@ -1,7 +1,6 @@
 use super::*;
 
-#[test]
-fn symbol_attachment_preserves_canonical_targets_and_delta() {
+fn run_symbol_attachment(renamed: bool) {
     let mut observe_specific = |observed: &operations::OperationPhase<'_>, active| {
         let conn = &observed.conn;
         let phase = observed.phase;
@@ -51,9 +50,10 @@ fn symbol_attachment_preserves_canonical_targets_and_delta() {
         }
     };
 
-    operations::for_each_fixture(
+    operations::for_fixture(
         operations::OperationKind::SymbolAttachment,
         "symbol_attachment",
+        renamed,
         |fixture, label| {
             let mut verify =
                 |phase: &str, active: bool, changed_target: operations::ChangedTarget| {
@@ -118,4 +118,14 @@ fn symbol_attachment_preserves_canonical_targets_and_delta() {
             );
         },
     );
+}
+
+#[test]
+fn symbol_attachment_preserves_canonical_targets_and_delta_default() {
+    run_symbol_attachment(false);
+}
+
+#[test]
+fn symbol_attachment_preserves_canonical_targets_and_delta_renamed() {
+    run_symbol_attachment(true);
 }

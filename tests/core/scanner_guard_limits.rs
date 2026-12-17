@@ -299,7 +299,13 @@ fn scanner_delta_policy_matrix() {
                 "roots: [repo-a/src, repo-b/src]\nlimits:\n  allow_broad_root: true\n{limits}"
             ),
         );
-        writer::build(workspace.root(), &database, Some(&adapter)).unwrap();
+        writer::build_with_cache_dir(
+            workspace.root(),
+            &database,
+            Some(&adapter),
+            &workspace.path(".acdd/extraction-cache"),
+        )
+        .unwrap();
         let conn = Connection::open(&database).unwrap();
         let previous_digest: String = conn
             .query_row(
@@ -336,7 +342,7 @@ fn scanner_delta_policy_matrix() {
             &database,
             &[PathBuf::from("repo-a/src/a.py")],
             None,
-            None,
+            Some(&workspace.path(".acdd/extraction-cache")),
         );
         if let Some(message) = expected_error {
             let error = result.unwrap_err();
@@ -549,17 +555,18 @@ fn scan_respects_modules_code_and_docs_flags() {
 
 #[test]
 fn workspace_root_markers_are_registered_manifests_that_detect_any_ecosystem_root() {
+    let workspace = Workspace::new();
+    workspace.write("repo1/.git/config", "");
+    workspace.write("repo2/.git/config", "");
     for name in acdd_core::config::constants::WORKSPACE_MANIFEST_NAMES {
         assert!(
             acdd_index::languages::dependency_registry::is_dependency_manifest_filename(name),
             "{name} must match a registered manifest parser"
         );
-        let workspace = Workspace::new();
-        workspace.write("repo1/.git/config", "");
-        workspace.write("repo2/.git/config", "");
         assert!(scanner::check_root_scope(workspace.root(), false).is_err());
         workspace.write(name, "");
         scanner::check_root_scope(workspace.root(), false).unwrap();
+        workspace.remove(name);
     }
 }
 

@@ -3,6 +3,7 @@
 mod state_integration {
     pub mod common;
     pub mod git_ops;
+    pub mod harness_meta;
     pub mod machine;
     pub mod profile;
     pub mod roadmap_query_waves;

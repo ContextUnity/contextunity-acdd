@@ -163,58 +163,70 @@ impl MockHttpProvider {
     }
 }
 
+pub fn required_string_schema(field: &str) -> SchemaDef {
+    let mut schema = SchemaDef::object();
+    schema
+        .properties
+        .insert(field.to_owned(), SchemaDef::string());
+    schema.required = vec![field.to_owned()];
+    schema
+}
+
+pub fn strict_string_schema(field: &str) -> SchemaDef {
+    let mut schema = required_string_schema(field);
+    schema.additional_properties = Some(AdditionalPropertiesDef::Boolean(false));
+    schema
+}
+
+pub fn empty_checks(names: &[&str]) -> Vec<CheckCapability> {
+    names
+        .iter()
+        .map(|&name| CheckCapability {
+            name: name.to_owned(),
+            input_schema: SchemaDef::object(),
+        })
+        .collect()
+}
+
+pub fn action_cap(
+    name: &str,
+    input_schema: SchemaDef,
+    supports_result_lookup: bool,
+) -> ActionCapability {
+    ActionCapability {
+        name: name.to_owned(),
+        input_schema,
+        mutating: true,
+        supports_result_lookup,
+    }
+}
+
+pub fn probe_tool(description: &str, input_schema: SchemaDef) -> DomainToolDef {
+    DomainToolDef {
+        name: "probe".to_owned(),
+        description: description.to_owned(),
+        input_schema,
+        read_only: true,
+    }
+}
+
 impl DomainProvider for MockHttpProvider {
     fn domain_id(&self) -> &str {
         "http"
     }
 
     fn capabilities(&self) -> DomainCapabilities {
-        let mut probe_schema = SchemaDef::object();
-        probe_schema
-            .properties
-            .insert("url".to_owned(), SchemaDef::string());
-        probe_schema.required = vec!["url".to_owned()];
-        probe_schema.additional_properties = Some(AdditionalPropertiesDef::Boolean(false));
-
-        let mut dispatch_schema = SchemaDef::object();
-        dispatch_schema
-            .properties
-            .insert("target".to_owned(), SchemaDef::string());
-        dispatch_schema.required = vec!["target".to_owned()];
-
+        let probe_schema = strict_string_schema("url");
+        let dispatch_schema = required_string_schema("target");
         DomainCapabilities {
             actions: vec![
-                ActionCapability {
-                    name: "dispatch".to_owned(),
-                    input_schema: dispatch_schema.clone(),
-                    mutating: true,
-                    supports_result_lookup: true,
-                },
-                ActionCapability {
-                    name: "blind_mutate".to_owned(),
-                    input_schema: dispatch_schema,
-                    mutating: true,
-                    supports_result_lookup: false,
-                },
+                action_cap("dispatch", dispatch_schema.clone(), true),
+                action_cap("blind_mutate", dispatch_schema, false),
             ],
-            checks: vec![
-                CheckCapability {
-                    name: "headers".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-                CheckCapability {
-                    name: "bump_gen".to_owned(),
-                    input_schema: SchemaDef::object(),
-                },
-            ],
+            checks: empty_checks(&["headers", "bump_gen"]),
             context: vec![ContextCapability::simple("endpoint_summary")],
             supports_collection_context: false,
-            tools: vec![DomainToolDef {
-                name: "probe".to_owned(),
-                description: "Probe HTTP endpoint metadata".to_owned(),
-                input_schema: probe_schema,
-                read_only: true,
-            }],
+            tools: vec![probe_tool("Probe HTTP endpoint metadata", probe_schema)],
         }
     }
 

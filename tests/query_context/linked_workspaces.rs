@@ -3,7 +3,6 @@ use acdd_index::db::reader;
 use acdd_index::scanner;
 use contextunity_acdd::mcp::server::Server;
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn page(limit: usize) -> QueryOptions {
     QueryOptions::resolve(&ResponsePolicy::default(), Some(limit), 0, None, None).unwrap()
@@ -11,12 +10,8 @@ fn page(limit: usize) -> QueryOptions {
 
 #[test]
 fn test_multi_workspace_indexing_and_resilience() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let temp_base =
-        std::env::temp_dir().join(format!("test_acdd_mw_{}_{}", std::process::id(), nonce));
+    let temp_dir = acdd_core::fs::ScopedTempDir::create("acdd-mw").unwrap();
+    let temp_base = temp_dir.path();
 
     // 1. Setup primary workspace (traverse)
     let ws_traverse = temp_base.join("traverse");
@@ -82,7 +77,8 @@ linked_workspaces:
     fs::write(ws_traverse.join("acdd.yaml"), &adapter_content).unwrap();
 
     let db_path = ws_traverse.join(".acdd/code-map.sqlite");
-    let server = Server::new(ws_traverse.clone(), db_path.clone());
+    let server = Server::new(ws_traverse.clone(), db_path.clone())
+        .with_cache_dir(ws_traverse.join(".acdd/extraction-cache"));
 
     // 5. Initial read: should index traverse + commerce + gridviewspec
     let overview_res = server
@@ -117,55 +113,36 @@ linked_workspaces:
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page_100,
     };
-    // Check symbols from all workspaces are queryable
-    let node_check = server
-        .read(|conn| {
-            // Inspect symbol from traverse
-            let tr = conn
-                .inspect_with_path_options(
-                    &ws_traverse,
+    let assert_linked_symbols = |expected_gr: bool, context: &str| {
+        let node_check = server
+            .read(|conn| {
+                let mut map = serde_json::Map::new();
+                for selector in [
                     "function:run_traverse",
-                    None,
-                    &inspect_opts,
-                )
-                .is_ok();
-            // Inspect symbol from commerce
-            let cm = conn
-                .inspect_with_path_options(
-                    &ws_traverse,
                     "function:revert_confirmed_bindings",
-                    None,
-                    &inspect_opts,
-                )
-                .is_ok();
-            // Inspect symbol from gridviewspec
-            let gr = conn
-                .inspect_with_path_options(
-                    &ws_traverse,
                     "interface:GridColumn",
-                    None,
-                    &inspect_opts,
-                )
-                .is_ok();
-            Ok(serde_json::json!({
-                "tr": tr,
-                "cm": cm,
-                "gr": gr,
-            }))
-        })
-        .expect("check symbols");
-    assert!(
-        node_check["tr"].as_bool().unwrap(),
-        "run_traverse should be found"
-    );
-    assert!(
-        node_check["cm"].as_bool().unwrap(),
-        "revert_confirmed_bindings should be found"
-    );
-    assert!(
-        node_check["gr"].as_bool().unwrap(),
-        "GridColumn should be found"
-    );
+                ] {
+                    map.insert(
+                        selector.to_owned(),
+                        conn.inspect_with_path_options(&ws_traverse, selector, None, &inspect_opts)
+                            .is_ok()
+                            .into(),
+                    );
+                }
+                Ok(serde_json::Value::Object(map))
+            })
+            .expect(context);
+        assert!(node_check["function:run_traverse"].as_bool().unwrap());
+        assert!(node_check["function:revert_confirmed_bindings"]
+            .as_bool()
+            .unwrap());
+        assert_eq!(
+            node_check["interface:GridColumn"].as_bool().unwrap(),
+            expected_gr,
+            "{context}: GridColumn"
+        );
+    };
+    assert_linked_symbols(true, "check symbols");
 
     // Check docs from both traverse and commerce are indexed
     let doc_check = server
@@ -224,58 +201,13 @@ linked_workspaces:
         "expected 4 indexed files after gridviewspec removed"
     );
 
-    let node_check2 = server
-        .read(|conn| {
-            let tr = conn
-                .inspect_with_path_options(
-                    &ws_traverse,
-                    "function:run_traverse",
-                    None,
-                    &inspect_opts,
-                )
-                .is_ok();
-            let cm = conn
-                .inspect_with_path_options(
-                    &ws_traverse,
-                    "function:revert_confirmed_bindings",
-                    None,
-                    &inspect_opts,
-                )
-                .is_ok();
-            let gr = conn
-                .inspect_with_path_options(
-                    &ws_traverse,
-                    "interface:GridColumn",
-                    None,
-                    &inspect_opts,
-                )
-                .is_ok();
-            Ok(serde_json::json!({
-                "tr": tr,
-                "cm": cm,
-                "gr": gr,
-            }))
-        })
-        .expect("check symbols after removal");
-    assert!(
-        node_check2["tr"].as_bool().unwrap(),
-        "run_traverse should still exist"
-    );
-    assert!(
-        node_check2["cm"].as_bool().unwrap(),
-        "revert_confirmed_bindings should still exist"
-    );
-    assert!(
-        !node_check2["gr"].as_bool().unwrap(),
-        "GridColumn should be removed"
-    );
-
-    fs::remove_dir_all(&temp_base).unwrap();
+    assert_linked_symbols(false, "check symbols after removal");
 }
 
 #[test]
 fn test_linked_workspace_toggle_enabled() {
-    let temp_base = std::env::temp_dir().join(format!("acdd_test_enabled_{}", std::process::id()));
+    let temp_dir = acdd_core::fs::ScopedTempDir::create("acdd-enabled").unwrap();
+    let temp_base = temp_dir.path();
     let ws_main = temp_base.join("main");
     let ws_sibling = temp_base.join("sibling");
     fs::create_dir_all(ws_main.join("src")).unwrap();
@@ -331,21 +263,12 @@ linked_workspaces:
     let adapter = scanner::load_adapter(&ws_main, None).unwrap();
     assert_eq!(adapter.linked_workspaces.len(), 1);
     assert_eq!(adapter.linked_workspaces[0].name, "sibling");
-
-    fs::remove_dir_all(&temp_base).unwrap();
 }
 
 #[test]
 fn test_linked_workspace_manifest_outside_roots_does_not_cause_admission_loop() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let temp_base = std::env::temp_dir().join(format!(
-        "test_acdd_mw_loop_{}_{}",
-        std::process::id(),
-        nonce
-    ));
+    let temp_dir = acdd_core::fs::ScopedTempDir::create("acdd-mw-loop").unwrap();
+    let temp_base = temp_dir.path();
 
     let ws_main = temp_base.join("main");
     fs::create_dir_all(ws_main.join("src")).unwrap();
@@ -377,7 +300,8 @@ linked_workspaces:
     fs::write(ws_main.join("acdd.yaml"), &adapter_content).unwrap();
 
     let db_path = ws_main.join(".acdd/code-map.sqlite");
-    let server = Server::new(ws_main.clone(), db_path);
+    let server = Server::new(ws_main.clone(), db_path)
+        .with_cache_dir(ws_main.join(".acdd/extraction-cache"));
 
     // Initial read must succeed without looping or erroring on admission
     let res = server.read(|conn| {
@@ -393,8 +317,6 @@ linked_workspaces:
         "server read must succeed without admission failure: {:?}",
         res.err()
     );
-
-    fs::remove_dir_all(&temp_base).unwrap();
 }
 
 #[test]
@@ -470,7 +392,8 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
     write_cfg(None, true);
 
     let db_path = ws_main.path(".acdd/code-map.sqlite");
-    let server = Server::new(ws_main.root().to_path_buf(), db_path);
+    let server = Server::new(ws_main.root().to_path_buf(), db_path)
+        .with_cache_dir(ws_main.path(".acdd/extraction-cache"));
 
     let page_100 = page(100);
     let collect_paths = |res: &Value| -> Vec<String> {

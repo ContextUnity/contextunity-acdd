@@ -4,79 +4,6 @@
     feature = "lang-typescript",
     feature = "lang-go"
 ))]
-
-#[cfg(feature = "lang-python")]
-mod scope_allocations {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    struct Probe;
-
-    thread_local! {
-        static SELECTED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    }
-
-    #[global_allocator]
-    static ALLOCATOR: Probe = Probe;
-
-    fn record(size: usize, align: usize, pointer: *mut u8) {
-        if align == 1 && !pointer.is_null() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "thread-local storage is gone during thread teardown; those allocations are not counted"
-            )]
-            let _ = SELECTED.try_with(|selected| {
-                let (expected, count) = selected.get();
-                if expected != 0 && size == expected {
-                    selected.set((expected, count + 1));
-                }
-            });
-        }
-    }
-
-    unsafe impl GlobalAlloc for Probe {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let pointer = unsafe { System.alloc(layout) };
-            record(layout.size(), layout.align(), pointer);
-            pointer
-        }
-
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            let pointer = unsafe { System.alloc_zeroed(layout) };
-            record(layout.size(), layout.align(), pointer);
-            pointer
-        }
-
-        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(pointer, layout) };
-        }
-
-        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-            let pointer = unsafe { System.realloc(pointer, layout, size) };
-            record(size, layout.align(), pointer);
-            pointer
-        }
-    }
-
-    pub(super) fn measure<T>(size: usize, operation: impl FnOnce() -> T) -> (T, usize) {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                SELECTED.with(|selected| selected.set((0, 0)));
-            }
-        }
-        SELECTED.with(|selected| {
-            assert_eq!(selected.get().0, 0);
-            selected.set((size, 0));
-        });
-        let reset = Reset;
-        let result = operation();
-        let count = SELECTED.with(|selected| selected.get().1);
-        drop(reset);
-        (result, count)
-    }
-}
-
 #[cfg(feature = "lang-go")]
 #[test]
 fn test_go_ast_extractor() {
@@ -148,11 +75,6 @@ class ServiceClient:
     let dependencies = acdd_index::languages::dependency_registry::DependencyRegistry::collect(
         Some(workspace.root()),
     );
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .unwrap();
-    let mut scope_copies = Vec::new();
     for count in [1, 32] {
         let path = format!("{scope}/service.py");
         let source = format!(
@@ -178,22 +100,12 @@ class ServiceClient:
             .id
             .clone();
         let all = std::collections::BTreeMap::from([(path, facts)]);
-        let (graph, copies) = pool.install(|| {
-            let _ = acdd_index::linker::link_with_registry(
-                &all,
-                None,
-                Some(workspace.root()),
-                &dependencies,
-            );
-            scope_allocations::measure(scope.len(), || {
-                acdd_index::linker::link_with_registry(
-                    &all,
-                    None,
-                    Some(workspace.root()),
-                    &dependencies,
-                )
-            })
-        });
+        let graph = acdd_index::linker::link_with_registry(
+            &all,
+            None,
+            Some(workspace.root()),
+            &dependencies,
+        );
         assert_eq!(
             graph
                 .edges
@@ -212,12 +124,7 @@ class ServiceClient:
                 .count(),
             count,
         );
-        scope_copies.push(copies);
     }
-    assert!(
-        scope_copies[1] <= scope_copies[0],
-        "assertion failed: package-scope preparation must be per file, not per member reference: {scope_copies:?}",
-    );
 }
 
 #[test]

@@ -2,15 +2,30 @@ use super::*;
 
 #[test]
 fn cli_and_mcp_test_mapping_preserve_verified_call_paths() {
-    let ws = &document_workspace();
-    let mut client = McpTestHarness::new(ws).expect("MCP initialize");
+    let mut client = document_mcp();
     let mcp_text = response_text(
         &mut client,
         "code_map_query",
         json!({"operation":"tests","selector":"main.py:target","direction":"inbound","format":"markdown"}),
     );
-    let cli_text = ws
+    let full_mcp_text = response_text(
+        &mut client,
+        "code_map_query",
+        json!({"operation":"tests","selector":"main.py:target","direction":"inbound","file_uris":true,"format":"markdown"}),
+    );
+    let mcp = client
+        .payload(
+            "code_map_query",
+            json!({"operation":"tests","selector":"main.py:target","direction":"inbound"}),
+        )
+        .expect("MCP tool should succeed");
+    let cli_text = client
+        .workspace()
         .cli_text(&["query", "tests", "main.py:target"])
+        .expect("CLI should succeed");
+    let cli = client
+        .workspace()
+        .query(&["query", "tests", "main.py:target"])
         .expect("CLI should succeed");
     for (caller, text) in [("mcp", mcp_text), ("cli", cli_text)] {
         let breadcrumb = text
@@ -32,21 +47,7 @@ fn cli_and_mcp_test_mapping_preserve_verified_call_paths() {
             "{caller} compact breadcrumb omits file:// URIs and per-hop IDs: {breadcrumb}"
         );
     }
-    let full_mcp_text = response_text(
-        &mut client,
-        "code_map_query",
-        json!({"operation":"tests","selector":"main.py:target","direction":"inbound","file_uris":true,"format":"markdown"}),
-    );
     assert!(full_mcp_text.contains("file://") && full_mcp_text.contains("#L"));
-    let cli = ws
-        .query(&["query", "tests", "main.py:target"])
-        .expect("CLI should succeed");
-    let mcp = client
-        .payload(
-            "code_map_query",
-            json!({"operation":"tests","selector":"main.py:target","direction":"inbound"}),
-        )
-        .expect("MCP tool should succeed");
     for pointer in [
         "/nodes/items/0/connection/call_path",
         "/nodes/items/0/connection/verified_call_path_nodes",
@@ -59,8 +60,7 @@ fn cli_and_mcp_test_mapping_preserve_verified_call_paths() {
 
 #[test]
 fn document_detail_preserves_full_content_and_compact_outline_across_formats() {
-    let ws = &document_workspace();
-    let mut client = McpTestHarness::new(ws).expect("MCP initialize");
+    let mut client = document_mcp();
     let document = client
         .document("README.md", json!({}))
         .expect("MCP tool should succeed");
@@ -110,8 +110,7 @@ fn document_detail_preserves_full_content_and_compact_outline_across_formats() {
 
 #[test]
 fn document_search_markdown_preserves_page_metadata_excerpts_and_section_identity() {
-    let ws = &document_workspace();
-    let mut client = McpTestHarness::new(ws).expect("MCP initialize");
+    let mut client = document_mcp();
     let markdown = response_text(
         &mut client,
         "acdd_search",
@@ -150,16 +149,15 @@ fn document_search_markdown_preserves_page_metadata_excerpts_and_section_identit
 
 #[test]
 fn document_markdown_admits_edited_sources_and_keeps_freshness_evidence() {
-    let (ws, harness) = McpTestHarness::with_files(DOCUMENT_FILES);
-    let mut client = harness.expect("MCP initialize");
+    let mut client = super::document_mcp();
     client
         .document("README.md", json!({}))
         .expect("MCP tool should succeed");
-    ws.write(
+    client.workspace().write(
         "README.md",
         "# Contract\n\nThe `target` function preserves the documented contract.\nFreshly refreshed documentation evidence.\n",
     );
-    invalidate_mcp_connection_cache(&ws.db()).unwrap();
+    invalidate_mcp_connection_cache(&client.workspace().db()).unwrap();
     let refreshed_markdown = response_text(
         &mut client,
         "get_doc",
@@ -184,8 +182,7 @@ fn document_markdown_admits_edited_sources_and_keeps_freshness_evidence() {
 
 #[test]
 fn explain_document_controls_and_direction_aliases_preserve_the_graph() {
-    let ws = &document_workspace();
-    let mut client = McpTestHarness::new(ws).expect("MCP initialize");
+    let mut client = document_mcp();
     let mut explain = |arguments: Value| {
         client
             .payload("code_map_explain", arguments)
@@ -220,7 +217,7 @@ fn get_doc_large_doc_decouples_candidates_and_read_engine_defaults() {
         ));
     }
     let long_file: String = (1..=125).map(|i| format!("line_{i}\n")).collect();
-    let (_ws, harness) = McpTestHarness::with_files(&[
+    let mut client = McpTestHarness::indexed(&[
         (
             "src/a.py",
             "def shared():\n    return 'a'\n\ndef helper():\n    return 'needle_hit'\n",
@@ -229,8 +226,8 @@ fn get_doc_large_doc_decouples_candidates_and_read_engine_defaults() {
         ("docs/archive/old.md", "archived needle_hit\n"),
         ("docs/large.md", &big_doc),
         ("src/long.txt", &long_file),
-    ]);
-    let mut client = harness.expect("MCP initialize");
+    ])
+    .expect("MCP initialize");
     client
         .payload("code_map_overview", json!({}))
         .expect("prime server reader before measuring get_doc");

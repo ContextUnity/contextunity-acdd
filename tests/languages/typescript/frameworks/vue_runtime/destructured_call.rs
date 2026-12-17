@@ -5,41 +5,40 @@ use super::super::*;
 fn vue_destructured_composable_call_uses_indexed_return_member() {
     use acdd_index::db::commitments;
 
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "app/i18n.ts",
-        "export function useI18n() { function t(key: string) { return key; } return { t }; }",
-    );
-    w.write(
-        "app/View.vue",
-        "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">import { useI18n } from './i18n'; const { t } = useI18n();</script>",
-    );
-    w.write(
-        "app/Alias.vue",
-        "<template><p>{{ translate('save') }}</p></template>\n<script setup lang=\"ts\">import { useI18n } from './i18n'; const { t: translate } = useI18n();</script>",
-    );
-    w.write(
-        "app/Unknown.vue",
-        "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">const { t } = useI18n();</script>",
-    );
-    w.write(
-        "app/Rebound.vue",
-        "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">import { useI18n } from './i18n'; let { t } = useI18n(); t = () => 'changed';</script>",
-    );
-    w.write(
-        "app/TypeOnly.vue",
-        "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">\nimport type { useI18n } from './i18n';\nconst { t } = useI18n();\n</script>",
-    );
-    w.write(
-        "app/SpecifierTypeOnly.vue",
-        "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">\nimport { type useI18n } from './i18n';\nconst { t } = useI18n();\n</script>",
-    );
-    w.write(
-        "other/i18n.ts",
-        "export function useI18n() { function t(key: string) { return key; } return { t }; }",
-    );
-    w.build();
-    let conn = w.open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "app/i18n.ts",
+            "export function useI18n() { function t(key: string) { return key; } return { t }; }",
+        ),
+        (
+            "app/View.vue",
+            "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">import { useI18n } from './i18n'; const { t } = useI18n();</script>",
+        ),
+        (
+            "app/Alias.vue",
+            "<template><p>{{ translate('save') }}</p></template>\n<script setup lang=\"ts\">import { useI18n } from './i18n'; const { t: translate } = useI18n();</script>",
+        ),
+        (
+            "app/Unknown.vue",
+            "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">const { t } = useI18n();</script>",
+        ),
+        (
+            "app/Rebound.vue",
+            "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">import { useI18n } from './i18n'; let { t } = useI18n(); t = () => 'changed';</script>",
+        ),
+        (
+            "app/TypeOnly.vue",
+            "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">\nimport type { useI18n } from './i18n';\nconst { t } = useI18n();\n</script>",
+        ),
+        (
+            "app/SpecifierTypeOnly.vue",
+            "<template><p>{{ t('save') }}</p></template>\n<script setup lang=\"ts\">\nimport { type useI18n } from './i18n';\nconst { t } = useI18n();\n</script>",
+        ),
+        (
+            "other/i18n.ts",
+            "export function useI18n() { function t(key: string) { return key; } return { t }; }",
+        ),
+    ]);
     commitments::verify(&conn).unwrap();
     for (path, expression) in [("app/View.vue", "t"), ("app/Alias.vue", "translate")] {
         let status: String = query_scalar(
@@ -77,8 +76,14 @@ fn vue_destructured_composable_call_uses_indexed_return_member() {
         );
         assert_eq!(edge_count, 0, "{path} negative call edge count to t");
     }
+}
 
-    drop(conn);
+#[cfg(feature = "lang-vue")]
+#[test]
+fn vue_nuxt_ui_store_composable_and_result_guard_deltas() {
+    use acdd_index::db::commitments;
+
+    let w = crate::languages::PersistedWorkspaceHarness::new();
     // Observed Library UI-store body, retained verbatim; existing controls above
     // continue to prove local imported composables and their negative cases.
     let provider = r####"/**
@@ -303,27 +308,30 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
     let cold_references = crate::languages::support::ColdFilesystemReferenceCache::default();
     w.write("stores/ui.ts", provider);
     w.delta(&["stores/ui.ts"]);
-    let parity = cold_references.observe(&w, w.open(), crate::languages::support::relation_rows);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let parity = crate::languages::harness::assert_cold_observations(cold_references.observe(
+        &w,
+        w.open(),
+        crate::languages::support::relation_rows,
+    ));
     observe(&parity.incremental_connection, true, true);
     w.write(
         "nuxt.config.ts",
         "export default defineNuxtConfig({components:false, modules:[]});\n",
     );
     w.delta(&["nuxt.config.ts"]);
-    let parity = cold_references.observe(&w, w.open(), crate::languages::support::relation_rows);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let parity = crate::languages::harness::assert_cold_observations(cold_references.observe(
+        &w,
+        w.open(),
+        crate::languages::support::relation_rows,
+    ));
     observe(&parity.incremental_connection, true, false);
     w.write("nuxt.config.ts", active_config);
     w.delta(&["nuxt.config.ts"]);
-    let parity = cold_references.observe(&w, w.open(), crate::languages::support::relation_rows);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let parity = crate::languages::harness::assert_cold_observations(cold_references.observe(
+        &w,
+        w.open(),
+        crate::languages::support::relation_rows,
+    ));
     observe(&parity.incremental_connection, true, true);
     // Observed Library health.ts:327-332 and messages.ts:67-76 initialization.
     // Reuse the configured provider and exact target/uncertainty observations.

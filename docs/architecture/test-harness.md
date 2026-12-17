@@ -26,7 +26,7 @@ Placement rules live in `tests/AGENTS.md`. This page states only durable boundar
 > - INV-TEST-HARNESS-BOUNDARY: Keep shared Git, SQLite, workspace, transport, and default evidence construction in harness or `tests/common` code (`>= 2` callers) while the `#[test]` states preconditions, triggers, and assertions. [`execute_on`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-TEST-IN-MEMORY-FIRST: Drive pure DAG scheduling, dependency readiness, gate transitions, AST extraction, and blackboard routing in-memory (`RunHarness::in_memory()`, `ExtractorHarness`) without tempdirs, Git worktrees, or child processes unless physical isolation is under test. [`execute_snapshot_readonly`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-TEST-BINARY-BUDGET: Register test suites inside the canonical domain binaries (`tests/{acdd,core,languages,linker,mcp,query_context,commitment_integrity}.rs`) or `crates/acdd-state/tests/state_integration.rs` without adding new top-level `tests/<name>.rs` binaries. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
-> - INV-TEST-ZERO-LEAK-TEARDOWN: Clean up temporary test workspaces and `.acdd/cold-*` artifacts (`!tmp_path.exists()` in parallel unit/integration tests and `BEFORE == AFTER` for `/tmp/contextunity-test-*` at run level; [`count_contextunity_temp_dirs`](../../crates/acdd-state/src/harness.rs) is a global `/tmp` count), and never store `Workspace` or `TempDir` in `OnceLock`/`LazyLock` statics.
+> - INV-TEST-ZERO-LEAK-TEARDOWN: Clean up temporary test workspaces and `.acdd/cold-*` artifacts (`!tmp_path.exists()` in parallel unit/integration tests and `BEFORE == AFTER` for `/tmp/contextunity-test-*` at run level), and never store `Workspace` or `TempDir` in `OnceLock`/`LazyLock` statics. [`ScopedTempDir`](../../crates/acdd-core/src/fs/mod.rs)
 > - INV-TEST-PROFILE-DRIVEN-LIFECYCLE: Drive task lifecycle tests dynamically from the active `ResolvedWorkflow` rather than hardcoding private gate lists, and enforce `TASK_REVIEW_NOT_INDEPENDENT` across independent review gates. [`validate_tasks_against_profile`](../../crates/acdd-state/src/validate.rs)
 
 ## Layers
@@ -90,9 +90,9 @@ Placement rules live in `tests/AGENTS.md`. This page states only durable boundar
     (`SeedGitTemplate`, `FixtureSnapshot`, `McpTestHarness`), tautological
     struct/enum echoes, or brittle `Cargo.toml`/CI YAML substring assertions.
 12. **Split by domain cohesion, not arbitrary line counts.** Decompose multi-subsystem
-    monoliths (>1,500–2,000 lines mixing unrelated contracts) into focused domain submodules
+    monoliths (>= 1,500 lines mixing unrelated contracts) into focused domain submodules
     such as `tests/acdd/{lifecycle_and_state,profiles_and_inheritance,runner_and_waves,fixtures_matrix}.rs`, `tests/acdd/{swarm,verification_and_git}/`, `tests/core/arch_lint/`, `tests/commitment_integrity/state_boundaries/`, `tests/linker/method_semantics/`, `tests/mcp/{installer,test_read,tool_evolution/mcp_boundaries/sql_and_analyze}/`, and `tests/query_context/{diagnostics_and_source,live_edit_pulse,ranking_and_coverage}/`. Never
-    mechanically split a single cohesive domain file (e.g., 800–1,600 lines testing
+    mechanically split a single cohesive domain file (e.g., 800–1,499 lines testing
     one tool or language surface) or hide test assertions in harness helpers just to
     hit an arbitrary 500/800-line ceiling.
 

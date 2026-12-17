@@ -4,7 +4,7 @@ use super::*;
 fn target_context_resolves_only_routes_in_declared_workspace_scope() {
     // Real test-client shape: identical paths in independent applications are
     // ambiguous until explicit owner policy asserts the intended application.
-    let scoped = FrameworkHarness::persisted(&[]);
+    let scoped = crate::languages::PersistedWorkspaceHarness::new();
     scoped.write(
         "acdd.yaml",
         &format!(

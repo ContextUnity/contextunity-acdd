@@ -37,6 +37,27 @@ fn spawn_serve_client(installer: &InstallerHarness, executable: &Path) -> StdioC
 #[cfg(target_os = "linux")]
 #[test]
 fn update_reexecutes_default_configured_server_without_signaling_other_commands() {
+    run_update_reexecutes_configured_server(false, false, "foreign-binary");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn update_reexecutes_explicit_serve_command_without_signaling_other_commands() {
+    run_update_reexecutes_configured_server(true, false, "foreign-binary");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn update_reexecutes_retained_image_without_signaling_deleted_sibling() {
+    run_update_reexecutes_configured_server(false, true, "acdd (deleted)");
+}
+
+#[cfg(target_os = "linux")]
+fn run_update_reexecutes_configured_server(
+    explicit: bool,
+    retained_image: bool,
+    foreign_name: &str,
+) {
     let installer = InstallerHarness::new(ReleaseIntegrity::Verified);
     let installed = installer.run(None);
     assert!(
@@ -79,159 +100,153 @@ fn update_reexecutes_default_configured_server_without_signaling_other_commands(
         "this seam proves the supported no-subcommand MCP invocation"
     );
     let binary = PathBuf::from(entry["command"].as_str().unwrap());
-    for (explicit, retained_image, foreign_name) in [
-        (false, false, "foreign-binary"),
-        (true, false, "foreign-binary"),
-        (false, true, "acdd (deleted)"),
-    ] {
-        let retained = installer.workspace.path("retained-installed-image");
-        let original_inode = fs::metadata(&binary).unwrap().ino();
-        if retained_image {
-            fs::hard_link(&binary, &retained).unwrap();
-            assert_eq!(fs::metadata(&binary).unwrap().nlink(), 2);
-        }
-        let mut default_command = Command::new(&binary);
-        if explicit {
-            default_command
-                .arg("--root")
-                .arg(&installer.project)
-                .arg("serve");
-        }
+    let retained = installer.workspace.path("retained-installed-image");
+    let original_inode = fs::metadata(&binary).unwrap().ino();
+    if retained_image {
+        fs::hard_link(&binary, &retained).unwrap();
+        assert_eq!(fs::metadata(&binary).unwrap().nlink(), 2);
+    }
+    let mut default_command = Command::new(&binary);
+    if explicit {
         default_command
-            .args(&args)
+            .arg("--root")
+            .arg(&installer.project)
+            .arg("serve");
+    }
+    default_command
+        .args(&args)
+        .current_dir(&installer.project)
+        .env_clear()
+        .env("HOME", &installer.home);
+    let mut default_server = StdioClient::with_command(&mut default_command).unwrap();
+    let (_, initialized) = default_server.request("tools/list", json!({})).unwrap();
+    assert!(initialized.get("result").is_some());
+    let server_pid = default_server.child().id();
+    let old_inode = fs::metadata(&binary).unwrap().ino();
+
+    fs::write(
+        installer.project.join("serve"),
+        "bounded reader payload ".repeat(1800),
+    )
+    .unwrap();
+    let (mut command_output, child_output) = UnixStream::pair().unwrap();
+    command_output
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let capacity: libc::c_int = 4096;
+    // SAFETY: child_output is a live socket; capacity is a valid integer socket option.
+    let configured = unsafe {
+        libc::setsockopt(
+            child_output.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&capacity as *const libc::c_int).cast(),
+            libc::socklen_t::try_from(std::mem::size_of_val(&capacity)).unwrap(),
+        )
+    };
+    assert_eq!(configured, 0, "configure bounded CLI stdout socket");
+    let child_output: OwnedFd = child_output.into();
+    let mut nonserver = CommandCleanup(
+        Command::new(&binary)
+            .args([
+                "--format", "json", "read", "serve", "--mode", "raw", "--detail", "full",
+            ])
             .current_dir(&installer.project)
             .env_clear()
-            .env("HOME", &installer.home);
-        let mut default_server = StdioClient::with_command(&mut default_command).unwrap();
-        let (_, initialized) = default_server.request("tools/list", json!({})).unwrap();
-        assert!(initialized.get("result").is_some());
-        let server_pid = default_server.child().id();
-        let old_inode = fs::metadata(&binary).unwrap().ino();
+            .env("HOME", &installer.home)
+            .stdout(Stdio::from(child_output))
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut first_byte = [0];
+    command_output.read_exact(&mut first_byte).unwrap();
+    assert_eq!(
+        first_byte,
+        [b'{'],
+        "real read command started serializing its result"
+    );
+    assert!(
+        nonserver.0.try_wait().unwrap().is_none(),
+        "read command must remain blocked on stdout"
+    );
 
-        fs::write(
-            installer.project.join("serve"),
-            "bounded reader payload ".repeat(1800),
-        )
-        .unwrap();
-        let (mut command_output, child_output) = UnixStream::pair().unwrap();
-        command_output
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let capacity: libc::c_int = 4096;
-        // SAFETY: child_output is a live socket; capacity is a valid integer socket option.
-        let configured = unsafe {
-            libc::setsockopt(
-                child_output.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_SNDBUF,
-                (&capacity as *const libc::c_int).cast(),
-                libc::socklen_t::try_from(std::mem::size_of_val(&capacity)).unwrap(),
-            )
-        };
-        assert_eq!(configured, 0, "configure bounded CLI stdout socket");
-        let child_output: OwnedFd = child_output.into();
-        let mut nonserver = CommandCleanup(
-            Command::new(&binary)
-                .args([
-                    "--format", "json", "read", "serve", "--mode", "raw", "--detail", "full",
-                ])
-                .current_dir(&installer.project)
-                .env_clear()
-                .env("HOME", &installer.home)
-                .stdout(Stdio::from(child_output))
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let mut first_byte = [0];
-        command_output.read_exact(&mut first_byte).unwrap();
-        assert_eq!(
-            first_byte,
-            [b'{'],
-            "real read command started serializing its result"
-        );
-        assert!(
-            nonserver.0.try_wait().unwrap().is_none(),
-            "read command must remain blocked on stdout"
-        );
+    let foreign_binary = if retained_image {
+        binary.with_file_name(foreign_name)
+    } else {
+        installer.workspace.path(foreign_name)
+    };
+    fs::copy(&binary, &foreign_binary).unwrap();
+    assert_ne!(fs::metadata(&foreign_binary).unwrap().ino(), old_inode);
+    let mut foreign_server = spawn_serve_client(&installer, &foreign_binary);
+    let excluded_pids = [nonserver.0.id(), foreign_server.child().id()];
+    for pid in excluded_pids {
+        stop_and_wait_proc(pid);
+    }
 
-        let foreign_binary = if retained_image {
-            binary.with_file_name(foreign_name)
-        } else {
-            installer.workspace.path(foreign_name)
-        };
-        fs::copy(&binary, &foreign_binary).unwrap();
-        assert_ne!(fs::metadata(&foreign_binary).unwrap().ino(), old_inode);
-        let mut foreign_server = spawn_serve_client(&installer, &foreign_binary);
-        let excluded_pids = [nonserver.0.id(), foreign_server.child().id()];
-        for pid in excluded_pids {
-            stop_and_wait_proc(pid);
-        }
+    let updated = installer.run(None);
+    assert!(updated.status.success(), "update failed: {updated:?}");
+    let replacement_inode = fs::metadata(&binary).unwrap().ino();
+    if retained_image {
+        assert_eq!(fs::metadata(&retained).unwrap().ino(), original_inode);
+        assert_eq!(fs::metadata(&retained).unwrap().nlink(), 1);
+    }
+    assert_ne!(
+        replacement_inode, old_inode,
+        "installer must replace the running executable atomically"
+    );
+    let running_executable = PathBuf::from(format!("/proc/{server_pid}/exe"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::metadata(&running_executable).unwrap().ino() != replacement_inode
+        && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fs::metadata(&running_executable).unwrap().ino(),
+        replacement_inode,
+        "assertion failed: default configured MCP server did not exec the installed replacement"
+    );
+    let (_, listed) = default_server.request("tools/list", json!({})).unwrap();
+    assert!(
+        listed.get("result").is_some(),
+        "default MCP stream did not survive update: {listed}"
+    );
+    assert_eq!(default_server.child().id(), server_pid);
 
-        let updated = installer.run(None);
-        assert!(updated.status.success(), "update failed: {updated:?}");
-        let replacement_inode = fs::metadata(&binary).unwrap().ino();
-        if retained_image {
-            assert_eq!(fs::metadata(&retained).unwrap().ino(), original_inode);
-            assert_eq!(fs::metadata(&retained).unwrap().nlink(), 1);
-        }
-        assert_ne!(
-            replacement_inode, old_inode,
-            "installer must replace the running executable atomically"
+    for pid in excluded_pids {
+        assert_no_pending_sighup_and_resume(
+            pid,
+            &format!("assertion failed: reload signaled excluded child {pid}"),
         );
-        let running_executable = PathBuf::from(format!("/proc/{server_pid}/exe"));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while fs::metadata(&running_executable).unwrap().ino() != replacement_inode
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(
-            fs::metadata(&running_executable).unwrap().ino(),
-            replacement_inode,
-            "assertion failed: default configured MCP server did not exec the installed replacement"
-        );
-        let (_, listed) = default_server.request("tools/list", json!({})).unwrap();
-        assert!(
-            listed.get("result").is_some(),
-            "default MCP stream did not survive update: {listed}"
-        );
-        assert_eq!(default_server.child().id(), server_pid);
-
-        for pid in excluded_pids {
-            assert_no_pending_sighup_and_resume(
-                pid,
-                &format!("assertion failed: reload signaled excluded child {pid}"),
-            );
-        }
-        wait_nonserver_command_exit(&mut nonserver, command_output);
-        let (_, foreign_list) = foreign_server.request("tools/list", json!({})).unwrap();
-        assert!(
-            foreign_list.get("result").is_some(),
-            "foreign MCP session was disturbed"
-        );
-        assert_eq!(
-            fs::read(installer.project.join("acdd.yaml")).unwrap(),
-            config_before
-        );
-        assert_eq!(
-            fs::read(installer.home.join(".agents/skills/acdd/SKILL.md")).unwrap(),
-            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/acdd/SKILL.md")).unwrap()
-        );
-        assert_eq!(
-            fs::read_to_string(installer.home.join(".agents/skills/user-skill/SKILL.md")).unwrap(),
-            "old skill content"
-        );
-        assert_eq!(
-            fs::read_link(format!("/proc/{}/exe", foreign_server.child().id())).unwrap(),
-            foreign_binary
-        );
-        drop(default_server);
-        drop(foreign_server);
-        fs::remove_file(&foreign_binary).unwrap();
-        if retained_image {
-            fs::remove_file(&retained).unwrap();
-        }
+    }
+    wait_nonserver_command_exit(&mut nonserver, command_output);
+    let (_, foreign_list) = foreign_server.request("tools/list", json!({})).unwrap();
+    assert!(
+        foreign_list.get("result").is_some(),
+        "foreign MCP session was disturbed"
+    );
+    assert_eq!(
+        fs::read(installer.project.join("acdd.yaml")).unwrap(),
+        config_before
+    );
+    assert_eq!(
+        fs::read(installer.home.join(".agents/skills/acdd/SKILL.md")).unwrap(),
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/acdd/SKILL.md")).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(installer.home.join(".agents/skills/user-skill/SKILL.md")).unwrap(),
+        "old skill content"
+    );
+    assert_eq!(
+        fs::read_link(format!("/proc/{}/exe", foreign_server.child().id())).unwrap(),
+        foreign_binary
+    );
+    drop(default_server);
+    drop(foreign_server);
+    fs::remove_file(&foreign_binary).unwrap();
+    if retained_image {
+        fs::remove_file(&retained).unwrap();
     }
 }
 

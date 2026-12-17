@@ -1,4 +1,3 @@
-use acdd_index::ast;
 use acdd_index::models::{types::Coverage, Facts, Graph, Node};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -32,38 +31,50 @@ pub(crate) struct PersistedWorkspaceHarness {
 }
 
 impl PersistedWorkspaceHarness {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             workspace: crate::common::Workspace::new(),
             cold_cache: Default::default(),
         }
     }
 
-    pub(super) fn read(&self, path: impl AsRef<std::path::Path>) -> Vec<u8> {
+    pub(crate) fn read(&self, path: impl AsRef<std::path::Path>) -> Vec<u8> {
         std::fs::read(self.workspace.path(path)).unwrap()
     }
 
-    pub(super) fn build_and_open(&self) -> Connection {
-        self.workspace.build();
+    pub(crate) fn build(&self) -> serde_json::Value {
+        crate::languages::support::with_build_permit(|| self.workspace.build())
+    }
+
+    pub(crate) fn build_to(&self, database: impl AsRef<std::path::Path>) -> serde_json::Value {
+        crate::languages::support::with_build_permit(|| self.workspace.build_to(database))
+    }
+
+    pub(crate) fn delta<P: AsRef<std::path::Path>>(&self, modified: &[P]) -> serde_json::Value {
+        crate::languages::support::with_build_permit(|| self.workspace.delta(modified))
+    }
+
+    pub(crate) fn build_and_open(&self) -> Connection {
+        self.build();
         self.workspace.open()
     }
 
-    pub(super) fn open_at(&self, database: impl AsRef<std::path::Path>) -> Connection {
+    pub(crate) fn open_at(&self, database: impl AsRef<std::path::Path>) -> Connection {
         let conn = acdd_index::db::reader::open(database.as_ref(), self.workspace.root())
             .unwrap_or_else(|error| panic!("could not open test workspace index: {error:#}"));
         crate::common::sqlite::end_read_snapshot(&conn);
         conn
     }
 
-    pub(super) fn remove(&self, path: impl AsRef<std::path::Path>) {
+    pub(crate) fn remove(&self, path: impl AsRef<std::path::Path>) {
         self.workspace.remove(path);
     }
 
-    pub(super) fn delta_cold(
+    pub(crate) fn delta_cold(
         &self,
         path: &str,
     ) -> crate::languages::support::ColdObservations<crate::languages::support::DeltaRows> {
-        self.workspace.delta(&[path]);
+        self.delta(&[path]);
         self.cold_observations(crate::languages::support::delta_rows)
     }
 
@@ -156,6 +167,21 @@ pub(super) fn cold_relations(
     workspace: &PersistedWorkspaceHarness,
 ) -> super::support::ColdObservations<super::support::RelationRows> {
     workspace.cold_observations(super::support::relation_rows)
+}
+
+pub(super) fn assert_cold_observations<T: std::fmt::Debug + PartialEq>(
+    parity: super::support::ColdObservations<T>,
+) -> super::support::ColdObservations<T> {
+    assert_eq!(parity.incremental_verification, Ok(()));
+    assert_eq!(parity.cold_verification, Ok(()));
+    assert_eq!(parity.incremental, parity.cold);
+    parity
+}
+
+pub(super) fn assert_cold_relations(
+    workspace: &PersistedWorkspaceHarness,
+) -> super::support::ColdObservations<super::support::RelationRows> {
+    assert_cold_observations(cold_relations(workspace))
 }
 
 pub(super) fn query_strings(
@@ -297,7 +323,12 @@ impl<'a> ExtractorHarness<'a> {
     }
 
     pub(super) fn try_extract(&self, source: &str) -> anyhow::Result<Facts> {
-        ast::extract(self.path, self.language, source)
+        crate::common::extract_with_registry(
+            self.path,
+            self.language,
+            source,
+            crate::common::bundled_dependency_registry(),
+        )
     }
 
     pub(super) fn link_graph(facts: &BTreeMap<String, Facts>) -> Graph {
@@ -325,15 +356,21 @@ impl<'a> ExtractorHarness<'a> {
         sources: &[(&str, &str)],
         root: Option<&std::path::Path>,
     ) -> LinkedCatalog {
+        let owned_registry = root.map(|dir| {
+            acdd_index::languages::dependency_registry::DependencyRegistry::collect(Some(dir))
+        });
+        let registry = owned_registry
+            .as_ref()
+            .unwrap_or_else(|| crate::common::bundled_dependency_registry());
         let facts = sources
             .iter()
             .map(|(path, source)| {
-                let parsed = ast::extract(path, language, source)
+                let parsed = crate::common::extract_with_registry(path, language, source, registry)
                     .unwrap_or_else(|error| panic!("{path} ({language}): {error}"));
                 ((*path).to_owned(), parsed)
             })
             .collect::<BTreeMap<_, _>>();
-        let graph = crate::common::link_facts_with_root(&facts, None, root);
+        let graph = acdd_index::linker::link_with_registry(&facts, None, root, registry);
         LinkedCatalog { facts, graph }
     }
 }

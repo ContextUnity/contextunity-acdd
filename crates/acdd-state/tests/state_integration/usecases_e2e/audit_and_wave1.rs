@@ -1,8 +1,16 @@
 use super::*;
+use acdd_state::usecases::StateEngineConfig;
 
-#[test]
-fn seam_git_e2e_audit_report_and_wave1_hardening() {
-    // 7. Audit pipeline (`recon -> analyze -> triage`): predecessor_proofs propagation, `save.report` (.md/.json), and `--in-place`.
+/// Shared audit/git repo: `audit` workflow, a plan spec bound to the JSON-report workflow, and a code+docs+http provider.
+struct Audit {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    cfg: StateEngineConfig,
+    eng: StateEngine,
+    audit_profile: String,
+}
+
+fn audit_fixture() -> Audit {
     let audit_tmp = make_temp_dir("audit-report-e2e");
     let audit_root = audit_tmp.path();
     let _ = init_git_repo(audit_root, "main");
@@ -131,7 +139,40 @@ gates:
         )
         .unwrap(),
     );
-    let audit_eng = StateEngine::open(audit_cfg.clone(), audit_prov).unwrap();
+    let eng = StateEngine::open(audit_cfg.clone(), audit_prov).unwrap();
+    Audit {
+        root: audit_root.to_path_buf(),
+        _tmp: audit_tmp,
+        cfg: audit_cfg,
+        eng,
+        audit_profile: audit_p,
+    }
+}
+
+/// Claim `node` as `worker` without a fingerprint and pass it with `evidence`.
+fn claim_and_pass(
+    eng: &StateEngine,
+    rid: &str,
+    node: &str,
+    worker: &str,
+    evidence: serde_json::Value,
+) -> acdd_state::usecases::dto::SubmitResp {
+    let claim = claim_node(eng, rid, node, worker, None, false, false, None).unwrap();
+    let mut sub = pass_req(rid, node, worker, Some(claim.claim_revision), false);
+    sub.custom_evidence = Some(evidence);
+    submit_req(eng, sub).unwrap()
+}
+
+#[test]
+fn seam_git_e2e_audit_markdown_report_and_predecessor_proofs() {
+    // 7. Audit pipeline (`recon -> analyze -> triage`): predecessor_proofs propagation and `save.report` (.md).
+    let Audit {
+        _tmp,
+        root: audit_root,
+        eng: audit_eng,
+        audit_profile: audit_p,
+        ..
+    } = audit_fixture();
 
     // 7a. Example `audit` workflow goal run writes Markdown report `.acdd/reports/{run_name}.md` and propagates `predecessor_proofs`.
     let a_start = start_run(
@@ -260,6 +301,16 @@ gates:
             && md_report.contains("Confirmed F-01")
             && md_report.contains("### `recon`")
     );
+}
+
+#[test]
+fn seam_git_e2e_in_place_neutralizes_save_commit_and_writes_json_report() {
+    let Audit {
+        _tmp,
+        root: audit_root,
+        eng: audit_eng,
+        ..
+    } = audit_fixture();
 
     // 7b. `--in-place` neutralizes `save: commit` -> `none` and materializes `.json` `save.report`.
     let p_start = start_run(
@@ -289,70 +340,27 @@ gates:
     );
 
     let p_rid = p_start.run.run_id.as_str();
-    let pr_c = claim_node(
+    claim_and_pass(
         &audit_eng,
         p_rid,
         "recon",
         "auditor-1",
-        None,
-        false,
-        false,
-        None,
-    )
-    .unwrap();
-    let mut pr_s = pass_req(
-        p_rid,
-        "recon",
-        "auditor-1",
-        Some(pr_c.claim_revision),
-        false,
-    );
-    pr_s.custom_evidence = Some(
         json!({ "scope_summary": "plan scope", "entrypoints": [], "sensitive_sinks": [], "invariants_in_play": [] }),
     );
-    submit_req(&audit_eng, pr_s).unwrap();
-    let pa_c = claim_node(
+    claim_and_pass(
         &audit_eng,
         p_rid,
         "analyze",
         "auditor-1",
-        None,
-        false,
-        false,
-        None,
-    )
-    .unwrap();
-    let mut pa_s = pass_req(
-        p_rid,
-        "analyze",
-        "auditor-1",
-        Some(pa_c.claim_revision),
-        false,
+        json!({ "summary": "clean", "candidates": [] }),
     );
-    pa_s.custom_evidence = Some(json!({ "summary": "clean", "candidates": [] }));
-    submit_req(&audit_eng, pa_s).unwrap();
-    let pt_c = claim_node(
+    let pt_resp = claim_and_pass(
         &audit_eng,
         p_rid,
         "triage",
         "reviewer-9",
-        None,
-        false,
-        false,
-        None,
-    )
-    .unwrap();
-    let mut pt_s = pass_req(
-        p_rid,
-        "triage",
-        "reviewer-9",
-        Some(pt_c.claim_revision),
-        false,
-    );
-    pt_s.custom_evidence = Some(
         json!({ "verdict": "pass", "summary": "No issues", "confirmed_findings": [], "dismissed_count": 0 }),
     );
-    let pt_resp = submit_req(&audit_eng, pt_s).unwrap();
     assert!(pt_resp.committed_oid.is_none());
     assert_eq!(
         pt_resp.report_path.as_deref(),
@@ -364,14 +372,20 @@ gates:
     .unwrap();
     assert_eq!(json_report["spec_id"], "PLAN-001");
     assert_eq!(json_report["proof"]["verdict"], "pass");
+}
 
+#[test]
+fn seam_wave1_in_place_flag_conflict_and_yaml_in_place_survives_rebind() {
     // 8. Wave 1 hardening contracts on the shared audit/git repo:
     //    (a) Conflicting `--in-place` + `--worktree` rejected;
     //    (b) YAML `git.isolation: in_place` neutralizes `save: commit` -> `none` & `sync --rebind-profile` preserves it;
-    //    (c) `clear` without `--force` refuses dirty managed worktree BEFORE pruning active run;
-    //    (d) `claim` atomicity (budget failure rolls back managed task worktree), `--force` re-claim updates parent_task,
-    //        and `call_plugin_tool` resolves node/task worktree;
-    //    (e) `index_generation` change invalidates cached verify trace.
+    let Audit {
+        _tmp,
+        root: audit_root,
+        cfg: audit_cfg,
+        eng: audit_eng,
+        ..
+    } = audit_fixture();
     assert_eq!(
         start_run(
             &audit_eng,
@@ -388,7 +402,7 @@ gates:
     );
 
     let yaml_ip = write_profile(
-        audit_root,
+        &audit_root,
         "yaml_ip.yaml",
         "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: managed }\nsave: commit\ngates:\n  - id: g1\n    proof: none\n    save: commit\n",
     );
@@ -441,24 +455,42 @@ gates:
         acdd_state::types::SaveAction::None
     );
     clear_run(&audit_eng, yip_s.run.run_id.as_str());
+}
 
-    // (c)-(d) Managed worktree: dirty non-force clear preserves run, rejected claim leaks no worktree,
-    // `--force` re-claim updates parent_task.worktree/branch, and plugin tool receives task worktree.
-    let w1_p = write_profile(
-        audit_root,
-        "w1_mgr.yaml",
-        "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          checks: [{ check: http.headers }]\n          save: none\n",
-    );
-    fs::create_dir_all(audit_root.join("docs/milestones")).unwrap();
+/// Seed the `AC-W1` spec on the audit repo and open an engine with its own mock provider.
+fn w1_engine(
+    audit: &Audit,
+) -> (
+    Arc<MockHttpProvider>,
+    StateEngine,
+    Arc<acdd_core::ports::CompositeDomainProvider>,
+) {
+    fs::create_dir_all(audit.root.join("docs/milestones")).unwrap();
     fs::write(
-        audit_root.join("docs/milestones/AC-W1.md"),
+        audit.root.join("docs/milestones/AC-W1.md"),
         "---\nid: AC-W1\ntitle: Wave1 Hardening\nstatus: planned\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [src/lib.rs]\n```\n",
     )
     .unwrap();
-    git_ok(audit_root, &["add", "."]);
-    git_ok(audit_root, &["commit", "-m", "seed w1 hardening"]);
-    let (w1_mock, w1_prov) = build_provider_with_mock(&audit_cfg.modules);
-    let w1_eng = StateEngine::open(audit_cfg.clone(), w1_prov.clone()).unwrap();
+    git_ok(&audit.root, &["add", "."]);
+    git_ok(&audit.root, &["commit", "-m", "seed w1 hardening"]);
+    let (mock, prov) = build_provider_with_mock(&audit.cfg.modules);
+    let eng = StateEngine::open(audit.cfg.clone(), prov.clone()).unwrap();
+    (mock, eng, prov)
+}
+
+#[test]
+fn seam_wave1_managed_claim_rollback_plugin_worktree_clear_and_force_reclaim() {
+    // (c)-(e) Managed worktree: dirty non-force clear preserves run, rejected claim leaks no worktree,
+    // `--force` re-claim updates parent_task.worktree/branch, plugin tool receives task worktree,
+    // and `index_generation` change invalidates the cached verify trace.
+    let audit = audit_fixture();
+    let (audit_root, audit_cfg) = (audit.root.clone(), audit.cfg.clone());
+    let w1_p = write_profile(
+        &audit_root,
+        "w1_mgr.yaml",
+        "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          checks: [{ check: http.headers }]\n          save: none\n",
+    );
+    let (w1_mock, w1_eng, w1_prov) = w1_engine(&audit);
     let w1_s = start_run(
         &w1_eng,
         StartReq {
@@ -583,7 +615,7 @@ gates:
     // `--force` re-claim with alternate worktree updates `parent_task.worktree` and `parent_task.branch`.
     let alt_wt = audit_root.join("alt-task-wt");
     git_ok(
-        audit_root,
+        &audit_root,
         &[
             "worktree",
             "add",
@@ -624,21 +656,26 @@ gates:
     // Explicit `--force` clear cleans managed worktrees and prunes cleanly.
     clear_run(&w1_eng, w1_rid);
     git_ok(
-        audit_root,
+        &audit_root,
         &["worktree", "remove", "--force", alt_wt.to_str().unwrap()],
     );
-    git_ok(audit_root, &["branch", "-D", "feat/alt-t1"]);
+    git_ok(&audit_root, &["branch", "-D", "feat/alt-t1"]);
     #[expect(clippy::let_underscore_must_use, reason = "worktree already removed")]
     let _ = acdd_state::git_ops::worktree::remove_worktree_and_branch(
-        audit_root,
+        &audit_root,
         Some(&task_wt_path),
         Some("task/w1-mgr-t1"),
         true,
     );
+}
 
+#[test]
+fn seam_wave1_multi_check_verify_submit_preserves_post_mutation_index_generation() {
     // Multi-check verify -> submit preserves post-mutation `index_generation` from later checks.
+    let audit = audit_fixture();
+    let (w1_mock, w1_eng, _) = w1_engine(&audit);
     let mc_p = write_profile(
-        audit_root,
+        &audit.root,
         "mc_gen.yaml",
         "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          checks: [{ check: http.headers }, { check: http.bump_gen }]\n          save: none\n",
     );

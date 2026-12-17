@@ -13,7 +13,8 @@ fn response_only_default_config_is_outside_source_inventory() {
     workspace.write("settings.yaml", "service: enabled\n");
     workspace.write("nested/acdd.yaml", "service: nested\n");
     let database = workspace.path(".acdd/index.sqlite");
-    let server = Server::new(workspace.root().to_path_buf(), database.clone());
+    let server = Server::new(workspace.root().to_path_buf(), database.clone())
+        .with_cache_dir(workspace.path(".acdd/extraction-cache"));
     let page = acdd_core::response::QueryOptions::resolve(
         &acdd_core::response::ResponsePolicy::default(),
         Some(20),
@@ -133,7 +134,8 @@ fn custom_adapter_exclusion_survives_delta_and_linked_configs_remain_sources() {
     };
     workspace.write("src/custom.yaml", &configuration(1));
     let database = workspace.path(".acdd/index.sqlite");
-    writer::build(workspace.root(), &database, Some(&config)).unwrap();
+    let cache = workspace.path(".acdd/extraction-cache");
+    writer::build_with_cache_dir(workspace.root(), &database, Some(&config), &cache).unwrap();
     workspace.write("src/custom.yaml", &configuration(2));
     workspace.write("src/settings.yaml", "service: after\n");
     let delta = writer::delta_with_selection(
@@ -141,12 +143,12 @@ fn custom_adapter_exclusion_survives_delta_and_linked_configs_remain_sources() {
         &database,
         &[PathBuf::from("src/settings.yaml")],
         None,
-        None,
+        Some(&cache),
     )
     .unwrap();
     assert_eq!(delta["changed_files"], 1, "{delta}");
     let cold_path = workspace.path(".acdd/cold.sqlite");
-    writer::build(workspace.root(), &cold_path, Some(&config)).unwrap();
+    writer::build_with_cache_dir(workspace.root(), &cold_path, Some(&config), &cache).unwrap();
     let incremental = reader::open(&database, workspace.root()).unwrap();
     let cold = reader::open(&cold_path, workspace.root()).unwrap();
     for query in [
@@ -182,7 +184,8 @@ fn delta_framework_manifest_parse_error_fails_closed_before_publication() {
     workspace.write("acdd.yaml", "roots: [src]\n");
     workspace.write("src/main.rs", "pub fn previous() -> u32 { 1 }\n");
     let database = workspace.path(".acdd/index.sqlite");
-    writer::build(workspace.root(), &database, None).unwrap();
+    let cache = workspace.path(".acdd/extraction-cache");
+    writer::build_with_cache_dir(workspace.root(), &database, None, &cache).unwrap();
 
     let indexed_source_state = |conn: &rusqlite::Connection| {
         let inventory_digest: String = conn
@@ -247,7 +250,7 @@ fn delta_framework_manifest_parse_error_fails_closed_before_publication() {
         &database,
         &[PathBuf::from("src/main.rs")],
         None,
-        None,
+        Some(&cache),
     );
     let error = match result {
         Err(error) => error,

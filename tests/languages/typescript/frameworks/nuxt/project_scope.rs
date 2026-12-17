@@ -137,10 +137,7 @@ fn ignored_root_ancestor_and_linked_manifests_do_not_activate_nuxt() {
         }
         workspace.build_to(workspace.db());
         assert_unconfigured();
-        let parity = crate::languages::harness::cold_relations(&workspace);
-        assert_eq!(parity.incremental_verification, Ok(()));
-        assert_eq!(parity.cold_verification, Ok(()));
-        assert_eq!(parity.incremental, parity.cold);
+        crate::languages::harness::assert_cold_relations(&workspace);
         for provider in [
             Some("export function usePlain() { return 1; }\n"),
             None,
@@ -154,25 +151,18 @@ fn ignored_root_ancestor_and_linked_manifests_do_not_activate_nuxt() {
             }
             workspace.delta(&[path]);
             assert_unconfigured();
-            let parity = crate::languages::harness::cold_relations(&workspace);
-            assert_eq!(parity.incremental_verification, Ok(()));
-            assert_eq!(parity.cold_verification, Ok(()));
-            assert_eq!(parity.incremental, parity.cold);
+            crate::languages::harness::assert_cold_relations(&workspace);
         }
         workspace.remove("src/utils/alternate.ts");
         workspace.delta(&["src/utils/alternate.ts"]);
         assert_unconfigured();
-        let parity = crate::languages::harness::cold_relations(&workspace);
-        assert_eq!(parity.incremental_verification, Ok(()));
-        assert_eq!(parity.cold_verification, Ok(()));
-        assert_eq!(parity.incremental, parity.cold);
+        crate::languages::harness::assert_cold_relations(&workspace);
     }
 }
 
 #[test]
 fn nuxt_components_import_links_tsx_to_vue_only_for_declared_nuxt() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for (path, source) in [
+    let conn = crate::languages::harness::index_in_memory(&[
         (
             "nuxt/package.json",
             r#"{"dependencies":{"nuxt":"3.21.9","vue":"3.5.0"}}"#,
@@ -198,10 +188,7 @@ fn nuxt_components_import_links_tsx_to_vue_only_for_declared_nuxt() {
             "plain/src/page.vue",
             "<template><BaseWidgetCard /></template>",
         ),
-    ] {
-        workspace.write(path, source);
-    }
-    let conn = workspace.build_and_open();
+    ]);
     let statuses = |path: &str| -> Vec<String> {
         conn.prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='BaseWidgetCard' ORDER BY line,status")
             .unwrap()

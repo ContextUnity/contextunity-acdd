@@ -2,7 +2,14 @@ use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
 use acdd_index::{ast, db::ast_search, pipeline, scanner};
 use anyhow::Result;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn build_isolated(root: &Path) -> PathBuf {
+    let database = root.join(".acdd/code-map.sqlite");
+    pipeline::build_with_cache_dir(root, &database, None, &root.join(".acdd/extraction-cache"))
+        .unwrap();
+    database
+}
 
 fn search_paged(
     conn: &rusqlite::Connection,
@@ -38,8 +45,7 @@ fn test_prefilter_empty_candidate_fallback() {
         "def compute():\n    x = 1 + 2\n    return x\n",
     )
     .unwrap();
-    let database = root.path().join(".acdd/code-map.sqlite");
-    pipeline::build(root.path(), &database, None).unwrap();
+    let database = build_isolated(root.path());
     let conn = acdd_index::db::reader::open(&database, root.path()).unwrap();
     let pattern = "x = $EXPR";
     assert_eq!(
@@ -86,8 +92,7 @@ fn public_rust_candidate_selection() {
         "fn other() { let value = \"coverage_owner_language\"; }\n",
     )
     .unwrap();
-    let database = root.path().join(".acdd/code-map.sqlite");
-    pipeline::build(root.path(), &database, None).unwrap();
+    let database = build_isolated(root.path());
     let conn = acdd_index::db::reader::open(&database, root.path()).unwrap();
     let options = QueryOptions::resolve(
         &ResponsePolicy::default(),
@@ -166,8 +171,7 @@ fn public_pattern_diagnostics() {
     }
 
     let root = acdd_core::fs::ScopedTempDir::create("acdd-ast-pattern-diag").unwrap();
-    let database = root.path().join(".acdd/code-map.sqlite");
-    pipeline::build(root.path(), &database, None).unwrap();
+    let database = build_isolated(root.path());
     let options = QueryOptions::resolve(
         &ResponsePolicy::default(),
         Some(10),
@@ -185,7 +189,7 @@ fn public_pattern_diagnostics() {
                 &database,
                 &[std::path::PathBuf::from("src/lib.rs")],
                 None,
-                None,
+                Some(&root.path().join(".acdd/extraction-cache")),
             )
             .unwrap();
         }
@@ -251,8 +255,7 @@ fn upfront_ast_validation_accepts_tsx_grammar_patterns() {
         "const view = <Widget value={value} />;\n",
     )
     .unwrap();
-    let database = root.path().join(".acdd/code-map.sqlite");
-    pipeline::build(root.path(), &database, None).unwrap();
+    let database = build_isolated(root.path());
     let conn = acdd_index::db::reader::open(&database, root.path()).unwrap();
     let options =
         QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
@@ -341,8 +344,7 @@ fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
     }
-    let database = root.path().join(".acdd/code-map.sqlite");
-    pipeline::build(root.path(), &database, None).unwrap();
+    let database = build_isolated(root.path());
     let conn = reader::open(&database, root.path()).unwrap();
 
     let cases: &[(&str, &str, usize, bool)] = &[

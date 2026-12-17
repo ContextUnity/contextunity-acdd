@@ -503,7 +503,7 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
             &writer_root,
             &writer_db,
             None,
-            None,
+            Some(&writer_root.join(".acdd/extraction-cache")),
             None,
             Some(&before_publish),
         )

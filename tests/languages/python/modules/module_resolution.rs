@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn static_module_export_targets() {
+fn linked_python_roots_resolve_module_exports_and_importlib() {
     let source = r#"
 __all__ = ['ItemA', 'ItemB']
 def __getattr__(name):
@@ -46,36 +46,26 @@ def __getattr__(name):
     for w in [&primary, &second] {
         w.write(
             "src/pkg/__init__.py",
-
             "from . import sibling\n__all__ = ['Item']\ndef __getattr__(name):\n    if name in __all__:\n        return getattr(sibling, name)\n    raise AttributeError(name)\n",
-
         );
         w.write("src/pkg/sibling.py", "class Item: pass\n");
         w.write(
             "src/pkg/facade.py",
-
             "from . import sibling\n__all__ = ['Item']\ndef __getattr__(name):\n    if name in __all__:\n        return getattr(sibling, name)\n    raise AttributeError(name)\n",
-
         );
         w.write("src/pkg/direct.py",
  "from .sibling import Item\n__all__ = ['Item']\ndef __getattr__(name):\n    if name in __all__:\n        return Item\n    raise AttributeError(name)\n");
         w.write(
             "src/pkg/rebound.py",
-
             "from . import sibling\nsibling = None\n__all__ = ['Item']\ndef __getattr__(name):\n    if name in __all__:\n        return getattr(sibling, name)\n    raise AttributeError(name)\n",
-
         );
         w.write(
             "src/pkg/missing.py",
-
             "from . import unavailable\n__all__ = ['Item']\ndef __getattr__(name):\n    if name in __all__:\n        return getattr(unavailable, name)\n    raise AttributeError(name)\n",
-
         );
         w.write(
             "src/pkg/dynamic.py",
-
             "from . import sibling\n__all__ = ['Item']\ndef __getattr__(name):\n    if name in __all__:\n        return getattr(sibling, name.lower())\n    raise AttributeError(name)\n",
-
         );
         w.write("src/pkg/namespace/child.py", "def operation(): return 1\n");
         w.write(
@@ -99,6 +89,91 @@ def __getattr__(name):
         w.write("src/consumer.py",
  "from pkg import Item\nfrom pkg.facade import Item as facade_item\nfrom pkg.direct import Item as direct_item\nfrom pkg import Unknown\nfrom pkg.rebound import Item as rebound_item\nfrom pkg.missing import Item as missing_item\nfrom pkg.namespace import child\nfrom pkg.dynamic import Item as dynamic_item\nfrom pkg.importlib_facade import lazy_module\nfrom pkg.importlib_literal import name\n");
     }
+    primary.build();
+    let conn = primary.open();
+
+    for (consumer, prefix) in [
+        ("src/consumer.py", "src/"),
+        ("[second]/src/consumer.py", "[second]/src/"),
+    ] {
+        for (line, name) in [(1, "Item"), (2, "Item"), (3, "Item")] {
+            let (status, targets) = persisted_import(&conn, consumer, line, name);
+            assert_eq!(status, "resolved", "{consumer}:{line}: {targets:?}");
+            assert!(
+                targets.contains(&format!("{prefix}pkg/sibling.py:Item")),
+                "{consumer}:{line}: {targets:?}"
+            );
+            assert!(
+                !targets
+                    .iter()
+                    .any(|target| target.starts_with(if prefix == "src/" {
+                        "[second]/"
+                    } else {
+                        "src/"
+                    })),
+                "cross-project target: {targets:?}"
+            );
+        }
+        let (status, targets) = persisted_import(&conn, consumer, 7, "child");
+        assert_eq!(
+            status, "resolved",
+            "{consumer} namespace child: {targets:?}"
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|target| target.starts_with(&format!("{prefix}pkg/namespace/child.py:"))),
+            "{targets:?}"
+        );
+        assert!(
+            !targets
+                .iter()
+                .any(|target| target.starts_with(&format!("{prefix}pkg/namespace/child.pyi:"))),
+            "stub was selected over runtime: {targets:?}"
+        );
+        let (status, targets) = persisted_import(&conn, consumer, 9, "lazy_module");
+        assert_eq!(
+            status, "resolved",
+            "{consumer} importlib module: {targets:?}"
+        );
+        assert!(
+            targets.iter().any(|target| target
+                .starts_with(&format!("{prefix}pkg/importlib_facade/lazy_module.py:"))),
+            "{targets:?}"
+        );
+        let (status, targets) = persisted_import(&conn, consumer, 10, "name");
+        assert_eq!(
+            status, "resolved",
+            "{consumer} literal importlib module: {targets:?}"
+        );
+        assert!(
+            targets.iter().any(
+                |target| target.starts_with(&format!("{prefix}pkg/importlib_literal/name.py:"))
+            ),
+            "{targets:?}"
+        );
+        assert!(
+            !targets
+                .iter()
+                .any(|target| target.starts_with(&format!("{prefix}pkg/name.py:"))),
+            "wrong importlib base: {targets:?}"
+        );
+        for (line, name) in [(4, "Unknown"), (5, "Item"), (6, "Item"), (8, "Item")] {
+            let (status, targets) = persisted_import(&conn, consumer, line, name);
+            assert_eq!(status, "unresolved", "{consumer}:{line}: {targets:?}");
+            assert!(
+                !targets
+                    .iter()
+                    .any(|target| target.ends_with("sibling.py:Item")),
+                "{consumer}:{line}: {targets:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn static_module_export_targets() {
+    let primary = fixture_workspace(&[("pyproject.toml", "[project]\nname = \"primary\"\n")]);
 
     type ExportPhase<'a> = (
         &'a [(&'a str, &'a str)],
@@ -310,87 +385,6 @@ def __getattr__(name):
         }
     }
     primary.build();
-    let conn = primary.open();
-
-    for (consumer, prefix) in [
-        ("src/consumer.py", "src/"),
-        ("[second]/src/consumer.py", "[second]/src/"),
-    ] {
-        for (line, name) in [(1, "Item"), (2, "Item"), (3, "Item")] {
-            let (status, targets) = persisted_import(&conn, consumer, line, name);
-            assert_eq!(status, "resolved", "{consumer}:{line}: {targets:?}");
-            assert!(
-                targets.contains(&format!("{prefix}pkg/sibling.py:Item")),
-                "{consumer}:{line}: {targets:?}"
-            );
-            assert!(
-                !targets
-                    .iter()
-                    .any(|target| target.starts_with(if prefix == "src/" {
-                        "[second]/"
-                    } else {
-                        "src/"
-                    })),
-                "cross-project target: {targets:?}"
-            );
-        }
-        let (status, targets) = persisted_import(&conn, consumer, 7, "child");
-        assert_eq!(
-            status, "resolved",
-            "{consumer} namespace child: {targets:?}"
-        );
-        assert!(
-            targets
-                .iter()
-                .any(|target| target.starts_with(&format!("{prefix}pkg/namespace/child.py:"))),
-            "{targets:?}"
-        );
-        assert!(
-            !targets
-                .iter()
-                .any(|target| target.starts_with(&format!("{prefix}pkg/namespace/child.pyi:"))),
-            "stub was selected over runtime: {targets:?}"
-        );
-        let (status, targets) = persisted_import(&conn, consumer, 9, "lazy_module");
-        assert_eq!(
-            status, "resolved",
-            "{consumer} importlib module: {targets:?}"
-        );
-        assert!(
-            targets.iter().any(|target| target
-                .starts_with(&format!("{prefix}pkg/importlib_facade/lazy_module.py:"))),
-            "{targets:?}"
-        );
-        let (status, targets) = persisted_import(&conn, consumer, 10, "name");
-        assert_eq!(
-            status, "resolved",
-            "{consumer} literal importlib module: {targets:?}"
-        );
-        assert!(
-            targets.iter().any(
-                |target| target.starts_with(&format!("{prefix}pkg/importlib_literal/name.py:"))
-            ),
-            "{targets:?}"
-        );
-        assert!(
-            !targets
-                .iter()
-                .any(|target| target.starts_with(&format!("{prefix}pkg/name.py:"))),
-            "wrong importlib base: {targets:?}"
-        );
-        for (line, name) in [(4, "Unknown"), (5, "Item"), (6, "Item"), (8, "Item")] {
-            let (status, targets) = persisted_import(&conn, consumer, line, name);
-            assert_eq!(status, "unresolved", "{consumer}:{line}: {targets:?}");
-            assert!(
-                !targets
-                    .iter()
-                    .any(|target| target.ends_with("sibling.py:Item")),
-                "{consumer}:{line}: {targets:?}"
-            );
-        }
-    }
-
-    drop(conn);
     for (index, &(case_id, initial_files, phases)) in cases.iter().enumerate() {
         let path = format!("src/{}", rewrite(index, "consumer.py"));
         for (changes, expression, expected_status, calls, import_paths, import_names) in phases {
@@ -404,10 +398,7 @@ def __getattr__(name):
                 .collect();
             if !changed.is_empty() {
                 primary.delta(&changed.iter().map(String::as_str).collect::<Vec<_>>());
-                let parity = crate::languages::harness::cold_relations(&primary);
-                assert_eq!(parity.incremental_verification, Ok(()), "{case_id}");
-                assert_eq!(parity.cold_verification, Ok(()), "{case_id}");
-                assert_eq!(parity.incremental, parity.cold, "{case_id}");
+                crate::languages::harness::assert_cold_relations(&primary);
             }
             let conn = primary.open();
             if !expression.is_empty() {
@@ -469,20 +460,14 @@ fn ordinary_module_and_transitive_reexports_preserve_delta_resolution() {
     w.write("pkg/api.py", "from .alternate import Config\n");
     w.delta(&["pkg/api.py"]);
     assert_eq!(call_target_paths(&w.open()), ["pkg/alternate.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
     w.write(
         "consumer.py",
         "import pkg.api as api\ndef consume(): return api.Config()\n",
     );
     w.delta(&["consumer.py"]);
     assert_eq!(call_target_paths(&w.open()), ["pkg/alternate.py"]);
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
 }
 
 #[test]
@@ -580,13 +565,7 @@ fn lazy_export_provider_deltas() {
         assert_eq!(paths,
  expected,
  "{case_id}");
-        let parity = crate::languages::harness::cold_relations(&w);
-        assert_eq!(parity.incremental_verification,
- Ok(()));
-        assert_eq!(parity.cold_verification,
- Ok(()));
-        assert_eq!(parity.incremental,
- parity.cold);
+        crate::languages::harness::assert_cold_relations(&w);
     }
 }
 
@@ -626,8 +605,5 @@ fn src_layout_linked_reexports_preserve_owner_workspace_priority() {
     w.write("src/catalogue/api.py", "from .missing import Config\n");
     w.delta(&["src/catalogue/api.py"]);
     assert!(targets(&w.open()).is_empty());
-    let parity = crate::languages::harness::cold_relations(&w);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    crate::languages::harness::assert_cold_relations(&w);
 }

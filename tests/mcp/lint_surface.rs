@@ -69,7 +69,7 @@ message: "avoid direct connect calls"
         ),
         ("src/core/clean.rs", "pub fn ok() -> i32 { 1 }\n"),
     ]);
-    ws.build();
+    crate::harness::build_workspace(&ws);
 
     let mut mcp = McpTestHarness::new(&ws).expect("MCP harness");
     let listed = mcp
@@ -142,20 +142,59 @@ message: "avoid direct connect calls"
         },
     ];
 
-    for case in &cases {
-        let mcp_json = mcp
-            .payload("code_map_lint", case.mcp_args.clone())
-            .unwrap_or_else(|e| panic!("{}: MCP error: {e}", case.label));
-        assert_eq!(
-            mcp_json["summary"]["errors"], case.expected_errors,
-            "{}: {mcp_json}",
-            case.label
-        );
-        assert_eq!(
-            mcp_json["summary"]["warnings"], case.expected_warnings,
-            "{}: {mcp_json}",
-            case.label
-        );
+    let mcp_results: Vec<Value> = cases
+        .iter()
+        .map(|case| {
+            let mcp_json = mcp
+                .payload("code_map_lint", case.mcp_args.clone())
+                .unwrap_or_else(|e| panic!("{}: MCP error: {e}", case.label));
+            assert_eq!(
+                mcp_json["summary"]["errors"], case.expected_errors,
+                "{}: {mcp_json}",
+                case.label
+            );
+            assert_eq!(
+                mcp_json["summary"]["warnings"], case.expected_warnings,
+                "{}: {mcp_json}",
+                case.label
+            );
+            mcp_json
+        })
+        .collect();
+
+    // Markdown surface checks on MCP before switching to CLI calls.
+    let mcp_md_compact = mcp
+        .text("code_map_lint", json!({"format": "markdown"}))
+        .expect("MCP markdown");
+    let mcp_md_uris = mcp
+        .text(
+            "code_map_lint",
+            json!({"format": "markdown", "file_uris": true}),
+        )
+        .expect("MCP markdown with URIs");
+    let expected_prefix = format!("file://{}", ws.root().canonicalize().unwrap().display());
+    assert!(
+        mcp_md_uris.contains(&expected_prefix),
+        "MCP opt-in missing confined file:/// URI: {mcp_md_uris}"
+    );
+
+    // Response budgeting & paging under configured 2048-byte limit (MCP before CLI to avoid rebuild ping-pong).
+    let mut big_src = String::from("use crate::infra::db::connect;\n");
+    for i in 0..8 {
+        big_src.push_str(&format!("pub fn todo_placeholder_{i}() {{ connect(); }}\n"));
+    }
+    let mut extra_rules =
+        String::from("---\ntitle: Extra Rules\ndoc_type: architecture\n---\n# Extra Rules\n");
+    let pad = "padding_".repeat(25);
+    for i in 0..6 {
+        extra_rules.push_str(&format!(
+            "```acdd-rule\nid: WARN-EXTRA-{i}\nkind: ast_pattern\nseverity: warn\nfrom:\n  paths: [\"src/core/service.rs\"]\n  languages: [rust]\nast_pattern: \"pub fn todo_placeholder_{i}() {{ $$$BODY }}\"\nmessage: \"extra diagnostic payload {pad} {i} for response budget test\"\n```\n"
+        ));
+    }
+
+    // Align persisted adapter_path with CLI auto-discovery before running CLI parity checks.
+    ws.build_with_adapter(ws.db(), Some(&ws.path("acdd.yaml")));
+    for (case, mcp_json) in cases.iter().zip(&mcp_results) {
         let cli_out = run_cli_json(&ws, &case.cli_args);
         assert_eq!(
             cli_out.status.success(),
@@ -170,21 +209,9 @@ message: "avoid direct connect calls"
         assert_eq!(cli_json["items"], mcp_json["items"], "{}", case.label);
     }
 
-    // Markdown surface parity & workspace-confined file:/// URIs.
     let cli_md = run_cli(&ws, &["lint"]);
     assert!(!cli_md.status.success());
     let cli_md_text = String::from_utf8_lossy(&cli_md.stdout);
-    let mcp_md_compact = mcp
-        .text("code_map_lint", json!({"format": "markdown"}))
-        .expect("MCP markdown");
-    let mcp_md_uris = mcp
-        .text(
-            "code_map_lint",
-            json!({"format": "markdown", "file_uris": true}),
-        )
-        .expect("MCP markdown with URIs");
-
-    let expected_prefix = format!("file://{}", ws.root().canonicalize().unwrap().display());
     for (surface, md) in [
         ("CLI", cli_md_text.as_ref()),
         ("MCP", mcp_md_compact.as_str()),
@@ -199,40 +226,23 @@ message: "avoid direct connect calls"
             "{surface} leaked parent traversal: {md}"
         );
     }
-    assert!(
-        mcp_md_uris.contains(&expected_prefix),
-        "MCP opt-in missing confined file:/// URI: {mcp_md_uris}"
-    );
 
-    // Response budgeting & paging under configured 2048-byte limit.
-    let mut big_src = String::from("use crate::infra::db::connect;\n");
-    for i in 0..8 {
-        big_src.push_str(&format!("pub fn todo_placeholder_{i}() {{ connect(); }}\n"));
-    }
     ws.write("src/core/service.rs", &big_src);
-    let mut extra_rules =
-        String::from("---\ntitle: Extra Rules\ndoc_type: architecture\n---\n# Extra Rules\n");
-    let pad = "padding_".repeat(25);
-    for i in 0..6 {
-        extra_rules.push_str(&format!(
-            "```acdd-rule\nid: WARN-EXTRA-{i}\nkind: ast_pattern\nseverity: warn\nfrom:\n  paths: [\"src/core/service.rs\"]\n  languages: [rust]\nast_pattern: \"pub fn todo_placeholder_{i}() {{ $$$BODY }}\"\nmessage: \"extra diagnostic payload {pad} {i} for response budget test\"\n```\n"
-        ));
-    }
     ws.write("docs/architecture/extra.md", &extra_rules);
-    ws.build();
-    let mut mcp_budget = McpTestHarness::new(&ws).expect("MCP harness refresh");
-    let budgeted = mcp_budget
+    crate::harness::build_workspace(&ws);
+    let budgeted = mcp
         .payload("code_map_lint", json!({"detail": "compact", "limit": 50}))
         .expect("budgeted code_map_lint");
     assert!(
         budgeted["items"].as_array().unwrap().len() < 6 || budgeted["byte_limited"] == true,
         "expected response budget compaction/trimming: {budgeted}"
     );
-    let paged_md = mcp_budget
+    let paged_md = mcp
         .text("code_map_lint", json!({"limit": 1, "format": "markdown"}))
         .expect("paged markdown");
     assert!(
         paged_md.contains("`generation=") && !paged_md.contains("`generation=`"),
         "continuation line must not contain nested backticks: {paged_md}"
     );
+    mcp.finish().expect("MCP cleanup");
 }
