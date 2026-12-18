@@ -266,3 +266,65 @@ fn checks_math() {
         "expected cross-package duplicates.reuse_hint on src/app_helper.rs, got: {warn_json}"
     );
 }
+
+const WEAKENED_BASELINE: &str = "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n";
+
+#[test]
+fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
+    let cases: [(&str, &str, &str, bool); 5] = [
+        (
+            "baseline_already_calls_helper",
+            "fn a() {\n    crate::shared::check();\n    assert_eq!(3, 3);\n    assert_eq!(4, 4);\n}\n",
+            "fn a() {\n    crate::shared::check();\n}\n",
+            true,
+        ),
+        (
+            "removed",
+            WEAKENED_BASELINE,
+            "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n",
+            true,
+        ),
+        (
+            "ignored",
+            WEAKENED_BASELINE,
+            "#[ignore]\n#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n",
+            true,
+        ),
+        (
+            "same_file_helper",
+            WEAKENED_BASELINE,
+            "fn check() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn a() {\n    check();\n}\n#[test]\nfn b() {\n    check();\n}\n",
+            false,
+        ),
+        (
+            "cross_file_helper",
+            WEAKENED_BASELINE,
+            "#[test]\nfn a() {\n    crate::shared::check();\n}\n#[test]\nfn b() {\n    crate::shared::check();\n}\n",
+            false,
+        ),
+    ];
+    for (name, base, changed, flagged) in cases {
+        let ws = Workspace::new();
+        init_git_repo_on_branch(ws.root(), "main");
+        ws.write("acdd.yaml", "roots: [.]\nmodules:\n  code: true\n");
+        ws.write(
+            "tests/shared.rs",
+            "pub fn check() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n",
+        );
+        ws.write("tests/unit_test.rs", base);
+        git_cmd(ws.root(), &["add", "."]);
+        git_cmd(ws.root(), &["commit", "-m", "baseline"]);
+        ws.write("tests/unit_test.rs", changed);
+        let build = run_acdd(ws.root(), &["build"]);
+        assert!(build.status.success(), "{name}: build failed");
+        let out = run_acdd(ws.root(), &["--format", "json", "lint", "--changed"]);
+        let hit = parse_lint_json(&out)["items"]
+            .as_array()
+            .is_some_and(|items| {
+                items.iter().any(|i| {
+                    i["rule_id"] == "syntax.weakened_assertion" && i["path"] == "tests/unit_test.rs"
+                })
+            });
+        assert_eq!(hit, flagged, "{name}");
+    }
+}

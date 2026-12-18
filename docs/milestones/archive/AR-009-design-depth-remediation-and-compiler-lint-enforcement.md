@@ -333,7 +333,7 @@ receipt:
       verified: []
 ```
 
-- **Wave**: `0` | **Budget**: net-negative production LOC. Remediates `acdd-core` and `acdd-spec` pass-through wrappers and field leaks in `v0.9.1` before [AR-010](../AR-010-lint-crate-and-subsystem-registry.md) extracts `crates/acdd-lint/` in the next release wave, so `AR-010` moves already-clean code.
+- **Wave**: `0` | **Budget**: net-negative production LOC. Remediates `acdd-core` and `acdd-spec` pass-through wrappers and field leaks in `v0.9.1` before [AR-010](AR-010-lint-crate-and-subsystem-registry.md) extracts `crates/acdd-lint/` in the next release wave, so `AR-010` moves already-clean code.
 
 ### task: index-design-depth
 
