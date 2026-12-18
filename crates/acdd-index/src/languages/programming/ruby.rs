@@ -1,4 +1,4 @@
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
     module_stem, relative_namespace, CallForm, DeclarationRole, ImportPath, LanguageFamily,

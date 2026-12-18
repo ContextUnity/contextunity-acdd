@@ -3,7 +3,7 @@ use hashbrown::HashMap;
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::manifests::syntax::SyntaxOperation;
-use crate::languages::profile::LanguageMemberResult;
+use crate::languages::profile::member_index::LanguageMemberResult;
 use crate::languages::programming::rust::cli_registration::{
     CliDispatchMetadata, CliParserMetadata, CliSubcommandMetadata,
 };
@@ -15,7 +15,7 @@ use crate::models::{
     tags::{EdgeKind, LanguageId, NodeKind},
     Facts, Node,
 };
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 
 pub(in crate::linker) fn compose_file_relations<'a>(
     path: &str,

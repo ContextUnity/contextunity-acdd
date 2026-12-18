@@ -1,5 +1,8 @@
 #![cfg(feature = "lang-python")]
-use acdd_index::semantic::{TypeExpr, ValueExpr, ValueFlowFacts};
+use acdd_index::semantic::types::{
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::TypeExpr,
+};
 use acdd_index::{ast, db::commitments};
 pub(crate) mod linker {
     pub(crate) fn link(

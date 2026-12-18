@@ -1,7 +1,7 @@
 //! Rust-only wrapper and reference projection rules used by the shared reducer.
 
 use crate::linker::value_flow::types::{SemanticResolver, Symbol, TypeTarget};
-use crate::{models::Node, semantic::ValueExpr};
+use crate::{models::Node, semantic::types::model::ValueExpr};
 use hashbrown::HashMap;
 
 mod adapters;
@@ -112,15 +112,15 @@ pub(in crate::linker) fn callback_receiver<'a>(
 
 pub(in crate::linker) fn evaluate_language_value<'a>(
     linker: &dyn crate::languages::profile::LanguageLinker,
-    eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
+    eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
     expression: &ValueExpr,
     limits: crate::linker::value_flow::SemanticLimits,
     evaluate: &dyn Fn(&ValueExpr) -> TypeTarget<'a>,
     payload: &dyn Fn(&ValueExpr) -> TypeTarget<'a>,
     join: &dyn Fn(Vec<TypeTarget<'a>>) -> TypeTarget<'a>,
 ) -> Option<TypeTarget<'a>> {
-    use crate::languages::profile::LanguageValueProjection as Projection;
-    use crate::semantic::types::RustProjection;
+    use crate::languages::profile::value_flow::LanguageValueProjection as Projection;
+    use crate::semantic::types::model::RustProjection;
 
     let (value, member, operation) = match expression {
         ValueExpr::RustClosure => return Some(TypeTarget::RustClosure),
@@ -259,7 +259,7 @@ pub(in crate::linker) fn evaluate_language_value<'a>(
 
 fn evaluate_member_call<'a>(
     linker: &dyn crate::languages::profile::LanguageLinker,
-    eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
+    eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
     value: &ValueExpr,
     member: &str,
     evaluate: &dyn Fn(&ValueExpr) -> TypeTarget<'a>,

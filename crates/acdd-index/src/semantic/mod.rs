@@ -7,11 +7,11 @@ pub mod types;
 
 pub use builtins::*;
 pub use relations::*;
-pub use types::*;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::types::model::{BindingFact, ValueExpr, ValueFlowFacts};
+    use super::types::primitives::SourcePosition;
 
     #[test]
     fn dependency_keys_borrow_only_proven_semantic_expressions() {

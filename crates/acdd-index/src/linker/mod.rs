@@ -95,7 +95,7 @@ pub fn required_full_typed_facts(
                 projection_owners.insert(path.clone());
             }
             for request in flow.endpoint_requests() {
-                use crate::semantic::StaticString;
+                use crate::semantic::types::primitives::StaticString;
                 if let (
                     StaticString::Literal { value: url },
                     StaticString::Literal { value: method },
@@ -315,7 +315,7 @@ pub fn configured_result_names(
 
 fn extend_component_result_names(
     node: &Node,
-    flow: &crate::semantic::ValueFlowFacts,
+    flow: &crate::semantic::types::model::ValueFlowFacts,
     dependencies: &languages::dependency_registry::DependencyRegistry,
     names: &mut std::collections::BTreeSet<String>,
 ) {
@@ -342,8 +342,10 @@ fn extend_component_result_names(
 }
 
 type InternedFlows<'a> = HashMap<interner::SymbolId, &'a crate::typed_facts::FlowState>;
-type InternedUncertainties<'a> =
-    HashMap<interner::SymbolId, &'a [crate::semantic::NamedDefinitionUncertainty]>;
+type InternedUncertainties<'a> = HashMap<
+    interner::SymbolId,
+    &'a [crate::semantic::types::framework_facts::NamedDefinitionUncertainty],
+>;
 
 fn intern_flow_inputs<'a>(
     files: impl Iterator<Item = (&'a Facts, &'a crate::typed_facts::FlowStore)>,
@@ -512,253 +514,10 @@ struct CompactLinkInputs<'maps, 'facts, 'uncertainties> {
     uncertainties: Option<
         &'maps HashMap<
             interner::SymbolId,
-            &'uncertainties [crate::semantic::NamedDefinitionUncertainty],
+            &'uncertainties [crate::semantic::types::framework_facts::NamedDefinitionUncertainty],
         >,
     >,
     faults: Option<&'maps HashSet<interner::SymbolId>>,
-}
-
-fn language_context_key_hash(
-    workspace: &str,
-    families: &std::collections::BTreeSet<&'static str>,
-    scopes: &[&str],
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    workspace.hash(&mut hasher);
-    for (family, scope) in families.iter().zip(scopes) {
-        family.hash(&mut hasher);
-        scope.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-fn intern_component_environment_rule(
-    rule: &languages::manifests::syntax::SyntaxRule,
-    path: &str,
-    all: &dyn crate::FactsLookup,
-    dependency_registry: &languages::dependency_registry::DependencyRegistry,
-    interner: &mut interner::LinkerInterner<'_>,
-    component_name_scopes: &mut HashSet<(String, String, String)>,
-) {
-    let languages::manifests::syntax::SyntaxOperation::ComponentEnvironment {
-        directory,
-        extension,
-        autoimports,
-        builtins,
-        modules,
-        callable_imports,
-        ..
-    } = &rule.operation
-    else {
-        return;
-    };
-    if let Some(scope) = dependency_registry
-        .nearest_manifest_scope_for_path(languages::LanguageFamily("javascript"), path)
-    {
-        let scope_key = (scope.to_owned(), rule.pack.clone(), rule.id.clone());
-        if component_name_scopes.insert(scope_key) {
-            for provider_path in all.keys_facts() {
-                if let Some((pascal, kebab)) =
-                    semantic_context::component_names(provider_path, scope, directory, extension)
-                {
-                    interner.intern_owned_symbol(pascal);
-                    interner.intern_owned_symbol(kebab);
-                }
-            }
-        }
-    }
-    for name in autoimports.iter().chain(builtins) {
-        interner.intern_owned_symbol_str(name);
-    }
-    if let Some(imports) = callable_imports {
-        for alias in &imports.aliases {
-            interner.intern_owned_symbol_str(alias);
-        }
-    }
-    for (name, module) in modules {
-        interner.intern_owned_symbol_str(name);
-        interner.intern_owned_symbol_str(&module.package);
-        intern_component_module_members(module, interner);
-    }
-}
-
-fn intern_component_module_members(
-    module: &languages::manifests::syntax::ComponentModule,
-    interner: &mut interner::LinkerInterner<'_>,
-) {
-    for component in &module.components {
-        interner.intern_owned_symbol_str(component);
-    }
-    for (callee, members) in &module.call_results {
-        interner.intern_owned_symbol_str(callee);
-        for member in members {
-            interner.intern_owned_symbol_str(member);
-        }
-    }
-}
-
-fn intern_syntax_rule<'a>(
-    rule: &languages::manifests::syntax::SyntaxRule,
-    path: &str,
-    all: &dyn crate::FactsLookup,
-    dependency_registry: &'a languages::dependency_registry::DependencyRegistry,
-    interner: &mut interner::LinkerInterner<'a>,
-    component_name_scopes: &mut HashSet<(String, String, String)>,
-) {
-    interner.intern_owned_symbol_str(&rule.pack);
-    interner.intern_owned_symbol_str(&rule.id);
-    use languages::manifests::syntax::SyntaxOperation;
-    match &rule.operation {
-        SyntaxOperation::ComponentEnvironment { .. } => {
-            intern_component_environment_rule(
-                rule,
-                path,
-                all,
-                dependency_registry,
-                interner,
-                component_name_scopes,
-            );
-        }
-        SyntaxOperation::ImplicitBuiltins { names } => {
-            for name in names {
-                interner.intern_owned_symbol_str(name);
-            }
-        }
-        SyntaxOperation::ReceiverType { receiver } => {
-            interner.intern_owned_symbol_str(&receiver.name);
-            for callback in &receiver.callback_callees {
-                interner.intern_owned_symbol_str(callback);
-            }
-            for factory in &receiver.argument_factories {
-                if let languages::manifests::projections::Api::GlobalMember { receiver, member } =
-                    &factory.callee
-                {
-                    let callee = format!("{receiver}.{member}");
-                    interner.intern_owned_symbol(callee);
-                }
-                for literal in &factory.literals {
-                    interner.intern_owned_symbol_str(literal);
-                }
-            }
-        }
-        SyntaxOperation::NamedBinding {
-            binding:
-                languages::manifests::projections::NamedBindingForm::CallReference {
-                    provider_scopes,
-                    ..
-                },
-            ..
-        } => {
-            for provider in provider_scopes {
-                if let Some(scope) = dependency_registry.named_provider_scope(provider) {
-                    interner.intern_path(scope);
-                }
-            }
-        }
-        SyntaxOperation::NamedBinding {
-            binding:
-                languages::manifests::projections::NamedBindingForm::AssignmentDefinition {
-                    template_root,
-                    ..
-                },
-            ..
-        } => {
-            interner.intern_owned_symbol_str(template_root);
-        }
-        _ => {}
-    }
-}
-
-fn intern_manifest_rule_symbols<'a>(
-    all: &dyn crate::FactsLookup,
-    dependency_registry: &'a languages::dependency_registry::DependencyRegistry,
-    interner: &mut interner::LinkerInterner<'a>,
-) {
-    let mut component_name_scopes = HashSet::new();
-    let families: std::collections::BTreeSet<&'static str> = languages::profiles()
-        .map(|profile| profile.family().0)
-        .collect();
-    let mut context_representatives = HashMap::<u64, Vec<(&str, Vec<&str>)>>::new();
-    let mut context_scopes = Vec::with_capacity(families.len());
-    for path in all.keys_facts() {
-        let (workspace, _) = languages::workspace_path(path);
-        context_scopes.clear();
-        for family in &families {
-            context_scopes.push(
-                dependency_registry
-                    .nearest_manifest_scope_for_path(languages::LanguageFamily(family), path)
-                    .unwrap_or(workspace),
-            );
-        }
-        let context_hash = language_context_key_hash(workspace, &families, &context_scopes);
-        let representatives = context_representatives.entry(context_hash).or_default();
-        if representatives.iter().any(|(context_workspace, scopes)| {
-            *context_workspace == workspace && scopes.as_slice() == context_scopes.as_slice()
-        }) {
-            continue;
-        }
-        representatives.push((workspace, context_scopes.clone()));
-
-        let rules = dependency_registry.language_context_for_path(path);
-        for rule in &rules.syntax_rules {
-            intern_syntax_rule(
-                rule,
-                path,
-                all,
-                dependency_registry,
-                interner,
-                &mut component_name_scopes,
-            );
-        }
-        for (pack, base) in dependency_registry.hierarchy_return_targets_for_path(path) {
-            interner.intern_owned_symbol_str(pack);
-            interner.intern_owned_symbol_str(base);
-        }
-    }
-}
-
-fn intern_workspace_and_flow_symbols<'a>(
-    all: &'a dyn crate::FactsLookup,
-    dependency_registry: &'a languages::dependency_registry::DependencyRegistry,
-    interner: &mut interner::LinkerInterner<'a>,
-    flows: Option<&HashMap<interner::SymbolId, &'a crate::typed_facts::FlowState>>,
-    uncertainties: Option<
-        &HashMap<interner::SymbolId, &[crate::semantic::NamedDefinitionUncertainty]>,
-    >,
-) {
-    for path in all.keys_facts() {
-        interner.intern_path(languages::workspace_path(path).0);
-        for family in [
-            languages::LanguageFamily("javascript"),
-            languages::LanguageFamily("python"),
-        ] {
-            if let Some(scope) = dependency_registry.nearest_manifest_scope_for_path(family, path) {
-                interner.intern_path(scope);
-            }
-        }
-    }
-    if let Some(flows) = flows {
-        interner.intern_flow_states(flows);
-    }
-    if let Some(uncertainties) = uncertainties {
-        let mut uncertainty_entries: Vec<_> = uncertainties
-            .iter()
-            .map(|(&id, &markers)| (id, markers))
-            .collect();
-        uncertainty_entries.sort_unstable_by_key(|(id, _)| *id);
-        for (_, markers) in uncertainty_entries {
-            for marker in markers {
-                interner.intern_owned_symbol_str(&marker.domain);
-                interner.intern_owned_symbol_str(&marker.origin.pack);
-                interner.intern_owned_symbol_str(&marker.origin.rule);
-                if let crate::semantic::StaticString::Literal { value } = &marker.key {
-                    interner.intern_owned_symbol_str(value.as_str());
-                }
-            }
-        }
-    }
 }
 
 fn build_node_binding_indexes(
@@ -912,8 +671,14 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         uncertainties,
         faults,
     } = input;
-    intern_manifest_rule_symbols(all, dependency_registry, interner);
-    intern_workspace_and_flow_symbols(all, dependency_registry, interner, flows, uncertainties);
+    model::symbol_interning::intern_manifest_rule_symbols(all, dependency_registry, interner);
+    model::symbol_interning::intern_workspace_and_flow_symbols(
+        all,
+        dependency_registry,
+        interner,
+        flows,
+        uncertainties,
+    );
     let profiling = std::env::var_os("ACDD_PROFILE_LINKER").is_some();
     let mut checkpoint = std::time::Instant::now();
     let mut mark = |phase: &str| {
@@ -1016,19 +781,19 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         let commonjs_bindings = javascript::commonjs_bindings::ResolvedCommonJsBindings::build(all);
         let mut import_states: HashMap<
             &'static str,
-            &'_ (dyn languages::profile::LanguageImportState + '_),
+            &'_ (dyn languages::import_context::LanguageImportState + '_),
         > = HashMap::from([
             (
                 "javascript",
-                &commonjs_bindings as &dyn languages::profile::LanguageImportState,
+                &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
             ),
             (
                 "typescript",
-                &commonjs_bindings as &dyn languages::profile::LanguageImportState,
+                &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
             ),
             (
                 "vue",
-                &commonjs_bindings as &dyn languages::profile::LanguageImportState,
+                &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
             ),
         ]);
         #[cfg(feature = "lang-rust")]

@@ -181,7 +181,7 @@ better request latency.
 - **Empirical Impact**: On warm re-indexing of 3,990 files, user CPU drops by **63%** (`44.49s` $\to$ `16.34s`, CPU load `374%` $\to$ `215%`) and wall-clock time drops to **`8.57s`** at `746 MB` Peak RSS.
 
 ### 7. Single-Pass AST Extraction and Native Typed Sidecar Facts
-- **Incremental Lexical Route Binding**: [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) and [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/mod.rs) collect lexical bindings, string/list/dict tables, and Python write assignments directly inside the primary `visitor::walk` pass instead of running a standalone `collect_lexical_bindings` pre-pass or recursive subtree walks per file.
+- **Incremental Lexical Route Binding**: [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) and [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs) collect lexical bindings, string/list/dict tables, and Python write assignments directly inside the primary `visitor::walk` pass instead of running a standalone `collect_lexical_bindings` pre-pass or recursive subtree walks per file.
 - **Native Typed Fact Stores**: [`SemanticStore`](../../crates/acdd-index/src/typed_facts/semantic_store.rs) and [`FlowStore`](../../crates/acdd-index/src/typed_facts/flow_store.rs) hold [`SemanticFact`](../../crates/acdd-index/src/semantic/relations.rs) and [`ValueFlowFacts`](../../crates/acdd-index/src/semantic/types/model.rs) in native Rust structs (`TypedFacts`) during extraction and [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs) linking. The local extraction cache stores typed facts directly in its binary frame (`ACDD-LOCAL-FACTS\0\x07`); public JSON projection remains a separate storage boundary.
 - **Optional Scope Storage**: [`FrameworkScopeFacts`](../../crates/acdd-index/src/semantic/types/model.rs) groups less common framework, template and collection vectors in an optional box. [`NodeSemanticEntry`](../../crates/acdd-index/src/models/semantic.rs) holds admitted bindings, rebindings and parameter types natively. Public JSON remains flat, retains parameter order and preserves malformed raw metadata.
 - **Single-Pass Linker Post-Processing**: [`link_compact_with_typed_registry`](../../crates/acdd-index/src/linker/mod.rs) fuses value-flow propagation, uncertainty collection, and fault aggregation into a single pass over `all.values()`.
@@ -250,14 +250,14 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/ast/visitor/mod.rs` (`walk`), tree traversal must remain a flat iterative loop over `tree_sitter::TreeCursor` (`goto_first_child`, `goto_next_sibling`, `goto_parent`). Agents must not replace `walk()` with `tree_sitter::QueryCursor` or introduce per-node FFI guards like `named_child_count() == 0`. The traversal must yield balanced `(node, entering)` events required by `SinglePassExtractor` and `ScopeAnalysis`.
 
-- INV-PERF-FLAT-TREE-CURSOR-WALK: Traverse syntax trees with a flat iterative `TreeCursor` loop yielding balanced `(node, entering)` events without `QueryCursor` state machines or per-node `named_child_count` FFI pre-checks. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/mod.rs).
+- INV-PERF-FLAT-TREE-CURSOR-WALK: Traverse syntax trees with a flat iterative `TreeCursor` loop yielding balanced `(node, entering)` events without `QueryCursor` state machines or per-node `named_child_count` FFI pre-checks. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs).
 
 > [!IMPORTANT]
 > Invariant: Single-Pass AST Extraction Without Pre-Pass Walks
 >
-> In `crates/acdd-index/src/ast/visitor/mod.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes/bindings.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
+> In `crates/acdd-index/src/ast/visitor/model.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes/bindings.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
 
-- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/mod.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
+- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
 
 > [!IMPORTANT]
 > Invariant: Native Typed Sidecar Facts Without Intermediate JSON
@@ -423,9 +423,9 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Borrowed Map Keys in Package Export Indexing
 >
-> In `crates/acdd-index/src/languages/profile.rs` (re-exported via `crates/acdd-index/src/linker/model/traits.rs`, `LanguageLinker::package_exports`) and `crates/acdd-index/src/linker/indexing.rs`, package export indexing across language linkers must accept borrowed map references (`&BTreeMap<&'a str, &'a Facts>`), eliminating redundant cloning of all workspace file paths into temporary maps.
+> In `crates/acdd-index/src/languages/profile/imports.rs` (`ImportLinker::package_exports`, a `LanguageLinker` supertrait) and `crates/acdd-index/src/linker/indexing.rs`, package export indexing across language linkers must accept borrowed map references (`&BTreeMap<&'a str, &'a Facts>`), eliminating redundant cloning of all workspace file paths into temporary maps.
 
-- INV-PERF-BORROWED-MAP-KEY-EXPORT-INDEXING: Accept borrowed map keys in borrowed package export indexing to avoid workspace path string cloning. [`LanguageLinker::package_exports`](../../crates/acdd-index/src/languages/profile.rs) [`package_exports`](../../crates/acdd-index/src/linker/indexing.rs).
+- INV-PERF-BORROWED-MAP-KEY-EXPORT-INDEXING: Accept borrowed map keys in borrowed package export indexing to avoid workspace path string cloning. [`ImportLinker::package_exports`](../../crates/acdd-index/src/languages/profile/imports.rs) [`package_exports`](../../crates/acdd-index/src/linker/indexing.rs).
 
 > [!IMPORTANT]
 > Invariant: Zero-Clone Parallel File Module Resolution

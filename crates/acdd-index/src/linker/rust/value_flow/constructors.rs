@@ -8,7 +8,7 @@ use crate::linker::value_flow::types::{
     SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };
 use crate::models::Node;
-use crate::semantic::{SourcePosition, TypeExpr};
+use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
 
 pub(in crate::linker) fn deserializer_result<'a>(
     owner: &'a Node,

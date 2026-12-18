@@ -4,7 +4,7 @@ use super::context::PhaseContext;
 use super::inferred::{self, RefQuery, ReferenceState};
 use super::members;
 use super::parameters::TypedParameters;
-use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
+use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::linker::{
     model::types::{qualified, ReceiverType},
     semantic_context, value_flow,

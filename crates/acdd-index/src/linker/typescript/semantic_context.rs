@@ -1,7 +1,7 @@
 use crate::languages::LanguageProfile;
 use crate::linker::value_flow::types::{Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;
-use crate::semantic::TypeExpr;
+use crate::semantic::types::primitives::TypeExpr;
 
 pub(in crate::linker) fn is_builtin_promise_type(
     owner: &Node,

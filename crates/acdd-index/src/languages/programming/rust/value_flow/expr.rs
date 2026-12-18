@@ -2,7 +2,7 @@ use super::macros::{collect_ancestor_shadows, file_macro_facts};
 use super::paths::pattern_identifier;
 use super::types::{static_name, type_expr_inner};
 use crate::ast::syntax::text;
-use crate::semantic::{CallSiteEvidence, SourcePosition, TypeExpr, ValueExpr};
+use crate::semantic::types::{model::{CallSiteEvidence, ValueExpr}, primitives::{SourcePosition, TypeExpr}};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -245,9 +245,9 @@ fn compound_sequence_expr(node: Node<'_>, done: &Evaluated) -> ValueExpr {
                 .collect(),
         }),
         operation: if node.kind() == "array_expression" {
-            crate::semantic::types::RustProjection::Array
+            crate::semantic::types::model::RustProjection::Array
         } else {
-            crate::semantic::types::RustProjection::Tuple
+            crate::semantic::types::model::RustProjection::Tuple
         },
     }
 }
@@ -256,7 +256,7 @@ fn reference_value_expr(node: Node<'_>, source: &str, done: &Evaluated) -> Value
     node.child_by_field_name("value")
         .map_or(ValueExpr::Unknown, |inner| ValueExpr::RustProject {
             value: Box::new(kid(done, inner)),
-            operation: crate::semantic::types::RustProjection::Reference {
+            operation: crate::semantic::types::model::RustProjection::Reference {
                 mutable: text(node, source).trim_start().starts_with("&mut "),
             },
         })
@@ -269,7 +269,7 @@ fn unary_value_expr(node: Node<'_>, source: &str, done: &Evaluated) -> ValueExpr
             .or_else(|| node.named_child(0))
             .map_or(ValueExpr::Unknown, |inner| ValueExpr::RustProject {
                 value: Box::new(kid(done, inner)),
-                operation: crate::semantic::types::RustProjection::Dereference,
+                operation: crate::semantic::types::model::RustProjection::Dereference,
             })
     } else if trimmed.starts_with('!') {
         named_annotated_expr("bool")
@@ -323,7 +323,7 @@ fn index_value_expr(node: Node<'_>, done: &Evaluated) -> ValueExpr {
     let index = node
         .child_by_field_name("index")
         .or_else(|| node.named_child(1));
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     let operation = match index.map(|idx| idx.kind()) {
         Some("range_expression") => RustProjection::RangeSlice,
         Some("string_literal" | "raw_string_literal") | None => RustProjection::Index,
@@ -456,7 +456,7 @@ fn if_expression_expr(node: Node<'_>, source: &str, done: &Evaluated) -> ValueEx
             value: Box::new(ValueExpr::BranchJoin {
                 alternatives: vec![then_val, else_val],
             }),
-            operation: crate::semantic::types::RustProjection::BranchJoin,
+            operation: crate::semantic::types::model::RustProjection::BranchJoin,
         }
     }
 }
@@ -492,7 +492,7 @@ fn vec_token_expr(node: Node<'_>, source: &str) -> Option<ValueExpr> {
                 value: Box::new(ValueExpr::BranchJoin {
                     alternatives: items,
                 }),
-                operation: crate::semantic::types::RustProjection::Tuple,
+                operation: crate::semantic::types::model::RustProjection::Tuple,
             })
         }
         _ => None,
@@ -588,7 +588,7 @@ fn vec_macro_expr(node: Node<'_>, source: &str) -> Option<ValueExpr> {
     let elem = vec_chain_expr(&children, source)?;
     Some(ValueExpr::RustProject {
         value: Box::new(elem),
-        operation: crate::semantic::types::RustProjection::Vector,
+        operation: crate::semantic::types::model::RustProjection::Vector,
     })
 }
 

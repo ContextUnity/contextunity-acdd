@@ -64,14 +64,10 @@ fn configured_component_and_receiver_rules_follow_effective_rules_and_delta() {
         {"id":"implicit","language":"typescript","activation":[{"kind":"package","name":"@atelier/ui-kit"}],"operation":{"kind":"implicit_receivers","names":["$signal"]}}
     ]});
     let manifest = ".acdd/frameworks/atelier-components.toml";
-    let write =
-        |value: &serde_json::Value| workspace.write(manifest, &toml::to_string(value).unwrap());
-    write(&pack);
+    workspace.write_pack(manifest, &pack);
     workspace.build();
     let assert_active = |active: bool| {
-        let observations = workspace.observe();
-        let validity = &observations.validity();
-        validity.assert_valid();
+        let observations = workspace.observe_valid();
         for (path, expression) in [
             ("page.vue", "CardView"),
             ("page.vue", "ConfiguredShell"),
@@ -341,14 +337,9 @@ fn configured_component_and_receiver_rules_follow_effective_rules_and_delta() {
         "export default configureAtelier({widgets:true, addons:[]});\n",
     );
     workspace.delta(&["atelier.config.ts"]);
-    let mut empty = pack.clone();
-    empty["replace"] = true.into();
-    empty["syntax_rules"] = serde_json::json!([]);
-    write(&empty);
-    workspace.delta(&[manifest]);
+    workspace.update_empty_replacement(manifest, &pack, &["syntax_rules"]);
     assert_active(false);
-    write(&pack);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &pack);
     assert_active(true);
     workspace.assert_cold_parity();
 }

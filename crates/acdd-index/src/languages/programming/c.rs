@@ -1,4 +1,4 @@
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support::c_family;
 use crate::languages::types::{
     call, CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,

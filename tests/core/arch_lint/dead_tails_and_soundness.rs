@@ -1114,16 +1114,20 @@ doc_type: architecture
         items.iter().any(|v| v["rule_id"] == "duplicates.similar"),
         "LCS/Jaccard near-clone pair near_alpha/near_beta must emit duplicates.similar: {items:?}"
     );
-    assert!(
-        !items.iter().any(|v| {
-            v["category"] == "duplicates"
-                && v["message"]
-                    .as_str()
-                    .is_some_and(|m| m.contains("test_clone_"))
-        }),
-        "duplicates must exclude #[cfg(test)] functions by default: {items:?}"
-    );
-
+    // The test-role pool reports its own group; a production clone group never gains a test member.
+    for (name, owner) in [("test_clone_one", "tests"), ("compute_alpha", "production")] {
+        assert!(
+            items.iter().any(|v| {
+                v["category"] == "duplicates"
+                    && v["message"].as_str().is_some_and(|m| {
+                        m.contains(&format!(
+                            "duplicate of '{name}' (8 lines across 2 locations)"
+                        ))
+                    })
+            }),
+            "{owner} clone group of '{name}' must hold exactly its own two members: {items:?}"
+        );
+    }
     assert!(
         items.iter().filter(|v| v["category"] == "cycles").count() == 0,
         "test-only and archive import cycles must be filtered from cycles.scc: {items:?}"

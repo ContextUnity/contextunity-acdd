@@ -3,7 +3,7 @@ use super::render_context::RenderContextRegistry;
 use super::templates::Match;
 use crate::languages;
 use crate::models::{compact_graph::CompactGraph as Graph, Facts, Node};
-use crate::semantic::ValueFlowFacts;
+use crate::semantic::types::model::ValueFlowFacts;
 use crate::typed_facts::FlowState;
 use hashbrown::HashMap;
 

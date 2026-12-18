@@ -37,6 +37,23 @@ fn lint_settings_layer_resolves_defaults_and_fails_closed() {
     let tangle = default_cfg.settings.rule(BuiltinRuleId::DesignDepthTangle);
     assert_eq!(tangle.invariant(), Some("INV-DESIGN-DEPTH-LINTS"));
     assert_eq!(tangle.limit(RuleOption::MaxMembers), 7);
+    for (id, option, limit) in [
+        (
+            BuiltinRuleId::SyntaxTestFileLinesExceeded,
+            RuleOption::MaxTestFileLines,
+            1500,
+        ),
+        (
+            BuiltinRuleId::SyntaxTestFunctionLinesExceeded,
+            RuleOption::MaxTestFunctionLines,
+            500,
+        ),
+    ] {
+        let rule = default_cfg.settings.rule(id);
+        assert!(rule.enabled(), "{id}");
+        assert_eq!(rule.severity(), LintSeverity::Warn, "{id}");
+        assert_eq!(rule.limit(option), limit, "{id}");
+    }
 
     let custom = architecture_from_lint_yaml(&[(
         "a.yaml",

@@ -356,28 +356,7 @@ fn django_include_deltas_preserve_owner_prefix_deletion_and_manifest_reclassific
         "from django.urls import path\nfrom app import endpoint\nurlpatterns = [path('updated/', endpoint, name='detail_v2')]\n",
     );
     let observed = crate::support::delta_cold(&workspace, "shop/urls.py");
-    assert!(
-        observed.incremental_verification.is_ok(),
-        "incremental commitment: {:?}",
-        observed.incremental_verification
-    );
-    assert!(
-        observed.cold_verification.is_ok(),
-        "cold commitment: {:?}",
-        observed.cold_verification
-    );
-    assert_eq!(
-        observed.incremental.node_rows, observed.cold.node_rows,
-        "complete persisted nodes cold/delta parity"
-    );
-    assert_eq!(
-        observed.incremental.edge_rows, observed.cold.edge_rows,
-        "complete persisted edges cold/delta parity"
-    );
-    assert_eq!(
-        observed.incremental.error_rows, observed.cold.error_rows,
-        "complete persisted errors cold/delta parity"
-    );
+    observed.assert_delta_parity();
     let conn = workspace.open();
     let (details, owner_path): (String, String) = conn
         .query_row(
@@ -429,28 +408,7 @@ fn django_include_deltas_preserve_owner_prefix_deletion_and_manifest_reclassific
         "from django.urls import path, include\ndef endpoint(): return 'parent decoy'\nurlpatterns = [path('market/', include('shop.urls', namespace='market')), path('nested/', include('nested.urls', namespace='nested')), path('parent-decoy/', endpoint)]\n",
     );
     let observed = crate::support::delta_cold(&workspace, "urls.py");
-    assert!(
-        observed.incremental_verification.is_ok(),
-        "incremental commitment: {:?}",
-        observed.incremental_verification
-    );
-    assert!(
-        observed.cold_verification.is_ok(),
-        "cold commitment: {:?}",
-        observed.cold_verification
-    );
-    assert_eq!(
-        observed.incremental.node_rows, observed.cold.node_rows,
-        "complete persisted nodes cold/delta parity"
-    );
-    assert_eq!(
-        observed.incremental.edge_rows, observed.cold.edge_rows,
-        "complete persisted edges cold/delta parity"
-    );
-    assert_eq!(
-        observed.incremental.error_rows, observed.cold.error_rows,
-        "complete persisted errors cold/delta parity"
-    );
+    observed.assert_delta_parity();
     let conn = workspace.open();
     let (details, parent_only_handle): (String, (String, String, String)) = conn
         .query_row(
@@ -525,28 +483,7 @@ fn django_include_deltas_preserve_owner_prefix_deletion_and_manifest_reclassific
 
     workspace.remove("shop/urls.py");
     let observed = crate::support::delta_cold(&workspace, "shop/urls.py");
-    assert!(
-        observed.incremental_verification.is_ok(),
-        "incremental commitment: {:?}",
-        observed.incremental_verification
-    );
-    assert!(
-        observed.cold_verification.is_ok(),
-        "cold commitment: {:?}",
-        observed.cold_verification
-    );
-    assert_eq!(
-        observed.incremental.node_rows, observed.cold.node_rows,
-        "complete persisted nodes cold/delta parity"
-    );
-    assert_eq!(
-        observed.incremental.edge_rows, observed.cold.edge_rows,
-        "complete persisted edges cold/delta parity"
-    );
-    assert_eq!(
-        observed.incremental.error_rows, observed.cold.error_rows,
-        "complete persisted errors cold/delta parity"
-    );
+    observed.assert_delta_parity();
     let cold = observed.cold_connection;
     let conn = workspace.open();
     assert_eq!(

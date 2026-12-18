@@ -577,7 +577,7 @@ fn cli_snapshot_delete_by_name_and_rejects_invalid_older_than() {
 
 #[test]
 fn state_input_deserializes_snapshot_delete_filters() {
-    let parsed: contextunity_acdd::mcp::tools::inputs::StateInput =
+    let parsed: contextunity_acdd::mcp::tools::inputs::state::StateInput =
         serde_json::from_value(serde_json::json!({
             "action": "snapshot", "delete": true, "name": "note", "older_than": "2d",
             "snapshot_action": "list", "worktree": "adhoc"

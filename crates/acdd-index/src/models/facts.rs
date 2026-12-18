@@ -117,7 +117,7 @@ impl Facts {
     pub fn mark_call_static(
         &mut self,
         source: &str,
-        position: crate::semantic::SourcePosition,
+        position: crate::semantic::types::primitives::SourcePosition,
         callee: &str,
     ) {
         for reference in &mut self.references {

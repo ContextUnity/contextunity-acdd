@@ -1,7 +1,7 @@
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::manifests::syntax::SyntaxOperation;
 use crate::models::Node;
-use crate::semantic::ExtractionRuleOrigin;
+use crate::semantic::types::framework_facts::ExtractionRuleOrigin;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 

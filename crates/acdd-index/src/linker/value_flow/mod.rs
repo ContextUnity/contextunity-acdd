@@ -2,8 +2,10 @@
 
 mod evaluate;
 pub(in crate::linker) use evaluate::collection_callback;
+mod call_result_hints;
 mod initialize;
 mod lookup;
+mod scope_init;
 pub mod types;
 mod validation;
 

@@ -21,7 +21,8 @@ pub(crate) use parse::{
     clear_direct_module_markers, compact_node_details, extract_tree_with_language_context,
     parse_file, parse_file_typed,
 };
-pub use search::{pattern_symbol_name, PatternSearchDiagnostic, SEARCH_MATCH_HORIZON};
+pub use search::pattern::PatternSearchDiagnostic;
+pub use search::{pattern_symbol_name, SEARCH_MATCH_HORIZON};
 
 /// Extracts language facts for a source file and returns their public projection.
 pub fn extract(path: &str, language: &str, source: &str) -> Result<Facts> {
@@ -339,12 +340,15 @@ mod tests {
 
 #[cfg(all(test, feature = "lang-python"))]
 mod legacy_hook_tests {
-    use super::visitor::SinglePassExtractor;
+    use super::visitor::model::SinglePassExtractor;
     use crate::{
         ast::syntax::ScopeBindings,
         languages::{self, context::FileContext, routes, LanguageProfile, SyntaxContext},
         models::Facts,
-        semantic::{BindingFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts},
+        semantic::types::{
+            model::{BindingFact, ValueExpr, ValueFlowFacts},
+            primitives::{SourcePosition, TypeExpr},
+        },
         typed_facts::TypedFacts,
     };
     use anyhow::Result;
@@ -400,12 +404,14 @@ mod legacy_hook_tests {
                 },
                 {
                     ValueFlowFacts {
-                        framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                            alias_type: Some(TypeExpr::Named {
-                                name: "Alias".into(),
-                            }),
-                            ..Default::default()
-                        })),
+                        framework: Some(Box::new(
+                            crate::semantic::types::model::FrameworkScopeFacts {
+                                alias_type: Some(TypeExpr::Named {
+                                    name: "Alias".into(),
+                                }),
+                                ..Default::default()
+                            },
+                        )),
                         bindings: vec![BindingFact {
                             name: "local".into(),
                             position: SourcePosition { line: 2, column: 4 },

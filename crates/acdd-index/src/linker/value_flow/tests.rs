@@ -1,5 +1,5 @@
 use super::types::{ComputedKey, TypeTarget};
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use hashbrown::HashMap;
 
 #[test]

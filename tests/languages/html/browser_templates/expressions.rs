@@ -12,90 +12,67 @@ fn template_expressions_follow_proven_local_and_imported_bindings() {
             "{% import 'macros/forms.html' as forms %}\n{{ forms.field('Name') }}\n",
         ),
     ]);
-    for (path, expression, status, provider, symbol) in [
-        (
-            "commerce/templates/page.html",
-            "template.variable.title",
-            "resolved",
-            "commerce/templates/page.html",
-            "title",
-        ),
-        (
-            "commerce/templates/page.html",
-            "template.macro.forms.field",
-            "resolved",
-            "commerce/templates/macros/forms.html",
-            "field",
-        ),
-        (
-            "commerce/templates/page.html",
-            "template.macro.quick_field",
-            "resolved",
-            "commerce/templates/macros/forms.html",
-            "field",
-        ),
-        (
-            "other/templates/page.html",
-            "template.variable.title",
-            "resolved",
-            "other/templates/page.html",
-            "title",
-        ),
-        (
-            "other/templates/page.html",
-            "template.macro.forms.field",
-            "resolved",
-            "other/templates/macros/forms.html",
-            "field",
-        ),
-        (
-            "other/templates/page.html",
-            "template.macro.quick_field",
-            "resolved",
-            "other/templates/macros/forms.html",
-            "field",
-        ),
-        (
-            "commerce/templates/page.html",
-            "template.variable.missing_value",
-            "unresolved",
-            "",
-            "",
-        ),
-        (
-            "isolated/templates/page.html",
-            "template.macro.forms.field",
-            "unresolved",
-            "",
-            "",
-        ),
-    ] {
-        let mut statement = conn
-            .prepare("SELECT rc.status, ce.evidence FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions cx ON cx.expression_id=rc.expression_id JOIN coverage_evidence ce ON ce.evidence_id=rc.evidence_id WHERE pd.path=?1 AND cx.expression=?2")
-            .unwrap();
-        let rows = statement
-            .query_map([path, expression], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(rows.len(), 1, "{path}: {expression}: {rows:?}");
-        assert_eq!(rows[0].0, status, "{path}: {expression}: {rows:?}");
-        if !provider.is_empty() {
-            let target_count: i64 = conn
-                .query_row(
-                    "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary pd ON pd.path_id=e.owner_id JOIN nodes dst ON dst.node_hash=e.dst_hash JOIN path_dictionary target_path ON target_path.path_id=dst.path_id WHERE pd.path=?1 AND e.kind='references' AND target_path.path=?2 AND dst.name=?3",
-                    [path, provider, symbol],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(
-                target_count > 0,
-                "{path}: {expression} has no edge to {provider}:{symbol}"
-            );
-        }
-    }
+    crate::languages::harness::assert_template_coverage(
+        &conn,
+        &[
+            (
+                "commerce/templates/page.html",
+                "template.variable.title",
+                "resolved",
+                "commerce/templates/page.html",
+                "title",
+            ),
+            (
+                "commerce/templates/page.html",
+                "template.macro.forms.field",
+                "resolved",
+                "commerce/templates/macros/forms.html",
+                "field",
+            ),
+            (
+                "commerce/templates/page.html",
+                "template.macro.quick_field",
+                "resolved",
+                "commerce/templates/macros/forms.html",
+                "field",
+            ),
+            (
+                "other/templates/page.html",
+                "template.variable.title",
+                "resolved",
+                "other/templates/page.html",
+                "title",
+            ),
+            (
+                "other/templates/page.html",
+                "template.macro.forms.field",
+                "resolved",
+                "other/templates/macros/forms.html",
+                "field",
+            ),
+            (
+                "other/templates/page.html",
+                "template.macro.quick_field",
+                "resolved",
+                "other/templates/macros/forms.html",
+                "field",
+            ),
+            (
+                "commerce/templates/page.html",
+                "template.variable.missing_value",
+                "unresolved",
+                "",
+                "",
+            ),
+            (
+                "isolated/templates/page.html",
+                "template.macro.forms.field",
+                "unresolved",
+                "",
+                "",
+            ),
+        ],
+    );
 }
 
 #[test]

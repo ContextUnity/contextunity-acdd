@@ -1,5 +1,5 @@
 use crate::models::Node;
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use hashbrown::HashMap;
 use serde_json::Value;
 
@@ -96,7 +96,7 @@ impl<'a> ResolvedCommonJsBindings<'a> {
     }
 }
 
-impl crate::languages::profile::LanguageImportState for ResolvedCommonJsBindings<'_> {
+impl crate::languages::import_context::LanguageImportState for ResolvedCommonJsBindings<'_> {
     fn tracks_binding(&self, scope: &Node, alias: &str) -> bool {
         self.tracks(scope, alias)
     }

@@ -126,6 +126,50 @@ impl HtmlWorkspaceHarness {
         }
     }
 
+    /// Observes the persisted index after asserting its validity.
+    pub(super) fn observe_valid(&self) -> HtmlWorkspaceObservations {
+        let observations = self.observe();
+        observations.validity().assert_valid();
+        observations
+    }
+
+    /// Writes a framework-pack manifest serialized as TOML.
+    pub(super) fn write_pack(&self, manifest: &str, pack: &serde_json::Value) {
+        self.write(manifest, &toml::to_string(pack).unwrap());
+    }
+
+    /// Replaces `pack` with a `replace = true` manifest whose `emptied` rule lists are empty.
+    pub(super) fn write_empty_replacement(
+        &self,
+        manifest: &str,
+        pack: &serde_json::Value,
+        emptied: &[&str],
+    ) {
+        let mut empty = pack.clone();
+        empty["replace"] = true.into();
+        for key in emptied {
+            empty[*key] = serde_json::json!([]);
+        }
+        self.write_pack(manifest, &empty);
+    }
+
+    /// Writes a framework-pack manifest and applies the delta for it.
+    pub(super) fn update_pack(&self, manifest: &str, pack: &serde_json::Value) {
+        self.write_pack(manifest, pack);
+        self.delta(&[manifest]);
+    }
+
+    /// Replaces `pack` with emptied rule lists (see [`Self::write_empty_replacement`]) and applies the delta.
+    pub(super) fn update_empty_replacement(
+        &self,
+        manifest: &str,
+        pack: &serde_json::Value,
+        emptied: &[&str],
+    ) {
+        self.write_empty_replacement(manifest, pack, emptied);
+        self.delta(&[manifest]);
+    }
+
     pub(super) fn assert_cold_parity(&self) {
         assert_complete_cold(&self.workspace);
     }

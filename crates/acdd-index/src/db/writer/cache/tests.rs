@@ -1,5 +1,5 @@
 use super::*;
-use crate::semantic::ValueFlowFacts;
+use crate::semantic::types::model::ValueFlowFacts;
 use crate::typed_facts::LOCAL_FACTS_BINARY_MAGIC as LOCAL_MAGIC;
 use serde_json::json;
 
@@ -157,10 +157,10 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
 
     let fields_first = FlowState::Valid {
         facts: Box::new(ValueFlowFacts {
-            fields: vec![crate::semantic::FieldFact {
+            fields: vec![crate::semantic::types::model::FieldFact {
                 name: "field".into(),
-                position: crate::semantic::SourcePosition { line: 1, column: 1 },
-                value: crate::semantic::ValueExpr::Unknown,
+                position: crate::semantic::types::primitives::SourcePosition { line: 1, column: 1 },
+                value: crate::semantic::types::model::ValueExpr::Unknown,
                 conditional: false,
             }],
             ..ValueFlowFacts::default()
@@ -247,10 +247,12 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
     }
     facts.facts.push_node(node);
     let flow = ValueFlowFacts {
-        framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-            fact_limit_exceeded: true,
-            ..Default::default()
-        })),
+        framework: Some(Box::new(
+            crate::semantic::types::model::FrameworkScopeFacts {
+                fact_limit_exceeded: true,
+                ..Default::default()
+            },
+        )),
         ..Default::default()
     };
     facts.flows.insert(node_id.clone(), flow);
@@ -270,9 +272,13 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
         Some(FlowState::Invalid(value)) if value["fact_limit_exceeded"] == true
     ));
 
-    use crate::semantic::{
-        ExtractionRuleOrigin, FrameworkFact, NamedBindingFact, NamedBindingRole, NamedTargetKind,
-        SourcePosition, StaticString, SymbolOperand,
+    use crate::semantic::types::{
+        framework_facts::{
+            ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedTargetKind,
+            SymbolOperand,
+        },
+        model::FrameworkFact,
+        primitives::{SourcePosition, StaticString},
     };
     let definition = NamedBindingFact {
         origin: ExtractionRuleOrigin {
@@ -292,10 +298,12 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
     facts.flows.insert(
         node_id.clone(),
         ValueFlowFacts {
-            framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                facts: vec![FrameworkFact::NamedBinding(definition.clone()); 130],
-                ..Default::default()
-            })),
+            framework: Some(Box::new(
+                crate::semantic::types::model::FrameworkScopeFacts {
+                    facts: vec![FrameworkFact::NamedBinding(definition.clone()); 130],
+                    ..Default::default()
+                },
+            )),
             ..Default::default()
         },
     );
@@ -319,26 +327,28 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
     );
 
     let valid_flow = ValueFlowFacts {
-        bindings: vec![crate::semantic::BindingFact {
+        bindings: vec![crate::semantic::types::model::BindingFact {
             name: "client".into(),
-            position: crate::semantic::SourcePosition { line: 2, column: 3 },
-            value: crate::semantic::ValueExpr::Construct {
+            position: crate::semantic::types::primitives::SourcePosition { line: 2, column: 3 },
+            value: crate::semantic::types::model::ValueExpr::Construct {
                 callee: "Client".into(),
             },
             conditional: false,
         }],
-        return_type: Some(crate::semantic::TypeExpr::Named {
+        return_type: Some(crate::semantic::types::primitives::TypeExpr::Named {
             name: "Client".into(),
         }),
-        framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-            facts: vec![FrameworkFact::RuleOrigin(
-                crate::semantic::ExtractionRuleOrigin {
-                    pack: "codec".into(),
-                    rule: "flow".into(),
-                },
-            )],
-            ..Default::default()
-        })),
+        framework: Some(Box::new(
+            crate::semantic::types::model::FrameworkScopeFacts {
+                facts: vec![FrameworkFact::RuleOrigin(
+                    crate::semantic::types::framework_facts::ExtractionRuleOrigin {
+                        pack: "codec".into(),
+                        rule: "flow".into(),
+                    },
+                )],
+                ..Default::default()
+            },
+        )),
         ..Default::default()
     };
     let mut flow_node = facts.nodes[0].clone();
@@ -497,13 +507,15 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
     facts.flows.insert(
         node_id.clone(),
         ValueFlowFacts {
-            framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                facts: different_keys
-                    .into_iter()
-                    .map(FrameworkFact::NamedBinding)
-                    .collect(),
-                ..Default::default()
-            })),
+            framework: Some(Box::new(
+                crate::semantic::types::model::FrameworkScopeFacts {
+                    facts: different_keys
+                        .into_iter()
+                        .map(FrameworkFact::NamedBinding)
+                        .collect(),
+                    ..Default::default()
+                },
+            )),
             ..Default::default()
         },
     );
@@ -533,10 +545,12 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
         facts.flows.insert(
             node_id.clone(),
             ValueFlowFacts {
-                framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                    facts: different_groups,
-                    ..Default::default()
-                })),
+                framework: Some(Box::new(
+                    crate::semantic::types::model::FrameworkScopeFacts {
+                        facts: different_groups,
+                        ..Default::default()
+                    },
+                )),
                 ..Default::default()
             },
         );
@@ -597,7 +611,10 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
 
 #[test]
 fn test_classic_global_cache_roundtrip() {
-    use crate::semantic::{BindingFact, SourcePosition, ValueExpr};
+    use crate::semantic::types::{
+        model::{BindingFact, ValueExpr},
+        primitives::SourcePosition,
+    };
     use crate::typed_facts::encode_facts;
 
     let mut facts = TypedFacts::default();

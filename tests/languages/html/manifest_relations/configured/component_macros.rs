@@ -13,14 +13,10 @@ fn configured_component_macros_follow_effective_rules_and_delta() {
     workspace
         .write("shadow.vue", "<script setup lang=\"ts\">\nfunction inspectInput() { return {title:'local'}; }\nconst input = inspectInput();\n</script><template><p>{{input.title}}</p></template>\n");
     let pack = serde_json::json!({"syntax_rules":[{"id":"macros","language":"vue","operation":{"kind":"component_macros","props":"inspectInput","emits":"publishSignal","slots":"declareOutlet","markers":["markComponent"]}}]});
-    let write =
-        |value: &serde_json::Value| workspace.write(manifest, &toml::to_string(value).unwrap());
-    write(&pack);
+    workspace.write_pack(manifest, &pack);
     workspace.build();
     let assert_state = |props: bool, other: bool| {
-        let observations = workspace.observe();
-        let validity = &observations.validity();
-        validity.assert_valid();
+        let observations = workspace.observe_valid();
         let cached = &observations.persisted_facts();
         let public_cached: Vec<_> = cached
             .iter()
@@ -131,8 +127,7 @@ fn configured_component_macros_follow_effective_rules_and_delta() {
     assert_state(true, true);
     let mut renamed = pack.clone();
     renamed["syntax_rules"][0]["operation"]["props"] = "readInput".into();
-    write(&renamed);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &renamed);
     assert_state(false, true);
     workspace.write("macro.vue", &source("readInput"));
     workspace.delta(&["macro.vue"]);
@@ -140,17 +135,11 @@ fn configured_component_macros_follow_effective_rules_and_delta() {
     let mut inactive = renamed.clone();
     inactive["syntax_rules"][0]["activation"] =
         serde_json::json!([{"kind":"package","name":"missing-runtime"}]);
-    write(&inactive);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &inactive);
     assert_state(false, false);
-    let mut empty = renamed.clone();
-    empty["replace"] = true.into();
-    empty["syntax_rules"] = serde_json::json!([]);
-    write(&empty);
-    workspace.delta(&[manifest]);
+    workspace.update_empty_replacement(manifest, &renamed, &["syntax_rules"]);
     assert_state(false, false);
-    write(&renamed);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &renamed);
     assert_state(true, true);
     workspace.assert_cold_parity();
 }

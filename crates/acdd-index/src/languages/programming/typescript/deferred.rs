@@ -518,7 +518,7 @@ pub(super) fn record_ts_member_candidate(ctx: &SyntaxContext<'_, '_>, facts: &mu
         return;
     }
     if let Some(hint @ ReceiverHint::TypedCallResult { .. }) =
-        value_flow::computed_member_hint(ctx.node, ctx.source, ctx.offset, true)
+        value_flow::expressions::computed_member_hint(ctx.node, ctx.source, ctx.offset, true)
     {
         facts.push_reference(Reference::plain(
             ctx.owner,

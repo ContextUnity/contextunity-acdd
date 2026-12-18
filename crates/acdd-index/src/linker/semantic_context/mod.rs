@@ -4,10 +4,12 @@
 //! workspace namespaces as ordinary graph linking. No disk or SQL is consulted
 //! while reducing values or resolving calls.
 
+mod callable_scopes;
 mod components;
 pub(crate) mod context;
 mod factories;
 mod preparation;
+mod return_projection;
 mod shadowing;
 mod symbol_resolution;
 mod type_resolution;
@@ -32,7 +34,10 @@ impl<'a> Context<'a> {
         mut self,
         flows: Option<&'a HashMap<SymbolId, &'a crate::typed_facts::FlowState>>,
         uncertainties: Option<
-            &'a HashMap<SymbolId, &'a [crate::semantic::NamedDefinitionUncertainty]>,
+            &'a HashMap<
+                SymbolId,
+                &'a [crate::semantic::types::framework_facts::NamedDefinitionUncertainty],
+            >,
         >,
         faults: Option<&HashSet<SymbolId>>,
         all: &'a dyn crate::FactsLookup,
@@ -224,23 +229,27 @@ impl<'a> Context<'a> {
             .filter(|state| state.handles_receiver(receiver))
         {
             return match state.lookup_local_member(receiver, member, associated, caller) {
-                crate::languages::profile::LanguageMemberResult::Local(node) => Member::Local(node),
-                crate::languages::profile::LanguageMemberResult::Candidates(nodes)
-                    if nodes.len() > 1 =>
-                {
-                    Member::Ambiguous
+                crate::languages::profile::member_index::LanguageMemberResult::Local(node) => {
+                    Member::Local(node)
                 }
-                crate::languages::profile::LanguageMemberResult::Candidates(nodes) => nodes
+                crate::languages::profile::member_index::LanguageMemberResult::Candidates(
+                    nodes,
+                ) if nodes.len() > 1 => Member::Ambiguous,
+                crate::languages::profile::member_index::LanguageMemberResult::Candidates(
+                    nodes,
+                ) => nodes
                     .first()
                     .copied()
                     .map_or(Member::Unknown, Member::Local),
-                crate::languages::profile::LanguageMemberResult::External {
+                crate::languages::profile::member_index::LanguageMemberResult::External {
                     module,
                     import_line,
                     provider,
                     ..
                 } => Member::External(module, import_line, provider),
-                crate::languages::profile::LanguageMemberResult::Ambiguous => Member::Ambiguous,
+                crate::languages::profile::member_index::LanguageMemberResult::Ambiguous => {
+                    Member::Ambiguous
+                }
                 _ if state.builtin_local_member(receiver, member, associated) => Member::Builtin,
                 _ => Member::Unknown,
             };
@@ -301,9 +310,10 @@ impl<'a> Context<'a> {
             })
         {
             match outcome {
-                crate::languages::profile::LanguageMemberResult::External { provider, .. } => {
-                    Member::External(module, import_line, provider)
-                }
+                crate::languages::profile::member_index::LanguageMemberResult::External {
+                    provider,
+                    ..
+                } => Member::External(module, import_line, provider),
                 _ => Member::Unknown,
             }
         } else {

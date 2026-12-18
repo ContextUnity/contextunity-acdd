@@ -13,6 +13,7 @@ mod row_decode;
 pub mod schema;
 pub mod tx;
 mod tx_ops;
+mod tx_run_rows;
 
 use crate::store::traits::{StateBackend, StateReader, StateTx, WaitHandle, WaitTarget};
 use crate::types::{
@@ -439,7 +440,7 @@ impl StateReader for SqliteStateReader {
     ) -> Result<BlackboardPage, AcddError> {
         let limit = req.limit.clamp(1, 100);
         if let Some((conn, _)) = open_read_only_if_exists(&self.db_path)? {
-            reader::list_blackboard(&conn, run_id, req)
+            reader::reporting::list_blackboard(&conn, run_id, req)
         } else if let Some(expected_gen) = req.generation {
             Err(AcddError::new(
                 ErrorCode::BackendConflict,
@@ -459,18 +460,18 @@ impl StateReader for SqliteStateReader {
     }
 
     fn load_tombstone(&self, run_id: &RunId) -> Result<Option<RunTombstoneRecord>, AcddError> {
-        self.with_conn_or_default(None, |conn| reader::load_tombstone(conn, run_id))
+        self.with_conn_or_default(None, |conn| reader::reporting::load_tombstone(conn, run_id))
     }
 
     fn max_spec_number(&self, collection: &str, prefix: &str) -> Result<Option<u32>, AcddError> {
         self.with_conn_or_default(None, |conn| {
-            reader::max_spec_number(conn, collection, prefix)
+            reader::reporting::max_spec_number(conn, collection, prefix)
         })
     }
 
     fn observability_snapshot(&self) -> Result<ObservabilitySnapshot, AcddError> {
         self.with_conn_or_default(ObservabilitySnapshot::default(), |conn| {
-            reader::observability_snapshot(conn)
+            reader::reporting::observability_snapshot(conn)
         })
     }
 
@@ -709,7 +710,7 @@ impl StateBackend for SqliteStateBackend {
                 )
             })?;
 
-        let mut wrapper = tx::SqliteTx::new(&sql_tx);
+        let mut wrapper = tx_ops::SqliteTx::new(&sql_tx);
         f(&mut wrapper)?;
         let significant = wrapper.is_significant_dirty();
         let summary = wrapper.take_commit_summary();
@@ -842,7 +843,7 @@ impl InMemorySqliteStore {
                     format!("failed to begin in-memory SQLite transaction: {err}"),
                 )
             })?;
-        let mut wrapper = tx::SqliteTx::new(&sql_tx);
+        let mut wrapper = tx_ops::SqliteTx::new(&sql_tx);
         f(&mut wrapper)?;
         let summary = wrapper.take_commit_summary();
         sql_tx.commit().map_err(|err| {

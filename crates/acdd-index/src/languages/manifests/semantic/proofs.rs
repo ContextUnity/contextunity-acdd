@@ -1,7 +1,7 @@
 use crate::languages::manifests::projections::Api;
 use crate::models::{Facts, Node, ReceiverHint};
-use crate::semantic::SourcePosition;
-use crate::semantic::{ValueExpr, ValueFlowFacts};
+use crate::semantic::types::model::{ValueExpr, ValueFlowFacts};
+use crate::semantic::types::primitives::SourcePosition;
 use crate::typed_facts::FlowStore;
 
 fn has_name(node: &Node, field: &str, name: &str) -> bool {
@@ -54,8 +54,8 @@ pub(crate) fn unique_initializer<'a>(
     flow: &'a ValueFlowFacts,
     name: &str,
 ) -> Option<(
-    &'a crate::semantic::BindingFact,
-    &'a crate::semantic::BindingFact,
+    &'a crate::semantic::types::model::BindingFact,
+    &'a crate::semantic::types::model::BindingFact,
 )> {
     let writes: Vec<_> = flow
         .bindings

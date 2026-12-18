@@ -41,10 +41,12 @@ pub(in crate::linker) fn receiver_language_requires_static(node: &crate::models:
         .is_some_and(|profile| profile.linker().receiver_requires_static())
 }
 pub use super::model::types::{ModulesByNamespace, PackageExports};
+pub use crate::languages::import_context::ImportContext;
+pub use crate::languages::profile::imports::{ImportNormalizationContext, ImportResolution};
 pub(crate) use crate::languages::profile::{
-    resolve_default_import, FileRelationContext, LanguageLinker, GENERIC_LINKER,
+    imports::{resolve_default_import, FileRelationContext},
+    LanguageLinker, GENERIC_LINKER,
 };
-pub use crate::languages::profile::{ImportContext, ImportNormalizationContext, ImportResolution};
 
 /// A workspace namespace selected by an explicit module path.
 pub struct ExplicitModuleTarget {
@@ -86,8 +88,10 @@ pub(crate) struct ImportVisibility<'a, 'b, 'keys> {
         &'keys str,
         hashbrown::HashMap<&'a str, Vec<&'a crate::models::Node>>,
     >,
-    pub(in crate::linker) alias_import_positions:
-        &'b hashbrown::HashMap<(&'keys str, &'keys str), crate::semantic::SourcePosition>,
+    pub(in crate::linker) alias_import_positions: &'b hashbrown::HashMap<
+        (&'keys str, &'keys str),
+        crate::semantic::types::primitives::SourcePosition,
+    >,
 }
 
 /// Inputs for a language-owned lookup of an implicit receiver.
@@ -135,8 +139,11 @@ pub(crate) struct ObjectReference<'a, 'b, 'keys> {
         &'keys str,
         hashbrown::HashMap<&'a str, Vec<&'a crate::models::Node>>,
     >,
-    pub(in crate::linker) ownership:
-        &'b dyn Fn(&crate::models::Node) -> Option<&'a crate::semantic::ObjectOwnershipFact>,
+    pub(in crate::linker) ownership: &'b dyn Fn(
+        &crate::models::Node,
+    ) -> Option<
+        &'a crate::semantic::types::framework_facts::ObjectOwnershipFact,
+    >,
     pub(in crate::linker) calls: &'b hashbrown::HashSet<(&'keys str, usize, usize, &'keys str)>,
     pub(in crate::linker) language_context: &'b crate::languages::LanguageContext,
     pub(in crate::linker) activation_signals:

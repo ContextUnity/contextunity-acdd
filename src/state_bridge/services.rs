@@ -181,7 +181,7 @@ pub fn active_node_context(
     adapter: &Adapter,
     state_db: Option<&Path>,
     code_db: Option<&Path>,
-) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
+) -> anyhow::Result<Option<acdd_index::reader::env::ActiveNodeContext>> {
     if !adapter.modules.is_subsystem_enabled(SubsystemId::State) {
         return Ok(None);
     }
@@ -225,7 +225,7 @@ pub fn active_node_context(
         Some(&engine_cfg.worktree),
     )?;
 
-    Ok(Some(acdd_index::reader::ActiveNodeContext {
+    Ok(Some(acdd_index::reader::env::ActiveNodeContext {
         run_id: run.run_id,
         node_cursor,
         is_root_gate: node.kind == acdd_state::types::NodeKind::Gate && node.task_ref.is_none(),
@@ -492,7 +492,7 @@ impl WorkspaceServices {
     /// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
     pub fn active_node_context(
         &self,
-    ) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
+    ) -> anyhow::Result<Option<acdd_index::reader::env::ActiveNodeContext>> {
         active_node_context(
             &self.target_root,
             &self.adapter,

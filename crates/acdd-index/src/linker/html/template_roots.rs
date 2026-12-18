@@ -4,7 +4,13 @@ use crate::typed_facts::FlowState;
 use hashbrown::HashMap;
 
 pub(in crate::linker) struct TemplateRootRegistry<'a> {
-    by_root: HashMap<&'a str, Vec<(&'a Node, &'a crate::semantic::ExtractionRuleOrigin)>>,
+    by_root: HashMap<
+        &'a str,
+        Vec<(
+            &'a Node,
+            &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+        )>,
+    >,
 }
 
 impl<'a> TemplateRootRegistry<'a> {
@@ -14,8 +20,13 @@ impl<'a> TemplateRootRegistry<'a> {
         flows: Option<&HashMap<crate::interner::SymbolId, &'a FlowState>>,
         interner: &crate::interner::LinkerInterner<'a>,
     ) -> Self {
-        let mut by_root: HashMap<&str, Vec<(&Node, &crate::semantic::ExtractionRuleOrigin)>> =
-            HashMap::new();
+        let mut by_root: HashMap<
+            &str,
+            Vec<(
+                &Node,
+                &crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+            )>,
+        > = HashMap::new();
         for (path, source) in all.iter_facts() {
             let mut roots = source
                 .nodes

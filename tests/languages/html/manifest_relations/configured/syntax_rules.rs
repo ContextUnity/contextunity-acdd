@@ -25,14 +25,10 @@ fn configured_syntax_rules_follow_effective_rules_and_delta() {
         ]
     });
     let manifest = ".acdd/frameworks/atelier.toml";
-    let write =
-        |value: &serde_json::Value| workspace.write(manifest, &toml::to_string(value).unwrap());
-    write(&pack);
+    workspace.write_pack(manifest, &pack);
     workspace.build();
     let assert_active = |active: bool| {
-        let observations = workspace.observe();
-        let validity = &observations.validity();
-        validity.assert_valid();
+        let observations = workspace.observe_valid();
         for (label, actual, expected) in [
             (
                 "decorated constructor/member/name",
@@ -173,23 +169,16 @@ fn configured_syntax_rules_follow_effective_rules_and_delta() {
     for rule in pack["syntax_rules"].as_array_mut().unwrap() {
         rule["activation"] = serde_json::json!([{"kind":"package","name":"missing-runtime"}]);
     }
-    write(&pack);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &pack);
     assert_active(false);
     for rule in pack["syntax_rules"].as_array_mut().unwrap() {
         rule["activation"] = serde_json::json!([]);
     }
-    write(&pack);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &pack);
     assert_active(true);
-    let mut empty = pack.clone();
-    empty["replace"] = true.into();
-    empty["syntax_rules"] = serde_json::json!([]);
-    write(&empty);
-    workspace.delta(&[manifest]);
+    workspace.update_empty_replacement(manifest, &pack, &["syntax_rules"]);
     assert_active(false);
-    write(&pack);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &pack);
     assert_active(true);
     workspace.remove_file(manifest).unwrap();
     workspace.delta(&[manifest]);
@@ -200,7 +189,7 @@ fn configured_syntax_rules_follow_effective_rules_and_delta() {
         serde_json::json!({"kind":"http_client_call","callee":"ask","receivers":[],"methods":{},"default_method":"GET","url_key":"destination","method_key":"verb","relative_prefixes":["/"],"extra":"unchecked"}),
     ] {
         pack["syntax_rules"][0]["operation"] = invalid;
-        write(&pack);
+        workspace.write_pack(manifest, &pack);
         assert!(
             crate::languages::support::with_build_permit(|| {
                 acdd_index::pipeline::build_with_cache_dir(

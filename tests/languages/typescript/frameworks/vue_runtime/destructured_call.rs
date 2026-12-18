@@ -478,10 +478,14 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
         batch_delta["changed_files"],
         2 * (initializations.len() + unsupported_bodies.len())
     );
-    let parity = cold_references.observe(&w, w.open(), crate::languages::support::relation_rows);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let observe_parity = || {
+        crate::languages::harness::assert_cold_observations(cold_references.observe(
+            &w,
+            w.open(),
+            crate::languages::support::relation_rows,
+        ))
+    };
+    let parity = observe_parity();
     for index in 0..initializations.len() {
         let consumer = format!("app/Init{index}.vue");
         consumer_status(&parity.incremental_connection, &consumer, "resolved");
@@ -506,10 +510,7 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
     let mutate_refs: Vec<&str> = mutate_paths.iter().map(String::as_str).collect();
     let mutate_delta = w.delta(&mutate_refs);
     assert_eq!(mutate_delta["changed_files"], unsupported_bodies.len());
-    let parity = cold_references.observe(&w, w.open(), crate::languages::support::relation_rows);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let parity = observe_parity();
     for index in 0..unsupported_bodies.len() {
         let consumer = format!("app/Bad{index}.vue");
         consumer_status(&parity.incremental_connection, &consumer, "unresolved");
@@ -526,10 +527,7 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
     }
     w.write("stores/duplicate.ts", provider);
     w.delta(&["stores/duplicate.ts"]);
-    let parity = cold_references.observe(&w, w.open(), crate::languages::support::relation_rows);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let parity = observe_parity();
     {
         let conn = &parity.incremental_connection;
         let statuses: Vec<String> = conn.prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='app/Configured.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='uiStore.toggleSidebar'").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
@@ -541,9 +539,6 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
     }
     w.remove("stores/duplicate.ts");
     w.delta(&["stores/duplicate.ts"]);
-    let parity = cold_references.observe(&w, w.open(), crate::languages::support::relation_rows);
-    assert_eq!(parity.incremental_verification, Ok(()));
-    assert_eq!(parity.cold_verification, Ok(()));
-    assert_eq!(parity.incremental, parity.cold);
+    let parity = observe_parity();
     observe(&parity.incremental_connection, true, true);
 }

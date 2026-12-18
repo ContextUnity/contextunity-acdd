@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use super::inputs::{
+use super::inputs::state::{
     BlackboardInput, ClaimInput, McpBlackboardAction, McpStateAction, StateInput, SubmitInput,
     VerifyInput, WorktreeInput,
 };

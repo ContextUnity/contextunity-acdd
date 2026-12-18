@@ -5,7 +5,10 @@ use acdd_index::linker::value_flow::{
 };
 use acdd_index::{
     models::{Facts, Node},
-    semantic::{SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts},
+    semantic::types::{
+        model::{ValueExpr, ValueFlowFacts},
+        primitives::{SourcePosition, TypeExpr},
+    },
 };
 
 struct SeamValueFlowResolver;
@@ -15,7 +18,7 @@ impl<'a> acdd_index::linker::value_flow::SemanticResolver<'a> for SeamValueFlowR
         &self,
         _scope: &'a acdd_index::models::Node,
         _name: &str,
-        _at: acdd_index::semantic::SourcePosition,
+        _at: acdd_index::semantic::types::primitives::SourcePosition,
         _role: acdd_index::linker::value_flow::SymbolRole,
     ) -> acdd_index::linker::value_flow::Symbol<'a> {
         acdd_index::linker::value_flow::Symbol::Unknown

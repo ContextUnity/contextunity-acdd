@@ -1,9 +1,10 @@
 //! `lint.edit_pulse` context lens: ranked live-edit findings for the changed or admitted paths.
 
 use super::super::common::{
-    collect_active_diff_paths, collect_memory_owner_overlaps, effective_baseline_ref,
-    open_strict_readonly_code_snapshot, resolve_worktree_config, WorktreeConfig,
+    collect_active_diff_paths, effective_baseline_ref, open_strict_readonly_code_snapshot,
+    resolve_worktree_config, WorktreeConfig,
 };
+use super::super::spec_collection::collect_memory_owner_overlaps;
 use super::super::worktree_scope::collect_scoped_worktree_files;
 use super::common::LintDomainProvider;
 use acdd_core::ports::DomainContextReq;

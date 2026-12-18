@@ -712,3 +712,78 @@ fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
         assert_eq!(loaded.is_ok(), valid, "{yaml}");
     }
 }
+
+/// `syntax.test_file_lines_exceeded` (12) and `syntax.test_function_lines_exceeded` (8): exact boundaries, data-file
+/// skip, and inline `#[cfg(test)]` callables measured without making the production file a test file.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn test_line_limits_contract_matrix() {
+    let ws = Workspace::new();
+    let callable = |lines: usize| {
+        format!(
+            "fn check() {{\n{}}}\n",
+            "    let a = 1;\n".repeat(lines - 2)
+        )
+    };
+    for (path, lines) in [
+        ("tests/file_at.rs", 12),
+        ("tests/file_over.rs", 13),
+        ("tests/fn_at.rs", 8),
+        ("tests/fn_over.rs", 9),
+    ] {
+        ws.write(path, &callable(lines));
+    }
+    ws.write(
+        "tests/trailing.rs",
+        &format!("{}{}", callable(5), "// trailing note\n".repeat(10)),
+    );
+    ws.write("tests/no_decls.rs", &"// only comments\n".repeat(13));
+    ws.write(
+        "tests/fixtures/big.json",
+        &format!("[\n{}  1\n]\n", "  1,\n".repeat(30)),
+    );
+    ws.write(
+        "src/inline.rs",
+        &format!(
+            "pub fn prod() {{}}\n\n#[cfg(test)]\nmod tests {{\n#[test]\n{}}}\n",
+            callable(9)
+        ),
+    );
+    ws.write(
+        ".acdd/lint/zones.yaml",
+        "settings:\n  syntax.test_file_lines_exceeded:\n    max_test_file_lines: 12\n  syntax.test_function_lines_exceeded:\n    max_test_function_lines: 8\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    let opts = page(100, 0, None);
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+        .categories(&[LintCategory::Syntax])
+        .arch(&lint)
+        .run()
+        .unwrap();
+    let flagged = |rule: &str, path: &str| {
+        res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == rule && v["path"] == path)
+    };
+    let (file_rule, fn_rule) = (
+        "syntax.test_file_lines_exceeded",
+        "syntax.test_function_lines_exceeded",
+    );
+    for (rule, path, expected) in [
+        (file_rule, "tests/file_at.rs", false),
+        (file_rule, "tests/file_over.rs", true),
+        (file_rule, "tests/trailing.rs", true),
+        (file_rule, "tests/no_decls.rs", true),
+        (file_rule, "tests/fixtures/big.json", false),
+        (file_rule, "src/inline.rs", false),
+        (fn_rule, "tests/fn_at.rs", false),
+        (fn_rule, "tests/fn_over.rs", true),
+        (fn_rule, "src/inline.rs", true),
+    ] {
+        assert_eq!(flagged(rule, path), expected, "{rule} {path}: {res}");
+    }
+}

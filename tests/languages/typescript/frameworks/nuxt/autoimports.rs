@@ -67,14 +67,8 @@ fn nuxt_autoimports_require_declared_project_and_preserve_local_shadow() {
             "const value = computed(() => 1); const state = ref(0);",
         ),
     ]);
-    let coverage = |path: &str, expression: &str| -> Vec<(String, String)> {
-        let mut stmt = conn.prepare("SELECT status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2").unwrap();
-        let rows = stmt
-            .query_map(rusqlite::params![path, expression], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .unwrap();
-        rows.map(Result::unwrap).collect()
+    let coverage = |path: &str, expression: &str| {
+        crate::languages::typescript::persisted_coverage_rows(&conn, path, expression)
     };
     for expression in ["computed", "ref"] {
         let root = coverage("src/auto.ts", expression);
@@ -330,10 +324,11 @@ fn nuxt_autoimports_require_declared_project_and_preserve_local_shadow() {
         [0, "type Mixed = [typeof ".len() as u64],
         "ordinary type reference keeps legacy coordinates; only typeof is exact"
     );
-    let legacy: acdd_index::semantic::AnnotationReferenceFact = serde_json::from_value(
-        serde_json::json!({"expression":"selected","position":{"line":2,"column":21}}),
-    )
-    .unwrap();
+    let legacy: acdd_index::semantic::types::framework_facts::AnnotationReferenceFact =
+        serde_json::from_value(
+            serde_json::json!({"expression":"selected","position":{"line":2,"column":21}}),
+        )
+        .unwrap();
     assert!(
         !legacy.value_query,
         "legacy annotation evidence is type namespace only"
@@ -345,7 +340,7 @@ fn nuxt_autoimports_require_declared_project_and_preserve_local_shadow() {
             .is_none(),
         "false marker keeps legacy wire omission"
     );
-    assert!(serde_json::from_value::<acdd_index::semantic::AnnotationReferenceFact>(serde_json::json!({"expression":"selected","position":{"line":2,"column":21},"value_query":"true"})).is_err(),"malformed marker cannot supply authority");
+    assert!(serde_json::from_value::<acdd_index::semantic::types::framework_facts::AnnotationReferenceFact>(serde_json::json!({"expression":"selected","position":{"line":2,"column":21},"value_query":"true"})).is_err(),"malformed marker cannot supply authority");
     acdd_index::db::commitments::verify(&conn).unwrap();
     assert!(
         callable_failures.is_empty(),

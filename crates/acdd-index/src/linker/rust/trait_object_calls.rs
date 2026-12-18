@@ -194,7 +194,7 @@ fn lookup_imported_scope_constant<'a>(
     cur_scope: &str,
     expr: &str,
     path: &str,
-    pos: crate::semantic::SourcePosition,
+    pos: crate::semantic::types::primitives::SourcePosition,
     semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Option<&'a Node> {
     let mod_node = semantic_context

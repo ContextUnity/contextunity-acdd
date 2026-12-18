@@ -4,9 +4,10 @@ mod dispatch;
 pub mod inputs;
 mod state_tools;
 
+use inputs::state::{BlackboardInput, ClaimInput, StateInput, SubmitInput, VerifyInput};
 use inputs::{
-    Analyze, Ast, BlackboardInput, ClaimInput, Explain, GetDoc, Guide, Impact, Inspect, Lint,
-    OverviewInput, Query, SearchSymbols, Snippet, StateInput, SubmitInput, VerifyInput,
+    Analyze, Ast, Explain, GetDoc, Guide, Impact, Inspect, Lint, OverviewInput, Query,
+    SearchSymbols, Snippet,
 };
 
 use super::server::Server;

@@ -5,13 +5,13 @@
 
 use super::common::Position;
 use super::setup_facts;
-use crate::ast::syntax::{parse_island, text, walk_reversed, Syntax};
-use crate::languages::profile::LanguageProfile;
+use crate::ast::syntax::{parse_island, strip_outer_parentheses, text, walk_reversed, Syntax};
+use crate::languages::profile::language_profile::LanguageProfile;
+use crate::languages::programming::typescript;
 use crate::languages::template::TemplateMasker;
 use crate::languages::types::{LanguageFileState, SyntaxContext};
-use crate::languages::programming::typescript;
 use crate::models::{Diagnostic, Edge, Facts, Node, ReceiverHint, Reference};
-use crate::semantic::{BindingFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
+use crate::semantic::types::{model::{BindingFact, ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, TypeExpr}};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use tree_sitter::Parser;
@@ -24,7 +24,7 @@ struct TemplateDocument<'a, 'p> {
     scopes: std::collections::HashMap<String, String>,
     scope_bindings: std::collections::HashMap<String, (String, Vec<String>)>,
     components: std::collections::HashMap<String, String>,
-    component_origins: std::collections::HashMap<String, crate::semantic::ExtractionRuleOrigin>,
+    component_origins: std::collections::HashMap<String, crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
     typed_iterables: &'a BTreeMap<String, TypeExpr>,
     flows: Option<&'a mut crate::typed_facts::FlowStore>,
     facts: &'a mut Facts,
@@ -252,7 +252,7 @@ impl TemplateDocument<'_, '_> {
         value: Syntax<'_>,
         expression: &str,
         bindings: &mut Vec<String>,
-        typed_bindings: &mut Vec<(String, crate::semantic::TypeExpr, SourcePosition)>,
+        typed_bindings: &mut Vec<(String, crate::semantic::types::primitives::TypeExpr, SourcePosition)>,
     ) {
         let Some((left, right)) = split_v_for(expression) else {
             return;
@@ -598,33 +598,8 @@ fn split_v_for(expression: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn strip_balanced_outer_parens(input: &str) -> &str {
-    let trimmed = input.trim();
-    if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
-        return trimmed;
-    }
-    let mut depth = 0usize;
-    for (idx, ch) in trimmed.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return if idx == trimmed.len() - 1 {
-                        &trimmed[1..trimmed.len() - 1]
-                    } else {
-                        trimmed
-                    };
-                }
-            }
-            _ => {}
-        }
-    }
-    trimmed
-}
-
 fn loop_bindings(pattern: &str, parser: &mut Parser) -> (Vec<String>, Option<String>) {
-    let pattern = strip_balanced_outer_parens(pattern).trim();
+    let pattern = strip_outer_parentheses(pattern);
     if pattern.is_empty() {
         return (Vec::new(), None);
     }

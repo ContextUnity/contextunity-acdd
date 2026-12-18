@@ -4,7 +4,9 @@ use super::types::{LintDiffContext, LintScope, LintViolation};
 use crate::db::traversal::duplicates::{
     changed_candidates_vs_baseline, collect_symbol_duplicates, format_duplicate_suggestion,
     DuplicateLocation, DuplicateScanRequest, DuplicateThresholds, MatchType, ReuseHint,
+    SymbolDuplicateReport,
 };
+use crate::languages::dependency_registry::DependencyRegistry;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity, RuleOption};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -49,7 +51,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
     diff: Option<&LintDiffContext<'_>>,
     workspace_root: Option<&Path>,
     reuse_hints_only: bool,
-    thresholds: DuplicateThresholds,
+    (thresholds, registry): (DuplicateThresholds, Option<&DependencyRegistry>),
     violations: &mut Vec<LintViolation>,
 ) -> Result<Vec<String>> {
     let sql_scope = scope.exact_prefix().unwrap_or("");
@@ -57,82 +59,28 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
     let probe_paths = explicit_diff
         .map(|d| d.diff_paths)
         .or_else(|| (!scope.paths.is_empty()).then_some(scope.paths.as_slice()));
-    let report = collect_symbol_duplicates(
-        conn,
-        &DuplicateScanRequest {
+    let scan = |tests_only| {
+        let request = DuplicateScanRequest {
             scope: sql_scope,
             probe_paths,
             thresholds,
-        },
-    )?;
-    let changed_members: HashSet<usize> = match explicit_diff {
-        Some(d) => changed_candidates_vs_baseline(
-            &report,
-            d.diff_paths,
-            d.baseline_ref.unwrap_or("HEAD"),
-            workspace_root,
-        ),
-        None => HashSet::new(),
+            tests_only,
+            registry,
+        };
+        collect_symbol_duplicates(conn, &request)
     };
+    let report = scan(false)?;
     if !reuse_hints_only {
-        for g in &report.groups {
-            let rep = &report.candidates[g.rep_idx];
-            let loc_paths: Vec<&str> = g
-                .locations
-                .iter()
-                .map(|l| report.candidates[l.candidate_idx].path.as_str())
-                .collect();
-            let any_in_scope = loc_paths.iter().any(|p| scope.in_scope(p));
-            if !any_in_scope {
-                continue;
-            }
-            let first_loc = g
-                .locations
-                .iter()
-                .copied()
-                .find(|l| scope.in_scope(&report.candidates[l.candidate_idx].path))
-                .or_else(|| g.locations.first().copied())
-                .unwrap_or(DuplicateLocation {
-                    candidate_idx: g.rep_idx,
-                    line: rep.line,
-                    end_line: rep.end_line,
-                });
-            let first_path = &report.candidates[first_loc.candidate_idx].path;
-            let suggestion =
-                format_duplicate_suggestion(&rep.name, &report.candidates, &g.locations);
-            let has_changed_member = explicit_diff.is_some()
-                && g.locations
-                    .iter()
-                    .any(|l| changed_members.contains(&l.candidate_idx));
-            let escalated =
-                has_changed_member && matches!(g.match_type, MatchType::Exact | MatchType::Similar);
-            violations.push(LintViolation {
-                category: LintCategory::Duplicates,
-                rule_id: match_rule_id(g.match_type).to_string(),
-                severity: if escalated {
-                    LintSeverity::Error
-                } else {
-                    LintSeverity::Warn
-                },
-                path: first_path.clone(),
-                line: Some(first_loc.line),
-                column: None,
-                message: format!(
-                    "{} duplicate of '{}' ({} lines across {} locations)",
-                    g.match_type.as_str(),
-                    rep.name,
-                    g.line_count,
-                    g.locations.len()
-                ),
-                invariant: None,
-                rule_source: None,
-                symbol: Some(rep.name.clone()),
-                target: None,
-                suggestion: Some(suggestion),
-                fix: None,
-                escalated,
-            });
-        }
+        let project = |report: &SymbolDuplicateReport, out: &mut Vec<LintViolation>| {
+            project_groups(report, scope, diff, workspace_root, out);
+        };
+        project(&report, violations);
+        // The test-role pool pairs tests only with tests; findings the scope pass already reported stay single.
+        let mut test_pool = Vec::new();
+        project(&scan(true)?, &mut test_pool);
+        let key = |v: &LintViolation| (v.rule_id.clone(), v.path.clone(), v.line);
+        let seen: HashSet<_> = violations.iter().map(key).collect();
+        violations.extend(test_pool.into_iter().filter(|v| !seen.contains(&key(v))));
     }
     let mut diff_reuse_hints = Vec::new();
     for hint in &report.reuse_hints {
@@ -176,6 +124,83 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
         });
     }
     Ok(diff_reuse_hints)
+}
+
+/// Projects the clone groups of `report` that touch `scope` into lint findings; members changed in the diff escalate.
+fn project_groups(
+    report: &SymbolDuplicateReport,
+    scope: &LintScope,
+    diff: Option<&LintDiffContext<'_>>,
+    workspace_root: Option<&Path>,
+    violations: &mut Vec<LintViolation>,
+) {
+    let explicit_diff = diff.filter(|d| !d.diff_paths.is_empty());
+    let changed_members: HashSet<usize> = match explicit_diff {
+        Some(d) => changed_candidates_vs_baseline(
+            report,
+            d.diff_paths,
+            d.baseline_ref.unwrap_or("HEAD"),
+            workspace_root,
+        ),
+        None => HashSet::new(),
+    };
+    for g in &report.groups {
+        let rep = &report.candidates[g.rep_idx];
+        let loc_paths: Vec<&str> = g
+            .locations
+            .iter()
+            .map(|l| report.candidates[l.candidate_idx].path.as_str())
+            .collect();
+        let any_in_scope = loc_paths.iter().any(|p| scope.in_scope(p));
+        if !any_in_scope {
+            continue;
+        }
+        let first_loc = g
+            .locations
+            .iter()
+            .copied()
+            .find(|l| scope.in_scope(&report.candidates[l.candidate_idx].path))
+            .or_else(|| g.locations.first().copied())
+            .unwrap_or(DuplicateLocation {
+                candidate_idx: g.rep_idx,
+                line: rep.line,
+                end_line: rep.end_line,
+            });
+        let first_path = &report.candidates[first_loc.candidate_idx].path;
+        let suggestion = format_duplicate_suggestion(&rep.name, &report.candidates, &g.locations);
+        let has_changed_member = explicit_diff.is_some()
+            && g.locations
+                .iter()
+                .any(|l| changed_members.contains(&l.candidate_idx));
+        let escalated =
+            has_changed_member && matches!(g.match_type, MatchType::Exact | MatchType::Similar);
+        violations.push(LintViolation {
+            category: LintCategory::Duplicates,
+            rule_id: match_rule_id(g.match_type).to_string(),
+            severity: if escalated {
+                LintSeverity::Error
+            } else {
+                LintSeverity::Warn
+            },
+            path: first_path.clone(),
+            line: Some(first_loc.line),
+            column: None,
+            message: format!(
+                "{} duplicate of '{}' ({} lines across {} locations)",
+                g.match_type.as_str(),
+                rep.name,
+                g.line_count,
+                g.locations.len()
+            ),
+            invariant: None,
+            rule_source: None,
+            symbol: Some(rep.name.clone()),
+            target: None,
+            suggestion: Some(suggestion),
+            fix: None,
+            escalated,
+        });
+    }
 }
 
 pub(super) const fn match_rule_id(match_type: MatchType) -> BuiltinRuleId {

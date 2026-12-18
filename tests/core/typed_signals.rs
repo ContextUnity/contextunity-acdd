@@ -145,3 +145,169 @@ fn duplicate_prefilter_counts_capped_posting_lists() {
         );
     }
 }
+
+/// Duplicate-category lint of the built workspace `ws`.
+#[cfg(feature = "lang-rust")]
+fn duplicate_lint(ws: &Workspace) -> serde_json::Value {
+    let conn = ws.open();
+    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    crate::LintQuery::new(&conn, Some(ws.root()), &page)
+        .categories(&[LintCategory::Duplicates])
+        .arch(&lint)
+        .run()
+        .unwrap()
+}
+
+/// Sorted `(rule_id, path, target)` triples of the duplicate findings selected by `keep`.
+#[cfg(feature = "lang-rust")]
+fn duplicate_findings(
+    res: &serde_json::Value,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<(String, String, String)> {
+    let mut found: Vec<_> = res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| keep(v["rule_id"].as_str().unwrap()))
+        .map(|v| {
+            let field = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+            (field("rule_id"), field("path"), field("target"))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A reuse hint never names an owner whose Rust visibility hides it from the probe's module.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn reuse_hints_respect_owner_visibility() {
+    let body = |vis: &str, own: &str| {
+        format!("{vis} near(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    {own}\n    a + b\n}}\n")
+    };
+    for (vis, owner, probe, hinted) in [
+        ("fn", "src/a.rs", "src/b.rs", false),
+        ("fn", "src/m.rs", "src/m/child.rs", true),
+        ("pub(super) fn", "src/m/x.rs", "src/other.rs", false),
+        ("pub(super) fn", "src/m/x.rs", "src/m/y.rs", true),
+        ("pub(crate) fn", "src/a.rs", "src/b.rs", true),
+        ("pub(in crate::m) fn", "src/m/x.rs", "src/m/y.rs", true),
+        ("pub(in crate::m) fn", "src/m/x.rs", "src/other.rs", false),
+    ] {
+        let ws = Workspace::new();
+        ws.write("acdd.yaml", "roots: [.]\n");
+        ws.write(
+            ".acdd/lint/zones.yaml",
+            "settings:\n  duplicates.similar: { min_lines: 3 }\n",
+        );
+        ws.write(owner, &body(vis, "let c = b - 3;"));
+        ws.write(probe, &body("fn", "let c = b.pow(2);"));
+        ws.build();
+        let res = duplicate_lint(&ws);
+        let hints = duplicate_findings(&res, |rule| rule == "duplicates.reuse_hint");
+        assert_eq!(
+            hints.len(),
+            usize::from(hinted),
+            "{vis} {owner} {probe}: {res}"
+        );
+    }
+}
+
+/// A reuse hint names only owners the probe's Cargo package can depend on: `user` declares `owner`, `loner` declares
+/// nothing, so `user -> owner` stays and every other pairing is suppressed. A `pub(crate)` owner never leaves its
+/// package, and the lint and `duplicates` query surfaces report the same hints.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn reuse_hints_follow_declared_package_dependencies() {
+    let manifest = |name: &str, dependencies: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{dependencies}")
+    };
+    let options =
+        QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
+    for (vis, expected) in [
+        (
+            "pub",
+            &[("crates/user/src/lib.rs", "crates/owner/src/lib.rs")][..],
+        ),
+        ("pub(crate)", &[][..]),
+    ] {
+        let body = |own: &str| {
+            format!("{vis} fn near(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    {own}\n    a + b\n}}\n")
+        };
+        let ws = Workspace::new();
+        ws.write("acdd.yaml", "roots: [.]\n");
+        ws.write("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+        for (name, dependencies, own) in [
+            ("owner", "", "let c = b - 3;"),
+            (
+                "user",
+                "owner = { path = \"../owner\" }\n",
+                "let c = b.pow(2);",
+            ),
+            ("loner", "", "let c = b ^ 7;"),
+        ] {
+            ws.write(
+                format!("crates/{name}/Cargo.toml"),
+                &manifest(name, dependencies),
+            );
+            ws.write(format!("crates/{name}/src/lib.rs"), &body(own));
+        }
+        ws.write(
+            ".acdd/lint/zones.yaml",
+            "settings:\n  duplicates.similar: { min_lines: 3 }\n",
+        );
+        ws.build();
+        let res = duplicate_lint(&ws);
+        let hints = duplicate_findings(&res, |rule| rule == "duplicates.reuse_hint");
+        let hints: Vec<_> = hints.iter().map(|h| (h.1.as_str(), h.2.as_str())).collect();
+        assert_eq!(hints, expected, "{vis}: {res}");
+        // The `duplicates` query reports the same hints as lint.
+        let query = acdd_index::db::traversal::duplicates_paged(
+            &ws.open(),
+            None,
+            None,
+            Some("symbol"),
+            Some(3),
+            &options,
+        )
+        .unwrap();
+        let queried: Vec<_> = query["reuse_hints"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|h| {
+                (
+                    h["probe_path"].as_str().unwrap(),
+                    h["owner_path"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(queried, expected, "{vis} query: {query}");
+    }
+}
+
+/// The test-role pool reports clones between tests and never pairs a test with production code.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn test_role_duplicates_pair_tests_only_with_tests() {
+    let body = |name: &str, tag: &str| {
+        format!("fn {name}() {{\n    let a = {tag}(1);\n    let b = {tag}(a);\n    let c = {tag}(b);\n    let d = {tag}(c);\n    let e = {tag}(d);\n    assert!(e > 0);\n}}\n")
+    };
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    ws.write("tests/one.rs", &body("check_one", "alpha"));
+    ws.write("tests/two.rs", &body("check_one", "alpha"));
+    ws.write("src/prod.rs", &body("shared_shape", "beta"));
+    ws.write("tests/three.rs", &body("shared_shape", "beta"));
+    ws.build();
+    let res = duplicate_lint(&ws);
+    let clones = duplicate_findings(&res, |rule| {
+        rule.starts_with("duplicates.") && rule != "duplicates.reuse_hint"
+    });
+    let clones: Vec<_> = clones
+        .iter()
+        .map(|c| (c.0.as_str(), c.1.as_str()))
+        .collect();
+    assert_eq!(clones, [("duplicates.exact", "tests/one.rs")], "{res}");
+}

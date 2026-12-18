@@ -2,7 +2,7 @@ use super::super::lexical::lexical_binding_owner;
 use super::prepared_state::PREPARED_SYNTAX_CONTEXT;
 use crate::ast::syntax::{field, text};
 use crate::models::Facts;
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use tree_sitter::Node;
 fn has_prepared_reverse_alias(alias: &str) -> bool {
     PREPARED_SYNTAX_CONTEXT.with(|context| {

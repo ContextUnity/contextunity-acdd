@@ -20,9 +20,7 @@ fn configured_router_prefixes_are_static_unique_and_recursive() {
     workspace.write("app.py", valid);
     workspace.build();
     let assert_routes = |active: bool| {
-        let observations = workspace.observe();
-        let validity = &observations.validity();
-        validity.assert_valid();
+        let observations = workspace.observe_valid();
         let routes: Vec<_> = observations
             .nodes()
             .iter()
@@ -76,9 +74,7 @@ fn configured_router_prefixes_are_static_unique_and_recursive() {
     workspace.write("app.py", &format!("{valid}\ndef independent():\n    leaf = Mount(base_path='/local')\n    @leaf.expose('/own')\n    def local_endpoint(): return 1\n    return local_endpoint\n"));
     workspace.delta(&["app.py"]);
     {
-        let observations = workspace.observe();
-        let validity = &observations.validity();
-        validity.assert_valid();
+        let observations = workspace.observe_valid();
         let mut routes: Vec<_> = observations
             .nodes()
             .iter()

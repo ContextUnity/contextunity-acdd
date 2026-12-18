@@ -2,7 +2,7 @@ use crate::linker::value_flow::types::{
     Binding, ReadTrace, SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };
 use crate::models::Node;
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 
 fn typed_dom_receiver(name: &str) -> Option<&'static str> {
     #[cfg(feature = "lang-typescript")]

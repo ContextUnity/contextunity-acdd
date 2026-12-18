@@ -9,7 +9,7 @@ use crate::languages::context::LanguageContext;
 use crate::languages::manifests::syntax::{AttributeRegistrationKind, SyntaxOperation};
 use crate::languages::types::SyntaxContext;
 use crate::models::{tags::LanguageId, tags::NodeKind, Edge, Facts, Node};
-use crate::semantic::{ExtractionRuleOrigin, FrameworkFact, FrameworkScopeFacts, ValueFlowFacts};
+use crate::semantic::types::{framework_facts::ExtractionRuleOrigin, model::{FrameworkFact, FrameworkScopeFacts, ValueFlowFacts}};
 
 pub(super) enum PendingKind {
     Route {

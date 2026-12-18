@@ -1,7 +1,7 @@
 use crate::languages::manifests::projections::{Api, Slot};
-use crate::semantic::{
-    ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, SourcePosition, StaticString,
-    SymbolOperand,
+use crate::semantic::types::{
+    framework_facts::{ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, SymbolOperand},
+    primitives::{SourcePosition, StaticString},
 };
 
 pub(crate) fn execute_registry_rule(
@@ -86,8 +86,10 @@ pub(crate) fn execute_configuration_rule(
     callable: impl FnOnce(
         &str,
         &crate::languages::manifests::syntax::CallableImports,
-    ) -> Option<crate::semantic::CallableImportConfiguration>,
-) -> Option<crate::semantic::ComponentConfigurationFact> {
+    ) -> Option<
+        crate::semantic::types::framework_facts::CallableImportConfiguration,
+    >,
+) -> Option<crate::semantic::types::framework_facts::ComponentConfigurationFact> {
     let crate::languages::manifests::syntax::SyntaxOperation::ComponentEnvironment {
         config_file,
         config_callee,
@@ -103,18 +105,20 @@ pub(crate) fn execute_configuration_rule(
     if path.rsplit('/').next() != Some(config_file.as_str()) {
         return None;
     }
-    Some(crate::semantic::ComponentConfigurationFact {
-        origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
-        enabled: enabled(config_callee, enabled_key)?,
-        modules: modules
-            .keys()
-            .filter(|name| declared(config_callee, modules_key, name))
-            .cloned()
-            .collect(),
-        callable_imports: callable_imports
-            .as_ref()
-            .and_then(|descriptor| callable(config_callee, descriptor)),
-    })
+    Some(
+        crate::semantic::types::framework_facts::ComponentConfigurationFact {
+            origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
+            enabled: enabled(config_callee, enabled_key)?,
+            modules: modules
+                .keys()
+                .filter(|name| declared(config_callee, modules_key, name))
+                .cloned()
+                .collect(),
+            callable_imports: callable_imports
+                .as_ref()
+                .and_then(|descriptor| callable(config_callee, descriptor)),
+        },
+    )
 }
 
 pub(crate) fn object_factory_matches(
@@ -136,10 +140,10 @@ pub(crate) fn object_factory_guard(
 pub(crate) fn execute_object_factory_rule(
     rule: &crate::languages::manifests::syntax::SyntaxRule,
     callee: &str,
-) -> Option<crate::semantic::ObjectOwnershipFact> {
+) -> Option<crate::semantic::types::framework_facts::ObjectOwnershipFact> {
     object_factory_matches(rule, callee).then(|| {
         let binding = callee.split('.').next().unwrap_or("");
-        crate::semantic::ObjectOwnershipFact {
+        crate::semantic::types::framework_facts::ObjectOwnershipFact {
             origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
             guard: object_factory_guard(rule, binding).then(|| binding.to_owned()),
         }

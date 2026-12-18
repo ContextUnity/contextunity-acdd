@@ -427,15 +427,7 @@ fn web_and_dom_builtins_resolve_with_external_provenance() {
 #[test]
 fn html_table_element_type_and_members_use_verified_dom_origin() {
     let conn = platform_baseline().open();
-    let coverage = |path: &str, expression: &str| -> Vec<(String, String)> {
-        let mut stmt = conn.prepare("SELECT status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2").unwrap();
-        let rows = stmt
-            .query_map(rusqlite::params![path, expression], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .unwrap();
-        rows.map(Result::unwrap).collect()
-    };
+    let coverage = |path: &str, expression: &str| persisted_coverage_rows(&conn, path, expression);
     for expression in ["HTMLTableElement", "table.querySelectorAll"] {
         let rows = coverage("table.ts", expression);
         assert!(

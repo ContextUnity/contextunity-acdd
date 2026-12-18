@@ -176,19 +176,8 @@ fn cargo_root_restore_and_isolation() {
         ];
 
         let conn = w.open();
-        commitments::verify(&conn).unwrap();
-        assert_eq!(errors(&conn), 0, "{phase}");
-        for probe in probes {
-            let actual = observe(&conn, &probe);
-            assert!(!actual.statuses.is_empty(), "{phase}: {probe:?}");
-            assert!(actual.statuses.iter().all(|status| status == probe.3));
-            assert_eq!(actual.canonical.len(), usize::from(probe.2.is_some()));
-            assert_eq!(actual.targets, actual.canonical);
-            assert_eq!(actual.dependencies, actual.expected_dependencies);
-        }
-        let cold = fresh_cold(&w);
-        commitments::verify(&cold).unwrap();
-        assert_eq!(snapshot(&conn), snapshot(&cold), "{phase}");
+        assert_probes(&conn, phase, &probes);
+        assert_cold_snapshot_parity(&w, &conn, phase);
     }
 }
 
@@ -226,19 +215,8 @@ fn cargo_root_nested_isolation() {
     ];
 
     let conn = w.open();
-    commitments::verify(&conn).unwrap();
-    assert_eq!(errors(&conn), 0, "{phase}");
-    for probe in probes {
-        let actual = observe(&conn, &probe);
-        assert!(!actual.statuses.is_empty(), "{phase}: {probe:?}");
-        assert!(actual.statuses.iter().all(|status| status == probe.3));
-        assert_eq!(actual.canonical.len(), usize::from(probe.2.is_some()));
-        assert_eq!(actual.targets, actual.canonical);
-        assert_eq!(actual.dependencies, actual.expected_dependencies);
-    }
-    let cold = fresh_cold(&w);
-    commitments::verify(&cold).unwrap();
-    assert_eq!(snapshot(&conn), snapshot(&cold), "{phase}");
+    assert_probes(&conn, phase, &probes);
+    assert_cold_snapshot_parity(&w, &conn, phase);
 
     for (phase, manifest) in [
         ("valid root metadata", "[package]\nname='root-kit'\n"),
@@ -263,20 +241,9 @@ fn cargo_root_nested_isolation() {
             ];
 
             let conn = w.open();
-            commitments::verify(&conn).unwrap();
-            assert_eq!(errors(&conn), 0, "{phase}");
-            for probe in probes {
-                let actual = observe(&conn, &probe);
-                assert!(!actual.statuses.is_empty(), "{phase}: {probe:?}");
-                assert!(actual.statuses.iter().all(|status| status == probe.3));
-                assert_eq!(actual.canonical.len(), usize::from(probe.2.is_some()));
-                assert_eq!(actual.targets, actual.canonical);
-                assert_eq!(actual.dependencies, actual.expected_dependencies);
-            }
+            assert_probes(&conn, phase, &probes);
         }
         let conn = w.open();
-        let cold = fresh_cold(&w);
-        commitments::verify(&cold).unwrap();
-        assert_eq!(snapshot(&conn), snapshot(&cold), "{phase}");
+        assert_cold_snapshot_parity(&w, &conn, phase);
     }
 }

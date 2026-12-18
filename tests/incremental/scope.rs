@@ -287,21 +287,7 @@ fn delta_exact_spelling_and_alias_renames_match_cold_inventory() {
         assert!(paths.iter().any(|path| path == expected), "{paths:?}");
     }
     {
-        let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(&w);
-        assert!(incremental_verified);
-        assert!(cold_verified);
-        assert_eq!(dangling, 0);
-        for (path, facts_blob) in facts {
-            assert!(
-                facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                "{path}: newly written local facts use the typed binary format"
-            );
-            crate::common::decode_local_facts(&facts_blob).unwrap();
-            assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-        }
-        for (sql, incremental, cold) in parity {
-            assert_eq!(incremental, cold, "{sql}");
-        }
+        assert_cold_parity_and_local_facts(&w);
     }
     for path in &renamed_files {
         fs::remove_file(w.path(path)).unwrap();
@@ -313,21 +299,7 @@ fn delta_exact_spelling_and_alias_renames_match_cold_inventory() {
         assert!(!paths.contains(path), "{paths:?}");
     }
     {
-        let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(&w);
-        assert!(incremental_verified);
-        assert!(cold_verified);
-        assert_eq!(dangling, 0);
-        for (path, facts_blob) in facts {
-            assert!(
-                facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                "{path}: newly written local facts use the typed binary format"
-            );
-            crate::common::decode_local_facts(&facts_blob).unwrap();
-            assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-        }
-        for (sql, incremental, cold) in parity {
-            assert_eq!(incremental, cold, "{sql}");
-        }
+        assert_cold_parity_and_local_facts(&w);
     }
     w.write("Foo.rs", "pub fn upper() {}\n");
     w.write("caf\u{e9}.rs", "pub fn nfc() {}\n");
@@ -388,22 +360,7 @@ fn delta_exact_spelling_and_alias_renames_match_cold_inventory() {
             assert!(paths.iter().any(|p| p == path), "{paths:?}");
         }
         {
-            let (incremental_verified, cold_verified, dangling, facts, parity) =
-                cold_comparison(&w);
-            assert!(incremental_verified);
-            assert!(cold_verified);
-            assert_eq!(dangling, 0);
-            for (path, facts_blob) in facts {
-                assert!(
-                    facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                    "{path}: newly written local facts use the typed binary format"
-                );
-                crate::common::decode_local_facts(&facts_blob).unwrap();
-                assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-            }
-            for (sql, incremental, cold) in parity {
-                assert_eq!(incremental, cold, "{sql}");
-            }
+            assert_cold_parity_and_local_facts(&w);
         }
     }
     #[cfg(unix)]
@@ -448,21 +405,7 @@ fn one_file_edit_does_not_rewrite_unrelated_component_owners() {
     assert_eq!(report["loaded_fact_files"], 0);
     assert_eq!(report["rewritten_files"], 1);
     {
-        let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(&w);
-        assert!(incremental_verified);
-        assert!(cold_verified);
-        assert_eq!(dangling, 0);
-        for (path, facts_blob) in facts {
-            assert!(
-                facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                "{path}: newly written local facts use the typed binary format"
-            );
-            crate::common::decode_local_facts(&facts_blob).unwrap();
-            assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-        }
-        for (sql, incremental, cold) in parity {
-            assert_eq!(incremental, cold, "{sql}");
-        }
+        assert_cold_parity_and_local_facts(&w);
     }
 }
 
@@ -494,21 +437,7 @@ fn src_namespace_edit_relinks_its_consumer_without_invalidating_siblings() {
     assert_eq!(report["affected_owners"], 2, "{report}");
     assert_eq!(report["loaded_fact_files"], 1, "{report}");
     {
-        let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(&w);
-        assert!(incremental_verified);
-        assert!(cold_verified);
-        assert_eq!(dangling, 0);
-        for (path, facts_blob) in facts {
-            assert!(
-                facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                "{path}: newly written local facts use the typed binary format"
-            );
-            crate::common::decode_local_facts(&facts_blob).unwrap();
-            assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-        }
-        for (sql, incremental, cold) in parity {
-            assert_eq!(incremental, cold, "{sql}");
-        }
+        assert_cold_parity_and_local_facts(&w);
     }
 }
 
@@ -628,22 +557,7 @@ fn python_import_frontier_uses_semicolon_and_continuation_facts() {
             }
         }
         {
-            let (incremental_verified, cold_verified, dangling, facts, parity) =
-                cold_comparison(&w);
-            assert!(incremental_verified);
-            assert!(cold_verified);
-            assert_eq!(dangling, 0);
-            for (path, facts_blob) in facts {
-                assert!(
-                    facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                    "{path}: newly written local facts use the typed binary format"
-                );
-                crate::common::decode_local_facts(&facts_blob).unwrap();
-                assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-            }
-            for (sql, incremental, cold) in parity {
-                assert_eq!(incremental, cold, "{sql}");
-            }
+            assert_cold_parity_and_local_facts(&w);
         }
     }
 }
@@ -666,42 +580,13 @@ fn linked_component_transfer_preserves_unmodified_containment_edges() {
     assert_eq!(report["loaded_fact_files"], 1, "{report}");
     assert_eq!(before, strings(&w.open(), untouched_sql));
     {
-        let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(&w);
-        assert!(incremental_verified);
-        assert!(cold_verified);
-        assert_eq!(dangling, 0);
-        for (path, facts_blob) in facts {
-            assert!(
-                facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                "{path}: newly written local facts use the typed binary format"
-            );
-            crate::common::decode_local_facts(&facts_blob).unwrap();
-            assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-        }
-        for (sql, incremental, cold) in parity {
-            assert_eq!(incremental, cold, "{sql}");
-        }
+        assert_cold_parity_and_local_facts(&w);
     }
     for path in ["src/a.py", "src/b.py", "src/c.py"] {
         linked.remove(path);
         w.delta(&[&format!("[linked]/{path}")]);
         {
-            let (incremental_verified, cold_verified, dangling, facts, parity) =
-                cold_comparison(&w);
-            assert!(incremental_verified);
-            assert!(cold_verified);
-            assert_eq!(dangling, 0);
-            for (path, facts_blob) in facts {
-                assert!(
-                    facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                    "{path}: newly written local facts use the typed binary format"
-                );
-                crate::common::decode_local_facts(&facts_blob).unwrap();
-                assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-            }
-            for (sql, incremental, cold) in parity {
-                assert_eq!(incremental, cold, "{sql}");
-            }
+            assert_cold_parity_and_local_facts(&w);
         }
     }
 }
@@ -724,22 +609,7 @@ fn provider_addition_ambiguity_and_removal_relink_consumers_and_docs() {
         w.write(path, source);
         w.delta(&[path]);
         {
-            let (incremental_verified, cold_verified, dangling, facts, parity) =
-                cold_comparison(&w);
-            assert!(incremental_verified);
-            assert!(cold_verified);
-            assert_eq!(dangling, 0);
-            for (path, facts_blob) in facts {
-                assert!(
-                    facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                    "{path}: newly written local facts use the typed binary format"
-                );
-                crate::common::decode_local_facts(&facts_blob).unwrap();
-                assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-            }
-            for (sql, incremental, cold) in parity {
-                assert_eq!(incremental, cold, "{sql}");
-            }
+            assert_cold_parity_and_local_facts(&w);
         }
     }
     assert_eq!(strings(&w.open(), "SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='consumer.py' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='provide' ORDER BY line"), ["ambiguous", "unresolved"]);
@@ -747,22 +617,7 @@ fn provider_addition_ambiguity_and_removal_relink_consumers_and_docs() {
         w.remove(path);
         w.delta(&[path]);
         {
-            let (incremental_verified, cold_verified, dangling, facts, parity) =
-                cold_comparison(&w);
-            assert!(incremental_verified);
-            assert!(cold_verified);
-            assert_eq!(dangling, 0);
-            for (path, facts_blob) in facts {
-                assert!(
-                    facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                    "{path}: newly written local facts use the typed binary format"
-                );
-                crate::common::decode_local_facts(&facts_blob).unwrap();
-                assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-            }
-            for (sql, incremental, cold) in parity {
-                assert_eq!(incremental, cold, "{sql}");
-            }
+            assert_cold_parity_and_local_facts(&w);
         }
     }
     assert_eq!(
@@ -790,63 +645,19 @@ fn component_representative_mutations_match_cold_builds() {
         w.write(changed, source);
         w.delta(&[changed]);
         {
-            let (incremental_verified, cold_verified, dangling, facts, parity) =
-                cold_comparison(&w);
-            assert!(incremental_verified);
-            assert!(cold_verified);
-            assert_eq!(dangling, 0);
-            for (path, facts_blob) in facts {
-                assert!(
-                    facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                    "{path}: newly written local facts use the typed binary format"
-                );
-                crate::common::decode_local_facts(&facts_blob).unwrap();
-                assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-            }
-            for (sql, incremental, cold) in parity {
-                assert_eq!(incremental, cold, "{sql}");
-            }
+            assert_cold_parity_and_local_facts(&w);
         }
     }
     fs::rename(w.path("part/a.py"), w.path("part/d.py")).unwrap();
     w.delta(&["part/a.py", "part/d.py"]);
     {
-        let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(&w);
-        assert!(incremental_verified);
-        assert!(cold_verified);
-        assert_eq!(dangling, 0);
-        for (path, facts_blob) in facts {
-            assert!(
-                facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                "{path}: newly written local facts use the typed binary format"
-            );
-            crate::common::decode_local_facts(&facts_blob).unwrap();
-            assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-        }
-        for (sql, incremental, cold) in parity {
-            assert_eq!(incremental, cold, "{sql}");
-        }
+        assert_cold_parity_and_local_facts(&w);
     }
     for path in ["part/b.py", "part/c.py", "part/d.py"] {
         w.remove(path);
         w.delta(&[path]);
         {
-            let (incremental_verified, cold_verified, dangling, facts, parity) =
-                cold_comparison(&w);
-            assert!(incremental_verified);
-            assert!(cold_verified);
-            assert_eq!(dangling, 0);
-            for (path, facts_blob) in facts {
-                assert!(
-                    facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                    "{path}: newly written local facts use the typed binary format"
-                );
-                crate::common::decode_local_facts(&facts_blob).unwrap();
-                assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-            }
-            for (sql, incremental, cold) in parity {
-                assert_eq!(incremental, cold, "{sql}");
-            }
+            assert_cold_parity_and_local_facts(&w);
         }
     }
     let conn = w.open();
@@ -916,7 +727,6 @@ fn dyn_trait_dispatch_add_change_and_remove_impls_match_cold_builds() {
     }
 }
 
-#[cfg(feature = "lang-rust")]
 fn assert_cold_parity_and_local_facts(w: &Workspace) {
     let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(w);
     assert!(incremental_verified);
@@ -1137,21 +947,7 @@ fn vue_setup_body_edits_refresh_calls_and_preserve_consumer_contracts() {
     assert_eq!(consumer_hashes(&w.open()), before);
     assert_eq!(strings(&w.open(), "SELECT status||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='Provider.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='defineOptions'"), ["external|builtin:vue_macro; rule:vue-runtime:component-macros built-in: defineOptions"]);
     {
-        let (incremental_verified, cold_verified, dangling, facts, parity) = cold_comparison(&w);
-        assert!(incremental_verified);
-        assert!(cold_verified);
-        assert_eq!(dangling, 0);
-        for (path, facts_blob) in facts {
-            assert!(
-                facts_blob.starts_with(b"ACDD-LOCAL-FACTS\0\x07"),
-                "{path}: newly written local facts use the typed binary format"
-            );
-            crate::common::decode_local_facts(&facts_blob).unwrap();
-            assert!(!commitments::hash(&facts_blob).is_empty(), "{path}");
-        }
-        for (sql, incremental, cold) in parity {
-            assert_eq!(incremental, cold, "{sql}");
-        }
+        assert_cold_parity_and_local_facts(&w);
     }
 }
 

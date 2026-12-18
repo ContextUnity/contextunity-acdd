@@ -1,7 +1,7 @@
 //! Python value-expression lowering (literals, calls, attributes, subscripts, and `super()`).
 
 use crate::ast::syntax::{field, text};
-use crate::semantic::ValueExpr;
+use crate::semantic::types::model::ValueExpr;
 use tree_sitter::Node;
 
 pub(super) fn static_name(node: Node<'_>) -> bool {
@@ -77,7 +77,7 @@ pub(super) fn receiver_call(
     }
     ValueExpr::Call {
         callee: callee.into(),
-        site: Some(crate::semantic::CallSiteEvidence {
+        site: Some(crate::semantic::types::model::CallSiteEvidence {
             position: crate::languages::types::source_start(node),
             receiver: Some(Box::new(receiver)),
             arguments: Vec::new(),

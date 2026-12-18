@@ -397,7 +397,7 @@ impl<'a> crate::linker::semantic_context::Context<'a> {
         &self,
         owner: &'a Node,
         name: &str,
-        at: crate::semantic::SourcePosition,
+        at: crate::semantic::types::primitives::SourcePosition,
     ) -> Option<TypeTarget<'a>> {
         use crate::linker::value_flow::SymbolRole;
         let mut symbol = self.resolve_symbol_raw(owner, name, at, SymbolRole::Type);

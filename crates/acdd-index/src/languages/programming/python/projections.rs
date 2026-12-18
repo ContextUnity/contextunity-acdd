@@ -8,7 +8,7 @@ use crate::languages::manifests::syntax::SyntaxOperation;
 use crate::languages::routes::RouteContext;
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
-use crate::semantic::{NamedBindingFact, SourcePosition, StaticString, SymbolOperand};
+use crate::semantic::types::{framework_facts::{NamedBindingFact, SymbolOperand}, primitives::{SourcePosition, StaticString}};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -767,7 +767,7 @@ pub(super) fn extract_with_frontier(
     lexical: &RouteContext,
     symbols: &HashMap<usize, String>,
     reference_frontier: usize,
-    projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
+    projections: &mut HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
 ) {
     let Some(prepared) = rules.prepared_projections("python") else {
         return;

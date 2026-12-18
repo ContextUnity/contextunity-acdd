@@ -1,12 +1,14 @@
 //! Framework and projection facts stored with a value-flow scope.
 
-use super::types::{
-    bounded_projection_vector, AnnotationReferenceFact, CallableSignature, CollectionElementFact,
-    ComponentConfigurationFact, ComponentMacroFact, EndpointRequestFact, ExtractionRuleOrigin,
-    FactoryResultFact, FrameworkFact, FrameworkScopeFacts, NamedBindingFact, ObjectOwnershipFact,
-    SourcePosition, SymbolAttachmentFact, TemplateContextFact, TypeExpr, TypeOnlyImportFact,
-    ValueExpr, VueSlotFact,
+use super::types::framework_facts::{
+    AnnotationReferenceFact, ComponentConfigurationFact, ComponentMacroFact, EndpointRequestFact,
+    ExtractionRuleOrigin, FactoryResultFact, NamedBindingFact, ObjectOwnershipFact,
+    SymbolAttachmentFact, TemplateContextFact, TypeOnlyImportFact, VueSlotFact,
 };
+use super::types::model::{
+    CallableSignature, CollectionElementFact, FrameworkFact, FrameworkScopeFacts, ValueExpr,
+};
+use super::types::primitives::{bounded_projection_vector, SourcePosition, TypeExpr};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serialize, Serializer};
 

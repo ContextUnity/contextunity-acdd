@@ -30,9 +30,11 @@ impl<'a> Context<'a> {
         owner: &'a Node,
         domain: &str,
         key: &str,
-        origin: Option<&crate::semantic::ExtractionRuleOrigin>,
+        origin: Option<&crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
     ) -> Symbol<'a> {
-        use crate::semantic::{NamedBindingRole, NamedTargetKind, SymbolOperand};
+        use crate::semantic::types::framework_facts::{
+            NamedBindingRole, NamedTargetKind, SymbolOperand,
+        };
         let scope = crate::linker::facts::named_bindings::project(&owner.path, self.dependencies);
         let Some(scope_id) = self.lookup_path(scope) else {
             return Symbol::Unknown;
@@ -125,7 +127,9 @@ impl<'a> Context<'a> {
         name: &str,
         at: SourcePosition,
     ) -> Option<Symbol<'a>> {
-        use crate::semantic::{NamedBindingRole, StaticString, ValueExpr};
+        use crate::semantic::types::{
+            framework_facts::NamedBindingRole, model::ValueExpr, primitives::StaticString,
+        };
         use languages::manifests::{projections::NamedBindingForm, syntax::SyntaxOperation};
         let (root, _) = name.split_once('.')?;
         let rules = self.dependencies.language_context_for_path(&owner.path);

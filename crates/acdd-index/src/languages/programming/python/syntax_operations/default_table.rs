@@ -4,7 +4,7 @@ use crate::languages::context::LanguageContext;
 use crate::languages::routes::RouteContext;
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 

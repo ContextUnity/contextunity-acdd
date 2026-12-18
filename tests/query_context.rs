@@ -37,6 +37,22 @@ fn continue_page(options: &mut QueryOptions, page: &Value) -> bool {
     true
 }
 
+/// Fetches pages one at a time, handing each page section to `visit` until `continue_page` stops.
+#[cfg(feature = "lang-python")]
+fn drain_pages(
+    query: &mut QueryOptions,
+    mut fetch: impl FnMut(&QueryOptions) -> Value,
+    mut visit: impl FnMut(&Value, &QueryOptions),
+) {
+    loop {
+        let page = fetch(query);
+        visit(&page, query);
+        if !continue_page(query, &page) {
+            break;
+        }
+    }
+}
+
 #[cfg(feature = "lang-python")]
 fn persisted_state(conn: &Connection) -> Value {
     let schema = reader::rows(

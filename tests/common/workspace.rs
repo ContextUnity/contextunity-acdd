@@ -139,18 +139,7 @@ impl Workspace {
 
     /// Writes UTF-8 source or fixture data, creating parent directories as needed.
     pub fn write(&self, relative: impl AsRef<Path>, content: &str) {
-        let target = self.path(relative);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).unwrap_or_else(|error| {
-                panic!(
-                    "could not create test fixture directory {}: {error}",
-                    parent.display()
-                )
-            });
-        }
-        fs::write(&target, content).unwrap_or_else(|error| {
-            panic!("could not write test fixture {}: {error}", target.display())
-        });
+        self.write_bytes(relative, content.as_bytes());
     }
 
     /// Writes binary fixture data, creating parent directories as needed.

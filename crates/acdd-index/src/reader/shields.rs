@@ -181,21 +181,6 @@ pub(super) fn attach_delta_edit_pulse(
     }
 }
 
-pub(super) fn serialized_pretty_json_len(value: &Value, envelope_bytes: usize) -> usize {
-    let pretty = match value.as_object() {
-        Some(object) => serde_json::to_string_pretty(
-            &object
-                .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "_sections" | "_file_digest"))
-                .collect::<BTreeMap<_, _>>(),
-        ),
-        None => serde_json::to_string_pretty(value),
-    };
-    pretty
-        .and_then(|pretty| serde_json::to_string(&pretty).map(|wire| wire.len() + envelope_bytes))
-        .unwrap_or(usize::MAX)
-}
-
 pub(super) struct PreloadedTargets {
     pub(super) gov_paths: Vec<String>,
     pub(super) snippet_ids: Vec<String>,

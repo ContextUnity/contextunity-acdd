@@ -5,7 +5,10 @@ use acdd_index::{
 };
 use acdd_index::{
     models::Facts,
-    semantic::{BindingFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts},
+    semantic::types::{
+        model::{BindingFact, ValueExpr, ValueFlowFacts},
+        primitives::{SourcePosition, TypeExpr},
+    },
 };
 use serde_json::json;
 use std::sync::Mutex;

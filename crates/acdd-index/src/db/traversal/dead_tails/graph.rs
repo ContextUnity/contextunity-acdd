@@ -5,7 +5,7 @@ use crate::models::{
     sql_usize,
     tags::{CoverageStatus, EdgeKind, NodeKind},
 };
-use crate::semantic::types::ValueExpr;
+use crate::semantic::types::model::ValueExpr;
 use crate::typed_facts::{decode_facts, FlowState, TypedFacts};
 use acdd_core::file_roles::is_test_line;
 use acdd_core::path_policy::normalize_rel_path;
@@ -486,11 +486,15 @@ fn load_dead_tails_edges(
         docs = EdgeKind::Documents.as_str(),
         gov = EdgeKind::Governs.as_str(),
     ))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let src: i64 = row.get(0)?;
-        let kind_str: String = row.get(1)?;
-        let dst: i64 = row.get(2)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (src, kind_str, dst) = row?;
         record_dead_tails_edge(nodes, src, &kind_str, dst, &mut edges);
     }
     Ok(edges)

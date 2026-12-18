@@ -2,7 +2,7 @@ use super::templates::{node_value_flow, python_module_scope};
 use crate::languages::{self, LanguageFamily};
 use crate::linker::semantic_context;
 use crate::models::Node;
-use crate::semantic::TemplateContextFact;
+use crate::semantic::types::framework_facts::TemplateContextFact;
 use crate::typed_facts::FlowState;
 use hashbrown::{HashMap, HashSet};
 
@@ -178,7 +178,7 @@ impl<'a> RenderContextRegistry<'a> {
 
     fn match_render_context_rule<'r>(
         rules: &'r languages::LanguageContext,
-        origin: &crate::semantic::ExtractionRuleOrigin,
+        origin: &crate::semantic::types::framework_facts::ExtractionRuleOrigin,
         path: &str,
         dependencies: &languages::dependency_registry::DependencyRegistry,
     ) -> Option<(&'r str, &'r str)> {

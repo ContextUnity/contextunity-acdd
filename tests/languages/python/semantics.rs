@@ -74,7 +74,7 @@ fn python_scope_metadata() {
 
 #[test]
 fn computed_receiver_hints_are_structural_and_preserve_original_expression() {
-    use acdd_index::semantic::{SourcePosition, ValueExpr};
+    use acdd_index::semantic::types::{model::ValueExpr, primitives::SourcePosition};
     let source = "def run():\n    'value'.upper()\n    r'value'.strip()\n    b'value'.upper()\n    f'{value}'.upper()\n    Widget().execute()\n    package.Widget().execute()\n    super().execute()\n    super(Widget, self).execute()\n    response.request().consume()\n    factory().request().consume()\n";
     let facts = python_extracted("computed.py", source);
     assert!(facts.errors.is_empty(), "{:?}", facts.errors);
@@ -365,63 +365,7 @@ fn python_local_receiver_identity() {
                     "",
                     1)])
     ];
-    for &(case_id, files, expectations, edge_expectations) in cases {
-        let catalog = ExtractorHarness::linked_with_root("python", files, None);
-        for facts in catalog.facts.values() {
-            assert!(facts.errors.is_empty(), "{case_id}: {:?}", facts.errors);
-        }
-        for &(path, line, expression, status, evidence, count) in expectations {
-            let rows: Vec<_> = catalog
-                .graph
-                .coverage
-                .iter()
-                .filter(|c| {
-                    c.path == path && (line == 0 || c.line == line) && c.expression == expression
-                })
-                .collect();
-            assert_eq!(rows.len(), count, "{case_id}: {path}:{line} {expression}");
-            for actual in rows {
-                let observed = if line == 0 {
-                    actual.status.as_str()
-                } else {
-                    catalog.coverage_line(path, line, expression)
-                };
-                assert_eq!(observed, status, "{case_id}: {actual:#?}");
-                assert!(actual.evidence.contains(evidence), "{case_id}: {actual:#?}");
-            }
-        }
-        for &(source, target, expression, count) in edge_expectations {
-            let target_id = &catalog
-                .facts
-                .values()
-                .flat_map(|f| &f.nodes)
-                .find(|n| n.qualname == target)
-                .unwrap()
-                .id;
-            let actual = if source.is_empty() {
-                catalog
-                    .graph
-                    .edges
-                    .iter()
-                    .filter(|edge| {
-                        edge.kind == "calls"
-                            && &edge.dst == target_id
-                            && (expression.is_empty() || edge.evidence == expression)
-                    })
-                    .count()
-            } else {
-                catalog
-                    .edge_qualnames(source, "calls")
-                    .iter()
-                    .filter(|name| name.as_str() == target)
-                    .count()
-            };
-            assert_eq!(
-                actual, count,
-                "{case_id}: {source} -> {target} ({expression})"
-            );
-        }
-    }
+    assert_link_cases(cases);
 }
 
 #[test]
@@ -595,63 +539,7 @@ fn python_context_value_returns() {
                     1)],
             &[])
     ];
-    for &(case_id, files, expectations, edge_expectations) in cases {
-        let catalog = ExtractorHarness::linked_with_root("python", files, None);
-        for facts in catalog.facts.values() {
-            assert!(facts.errors.is_empty(), "{case_id}: {:?}", facts.errors);
-        }
-        for &(path, line, expression, status, evidence, count) in expectations {
-            let rows: Vec<_> = catalog
-                .graph
-                .coverage
-                .iter()
-                .filter(|c| {
-                    c.path == path && (line == 0 || c.line == line) && c.expression == expression
-                })
-                .collect();
-            assert_eq!(rows.len(), count, "{case_id}: {path}:{line} {expression}");
-            for actual in rows {
-                let observed = if line == 0 {
-                    actual.status.as_str()
-                } else {
-                    catalog.coverage_line(path, line, expression)
-                };
-                assert_eq!(observed, status, "{case_id}: {actual:#?}");
-                assert!(actual.evidence.contains(evidence), "{case_id}: {actual:#?}");
-            }
-        }
-        for &(source, target, expression, count) in edge_expectations {
-            let target_id = &catalog
-                .facts
-                .values()
-                .flat_map(|f| &f.nodes)
-                .find(|n| n.qualname == target)
-                .unwrap()
-                .id;
-            let actual = if source.is_empty() {
-                catalog
-                    .graph
-                    .edges
-                    .iter()
-                    .filter(|edge| {
-                        edge.kind == "calls"
-                            && &edge.dst == target_id
-                            && (expression.is_empty() || edge.evidence == expression)
-                    })
-                    .count()
-            } else {
-                catalog
-                    .edge_qualnames(source, "calls")
-                    .iter()
-                    .filter(|name| name.as_str() == target)
-                    .count()
-            };
-            assert_eq!(
-                actual, count,
-                "{case_id}: {source} -> {target} ({expression})"
-            );
-        }
-    }
+    assert_link_cases(cases);
 }
 
 #[test]

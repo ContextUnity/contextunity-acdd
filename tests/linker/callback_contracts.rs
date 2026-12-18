@@ -1,6 +1,7 @@
 use acdd_index::models::{Facts, Node};
-use acdd_index::semantic::{
-    CallableParameter, CallableSignature, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts,
+use acdd_index::semantic::types::{
+    model::{CallableParameter, CallableSignature, ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, TypeExpr},
 };
 use acdd_index::typed_facts::{decode_facts, encode_facts, TypedFacts};
 use std::collections::BTreeSet;
@@ -36,12 +37,13 @@ fn callback_param_callable_signature_and_compact_graph_contracts() {
     assert!(callback_expr.valid_call_sites(0));
 
     let mut flow = ValueFlowFacts::default();
-    flow.bindings.push(acdd_index::semantic::BindingFact {
-        name: "item".into(),
-        position: SourcePosition { line: 4, column: 8 },
-        value: callback_expr,
-        conditional: false,
-    });
+    flow.bindings
+        .push(acdd_index::semantic::types::model::BindingFact {
+            name: "item".into(),
+            position: SourcePosition { line: 4, column: 8 },
+            value: callback_expr,
+            conditional: false,
+        });
     flow.callable_signature = Some(sig.clone());
 
     let mut typed_keys = BTreeSet::new();

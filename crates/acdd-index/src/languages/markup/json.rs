@@ -1,4 +1,4 @@
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support;
 use crate::languages::types::{DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec};
 use crate::ast::syntax::{symbol_name, text};

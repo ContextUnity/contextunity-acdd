@@ -3,7 +3,7 @@
 
 use super::super::paths::{pattern_identifier, strip_pattern_wrappers};
 use crate::ast::syntax::text;
-use crate::semantic::ValueExpr;
+use crate::semantic::types::model::ValueExpr;
 use tree_sitter::Node;
 
 fn extract_closure_bindings(param: Node<'_>, source: &str) -> Option<Vec<(String, Option<usize>)>> {
@@ -99,10 +99,10 @@ fn static_closure_projection(
     if member_name == "map" {
         let operation = match full {
             "Some" | "std::option::Option::Some" | "core::option::Option::Some" => {
-                Some(crate::semantic::types::RustProjection::Some)
+                Some(crate::semantic::types::model::RustProjection::Some)
             }
             "Ok" | "std::result::Result::Ok" | "core::result::Result::Ok" => {
-                Some(crate::semantic::types::RustProjection::Ok)
+                Some(crate::semantic::types::model::RustProjection::Ok)
             }
             _ => None,
         };
@@ -158,7 +158,7 @@ pub(super) fn closure_projection_expr(
     source: &str,
     kid: &dyn Fn(Node<'_>) -> ValueExpr,
 ) -> Option<ValueExpr> {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     let tag = match member_name {
         "map" => RustProjection::ClosureMap,
         "and_then" => RustProjection::ClosureAndThen,
@@ -224,7 +224,7 @@ pub(super) fn closure_projection_expr(
     Some(ValueExpr::RustProject {
         value: Box::new(ValueExpr::RustProject {
             value: Box::new(ValueExpr::BranchJoin { alternatives }),
-            operation: crate::semantic::types::RustProjection::Tuple,
+            operation: crate::semantic::types::model::RustProjection::Tuple,
         }),
         operation: tag,
     })

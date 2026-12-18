@@ -1,6 +1,6 @@
 use super::*;
 use acdd_index::languages::{self, LanguageProfile, SyntaxGrammarSpec};
-use acdd_index::semantic::ValueFlowFacts;
+use acdd_index::semantic::types::model::ValueFlowFacts;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{

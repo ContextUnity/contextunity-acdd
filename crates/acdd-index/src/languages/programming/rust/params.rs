@@ -51,7 +51,7 @@ pub(super) fn parameters(
         if simple
             && !matches!(
                 value_flow::type_expr(ty, source),
-                crate::semantic::TypeExpr::Unknown
+                crate::semantic::types::primitives::TypeExpr::Unknown
             )
         {
             types.insert(name.to_owned(), text(ty, source).trim().to_owned());

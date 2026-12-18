@@ -41,7 +41,7 @@ struct CompiledRuleIR {
 #[derive(Clone, Debug)]
 pub(crate) struct CompiledRouteRule<T> {
     rule: T,
-    pub(crate) origin: Option<crate::semantic::ExtractionRuleOrigin>,
+    pub(crate) origin: Option<crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
 }
 
 impl<T> std::ops::Deref for CompiledRouteRule<T> {
@@ -177,10 +177,12 @@ pub struct LanguageContext {
     pub route_decorators: Vec<manifests::RouteDecoratorRule>,
     /// Registration call route rules.
     pub route_calls: Vec<manifests::RouteCallRule>,
-    pub(crate) route_rule_origins: HashMap<(bool, usize), crate::semantic::ExtractionRuleOrigin>,
+    pub(crate) route_rule_origins:
+        HashMap<(bool, usize), crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
     /// Dependency-injection call rules.
     pub di_calls: Vec<manifests::DiCallRule>,
-    pub(crate) di_rule_origins: HashMap<usize, crate::semantic::ExtractionRuleOrigin>,
+    pub(crate) di_rule_origins:
+        HashMap<usize, crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
     /// Semantic extraction rules.
     pub semantic_rules: Vec<semantic::EffectiveSemanticRule>,
     /// Syntax operation rules.
@@ -431,9 +433,9 @@ impl LanguageContext {
         name: &str,
     ) -> Option<(
         &manifests::syntax::SyntaxRule,
-        crate::semantic::ComponentMacroRole,
+        crate::semantic::types::framework_facts::ComponentMacroRole,
     )> {
-        use crate::semantic::ComponentMacroRole;
+        use crate::semantic::types::framework_facts::ComponentMacroRole;
         let mut matches = self.syntax_rules.iter().filter_map(|rule| {
             let manifests::syntax::SyntaxOperation::ComponentMacros {
                 props,
@@ -842,7 +844,7 @@ fn append_projection_field(
 
 pub(crate) fn publish_scope_projections(
     facts: &mut Facts,
-    mut projections: HashMap<String, crate::semantic::ValueFlowFacts>,
+    mut projections: HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
 ) {
     if projections.is_empty() {
         return;

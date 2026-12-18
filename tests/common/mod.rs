@@ -189,3 +189,46 @@ pub fn lint_of(
 ) -> acdd_lint::ArchitectureConfig {
     acdd_lint::load_architecture(root, &adapter.lint_dirs).unwrap()
 }
+
+/// Writes `(relative path, content)` fixtures under `root`, creating parent directories.
+pub fn write_files(root: &std::path::Path, files: &[(&str, &str)]) {
+    for (rel, content) in files {
+        let abs = root.join(rel);
+        if let Some(parent) = abs.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(abs, content).unwrap();
+    }
+}
+
+/// Removes every entry directly under `root` while keeping `root` itself.
+pub fn clear_dir_contents(root: &std::path::Path) {
+    for entry in std::fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+}
+
+/// Python source with `count` `Choice{N}` classes selected through one if/elif/else join before
+/// `receiver.execute()`.
+pub fn python_branch_chain_source(count: usize) -> String {
+    use std::fmt::Write as _;
+    let mut source = String::new();
+    for index in 0..count {
+        writeln!(source, "class Choice{index}:\n    def execute(self): pass").unwrap();
+    }
+    source.push_str("def run(choice):\n");
+    for index in 0..count - 1 {
+        let keyword = if index == 0 { "if" } else { "elif" };
+        writeln!(source, "    {keyword} choice == {index}:").unwrap();
+        writeln!(source, "        receiver = Choice{index}()").unwrap();
+    }
+    source.push_str("    else:\n");
+    writeln!(source, "        receiver = Choice{}()", count - 1).unwrap();
+    source.push_str("    receiver.execute()\n");
+    source
+}

@@ -6,7 +6,11 @@ use crate::linker::{
 };
 use crate::{
     models::{compact_graph::CompactGraph, Node},
-    semantic::{NamedBindingRole, StaticString, SymbolOperand, ValueFlowFacts},
+    semantic::types::{
+        framework_facts::{NamedBindingRole, SymbolOperand},
+        model::ValueFlowFacts,
+        primitives::StaticString,
+    },
 };
 use hashbrown::HashMap;
 
@@ -21,7 +25,7 @@ fn declaration(symbol: Symbol<'_>) -> Result<Option<&Node>, ()> {
 fn operand<'a>(
     owner: &'a Node,
     value: &SymbolOperand,
-    at: crate::semantic::SourcePosition,
+    at: crate::semantic::types::primitives::SourcePosition,
     role: SymbolRole,
     context: &semantic_context::Context<'a>,
     nodes: &HashMap<crate::interner::SymbolId, &'a Node>,
@@ -142,7 +146,7 @@ pub(in crate::linker) fn compose<'a>(
 fn compose_symbol_attachment<'a>(
     graph: &mut CompactGraph,
     owner: &'a Node,
-    fact: &crate::semantic::SymbolAttachmentFact,
+    fact: &crate::semantic::types::framework_facts::SymbolAttachmentFact,
     context: &semantic_context::Context<'a>,
     nodes: &HashMap<crate::interner::SymbolId, &'a Node>,
     dependencies: &DependencyRegistry,
@@ -171,8 +175,10 @@ fn compose_symbol_attachment<'a>(
         _ => "configured attachment".into(),
     };
     let kind = match fact.relation {
-        crate::semantic::AttachmentRelation::UsesModel => crate::models::tags::EdgeKind::UsesModel,
-        crate::semantic::AttachmentRelation::References => {
+        crate::semantic::types::framework_facts::AttachmentRelation::UsesModel => {
+            crate::models::tags::EdgeKind::UsesModel
+        }
+        crate::semantic::types::framework_facts::AttachmentRelation::References => {
             crate::models::tags::EdgeKind::References
         }
     };

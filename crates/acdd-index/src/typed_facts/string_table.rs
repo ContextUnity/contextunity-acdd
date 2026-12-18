@@ -330,8 +330,9 @@ impl TypedFacts {
         let uncertainty_count = collection_count(bytes, cursor)?;
         for _ in 0..uncertainty_count {
             let owner = decode_str_from_table(&table, bytes, cursor)?.to_owned();
-            let uncertainties =
-                Vec::<crate::semantic::types::NamedDefinitionUncertainty>::decode(bytes, cursor)?;
+            let uncertainties = Vec::<
+                crate::semantic::types::framework_facts::NamedDefinitionUncertainty,
+            >::decode(bytes, cursor)?;
             flows.restore_cache_entry(owner, None, uncertainties, false);
         }
 

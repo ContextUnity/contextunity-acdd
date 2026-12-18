@@ -30,7 +30,7 @@ use acdd_state::usecases::{
     SyncReq,
 };
 use acdd_state::validate::validate_workspace;
-use contextunity_acdd::mcp::tools::inputs::StateInput;
+use contextunity_acdd::mcp::tools::inputs::state::StateInput;
 use contextunity_acdd::state_bridge::build_domain_providers;
 use rusqlite::Connection;
 use serde_json::{json, Value};

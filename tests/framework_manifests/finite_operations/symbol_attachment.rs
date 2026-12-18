@@ -1,7 +1,7 @@
 use super::*;
 
 fn run_symbol_attachment(renamed: bool) {
-    let mut observe_specific = |observed: &operations::OperationPhase<'_>, active| {
+    let observe_specific = |observed: &operations::OperationPhase<'_>, active| {
         let conn = &observed.conn;
         let phase = observed.phase;
         assert_eq!(
@@ -55,21 +55,7 @@ fn run_symbol_attachment(renamed: bool) {
         "symbol_attachment",
         renamed,
         |fixture, label| {
-            let mut verify =
-                |phase: &str, active: bool, changed_target: operations::ChangedTarget| {
-                    let phase = format!("{label}: {phase}");
-                    operations::verify(
-                        fixture,
-                        &phase,
-                        active,
-                        changed_target,
-                        &mut observe_specific,
-                    );
-                };
-
-            fixture.install_manifest(&fixture.case.pack);
-            fixture.build();
-            verify("initial", true, None);
+            let mut verify = operations::install_build_and_verify(fixture, label, observe_specific);
 
             let absent = fixture.read_source("attachments.py");
             let absent_decorator = (fixture.rewrite)("expose('/absent')");

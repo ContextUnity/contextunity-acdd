@@ -214,10 +214,10 @@ fn python_member<'a>(
     super_call: bool,
 ) -> super::receivers::PythonReceiverMember<'a> {
     match member_lookup.lookup_member("python", class, member, super_call, class) {
-        crate::languages::profile::LanguageMemberResult::Local(node) => {
+        crate::languages::profile::member_index::LanguageMemberResult::Local(node) => {
             super::receivers::PythonReceiverMember::Local(node)
         }
-        crate::languages::profile::LanguageMemberResult::External {
+        crate::languages::profile::member_index::LanguageMemberResult::External {
             module,
             import_line,
             provider,
@@ -228,7 +228,7 @@ fn python_member<'a>(
             provider,
             hierarchy,
         ),
-        crate::languages::profile::LanguageMemberResult::Ambiguous => {
+        crate::languages::profile::member_index::LanguageMemberResult::Ambiguous => {
             super::receivers::PythonReceiverMember::Ambiguous
         }
         _ => super::receivers::PythonReceiverMember::Unknown,
@@ -243,7 +243,7 @@ pub(in crate::linker) struct PythonResolutionView<'ctx, 'a, 'keys> {
     pub(in crate::linker) file_module: &'ctx str,
     pub(in crate::linker) aliases: &'ctx HashMap<&'keys str, HashMap<&'a str, Vec<&'a Node>>>,
     pub(in crate::linker) alias_import_positions:
-        &'ctx HashMap<(&'keys str, &'keys str), crate::semantic::SourcePosition>,
+        &'ctx HashMap<(&'keys str, &'keys str), crate::semantic::types::primitives::SourcePosition>,
     pub(in crate::linker) member_lookup: &'ctx LanguageMemberLookup<'a, 'a>,
 }
 
@@ -321,7 +321,7 @@ where
     let Some(
         ReceiverHint::CallResult { callee, member }
         | ReceiverHint::TypedCallResult {
-            value: crate::semantic::ValueExpr::Call { callee, site: None },
+            value: crate::semantic::types::model::ValueExpr::Call { callee, site: None },
             member,
         },
     ) = reference.receiver_hint.as_ref()

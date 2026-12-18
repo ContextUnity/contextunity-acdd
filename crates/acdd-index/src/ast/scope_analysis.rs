@@ -155,7 +155,10 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
     pub fn module_exports(
         &self,
         bindings: &ScopeBindings,
-    ) -> Option<(Vec<crate::semantic::ExportBinding>, serde_json::Value)> {
+    ) -> Option<(
+        Vec<crate::semantic::types::model::ExportBinding>,
+        serde_json::Value,
+    )> {
         match self.state.as_ref() {
             #[cfg(feature = "lang-python")]
             Some(LanguageAnalysis::Python(visitor)) => {
@@ -175,7 +178,10 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
     pub fn finish(
         self,
         collect_module_aliases: bool,
-    ) -> (crate::semantic::ValueFlowFacts, Option<HashSet<String>>) {
+    ) -> (
+        crate::semantic::types::model::ValueFlowFacts,
+        Option<HashSet<String>>,
+    ) {
         match self.state {
             #[cfg(feature = "lang-python")]
             Some(LanguageAnalysis::Python(visitor)) => visitor.finish(collect_module_aliases),

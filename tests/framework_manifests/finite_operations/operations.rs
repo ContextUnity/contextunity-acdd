@@ -225,6 +225,31 @@ pub(super) fn verify(
     check_cold(fixture.observe_cold(), "filesystem cold");
 }
 
+/// Returns a phase verifier that labels each phase and runs `specific` plus cold parity checks.
+fn phase_verifier<'a>(
+    fixture: &'a OperationFixture,
+    label: &'a str,
+    mut specific: impl FnMut(&OperationPhase<'_>, bool) + 'a,
+) -> impl FnMut(&str, bool, ChangedTarget) + 'a {
+    move |phase, active, changed_target| {
+        let phase = format!("{label}: {phase}");
+        verify(fixture, &phase, active, changed_target, &mut specific);
+    }
+}
+
+/// Installs the case pack, builds, verifies the `initial` phase, and returns the phase verifier.
+pub(super) fn install_build_and_verify<'a>(
+    fixture: &'a OperationFixture,
+    label: &'a str,
+    specific: impl FnMut(&OperationPhase<'_>, bool) + 'a,
+) -> impl FnMut(&str, bool, ChangedTarget) + 'a {
+    let mut verify = phase_verifier(fixture, label, specific);
+    fixture.install_manifest(&fixture.case.pack);
+    fixture.build();
+    verify("initial", true, None);
+    verify
+}
+
 pub(super) fn for_fixture(
     kind: OperationKind,
     name: &str,
@@ -252,14 +277,7 @@ pub(super) fn for_fixture_variant_in(
 ) {
     let kind = operation_kind_from_name(kind);
     // Reset inputs and generated caches so spelling rows cannot inherit providers.
-    for entry in std::fs::read_dir(workspace.root()).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            std::fs::remove_dir_all(entry.path()).unwrap();
-        } else {
-            std::fs::remove_file(entry.path()).unwrap();
-        }
-    }
+    crate::common::clear_dir_contents(workspace.root());
     let case = cases::for_kind(kind);
     let rename_pairs = case.rename;
     let rewrite: Box<dyn Fn(&str) -> String> = Box::new(move |text| {

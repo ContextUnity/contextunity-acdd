@@ -203,14 +203,17 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
     {
         use std::os::unix::fs::PermissionsExt;
         let pre_abs = root.join("src/pre_claim_untracked.rs");
-        let mut perms = fs::metadata(&pre_abs).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&pre_abs, perms).unwrap();
-        let mode_delta = read(&ReadRequest {
-            path: Some("src/pre_claim_untracked.rs".into()),
-            mode: ReadMode::Delta,
-            ..Default::default()
-        });
+        let chmod_exec_and_read_delta = || {
+            let mut perms = fs::metadata(&pre_abs).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&pre_abs, perms).unwrap();
+            read(&ReadRequest {
+                path: Some("src/pre_claim_untracked.rs".into()),
+                mode: ReadMode::Delta,
+                ..Default::default()
+            })
+        };
+        let mode_delta = chmod_exec_and_read_delta();
         let mode_diff = mode_delta["content"].as_str().unwrap_or_default();
         assert_eq!(
             mode_diff.matches("old mode 100644").count(),
@@ -224,14 +227,7 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
         );
 
         fs::write(&pre_abs, "pub fn pre_claim_untracked_v2() {}\n").unwrap();
-        let mut perms2 = fs::metadata(&pre_abs).unwrap().permissions();
-        perms2.set_mode(0o755);
-        fs::set_permissions(&pre_abs, perms2).unwrap();
-        let mode_content_delta = read(&ReadRequest {
-            path: Some("src/pre_claim_untracked.rs".into()),
-            mode: ReadMode::Delta,
-            ..Default::default()
-        });
+        let mode_content_delta = chmod_exec_and_read_delta();
         let mode_content_diff = mode_content_delta["content"].as_str().unwrap_or_default();
         assert_eq!(
             mode_content_diff.matches("old mode 100644").count(),

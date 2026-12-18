@@ -685,26 +685,26 @@ pub enum ReceiverHint {
     /// A typed component field admitted by a source-proven macro rule.
     ConfiguredTypedMember {
         /// Actual effective operation identity.
-        origin: crate::semantic::ExtractionRuleOrigin,
+        origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin,
         /// Exact indexed field identity.
         field_id: String,
     },
     /// A callable result admitted by an existing component macro role.
     ConfiguredMacroCallable {
         /// Actual effective operation identity.
-        origin: crate::semantic::ExtractionRuleOrigin,
+        origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin,
         /// Lexical producer whose shadowing invalidates this evidence.
         producer: String,
     },
     /// A reference whose interpretation was admitted by a finite extraction rule.
     ConfiguredReference {
         /// Actual effective pack and operation identity.
-        origin: crate::semantic::ExtractionRuleOrigin,
+        origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin,
     },
     /// A named route key admitted by an effective extraction rule.
     NamedRoute {
         /// Authoritative originating manifest and rule.
-        origin: crate::semantic::ExtractionRuleOrigin,
+        origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin,
         /// Literal route key, independent of display expression spelling.
         key: String,
     },
@@ -723,8 +723,8 @@ pub enum ReceiverHint {
     /// Member access on a bounded, canonical typed call result.
     TypedCallResult {
         /// Canonical call expression and its original source evidence.
-        #[serde(deserialize_with = "crate::semantic::deserialize_typed_call")]
-        value: crate::semantic::ValueExpr,
+        #[serde(deserialize_with = "crate::semantic::types::validation::deserialize_typed_call")]
+        value: crate::semantic::types::model::ValueExpr,
         /// Accessed member.
         member: String,
     },
@@ -810,8 +810,8 @@ impl Reference {
         }
     }
 
-    pub fn position(&self) -> crate::semantic::SourcePosition {
-        crate::semantic::SourcePosition {
+    pub fn position(&self) -> crate::semantic::types::primitives::SourcePosition {
+        crate::semantic::types::primitives::SourcePosition {
             line: self.line,
             column: self.column,
         }

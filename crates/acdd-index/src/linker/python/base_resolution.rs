@@ -1,11 +1,12 @@
 use super::profile_linker::PYTHON_LINKER;
 use crate::interner::LinkerInterner;
+use crate::languages::profile::imports::ImportLinker;
 use crate::languages::{
     dependency_registry::DependencyRegistry,
     types::{self as languages, LanguageFamily},
 };
 use crate::linker::model::types::{qualified, LinkerIndex, NodeBindingIndex};
-use crate::linker::traits::{ImportContext, LanguageLinker};
+use crate::linker::traits::ImportContext;
 use crate::models::{
     tags::{EdgeKind, LanguageId, NodeKind},
     Node, Reference,

@@ -1,5 +1,5 @@
 use crate::models::Node;
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 
 use crate::linker::{semantic_context::Context, value_flow::TypeTarget};
 

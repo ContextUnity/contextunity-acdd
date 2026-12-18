@@ -3,6 +3,10 @@ use super::package_exports::{
     resolve_export,
 };
 use crate::interner::LinkerInterner;
+use crate::languages::profile::{
+    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
+    value_flow::ValueFlowLinker,
+};
 use crate::languages::types::{self as languages};
 use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
@@ -19,145 +23,7 @@ pub(crate) struct PythonLinker;
 
 pub(crate) static PYTHON_LINKER: PythonLinker = PythonLinker;
 
-impl LanguageLinker for PythonLinker {
-    fn resolve_super_member<'a>(
-        &self,
-        context: &crate::linker::semantic_context::context::Context<'a>,
-        owner: &Node,
-        member: &str,
-    ) -> crate::linker::value_flow::Symbol<'a> {
-        context.python_super_member(owner, member)
-    }
-    fn special_member_call<'a>(
-        &self,
-        eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
-        receiver: &crate::semantic::ValueExpr,
-        member: &str,
-    ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
-        use crate::linker::value_flow::{Symbol, TypeTarget};
-        if !matches!(receiver, crate::semantic::ValueExpr::Call { callee, site: None } if callee == "super")
-        {
-            return None;
-        }
-        Some(
-            match eval.resolver.resolve_super_member(eval.owner, member) {
-                Symbol::Callable(callable) => eval
-                    .index
-                    .return_type(callable, eval.trace)
-                    .cloned()
-                    .unwrap_or(TypeTarget::Unknown),
-                _ => TypeTarget::Unknown,
-            },
-        )
-    }
-    fn accept_member_return(
-        &self,
-        member: &str,
-        result: &crate::linker::value_flow::TypeTarget<'_>,
-    ) -> bool {
-        !(member == "__aenter__"
-            && matches!(result, crate::linker::value_flow::TypeTarget::Unknown))
-    }
-    fn indirect_call_result<'a>(
-        &self,
-        eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
-        callee: &str,
-    ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
-        let inner = callee.strip_suffix("()")?;
-        Some(
-            eval.index
-                .type_of_expression_tracked(eval.owner, inner, eval.at, eval.resolver, eval.trace)
-                .and_then(|target| {
-                    super::value_flow::callable_target_return(
-                        eval.index,
-                        target,
-                        eval.owner,
-                        eval.at,
-                        eval.resolver,
-                        eval.trace,
-                    )
-                })
-                .cloned()
-                .unwrap_or(crate::linker::value_flow::TypeTarget::Unknown),
-        )
-    }
-    fn inherits_scope(&self, node: &Node, parent: &Node) -> bool {
-        !(matches!(node.kind.as_str(), "function" | "method")
-            && parent.kind == crate::models::tags::NodeKind::Class)
-    }
-    fn scoped_binding_restores(&self) -> bool {
-        false
-    }
-    fn collection_return(&self, target: &crate::linker::value_flow::TypeTarget<'_>) -> bool {
-        matches!(target, crate::linker::value_flow::TypeTarget::Builtin(name) if matches!(name.as_str(), "list" | "List" | "Sequence" | "Iterable"))
-    }
-    fn framework_magic_diagnostic(
-        &self,
-        profile: &dyn crate::languages::LanguageProfile,
-        module: &str,
-    ) -> bool {
-        !profile.is_stdlib(module)
-    }
-    fn chained_member_fallback(&self) -> bool {
-        true
-    }
-    fn computed_receiver<'a, 'b>(
-        &self,
-        query: &mut crate::linker::traits::DynamicReceiver<'a, 'b, '_>,
-    ) -> (crate::languages::profile::LanguageMemberResult<'b>, bool)
-    where
-        'a: 'b,
-    {
-        let members = crate::linker::semantic_context::LanguageMemberLookup::new(
-            query.visibility.input.semantic_context,
-        );
-        let view = super::resolution::PythonResolutionView {
-            input: query.visibility.input,
-            path: query.visibility.path,
-            file_module: query.file_module,
-            aliases: query.visibility.aliases,
-            alias_import_positions: query.visibility.alias_import_positions,
-            member_lookup: &members,
-        };
-        let (result, builtin) = super::resolution::dynamic_receiver_member(
-            &view,
-            query.reference,
-            query.constructor_aliases,
-            query.candidates,
-            query.lookup,
-            |name, owner, definition| query.resolver.alias_for(name, owner, definition),
-            |name, owner, definition| query.resolver.external_for(name, owner, definition),
-        );
-        (result.into(), builtin)
-    }
-    fn implicit_receiver_member<'a>(
-        &self,
-        query: &mut crate::linker::traits::ImplicitReceiver<'a, '_, '_>,
-    ) -> Option<crate::languages::profile::LanguageMemberResult<'a>> {
-        let members = crate::linker::semantic_context::LanguageMemberLookup::new(
-            query.phase.input.semantic_context,
-        );
-        let view = super::resolution::PythonResolutionView {
-            input: query.phase.input,
-            path: query.phase.path,
-            file_module: query.phase.file_module,
-            aliases: query.visibility.aliases,
-            alias_import_positions: query.visibility.alias_import_positions,
-            member_lookup: &members,
-        };
-        super::resolution::implicit_receiver_member(
-            &view,
-            query.phase.reference,
-            query
-                .typed_receiver
-                .map(crate::linker::model::types::ReceiverType::Local),
-            query.known_receiver,
-            query.shadowed,
-            query.imported,
-            query.lookup,
-        )
-        .map(Into::into)
-    }
+impl ImportLinker for PythonLinker {
     fn imported_external_member<'a>(
         &self,
         phase: &crate::linker::traits::ReferencePhase<'a, '_>,
@@ -188,284 +54,6 @@ impl LanguageLinker for PythonLinker {
         definition_scope: bool,
     ) -> bool {
         super::resolution::import_visible_at(context, reference, definition_scope)
-    }
-    fn callable_members(&self) -> Option<(&'static str, &'static str)> {
-        Some(("__init__", "__call__"))
-    }
-    fn typed_callable_evidence(&self) -> &'static str {
-        "invocation of a typed Python Callable binding"
-    }
-
-    fn has_protocol_or_abc_base(&self, candidate: &Node) -> bool {
-        crate::linker::python::receivers::has_protocol_or_abc_base(candidate)
-    }
-
-    fn class_type_uses_associated_lookup(&self) -> bool {
-        true
-    }
-
-    fn supports_collection_facts(&self) -> bool {
-        true
-    }
-    fn builtin_type_members(&self) -> bool {
-        true
-    }
-    fn nullable_parameter_wrapper(
-        &self,
-        profile: &dyn crate::languages::LanguageProfile,
-        annotation: &str,
-        node: &Node,
-        references: &[crate::models::Reference],
-        external_line: &dyn Fn(&str, &Node) -> Option<usize>,
-    ) -> bool {
-        super::resolution::nullable_parameter_wrapper(
-            Some(profile),
-            annotation,
-            node,
-            references,
-            external_line,
-        )
-    }
-    fn external_factory_result<'a>(
-        &self,
-        context: &crate::linker::semantic_context::context::Context<'a>,
-        owner: &'a Node,
-        callee: &str,
-        at: crate::semantic::SourcePosition,
-    ) -> Option<TypeTarget<'a>> {
-        super::semantic_context::external_factory_result(context, owner, callee, at)
-    }
-    fn receiver_access(&self, owner: &Node, head: &str) -> Option<(bool, bool)> {
-        super::semantic_context::receiver_access(owner, head)
-    }
-    fn external_import_type<'a>(
-        &self,
-        owner: &Node,
-        module: &str,
-        reference: &crate::models::Reference,
-        (head, member): (&str, &str),
-        role: crate::linker::value_flow::SymbolRole,
-        line: usize,
-    ) -> Option<crate::linker::value_flow::Symbol<'a>> {
-        if matches!(module, "typing" | "typing_extensions") && (member == "Any" || head == "Any") {
-            return Some(crate::linker::value_flow::Symbol::Unknown);
-        }
-        super::semantic_context::external_import_type(
-            owner, module, reference, head, member, role, line,
-        )
-    }
-    fn external_generic_base(
-        &self,
-        module: &str,
-        base: &str,
-        profile: &dyn crate::languages::LanguageProfile,
-    ) -> bool {
-        super::semantic_context::is_external_generic_base(module, base, Some(profile))
-    }
-
-    fn resolve_applied_type<'a>(
-        &self,
-        context: &crate::linker::semantic_context::context::Context<'a>,
-        owner: &'a Node,
-        (base, args): (&str, &[crate::semantic::TypeExpr]),
-        nominal: &crate::linker::value_flow::Symbol<'a>,
-        at: crate::semantic::SourcePosition,
-    ) -> Option<TypeTarget<'a>> {
-        let clean_base = base.rsplit_once('.').map_or(base, |(_, name)| name);
-        if matches!(clean_base, "tuple" | "Tuple")
-            && !args.is_empty()
-            && !args.iter().any(
-                |arg| matches!(arg, crate::semantic::TypeExpr::Named { name } if name == "..."),
-            )
-        {
-            return Some(TypeTarget::Tuple(
-                args.iter()
-                    .map(|arg| {
-                        crate::linker::value_flow::resolve_type(
-                            owner,
-                            arg,
-                            at,
-                            context,
-                            crate::linker::value_flow::SemanticLimits::default(),
-                        )
-                    })
-                    .collect(),
-            ));
-        }
-        super::semantic_context::resolve_applied(context, owner, base, args, nominal, at)
-    }
-
-    fn framework_member_label(&self) -> &'static str {
-        "finite Python framework member"
-    }
-
-    fn external_member_policy<'a>(
-        &self,
-        owner: &Node,
-        module: &'a str,
-        line: usize,
-        member: &str,
-    ) -> Option<crate::languages::profile::LanguageMemberResult<'a>> {
-        use super::semantic_context::ExternalMemberOutcome;
-        use crate::languages::profile::LanguageMemberResult;
-        Some(
-            match super::semantic_context::external_member(owner, module, member)? {
-                ExternalMemberOutcome::Supported(origin) => LanguageMemberResult::External {
-                    module,
-                    import_line: line,
-                    provider: Some(origin),
-                    hierarchy: None,
-                },
-                ExternalMemberOutcome::Unsupported => LanguageMemberResult::Unknown,
-            },
-        )
-    }
-
-    fn path_constructor_aliases<'a>(
-        &self,
-        profile: &dyn crate::languages::LanguageProfile,
-        references: &'a [crate::models::Reference],
-        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a Node>,
-        interner: &crate::interner::LinkerInterner<'_>,
-        module: &'a str,
-    ) -> hashbrown::HashMap<(&'a str, &'a str), &'a crate::models::Reference> {
-        super::resolution::path_constructor_aliases(
-            Some(profile),
-            references,
-            by_id,
-            interner,
-            module,
-        )
-    }
-    fn dynamic_type_aliases<'a>(
-        &self,
-        profile: &dyn crate::languages::LanguageProfile,
-        references: &'a [crate::models::Reference],
-        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a Node>,
-        interner: &crate::interner::LinkerInterner<'_>,
-        module: &'a str,
-    ) -> hashbrown::HashMap<&'a str, hashbrown::HashSet<&'a str>> {
-        super::resolution::dynamic_type_aliases(Some(profile), references, by_id, interner, module)
-    }
-
-    fn supports_async_return(&self, owner: &Node) -> bool {
-        matches!(
-            owner.kind,
-            crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
-        )
-    }
-
-    fn collection_return_element<'a>(
-        &self,
-        owner: &'a Node,
-        expression: &crate::semantic::TypeExpr,
-        resolver: &dyn crate::linker::value_flow::SemanticResolver<'a>,
-        limits: crate::linker::value_flow::SemanticLimits,
-    ) -> Option<TypeTarget<'a>> {
-        crate::linker::python::value_flow::collection_return_element(
-            owner, expression, resolver, limits,
-        )
-    }
-
-    fn builtin_evidence(&self, _first: &str, expression: &str) -> Option<(&'static str, String)> {
-        Some((
-            "Python standard library",
-            format!("Python standard library built-in: {expression}"),
-        ))
-    }
-
-    fn builtin_origin(&self) -> Option<&'static str> {
-        Some("Python standard library")
-    }
-
-    fn uses_hierarchy_rules(&self) -> bool {
-        true
-    }
-
-    fn constructor_result<'a>(
-        &self,
-        owner: &'a Node,
-        callee: &str,
-        at: crate::semantic::SourcePosition,
-        resolver: &dyn crate::linker::value_flow::SemanticResolver<'a>,
-    ) -> Option<TypeTarget<'a>> {
-        crate::linker::python::value_flow::constructor_result(owner, callee, at, resolver)
-    }
-
-    fn construct_value<'a>(&self, owner: &'a Node, callee: &str) -> Option<TypeTarget<'a>> {
-        crate::linker::python::value_flow::literal_type(owner, callee)
-    }
-
-    fn evaluate_dotted_call<'a>(
-        &self,
-        eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
-        callee: &str,
-    ) -> Option<TypeTarget<'a>> {
-        crate::linker::python::value_flow::dotted_member_result(
-            eval.index,
-            eval.owner,
-            callee,
-            eval.at,
-            eval.resolver,
-            eval.trace,
-        )
-    }
-
-    fn evaluate_member_call_fallback<'a>(
-        &self,
-        eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
-        receiver: &TypeTarget<'a>,
-        callee: &str,
-    ) -> Option<TypeTarget<'a>> {
-        crate::linker::python::value_flow::synthetic_member_result(
-            eval.index,
-            eval.owner,
-            receiver,
-            callee,
-            eval.at,
-            eval.resolver,
-            eval.trace,
-        )
-    }
-
-    fn synthetic_property_result<'a>(
-        &self,
-        owner: &'a Node,
-        receiver: &TypeTarget<'a>,
-        member: &str,
-    ) -> Option<TypeTarget<'a>> {
-        crate::linker::python::value_flow::synthetic_property_result(owner, receiver, member)
-    }
-
-    fn resolve_builtin_property<'a>(
-        &self,
-        _path: &str,
-        receiver_name: &str,
-        field: &str,
-        _semantic_context: &dyn BuiltinPropertyLookup,
-    ) -> Option<TypeTarget<'a>> {
-        (receiver_name.starts_with("pathlib.") && field == "parent")
-            .then(|| TypeTarget::Builtin(receiver_name.to_owned()))
-    }
-
-    fn builtin_member_origin(
-        &self,
-        receiver: &TypeTarget<'_>,
-        default_origin: Option<&'static str>,
-        computed_call: bool,
-    ) -> Option<&'static str> {
-        if computed_call {
-            return default_origin;
-        }
-        match receiver {
-            TypeTarget::Builtin(name) => match name.as_str() {
-                "logging.Logger" => Some("builtin:logging.Logger"),
-                "logging.LoggerAdapter" => Some("builtin:logging.LoggerAdapter"),
-                "sqlite3.Connection" | "sqlite3.Cursor" => Some("builtin:sqlite3"),
-                _ => default_origin,
-            },
-            _ => default_origin,
-        }
     }
 
     fn compose_file_relations<'a>(
@@ -676,6 +264,328 @@ impl LanguageLinker for PythonLinker {
             context.index.node_rebindings,
         )
     }
+    fn external_factory_import_is_safe(
+        &self,
+        module: &Node,
+        alias: &str,
+        position: crate::semantic::types::primitives::SourcePosition,
+    ) -> bool {
+        super::semantic_context::logging_factory_import_is_safe(module, alias, position)
+    }
+    fn collects_module_flow_rebindings(&self, node: &Node) -> bool {
+        node.kind == crate::models::tags::NodeKind::Module
+    }
+}
+
+impl ReferenceLinker for PythonLinker {
+    fn framework_magic_diagnostic(
+        &self,
+        profile: &dyn crate::languages::LanguageProfile,
+        module: &str,
+    ) -> bool {
+        !profile.is_stdlib(module)
+    }
+    fn chained_member_fallback(&self) -> bool {
+        true
+    }
+    fn computed_receiver<'a, 'b>(
+        &self,
+        query: &mut crate::linker::traits::DynamicReceiver<'a, 'b, '_>,
+    ) -> (
+        crate::languages::profile::member_index::LanguageMemberResult<'b>,
+        bool,
+    )
+    where
+        'a: 'b,
+    {
+        let members = crate::linker::semantic_context::LanguageMemberLookup::new(
+            query.visibility.input.semantic_context,
+        );
+        let view = super::resolution::PythonResolutionView {
+            input: query.visibility.input,
+            path: query.visibility.path,
+            file_module: query.file_module,
+            aliases: query.visibility.aliases,
+            alias_import_positions: query.visibility.alias_import_positions,
+            member_lookup: &members,
+        };
+        let (result, builtin) = super::resolution::dynamic_receiver_member(
+            &view,
+            query.reference,
+            query.constructor_aliases,
+            query.candidates,
+            query.lookup,
+            |name, owner, definition| query.resolver.alias_for(name, owner, definition),
+            |name, owner, definition| query.resolver.external_for(name, owner, definition),
+        );
+        (result.into(), builtin)
+    }
+    fn implicit_receiver_member<'a>(
+        &self,
+        query: &mut crate::linker::traits::ImplicitReceiver<'a, '_, '_>,
+    ) -> Option<crate::languages::profile::member_index::LanguageMemberResult<'a>> {
+        let members = crate::linker::semantic_context::LanguageMemberLookup::new(
+            query.phase.input.semantic_context,
+        );
+        let view = super::resolution::PythonResolutionView {
+            input: query.phase.input,
+            path: query.phase.path,
+            file_module: query.phase.file_module,
+            aliases: query.visibility.aliases,
+            alias_import_positions: query.visibility.alias_import_positions,
+            member_lookup: &members,
+        };
+        super::resolution::implicit_receiver_member(
+            &view,
+            query.phase.reference,
+            query
+                .typed_receiver
+                .map(crate::linker::model::types::ReceiverType::Local),
+            query.known_receiver,
+            query.shadowed,
+            query.imported,
+            query.lookup,
+        )
+        .map(Into::into)
+    }
+    fn callable_members(&self) -> Option<(&'static str, &'static str)> {
+        Some(("__init__", "__call__"))
+    }
+    fn typed_callable_evidence(&self) -> &'static str {
+        "invocation of a typed Python Callable binding"
+    }
+
+    fn has_protocol_or_abc_base(&self, candidate: &Node) -> bool {
+        crate::linker::python::receivers::has_protocol_or_abc_base(candidate)
+    }
+
+    fn class_type_uses_associated_lookup(&self) -> bool {
+        true
+    }
+    fn nullable_parameter_wrapper(
+        &self,
+        profile: &dyn crate::languages::LanguageProfile,
+        annotation: &str,
+        node: &Node,
+        references: &[crate::models::Reference],
+        external_line: &dyn Fn(&str, &Node) -> Option<usize>,
+    ) -> bool {
+        super::resolution::nullable_parameter_wrapper(
+            Some(profile),
+            annotation,
+            node,
+            references,
+            external_line,
+        )
+    }
+
+    fn framework_member_label(&self) -> &'static str {
+        "finite Python framework member"
+    }
+
+    fn external_member_policy<'a>(
+        &self,
+        owner: &Node,
+        module: &'a str,
+        line: usize,
+        member: &str,
+    ) -> Option<crate::languages::profile::member_index::LanguageMemberResult<'a>> {
+        use super::semantic_context::ExternalMemberOutcome;
+        use crate::languages::profile::member_index::LanguageMemberResult;
+        Some(
+            match super::semantic_context::external_member(owner, module, member)? {
+                ExternalMemberOutcome::Supported(origin) => LanguageMemberResult::External {
+                    module,
+                    import_line: line,
+                    provider: Some(origin),
+                    hierarchy: None,
+                },
+                ExternalMemberOutcome::Unsupported => LanguageMemberResult::Unknown,
+            },
+        )
+    }
+
+    fn path_constructor_aliases<'a>(
+        &self,
+        profile: &dyn crate::languages::LanguageProfile,
+        references: &'a [crate::models::Reference],
+        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a Node>,
+        interner: &crate::interner::LinkerInterner<'_>,
+        module: &'a str,
+    ) -> hashbrown::HashMap<(&'a str, &'a str), &'a crate::models::Reference> {
+        super::resolution::path_constructor_aliases(
+            Some(profile),
+            references,
+            by_id,
+            interner,
+            module,
+        )
+    }
+    fn dynamic_type_aliases<'a>(
+        &self,
+        profile: &dyn crate::languages::LanguageProfile,
+        references: &'a [crate::models::Reference],
+        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a Node>,
+        interner: &crate::interner::LinkerInterner<'_>,
+        module: &'a str,
+    ) -> hashbrown::HashMap<&'a str, hashbrown::HashSet<&'a str>> {
+        super::resolution::dynamic_type_aliases(Some(profile), references, by_id, interner, module)
+    }
+
+    fn builtin_evidence(&self, _first: &str, expression: &str) -> Option<(&'static str, String)> {
+        Some((
+            "Python standard library",
+            format!("Python standard library built-in: {expression}"),
+        ))
+    }
+
+    fn builtin_origin(&self) -> Option<&'static str> {
+        Some("Python standard library")
+    }
+
+    fn uses_hierarchy_rules(&self) -> bool {
+        true
+    }
+
+    fn resolve_builtin_property<'a>(
+        &self,
+        _path: &str,
+        receiver_name: &str,
+        field: &str,
+        _semantic_context: &dyn BuiltinPropertyLookup,
+    ) -> Option<TypeTarget<'a>> {
+        (receiver_name.starts_with("pathlib.") && field == "parent")
+            .then(|| TypeTarget::Builtin(receiver_name.to_owned()))
+    }
+
+    fn builtin_member_origin(
+        &self,
+        receiver: &TypeTarget<'_>,
+        default_origin: Option<&'static str>,
+        computed_call: bool,
+    ) -> Option<&'static str> {
+        if computed_call {
+            return default_origin;
+        }
+        match receiver {
+            TypeTarget::Builtin(name) => match name.as_str() {
+                "logging.Logger" => Some("builtin:logging.Logger"),
+                "logging.LoggerAdapter" => Some("builtin:logging.LoggerAdapter"),
+                "sqlite3.Connection" | "sqlite3.Cursor" => Some("builtin:sqlite3"),
+                _ => default_origin,
+            },
+            _ => default_origin,
+        }
+    }
+    fn is_dynamic_type_alias(&self, module: &str, expression: &str) -> bool {
+        super::semantic_context::dynamic_type_alias("python", module, expression)
+    }
+    fn prefers_construct_contract(&self) -> bool {
+        true
+    }
+    fn enforces_local_contract_position(&self) -> bool {
+        true
+    }
+}
+
+impl TypeLinker for PythonLinker {
+    fn resolve_super_member<'a>(
+        &self,
+        context: &crate::linker::semantic_context::context::Context<'a>,
+        owner: &Node,
+        member: &str,
+    ) -> crate::linker::value_flow::Symbol<'a> {
+        context.python_super_member(owner, member)
+    }
+    fn inherits_scope(&self, node: &Node, parent: &Node) -> bool {
+        !(matches!(node.kind.as_str(), "function" | "method")
+            && parent.kind == crate::models::tags::NodeKind::Class)
+    }
+    fn scoped_binding_restores(&self) -> bool {
+        false
+    }
+
+    fn supports_collection_facts(&self) -> bool {
+        true
+    }
+    fn builtin_type_members(&self) -> bool {
+        true
+    }
+    fn external_factory_result<'a>(
+        &self,
+        context: &crate::linker::semantic_context::context::Context<'a>,
+        owner: &'a Node,
+        callee: &str,
+        at: crate::semantic::types::primitives::SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        super::semantic_context::external_factory_result(context, owner, callee, at)
+    }
+    fn receiver_access(&self, owner: &Node, head: &str) -> Option<(bool, bool)> {
+        super::semantic_context::receiver_access(owner, head)
+    }
+    fn external_import_type<'a>(
+        &self,
+        owner: &Node,
+        module: &str,
+        reference: &crate::models::Reference,
+        (head, member): (&str, &str),
+        role: crate::linker::value_flow::SymbolRole,
+        line: usize,
+    ) -> Option<crate::linker::value_flow::Symbol<'a>> {
+        if matches!(module, "typing" | "typing_extensions") && (member == "Any" || head == "Any") {
+            return Some(crate::linker::value_flow::Symbol::Unknown);
+        }
+        super::semantic_context::external_import_type(
+            owner, module, reference, head, member, role, line,
+        )
+    }
+    fn external_generic_base(
+        &self,
+        module: &str,
+        base: &str,
+        profile: &dyn crate::languages::LanguageProfile,
+    ) -> bool {
+        super::semantic_context::is_external_generic_base(module, base, Some(profile))
+    }
+
+    fn resolve_applied_type<'a>(
+        &self,
+        context: &crate::linker::semantic_context::context::Context<'a>,
+        owner: &'a Node,
+        (base, args): (&str, &[crate::semantic::types::primitives::TypeExpr]),
+        nominal: &crate::linker::value_flow::Symbol<'a>,
+        at: crate::semantic::types::primitives::SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        let clean_base = base.rsplit_once('.').map_or(base, |(_, name)| name);
+        if matches!(clean_base, "tuple" | "Tuple")
+            && !args.is_empty()
+            && !args.iter().any(
+                |arg| matches!(arg, crate::semantic::types::primitives::TypeExpr::Named { name } if name == "..."),
+            )
+        {
+            return Some(TypeTarget::Tuple(
+                args.iter()
+                    .map(|arg| {
+                        crate::linker::value_flow::resolve_type(
+                            owner,
+                            arg,
+                            at,
+                            context,
+                            crate::linker::value_flow::SemanticLimits::default(),
+                        )
+                    })
+                    .collect(),
+            ));
+        }
+        super::semantic_context::resolve_applied(context, owner, base, args, nominal, at)
+    }
+
+    fn supports_async_return(&self, owner: &Node) -> bool {
+        matches!(
+            owner.kind,
+            crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
+        )
+    }
     fn is_dynamic_typing_annotation(
         &self,
         head: &str,
@@ -692,17 +602,6 @@ impl LanguageLinker for PythonLinker {
             dynamic_aliases,
         )
     }
-    fn is_dynamic_type_alias(&self, module: &str, expression: &str) -> bool {
-        super::semantic_context::dynamic_type_alias("python", module, expression)
-    }
-    fn external_factory_import_is_safe(
-        &self,
-        module: &Node,
-        alias: &str,
-        position: crate::semantic::SourcePosition,
-    ) -> bool {
-        super::semantic_context::logging_factory_import_is_safe(module, alias, position)
-    }
     fn special_type_alias_target<'a>(
         &self,
         node: &'a Node,
@@ -711,15 +610,153 @@ impl LanguageLinker for PythonLinker {
         (node.kind == crate::models::tags::NodeKind::Class && typed_dict_class(node, resolver))
             .then(|| TypeTarget::Builtin("Mapping".to_owned()))
     }
-    fn stored_type_expr(&self, annotation: &str) -> Option<crate::semantic::TypeExpr> {
+    fn stored_type_expr(
+        &self,
+        annotation: &str,
+    ) -> Option<crate::semantic::types::primitives::TypeExpr> {
         stored_python_type_expr(annotation)
+    }
+    fn constructor_symbol<'a>(
+        &self,
+        owner: &'a Node,
+        expression: &str,
+        at: crate::semantic::types::primitives::SourcePosition,
+        resolver: &dyn crate::linker::value_flow::SemanticResolver<'a>,
+    ) -> Option<crate::linker::value_flow::Symbol<'a>> {
+        super::value_flow::constructor_symbol(owner, expression, at, resolver)
+    }
+}
+
+impl ValueFlowLinker for PythonLinker {
+    fn special_member_call<'a>(
+        &self,
+        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        receiver: &crate::semantic::types::model::ValueExpr,
+        member: &str,
+    ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
+        use crate::linker::value_flow::{Symbol, TypeTarget};
+        if !matches!(receiver, crate::semantic::types::model::ValueExpr::Call { callee, site: None } if callee == "super")
+        {
+            return None;
+        }
+        Some(
+            match eval.resolver.resolve_super_member(eval.owner, member) {
+                Symbol::Callable(callable) => eval
+                    .index
+                    .return_type(callable, eval.trace)
+                    .cloned()
+                    .unwrap_or(TypeTarget::Unknown),
+                _ => TypeTarget::Unknown,
+            },
+        )
+    }
+    fn accept_member_return(
+        &self,
+        member: &str,
+        result: &crate::linker::value_flow::TypeTarget<'_>,
+    ) -> bool {
+        !(member == "__aenter__"
+            && matches!(result, crate::linker::value_flow::TypeTarget::Unknown))
+    }
+    fn indirect_call_result<'a>(
+        &self,
+        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        callee: &str,
+    ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
+        let inner = callee.strip_suffix("()")?;
+        Some(
+            eval.index
+                .type_of_expression_tracked(eval.owner, inner, eval.at, eval.resolver, eval.trace)
+                .and_then(|target| {
+                    super::value_flow::callable_target_return(
+                        eval.index,
+                        target,
+                        eval.owner,
+                        eval.at,
+                        eval.resolver,
+                        eval.trace,
+                    )
+                })
+                .cloned()
+                .unwrap_or(crate::linker::value_flow::TypeTarget::Unknown),
+        )
+    }
+    fn collection_return(&self, target: &crate::linker::value_flow::TypeTarget<'_>) -> bool {
+        matches!(target, crate::linker::value_flow::TypeTarget::Builtin(name) if matches!(name.as_str(), "list" | "List" | "Sequence" | "Iterable"))
+    }
+
+    fn collection_return_element<'a>(
+        &self,
+        owner: &'a Node,
+        expression: &crate::semantic::types::primitives::TypeExpr,
+        resolver: &dyn crate::linker::value_flow::SemanticResolver<'a>,
+        limits: crate::linker::value_flow::SemanticLimits,
+    ) -> Option<TypeTarget<'a>> {
+        crate::linker::python::value_flow::collection_return_element(
+            owner, expression, resolver, limits,
+        )
+    }
+
+    fn constructor_result<'a>(
+        &self,
+        owner: &'a Node,
+        callee: &str,
+        at: crate::semantic::types::primitives::SourcePosition,
+        resolver: &dyn crate::linker::value_flow::SemanticResolver<'a>,
+    ) -> Option<TypeTarget<'a>> {
+        crate::linker::python::value_flow::constructor_result(owner, callee, at, resolver)
+    }
+
+    fn construct_value<'a>(&self, owner: &'a Node, callee: &str) -> Option<TypeTarget<'a>> {
+        crate::linker::python::value_flow::literal_type(owner, callee)
+    }
+
+    fn evaluate_dotted_call<'a>(
+        &self,
+        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        callee: &str,
+    ) -> Option<TypeTarget<'a>> {
+        crate::linker::python::value_flow::dotted_member_result(
+            eval.index,
+            eval.owner,
+            callee,
+            eval.at,
+            eval.resolver,
+            eval.trace,
+        )
+    }
+
+    fn evaluate_member_call_fallback<'a>(
+        &self,
+        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        receiver: &TypeTarget<'a>,
+        callee: &str,
+    ) -> Option<TypeTarget<'a>> {
+        crate::linker::python::value_flow::synthetic_member_result(
+            eval.index,
+            eval.owner,
+            receiver,
+            callee,
+            eval.at,
+            eval.resolver,
+            eval.trace,
+        )
+    }
+
+    fn synthetic_property_result<'a>(
+        &self,
+        owner: &'a Node,
+        receiver: &TypeTarget<'a>,
+        member: &str,
+    ) -> Option<TypeTarget<'a>> {
+        crate::linker::python::value_flow::synthetic_property_result(owner, receiver, member)
     }
     fn callable_target_return<'s, 'a>(
         &self,
         index: &'s (dyn crate::linker::value_flow::types::ValueFlowLookup<'a> + 'a),
         target: &'s TypeTarget<'a>,
         owner: &'a Node,
-        at: crate::semantic::SourcePosition,
+        at: crate::semantic::types::primitives::SourcePosition,
         resolver: &dyn crate::linker::value_flow::SemanticResolver<'a>,
         trace: Option<&crate::linker::value_flow::types::ReadTrace<'a, '_>>,
     ) -> Option<&'s TypeTarget<'a>> {
@@ -736,25 +773,9 @@ impl LanguageLinker for PythonLinker {
             _ => None,
         }
     }
-    fn constructor_symbol<'a>(
-        &self,
-        owner: &'a Node,
-        expression: &str,
-        at: crate::semantic::SourcePosition,
-        resolver: &dyn crate::linker::value_flow::SemanticResolver<'a>,
-    ) -> Option<crate::linker::value_flow::Symbol<'a>> {
-        super::value_flow::constructor_symbol(owner, expression, at, resolver)
-    }
-    fn collects_module_flow_rebindings(&self, node: &Node) -> bool {
-        node.kind == crate::models::tags::NodeKind::Module
-    }
-    fn prefers_construct_contract(&self) -> bool {
-        true
-    }
-    fn enforces_local_contract_position(&self) -> bool {
-        true
-    }
 }
+
+impl LanguageLinker for PythonLinker {}
 
 fn typed_dict_class<'a>(
     node: &'a Node,
@@ -793,17 +814,21 @@ fn typed_dict_class<'a>(
     )
 }
 
-fn stored_python_type_argument(annotation: &str) -> crate::semantic::TypeExpr {
+fn stored_python_type_argument(annotation: &str) -> crate::semantic::types::primitives::TypeExpr {
     let unparenthesized = crate::ast::syntax::strip_outer_parentheses(annotation.trim());
     if unparenthesized.is_empty() {
-        return crate::semantic::TypeExpr::Unknown;
+        return crate::semantic::types::primitives::TypeExpr::Unknown;
     }
-    stored_python_type_expr(unparenthesized).unwrap_or_else(|| crate::semantic::TypeExpr::Named {
-        name: unparenthesized.to_owned(),
+    stored_python_type_expr(unparenthesized).unwrap_or_else(|| {
+        crate::semantic::types::primitives::TypeExpr::Named {
+            name: unparenthesized.to_owned(),
+        }
     })
 }
 
-fn stored_python_type_expr(annotation: &str) -> Option<crate::semantic::TypeExpr> {
+fn stored_python_type_expr(
+    annotation: &str,
+) -> Option<crate::semantic::types::primitives::TypeExpr> {
     let annotation = crate::ast::syntax::strip_outer_parentheses(annotation.trim());
     #[cfg(feature = "lang-python")]
     let pipe_parts =
@@ -813,7 +838,7 @@ fn stored_python_type_expr(annotation: &str) -> Option<crate::semantic::TypeExpr
     if let Some(parts) = pipe_parts {
         if parts.len() >= 2 {
             let args = parts.into_iter().map(stored_python_type_argument).collect();
-            return Some(crate::semantic::TypeExpr::Applied {
+            return Some(crate::semantic::types::primitives::TypeExpr::Applied {
                 base: "Union".to_owned(),
                 args,
             });
@@ -823,7 +848,7 @@ fn stored_python_type_expr(annotation: &str) -> Option<crate::semantic::TypeExpr
     let base = base.trim();
     let arguments = rest.strip_suffix(']')?;
     if base.is_empty() {
-        return Some(crate::semantic::TypeExpr::Unknown);
+        return Some(crate::semantic::types::primitives::TypeExpr::Unknown);
     }
     let mut depth = 0_usize;
     let mut start = 0_usize;
@@ -851,7 +876,7 @@ fn stored_python_type_expr(annotation: &str) -> Option<crate::semantic::TypeExpr
         return None;
     }
     args.push(stored_python_type_argument(argument));
-    Some(crate::semantic::TypeExpr::Applied {
+    Some(crate::semantic::types::primitives::TypeExpr::Applied {
         base: base.to_owned(),
         args,
     })

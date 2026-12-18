@@ -1,6 +1,7 @@
-use crate::ast::syntax::{text, Syntax};
+use crate::ast::syntax::{ancestors, text, Syntax};
 use crate::languages::context::FileContext;
 use crate::languages::programming::typescript::prototypes::lexical_this_method;
+use crate::languages::programming::typescript::scope_facts::nearest_binding_scope;
 use crate::languages::types::{
     DomListenerLocalDeclaration, DomListenerReceiverExpression, TypeScriptFileState,
 };
@@ -211,19 +212,6 @@ fn element_type_from_annotation<'a>(
     Some(text(element, source))
 }
 
-fn enclosing_function_node<'a>(mut current: Option<Syntax<'a>>) -> Option<Syntax<'a>> {
-    while let Some(node) = current {
-        if matches!(
-            node.kind(),
-            "function_declaration" | "method_definition" | "function_expression" | "arrow_function"
-        ) {
-            return Some(node);
-        }
-        current = node.parent();
-    }
-    None
-}
-
 fn dom_query_all_element<'a>(
     call_expr: Syntax<'_>,
     source: &'a str,
@@ -250,7 +238,7 @@ fn element_from_parameter_annotation<'a>(
     file: &FileContext,
     source: &'a str,
 ) -> Option<&'a str> {
-    let enclosing = enclosing_function_node(call.parent())?;
+    let enclosing = nearest_binding_scope(call.parent()?, true)?;
     let parameters = enclosing.child_by_field_name("parameters")?;
     let mut cursor = parameters.walk();
     let mut matches = parameters.named_children(&mut cursor).filter(|parameter| {
@@ -333,29 +321,27 @@ fn element_from_local_declaration<'a>(
     file: &FileContext,
     source: &'a str,
 ) -> Option<&'a str> {
-    let mut current_scope = call.parent();
-    while let Some(node) = current_scope {
-        if matches!(node.kind(), "statement_block" | "program" | "source_file") {
-            if let Some(el) = element_from_block_declarations(
+    ancestors(call)
+        .take_while(|node| {
+            !matches!(
+                node.kind(),
+                "function_declaration"
+                    | "method_definition"
+                    | "function_expression"
+                    | "arrow_function"
+            )
+        })
+        .filter(|node| matches!(node.kind(), "statement_block" | "program" | "source_file"))
+        .find_map(|node| {
+            element_from_block_declarations(
                 node,
                 call.start_byte(),
                 receiver_name,
                 arrow,
                 file,
                 source,
-            ) {
-                return Some(el);
-            }
-        }
-        if matches!(
-            node.kind(),
-            "function_declaration" | "method_definition" | "function_expression" | "arrow_function"
-        ) {
-            break;
-        }
-        current_scope = node.parent();
-    }
-    None
+            )
+        })
 }
 
 fn element_from_this_field<'a>(

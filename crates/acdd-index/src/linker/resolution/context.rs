@@ -123,7 +123,7 @@ pub(super) fn chained_member_receiver<'a, 'idx>(
     fields: &str,
     owner: &'a Node,
     path: &str,
-    at: crate::semantic::SourcePosition,
+    at: crate::semantic::types::primitives::SourcePosition,
     input: &ResolutionInput<'a>,
     profile: Option<&dyn LanguageProfile>,
 ) -> Option<Cow<'idx, value_flow::TypeTarget<'a>>> {

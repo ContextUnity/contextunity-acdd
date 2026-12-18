@@ -2,7 +2,7 @@
 
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::store::traits::StateReader;
-use crate::types::{ListRunsReq, RunRecord, RunStatus};
+use crate::types::{ListRunsPage, ListRunsReq, RunRecord, RunStatus, RunTombstoneRecord};
 use acdd_core::config::ACDD_DIR;
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -109,12 +109,29 @@ pub fn is_local_pid_alive(session_fingerprint: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Join non-empty check observation salts or index generations deterministically (`None` if empty).
-pub(crate) fn combine_check_observations(items: &[String]) -> Option<String> {
-    if items.is_empty() {
-        None
-    } else {
-        Some(items.join("|"))
+/// Drain every `list_runs` page, extracting `(items, total)` from each with `take`.
+fn list_all_pages<T>(
+    reader: &dyn StateReader,
+    status: Option<RunStatus>,
+    include_tombstones: bool,
+    take: impl Fn(ListRunsPage) -> (Vec<T>, usize),
+) -> Result<Vec<T>, AcddError> {
+    let mut out = Vec::new();
+    loop {
+        let page = reader.list_runs(&ListRunsReq {
+            workspace: None,
+            status,
+            include_tombstones,
+            limit: 100,
+            offset: out.len(),
+            generation: None,
+        })?;
+        let (items, total) = take(page);
+        let exhausted = items.is_empty();
+        out.extend(items);
+        if exhausted || out.len() >= total {
+            return Ok(out);
+        }
     }
 }
 
@@ -123,24 +140,12 @@ pub fn list_all_runs(
     reader: &dyn StateReader,
     status: Option<RunStatus>,
 ) -> Result<Vec<RunRecord>, AcddError> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    loop {
-        let page = reader.list_runs(&ListRunsReq {
-            workspace: None,
-            status,
-            include_tombstones: false,
-            limit: 100,
-            offset,
-            generation: None,
-        })?;
-        out.extend(page.runs);
-        if out.len() >= page.total_runs || page.total_runs == 0 {
-            break;
-        }
-        offset = out.len();
-    }
-    Ok(out)
+    list_all_pages(reader, status, false, |p| (p.runs, p.total_runs))
+}
+
+/// Paginate all tombstones from `reader`.
+pub fn list_all_tombstones(reader: &dyn StateReader) -> Result<Vec<RunTombstoneRecord>, AcddError> {
+    list_all_pages(reader, None, true, |p| (p.tombstones, p.total_tombstones))
 }
 
 fn dir_size_bytes_no_follow(dir: &Path) -> u64 {

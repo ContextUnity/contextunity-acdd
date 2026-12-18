@@ -176,7 +176,7 @@ pub(crate) fn component_export_matches_provider(
 }
 
 pub(crate) fn active_component_module_additions<'a>(
-    configuration: &'a crate::languages::manifests::semantic::ComponentConfigurationFact,
+    configuration: &'a crate::semantic::types::framework_facts::ComponentConfigurationFact,
     modules: &'a BTreeMap<String, crate::languages::manifests::syntax::ComponentModule>,
     rule: &'a crate::languages::manifests::syntax::SyntaxRule,
     path: &'a str,

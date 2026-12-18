@@ -27,7 +27,7 @@ fn register_rust_crate_anchors<'a>(
 ) {
     let (module_by_qualname, crate_roots, crate_root_shadowed) =
         collect_crate_root_anchors(rust_modules);
-    let zero_pos = crate::semantic::SourcePosition { line: 0, column: 0 };
+    let zero_pos = crate::semantic::types::primitives::SourcePosition { line: 0, column: 0 };
     for &(facts, module) in rust_modules {
         let Some(module_id) = context.lookup_symbol(&module.id) else {
             continue;
@@ -148,7 +148,7 @@ fn has_local_scope_member(
 #[cfg(feature = "lang-rust")]
 fn apply_forwarded_module_globs<'a>(
     context: &mut Context<'a>,
-    rust_forwarding: &'a (dyn crate::languages::profile::LanguageImportState + 'a),
+    rust_forwarding: &'a (dyn crate::languages::import_context::LanguageImportState + 'a),
     rust_modules: &[(&'a Facts, &'a Node)],
 ) {
     for &(facts, module) in rust_modules {
@@ -196,7 +196,7 @@ fn insert_nested_glob_binding<'a>(
     aliases: &mut HashMap<crate::interner::SymbolId, Imported<'a>>,
     name_id: crate::interner::SymbolId,
     targets: &[&'a Node],
-    position: crate::semantic::SourcePosition,
+    position: crate::semantic::types::primitives::SourcePosition,
 ) {
     match aliases.entry(name_id) {
         hashbrown::hash_map::Entry::Vacant(entry) => {
@@ -395,7 +395,7 @@ struct RustGlobImports<'a, 'b> {
     by_id: &'a HashMap<crate::interner::SymbolId, &'a Node>,
     normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
     modules: &'a ModulesByNamespace<'a>,
-    rust_forwarding: &'a (dyn crate::languages::profile::LanguageImportState + 'a),
+    rust_forwarding: &'a (dyn crate::languages::import_context::LanguageImportState + 'a),
     rust_modules: &'b [(&'a Facts, &'a Node)],
 }
 
@@ -509,7 +509,7 @@ type ExternalImportAddition<'a> = (
     crate::interner::SymbolId,
     crate::interner::SymbolId,
     String,
-    crate::semantic::SourcePosition,
+    crate::semantic::types::primitives::SourcePosition,
     &'a crate::models::Reference,
 );
 

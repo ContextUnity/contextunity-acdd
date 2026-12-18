@@ -14,29 +14,20 @@ pub fn field<'a>(node: Syntax<'_>, source: &'a str, name: &str) -> Option<&'a st
 
 pub(crate) fn strip_outer_parentheses(value: &str) -> &str {
     let trimmed = value.trim();
-    if trimmed.starts_with('(') && trimmed.ends_with(')') {
-        let mut depth = 0_usize;
-        let mut closed_at_end = false;
-        for (index, character) in trimmed.char_indices() {
-            match character {
-                '(' => depth += 1,
-                ')' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 && index == trimmed.len() - 1 {
-                        closed_at_end = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if closed_at_end {
-            trimmed[1..trimmed.len() - 1].trim()
-        } else {
-            trimmed
-        }
-    } else {
-        trimmed
+    if !trimmed.starts_with('(') {
+        return trimmed;
     }
+    let mut depth = 0_usize;
+    for (index, character) in trimmed.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' if depth == 1 && index == trimmed.len() - 1 => return trimmed[1..index].trim(),
+            ')' if depth == 1 => return trimmed,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    trimmed
 }
 
 pub(crate) fn qualified(module: &str, scopes: &[String], name: &str) -> String {
@@ -109,7 +100,10 @@ pub trait ScopeVisitor<'source, 'tree> {
     fn module_exports(
         &self,
         _bindings: &ScopeBindings,
-    ) -> Option<(Vec<crate::semantic::ExportBinding>, serde_json::Value)> {
+    ) -> Option<(
+        Vec<crate::semantic::types::model::ExportBinding>,
+        serde_json::Value,
+    )> {
         None
     }
     fn enter_suspended(&mut self, _node: Syntax<'tree>) {}
@@ -117,7 +111,10 @@ pub trait ScopeVisitor<'source, 'tree> {
     fn finish(
         self: Box<Self>,
         collect_module_aliases: bool,
-    ) -> (crate::semantic::ValueFlowFacts, Option<HashSet<String>>);
+    ) -> (
+        crate::semantic::types::model::ValueFlowFacts,
+        Option<HashSet<String>>,
+    );
 }
 
 #[cfg(any(
@@ -350,17 +347,37 @@ impl BitStack {
 
 #[inline]
 pub(crate) fn advance_cursor(cursor: &mut tree_sitter::TreeCursor<'_>, descend: bool) -> bool {
+    advance_cursor_within(cursor, descend, None, || {})
+}
+
+/// Preorder step that never leaves `stop` (a node id the walk ends at) and reports each ascent to `on_ascend`.
+#[inline]
+pub(crate) fn advance_cursor_within(
+    cursor: &mut tree_sitter::TreeCursor<'_>,
+    descend: bool,
+    stop: Option<usize>,
+    mut on_ascend: impl FnMut(),
+) -> bool {
     if descend && cursor.goto_first_child() {
         return true;
     }
     loop {
+        if Some(cursor.node().id()) == stop {
+            return false;
+        }
         if cursor.goto_next_sibling() {
             return true;
         }
         if !cursor.goto_parent() {
             return false;
         }
+        on_ascend();
     }
+}
+
+/// Ancestors of `node` from its parent up to the root.
+pub(crate) fn ancestors(node: Syntax<'_>) -> impl Iterator<Item = Syntax<'_>> {
+    std::iter::successors(node.parent(), |n| n.parent())
 }
 
 #[cfg(feature = "lang-rust")]

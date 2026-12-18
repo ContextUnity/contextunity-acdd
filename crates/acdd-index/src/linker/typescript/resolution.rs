@@ -6,7 +6,7 @@ use crate::linker::semantic_context::{Context, LanguageMemberLookup, Member};
 use crate::linker::value_flow::{self, Symbol, SymbolRole, TypeTarget};
 use crate::models::compact_graph::CompactGraph;
 use crate::models::{Facts, Node, Reference};
-use crate::semantic::ObjectOwnershipFact;
+use crate::semantic::types::framework_facts::ObjectOwnershipFact;
 use crate::typed_facts::FlowState;
 use hashbrown::{HashMap, HashSet};
 

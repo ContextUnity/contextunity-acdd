@@ -1,7 +1,10 @@
 use crate::languages;
 use crate::linker::value_flow::{node_position, valid_scope, SemanticLimits};
 use crate::models::{Facts, Node};
-use crate::semantic::{SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
+use crate::semantic::types::{
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, TypeExpr},
+};
 use crate::typed_facts::{FlowState, FlowStore, TypedFacts};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -279,7 +282,10 @@ impl<'a> Contracts<'a> {
                 {
                     let mut stripped = facts.clone();
                     stripped.facts.retain(|f| {
-                        !matches!(f, crate::semantic::FrameworkFact::ComponentMacro(_))
+                        !matches!(
+                            f,
+                            crate::semantic::types::model::FrameworkFact::ComponentMacro(_)
+                        )
                     });
                     if stripped.is_empty() {
                         None
@@ -561,7 +567,7 @@ impl<'a> Contracts<'a> {
         &self,
         owner: &Node,
         value: &ValueExpr,
-        members: &[crate::semantic::ObjectMember],
+        members: &[crate::semantic::types::primitives::ObjectMember],
         stack: &mut Vec<&'a str>,
         depth: usize,
     ) -> Value {

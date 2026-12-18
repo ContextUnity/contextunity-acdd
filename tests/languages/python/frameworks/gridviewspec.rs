@@ -205,22 +205,6 @@ fn gridviewspec_pack_bindings_follow_unique_targets() {
         );
         drop(conn);
     };
-    let persist_parity = || {
-        let parity = crate::languages::harness::assert_cold_relations(&workspace);
-        let cold = parity.cold_connection;
-        let incremental = workspace.open();
-        for sql in [
-            "SELECT json_array(id,kind,qualname,line,end_line,details) FROM nodes ORDER BY id",
-            "SELECT json_array(path,hex(facts_blob)) FROM local_facts ORDER BY path",
-            "SELECT json_array(domain,owner_id,hex(digest)) FROM domain_commitments ORDER BY domain,owner_id",
-        ] {
-            assert_eq!(
-                query_strings(&incremental, sql, []),
-                query_strings(&cold, sql, []),
-                "{sql}"
-            );
-        }
-    };
     observe(true, "resolved", true);
 
     // A workspace extension adds a project API without replacing the verified catalogue.
@@ -395,7 +379,7 @@ fn gridviewspec_pack_bindings_follow_unique_targets() {
     workspace.write("provider.js", provider);
     workspace.delta(&["provider.js"]);
     observe(true, "resolved", true);
-    persist_parity();
+    crate::languages::harness::assert_persisted_cold_parity(&workspace);
 }
 
 #[cfg(all(feature = "lang-typescript", feature = "lang-html"))]

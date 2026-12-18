@@ -66,13 +66,7 @@ fn roadmap_cli_markdown_json_filters_and_missing_state_db_matrix() {
     let state_db = ws.path(".acdd/state.sqlite");
     assert!(!state_db.exists());
 
-    let md = run_cli(&ws, &["roadmap"]);
-    assert!(
-        md.status.success(),
-        "{}",
-        str::from_utf8(&md.stderr).unwrap_or("")
-    );
-    let md_text = String::from_utf8_lossy(&md.stdout);
+    let md_text = roadmap_markdown(&ws, &["roadmap"]);
     assert!(md_text.contains("# Roadmap"));
     assert!(md_text.contains("## Wave 0 — Ready Now"));
     assert!(md_text.contains("AC-001"));
@@ -95,13 +89,7 @@ fn roadmap_cli_markdown_json_filters_and_missing_state_db_matrix() {
         "docs/milestones/AC-001-only.md",
         "---\nid: AC-001\ntitle: Only Ready\nstatus: planned\n---\n### task: T-01\n```yaml\ntask_ref: T-01\nscope: [src/**]\nacceptance_criteria: [ok]\n```\n",
     );
-    let single_md = run_cli(&single_ws, &["roadmap"]);
-    assert!(
-        single_md.status.success(),
-        "{}",
-        str::from_utf8(&single_md.stderr).unwrap_or("")
-    );
-    let single_text = String::from_utf8_lossy(&single_md.stdout);
+    let single_text = roadmap_markdown(&single_ws, &["roadmap"]);
     assert!(single_text.contains("# Roadmap"));
     assert!(single_text.contains("## Wave 0 — Ready Now"));
     assert!(!single_text.starts_with("# AC-001\n"));
@@ -193,4 +181,15 @@ fn roadmap_cli_markdown_json_filters_and_missing_state_db_matrix() {
     assert!(detail_md.contains("# AC-003"));
     assert!(detail_md.contains("Task waves") || detail_md.contains("depends_on"));
     assert!(!state_db.exists());
+}
+
+/// Runs `acdd roadmap` with `args`, asserts success, and returns the rendered markdown.
+fn roadmap_markdown(ws: &Workspace, args: &[&str]) -> String {
+    let out = run_cli(ws, args);
+    assert!(
+        out.status.success(),
+        "{}",
+        str::from_utf8(&out.stderr).unwrap_or("")
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }

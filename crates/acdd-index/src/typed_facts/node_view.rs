@@ -2,7 +2,7 @@ use super::flow_store::{FlowState, FlowStore};
 use super::semantic_store::{SemanticState, SemanticStateView};
 use crate::models::semantic::NodeSemanticDto;
 use crate::models::types::Node;
-use crate::semantic::types::{NamedDefinitionUncertainty, ValueFlowFacts};
+use crate::semantic::types::{framework_facts::NamedDefinitionUncertainty, model::ValueFlowFacts};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 

@@ -1,8 +1,12 @@
+use super::design_depth::common::is_source_language;
 use super::hygiene::baseline_source::BaselineSource;
-use super::types::{manifest_package_scope, LintIndexData, LintScope, LintViolation};
+use super::types::{
+    manifest_package_scope, ArchSourceProvider, LintIndexData, LintScope, LintViolation,
+};
 use crate::db::analyze::file_domains::{classify_files, cognitive_complexity_limit};
 use crate::db::paging::{self, QueryBudget};
 use crate::db::reader::{selectors::path_bounds, sql::rows};
+use crate::db::source::VerifiedSourceCache;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::NodeDetailKey,
@@ -466,6 +470,110 @@ pub(super) fn collect_file_prod_lines_violations(
             (
                 Some("Split oversized production module into focused submodules."),
                 Some(report.split_plan.join(" ")),
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Test files and test callables above the configured line limits (`syntax.test_file_lines_exceeded` and
+/// `syntax.test_function_lines_exceeded`): callable spans from persisted nodes, file lengths from the digest-verified
+/// source (not the last indexed declaration), source languages only.
+pub(super) fn collect_test_lines_violations(
+    conn: &Connection,
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    sources: ArchSourceProvider<'_>,
+    enabled: &[BuiltinRuleId],
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let file_rule = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxTestFileLinesExceeded);
+    let fn_rule = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxTestFunctionLinesExceeded);
+    let max_file = file_rule.limit(RuleOption::MaxTestFileLines);
+    let max_fn = fn_rule.limit(RuleOption::MaxTestFunctionLines);
+    let (check_files, check_fns) = (
+        enabled.contains(&BuiltinRuleId::SyntaxTestFileLinesExceeded),
+        enabled.contains(&BuiltinRuleId::SyntaxTestFunctionLinesExceeded),
+    );
+    if check_fns {
+        collect_test_function_violations(conn, index, &fn_rule, max_fn, violations)?;
+    }
+    // Without a workspace root no source can be digest-verified, so file lengths are not measurable.
+    if !check_files || matches!(sources, ArchSourceProvider::Disk(None)) {
+        return Ok(());
+    }
+    let mut cache = VerifiedSourceCache::new();
+    for (path, info) in &index.files {
+        let measured = info.role.is_test()
+            && index.scope.in_scope(path)
+            && info.language.as_deref().is_some_and(is_source_language);
+        if !measured {
+            continue;
+        }
+        let lines = sources
+            .read_source(conn, &mut cache, index, path)?
+            .lines()
+            .count();
+        if lines > max_file {
+            push_syntax(
+                violations,
+                &file_rule,
+                false,
+                (path, lines, path),
+                format!("test file '{path}' has {lines} lines (limit {max_file})"),
+                (
+                    Some("Split the test file along behavior seams into table-driven matrices."),
+                    None,
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Test callables spanning more than `max_fn` lines, from persisted node spans.
+fn collect_test_function_violations(
+    conn: &Connection,
+    index: &LintIndexData,
+    fn_rule: &ResolvedRule<'_>,
+    max_fn: usize,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let prefix_target = index.scope.exact_prefix().unwrap_or("");
+    let (lower, upper) = path_bounds(prefix_target);
+    let mut stmt = conn.prepare(
+        "SELECT p.path, n.qualname, n.line, n.end_line
+         FROM nodes n
+         JOIN path_dictionary p ON p.path_id = n.path_id
+         WHERE n.generated = 0 AND n.is_test = 1 AND n.kind IN ('function', 'method')
+           AND n.end_line - n.line + 1 > ?4
+           AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![prefix_target, lower, upper, max_fn])?;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if index.file_role(&path).is_archive() || !index.scope.in_scope(&path) {
+            continue;
+        }
+        let qualname: String = row.get(1)?;
+        let (line, end_line) = (
+            crate::models::sql_usize(row.get::<_, i64>(2)?, 1),
+            crate::models::sql_usize(row.get::<_, i64>(3)?, 1),
+        );
+        let lines = end_line.saturating_sub(line) + 1;
+        push_syntax(
+            violations,
+            fn_rule,
+            false,
+            (&path, line, &qualname),
+            format!("test '{qualname}' spans {lines} lines (limit {max_fn})"),
+            (
+                Some("Split the test into table-driven rows or shared helpers."),
+                None,
             ),
         );
     }

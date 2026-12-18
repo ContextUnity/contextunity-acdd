@@ -1,8 +1,8 @@
 //! Semantic reference keys a scope's value-flow facts expose to linker hydration.
 
-use super::model::{
-    NamedBindingRole, StaticString, SymbolOperand, TypeExpr, ValueExpr, ValueFlowFacts,
-};
+use super::framework_facts::{NamedBindingRole, SymbolOperand};
+use super::model::{ValueExpr, ValueFlowFacts};
+use super::primitives::{StaticString, TypeExpr};
 use crate::models::details::NodeDetailKey;
 use crate::semantic::builtins::python_literal_type;
 

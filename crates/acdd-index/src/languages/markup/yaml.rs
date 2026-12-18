@@ -1,4 +1,4 @@
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support;
 use crate::languages::types::ImportPath;
 use crate::ast::syntax::{text, ScopeBindings};

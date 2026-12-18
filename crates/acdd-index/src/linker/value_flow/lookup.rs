@@ -6,7 +6,7 @@ use super::types::{
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::{Node, Reference};
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use hashbrown::HashMap;
 use std::borrow::Cow;
 
@@ -391,14 +391,14 @@ impl<'a> ValueFlowIndex<'a> {
 
 pub(in crate::linker) fn resolve_type<'a>(
     scope: &'a Node,
-    expression: &crate::semantic::TypeExpr,
+    expression: &crate::semantic::types::primitives::TypeExpr,
     at: SourcePosition,
     resolver: &dyn SemanticResolver<'a>,
     limits: super::types::SemanticLimits,
 ) -> TypeTarget<'a> {
     use super::types::{node_position, symbol_type};
     use super::validation::valid_type;
-    use crate::semantic::TypeExpr;
+    use crate::semantic::types::primitives::TypeExpr;
     use std::borrow::Cow;
 
     let mut scope = scope;
@@ -458,8 +458,8 @@ pub(in crate::linker) fn resolve_type<'a>(
 fn load_node_type_alias<'a, 'r>(
     node: &'a Node,
     resolver: &'r dyn SemanticResolver<'a>,
-) -> Result<Option<std::borrow::Cow<'r, crate::semantic::TypeExpr>>, ()> {
-    use crate::semantic::TypeExpr;
+) -> Result<Option<std::borrow::Cow<'r, crate::semantic::types::primitives::TypeExpr>>, ()> {
+    use crate::semantic::types::primitives::TypeExpr;
     use serde::Deserialize;
     use std::borrow::Cow;
     if let Some(alias) = resolver
@@ -481,8 +481,11 @@ fn load_node_type_alias<'a, 'r>(
         .map_err(|_| ())
 }
 
-pub(crate) fn stored_type_expr(annotation: &str, language: &str) -> crate::semantic::TypeExpr {
-    use crate::semantic::TypeExpr;
+pub(crate) fn stored_type_expr(
+    annotation: &str,
+    language: &str,
+) -> crate::semantic::types::primitives::TypeExpr {
+    use crate::semantic::types::primitives::TypeExpr;
     let annotation = annotation.trim();
     if let Some(expression) = crate::languages::by_id(language)
         .and_then(|profile| profile.linker().stored_type_expr(annotation))

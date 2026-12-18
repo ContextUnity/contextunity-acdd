@@ -1,3 +1,4 @@
+use crate::languages::dependency_registry::ancestry::nearest_ancestor_directory;
 use crate::languages::types::{module_stem, workspace_path, ImportPath};
 use std::collections::HashMap;
 
@@ -66,7 +67,7 @@ impl JavascriptPackageRegistry {
         let (package_name, subpath) = split_javascript_package(module)?;
         let workspace = workspace_path(owner).0;
         let packages = self.packages.get(workspace)?.get(package_name)?;
-        let declaration = self.workspace_declaration(owner, workspace);
+        let declaration = self.workspace_declaration(owner);
         let mut resolved = None;
         for package in packages {
             if let Some((root, patterns)) = declaration {
@@ -94,23 +95,12 @@ impl JavascriptPackageRegistry {
         resolved.map(ImportPath::absolute)
     }
 
-    fn workspace_declaration<'a>(
-        &'a self,
-        owner: &'a str,
-        workspace: &str,
-    ) -> Option<(&'a str, &'a [String])> {
-        let mut directory = owner
-            .rsplit_once('/')
-            .map_or("", |(directory, _)| directory);
-        loop {
-            if let Some(patterns) = self.workspaces.get(directory) {
-                return Some((directory, patterns.as_slice()));
-            }
-            if directory.is_empty() || (!workspace.is_empty() && directory == workspace) {
-                return None;
-            }
-            directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
-        }
+    fn workspace_declaration<'a>(&'a self, owner: &str) -> Option<(&'a str, &'a [String])> {
+        nearest_ancestor_directory(owner, |directory| {
+            self.workspaces
+                .get_key_value(directory)
+                .map(|(root, patterns)| (root.as_str(), patterns.as_slice()))
+        })
     }
 
     fn workspace_includes_scope(root: &str, patterns: &[String], scope: &str) -> bool {

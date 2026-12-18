@@ -49,7 +49,7 @@ pub(crate) struct RustForwarding<'a> {
     lib_modules: Vec<&'a Node>,
 }
 
-impl crate::languages::profile::LanguageImportState for RustForwarding<'_> {
+impl crate::languages::import_context::LanguageImportState for RustForwarding<'_> {
     fn module_path_visible(&self, namespace: &str, requester: &str) -> bool {
         self.module_visibility.visible(namespace, requester)
     }

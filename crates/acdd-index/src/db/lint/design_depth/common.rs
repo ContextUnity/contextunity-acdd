@@ -3,7 +3,7 @@
 use super::super::types::{IndexedNode, LintIndexData, LintViolation};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 
-pub(super) fn is_source_language(lang: &str) -> bool {
+pub(in crate::db::lint) fn is_source_language(lang: &str) -> bool {
     !matches!(
         lang,
         "markdown" | "toml" | "yaml" | "json" | "text" | "plaintext"

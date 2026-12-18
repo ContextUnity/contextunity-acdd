@@ -137,7 +137,7 @@ impl<'a> super::Context<'a> {
         all: &'a dyn crate::FactsLookup,
         scope: &str,
         descriptor: &languages::manifests::syntax::CallableImports,
-        state: &crate::semantic::CallableImportConfiguration,
+        state: &crate::semantic::types::framework_facts::CallableImportConfiguration,
         dependencies: &languages::dependency_registry::DependencyRegistry,
     ) -> CallableScope<'a> {
         let mut catalog = CallableScope {
@@ -564,7 +564,7 @@ impl<'a> super::Context<'a> {
         path_id: PathId,
         path: &str,
         builtins: &[String],
-        configuration: &[&crate::semantic::ComponentConfigurationFact],
+        configuration: &[&crate::semantic::types::framework_facts::ComponentConfigurationFact],
         modules: &std::collections::BTreeMap<String, languages::manifests::syntax::ComponentModule>,
         rule: &languages::manifests::syntax::SyntaxRule,
     ) {

@@ -3,7 +3,10 @@
 use crate::interner::SymbolId;
 use crate::{
     models::Node,
-    semantic::{SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts},
+    semantic::types::{
+        model::{ValueExpr, ValueFlowFacts},
+        primitives::{SourcePosition, TypeExpr},
+    },
 };
 use hashbrown::HashMap;
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, sync::Arc};
@@ -255,7 +258,7 @@ pub trait SemanticResolver<'a> {
         &self,
         _scope: &'a Node,
         _callee: &str,
-        _site: Option<&crate::semantic::CallSiteEvidence>,
+        _site: Option<&crate::semantic::types::model::CallSiteEvidence>,
         _at: SourcePosition,
         _fallback: Option<TypeTarget<'a>>,
     ) -> Option<TypeTarget<'a>> {
@@ -358,7 +361,7 @@ pub trait SemanticResolver<'a> {
     fn callable_signature(
         &self,
         _node: &'a Node,
-    ) -> Option<&'a crate::semantic::CallableSignature> {
+    ) -> Option<&'a crate::semantic::types::model::CallableSignature> {
         None
     }
 }

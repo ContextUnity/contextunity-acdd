@@ -5,7 +5,10 @@ use super::types::{
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::Node;
-use crate::semantic::{SourcePosition, ValueExpr, ValueFlowFacts};
+use crate::semantic::types::{
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::SourcePosition,
+};
 use hashbrown::HashMap;
 use std::{borrow::Cow, sync::Arc};
 
@@ -48,7 +51,7 @@ impl<'a> ValueFlowIndex<'a> {
     ) -> TypeTarget<'a> {
         let linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
-        let eval = crate::languages::profile::CallEvalContext {
+        let eval = crate::languages::profile::value_flow::CallEvalContext {
             index: self,
             owner,
             at,
@@ -174,7 +177,7 @@ impl<'a> ValueFlowIndex<'a> {
         &self,
         owner: &'a Node,
         callee: &str,
-        site: Option<&crate::semantic::CallSiteEvidence>,
+        site: Option<&crate::semantic::types::model::CallSiteEvidence>,
         at: SourcePosition,
         env: &EvalEnv<'_, 'a, '_, R>,
     ) -> TypeTarget<'a> {
@@ -227,7 +230,7 @@ impl<'a> ValueFlowIndex<'a> {
                 }
             }
         }
-        let eval = crate::languages::profile::CallEvalContext {
+        let eval = crate::languages::profile::value_flow::CallEvalContext {
             index: self,
             owner,
             at,
@@ -269,7 +272,7 @@ impl<'a> ValueFlowIndex<'a> {
         } = *env;
         let linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
-        let eval = crate::languages::profile::CallEvalContext {
+        let eval = crate::languages::profile::value_flow::CallEvalContext {
             index: self,
             owner,
             at,
@@ -522,7 +525,7 @@ impl<'a> ValueFlowIndex<'a> {
 
     fn evaluate_object(
         owner: &'a Node,
-        members: &[crate::semantic::ObjectMember],
+        members: &[crate::semantic::types::primitives::ObjectMember],
         builtin_guard: bool,
         at: SourcePosition,
         resolver: &impl SemanticResolver<'a>,

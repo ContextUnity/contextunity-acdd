@@ -9,10 +9,10 @@ use crate::linker::value_flow::types::{
 
 pub(in crate::linker) fn project_structural<'a>(
     receiver: &TypeTarget<'a>,
-    operation: crate::semantic::types::RustProjection,
+    operation: crate::semantic::types::model::RustProjection,
     resolver: &dyn SemanticResolver<'a>,
 ) -> Option<TypeTarget<'a>> {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     let (target, borrowed, mutable) = referent(receiver);
     let sees_through_deref = !matches!(
         operation,
@@ -117,11 +117,11 @@ fn project_iterator_item<'a>(
 fn project_item_or_payload<'a>(
     receiver: &TypeTarget<'a>,
     target: &TypeTarget<'a>,
-    operation: crate::semantic::types::RustProjection,
+    operation: crate::semantic::types::model::RustProjection,
     borrowed: bool,
     resolver: &dyn SemanticResolver<'a>,
 ) -> Option<TypeTarget<'a>> {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     match operation {
         RustProjection::FilterEntryItem => match target {
             TypeTarget::RustIterator { item } => Some(match item.as_ref() {
@@ -172,10 +172,10 @@ fn project_item_or_payload<'a>(
 
 fn project_mapped_scalar<'a>(
     target: &TypeTarget<'a>,
-    operation: crate::semantic::types::RustProjection,
+    operation: crate::semantic::types::model::RustProjection,
     borrowed: bool,
 ) -> Option<TypeTarget<'a>> {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     match operation {
         RustProjection::MapTrim | RustProjection::MapString => {
             let name = if operation == RustProjection::MapTrim {
@@ -236,11 +236,11 @@ fn project_mapped_scalar<'a>(
 
 fn project_mapped<'a>(
     target: &TypeTarget<'a>,
-    operation: crate::semantic::types::RustProjection,
+    operation: crate::semantic::types::model::RustProjection,
     borrowed: bool,
     mutable: bool,
 ) -> Option<TypeTarget<'a>> {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     match operation {
         RustProjection::MapTrim
         | RustProjection::MapString
@@ -313,9 +313,9 @@ fn project_mapped<'a>(
 
 fn project_index<'a>(
     target: &TypeTarget<'a>,
-    operation: crate::semantic::types::RustProjection,
+    operation: crate::semantic::types::model::RustProjection,
 ) -> Option<TypeTarget<'a>> {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     let keyed = matches!(
         operation,
         RustProjection::Index | RustProjection::ElementIndex
@@ -368,9 +368,9 @@ fn project_index<'a>(
 
 fn project_closure_tuple<'a>(
     items: &[TypeTarget<'a>],
-    operation: crate::semantic::types::RustProjection,
+    operation: crate::semantic::types::model::RustProjection,
 ) -> Option<TypeTarget<'a>> {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     let mut recv = referent(items.first()?).0;
     while let TypeTarget::RustDeref {
         wrapper,

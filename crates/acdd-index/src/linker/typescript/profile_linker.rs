@@ -1,12 +1,14 @@
 use super::package_exports::{javascript, package_exports, target};
 use crate::interner::LinkerInterner;
+use crate::languages::profile::{
+    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
+    value_flow::ValueFlowLinker,
+};
 use crate::languages::{
     dependency_registry, manifests,
-    profile::LanguageProfile,
-    programming::typescript::{
-        commonjs::normalize_ts_import, dom::receivers::typed_dom_receiver, TYPESCRIPT,
-    },
-    types::{self as languages, ImportPath, LanguageFamily},
+    profile::language_profile::LanguageProfile,
+    programming::typescript::dom::receivers::typed_dom_receiver,
+    types::{ImportPath, LanguageFamily},
 };
 use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
@@ -110,31 +112,9 @@ fn configured_component_modules<'a>(
     modules
 }
 
-impl LanguageLinker for TypeScriptLinker {
-    fn tracks_factory_results(&self) -> bool {
-        true
-    }
+impl ImportLinker for TypeScriptLinker {
     fn uses_module_exports(&self) -> bool {
         true
-    }
-    fn builtin_field_projection(&self, owner: &Node) -> bool {
-        matches!(
-            owner.language,
-            crate::models::tags::LanguageId::Javascript
-                | crate::models::tags::LanguageId::Typescript
-        )
-    }
-    fn payload_uses_async_return(&self) -> bool {
-        true
-    }
-    fn reaching_payload_wrapper(&self, target: &crate::linker::value_flow::TypeTarget<'_>) -> bool {
-        matches!(target, crate::linker::value_flow::TypeTarget::Promise(_))
-            || matches!(target, crate::linker::value_flow::TypeTarget::Builtin(name) if name == "Promise")
-    }
-    fn classic_global_scope(&self, node: &Node) -> bool {
-        node.kind == crate::models::tags::NodeKind::TemplateScope
-            && node.language == crate::models::tags::LanguageId::Javascript
-            && *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true
     }
     fn commonjs_module(&self, node: &Node) -> bool {
         matches!(
@@ -149,6 +129,180 @@ impl LanguageLinker for TypeScriptLinker {
             && node.language == crate::models::tags::LanguageId::Vue
             && node.detail_entry(crate::models::details::NodeDetailKey::DEFAULT_EXPORT) == true
     }
+    fn import_visible_before_position(&self, owner: &Node) -> bool {
+        crate::linker::vue::semantic_context::template_import_visible(owner)
+    }
+    fn supports_static_import_receiver(&self) -> bool {
+        true
+    }
+    fn imported_module_first(&self) -> bool {
+        true
+    }
+    fn imported_default_callable<'a>(
+        &self,
+        phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+        first: &str,
+        facts: &crate::models::Facts,
+        imported: &[&'a Node],
+        exports: &crate::linker::traits::PackageExports<'a>,
+        lookup: &mut String,
+    ) -> Option<&'a Node> {
+        crate::linker::javascript::resolution::commonjs_default_callable(
+            phase, first, facts, imported, self, exports, lookup,
+        )
+    }
+    fn owns_module_fields(&self, node: &Node) -> bool {
+        crate::linker::vue::value_flow::owns_module_fields(node)
+    }
+
+    fn needs_family_module_stems(&self) -> bool {
+        true
+    }
+
+    fn normalize_file_imports<'a>(
+        &self,
+        profile: &dyn LanguageProfile,
+        path: &'a str,
+        facts: &'a Facts,
+        ctx: &ImportNormalizationContext<'_, 'a>,
+        out: &mut HashMap<(&'a str, &'a str), Option<ImportPath>>,
+    ) {
+        let empty = std::collections::HashSet::new();
+        let indexed_modules = ctx
+            .family_module_stems
+            .get(&profile.family())
+            .unwrap_or(&empty);
+        for reference in facts
+            .references
+            .iter()
+            .filter(|reference| reference.kind == EdgeKind::Imports.as_str())
+        {
+            let module = reference.module.as_deref().unwrap_or(&reference.expression);
+            out.entry((path, module)).or_insert_with(|| {
+                ctx.dependencies
+                    .normalize_javascript_import(profile.id(), path, module, indexed_modules)
+                    .or_else(|| profile.normalize_import_with_root(ctx.root, path, module))
+            });
+        }
+    }
+
+    fn resolve_import<'ctx, 'a, 'input>(
+        &self,
+        context: &mut ImportContext<'ctx, 'a, 'input>,
+    ) -> ImportResolution<'a> {
+        let mut result = resolve_default_import(context);
+        {
+            let imported_name = context
+                .reference
+                .alias
+                .as_deref()
+                .unwrap_or(context.reference.expression.as_str());
+            let providers = configured_component_modules(context, imported_name);
+            if !providers.is_empty() {
+                context.select(providers);
+                return result;
+            }
+        }
+        let typescript_source = context.path.rsplit_once('.').is_some_and(|(_, extension)| {
+            matches!(extension, "ts" | "tsx" | "mts" | "cts" | "vue")
+        });
+        if !typescript_source {
+            context.retain_candidates(|node| !matches!(node.kind.as_str(), "type" | "interface"));
+        }
+        if let (Some(&[module]), Some(name)) = (
+            Some(context.modules.as_slice()),
+            context.tail().map(str::to_owned),
+        ) {
+            if !name.is_empty() {
+                let exported = target(context.package_exports, context.interner, module, &name);
+                let direct_type_export = typescript_source
+                    && exported.is_none()
+                    && matches!(context.candidates.as_slice(), [node] if matches!(node.kind.as_str(), "type" | "interface")
+                    && module.detail_entry(crate::models::details::NodeDetailKey::EXPORTS).as_array().is_some_and(|bindings| bindings.iter().any(|binding| {
+                        binding["type_only"] == true
+                            && binding["name"].as_str() == Some(name.as_str())
+                            && binding["local"].as_str() == Some(node.name.as_str())
+                            && binding["module"].is_null()
+                    })));
+                if (name != "default" || exported.is_some()) && !direct_type_export {
+                    context.clear_candidates();
+                }
+                if let Some(node) = exported {
+                    result.reexport_symbol = node.path != module.path || node.name != name;
+                    context.push_candidate(node);
+                }
+            }
+        }
+        result
+    }
+    fn resolve_imported_member<'a>(
+        &self,
+        interner: &LinkerInterner<'a>,
+        module: &'a Node,
+        member: &str,
+        _index: &crate::linker::LinkerIndex<'a>,
+        exports: &PackageExports<'a>,
+        _lookup_key: &mut String,
+    ) -> Vec<&'a Node> {
+        target(exports, interner, module, member)
+            .into_iter()
+            .collect()
+    }
+    fn package_exports<'a>(
+        &self,
+        interner: &mut LinkerInterner<'a>,
+        _node_rebindings: &NodeBindingIndex,
+        all: &'a dyn crate::models::FactsLookup,
+        modules: &ModulesByNamespace<'a>,
+        by_module: &HashMap<&'a str, Vec<&'a Node>>,
+    ) -> PackageExports<'a> {
+        package_exports(interner, all.values_facts(), modules, by_module)
+    }
+    fn needs_reference_identity(&self, _path: &str, facts: &Facts) -> bool {
+        javascript(facts)
+    }
+    fn reference_identity_changed(&self, _path: &str, old: &Facts, new: &Facts) -> bool {
+        let imports = |facts: &Facts| {
+            facts
+                .references
+                .iter()
+                .filter(|reference| reference.kind == "imports")
+                .map(|reference| {
+                    (
+                        reference.expression.clone(),
+                        reference.alias.clone(),
+                        reference.module.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        imports(old) != imports(new)
+    }
+    fn required_full_facts(
+        &self,
+        facts: &dyn crate::models::FactsLookup,
+        _affected: &BTreeSet<String>,
+        catalog: &[(&str, &str)],
+    ) -> BTreeSet<String> {
+        super::required_facts::required_full_facts(facts, catalog)
+    }
+    fn admits_imported_declaration_edge(&self, declaration: &Node, target_module: &Node) -> bool {
+        use crate::models::tags::{LanguageId, NodeKind};
+        declaration.language == LanguageId::Typescript
+            && matches!(declaration.kind, NodeKind::Type | NodeKind::Interface)
+            && declaration.path == target_module.path
+    }
+    fn required_configuration_facts(
+        &self,
+        facts: &BTreeMap<String, crate::typed_facts::TypedFacts>,
+        catalog: &[(&str, &str)],
+        dependencies: &dependency_registry::DependencyRegistry,
+    ) -> BTreeSet<String> {
+        super::required_facts::required_configuration_facts(facts, catalog, dependencies)
+    }
+}
+
+impl ReferenceLinker for TypeScriptLinker {
     fn is_implicit_self(&self, first: &str) -> bool {
         first == "this"
     }
@@ -198,7 +352,7 @@ impl LanguageLinker for TypeScriptLinker {
         flows: Option<&HashMap<crate::interner::SymbolId, &'a crate::typed_facts::FlowState>>,
         interner: &LinkerInterner<'_>,
         rules: &[manifests::syntax::SyntaxRule],
-    ) -> Option<&'a crate::semantic::ObjectOwnershipFact> {
+    ) -> Option<&'a crate::semantic::types::framework_facts::ObjectOwnershipFact> {
         super::resolution::object_ownership(node, flows, interner, rules)
     }
     fn lexical_this_calls<'a, 'b>(
@@ -244,59 +398,9 @@ impl LanguageLinker for TypeScriptLinker {
     ) -> bool {
         phase.resolve_lexical_binding(first, component, self, "Vue template lexical binding in")
     }
-    fn import_visible_before_position(&self, owner: &Node) -> bool {
-        crate::linker::vue::semantic_context::template_import_visible(owner)
-    }
-    fn external_factory_result<'a>(
-        &self,
-        context: &crate::linker::semantic_context::context::Context<'a>,
-        owner: &'a Node,
-        callee: &str,
-        at: crate::semantic::SourcePosition,
-    ) -> Option<TypeTarget<'a>> {
-        crate::linker::javascript::semantic_context::external_factory_result(
-            context, owner, callee, at,
-        )
-    }
-    fn receiver_access(&self, owner: &Node, head: &str) -> Option<(bool, bool)> {
-        crate::linker::javascript::semantic_context::receiver_access(owner, head)
-    }
-    fn builtin_type_symbol(
-        &self,
-        owner: &Node,
-        profile: &dyn crate::languages::LanguageProfile,
-        name: &str,
-        role: crate::linker::value_flow::SymbolRole,
-    ) -> bool {
-        super::semantic_context::is_builtin_promise_type(owner, profile, name, role)
-    }
-    fn resolve_applied_type<'a>(
-        &self,
-        _context: &crate::linker::semantic_context::context::Context<'a>,
-        owner: &'a Node,
-        (_base, args): (&str, &[crate::semantic::TypeExpr]),
-        nominal: &crate::linker::value_flow::Symbol<'a>,
-        _at: crate::semantic::SourcePosition,
-    ) -> Option<TypeTarget<'a>> {
-        super::semantic_context::resolve_applied(owner, args, nominal)
-    }
-    fn admits_type_payload<'a>(
-        &self,
-        owner: &Node,
-        wrapper: &TypeTarget<'a>,
-        count: usize,
-    ) -> bool {
-        super::semantic_context::admits_payload(owner, wrapper, count)
-    }
     fn normalize_builtin_receiver<'a>(&self, receiver: &'a str) -> &'a str {
         let receiver = receiver.strip_prefix("Web.").unwrap_or(receiver);
         super::semantic_context::typed_dom_receiver(receiver).unwrap_or(receiver)
-    }
-    fn supports_async_return(&self, owner: &Node) -> bool {
-        matches!(
-            owner.kind,
-            crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
-        )
     }
     fn external_builtin_evidence(
         &self,
@@ -306,12 +410,6 @@ impl LanguageLinker for TypeScriptLinker {
     ) -> Option<String> {
         (matches!(profile.id(), "javascript" | "typescript") && profile.is_stdlib(module))
             .then(|| format!("builtin:node import {module}: {expression}"))
-    }
-    fn supports_static_import_receiver(&self) -> bool {
-        true
-    }
-    fn imported_module_first(&self) -> bool {
-        true
     }
     fn configured_template_reference(
         &self,
@@ -459,19 +557,6 @@ impl LanguageLinker for TypeScriptLinker {
             writes,
         )
     }
-    fn imported_default_callable<'a>(
-        &self,
-        phase: &crate::linker::traits::ReferencePhase<'a, '_>,
-        first: &str,
-        facts: &crate::models::Facts,
-        imported: &[&'a Node],
-        exports: &crate::linker::traits::PackageExports<'a>,
-        lookup: &mut String,
-    ) -> Option<&'a Node> {
-        crate::linker::javascript::resolution::commonjs_default_callable(
-            phase, first, facts, imported, self, exports, lookup,
-        )
-    }
     fn template_tag_reference(
         &self,
         phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
@@ -493,9 +578,6 @@ impl LanguageLinker for TypeScriptLinker {
     }
     fn allows_typed_member_read(&self, known_receiver: bool) -> bool {
         !known_receiver
-    }
-    fn owns_module_fields(&self, node: &Node) -> bool {
-        crate::linker::vue::value_flow::owns_module_fields(node)
     }
     fn is_component_template_member(
         &self,
@@ -569,71 +651,6 @@ impl LanguageLinker for TypeScriptLinker {
         false
     }
 
-    fn construct_value<'a>(&self, owner: &'a Node, callee: &str) -> Option<TypeTarget<'a>> {
-        crate::linker::javascript::value_flow::construct(owner, callee)
-    }
-
-    fn evaluate_call_fallback<'a>(
-        &self,
-        eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
-        callee: &str,
-        site: Option<&crate::semantic::CallSiteEvidence>,
-    ) -> Option<TypeTarget<'a>> {
-        let target = crate::linker::javascript::value_flow::evaluate_call(
-            eval.index,
-            eval.owner,
-            callee,
-            eval.at,
-            eval.resolver,
-            eval.trace,
-        )?;
-        Some(
-            eval.resolver
-                .resolve_call_result(eval.owner, callee, site, eval.at, Some(target.clone()))
-                .unwrap_or(target),
-        )
-    }
-
-    fn evaluate_member_call_fallback<'a>(
-        &self,
-        eval: &crate::languages::profile::CallEvalContext<'_, 'a, '_>,
-        receiver: &TypeTarget<'a>,
-        callee: &str,
-    ) -> Option<TypeTarget<'a>> {
-        crate::linker::javascript::value_flow::platform_member_return(eval.owner, receiver, callee)
-    }
-
-    fn needs_family_module_stems(&self) -> bool {
-        true
-    }
-
-    fn normalize_file_imports<'a>(
-        &self,
-        profile: &dyn LanguageProfile,
-        path: &'a str,
-        facts: &'a Facts,
-        ctx: &ImportNormalizationContext<'_, 'a>,
-        out: &mut HashMap<(&'a str, &'a str), Option<ImportPath>>,
-    ) {
-        let empty = std::collections::HashSet::new();
-        let indexed_modules = ctx
-            .family_module_stems
-            .get(&profile.family())
-            .unwrap_or(&empty);
-        for reference in facts
-            .references
-            .iter()
-            .filter(|reference| reference.kind == EdgeKind::Imports.as_str())
-        {
-            let module = reference.module.as_deref().unwrap_or(&reference.expression);
-            out.entry((path, module)).or_insert_with(|| {
-                ctx.dependencies
-                    .normalize_javascript_import(profile.id(), path, module, indexed_modules)
-                    .or_else(|| profile.normalize_import_with_root(ctx.root, path, module))
-            });
-        }
-    }
-
     fn resolve_builtin_property<'a>(
         &self,
         path: &str,
@@ -661,135 +678,6 @@ impl LanguageLinker for TypeScriptLinker {
             _ => default_origin,
         }
     }
-
-    fn resolve_import<'ctx, 'a, 'input>(
-        &self,
-        context: &mut ImportContext<'ctx, 'a, 'input>,
-    ) -> ImportResolution<'a> {
-        let mut result = resolve_default_import(context);
-        {
-            let imported_name = context
-                .reference
-                .alias
-                .as_deref()
-                .unwrap_or(context.reference.expression.as_str());
-            let providers = configured_component_modules(context, imported_name);
-            if !providers.is_empty() {
-                context.select(providers);
-                return result;
-            }
-        }
-        let typescript_source = context.path.rsplit_once('.').is_some_and(|(_, extension)| {
-            matches!(extension, "ts" | "tsx" | "mts" | "cts" | "vue")
-        });
-        if !typescript_source {
-            context.retain_candidates(|node| !matches!(node.kind.as_str(), "type" | "interface"));
-        }
-        if let (Some(&[module]), Some(name)) = (
-            Some(context.modules.as_slice()),
-            context.tail().map(str::to_owned),
-        ) {
-            if !name.is_empty() {
-                let exported = target(context.package_exports, context.interner, module, &name);
-                let direct_type_export = typescript_source
-                    && exported.is_none()
-                    && matches!(context.candidates.as_slice(), [node] if matches!(node.kind.as_str(), "type" | "interface")
-                    && module.detail_entry(crate::models::details::NodeDetailKey::EXPORTS).as_array().is_some_and(|bindings| bindings.iter().any(|binding| {
-                        binding["type_only"] == true
-                            && binding["name"].as_str() == Some(name.as_str())
-                            && binding["local"].as_str() == Some(node.name.as_str())
-                            && binding["module"].is_null()
-                    })));
-                if (name != "default" || exported.is_some()) && !direct_type_export {
-                    context.clear_candidates();
-                }
-                if let Some(node) = exported {
-                    result.reexport_symbol = node.path != module.path || node.name != name;
-                    context.push_candidate(node);
-                }
-            }
-        }
-        result
-    }
-    fn resolve_imported_member<'a>(
-        &self,
-        interner: &LinkerInterner<'a>,
-        module: &'a Node,
-        member: &str,
-        _index: &crate::linker::LinkerIndex<'a>,
-        exports: &PackageExports<'a>,
-        _lookup_key: &mut String,
-    ) -> Vec<&'a Node> {
-        target(exports, interner, module, member)
-            .into_iter()
-            .collect()
-    }
-    fn package_exports<'a>(
-        &self,
-        interner: &mut LinkerInterner<'a>,
-        _node_rebindings: &NodeBindingIndex,
-        all: &'a dyn crate::models::FactsLookup,
-        modules: &ModulesByNamespace<'a>,
-        by_module: &HashMap<&'a str, Vec<&'a Node>>,
-    ) -> PackageExports<'a> {
-        package_exports(interner, all.values_facts(), modules, by_module)
-    }
-    fn needs_reference_identity(&self, _path: &str, facts: &Facts) -> bool {
-        javascript(facts)
-    }
-    fn reference_identity_changed(&self, _path: &str, old: &Facts, new: &Facts) -> bool {
-        let imports = |facts: &Facts| {
-            facts
-                .references
-                .iter()
-                .filter(|reference| reference.kind == "imports")
-                .map(|reference| {
-                    (
-                        reference.expression.clone(),
-                        reference.alias.clone(),
-                        reference.module.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        imports(old) != imports(new)
-    }
-    fn required_full_facts(
-        &self,
-        facts: &dyn crate::models::FactsLookup,
-        _affected: &BTreeSet<String>,
-        catalog: &[(&str, &str)],
-    ) -> BTreeSet<String> {
-        required_full_facts(facts, catalog)
-    }
-    fn admits_imported_declaration_edge(&self, declaration: &Node, target_module: &Node) -> bool {
-        use crate::models::tags::{LanguageId, NodeKind};
-        declaration.language == LanguageId::Typescript
-            && matches!(declaration.kind, NodeKind::Type | NodeKind::Interface)
-            && declaration.path == target_module.path
-    }
-    fn normalize_dom_receiver<'a>(&self, receiver: &'a str) -> &'a str {
-        #[cfg(feature = "lang-typescript")]
-        {
-            crate::languages::programming::typescript::typed_dom_receiver(receiver)
-                .unwrap_or(receiver)
-        }
-        #[cfg(not(feature = "lang-typescript"))]
-        {
-            receiver
-        }
-    }
-    fn dom_property_type(&self, receiver: &str, member: &str) -> Option<&'static str> {
-        #[cfg(feature = "lang-typescript")]
-        {
-            crate::languages::programming::typescript::typed_dom_property(receiver, member)
-        }
-        #[cfg(not(feature = "lang-typescript"))]
-        {
-            let _ = (receiver, member);
-            None
-        }
-    }
     fn symbol_visible(&self, owner: &Node, candidate: &Node) -> Option<bool> {
         super::semantic_context::visible(owner, candidate).then_some(true)
     }
@@ -814,25 +702,8 @@ impl LanguageLinker for TypeScriptLinker {
             crate::models::tags::NodeKind::Class | crate::models::tags::NodeKind::Interface
         )
     }
-    fn collects_argument_factory_rules(&self, language_id: &str) -> bool {
-        matches!(language_id, "javascript" | "typescript")
-    }
-    fn setup_scope_complete(&self, owner: &Node, parent_is_module: bool) -> bool {
-        crate::linker::vue::value_flow::setup_scope_complete(owner, parent_is_module)
-    }
-    fn stable_immutable_capture(&self, writes: &[crate::linker::value_flow::Binding<'_>]) -> bool {
-        crate::linker::javascript::value_flow::stable_immutable_capture(writes)
-    }
     fn receiver_requires_static(&self) -> bool {
         true
-    }
-    fn required_configuration_facts(
-        &self,
-        facts: &BTreeMap<String, crate::typed_facts::TypedFacts>,
-        catalog: &[(&str, &str)],
-        dependencies: &dependency_registry::DependencyRegistry,
-    ) -> BTreeSet<String> {
-        required_configuration_facts(facts, catalog, dependencies)
     }
     fn strips_component_macro_raw_details(&self, node: &Node) -> bool {
         node.kind == crate::models::tags::NodeKind::Module
@@ -840,209 +711,144 @@ impl LanguageLinker for TypeScriptLinker {
     }
 }
 
-fn collect_component_export_paths<'a>(
-    catalog: &[(&str, &str)],
-    scope: &str,
-    exports: impl Iterator<Item = (&'a str, &'a str)>,
-    dependencies: &dependency_registry::DependencyRegistry,
-    required: &mut BTreeSet<String>,
-) {
-    for (directory, extension) in exports {
-        for (candidate, language) in catalog {
-            if *language == "typescript"
-                && dependency_registry::component_export_matches_provider(
-                    candidate,
-                    scope,
-                    directory,
-                    extension,
-                    dependencies,
-                )
-            {
-                required.insert((*candidate).to_owned());
-            }
-        }
+impl TypeLinker for TypeScriptLinker {
+    fn tracks_factory_results(&self) -> bool {
+        true
     }
-}
-
-fn collect_rule_configuration_exports(
-    rule: &manifests::syntax::SyntaxRule,
-    (path, scope, config_path): (&str, &str, &str),
-    config: &crate::typed_facts::TypedFacts,
-    catalog: &[(&str, &str)],
-    dependencies: &dependency_registry::DependencyRegistry,
-    selected: &mut BTreeSet<(String, String, String, String)>,
-    required: &mut BTreeSet<String>,
-) {
-    let manifests::syntax::SyntaxOperation::ComponentEnvironment {
-        ref modules,
-        ref callable_imports,
-        ..
-    } = rule.operation
-    else {
-        return;
-    };
-    let configurations = config
-        .facts
-        .nodes
-        .iter()
-        .find(|node| node.kind == crate::models::tags::NodeKind::Module)
-        .and_then(|node| config.flows.get(node))
-        .map(|flow| flow.component_configurations());
-    for configuration in configurations
-        .into_iter()
-        .flat_map(|items| manifests::semantic::matching_component_configurations(items, rule))
-    {
-        if let Some(descriptor) = callable_imports
-            .as_ref()
-            .filter(|_| configuration.callable_imports.is_some())
+    fn classic_global_scope(&self, node: &Node) -> bool {
+        node.kind == crate::models::tags::NodeKind::TemplateScope
+            && node.language == crate::models::tags::LanguageId::Javascript
+            && *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true
+    }
+    fn external_factory_result<'a>(
+        &self,
+        context: &crate::linker::semantic_context::context::Context<'a>,
+        owner: &'a Node,
+        callee: &str,
+        at: crate::semantic::types::primitives::SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        crate::linker::javascript::semantic_context::external_factory_result(
+            context, owner, callee, at,
+        )
+    }
+    fn receiver_access(&self, owner: &Node, head: &str) -> Option<(bool, bool)> {
+        crate::linker::javascript::semantic_context::receiver_access(owner, head)
+    }
+    fn builtin_type_symbol(
+        &self,
+        owner: &Node,
+        profile: &dyn crate::languages::LanguageProfile,
+        name: &str,
+        role: crate::linker::value_flow::SymbolRole,
+    ) -> bool {
+        super::semantic_context::is_builtin_promise_type(owner, profile, name, role)
+    }
+    fn resolve_applied_type<'a>(
+        &self,
+        _context: &crate::linker::semantic_context::context::Context<'a>,
+        owner: &'a Node,
+        (_base, args): (&str, &[crate::semantic::types::primitives::TypeExpr]),
+        nominal: &crate::linker::value_flow::Symbol<'a>,
+        _at: crate::semantic::types::primitives::SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        super::semantic_context::resolve_applied(owner, args, nominal)
+    }
+    fn admits_type_payload<'a>(
+        &self,
+        owner: &Node,
+        wrapper: &TypeTarget<'a>,
+        count: usize,
+    ) -> bool {
+        super::semantic_context::admits_payload(owner, wrapper, count)
+    }
+    fn supports_async_return(&self, owner: &Node) -> bool {
+        matches!(
+            owner.kind,
+            crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
+        )
+    }
+    fn normalize_dom_receiver<'a>(&self, receiver: &'a str) -> &'a str {
+        #[cfg(feature = "lang-typescript")]
         {
-            if selected.insert((
-                config_path.to_owned(),
-                rule.pack.clone(),
-                rule.id.clone(),
-                String::new(),
-            )) {
-                collect_component_export_paths(
-                    catalog,
-                    scope,
-                    descriptor
-                        .exports
-                        .iter()
-                        .map(|e| (e.directory.as_str(), e.extension.as_str())),
-                    dependencies,
-                    required,
-                );
-            }
+            crate::languages::programming::typescript::typed_dom_receiver(receiver)
+                .unwrap_or(receiver)
         }
-        for (name, addition) in dependency_registry::active_component_module_additions(
-            configuration,
-            modules,
-            rule,
-            path,
-            dependencies,
-        ) {
-            if selected.insert((
-                config_path.to_owned(),
-                rule.pack.clone(),
-                rule.id.clone(),
-                name.to_owned(),
-            )) {
-                collect_component_export_paths(
-                    catalog,
-                    scope,
-                    addition
-                        .exports
-                        .iter()
-                        .map(|e| (e.directory.as_str(), e.extension.as_str())),
-                    dependencies,
-                    required,
-                );
-            }
+        #[cfg(not(feature = "lang-typescript"))]
+        {
+            receiver
         }
+    }
+    fn dom_property_type(&self, receiver: &str, member: &str) -> Option<&'static str> {
+        #[cfg(feature = "lang-typescript")]
+        {
+            crate::languages::programming::typescript::typed_dom_property(receiver, member)
+        }
+        #[cfg(not(feature = "lang-typescript"))]
+        {
+            let _ = (receiver, member);
+            None
+        }
+    }
+    fn collects_argument_factory_rules(&self, language_id: &str) -> bool {
+        matches!(language_id, "javascript" | "typescript")
+    }
+    fn setup_scope_complete(&self, owner: &Node, parent_is_module: bool) -> bool {
+        crate::linker::vue::value_flow::setup_scope_complete(owner, parent_is_module)
     }
 }
 
-pub(crate) fn required_configuration_facts(
-    facts: &BTreeMap<String, crate::typed_facts::TypedFacts>,
-    catalog: &[(&str, &str)],
-    dependencies: &dependency_registry::DependencyRegistry,
-) -> BTreeSet<String> {
-    let mut required = BTreeSet::new();
-    let mut selected = BTreeSet::new();
-    for (path, _) in facts.iter().filter(|(_, file)| javascript(&file.facts)) {
-        let Some(scope) =
-            dependencies.nearest_manifest_scope_for_path(LanguageFamily("javascript"), path)
-        else {
-            continue;
-        };
-        for rule in &dependencies.language_context_for_path(path).syntax_rules {
-            let manifests::syntax::SyntaxOperation::ComponentEnvironment {
-                ref package,
-                ref config_file,
-                ..
-            } = rule.operation
-            else {
-                continue;
-            };
-            let Some(config_path) = dependency_registry::component_environment_config_path(
-                rule,
-                path,
-                scope,
-                package,
-                config_file,
-                dependencies,
-            ) else {
-                continue;
-            };
-            if catalog
-                .iter()
-                .any(|(candidate, _)| *candidate == config_path)
-            {
-                required.insert(config_path.clone());
-            }
-            if let Some(config) = facts.get(&config_path) {
-                collect_rule_configuration_exports(
-                    rule,
-                    (path, scope, &config_path),
-                    config,
-                    catalog,
-                    dependencies,
-                    &mut selected,
-                    &mut required,
-                );
-            }
-        }
+impl ValueFlowLinker for TypeScriptLinker {
+    fn builtin_field_projection(&self, owner: &Node) -> bool {
+        matches!(
+            owner.language,
+            crate::models::tags::LanguageId::Javascript
+                | crate::models::tags::LanguageId::Typescript
+        )
     }
-    required
+    fn payload_uses_async_return(&self) -> bool {
+        true
+    }
+    fn reaching_payload_wrapper(&self, target: &crate::linker::value_flow::TypeTarget<'_>) -> bool {
+        matches!(target, crate::linker::value_flow::TypeTarget::Promise(_))
+            || matches!(target, crate::linker::value_flow::TypeTarget::Builtin(name) if name == "Promise")
+    }
+
+    fn construct_value<'a>(&self, owner: &'a Node, callee: &str) -> Option<TypeTarget<'a>> {
+        crate::linker::javascript::value_flow::construct(owner, callee)
+    }
+
+    fn evaluate_call_fallback<'a>(
+        &self,
+        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        callee: &str,
+        site: Option<&crate::semantic::types::model::CallSiteEvidence>,
+    ) -> Option<TypeTarget<'a>> {
+        let target = crate::linker::javascript::value_flow::evaluate_call(
+            eval.index,
+            eval.owner,
+            callee,
+            eval.at,
+            eval.resolver,
+            eval.trace,
+        )?;
+        Some(
+            eval.resolver
+                .resolve_call_result(eval.owner, callee, site, eval.at, Some(target.clone()))
+                .unwrap_or(target),
+        )
+    }
+
+    fn evaluate_member_call_fallback<'a>(
+        &self,
+        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        receiver: &TypeTarget<'a>,
+        callee: &str,
+    ) -> Option<TypeTarget<'a>> {
+        crate::linker::javascript::value_flow::platform_member_return(eval.owner, receiver, callee)
+    }
+    fn stable_immutable_capture(&self, writes: &[crate::linker::value_flow::Binding<'_>]) -> bool {
+        crate::linker::javascript::value_flow::stable_immutable_capture(writes)
+    }
 }
 
-fn required_full_facts(
-    facts: &dyn crate::models::FactsLookup,
-    catalog: &[(&str, &str)],
-) -> BTreeSet<String> {
-    let mut requested = HashSet::new();
-    for (path, file) in facts.iter_facts().filter(|(_, file)| javascript(file)) {
-        let imports = file
-            .references
-            .iter()
-            .filter(|reference| reference.kind == "imports")
-            .filter_map(|reference| reference.module.as_deref());
-        let exports = file
-            .nodes
-            .iter()
-            .filter(|node| node.kind == crate::models::tags::NodeKind::Module)
-            .flat_map(|module| {
-                module
-                    .detail_entry(crate::models::details::NodeDetailKey::EXPORTS)
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-            })
-            .filter_map(|binding| binding["module"].as_str());
-        for import in imports.chain(exports) {
-            if let Some(import) = normalize_ts_import(path, import) {
-                requested.insert((
-                    languages::workspace_path(path).0,
-                    import.namespace,
-                    import.relative,
-                ));
-            }
-        }
-    }
-    catalog
-        .iter()
-        .filter_map(|(path, language)| {
-            if !matches!(*language, "javascript" | "typescript" | "vue") {
-                return None;
-            }
-            let (workspace, local) = languages::workspace_path(path);
-            let names = [TYPESCRIPT.module_name(path), TYPESCRIPT.module_name(local)];
-            requested
-                .iter()
-                .any(|(owner, name, relative)| {
-                    (!relative || *owner == workspace) && names.contains(name)
-                })
-                .then(|| (*path).to_owned())
-        })
-        .collect()
-}
+impl LanguageLinker for TypeScriptLinker {}

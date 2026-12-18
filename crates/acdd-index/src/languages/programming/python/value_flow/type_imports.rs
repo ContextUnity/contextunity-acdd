@@ -2,7 +2,7 @@
 
 use crate::ast::syntax::{field, text, BitStack};
 use crate::languages::programming::python::common::type_alias;
-use crate::semantic::{GuardImportFact, TypeOnlyImportFact};
+use crate::semantic::types::framework_facts::{GuardImportFact, TypeOnlyImportFact};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 

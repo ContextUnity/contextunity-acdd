@@ -1,11 +1,11 @@
 //! Bounds and validity checks that typed fact ingress enforces on deserialized value-flow facts.
 
-use super::model::{
-    scope_fact_count, CallableSignature, EndpointRequestFact, ExtractionRuleOrigin,
-    FactoryResultFact, NamedBindingFact, NamedBindingRole, NamedDefinitionUncertainty,
-    ObjectMember, ProjectionFact, SourcePosition, StaticString, SymbolAttachmentFact,
-    SymbolOperand, ValueExpr, ValueFlowFacts,
+use super::framework_facts::{
+    EndpointRequestFact, ExtractionRuleOrigin, FactoryResultFact, NamedBindingFact,
+    NamedBindingRole, NamedDefinitionUncertainty, SymbolAttachmentFact, SymbolOperand,
 };
+use super::model::{scope_fact_count, CallableSignature, ValueExpr, ValueFlowFacts};
+use super::primitives::{ObjectMember, ProjectionFact, SourcePosition, StaticString};
 use crate::semantic::builtins::DEFAULT_FACTS_PER_SCOPE;
 use serde::Deserialize;
 

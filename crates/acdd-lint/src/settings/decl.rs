@@ -28,6 +28,8 @@ closed_lint_enum! {
         SyntaxFactBudgetExceeded => "syntax.fact_budget_exceeded",
         SyntaxIntraCrateTypeHomonym => "syntax.intra_crate_type_homonym",
         SyntaxFileProdLinesExceeded => "syntax.file_prod_lines_exceeded",
+        SyntaxTestFileLinesExceeded => "syntax.test_file_lines_exceeded",
+        SyntaxTestFunctionLinesExceeded => "syntax.test_function_lines_exceeded",
         SyntaxCognitiveComplexityExceeded => "syntax.cognitive_complexity_exceeded",
         SyntaxWeakenedAssertion => "syntax.weakened_assertion",
         DesignDepthTangle => "arch.design_depth.tangle",
@@ -76,6 +78,8 @@ closed_lint_enum! {
     pub enum RuleOption {
         MaxFileProdLines => "max_file_prod_lines",
         MaxFileProdLinesError => "max_file_prod_lines_error",
+        MaxTestFileLines => "max_test_file_lines",
+        MaxTestFunctionLines => "max_test_function_lines",
         MaxCognitiveComplexity => "max_cognitive_complexity",
         MaxCognitiveComplexityCeiling => "max_cognitive_complexity_ceiling",
         MaxMembers => "max_members",
@@ -217,6 +221,14 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
         options: &[count(RuleOption::MaxFileProdLines, OptionKind::CountRequired), count(RuleOption::MaxFileProdLinesError, OptionKind::CountOptional)],
         at_least: &[(RuleOption::MaxFileProdLinesError, RuleOption::MaxFileProdLines)],
         ..rule("syntax.file_prod_lines_exceeded", Syntax, BuiltinRuleKind::BuiltinSyntax, Warn, None, "File exceeds configured production line ratchet.", "Split the file along domain seams.")
+    },
+    RuleDecl {
+        options: &[count(RuleOption::MaxTestFileLines, OptionKind::Count(1500))],
+        ..rule("syntax.test_file_lines_exceeded", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Test source file exceeds the configured line limit.", "Split the test file along behavior seams into table-driven matrices.")
+    },
+    RuleDecl {
+        options: &[count(RuleOption::MaxTestFunctionLines, OptionKind::Count(500))],
+        ..rule("syntax.test_function_lines_exceeded", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Test callable spans more lines than the configured limit.", "Split the test into table-driven rows or shared helpers.")
     },
     RuleDecl {
         options: &[OptionDecl { max: MAX_COGNITIVE, ..count(RuleOption::MaxCognitiveComplexity, OptionKind::Count(20)) }, OptionDecl { max: MAX_COGNITIVE, ..count(RuleOption::MaxCognitiveComplexityCeiling, OptionKind::CountOptional) }],

@@ -2,9 +2,12 @@
 use crate::interner::{LinkerInterner, PathId, SymbolId};
 use crate::languages::{self, dependency_registry::DependencyRegistry};
 use crate::models::Node;
-use crate::semantic::{
-    ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedDefinitionUncertainty,
-    NamedTargetKind, StaticString, SymbolOperand,
+use crate::semantic::types::{
+    framework_facts::{
+        ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedDefinitionUncertainty,
+        NamedTargetKind, SymbolOperand,
+    },
+    primitives::StaticString,
 };
 use crate::typed_facts::FlowState;
 use hashbrown::{HashMap, HashSet};
@@ -94,11 +97,12 @@ pub(in crate::linker) struct NamedBindings<'a> {
     reference_scopes: HashMap<(PathId, SymbolId, SymbolId), Vec<PathId>>,
     pub registries: HashMap<(PathId, SymbolId), Vec<RegistryDefinition<'a>>>,
     pub factories: HashMap<(SymbolId, SymbolId), FactoryDefinition<'a>>,
-    pub positions: HashMap<(PathId, crate::semantic::SourcePosition), Vec<&'a Node>>,
+    pub positions:
+        HashMap<(PathId, crate::semantic::types::primitives::SourcePosition), Vec<&'a Node>>,
 }
 
 pub(in crate::linker) struct FactoryDefinition<'a> {
-    pub facts: Vec<&'a crate::semantic::FactoryResultFact>,
+    pub facts: Vec<&'a crate::semantic::types::framework_facts::FactoryResultFact>,
     pub value: crate::linker::value_flow::TypeTarget<'a>,
 }
 
@@ -213,7 +217,7 @@ impl<'a> NamedBindings<'a> {
         path: &str,
         scope: PathId,
         owner: &'a Node,
-        facts: &'a crate::semantic::ValueFlowFacts,
+        facts: &'a crate::semantic::types::model::ValueFlowFacts,
         rules: &languages::LanguageContext,
         interner: &LinkerInterner<'a>,
     ) {
@@ -278,7 +282,7 @@ impl<'a> NamedBindings<'a> {
         path: &str,
         scope: PathId,
         owner: &'a Node,
-        fact: &'a crate::semantic::NamedBindingFact,
+        fact: &'a crate::semantic::types::framework_facts::NamedBindingFact,
         rules: &languages::LanguageContext,
         interner: &LinkerInterner<'a>,
     ) {
@@ -336,7 +340,7 @@ impl<'a> NamedBindings<'a> {
                     self.positions
                         .entry((
                             path,
-                            crate::semantic::SourcePosition {
+                            crate::semantic::types::primitives::SourcePosition {
                                 line: owner.line,
                                 column: owner.column(),
                             },
@@ -500,10 +504,13 @@ impl<'a> NamedBindings<'a> {
 }
 
 fn resolve_factory_value<'a>(
-    positions: &HashMap<(PathId, crate::semantic::SourcePosition), Vec<&'a Node>>,
+    positions: &HashMap<
+        (PathId, crate::semantic::types::primitives::SourcePosition),
+        Vec<&'a Node>,
+    >,
     interner: &LinkerInterner<'a>,
     owner: &Node,
-    fact: &crate::semantic::FactoryResultFact,
+    fact: &crate::semantic::types::framework_facts::FactoryResultFact,
 ) -> crate::linker::value_flow::TypeTarget<'a> {
     use crate::linker::value_flow::TypeTarget;
     let owner_path = interner.lookup_path(&owner.path).expect("catalog path");

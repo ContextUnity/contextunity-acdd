@@ -1,6 +1,6 @@
 //! Closure-argument inference helpers for the Rust value-flow collector.
 
-use crate::semantic::ValueExpr;
+use crate::semantic::types::model::ValueExpr;
 use tree_sitter::Node;
 
 pub(super) fn push_builtin_closure_projections(
@@ -11,7 +11,7 @@ pub(super) fn push_builtin_closure_projections(
     recv_val: Option<&ValueExpr>,
     inferred: &mut Vec<Option<ValueExpr>>,
 ) -> bool {
-    use crate::semantic::types::RustProjection;
+    use crate::semantic::types::model::RustProjection;
     let special = match method_name {
         "query_map" | "query_row" | "query_and_then" | "query_row_and_then" => {
             Some(RustProjection::ClosureRow)

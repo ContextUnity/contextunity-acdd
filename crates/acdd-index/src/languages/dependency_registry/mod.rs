@@ -1,3 +1,4 @@
+pub(crate) mod ancestry;
 mod collect;
 mod framework_packs;
 /// Trait-isolated ecosystem manifest parser interface and registry.

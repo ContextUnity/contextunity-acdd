@@ -57,6 +57,8 @@ fn push_duplicate_advisories(
         scope: "",
         probe_paths: Some(&dirty_paths),
         thresholds: super::duplicates::duplicate_thresholds(arch),
+        tests_only: false,
+        registry: None,
     };
     let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
     let Ok(dups) =

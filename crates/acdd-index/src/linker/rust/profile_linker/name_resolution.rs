@@ -1,5 +1,6 @@
 //! Scope-aware resolution of Rust type and macro names for member indexing.
 
+use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::{dependency_registry::DependencyRegistry, types as languages};
 use crate::models::{Facts, Node};
 use hashbrown::HashMap;
@@ -14,6 +15,16 @@ pub(super) struct RustMemberBuildTables<'a> {
     pub(super) modules_by_ns: HashMap<&'a str, Vec<&'a Node>>,
     pub(super) traits_by_parent_qual: HashMap<&'a str, Vec<&'a Node>>,
     pub(super) profile_paths: Vec<&'a str>,
+}
+
+pub(super) const RUST_ALIAS_DEPTH: usize = 64;
+
+pub(super) struct RustMemberBuildEnv<'a, 'env> {
+    pub(super) tables: &'env RustMemberBuildTables<'a>,
+    pub(super) interner: &'env LinkerInterner<'a>,
+    pub(super) flows: Option<&'env HashMap<SymbolId, &'env crate::typed_facts::FlowState>>,
+    pub(super) forwarding: &'env RustForwarding<'a>,
+    pub(super) dependencies: &'env DependencyRegistry,
 }
 
 pub(super) fn resolve_visible_macro<'a>(

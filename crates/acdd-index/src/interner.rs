@@ -473,14 +473,19 @@ fn intern_module_path_suffixes<'a>(interner: &mut LinkerInterner<'a>, path: &'a 
 
 impl<'a> LinkerInterner<'a> {
     /// Interns the callees, static string arguments, and nested receivers of a call-site value.
-    pub(crate) fn intern_call_site(&mut self, expression: &'a crate::semantic::ValueExpr) {
-        use crate::semantic::ValueExpr;
+    pub(crate) fn intern_call_site(
+        &mut self,
+        expression: &'a crate::semantic::types::model::ValueExpr,
+    ) {
+        use crate::semantic::types::model::ValueExpr;
         match expression {
             ValueExpr::Call { callee, site } => {
                 self.intern_symbol(callee);
                 if let Some(site) = site {
                     for argument in &site.arguments {
-                        if let crate::semantic::StaticArgument::String { value } = argument {
+                        if let crate::semantic::types::model::StaticArgument::String { value } =
+                            argument
+                        {
                             self.intern_symbol(value);
                         }
                     }
@@ -544,7 +549,9 @@ impl<'a> LinkerInterner<'a> {
                 self.intern_symbol(&binding.domain);
                 self.intern_symbol(&binding.origin.pack);
                 self.intern_symbol(&binding.origin.rule);
-                if let crate::semantic::StaticString::Literal { value } = &binding.key {
+                if let crate::semantic::types::primitives::StaticString::Literal { value } =
+                    &binding.key
+                {
                     self.intern_symbol(value);
                 }
             }

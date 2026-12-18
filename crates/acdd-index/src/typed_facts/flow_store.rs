@@ -2,7 +2,7 @@ use crate::{
     models::types::Node,
     semantic::{
         builtins::DEFAULT_FACTS_PER_SCOPE,
-        types::{encoded_scope_fact_count, scope_fact_count, ValueFlowFacts},
+        types::model::{encoded_scope_fact_count, scope_fact_count, ValueFlowFacts},
     },
 };
 use serde_json::Value;
@@ -29,8 +29,10 @@ pub enum FlowState {
 #[derive(Clone, Debug, Default)]
 pub struct FlowStore {
     entries: std::collections::BTreeMap<String, FlowState>,
-    uncertainties:
-        std::collections::BTreeMap<String, Vec<crate::semantic::types::NamedDefinitionUncertainty>>,
+    uncertainties: std::collections::BTreeMap<
+        String,
+        Vec<crate::semantic::types::framework_facts::NamedDefinitionUncertainty>,
+    >,
     uncertainty_faults: std::collections::BTreeSet<String>,
     invalid_uncertainty_carriers: std::collections::BTreeSet<String>,
 }
@@ -70,7 +72,7 @@ impl FlowStore {
         &mut self,
         owner: String,
         state: Option<FlowState>,
-        uncertainties: Vec<crate::semantic::types::NamedDefinitionUncertainty>,
+        uncertainties: Vec<crate::semantic::types::framework_facts::NamedDefinitionUncertainty>,
         uncertainty_fault: bool,
     ) {
         if let Some(state) = state {
@@ -86,13 +88,17 @@ impl FlowStore {
     pub fn named_uncertainties(
         &self,
         owner: &str,
-    ) -> &[crate::semantic::types::NamedDefinitionUncertainty] {
+    ) -> &[crate::semantic::types::framework_facts::NamedDefinitionUncertainty] {
         self.uncertainties.get(owner).map_or(&[], Vec::as_slice)
     }
     pub fn named_uncertainty_entries(
         &self,
-    ) -> impl ExactSizeIterator<Item = (&str, &[crate::semantic::types::NamedDefinitionUncertainty])>
-    {
+    ) -> impl ExactSizeIterator<
+        Item = (
+            &str,
+            &[crate::semantic::types::framework_facts::NamedDefinitionUncertainty],
+        ),
+    > {
         self.uncertainties
             .iter()
             .map(|(id, values)| (id.as_str(), values.as_slice()))
@@ -109,7 +115,7 @@ impl FlowStore {
     pub(crate) fn read_named_uncertainties(
         node: &Node,
     ) -> Result<
-        Vec<crate::semantic::types::NamedDefinitionUncertainty>,
+        Vec<crate::semantic::types::framework_facts::NamedDefinitionUncertainty>,
         InvalidNamedUncertaintyCarrier,
     > {
         let markers = Self::read_named_uncertainty_carrier(node)
@@ -125,7 +131,7 @@ impl FlowStore {
     }
     fn read_named_uncertainty_carrier(
         node: &Node,
-    ) -> Result<Vec<crate::semantic::types::NamedDefinitionUncertainty>, ()> {
+    ) -> Result<Vec<crate::semantic::types::framework_facts::NamedDefinitionUncertainty>, ()> {
         let fault = node
             .detail_get(crate::models::details::NodeDetailKey::NAMED_DEFINITION_UNCERTAINTY_FAULT);
         if fault.is_some_and(|value| !value.is_boolean()) {
@@ -140,11 +146,11 @@ impl FlowStore {
         if values.len() > 128 * 128 {
             return Err(());
         }
-        let markers: Vec<crate::semantic::types::NamedDefinitionUncertainty> =
+        let markers: Vec<crate::semantic::types::framework_facts::NamedDefinitionUncertainty> =
             serde_json::from_value(raw.clone()).map_err(|_| ())?;
         let mut grouped: std::collections::BTreeMap<
             (&str, &str, &str),
-            Vec<&crate::semantic::types::StaticString>,
+            Vec<&crate::semantic::types::primitives::StaticString>,
         > = std::collections::BTreeMap::new();
         for marker in &markers {
             if !marker.valid() {
@@ -159,7 +165,7 @@ impl FlowStore {
             keys.push(&marker.key);
             if keys.len() > 128
                 || (keys.len() > 1
-                    && keys.contains(&&crate::semantic::types::StaticString::Unknown))
+                    && keys.contains(&&crate::semantic::types::primitives::StaticString::Unknown))
             {
                 return Err(());
             }
@@ -172,9 +178,13 @@ impl FlowStore {
     fn merge_uncertainties(
         &mut self,
         id: &str,
-        incoming: impl IntoIterator<Item = crate::semantic::types::NamedDefinitionUncertainty>,
+        incoming: impl IntoIterator<
+            Item = crate::semantic::types::framework_facts::NamedDefinitionUncertainty,
+        >,
     ) {
-        use crate::semantic::types::{NamedDefinitionUncertainty, StaticString};
+        use crate::semantic::types::{
+            framework_facts::NamedDefinitionUncertainty, primitives::StaticString,
+        };
         let mut groups: std::collections::BTreeMap<(String, String, String), Vec<StaticString>> =
             std::collections::BTreeMap::new();
         let previous = self.uncertainties.remove(id).unwrap_or_default();
@@ -206,7 +216,7 @@ impl FlowStore {
                 keys.into_iter().map(move |key| NamedDefinitionUncertainty {
                     domain: domain.clone(),
                     key,
-                    origin: crate::semantic::types::ExtractionRuleOrigin {
+                    origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                         pack: pack.clone(),
                         rule: rule.clone(),
                     },
@@ -223,11 +233,11 @@ impl FlowStore {
             .filter(|fact| {
                 matches!(
                     fact.role,
-                    crate::semantic::types::NamedBindingRole::Definition { .. }
-                        | crate::semantic::types::NamedBindingRole::RegistryDefinition { .. }
+                    crate::semantic::types::framework_facts::NamedBindingRole::Definition { .. }
+                        | crate::semantic::types::framework_facts::NamedBindingRole::RegistryDefinition { .. }
                 )
             })
-            .map(|fact| crate::semantic::types::NamedDefinitionUncertainty {
+            .map(|fact| crate::semantic::types::framework_facts::NamedDefinitionUncertainty {
                 domain: fact.domain.clone(),
                 key: fact.key.clone(),
                 origin: fact.origin.clone(),
@@ -371,7 +381,7 @@ impl FlowStore {
 
     /// Rewrite only explicit canonical operands after an embedded island is named.
     pub fn remap_nodes(&mut self, ids: &HashMap<String, String>) {
-        use crate::semantic::types::{NamedBindingRole, SymbolOperand};
+        use crate::semantic::types::framework_facts::{NamedBindingRole, SymbolOperand};
         let remap = |operand: &mut SymbolOperand| {
             if let SymbolOperand::Node { id } = operand {
                 remap_identifier(id, ids);
@@ -405,7 +415,7 @@ impl FlowStore {
         &mut self,
         id: &str,
         invalid_carrier: bool,
-        markers: Vec<crate::semantic::types::NamedDefinitionUncertainty>,
+        markers: Vec<crate::semantic::types::framework_facts::NamedDefinitionUncertainty>,
         fault: bool,
     ) {
         if invalid_carrier {
@@ -545,7 +555,7 @@ impl FlowStore {
                 framework.facts.retain(|fact| {
                     matches!(
                         fact,
-                        crate::semantic::types::FrameworkFact::TemplateContext(_)
+                        crate::semantic::types::model::FrameworkFact::TemplateContext(_)
                     )
                 });
                 if framework.async_return_type.is_none() && framework.facts.is_empty() {

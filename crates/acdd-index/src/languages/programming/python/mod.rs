@@ -6,7 +6,7 @@ use crate::ast::{
 use crate::languages::context::{
     execute_call_rules, CallRulesInput, CallRulesResolvers, FileContext, LanguageContext,
 };
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::routes;
 use crate::languages::sql;
 use crate::languages::types::{
@@ -99,7 +99,7 @@ pub(crate) fn finish_deferred_event(
     facts: &mut Facts,
     symbols: &HashMap<usize, String>,
     extraction: &crate::languages::RuleExtraction<'_>,
-    projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
+    projections: &mut HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
 ) {
     let crate::languages::RuleExtraction {
         rules,
@@ -456,7 +456,7 @@ impl LanguageProfile for Python {
         matches!(name, "self" | "cls")
             && *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == name
     }
-    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::ValueFlowFacts {
+    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::types::model::ValueFlowFacts {
         value_flow::extract(node, source)
     }
     fn value_flow_with_context(
@@ -464,7 +464,7 @@ impl LanguageProfile for Python {
         node: Syntax<'_>,
         source: &str,
         _file: &FileContext,
-    ) -> crate::semantic::ValueFlowFacts {
+    ) -> crate::semantic::types::model::ValueFlowFacts {
         value_flow::extract(node, source)
     }
     fn metadata_with_ancestors(
@@ -592,7 +592,7 @@ impl LanguageProfile for Python {
         facts: &mut Facts,
         symbols: &HashMap<usize, String>,
         extraction: &crate::languages::RuleExtraction<'_>,
-        projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
+        projections: &mut HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
     ) {
         let crate::languages::RuleExtraction {
             rules,

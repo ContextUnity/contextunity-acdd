@@ -1,7 +1,7 @@
 use crate::ast::syntax::{field, text};
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests::syntax::{SyntaxOperation, SyntaxRule};
-use crate::semantic::{SourcePosition, TemplateContextFact};
+use crate::semantic::types::{framework_facts::TemplateContextFact, primitives::SourcePosition};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tree_sitter::Node;

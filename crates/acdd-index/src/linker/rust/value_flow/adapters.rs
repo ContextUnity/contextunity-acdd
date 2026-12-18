@@ -37,7 +37,7 @@ pub(super) fn is_str_slice_method(member: &str) -> bool {
 use crate::linker::value_flow::types::{
     import_path, ConfiguredReceiverAuthority, RustWrapperKind, SemanticResolver, Symbol, TypeTarget,
 };
-use crate::{models::Node, semantic::SourcePosition};
+use crate::{models::Node, semantic::types::primitives::SourcePosition};
 
 pub(in crate::linker) fn is_adapter(member: &str) -> bool {
     is_str_slice_method(member)

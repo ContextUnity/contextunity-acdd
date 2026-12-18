@@ -1,4 +1,4 @@
-use crate::languages::profile::{LanguageMemberIndex, LanguageMemberResult};
+use crate::languages::profile::member_index::{LanguageMemberIndex, LanguageMemberResult};
 use crate::models::{Node, Reference};
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;

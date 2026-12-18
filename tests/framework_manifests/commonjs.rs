@@ -176,14 +176,7 @@ fn commonjs_delta_matrix() {
         Case::ProviderBodyEditsPreserveUnchangedConsumerContracts,
     ] {
         for owner in [&workspace, &cold_workspace] {
-            for entry in std::fs::read_dir(owner.root()).unwrap() {
-                let entry = entry.unwrap();
-                if entry.file_type().unwrap().is_dir() {
-                    std::fs::remove_dir_all(entry.path()).unwrap();
-                } else {
-                    std::fs::remove_file(entry.path()).unwrap();
-                }
-            }
+            crate::common::clear_dir_contents(owner.root());
         }
         match case {
             #[cfg(feature = "lang-typescript")]

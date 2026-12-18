@@ -67,297 +67,155 @@ scope: [src/lib.rs]
 
     let w_build = WorkerId::new("builder-1").unwrap();
     let w_rev = WorkerId::new("reviewer-1").unwrap();
-
-    // 1. Build gate: verify -> immutable drift caught.
-    let StateCommandOutput::Claim(c_build) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.build".to_owned()),
-            worker_id: w_build.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
+    let claim =
+        |node: &str, worker: &WorkerId, fingerprint: Option<&str>, force: bool, steal: bool| {
+            engine.execute(StateCommand::Claim(ClaimReq {
+                run: Some(rid.clone()),
+                node: Some(node.to_owned()),
+                worker_id: worker.clone(),
+                session_fingerprint: fingerprint.map(str::to_owned),
+                force,
+                steal_remote: steal,
+                worktree: None,
+                detail: Default::default(),
+            }))
+        };
+    let claim_ok =
+        |node: &str, worker: &WorkerId, fingerprint: Option<&str>, force: bool, steal: bool| {
+            let StateCommandOutput::Claim(resp) =
+                claim(node, worker, fingerprint, force, steal).unwrap()
+            else {
+                panic!("expected ClaimResp");
+            };
+            resp
+        };
+    let verify = |node: &str, worker: &WorkerId, claim_revision: u32| {
+        engine
+            .execute(StateCommand::Verify(VerifyReq {
+                run: Some(rid.clone()),
+                node: node.to_owned(),
+                worker_id: Some(worker.clone()),
+                test_target: None,
+                claim_revision: Some(claim_revision),
+                worktree: None,
+            }))
+            .unwrap();
     };
-    let task_wt = PathBuf::from(&c_build.worktree);
-    engine
-        .execute(StateCommand::Verify(VerifyReq {
+    let submit = |node: &str,
+                  action: SubmitAction,
+                  worker: &WorkerId,
+                  claim_revision: u32,
+                  rejection_findings: Option<RejectionFindings>,
+                  custom_evidence: Option<serde_json::Value>,
+                  summary: Option<&str>| {
+        engine.execute(StateCommand::Submit(Box::new(SubmitReq {
             run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            worker_id: Some(w_build.clone()),
+            node: node.to_owned(),
+            action,
+            worker_id: worker.clone(),
+            claim_revision: Some(claim_revision),
             test_target: None,
-            claim_revision: Some(c_build.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
-    fs::write(task_wt.join("src/lib.rs"), "pub fn feat() -> i32 { 42 }\n").unwrap();
-    let immut_err = engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_build.clone(),
-            claim_revision: Some(c_build.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
+            rejection_findings,
+            custom_evidence,
             verified_invariants: Vec::new(),
-            summary: None,
+            summary: summary.map(str::to_owned),
             allow_main: false,
             worktree: None,
         })))
-        .unwrap_err();
+    };
+    let pass = |node: &str, worker: &WorkerId, claim_revision: u32, summary: Option<&str>| {
+        submit(
+            node,
+            SubmitAction::Pass,
+            worker,
+            claim_revision,
+            None,
+            None,
+            summary,
+        )
+    };
+
+    // 1. Build gate: verify -> immutable drift caught.
+    let c_build = claim_ok("t1.build", &w_build, None, false, false);
+    let task_wt = PathBuf::from(&c_build.worktree);
+    verify("t1.build", &w_build, c_build.claim_revision);
+    fs::write(task_wt.join("src/lib.rs"), "pub fn feat() -> i32 { 42 }\n").unwrap();
+    let immut_err = pass("t1.build", &w_build, c_build.claim_revision, None).unwrap_err();
     assert_eq!(immut_err.code, ErrorCode::TaskCandidateMismatch);
 
     // Re-claim with a fresh session fingerprint (`--force` updates `claim_tree`), verify, and pass build.
-    let StateCommandOutput::Claim(c_build3) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.build".to_owned()),
-            worker_id: w_build.clone(),
-            session_fingerprint: Some("s-reclaim-2".to_owned()),
-            force: true,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
-    };
-    engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            worker_id: Some(w_build.clone()),
-            test_target: None,
-            claim_revision: Some(c_build3.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_build.clone(),
-            claim_revision: Some(c_build3.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_build3 = claim_ok("t1.build", &w_build, Some("s-reclaim-2"), true, false);
+    verify("t1.build", &w_build, c_build3.claim_revision);
+    pass("t1.build", &w_build, c_build3.claim_revision, None).unwrap();
 
     // 3. Review gate: same worker rejected (TaskReviewNotIndependent), distinct reviewer Reject -> Pass.
-    let StateCommandOutput::Claim(c_rev_self) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.review".to_owned()),
-            worker_id: w_build.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
-    };
+    let c_rev_self = claim_ok("t1.review", &w_build, None, false, false);
     let review_ev = pass_review_json(&["claims"], "verified feat");
-    let self_err = engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.review".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_build.clone(),
-            claim_revision: Some(c_rev_self.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: Some(review_ev.clone()),
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap_err();
+    let self_err = submit(
+        "t1.review",
+        SubmitAction::Pass,
+        &w_build,
+        c_rev_self.claim_revision,
+        None,
+        Some(review_ev.clone()),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(self_err.code, ErrorCode::TaskReviewNotIndependent);
 
-    let StateCommandOutput::Claim(c_rev1) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.review".to_owned()),
-            worker_id: w_rev.clone(),
-            session_fingerprint: None,
-            force: true,
-            steal_remote: true,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
-    };
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.review".to_owned(),
-            action: SubmitAction::Reject,
-            worker_id: w_rev.clone(),
-            claim_revision: Some(c_rev1.claim_revision),
-            test_target: None,
-            rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::defect(),
-                summary: "add doc comment".to_owned(),
-                blackboard_message_id: None,
-                items: vec![FindingItem {
-                    severity: FindingSeverity::Low,
-                    path: Some("src/lib.rs".to_owned()),
-                    message: "missing docs".to_owned(),
-                    remediation: "add ///".to_owned(),
-                }],
-            }),
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_rev1 = claim_ok("t1.review", &w_rev, None, true, true);
+    submit(
+        "t1.review",
+        SubmitAction::Reject,
+        &w_rev,
+        c_rev1.claim_revision,
+        Some(RejectionFindings {
+            kind: RejectionKind::defect(),
+            summary: "add doc comment".to_owned(),
+            blackboard_message_id: None,
+            items: vec![FindingItem {
+                severity: FindingSeverity::Low,
+                path: Some("src/lib.rs".to_owned()),
+                message: "missing docs".to_owned(),
+                remediation: "add ///".to_owned(),
+            }],
+        }),
+        None,
+        None,
+    )
+    .unwrap();
 
     // Pass build again -> pass review (plumbing commit) -> pass deliver.
-    let StateCommandOutput::Claim(c_build4) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.build".to_owned()),
-            worker_id: w_build.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
-    };
-    engine
-        .execute(StateCommand::Verify(VerifyReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            worker_id: Some(w_build.clone()),
-            test_target: None,
-            claim_revision: Some(c_build4.claim_revision),
-            worktree: None,
-        }))
-        .unwrap();
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.build".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_build.clone(),
-            claim_revision: Some(c_build4.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_build4 = claim_ok("t1.build", &w_build, None, false, false);
+    verify("t1.build", &w_build, c_build4.claim_revision);
+    pass("t1.build", &w_build, c_build4.claim_revision, None).unwrap();
 
-    let StateCommandOutput::Claim(c_rev2) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.review".to_owned()),
-            worker_id: w_rev.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
-    };
-    let StateCommandOutput::Submit(rev_pass) = engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.review".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_rev.clone(),
-            claim_revision: Some(c_rev2.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: Some(review_ev),
-            verified_invariants: Vec::new(),
-            summary: Some("review ok".to_owned()),
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap()
-    else {
+    let c_rev2 = claim_ok("t1.review", &w_rev, None, false, false);
+    let StateCommandOutput::Submit(rev_pass) = submit(
+        "t1.review",
+        SubmitAction::Pass,
+        &w_rev,
+        c_rev2.claim_revision,
+        None,
+        Some(review_ev),
+        Some("review ok"),
+    )
+    .unwrap() else {
         panic!("expected SubmitResp");
     };
     assert!(rev_pass.committed_oid.is_some());
 
-    let StateCommandOutput::Claim(c_del) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("t1.deliver".to_owned()),
-            worker_id: w_build.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
-    };
-    engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid.clone()),
-            node: "t1.deliver".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_build,
-            claim_revision: Some(c_del.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: Some("delivered".to_owned()),
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap();
+    let c_del = claim_ok("t1.deliver", &w_build, None, false, false);
+    pass(
+        "t1.deliver",
+        &w_build,
+        c_del.claim_revision,
+        Some("delivered"),
+    )
+    .unwrap();
 
     // 4. Before branch landing, claiming `handoff` fails with TaskNotIntegrated.
-    let not_int_err = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("handoff".to_owned()),
-            worker_id: w_rev.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap_err();
+    let not_int_err = claim("handoff", &w_rev, None, false, false).unwrap_err();
     assert_eq!(not_int_err.code, ErrorCode::TaskNotIntegrated);
 
     // 5. Fast-forward task branch onto run worktree -> claim & submit handoff -> verify archive, tombstone, backup.
@@ -365,38 +223,14 @@ scope: [src/lib.rs]
     let task_branch = git_cmd(&task_wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
     git_cmd(&run_wt, &["merge", "--ff-only", task_branch.trim()]);
 
-    let StateCommandOutput::Claim(c_hand) = engine
-        .execute(StateCommand::Claim(ClaimReq {
-            run: Some(rid.clone()),
-            node: Some("handoff".to_owned()),
-            worker_id: w_rev.clone(),
-            session_fingerprint: None,
-            force: false,
-            steal_remote: false,
-            worktree: None,
-            detail: Default::default(),
-        }))
-        .unwrap()
-    else {
-        panic!("expected ClaimResp");
-    };
-    let StateCommandOutput::Submit(h_sub) = engine
-        .execute(StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(rid),
-            node: "handoff".to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: w_rev,
-            claim_revision: Some(c_hand.claim_revision),
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: Some("milestone closed".to_owned()),
-            allow_main: false,
-            worktree: None,
-        })))
-        .unwrap()
-    else {
+    let c_hand = claim_ok("handoff", &w_rev, None, false, false);
+    let StateCommandOutput::Submit(h_sub) = pass(
+        "handoff",
+        &w_rev,
+        c_hand.claim_revision,
+        Some("milestone closed"),
+    )
+    .unwrap() else {
         panic!("expected SubmitResp");
     };
     assert_eq!(h_sub.new_node_status, NodeStatus::Completed);

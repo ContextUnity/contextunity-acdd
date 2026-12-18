@@ -1,7 +1,7 @@
 use super::*;
 
 fn run_factory_members(renamed: bool) {
-    let mut observe_specific = |observed: &operations::OperationPhase<'_>, _active| {
+    let observe_specific = |observed: &operations::OperationPhase<'_>, _active| {
         let conn = &observed.conn;
         let durable_facts = &observed.durable_facts;
         let phase = observed.phase;
@@ -105,21 +105,7 @@ fn run_factory_members(renamed: bool) {
         "factory_members",
         renamed,
         |fixture, label| {
-            let mut verify =
-                |phase: &str, active: bool, changed_target: operations::ChangedTarget| {
-                    let phase = format!("{label}: {phase}");
-                    operations::verify(
-                        fixture,
-                        &phase,
-                        active,
-                        changed_target,
-                        &mut observe_specific,
-                    );
-                };
-
-            fixture.install_manifest(&fixture.case.pack);
-            fixture.build();
-            verify("initial", true, None);
+            let mut verify = operations::install_build_and_verify(fixture, label, observe_specific);
 
             fixture.append_noop_comment(fixture.case.consumer);
             verify("consumer-only edit", true, None);
