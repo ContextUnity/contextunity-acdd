@@ -20,7 +20,7 @@ use std::ops::Deref;
 /// Decode one lint file's `settings:` mapping into overrides keyed by built-in rule id.
 ///
 /// Decoding only; [`RuleSettings::validate`] is the single validator of ids, options, types, and bounds.
-pub fn parse_settings(
+pub(crate) fn parse_settings(
     source: &str,
     raw: BTreeMap<String, Mapping>,
 ) -> Result<BTreeMap<String, RuleOverride>, AcddError> {
@@ -64,7 +64,7 @@ pub fn parse_settings(
 }
 
 /// Return the migration hint for a removed top-level lint key.
-pub fn removed_key_hint(key: &str) -> Option<&'static str> {
+pub(crate) fn removed_key_hint(key: &str) -> Option<&'static str> {
     REMOVED_KEYS
         .iter()
         .find(|(removed, _)| *removed == key)

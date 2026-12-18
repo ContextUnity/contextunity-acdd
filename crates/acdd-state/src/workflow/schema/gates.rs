@@ -7,7 +7,7 @@ use crate::types::RejectionKind;
 use crate::workflow::when::normalize_optional_when;
 use acdd_core::contracts::ids::{GateId, GateSelector};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::canonical_json_sha256;
+use acdd_core::format::json::canonical_json_sha256;
 use acdd_core::{GateMode, SwarmDef, SwarmSupervisorDef, WithSource};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};

@@ -518,7 +518,7 @@ fn populate_eval_db(
         }
     }
     let (mut ev_ids, mut next_ev) = (BTreeMap::new(), 1i64);
-    for edge in &graph.edges {
+    for (ordinal, edge) in (0i64..).zip(&graph.edges) {
         let pid = intern_str_id(
             &tx,
             &mut path_ids,
@@ -548,6 +548,20 @@ fn populate_eval_db(
                 edge.kind.as_str(),
                 stable_hash64(edge.dst.as_ref()) as i64,
                 pid,
+                edge.line,
+                ev_id,
+                conf_id,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO edge_occurrences(owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                pid,
+                ordinal,
+                stable_hash64(edge.src.as_ref()) as i64,
+                stable_hash64(edge.dst.as_ref()) as i64,
+                edge.kind.as_str(),
                 edge.line,
                 ev_id,
                 conf_id,

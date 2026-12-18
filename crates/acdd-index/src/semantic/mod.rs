@@ -5,7 +5,7 @@ mod framework;
 pub mod relations;
 pub mod types;
 
-pub use builtins::*;
+pub(crate) use builtins::*;
 pub use relations::*;
 
 #[cfg(test)]

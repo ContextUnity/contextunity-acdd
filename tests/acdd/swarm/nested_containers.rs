@@ -4,7 +4,7 @@ use super::{
 };
 use acdd_core::contracts::ids::{NodeCursor, RunId};
 use acdd_core::errors::ErrorCode;
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_state::harness::RunHarness;
 use acdd_state::machine::compute_schedule;

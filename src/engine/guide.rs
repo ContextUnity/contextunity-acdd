@@ -39,7 +39,7 @@ pub fn run(root: &Path, topic: &str, force: bool) -> Result<Value> {
 
 /// Produce the same guide from an already resolved CLI or MCP adapter; the `lint` topic reads
 /// persisted rules from the caller-admitted `reader`.
-pub fn run_with_adapter(
+pub(crate) fn run_with_adapter(
     root: &Path,
     topic: &str,
     force: bool,
@@ -51,7 +51,7 @@ pub fn run_with_adapter(
 }
 
 /// Produce guide content using an already resolved adapter, optionally formatted for CLI-only callers (`cli_only`).
-pub fn run_with_adapter_mode(
+pub(crate) fn run_with_adapter_mode(
     root: &Path,
     topic: &str,
     force: bool,

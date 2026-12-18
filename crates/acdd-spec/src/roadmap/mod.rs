@@ -11,11 +11,11 @@ mod waves;
 use self::discovery::discover_specs_across_worktrees;
 use self::graph::build_dependency_graph;
 use self::render::{assemble_roadmap_output, resolve_spec_id_selector};
-use crate::discovery::effective_spec_collections;
+use crate::discovery::collections::effective_spec_collections;
 use crate::overlay::SpecRuntimeOverlay;
 use crate::types::{RoadmapReq, RoadmapResp};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::canonical_root;
+use acdd_core::fs::workspace_paths::canonical_root;
 use acdd_core::git::list_owned_worktrees_info;
 use std::path::PathBuf;
 

@@ -60,14 +60,17 @@ fn read_manifest_bytes(
 ) -> std::result::Result<Vec<u8>, &'static str> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
-    let file =
-        match acdd_core::fs::open_confined(&location.base, &location.relative_path, &mut opts) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {
-                return Err("manifest_path_unavailable");
-            }
-            Err(_) => return Err("manifest_read_unavailable"),
-        };
+    let file = match acdd_core::fs::confined_io::open_confined(
+        &location.base,
+        &location.relative_path,
+        &mut opts,
+    ) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {
+            return Err("manifest_path_unavailable");
+        }
+        Err(_) => return Err("manifest_read_unavailable"),
+    };
     let Ok(metadata) = file.metadata() else {
         return Err("manifest_read_unavailable");
     };

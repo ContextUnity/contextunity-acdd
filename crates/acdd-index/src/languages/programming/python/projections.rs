@@ -1,5 +1,5 @@
 //! Finite Python projections from existing syntax events and completed lexical proof.
-use crate::ast::relations;
+use crate::ast::declarations;
 use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::context::{LanguageContext, PreparedRules};
 use crate::languages::manifests;
@@ -8,7 +8,10 @@ use crate::languages::manifests::syntax::SyntaxOperation;
 use crate::languages::routes::RouteContext;
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
-use crate::semantic::types::{framework_facts::{NamedBindingFact, SymbolOperand}, primitives::{SourcePosition, StaticString}};
+use crate::semantic::types::{
+    framework_facts::{NamedBindingFact, SymbolOperand},
+    primitives::{SourcePosition, StaticString},
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -464,7 +467,9 @@ fn constructor_apis<'rules: 'indices, 'indices>(
         .semantic_constructors
         .iter()
         .flat_map(move |&index| {
-            manifests::semantic::semantic_rule_apis(&rules.semantic_rules[index].rule)
+            rules.semantic_rules[index]
+                .rule
+                .apis()
                 .into_iter()
                 .flatten()
         })
@@ -686,14 +691,14 @@ pub(super) fn candidate(ctx: &SyntaxContext<'_, '_>, rules: &LanguageContext) ->
     let (node, source) = (ctx.node, ctx.source);
     let semantic_candidate = |call, indices: &[usize]| {
         indices.iter().any(|&index| {
-            manifests::semantic::semantic_rule_apis(&rules.semantic_rules[index].rule)[0]
+            rules.semantic_rules[index].rule.apis()[0]
                 .is_some_and(|api| api_candidate(call, source, api))
         })
     };
     match node.kind() {
         "function_definition" => {
             !prepared.function_semantic.is_empty()
-                && relations::decorators(node)
+                && declarations::decorators(node)
                     .into_iter()
                     .filter_map(|decorator| decorator.named_child(0))
                     .filter(|call| call.kind() == "call")
@@ -798,7 +803,7 @@ pub(super) fn extract_with_frontier(
         _ => &[],
     };
     let decorated_calls = if kind == "function_definition" && !semantic.is_empty() {
-        relations::decorators(ctx.node)
+        declarations::decorators(ctx.node)
             .into_iter()
             .filter_map(|decorator| {
                 decorator

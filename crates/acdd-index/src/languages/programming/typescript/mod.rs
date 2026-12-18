@@ -1,6 +1,7 @@
-use crate::ast::relations;
+use crate::ast::declarations::symbol_name as syntax_symbol_name;
 use crate::ast::scope_analysis::ScopeAnalysis;
-use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, ScopeBindings, Syntax};
+use crate::ast::syntax::{field, text, ScopeBindings, Syntax};
+use crate::ast::{declarations, mutation, relations};
 use crate::languages::context::{FileContext, LanguageContext};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::routes;
@@ -427,7 +428,11 @@ impl LanguageProfile for TypeScript {
         visibility::finalize_file_visibility(root, source, facts, exports);
     }
 
-    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::types::model::ValueFlowFacts {
+    fn value_flow(
+        &self,
+        node: Syntax<'_>,
+        source: &str,
+    ) -> crate::semantic::types::model::ValueFlowFacts {
         value_flow::extract(node, source)
     }
 
@@ -454,7 +459,10 @@ impl LanguageProfile for TypeScript {
         source: &str,
         name: &str,
         file: &FileContext,
-    ) -> (SymbolMetadata, crate::semantic::types::model::ValueFlowFacts) {
+    ) -> (
+        SymbolMetadata,
+        crate::semantic::types::model::ValueFlowFacts,
+    ) {
         let (parameters, _, _) = value_flow::type_annotations::jsdoc(node, source);
         let metadata = metadata::metadata_with_documented(
             self.javascript,
@@ -470,7 +478,7 @@ impl LanguageProfile for TypeScript {
 
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         relate_type_heritage(ctx, facts);
-        relations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
+        declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
         relate_signature_types(ctx, facts);
     }
 
@@ -535,7 +543,7 @@ impl LanguageProfile for TypeScript {
     }
     fn finish(&self, facts: &mut Facts) {
         deferred::finish(facts, self.javascript);
-        relations::implicit_fields(facts);
+        mutation::implicit_fields(facts);
     }
 }
 

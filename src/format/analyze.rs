@@ -1,8 +1,7 @@
 //! Compact Markdown presentation for the `code_map_analyze` diagnostic modes.
 
-use super::core::{
-    escape_text, inline_code, page_items, scalar_text, strings, text_field, u64_field,
-};
+use super::fields::{page_items, scalar_text, strings, text_field, u64_field};
+use super::text::{escape_text, inline_code};
 use super::traversal::{format_repo_location, page_has_no_display_entries, write_page_stats};
 use serde_json::Value;
 

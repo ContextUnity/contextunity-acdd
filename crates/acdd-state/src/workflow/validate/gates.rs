@@ -877,7 +877,9 @@ fn validate_report_path_template(
         }
     }
     if substituted.contains('\\')
-        || !acdd_core::fs::is_normalized_relative(std::path::Path::new(&substituted))
+        || !acdd_core::fs::workspace_paths::is_normalized_relative(std::path::Path::new(
+            &substituted,
+        ))
     {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,

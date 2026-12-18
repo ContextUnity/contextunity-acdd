@@ -167,7 +167,7 @@ fn is_parse_method_overridden<'a>(
         LanguageMemberResult::Candidates(methods) => methods
             .iter()
             .any(|method| method.detail_entry(NodeDetailKey::SYNTHESIZED) != true),
-        LanguageMemberResult::DynamicDispatch(_, _) | LanguageMemberResult::Ambiguous => true,
+        LanguageMemberResult::Ambiguous => true,
         LanguageMemberResult::External { .. } | LanguageMemberResult::Unknown => false,
     }
 }

@@ -90,7 +90,7 @@ fn validate_non_empty_id(id: &str, label: &str) -> Result<(), AcddError> {
 }
 
 /// Validate structural and non-contradiction invariants for parsed `spec_deltas` entries.
-pub fn validate_spec_deltas(deltas: &[SpecDelta]) -> Result<(), AcddError> {
+pub(crate) fn validate_spec_deltas(deltas: &[SpecDelta]) -> Result<(), AcddError> {
     for (idx, delta) in deltas.iter().enumerate() {
         let ctx = format!("spec_deltas[{idx}]");
         if !is_safe_path_segment_id(&delta.target) {

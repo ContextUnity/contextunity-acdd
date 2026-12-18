@@ -1,7 +1,8 @@
-use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::support;
-use crate::languages::types::{CallForm, DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec};
 use crate::ast::syntax::{field, text};
+use crate::languages::profile::language_profile::LanguageProfile;
+use crate::languages::types::{
+    CallForm, DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec,
+};
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 
@@ -158,7 +159,7 @@ impl LanguageProfile for Bash {
         {
             return None;
         }
-        support::relative_file_import(owner, trimmed)
+        ImportPath::relative_file(owner, trimmed)
     }
 
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -190,8 +191,7 @@ impl LanguageProfile for Bash {
         else {
             return;
         };
-        support::push_call_reference(
-            ctx,
+        ctx.raw_call_reference(
             facts,
             cmd,
             !cmd.chars()

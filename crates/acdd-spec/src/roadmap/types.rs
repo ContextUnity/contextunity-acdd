@@ -95,7 +95,7 @@ pub(super) fn checkout_matches_run(
     if std::fs::symlink_metadata(raw_path).is_ok_and(|m| m.file_type().is_symlink()) {
         return false;
     }
-    let Ok(wt_canon) = acdd_core::fs::canonical_root(raw_path) else {
+    let Ok(wt_canon) = acdd_core::fs::workspace_paths::canonical_root(raw_path) else {
         return false;
     };
     if wt_canon != target_wt {
@@ -119,7 +119,7 @@ impl DiscoveredWorkspace {
         if std::fs::symlink_metadata(raw_path).is_ok_and(|m| m.file_type().is_symlink()) {
             return None;
         }
-        let wt_canon = acdd_core::fs::canonical_root(raw_path).ok()?;
+        let wt_canon = acdd_core::fs::workspace_paths::canonical_root(raw_path).ok()?;
         checkout_matches_run(
             Some(raw_w),
             run.branch.as_deref(),

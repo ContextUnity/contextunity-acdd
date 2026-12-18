@@ -25,7 +25,7 @@ use acdd_core::{
         self, resolve_code_db_path, resolve_memory_budget_bytes, resolve_state_db_path, Adapter,
     },
     errors::{AcddError, ErrorCode},
-    fs::canonical_root,
+    fs::workspace_paths::canonical_root,
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -65,7 +65,7 @@ fn prepare_stage_dir(root: &Path, output: &Path) -> Result<(PathBuf, PathBuf)> {
     let mut ancestor = PathBuf::new();
     for part in parent.components() {
         ancestor.push(part);
-        if !acdd_core::fs::is_system_root_symlink(&ancestor)
+        if !acdd_core::fs::path_identity::is_system_root_symlink(&ancestor)
             && fs::symlink_metadata(&ancestor).is_ok_and(|m| m.file_type().is_symlink())
         {
             bail!("output parent must not traverse a symlink");
@@ -101,7 +101,7 @@ fn publish_staged_generation(
     report: &mut Value,
 ) -> Result<()> {
     let _generation_lock = cache::exclusive_lock(output)?;
-    let _idle_readers_guard = cache::release_idle_readers(output)?;
+    let _idle_readers_guard = crate::db::reader::idle::release_idle_readers(output)?;
     validate_code_map_target(root, output)?;
     if let Some(guard) = before_publish {
         guard()?;
@@ -391,7 +391,7 @@ pub(super) fn build_inner(
             .and_then(|hooks| hooks.cache_dir_override.clone())
             .or_else(|| {
                 extraction_cache::default_cache_root()
-                    .map(|path| acdd_core::fs::resolve_workspace_path(root, &path))
+                    .map(|path| acdd_core::fs::workspace_paths::resolve_workspace_path(root, &path))
             })
     });
     build_inner_with_cache(
@@ -465,7 +465,7 @@ fn check_legacy_tasks_db_collision(
     if !cfg_path.is_file() {
         return Ok(());
     }
-    let Ok(raw) = acdd_core::fs::read_confined_utf8(
+    let Ok(raw) = acdd_core::fs::confined_io::read_confined_utf8(
         candidate_root,
         Path::new(acdd_core::config::ACDD_CONFIG_FILE),
     ) else {
@@ -482,7 +482,7 @@ fn check_legacy_tasks_db_collision(
     } else {
         base.join(legacy_tasks_db)
     };
-    if acdd_core::fs::same_filesystem_path(output_abs, &task_db_path) {
+    if acdd_core::fs::path_identity::same_filesystem_path(output_abs, &task_db_path) {
         bail!(
             "TASK_DATABASE_COLLISION: Refusing to use configured tasks database '{}' as code map output. The code map database must be separate (default: '.acdd/code-map.sqlite').",
             output.display()
@@ -514,10 +514,13 @@ fn check_configured_state_db_collision(
         }
         None => resolve_state_db_path(base, &Adapter::default()),
     };
-    if acdd_core::fs::same_filesystem_path(output_abs, &state_db_path)
+    if acdd_core::fs::path_identity::same_filesystem_path(output_abs, &state_db_path)
         || (base != root
             && !Path::new(&state_db_path).is_absolute()
-            && acdd_core::fs::same_filesystem_path(output_abs, &root.join(&state_db_path)))
+            && acdd_core::fs::path_identity::same_filesystem_path(
+                output_abs,
+                &root.join(&state_db_path),
+            ))
     {
         bail!(
             "TASK_DATABASE_COLLISION: Refusing to use configured state database '{}' as code map output. The code map database must be separate (default: '.acdd/code-map.sqlite').",

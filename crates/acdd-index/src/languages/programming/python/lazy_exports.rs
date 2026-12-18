@@ -373,7 +373,7 @@ fn find_valid_module_getter<'a, 'tree>(
         })
         .filter(|node| node.kind() == "identifier")?;
     let parameter = text(parameter, source);
-    if crate::ast::syntax::scope_bindings(getter, source)
+    if crate::ast::bindings::scope_bindings(getter, source)
         .rebindings
         .iter()
         .any(|name| name == parameter)

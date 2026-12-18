@@ -3,7 +3,7 @@
 use super::common::CodeDomainProvider;
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::file_roles::classify_path;
-use acdd_core::format::estimate_json_bytes;
+use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::git::ensure_git_repo;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::{BudgetFactsReq, DomainContextReq};

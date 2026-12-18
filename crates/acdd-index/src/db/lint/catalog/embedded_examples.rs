@@ -45,6 +45,7 @@ pub(in crate::db::lint) fn embedded_examples(
                 .map(test_function_lines)
         }
         R::DesignDepthTestOnlyParam => Ok(test_only_param()),
+        R::DesignDepthOverWideVisibility => Ok(over_wide_visibility()),
         R::SyntaxCognitiveComplexityExceeded => Ok(cognitive_complexity(&rule)),
         _ => return None,
     };
@@ -438,5 +439,136 @@ fn cognitive_complexity(rule: &ResolvedRule<'_>) -> Fixtures {
             "tests/test_nested.py",
             &deep_nest,
         )],
+    ]
+}
+
+fn over_wide_visibility() -> Fixtures {
+    let manifest = fixture_file(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    let lib = fixture_file("src/lib.rs", "pub mod engine;\npub mod runner;\n");
+    let engine = |vis: &str| {
+        fixture_file(
+            "src/engine.rs",
+            &format!("{vis} fn helper() -> u32 {{\n    1\n}}\n"),
+        )
+    };
+    let runner = fixture_file(
+        "src/runner.rs",
+        "use crate::engine::helper;\npub fn run() -> u32 {\n    helper()\n}\n",
+    );
+    let workspace = fixture_file(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"core_lib\", \"app\"]\nresolver = \"2\"\n",
+    );
+    let member = |name: &str, deps: &str| {
+        fixture_file(
+            &format!("{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{deps}"
+            ),
+        )
+    };
+    let py_engine = fixture_file("app/src/engine.py", "def helper():\n    return 1\n");
+    let py_runner = fixture_file(
+        "app/src/runner.py",
+        "from app.src.engine import helper\n\n\ndef run():\n    return helper()\n",
+    );
+    let py_outside = fixture_file(
+        "tools/src/use_helper.py",
+        "from app.src.engine import helper\n\n\ndef go():\n    return helper()\n",
+    );
+    let ts_manifest = fixture_file("package.json", "{\"name\": \"app\"}\n");
+    let ts_engine = |export: &str| {
+        fixture_file(
+            "src/engine.ts",
+            &format!("{export}function helper(): number {{\n  return 1;\n}}\n"),
+        )
+    };
+    let ts_runner = fixture_file(
+        "src/runner.ts",
+        "import { helper } from \"./engine\";\nexport function run(): number {\n  return helper();\n}\n",
+    );
+    [
+        vec![
+            multi_fixture(
+                "rust_pub_fn_used_only_in_package",
+                vec![manifest.clone(), lib.clone(), engine("pub"), runner.clone()],
+            ),
+            multi_fixture(
+                "python_function_used_only_in_package",
+                vec![py_engine.clone(), py_runner.clone()],
+            ),
+            multi_fixture(
+                "typescript_export_used_only_in_package",
+                vec![ts_manifest.clone(), ts_engine("export "), ts_runner.clone()],
+            ),
+        ],
+        vec![
+            multi_fixture(
+                "rust_pub_crate_fn_used_in_package",
+                vec![manifest.clone(), lib.clone(), engine("pub(crate)"), runner],
+            ),
+            multi_fixture(
+                "rust_pub_fn_used_by_other_crate",
+                vec![
+                    workspace.clone(),
+                    member("core_lib", ""),
+                    fixture_file(
+                        "core_lib/src/lib.rs",
+                        "pub fn helper() -> u32 {\n    1\n}\n",
+                    ),
+                    member(
+                        "app",
+                        "[dependencies]\ncore_lib = { path = \"../core_lib\" }\n",
+                    ),
+                    fixture_file(
+                        "app/src/lib.rs",
+                        "pub fn run() -> u32 {\n    core_lib::helper()\n}\n",
+                    ),
+                ],
+            ),
+            multi_fixture(
+                "python_function_used_by_other_package",
+                vec![py_engine, py_runner, py_outside],
+            ),
+            multi_fixture(
+                "typescript_function_not_exported",
+                vec![ts_manifest, ts_engine(""), ts_runner],
+            ),
+        ],
+        vec![
+            multi_fixture(
+                "rust_pub_fn_without_consumers",
+                vec![manifest.clone(), lib.clone(), engine("pub")],
+            ),
+            multi_fixture(
+                "rust_entrypoint_main_skipped",
+                vec![
+                    manifest.clone(),
+                    fixture_file("src/main.rs", "pub fn main() {}\n"),
+                ],
+            ),
+            multi_fixture(
+                "rust_trait_member_skipped",
+                vec![
+                    workspace,
+                    member("core_lib", ""),
+                    fixture_file(
+                        "core_lib/src/lib.rs",
+                        "pub trait Engine {\n    fn helper(&self) -> u32 {\n        1\n    }\n}\n",
+                    ),
+                    member(
+                        "app",
+                        "[dependencies]\ncore_lib = { path = \"../core_lib\" }\n",
+                    ),
+                    fixture_file(
+                        "app/src/lib.rs",
+                        "pub struct R;\nimpl core_lib::Engine for R {}\n",
+                    ),
+                ],
+            ),
+        ],
     ]
 }

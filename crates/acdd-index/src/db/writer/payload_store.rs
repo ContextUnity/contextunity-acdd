@@ -11,13 +11,13 @@ pub struct SpoolSlice {
 
 /// Prepared catalog rows held in memory or encoded in the spool.
 #[derive(Debug)]
-pub enum StagedPreparedStorage {
+pub(crate) enum StagedPreparedStorage {
     InMemory(Box<super::cache::PreparedCatalogStorage>),
     Spilled(SpoolSlice),
 }
 
 /// Tracks the bounded RAM allowance and next spool position.
-pub struct PayloadStore {
+pub(crate) struct PayloadStore {
     file: File,
     next_offset: u64,
     ram_bytes: u64,

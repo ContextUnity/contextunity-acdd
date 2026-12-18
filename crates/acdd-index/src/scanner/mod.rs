@@ -4,8 +4,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-pub use acdd_core::format::sha256_hex as digest;
-pub use acdd_core::fs::{canonical_root, checked_child, safe_relative};
+pub use acdd_core::format::hash::sha256_hex as digest;
+pub use acdd_core::fs::confined_io::checked_child;
+pub use acdd_core::fs::workspace_paths::{canonical_root, safe_relative};
 use acdd_core::subsystems::SubsystemId;
 use rayon::prelude::*;
 
@@ -15,8 +16,6 @@ pub mod discovery;
 mod traverse;
 mod walk;
 use crate::models::FileEntry;
-pub use crate::models::INDEX_SEMANTICS_VERSION;
-pub use acdd_core::config::ENGINE_SCHEMA_VERSION;
 pub use acdd_core::config::*;
 pub use traverse::{
     nested_files_ignoring, skips_rel_path, try_workspace_files_ignoring, workspace_files,
@@ -252,11 +251,12 @@ pub(crate) fn entry_with_rel(
     };
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
-    let file = match acdd_core::fs::open_confined(parent, Path::new(file_name), &mut opts) {
-        Ok(file) => file,
-        Err(err) if acdd_core::fs::is_symlink_error(&err) => return Ok(None),
-        Err(err) => return Err(err),
-    };
+    let file =
+        match acdd_core::fs::confined_io::open_confined(parent, Path::new(file_name), &mut opts) {
+            Ok(file) => file,
+            Err(err) if acdd_core::fs::confined_io::is_symlink_error(&err) => return Ok(None),
+            Err(err) => return Err(err),
+        };
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Ok(None);
@@ -362,7 +362,7 @@ pub fn scan_with_adapter(root: &Path, adapter: &Adapter) -> std::io::Result<Scan
 }
 
 /// Scans a workspace while reusing metadata from previous file entries.
-pub fn scan_reusing(
+pub(crate) fn scan_reusing(
     root: &Path,
     adapter: &Adapter,
     previous: &[FileEntry],

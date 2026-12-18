@@ -1,6 +1,6 @@
 //! Blocking and bounded-retry OS file locks with symlink confinement (`ADR-0002`).
 
-use crate::fs::ensure_confined_dir_all_abs;
+use crate::fs::confined_dirs::ensure_confined_dir_all_abs;
 use anyhow::{bail, Context, Result};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -148,11 +148,11 @@ pub fn try_acquire_exclusive(path: &Path) -> Result<Option<FileLockGuard>> {
 /// Attempts a non-creating, non-blocking read-only shared lock on an existing regular file at `path`.
 pub fn try_acquire_existing_shared(path: &Path) -> Result<Option<FileLockGuard>> {
     let (absolute, parent) = resolve_confined_lock_target(path)?;
-    crate::fs::check_ancestors_no_symlinks_abs(&absolute)?;
+    crate::fs::confined_dirs::check_ancestors_no_symlinks_abs(&absolute)?;
     let name = absolute
         .file_name()
         .context("file lock path requires a file name")?;
-    let file = crate::fs::open_confined_regular_readonly(&parent, Path::new(name))?;
+    let file = crate::fs::confined_io::open_confined_regular_readonly(&parent, Path::new(name))?;
     match file.try_lock_shared() {
         Ok(()) => Ok(Some(FileLockGuard { file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),

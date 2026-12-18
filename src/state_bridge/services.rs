@@ -4,9 +4,7 @@
 use super::{
     code_domain::CodeDomainProvider,
     common::{
-        build_composite_providers, execute_state_query as run_state_query,
-        open_strict_readonly_code_snapshot, resolve_gate_proof as lookup_gate_proof,
-        state_engine_config,
+        build_composite_providers, execute_state_query as run_state_query, state_engine_config,
     },
     docs_domain::DocsDomainProvider,
     spec_domain::SpecDomainProvider,
@@ -22,7 +20,7 @@ use acdd_index::pipeline as writer;
 use acdd_state::types::NodeStatus;
 use acdd_state::usecases::{
     ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
-    StateQuery, StateQueryOutput,
+    StateQuery, StateQueryEngine, StateQueryOutput,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,14 +121,14 @@ pub(super) fn resolve_worktree_active_run_node(
     else {
         return Ok(None);
     };
-    let wt_canon = acdd_core::fs::canonicalize_macos_var(worktree);
+    let wt_canon = acdd_core::fs::path_identity::canonicalize_macos_var(worktree);
     let wt_canon_str = wt_canon.to_string_lossy();
     let wt_raw_str = worktree.to_string_lossy();
     let matches_wt = |candidate: Option<&str>| {
         candidate.is_some_and(|w| {
             w == wt_canon_str.as_ref()
                 || w == wt_raw_str.as_ref()
-                || acdd_core::fs::canonicalize_macos_var(Path::new(w)) == wt_canon
+                || acdd_core::fs::path_identity::canonicalize_macos_var(Path::new(w)) == wt_canon
         })
     };
     let active_node = graph
@@ -387,7 +385,7 @@ impl WorkspaceServices {
                 &self.workspace_root,
                 req.worktree.as_ref().unwrap_or(&self.target_root),
             ] {
-                acdd_core::fs::check_git_entry_no_symlinks(root)
+                acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(root)
                     .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
             }
         }
@@ -416,15 +414,15 @@ impl WorkspaceServices {
         run: Option<&str>,
         node: &str,
     ) -> Result<acdd_state::workflow::ProofDef, AcddError> {
-        lookup_gate_proof(
+        let engine_cfg = state_engine_config(
             &self.workspace_root,
             &self.target_root,
             self.state_db.as_deref(),
             self.code_db.as_deref(),
             &self.adapter,
-            run,
-            node,
-        )
+        )?;
+        StateQueryEngine::open_read_only(engine_cfg, Arc::new(CompositeDomainProvider::default()))?
+            .resolve_gate_proof(run, node)
     }
 
     /// Open a generation-locked [`LockedCodeMapSession`], rebuilding the index if missing or stale.
@@ -482,7 +480,7 @@ impl WorkspaceServices {
 
     /// Open a strictly non-mutating, non-blocking read-only snapshot with primary-worktree fallback.
     pub fn open_strict_readonly_codemap(&self) -> Option<LockedCodeMapSession> {
-        open_strict_readonly_code_snapshot(
+        super::worktree_db::open_strict_readonly_code_snapshot(
             &self.workspace_root,
             &self.target_root,
             self.code_db.as_deref(),

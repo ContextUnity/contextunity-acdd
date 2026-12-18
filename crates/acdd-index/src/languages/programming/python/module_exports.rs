@@ -330,7 +330,10 @@ impl<'tree> ModuleExportCollector<'tree> {
         &self,
         source: &str,
         bindings: &ScopeBindings,
-    ) -> (Vec<crate::semantic::types::model::ExportBinding>, Vec<LazyExport>) {
+    ) -> (
+        Vec<crate::semantic::types::model::ExportBinding>,
+        Vec<LazyExport>,
+    ) {
         (
             self.collect(source, bindings),
             lazy_exports::extract(

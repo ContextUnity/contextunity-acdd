@@ -1,8 +1,8 @@
 //! TypeScript and JavaScript mutation vocabulary: member and element writes plus mutating calls,
 //! and the places and binding sites they resolve through.
 
+use crate::ast::mutation::MutationShape;
 use crate::ast::places::{Binder, PlaceVocab, Reach, Role};
-use crate::ast::relations::MutationShape;
 
 const CALLABLES: &[&str] = &[
     "function_declaration",

@@ -95,7 +95,7 @@ struct DeadTailsResponseDto<'a> {
 }
 
 /// Identifies dead tails, phantom-tested production callables, and unresolved internal calls.
-pub fn dead_tails_paged(
+pub(crate) fn dead_tails_paged(
     conn: &Connection,
     target: Option<&str>,
     path: Option<&str>,

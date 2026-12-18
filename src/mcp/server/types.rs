@@ -1,8 +1,8 @@
 //! Core MCP server handle, connection slot state, adapter loading, and worktree path rebasing.
 
-use acdd_core::{errors::AcddError, fs::canonicalize_macos_var};
+use acdd_core::{errors::AcddError, fs::path_identity::canonicalize_macos_var};
 use acdd_index::{
-    db::{cache, cache::Identity},
+    db::{cache::Identity, reader::idle},
     scanner,
 };
 use anyhow::Result;
@@ -62,7 +62,7 @@ impl Drop for AdmissionGuard {
     }
 }
 
-pub(super) fn reader_evictor(slot: &Arc<Mutex<ConnectionSlot>>) -> Arc<cache::IdleReader> {
+pub(super) fn reader_evictor(slot: &Arc<Mutex<ConnectionSlot>>) -> Arc<idle::IdleReader> {
     let slot = Arc::downgrade(slot);
     Arc::new(move |db| {
         let Some(slot) = slot.upgrade() else {
@@ -72,7 +72,7 @@ pub(super) fn reader_evictor(slot: &Arc<Mutex<ConnectionSlot>>) -> Arc<cache::Id
             Ok(mut slot) => {
                 if slot
                     .as_ref()
-                    .is_some_and(|cached| cache::registry_path(&cached.database_path) == db)
+                    .is_some_and(|cached| idle::registry_path(&cached.database_path) == db)
                 {
                     *slot = None;
                 }
@@ -101,7 +101,8 @@ pub(super) fn rebase_path(
         return to_root.join(relative);
     }
     if path.is_absolute() {
-        if let Some(canon_path) = acdd_core::fs::canonicalize_with_missing_tail(path) {
+        if let Some(canon_path) = acdd_core::fs::path_identity::canonicalize_with_missing_tail(path)
+        {
             if let Ok(relative) = canon_path.strip_prefix(from_root) {
                 return to_root.join(relative);
             }
@@ -153,7 +154,7 @@ pub struct Server {
     pub db: PathBuf,
     /// Shared lazily-admitted SQLite reader connection slot for warm queries.
     pub(crate) connection: Arc<Mutex<ConnectionSlot>>,
-    pub(super) reader_evictor: Arc<cache::IdleReader>,
+    pub(super) reader_evictor: Arc<idle::IdleReader>,
     pub(super) request_adapter: Option<RequestAdapter>,
     pub(super) request_workspace_root: Option<PathBuf>,
     pub(super) extraction_cache_dir: Option<PathBuf>,
@@ -430,7 +431,7 @@ impl Server {
     /// Returns this server slot's active registry entry count.
     #[cfg(any(test, feature = "test-support"))]
     pub fn reader_registration_count(&self) -> Result<usize> {
-        cache::idle_reader_registration_count(&self.reader_evictor)
+        idle::idle_reader_registration_count(&self.reader_evictor)
     }
 
     /// Binds a new MCP [`Server`] handle to `root` and its code-map database path `db`.

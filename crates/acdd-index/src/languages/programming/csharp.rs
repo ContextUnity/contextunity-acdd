@@ -1,9 +1,9 @@
+use crate::ast::syntax::{field, text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support::{self as syntax};
 use crate::languages::types::{
     CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
 };
-use crate::ast::syntax::{field, text, ScopeBindings};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct CSharp;
@@ -141,8 +141,7 @@ impl LanguageProfile for CSharp {
                 .named_children(&mut c)
                 .find(|n| Some(*n) != ctx.node.child_by_field_name("name"))
             {
-                syntax::import(
-                    ctx,
+                ctx.import_module(
                     facts,
                     text(target, ctx.source),
                     Some(
@@ -156,15 +155,12 @@ impl LanguageProfile for CSharp {
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         match ctx.node.kind() {
-            "implicit_object_creation_expression" => {
-                syntax::call_reference(ctx, facts, "new", false)
-            }
+            "implicit_object_creation_expression" => ctx.call_reference(facts, "new", false),
             "constructor_initializer" => {
                 let target = ctx.node.child(1).unwrap_or(ctx.node);
-                syntax::call_reference(ctx, facts, text(target, ctx.source).trim(), false);
+                ctx.call_reference(facts, text(target, ctx.source).trim(), false);
             }
-            _ => syntax::creation_and_invocation_calls(
-                ctx,
+            _ => ctx.creation_and_invocation_calls(
                 facts,
                 ("object_creation_expression", "invocation_expression"),
             ),
@@ -172,7 +168,7 @@ impl LanguageProfile for CSharp {
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(bases) = syntax::child(ctx.node, &["base_list"]) {
-            syntax::types(ctx, facts, bases, "bases", &[]);
+            ctx.type_references(facts, bases, "bases", &[]);
         }
     }
 }

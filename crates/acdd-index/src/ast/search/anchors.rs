@@ -1,6 +1,4 @@
-use crate::ast::syntax::{
-    is_language_keyword, is_literal_container_kind, supports_unicode_identifier_escapes, text,
-};
+use crate::ast::syntax::text;
 use crate::languages::{AstSearchCapabilities, LanguageProfile};
 use tree_sitter::Node as Syntax;
 
@@ -118,4 +116,180 @@ pub(super) fn extract_required_anchors(
     );
     anchors.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
     anchors
+}
+
+/// Whether identifiers of the language may be spelled with `\u` escapes.
+fn supports_unicode_identifier_escapes(language_id: &str) -> bool {
+    matches!(
+        language_id,
+        "javascript"
+            | "typescript"
+            | "tsx"
+            | "vue"
+            | "java"
+            | "kotlin"
+            | "csharp"
+            | "rust"
+            | "python"
+            | "go"
+            | "c"
+            | "cpp"
+            | "php"
+    )
+}
+
+/// Whether a syntax node kind holds literal text (strings, characters, regexes, templates).
+fn is_literal_container_kind(kind: &str) -> bool {
+    kind.contains("string")
+        || kind.contains("char")
+        || kind.contains("regex")
+        || kind.contains("template")
+        || kind.contains("heredoc")
+}
+
+/// Whether `token` is a reserved word of the language.
+fn is_language_keyword(language_id: &str, token: &str) -> bool {
+    let common = matches!(
+        token,
+        "if" | "else"
+            | "for"
+            | "while"
+            | "loop"
+            | "break"
+            | "continue"
+            | "return"
+            | "import"
+            | "from"
+            | "export"
+            | "default"
+            | "class"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "interface"
+            | "type"
+            | "const"
+            | "let"
+            | "var"
+            | "async"
+            | "await"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "new"
+            | "in"
+            | "as"
+            | "is"
+            | "of"
+            | "true"
+            | "false"
+            | "null"
+            | "self"
+            | "this"
+            | "super"
+            | "static"
+            | "public"
+            | "private"
+            | "protected"
+            | "void"
+            | "switch"
+            | "case"
+    );
+    if common {
+        return true;
+    }
+    match language_id {
+        "rust" => matches!(
+            token,
+            "fn" | "pub"
+                | "mut"
+                | "mod"
+                | "use"
+                | "crate"
+                | "match"
+                | "where"
+                | "ref"
+                | "move"
+                | "dyn"
+                | "unsafe"
+                | "extern"
+                | "Self"
+                | "macro_rules"
+        ),
+        "python" => matches!(
+            token,
+            "def"
+                | "lambda"
+                | "pass"
+                | "yield"
+                | "raise"
+                | "with"
+                | "None"
+                | "True"
+                | "False"
+                | "and"
+                | "or"
+                | "not"
+                | "elif"
+                | "except"
+                | "global"
+                | "nonlocal"
+                | "assert"
+                | "del"
+        ),
+        "typescript" | "javascript" | "vue" => matches!(
+            token,
+            "function"
+                | "undefined"
+                | "typeof"
+                | "instanceof"
+                | "delete"
+                | "yield"
+                | "declare"
+                | "namespace"
+                | "readonly"
+                | "implements"
+                | "extends"
+                | "abstract"
+                | "keyof"
+                | "infer"
+        ),
+        "go" => matches!(
+            token,
+            "func"
+                | "package"
+                | "defer"
+                | "go"
+                | "chan"
+                | "select"
+                | "range"
+                | "map"
+                | "fallthrough"
+                | "nil"
+        ),
+        "java" | "kotlin" | "csharp" => matches!(
+            token,
+            "extends"
+                | "implements"
+                | "package"
+                | "final"
+                | "abstract"
+                | "synchronized"
+                | "volatile"
+                | "transient"
+                | "native"
+                | "fun"
+                | "val"
+                | "object"
+                | "when"
+                | "internal"
+                | "override"
+                | "sealed"
+                | "using"
+                | "namespace"
+        ),
+        _ => false,
+    }
 }

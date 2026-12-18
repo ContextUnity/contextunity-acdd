@@ -3,8 +3,10 @@ settings:
     enabled: true
   syntax.fact_budget_exceeded:
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+    severity: error
   syntax.intra_crate_type_homonym:
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+    severity: error
     examples:
       fail:
         - name: same_type_name_in_two_files
@@ -36,12 +38,38 @@ settings:
   syntax.file_prod_lines_exceeded:
     enabled: true
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+    severity: error
     max_file_prod_lines: 1000
-    max_file_prod_lines_error: 1200
+    max_file_prod_lines_error: 1000
   syntax.cognitive_complexity_exceeded:
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+    severity: error
     max_cognitive_complexity_ceiling: 20
 
+  syntax.test_file_lines_exceeded:
+    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+    severity: error
+    max_test_file_lines: 1500
+  syntax.test_function_lines_exceeded:
+    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+    severity: error
+    max_test_function_lines: 500
+  syntax.weakened_assertion:
+    severity: error
+  duplicates.exact:
+    severity: error
+  duplicates.block:
+    severity: error
+  duplicates.similar:
+    severity: error
+  duplicates.reuse_hint:
+    severity: error
+  dead_tails.unreachable:
+    severity: error
+  dead_tails.phantom_tested:
+    severity: error
+  cycles.scc:
+    severity: error
 zones:
   core:
     - "crates/acdd-core/src/**"

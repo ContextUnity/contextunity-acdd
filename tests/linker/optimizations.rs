@@ -361,7 +361,7 @@ fn documentary_links_require_unique_candidates_and_keep_exact_precedence() {
 
 #[test]
 fn package_scope_preparation_is_per_file_not_per_member_reference() {
-    use acdd_core::fs::ScopedTempDir;
+    use acdd_core::fs::temp::ScopedTempDir;
     use acdd_index::languages::dependency_registry::DependencyRegistry;
     use acdd_index::linker::link_with_registry;
 

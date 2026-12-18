@@ -1,5 +1,6 @@
 use super::super::commitments::{read_metadata_optional, MetadataKey};
 use super::super::paging;
+use super::projection;
 use super::selectors::path_bounds;
 use super::sql::rows;
 use super::types::DocSearchOptions;
@@ -11,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Fetches document contents by their document identifiers.
-pub fn document_contents_by_ids(
+pub(crate) fn document_contents_by_ids(
     conn: &Connection,
     doc_ids: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>> {
@@ -168,7 +169,7 @@ fn search_docs_inner(
     if terms.is_empty() {
         let sql = format!(
             "SELECT {} FROM doc_sections d WHERE 0",
-            paging::docs("d", options.detail)
+            projection::docs("d", options.detail)
         );
         return Ok(json!({"sections":paging::query(conn, &sql, &[], options)?}));
     }
@@ -207,7 +208,7 @@ fn search_docs_inner(
     };
     let sql = format!(
         "{cte}SELECT {},bm25(doc_search,3.0,1.0,1.0) rank{excerpt} FROM doc_search JOIN doc_sections d ON d.rowid=doc_search.rowid WHERE doc_search MATCH ?1 AND (?2='' OR d.doc_type=?2) AND (?3='' OR d.path=?3 OR (d.path>=?4 AND d.path<?5)){archive_filter} ORDER BY {order}",
-        paging::docs("d", options.detail)
+        projection::docs("d", options.detail)
     );
     let mut params: Vec<&dyn ToSql> = vec![&query, &kind, &component, &prefix, &end];
     if terms.len() > 1 {
@@ -485,7 +486,7 @@ pub fn get_doc_paged(
         conn,
         &format!(
             "SELECT {},n.line,n.end_line{status_projection} FROM doc_sections d LEFT JOIN nodes n ON n.id=d.doc_id WHERE (d.doc_id=?1 OR d.path=?1) AND (?2='' OR d.section_title=?2) ORDER BY d.path,d.rowid",
-            paging::docs("d", options.detail)
+            projection::docs("d", options.detail)
         ),
         &[&path, &section],
         options,

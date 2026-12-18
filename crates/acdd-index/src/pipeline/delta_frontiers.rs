@@ -8,7 +8,6 @@ use crate::db::{
     cache,
     writer::{
         cache::{self as extraction_cache, ExtractionCache},
-        delta_queries,
         pipeline_session::{PipelineDbSession, TempFrontierTables},
     },
 };
@@ -37,7 +36,7 @@ pub(super) struct DeltaAdmission {
     pub(super) modified: BTreeSet<String>,
     pub(super) scan_ms: f64,
     pub(super) generation_lock: acdd_core::platform::lock::FileLockGuard,
-    pub(super) idle_readers_guard: cache::IdleReadersGuard,
+    pub(super) idle_readers_guard: crate::db::reader::idle::IdleReadersGuard,
     pub(super) admitted: PipelineDbSession,
     pub(super) admitted_identity: cache::Identity,
     pub(super) expected: String,
@@ -202,7 +201,7 @@ fn extract_modified_and_detect_resolution_changes(
     let extraction_cache = Arc::new(ExtractionCache::new(match cache_dir {
         Some(dir) => Some(dir.to_owned()),
         None => extraction_cache::default_cache_root()
-            .map(|path| acdd_core::fs::resolve_workspace_path(root, &path)),
+            .map(|path| acdd_core::fs::workspace_paths::resolve_workspace_path(root, &path)),
     }));
     let effective_ruleset_hash =
         extraction_cache::effective_ruleset_hash(&adapter.digest, dependencies.digest());
@@ -325,7 +324,7 @@ fn collect_current_resolution_names(
     let mut stable_module = false;
     if let Some(f) = facts.get(path) {
         names.extend(linker::configured_result_names(f, dependencies));
-        let previous_module = delta_queries::load_previous_module_identity(admitted, path)?;
+        let previous_module = admitted.load_previous_module_identity(path)?;
         stable_module = previous_module
             .as_ref()
             .is_some_and(|(id, qualname, language)| {
@@ -378,14 +377,9 @@ fn collect_changed_resolution_names(
     if !callable_providers.is_empty() {
         // Configuration-only changes seed old exports before unchanged consumer
         // selection. These indexed names grant no callable resolution authority.
-        names.extend(delta_queries::load_module_exports_names(
-            admitted,
-            &callable_providers,
-        )?);
+        names.extend(admitted.load_module_exports_names(&callable_providers)?);
     }
-    for (owner, name, qual, kind) in
-        delta_queries::load_changed_resolution_symbols(admitted, changed_resolution)?
-    {
+    for (owner, name, qual, kind) in admitted.load_changed_resolution_symbols(changed_resolution)? {
         let mod_name = module_name(&owner);
         let (_, local_path) = config::workspace_path(&owner);
         let local_module = module_name(local_path);
@@ -412,8 +406,7 @@ fn collect_changed_resolution_names(
         }
     }
     if !missing_old_resolution.is_empty() {
-        let raw_blobs =
-            delta_queries::load_frontier_local_facts_only_blobs(admitted, &missing_old_resolution)?;
+        let raw_blobs = admitted.load_frontier_local_facts_only_blobs(&missing_old_resolution)?;
         let decoded: Vec<TypedFacts> = raw_blobs
             .into_par_iter()
             .map(|blob| decode_facts(&blob))
@@ -441,7 +434,7 @@ fn seed_initial_affected_owners(
     let modified = &admission.modified;
     let mut affected = modified.clone();
     if !changed_resolution.is_empty() {
-        affected.extend(delta_queries::load_dependency_owners_for_changed_resolution(admitted)?);
+        affected.extend(admitted.load_dependency_owners_for_changed_resolution()?);
     }
     #[cfg(feature = "lang-html")]
     {
@@ -463,7 +456,7 @@ fn seed_initial_affected_owners(
         if !html_targets.is_empty() {
             let family = languages::LanguageFamily("python");
             for (owner, symbol, hash) in
-                delta_queries::load_html_render_owners(admitted, html_targets.keys().copied())?
+                admitted.load_html_render_owners(html_targets.keys().copied())?
             {
                 let Some(target) = languages::markup::html::local_template_target(
                     &owner,
@@ -486,9 +479,7 @@ fn seed_initial_affected_owners(
         }
     }
     if !names.is_empty() {
-        affected.extend(delta_queries::load_shared_owners_for_names(
-            admitted, names,
-        )?);
+        affected.extend(admitted.load_shared_owners_for_names(names)?);
     }
     let changed_rust_paths: BTreeSet<_> = changed_resolution
         .iter()
@@ -541,7 +532,7 @@ fn expand_import_frontier(
     let mut visited_imports = import_frontier.clone();
     let mut expanded_imports = import_frontier.clone();
     while !import_frontier.is_empty() {
-        let importers = delta_queries::load_importing_owners(admitted, &import_frontier)?;
+        let importers = admitted.load_importing_owners(&import_frontier)?;
         let mut next = BTreeSet::new();
         for (owner, upstream) in importers {
             let supported = inventory
@@ -655,7 +646,7 @@ fn seed_html_targets_from_modified_python(
     if modified_python.is_empty() {
         return Ok(());
     }
-    for target in delta_queries::load_rendered_targets(&admission.admitted, &modified_python)? {
+    for target in admission.admitted.load_rendered_targets(&modified_python)? {
         if inventory
             .get(target.as_str())
             .is_some_and(|file| file.language == "html")
@@ -718,7 +709,7 @@ fn expand_html_include_targets(
         if frontier.is_empty() {
             break;
         }
-        let rows = delta_queries::load_html_include_targets(admitted, &frontier)?;
+        let rows = admitted.load_html_include_targets(&frontier)?;
         let mut next = BTreeSet::new();
         let mut record_target = |owner: &str, target: String| {
             if inventory
@@ -762,7 +753,7 @@ fn expand_html_include_dependents(
         for path in &frontier {
             targets.entry(stable_hash64(path)).or_default().push(path);
         }
-        let rows = delta_queries::load_html_include_dependents(admitted, targets.keys().copied())?;
+        let rows = admitted.load_html_include_dependents(targets.keys().copied())?;
         let mut next = BTreeSet::new();
         for (hash, owner) in rows {
             let Some(owner_file) = inventory.get(owner.as_str()) else {
@@ -797,7 +788,7 @@ fn expand_changed_loader_root_templates(
     affected: &mut BTreeSet<String>,
 ) -> Result<()> {
     let modified = &admission.modified;
-    let old_loader_roots = delta_queries::load_modified_template_loader_roots(&admission.admitted)?;
+    let old_loader_roots = admission.admitted.load_modified_template_loader_roots()?;
     let new_loader_roots = facts
         .iter()
         .filter(|(provider, _)| {
@@ -861,8 +852,9 @@ fn add_affected_template_loader_owners(
     if roots.is_empty() {
         return Ok(());
     }
-    let providers =
-        delta_queries::load_template_loader_providers_by_roots(&admission.admitted, &roots)?;
+    let providers = admission
+        .admitted
+        .load_template_loader_providers_by_roots(&roots)?;
     load_owners.extend(providers.into_iter().filter(|provider| {
         inventory.contains_key(provider.as_str()) && !admission.modified.contains(provider)
     }));

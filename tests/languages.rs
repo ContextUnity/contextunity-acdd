@@ -100,7 +100,7 @@ fn django_call_to_file_semantic_pack_replacement_contract() {
     use acdd_index::languages::dependency_registry::DependencyRegistry;
 
     let temporary =
-        acdd_core::fs::ScopedTempDir::create("acdd-framework-packs-call-to-file").unwrap();
+        acdd_core::fs::temp::ScopedTempDir::create("acdd-framework-packs-call-to-file").unwrap();
     let semantic_root = temporary.path().join("semantic-replacement");
     std::fs::create_dir_all(semantic_root.join(".acdd/frameworks")).unwrap();
     std::fs::write(

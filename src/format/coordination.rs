@@ -1,7 +1,7 @@
-use super::core::{
-    append_fenced_block, escape_label, escape_text, inline_code, is_freshness_envelope, page_items,
-    render_field, render_markdown, render_markdown_fields, text_field, u64_field,
-};
+use super::core::is_freshness_envelope;
+use super::core::{render_field, render_markdown, render_markdown_fields};
+use super::fields::{page_items, text_field, u64_field};
+use super::text::{append_fenced_block, escape_label, escape_text, inline_code};
 use acdd_core::ports::DomainToolOutput;
 use serde_json::Value;
 

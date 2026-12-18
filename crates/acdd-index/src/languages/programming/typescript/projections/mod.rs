@@ -12,7 +12,10 @@ use crate::languages::manifests::semantic::{
 };
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
-use crate::semantic::types::{model::{ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, StaticString}};
+use crate::semantic::types::{
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, StaticString},
+};
 use crate::typed_facts::FlowStore;
 use std::collections::HashMap;
 
@@ -165,7 +168,9 @@ fn factory_members<'tree>(
     }) {
         return None;
     }
-    let ValueExpr::Object { members, .. } = value_flow::expressions::object_value(returned, source, None) else {
+    let ValueExpr::Object { members, .. } =
+        value_flow::expressions::object_value(returned, source, None)
+    else {
         return None;
     };
     let ValueExpr::Object {

@@ -8,7 +8,7 @@ use crate::workflow::{
 use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::estimate_json_bytes;
+use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::{pack_knapsack_indices, KnapsackItem};
 use acdd_spec::spec::TaskSpec;
 use acdd_spec::{SpecDocument, Subtask};
@@ -19,7 +19,7 @@ pub const MAX_BLACKBOARD_ITEMS: usize = 8;
 /// Maximum character length per blackboard payload in Tier 5 (`ADR-0006`).
 pub const MAX_BLACKBOARD_CHARS: usize = 600;
 /// Minimum byte budget floor offered to each Tier 6 context lens when remaining response space permits.
-pub const MIN_LENS_BUDGET_BYTES: usize = 4_096;
+pub(crate) const MIN_LENS_BUDGET_BYTES: usize = 4_096;
 /// Maximum byte slice of Tier 1 remaining budget allocated to live subtask checklist rows.
 const SUBTASK_PROJECTION_BUDGET_CAP_BYTES: usize = 2_048;
 /// Maximum live subtask rows projected into `contract.subtasks`.

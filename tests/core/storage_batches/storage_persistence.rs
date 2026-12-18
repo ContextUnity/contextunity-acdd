@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 #[test]
 fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() -> anyhow::Result<()>
 {
-    use acdd_core::format::stable_hash64;
+    use acdd_core::format::hash::stable_hash64;
 
     let item_count = 251;
     let workspace = Workspace::new();

@@ -1,5 +1,6 @@
 use crate::ast::syntax::{field, text};
 use crate::languages::context::LanguageContext;
+use crate::languages::manifests::semantic::indexed_rules;
 use crate::languages::manifests::syntax::{SyntaxOperation, SyntaxRule};
 use crate::semantic::types::{framework_facts::TemplateContextFact, primitives::SourcePosition};
 use std::collections::{HashMap, HashSet};
@@ -19,9 +20,7 @@ use reverse_route::{extract_reverse_route, reverse_call_candidate};
 pub(super) fn prepare_file(root: Node<'_>, source: &str, language_context: &Arc<LanguageContext>) {
     let rules = &language_context.syntax_rules;
     let imports = module_imports(root, source);
-    let candidates = |indices: &[usize]| {
-        crate::languages::manifests::semantic::imported_rule_candidates(rules, indices, &imports)
-    };
+    let candidates = |indices: &[usize]| imported_rule_candidates(rules, indices, &imports);
     let compiled = language_context.prepared_projections("python");
     let (render_candidates, loader_candidates, named_route_candidates) = compiled
         .map(|prepared| {
@@ -165,6 +164,34 @@ pub(super) fn for_each_decorated_registration_rule(mut visit: impl FnMut(&Syntax
 
 pub(super) fn clear_file_context() {
     PREPARED_SYNTAX_CONTEXT.with(|context| *context.borrow_mut() = None);
+}
+
+fn imported_rule_candidates(
+    rules: &[SyntaxRule],
+    indices: &[usize],
+    imports: &HashMap<(&str, &str), Vec<(&str, usize)>>,
+) -> HashMap<String, Vec<usize>> {
+    let mut candidates = HashMap::<String, Vec<usize>>::new();
+    for (index, rule) in indexed_rules(rules, indices.iter().copied()) {
+        let (module, export) = match &rule.operation {
+            SyntaxOperation::RenderContext { module, export, .. }
+            | SyntaxOperation::NamedRouteCall { module, export, .. } => (module, export),
+            SyntaxOperation::TemplateLoader {
+                module,
+                environment,
+                ..
+            } => (module, environment),
+            _ => continue,
+        };
+        for &(alias, _) in imports
+            .get(&(module.as_str(), export.as_str()))
+            .into_iter()
+            .flatten()
+        {
+            candidates.entry(alias.to_owned()).or_default().push(index);
+        }
+    }
+    candidates
 }
 
 fn module_imports<'a>(

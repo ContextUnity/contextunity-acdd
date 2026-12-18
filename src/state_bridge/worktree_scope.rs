@@ -1,6 +1,6 @@
 //! Worktree file enumeration and index-generation helpers shared by the `code` and `lint` providers.
 
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::response::{Detail, QueryOptions};
 use acdd_index::db::CodeMapReader;

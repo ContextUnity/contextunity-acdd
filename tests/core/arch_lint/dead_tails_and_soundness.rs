@@ -1157,3 +1157,48 @@ doc_type: architecture
         );
     }
 }
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn arch_over_wide_visibility_flags_only_in_package_consumed_items_matrix() {
+    let ws = Workspace::new();
+    ws.write(
+        "Cargo.toml",
+        "[package]\nname = \"wide-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nname = \"wide_app\"\npath = \"src/lib.rs\"\n",
+    );
+    ws.write("src/lib.rs", "pub mod a;\npub mod b;\n");
+    ws.write(
+        "src/a.rs",
+        "pub fn in_pkg_only() -> u32 {\n    1\n}\npub fn used_by_integration_test() -> u32 {\n    2\n}\npub fn no_consumer() -> u32 {\n    3\n}\npub fn used_by_bin() -> u32 {\n    4\n}\npub struct SigDto;\npub fn sig_api() -> SigDto {\n    SigDto\n}\n",
+    );
+    ws.write(
+        "src/b.rs",
+        "pub fn run() -> u32 {\n    crate::a::in_pkg_only() + crate::a::used_by_integration_test()\n}\n",
+    );
+    ws.write(
+        "src/main.rs",
+        "fn main() {\n    let _ = wide_app::a::used_by_bin();\n}\n",
+    );
+    ws.write(
+        "tests/it.rs",
+        "use wide_app::a::{sig_api, used_by_integration_test};\nuse wide_app::b::run;\n#[test]\nfn uses_public_api() {\n    let _ = (run(), used_by_integration_test(), sig_api());\n}\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+        .categories(&[LintCategory::Arch])
+        .rule_ids(&["arch.design_depth.over_wide_visibility".to_owned()])
+        .run()
+        .unwrap();
+    let flagged: Vec<&str> = res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["symbol"].as_str()?.rsplit('.').next())
+        .collect();
+    assert_eq!(
+        flagged,
+        ["in_pkg_only"],
+        "only the item consumed solely inside its package is over-wide; zero-consumer items stay with unused_public_api, items used by integration tests, the bin target, or reachable from their signatures stay public: {res:?}"
+    );
+}

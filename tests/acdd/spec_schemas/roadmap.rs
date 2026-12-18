@@ -1,7 +1,7 @@
 //! `acdd.yaml` `roadmap:` display config, ANSI color, and schema filter seam tests (AC-08).
 
 use acdd_core::config::load_adapter;
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_spec::overlay::NoopRuntimeOverlay;
 use acdd_spec::roadmap::{build_roadmap, RoadmapConfig};
 use acdd_spec::types::RoadmapReq;

@@ -1,11 +1,9 @@
 use super::receivers;
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::LanguageProfile;
+use crate::linker::indexing::{has_indexed_name, has_indexed_symbol, has_indexed_symbol_id};
 use crate::linker::resolution::input::ResolutionInput;
 use crate::linker::semantic_context::LanguageMemberLookup;
-use crate::linker::typescript::resolution::{
-    has_indexed_name, has_indexed_symbol, has_indexed_symbol_id,
-};
 use crate::models::{Node, ReceiverHint, Reference};
 use hashbrown::{HashMap, HashSet};
 

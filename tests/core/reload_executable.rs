@@ -10,7 +10,7 @@ fn executable_matches_resolves_symlink_aliases() {
     let executable_matches = |proc_path: &Path, executable: &Path, canonical: &Path| {
         darwin_executable_matches(Some(proc_path), proc_path, executable, canonical, None)
     };
-    let temp = acdd_core::fs::ScopedTempDir::create("acdd_reload_exe").unwrap();
+    let temp = acdd_core::fs::temp::ScopedTempDir::create("acdd_reload_exe").unwrap();
     let base = temp.path().canonicalize().unwrap();
     let real_dir = base.join("private_var/bin");
     let alias_dir = base.join("var_bin");
@@ -20,7 +20,7 @@ fn executable_matches_resolves_symlink_aliases() {
     symlink(&real_dir, &alias_dir).unwrap();
 
     let alias_bin = alias_dir.join("acdd");
-    let canonical = acdd_core::fs::resolve_path_with_existing_prefix(&alias_bin);
+    let canonical = acdd_core::fs::path_identity::resolve_path_with_existing_prefix(&alias_bin);
     assert!(executable_matches(&real_bin, &alias_bin, &canonical));
     assert!(!executable_matches(
         &base.join("other/acdd"),

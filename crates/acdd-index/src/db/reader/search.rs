@@ -209,10 +209,10 @@ pub fn overview_for_path(
     let languages = paging::query(conn, "SELECT language,count(*) files FROM files WHERE path=?1 OR (path>=?2 AND path<?3) GROUP BY language ORDER BY files DESC,language", &[&norm, &start, &end], options)?;
     let files = paging::query(conn, "SELECT f.path,f.language,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=f.path) symbols FROM files f WHERE f.path=?1 OR (f.path>=?2 AND f.path<?3) ORDER BY f.path", &[&norm, &start, &end], options)?;
     #[cfg(feature = "lint")]
-    let validated = super::inspect::load_governance(conn, lint)?;
+    let validated = super::governance::load_governance(conn, lint)?;
     #[cfg(not(feature = "lint"))]
     let _ = lint;
-    let (lint_zones, active_rules) = super::inspect::zones_and_rules_for_scope(
+    let (lint_zones, active_rules) = super::governance::zones_and_rules_for_scope(
         conn,
         #[cfg(feature = "lint")]
         &validated,

@@ -69,9 +69,9 @@ mod binary_identity_guard {
     fn executable_identity_digest_seam_baseline() {
         let exe = std::env::current_exe().expect("current test executable path");
         let bytes = std::fs::read(&exe).expect("read current executable bytes");
-        let digest = acdd_core::format::sha256_bytes(&bytes);
+        let digest = acdd_core::format::hash::sha256_bytes(&bytes);
         assert_eq!(digest.len(), 32);
-        assert_eq!(digest, acdd_core::format::sha256_bytes(&bytes));
+        assert_eq!(digest, acdd_core::format::hash::sha256_bytes(&bytes));
     }
 
     #[cfg(unix)]
@@ -373,7 +373,7 @@ mod binary_identity_guard {
             set_executable(&runner_bin);
 
             let v1_bytes = std::fs::read(&runner_bin).unwrap();
-            let v1_digest: String = acdd_core::format::sha256_bytes(&v1_bytes)
+            let v1_digest: String = acdd_core::format::hash::sha256_bytes(&v1_bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();

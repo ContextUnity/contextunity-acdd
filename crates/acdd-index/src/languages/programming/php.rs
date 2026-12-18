@@ -1,3 +1,4 @@
+use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support;
@@ -6,7 +7,6 @@ use crate::languages::types::{
     module_stem, relative_namespace, CallForm, DeclarationRole, ImportPath, LanguageFamily,
     SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
-use crate::ast::syntax::{text, ScopeBindings};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct Php;
@@ -227,7 +227,7 @@ impl LanguageProfile for Php {
                 let alias = syntax::child(ctx.node, &["namespace_aliasing_clause"])
                     .and_then(|n| syntax::named(n, ctx.source, &["name"]))
                     .or_else(|| target.rsplit('\\').next());
-                syntax::import(ctx, facts, target, alias.map(str::to_owned));
+                ctx.import_module(facts, target, alias.map(str::to_owned));
             }
         }
         if matches!(
@@ -249,15 +249,14 @@ impl LanguageProfile for Php {
                         .then(|| text(child, ctx.source).trim().trim_matches(['"', '\'']))
                 })
                 .unwrap_or_else(|| text(ctx.node, ctx.source));
-            syntax::import(ctx, facts, target, Some("*".to_owned()));
+            ctx.import_module(facts, target, Some("*".to_owned()));
         }
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         match ctx.node.kind() {
             "function_call_expression" => {
                 if let Some(callee) = ctx.node.child_by_field_name("function") {
-                    syntax::call_reference(
-                        ctx,
+                    ctx.call_reference(
                         facts,
                         text(callee, ctx.source),
                         callee.kind() == "variable_name",
@@ -290,13 +289,12 @@ impl LanguageProfile for Php {
                         if proven_this { "this" } else { receiver_text },
                         text(name, ctx.source)
                     );
-                    syntax::call_reference(ctx, facts, &expression, name.kind() == "variable_name");
+                    ctx.call_reference(facts, &expression, name.kind() == "variable_name");
                 }
             }
             "object_creation_expression" => {
                 if let Some(name) = ctx.node.named_child(0) {
-                    syntax::call_reference(
-                        ctx,
+                    ctx.call_reference(
                         facts,
                         text(name, ctx.source),
                         name.kind() == "variable_name",
@@ -308,10 +306,10 @@ impl LanguageProfile for Php {
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(base) = syntax::child(ctx.node, &["base_clause"]) {
-            syntax::types(ctx, facts, base, "inherits", &[]);
+            ctx.type_references(facts, base, "inherits", &[]);
         }
         if let Some(base) = syntax::child(ctx.node, &["class_interface_clause"]) {
-            syntax::types(ctx, facts, base, "implements", &[]);
+            ctx.type_references(facts, base, "implements", &[]);
         }
     }
 }

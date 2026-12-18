@@ -1,12 +1,12 @@
 //! Pure DAG readiness, pre/post-task barriers, `in_place` single-active constraints,
 //! non-overlapping scope checks, and topological wave scheduling.
 
+use crate::machine::contention::claimed_unfinished_mutating_scopes;
 use crate::machine::graph::{
-    container_scope, is_post_task_root_node, is_pre_task_root_node, resolve_gate_def_in_snapshot,
-    shares_parallel_ancestor,
+    container_scope, has_settled_ancestor, is_post_task_root_node, is_pre_task_root_node,
+    resolve_gate_def_in_snapshot, shares_parallel_ancestor,
 };
-use crate::machine::inputs::{to_machine_profile, MachineProfileInput};
-use crate::machine::tree::ancestors;
+use crate::machine::inputs::{decode_machine_profile_from_run, MachineProfileInput};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunGraphSnapshot, ValidatedObservations,
 };
@@ -31,97 +31,6 @@ pub struct ScheduleReport {
     pub ready_tasks: Vec<TaskRef>,
     /// Topological execution waves for remaining unfinished tasks.
     pub waves: Vec<Vec<TaskRef>>,
-}
-
-/// Return `true` if a task has already been claimed (`claim_revision >= 1` on task or any child gate)
-/// and has not yet reached a terminal or cascade-stale state (`Completed`, `Cancelled`, or `Stale`).
-pub(crate) fn is_task_claimed_unfinished(
-    snapshot: &RunGraphSnapshot,
-    task_node: &GateNodeRecord,
-) -> bool {
-    if matches!(
-        task_node.status,
-        NodeStatus::Completed | NodeStatus::Cancelled | NodeStatus::Stale
-    ) {
-        return false;
-    }
-    if task_node.claim_revision >= 1 || task_node.status == NodeStatus::InProgress {
-        return true;
-    }
-    snapshot.nodes.iter().any(|n| {
-        n.parent_id.as_deref() == Some(task_node.node_id.as_str())
-            && (n.claim_revision >= 1 || n.status == NodeStatus::InProgress)
-    })
-}
-
-/// Which other tasks a candidate scope is checked against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScopeContention {
-    /// Claim-time scheduling: already-claimed unfinished tasks, bypassed when both tasks are
-    /// `Worktree`-isolated and resolve to concrete, distinct canonical worktree paths.
-    ClaimedUnfinished,
-    /// `extend_scope` reservation: every non-terminal (not `Completed`/`Cancelled`) task's
-    /// declared `scope ∪ extended_scope`, regardless of worktree isolation.
-    Reserved,
-}
-
-/// Yield shard roots contended by `excluding` under `contention`.
-pub(crate) fn contended_task_nodes<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    profile: Option<&'a MachineProfileInput>,
-    excluding: &'a str,
-    worktree: Option<&'a str>,
-    contention: ScopeContention,
-) -> impl Iterator<Item = &'a GateNodeRecord> + 'a {
-    let mine = super::graph::find_node(snapshot, excluding).ok();
-    let my_task_ref = mine.and_then(|m| m.task_ref.as_ref());
-    snapshot.nodes.iter().filter(move |o| {
-        o.is_shard_root()
-            && o.node_id != excluding
-            && !(my_task_ref.is_some() && o.task_ref.as_ref() == my_task_ref)
-            && match contention {
-                ScopeContention::ClaimedUnfinished => {
-                    is_task_mutating_claimed_unfinished(snapshot, profile, o)
-                        && !mine.is_some_and(|m| {
-                            super::scope::tasks_have_distinct_worktrees(snapshot, m, worktree, o)
-                        })
-                }
-                ScopeContention::Reserved => {
-                    !matches!(o.status, NodeStatus::Completed | NodeStatus::Cancelled)
-                }
-            }
-    })
-}
-
-/// Reject `candidate_scope` if it overlaps another task selected by `contention`.
-pub(crate) fn check_task_scope_overlap(
-    snapshot: &RunGraphSnapshot,
-    profile: Option<&MachineProfileInput>,
-    excluding: &str,
-    candidate_worktree: Option<&str>,
-    candidate_scope: &[String],
-    conflict_prefix: &str,
-    contention: ScopeContention,
-) -> Result<(), AcddError> {
-    let hint = matches!(contention, ScopeContention::Reserved).then_some(
-        "extend only into paths no other open task declares, or escalate the task boundary",
-    );
-    let label = if hint.is_some() {
-        "the reserved scope of non-terminal"
-    } else {
-        "already-claimed unfinished"
-    };
-    for other in contended_task_nodes(snapshot, profile, excluding, candidate_worktree, contention)
-    {
-        if scopes_overlap(candidate_scope, &container_scope(snapshot, other)) {
-            let err = AcddError::new(
-                ErrorCode::TaskScopeConflict,
-                format!("{conflict_prefix} {label} task '{}'", other.node_id),
-            );
-            return Err(hint.map_or(err.clone(), |h| err.with_hint(h)));
-        }
-    }
-    Ok(())
 }
 
 /// Return `true` if any node in the run is currently `InProgress`.
@@ -181,7 +90,7 @@ pub fn task_dependencies_satisfied(
 }
 
 /// Return `true` if all pre-task root gates/containers are `Completed` or `Cancelled`.
-pub fn pre_task_barrier_satisfied(snapshot: &RunGraphSnapshot) -> bool {
+pub(crate) fn pre_task_barrier_satisfied(snapshot: &RunGraphSnapshot) -> bool {
     snapshot
         .nodes
         .iter()
@@ -190,7 +99,7 @@ pub fn pre_task_barrier_satisfied(snapshot: &RunGraphSnapshot) -> bool {
 }
 
 /// Return `true` if every non-cancelled task in the run has `status == Completed`.
-pub fn all_non_cancelled_tasks_completed(snapshot: &RunGraphSnapshot) -> bool {
+pub(crate) fn all_non_cancelled_tasks_completed(snapshot: &RunGraphSnapshot) -> bool {
     snapshot
         .nodes
         .iter()
@@ -220,49 +129,6 @@ pub fn check_post_task_integration_barrier(
         ));
     }
     Ok(())
-}
-
-pub(crate) fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
-    ancestors(snapshot, node).skip(1).any(|parent| {
-        matches!(
-            parent.status,
-            NodeStatus::Cancelled | NodeStatus::Escalated | NodeStatus::Completed
-        )
-    })
-}
-
-/// Return the first active non-container node blocking `node` under `in_place` single-active
-/// constraints (i.e. `InProgress` and not sharing a `mode: parallel` / `swarm` ancestor).
-pub(crate) fn find_in_place_blocking_node<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    profile: Option<&MachineProfileInput>,
-    node: &GateNodeRecord,
-) -> Option<&'a GateNodeRecord> {
-    if snapshot.run.isolation != IsolationMode::InPlace && node.isolation != IsolationMode::InPlace
-    {
-        return None;
-    }
-    snapshot.nodes.iter().find(|n| {
-        n.node_id != node.node_id
-            && Some(n.node_id.as_str()) != node.parent_id.as_deref()
-            && n.kind != NodeKind::Container
-            && n.status == NodeStatus::InProgress
-            && !profile.is_some_and(|p| {
-                crate::machine::submit::shares_parallel_ancestor(snapshot, p, node, n)
-            })
-    })
-}
-
-/// Decode [`MachineProfileInput`] once from `run.profile_json` for scheduling/overlay queries.
-pub(crate) fn decode_machine_profile_from_run(
-    run: &crate::types::RunRecord,
-) -> Option<MachineProfileInput> {
-    if run.profile_json.is_empty() {
-        return None;
-    }
-    let workflow =
-        serde_json::from_str::<crate::workflow::ResolvedWorkflow>(&run.profile_json).ok()?;
-    to_machine_profile(&workflow, None).ok()
 }
 
 /// Compute ready nodes, post-task barrier status, and topological execution waves.
@@ -366,23 +232,6 @@ pub(crate) fn compute_schedule_with_profile(
     })
 }
 
-/// Returns `(task_ref, effective_scope)` for every task that is currently claimed, unfinished, and mutating.
-pub(crate) fn claimed_unfinished_mutating_scopes(
-    snapshot: &RunGraphSnapshot,
-    profile: Option<&MachineProfileInput>,
-) -> Vec<(TaskRef, Vec<String>)> {
-    snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.is_shard_root() && is_task_mutating_claimed_unfinished(snapshot, profile, n))
-        .filter_map(|n| {
-            n.task_ref
-                .clone()
-                .map(|tr| (tr, container_scope(snapshot, n)))
-        })
-        .collect()
-}
-
 /// Canonical schedule-eligibility check for a task node in an active run graph.
 pub(crate) fn is_task_schedule_eligible(
     snapshot: &RunGraphSnapshot,
@@ -426,32 +275,11 @@ pub(crate) fn is_task_schedule_eligible(
             .iter()
             .find(|n| n.is_shard_root() && n.task_ref.as_ref() == Some(other_ref))
             .is_some_and(|other_node| {
-                crate::machine::scope::tasks_have_distinct_worktrees(
+                crate::machine::contention::tasks_have_distinct_worktrees(
                     snapshot, task_node, None, other_node,
                 )
             });
         !distinct_worktree && scopes_overlap(&my_scope, other_scope)
-    })
-}
-
-pub(crate) fn is_task_mutating_claimed_unfinished(
-    snapshot: &RunGraphSnapshot,
-    profile: Option<&MachineProfileInput>,
-    task_node: &GateNodeRecord,
-) -> bool {
-    if !is_task_claimed_unfinished(snapshot, task_node) {
-        return false;
-    }
-    let Some(profile) = profile else {
-        return true;
-    };
-    snapshot.nodes.iter().any(|n| {
-        n.kind == NodeKind::Gate
-            && n.task_ref == task_node.task_ref
-            && (n.claim_revision >= 1
-                || matches!(n.status, NodeStatus::InProgress | NodeStatus::Completed))
-            && resolve_gate_def_in_snapshot(snapshot, profile, n)
-                .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
     })
 }
 

@@ -71,7 +71,7 @@ gates:
 "#;
     let base_rel = ".acdd/workflows/base.yaml";
     fs::write(root.join(base_rel), base_bytes).unwrap();
-    let base_sha = acdd_core::format::sha256_hex(base_bytes);
+    let base_sha = acdd_core::format::hash::sha256_hex(base_bytes);
     let short_pin = &base_sha[..12];
 
     // Cycle fixture: a.yaml -> b.yaml -> a.yaml

@@ -1,3 +1,5 @@
+use crate::ast::relations;
+use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
@@ -6,8 +8,6 @@ use crate::languages::types::{
     CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
     SyntaxGrammarSpec,
 };
-use crate::ast::relations;
-use crate::ast::syntax::{text, ScopeBindings};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 
@@ -298,20 +298,14 @@ impl LanguageProfile for Cpp {
         c_family::include(ctx, facts);
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        syntax::creation_and_invocation_calls(ctx, facts, ("new_expression", "call_expression"));
+        ctx.creation_and_invocation_calls(facts, ("new_expression", "call_expression"));
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some((class_name, _)) = out_of_line_method_parts(ctx.node, ctx.source) {
             relations::reference(facts, ctx.owner, class_name, "references", ctx.line());
         }
         if let Some(bases) = syntax::child(ctx.node, &["base_class_clause"]) {
-            syntax::types(
-                ctx,
-                facts,
-                bases,
-                "inherits",
-                &["access_specifier", "virtual"],
-            );
+            ctx.type_references(facts, bases, "inherits", &["access_specifier", "virtual"]);
         }
     }
     fn metadata(

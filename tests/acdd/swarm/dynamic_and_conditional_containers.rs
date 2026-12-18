@@ -2,7 +2,7 @@ use super::{
     setup_swarm_test_repo, start_in_mem_run, swarm_claim_cmd, swarm_pass_cmd, swarm_reject_cmd,
 };
 use acdd_core::contracts::ids::{NodeCursor, RunId, RunName, TaskRef, WorkerId};
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::WithSource;
 use acdd_state::harness::RunHarness;

@@ -32,13 +32,13 @@ fn try_recover_delta_receipt(
     anyhow::ensure!(
         after == stable,
         "database changed during rollback verification ({})",
-        cache::describe_diff(&after, &stable)
+        after.describe_diff(&stable)
     );
     if let Some(hook) = test_hooks.and_then(|hooks| hooks.before_delta_receipt_publish.as_ref()) {
         hook(db);
     }
     anyhow::ensure!(
-        cache::publish_verified_identity(db, root, expected, &stable)?,
+        stable.publish(db, root, expected)?,
         "rollback receipt publication refused"
     );
     Ok(())

@@ -3,6 +3,7 @@
 //! This module MUST remain completely free of `std::fs`, `std::process`, `std::net`, and `rusqlite`.
 
 pub mod claim;
+pub(crate) mod contention;
 pub mod graph;
 pub mod inputs;
 pub mod reopen;
@@ -21,6 +22,7 @@ mod tests;
 use claim::admit_claim;
 #[cfg(any(test, feature = "test-support"))]
 pub use graph::build_initial_run_graph;
+pub use inputs::effective_task_tags;
 pub(crate) use inputs::SwarmSubmitEvaluation;
 pub use inputs::{
     ActionExecutionOutcome, BuildGraphInput, ClaimDecision, ClaimInput, ExtendScopeInput,
@@ -33,8 +35,8 @@ pub(crate) use review_cycles::task_review_cycles;
 pub use schedule::compute_schedule;
 pub use submit::{evaluate_submit, plan_container_blackboard_cleanup};
 pub(crate) use sync::plan_sync;
-pub(crate) use tree::clear_claim_patch;
-pub use tree::{container_scope, effective_task_tags};
+pub use tree::gate_def::container_scope;
+pub(crate) use tree::patch::clear_claim_patch;
 pub use verify::{compute_execution_digest, evaluate_verify, ExecutionDigestInput};
 
 use crate::types::{

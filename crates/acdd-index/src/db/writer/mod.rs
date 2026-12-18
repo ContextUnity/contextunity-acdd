@@ -18,7 +18,6 @@ pub mod cache;
 pub mod delta;
 #[doc(hidden)]
 pub use delta as delta_persist;
-pub mod delta_queries;
 mod dictionary;
 pub(crate) mod entrypoints;
 pub(crate) mod graph_persistence;
@@ -42,13 +41,13 @@ use payload_store::StagedPreparedStorage;
 #[derive(Debug)]
 pub struct StagedFilePayload {
     /// Prepared storage rows, when available.
-    pub storage_rows: Option<StagedPreparedStorage>,
+    pub(crate) storage_rows: Option<StagedPreparedStorage>,
     /// Commitment leaf entry for the streamed `local_facts` row, when pre-persisted.
     pub local_facts_leaf: Option<(String, String)>,
 }
 
 /// Computes the deterministic commitment leaf entry for a file's compressed local facts blob.
-pub fn local_facts_leaf(file: &FileEntry, facts_blob: &[u8]) -> (String, String) {
+pub(crate) fn local_facts_leaf(file: &FileEntry, facts_blob: &[u8]) -> (String, String) {
     node_domain::local_facts_leaf(
         &file.path,
         &file.digest,
@@ -65,7 +64,7 @@ fn non_empty_detail(value: &Value) -> bool {
 }
 
 /// Prepares delta catalog storage rows for a file using extracted typed facts.
-pub fn prepare_catalog_storage_with_facts(
+pub(crate) fn prepare_catalog_storage_with_facts(
     file: &FileEntry,
     facts: &TypedFacts,
 ) -> Result<PreparedCatalogStorage> {
@@ -126,7 +125,7 @@ pub struct BuildInputs<'a> {
 }
 
 /// Prepares pipeline SQLite schema with appropriate PRAGMAs and tables.
-pub fn prepare_pipeline_schema(
+pub(crate) fn prepare_pipeline_schema(
     conn: &mut Connection,
     memory_budget: u64,
     test_consumer_failure: bool,
@@ -413,7 +412,7 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
             ),
             (
                 MetadataKey::CorpusHash,
-                acdd_core::format::sha256_serde_json_hex(entries)?,
+                acdd_core::format::hash::sha256_serde_json_hex(entries)?,
             ),
         ] {
             commitments::write_metadata(&tx, k, &v)?;

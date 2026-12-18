@@ -1,9 +1,8 @@
-//! Workspace path resolution, DB/memory budget resolution, and root scope checks.
+//! Workspace path resolution, DB path resolution, and root scope checks.
 
 use super::constants::{ACDD_CONFIG_FILE, DEFAULT_CODE_DB, WORKSPACE_MANIFEST_NAMES};
-use super::schema::{Adapter, ScannerLimits};
-use crate::fs::checked_child;
-use crate::platform::sys::memory_budget_bytes;
+use super::schema::Adapter;
+use crate::fs::confined_io::checked_child;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -47,58 +46,6 @@ pub fn resolve_code_db_path(root: &Path, custom_db: Option<&Path>) -> PathBuf {
     resolve_custom_db_path(root, custom_db).unwrap_or_else(|| root.join(DEFAULT_CODE_DB))
 }
 
-/// Resolves the transient working-memory budget from YAML, environment, or available memory.
-pub fn resolve_memory_budget_bytes(limits: &ScannerLimits) -> std::io::Result<u64> {
-    if let Some(mebibytes) = limits.memory_budget_mb {
-        return bytes_from_mebibytes(mebibytes);
-    }
-    let environment = match std::env::var("ACDD_MEMORY_BUDGET_MB") {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err(invalid_input("ACDD_MEMORY_BUDGET_MB must be valid UTF-8"));
-        }
-    };
-    let configured_mb = memory_budget_mb_from_sources(None, environment.as_deref())?;
-    let Some(mebibytes) = configured_mb else {
-        return Ok(memory_budget_bytes());
-    };
-    bytes_from_mebibytes(mebibytes)
-}
-
-/// Parses and validates transient memory budget from configuration or environment.
-fn memory_budget_mb_from_sources(
-    configured_mb: Option<u64>,
-    environment_mb: Option<&str>,
-) -> std::io::Result<Option<u64>> {
-    match configured_mb {
-        Some(value) => Ok(Some(value)),
-        None => environment_mb
-            .map(|value| {
-                let mebibytes = value.parse::<u64>().map_err(|_| {
-                    invalid_input("ACDD_MEMORY_BUDGET_MB must be a positive integer")
-                })?;
-                if mebibytes == 0 {
-                    return Err(invalid_input(
-                        "ACDD_MEMORY_BUDGET_MB must be a positive integer",
-                    ));
-                }
-                Ok(mebibytes)
-            })
-            .transpose(),
-    }
-}
-
-/// Converts mebibytes to bytes with overflow validation.
-fn bytes_from_mebibytes(mebibytes: u64) -> std::io::Result<u64> {
-    if mebibytes == 0 {
-        return Err(invalid_input("memory budget must be greater than zero MiB"));
-    }
-    mebibytes
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| invalid_input("memory budget in MiB overflows the byte range"))
-}
-
 /// Resolves a workspace-relative file path against workspace root and linked workspaces.
 pub fn resolve_file_path(
     root: &Path,
@@ -136,9 +83,9 @@ fn resolve_absolute_file_path(
     let mut cur = PathBuf::new();
     for comp in p.components() {
         cur.push(comp);
-        if std::fs::symlink_metadata(&cur)
-            .is_ok_and(|m| m.file_type().is_symlink() && !crate::fs::is_system_root_symlink(&cur))
-        {
+        if std::fs::symlink_metadata(&cur).is_ok_and(|m| {
+            m.file_type().is_symlink() && !crate::fs::path_identity::is_system_root_symlink(&cur)
+        }) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "path must not traverse a symlink",
@@ -254,14 +201,6 @@ pub fn check_root_scope(root: &Path, allow_broad: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Separates a leading workspace bracket from a relative path, e.g. "[workspace]/foo/bar" -> ("[workspace]", "foo/bar").
-pub fn workspace_path(path: &str) -> (&str, &str) {
-    match path.split_once('/') {
-        Some((head, tail)) if head.starts_with('[') && head.ends_with(']') => (head, tail),
-        _ => ("", path),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,35 +241,5 @@ mod tests {
             resolve_effective_state_db_path(root, Some(Path::new("alt/state.sqlite")), &adapter),
             root.join("alt/state.sqlite")
         );
-    }
-
-    #[test]
-    fn explicit_memory_budget_selection() {
-        for (mib, expected) in [(50, Some(50 * 1024 * 1024)), (0, None), (u64::MAX, None)] {
-            let result = bytes_from_mebibytes(mib);
-            if let Some(bytes) = expected {
-                assert_eq!(result.unwrap(), bytes, "{mib} MiB");
-            } else {
-                assert!(result.is_err(), "{mib} MiB must be rejected");
-            }
-        }
-        for (yaml, environment, expected) in [
-            (Some(200), Some("not-a-number"), Some(Some(200))),
-            (None, Some("50"), Some(Some(50))),
-            (None, Some("0"), None),
-            (None, Some("bad"), None),
-            (None, None, Some(None)),
-        ] {
-            let result = memory_budget_mb_from_sources(yaml, environment);
-            if let Some(budget) = expected {
-                assert_eq!(
-                    result.unwrap(),
-                    budget,
-                    "yaml={yaml:?}, env={environment:?}"
-                );
-            } else {
-                assert!(result.is_err(), "yaml={yaml:?}, env={environment:?}");
-            }
-        }
     }
 }

@@ -479,7 +479,7 @@ fn record_missing_symbol_claim(
     if !indexed_code_paths.contains(&claim.target_path)
         && !claim.target_path.starts_with('[')
         && resolved_root.is_some_and(|root| {
-            acdd_core::fs::checked_child(root, Path::new(&claim.target_path))
+            acdd_core::fs::confined_io::checked_child(root, Path::new(&claim.target_path))
                 .is_ok_and(|path| path.is_file())
         })
     {

@@ -8,6 +8,7 @@ use crate::languages::profile::{
     value_flow::ValueFlowLinker,
 };
 use crate::languages::types::{self as languages};
+use crate::languages::LanguageProfile;
 use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
     package_export, resolve_default_import, BuiltinPropertyLookup, ImportContext, ImportResolution,
@@ -15,6 +16,7 @@ use crate::linker::traits::{
 };
 use crate::linker::value_flow::types::TypeTarget;
 use crate::models::{Facts, Node};
+use crate::semantic::types::primitives::SourcePosition;
 use hashbrown::HashMap;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -254,7 +256,7 @@ impl ImportLinker for PythonLinker {
         facts: &Facts,
         context: &crate::linker::semantic_context::context::Context<'_>,
     ) -> bool {
-        super::semantic_context::type_only_import_is_unproven(
+        super::typing_applied::type_only_import_is_unproven(
             profile,
             path,
             facts,
@@ -270,7 +272,7 @@ impl ImportLinker for PythonLinker {
         alias: &str,
         position: crate::semantic::types::primitives::SourcePosition,
     ) -> bool {
-        super::semantic_context::logging_factory_import_is_safe(module, alias, position)
+        logging_factory_import_is_safe(module, alias, position)
     }
     fn collects_module_flow_rebindings(&self, node: &Node) -> bool {
         node.kind == crate::models::tags::NodeKind::Module
@@ -478,7 +480,7 @@ impl ReferenceLinker for PythonLinker {
         }
     }
     fn is_dynamic_type_alias(&self, module: &str, expression: &str) -> bool {
-        super::semantic_context::dynamic_type_alias("python", module, expression)
+        dynamic_type_alias("python", module, expression)
     }
     fn prefers_construct_contract(&self) -> bool {
         true
@@ -545,7 +547,7 @@ impl TypeLinker for PythonLinker {
         base: &str,
         profile: &dyn crate::languages::LanguageProfile,
     ) -> bool {
-        super::semantic_context::is_external_generic_base(module, base, Some(profile))
+        is_external_generic_base(module, base, Some(profile))
     }
 
     fn resolve_applied_type<'a>(
@@ -577,7 +579,7 @@ impl TypeLinker for PythonLinker {
                     .collect(),
             ));
         }
-        super::semantic_context::resolve_applied(context, owner, base, args, nominal, at)
+        super::typing_applied::resolve_applied(context, owner, base, args, nominal, at)
     }
 
     fn supports_async_return(&self, owner: &Node) -> bool {
@@ -911,4 +913,37 @@ pub(super) fn reference_identity_changed(old: &Facts, new: &Facts) -> bool {
         entries
     };
     imports(old) != imports(new)
+}
+
+fn is_external_generic_base(
+    module: &str,
+    clean_base: &str,
+    profile: Option<&dyn LanguageProfile>,
+) -> bool {
+    matches!(module, "typing" | "typing_extensions" | "collections.abc")
+        && profile.is_some_and(|profile| profile.builtin_generic(clean_base))
+}
+
+fn dynamic_type_alias(language: &str, module: &str, expression: &str) -> bool {
+    language == "python" && matches!(module, "typing" | "typing_extensions") && expression == "Any"
+}
+
+fn logging_factory_import_is_safe(module: &Node, alias: &str, position: SourcePosition) -> bool {
+    if module.language != crate::models::tags::LanguageId::Python {
+        return false;
+    }
+    module
+        .detail_entry(crate::models::details::NodeDetailKey::PYTHON_LOGGING_FACTORIES)
+        .as_array()
+        .is_some_and(|entries| {
+            let mut matching = entries.iter().filter(|entry| {
+                entry["alias"].as_str() == Some(alias)
+                    && entry["line"].as_u64() == Some(position.line as u64)
+                    && entry["column"].as_u64() == Some(position.column as u64)
+            });
+            matching.next().is_some_and(|entry| {
+                entry.as_object().is_some_and(|object| object.len() == 4)
+                    && entry["safe"].as_bool() == Some(true)
+            }) && matching.next().is_none()
+        })
 }

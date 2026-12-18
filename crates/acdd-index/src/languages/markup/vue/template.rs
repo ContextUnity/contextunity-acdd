@@ -5,13 +5,17 @@
 
 use super::common::Position;
 use super::setup_facts;
-use crate::ast::syntax::{parse_island, strip_outer_parentheses, text, walk_reversed, Syntax};
+use crate::ast::syntax::{parse_island, strip_outer_parentheses, text, Syntax};
+use crate::ast::walk::walk_in_order;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::programming::typescript;
 use crate::languages::template::TemplateMasker;
 use crate::languages::types::{LanguageFileState, SyntaxContext};
 use crate::models::{Diagnostic, Edge, Facts, Node, ReceiverHint, Reference};
-use crate::semantic::types::{model::{BindingFact, ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, TypeExpr}};
+use crate::semantic::types::{
+    model::{BindingFact, ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, TypeExpr},
+};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use tree_sitter::Parser;
@@ -24,7 +28,10 @@ struct TemplateDocument<'a, 'p> {
     scopes: std::collections::HashMap<String, String>,
     scope_bindings: std::collections::HashMap<String, (String, Vec<String>)>,
     components: std::collections::HashMap<String, String>,
-    component_origins: std::collections::HashMap<String, crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
+    component_origins: std::collections::HashMap<
+        String,
+        crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+    >,
     typed_iterables: &'a BTreeMap<String, TypeExpr>,
     flows: Option<&'a mut crate::typed_facts::FlowStore>,
     facts: &'a mut Facts,
@@ -252,7 +259,11 @@ impl TemplateDocument<'_, '_> {
         value: Syntax<'_>,
         expression: &str,
         bindings: &mut Vec<String>,
-        typed_bindings: &mut Vec<(String, crate::semantic::types::primitives::TypeExpr, SourcePosition)>,
+        typed_bindings: &mut Vec<(
+            String,
+            crate::semantic::types::primitives::TypeExpr,
+            SourcePosition,
+        )>,
     ) {
         let Some((left, right)) = split_v_for(expression) else {
             return;
@@ -517,7 +528,7 @@ impl TemplateDocument<'_, '_> {
             });
         let mut scope_owners = vec![owner.to_owned()];
         let mut owner_stack = vec![0usize];
-        walk_reversed(root, &mut |node, entering| {
+        walk_in_order(root, true, &mut |node, entering| {
             if !entering {
                 owner_stack.pop();
                 return;

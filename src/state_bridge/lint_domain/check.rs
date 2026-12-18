@@ -1,6 +1,8 @@
-use super::super::common::{
-    combine_file_hashes, local_adapter_path_for_worktree, resolve_worktree_config,
-    worktree_code_db_candidate, WorktreeConfig,
+use super::super::diff_paths::{collect_active_diff_paths, collect_staged_diff_paths};
+use super::super::specs_digest::combine_file_hashes;
+use super::super::worktree_db::{
+    local_adapter_path_for_worktree, resolve_worktree_config, worktree_code_db_candidate,
+    WorktreeConfig,
 };
 use super::super::worktree_scope::{
     collect_scoped_worktree_files, for_each_candidate_file, index_generation,
@@ -10,8 +12,9 @@ use super::common::LintDomainProvider;
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::file_roles::classify_path;
-use acdd_core::format::sha256_hex;
-use acdd_core::fs::{checked_child, is_doc_path};
+use acdd_core::format::hash::sha256_hex;
+use acdd_core::fs::confined_io::checked_child;
+use acdd_core::fs::workspace_paths::is_doc_path;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
@@ -92,7 +95,7 @@ fn compute_lint_live_digest(
             hash_file_or_marker(&explicit, "<missing>"),
         );
     }
-    if let Ok(arch_digest) = acdd_core::format::sha256_serde_json_hex(lint) {
+    if let Ok(arch_digest) = acdd_core::format::hash::sha256_serde_json_hex(lint) {
         file_hashes.insert("__adapter_architecture__".to_owned(), arch_digest);
     }
     let allow_hash = checked_child(&req.worktree, Path::new(acdd_lint::DEFAULT_LINT_ALLOW_PATH))
@@ -102,7 +105,7 @@ fn compute_lint_live_digest(
         );
     file_hashes.insert("__lint_allow__".to_owned(), allow_hash);
     if !req.deferred_public_seams.is_empty() {
-        if let Ok(d) = acdd_core::format::sha256_serde_json_hex(&req.deferred_public_seams) {
+        if let Ok(d) = acdd_core::format::hash::sha256_serde_json_hex(&req.deferred_public_seams) {
             file_hashes.insert("__deferred_public_seams__".to_owned(), d);
         }
     }
@@ -498,15 +501,15 @@ pub(crate) fn resolve_cli_lint_diff(
         (true, false, None) => {
             acdd_core::git::ensure_git_repo(worktree)?;
             let head = acdd_core::git::git_head_oid(worktree)?.map(|_| "HEAD".to_owned());
-            let paths = super::super::common::collect_staged_diff_paths(worktree);
+            let paths = collect_staged_diff_paths(worktree);
             Ok(Some((paths.into_iter().collect(), head)))
         }
         (false, true, None) => {
             acdd_core::git::ensure_git_repo(worktree)?;
             let head = acdd_core::git::git_head_oid(worktree)?.map(|_| "HEAD".to_owned());
-            let mut paths = super::super::common::collect_active_diff_paths(worktree, None);
+            let mut paths = collect_active_diff_paths(worktree, None);
             if head.is_none() {
-                paths.extend(super::super::common::collect_staged_diff_paths(worktree));
+                paths.extend(collect_staged_diff_paths(worktree));
             }
             Ok(Some((paths.into_iter().collect(), head)))
         }
@@ -518,7 +521,7 @@ pub(crate) fn resolve_cli_lint_diff(
                 "invalid --base ref '{base_ref}'"
             );
             acdd_core::git::resolve_git_tree_or_commit(worktree, trimmed)?;
-            let paths = super::super::common::collect_active_diff_paths(worktree, Some(trimmed));
+            let paths = collect_active_diff_paths(worktree, Some(trimmed));
             Ok(Some((
                 paths.into_iter().collect(),
                 Some(trimmed.to_owned()),
@@ -534,6 +537,10 @@ pub(crate) fn write_lint_allow_file(
     rel_path: &Path,
     allow_obj: &acdd_lint::LintAllowFile,
 ) -> Result<()> {
-    acdd_core::fs::atomic_write(&root.join(rel_path), allow_obj.to_yaml()?.as_bytes(), false)?;
+    acdd_core::fs::atomic::atomic_write(
+        &root.join(rel_path),
+        allow_obj.to_yaml()?.as_bytes(),
+        false,
+    )?;
     Ok(())
 }

@@ -55,7 +55,7 @@ const CANONICAL_GITIGNORE_BLOCK: &str = "\
 .acdd/tmp/";
 
 /// Initialize `acdd.yaml`, `.acdd/workflows/default.yaml` (`inherit: code` or `inherit: base`), and canonical `.gitignore` block.
-pub fn initialize(root: &Path, force: bool) -> Result<Value> {
+pub(crate) fn initialize(root: &Path, force: bool) -> Result<Value> {
     let acdd_yaml = root.join(acdd_core::config::ACDD_CONFIG_FILE);
     let workflow_yaml = root.join(".acdd/workflows/default.yaml");
 
@@ -65,7 +65,7 @@ pub fn initialize(root: &Path, force: bool) -> Result<Value> {
 
     let mut wrote_config = false;
     if !acdd_yaml.exists() || force {
-        acdd_core::fs::atomic_write(&acdd_yaml, TEMPLATE.as_bytes(), false)?;
+        acdd_core::fs::atomic::atomic_write(&acdd_yaml, TEMPLATE.as_bytes(), false)?;
         wrote_config = true;
     }
 
@@ -81,7 +81,7 @@ pub fn initialize(root: &Path, force: bool) -> Result<Value> {
         if let Some(parent) = workflow_yaml.parent() {
             fs::create_dir_all(parent)?;
         }
-        acdd_core::fs::atomic_write(&workflow_yaml, workflow_content.as_bytes(), false)?;
+        acdd_core::fs::atomic::atomic_write(&workflow_yaml, workflow_content.as_bytes(), false)?;
         wrote_workflow = true;
     }
 
@@ -93,7 +93,7 @@ pub fn initialize(root: &Path, force: bool) -> Result<Value> {
     };
     let updated_gitignore = upsert_canonical_gitignore(&existing_gitignore);
     if updated_gitignore != existing_gitignore || !gitignore_path.exists() {
-        acdd_core::fs::atomic_write(&gitignore_path, updated_gitignore.as_bytes(), false)?;
+        acdd_core::fs::atomic::atomic_write(&gitignore_path, updated_gitignore.as_bytes(), false)?;
     }
 
     let mut git_check_ignore_verified = false;

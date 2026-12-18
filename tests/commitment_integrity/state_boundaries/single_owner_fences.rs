@@ -113,7 +113,7 @@ fn inv_single_owner_architectural_fences() {
             || rel.starts_with("crates/acdd-state/src/");
         if check_prod_temp && strip_cfg_test_items(&code).contains("env::temp_dir") {
             violations.push(format!(
-                "{rel}: production `env::temp_dir` forbidden (use `acdd_core::fs::ScopedTempDir`)"
+                "{rel}: production `env::temp_dir` forbidden (use `acdd_core::fs::temp::ScopedTempDir`)"
             ));
         }
     }

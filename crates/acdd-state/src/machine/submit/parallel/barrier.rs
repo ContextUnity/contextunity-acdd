@@ -13,9 +13,9 @@ use crate::machine::inputs::{
 };
 use crate::machine::submit::eval_ctx::{Attempt, EvalCtx, TransitionSink};
 use crate::machine::swarm::SwarmEvalContext;
-use crate::machine::tree::{
-    is_precompleted_skip, is_recovery_gate_sibling, reset_subtree, resolve_relative_gate_target,
-};
+use crate::machine::tree::gate_def::resolve_relative_gate_target;
+use crate::machine::tree::linear::is_recovery_gate_sibling;
+use crate::machine::tree::patch::{is_precompleted_skip, reset_subtree};
 use crate::types::{
     ArtifactKind, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
     NodeStatusPatch, RejectionFindings, RejectionKind, RunGraphSnapshot, TransitionPlan,

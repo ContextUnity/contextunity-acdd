@@ -939,7 +939,7 @@ pub struct Graph {
 }
 
 /// Computes the deterministic FNV-1a 64-bit hash used for indexed identifiers.
-pub use acdd_core::format::stable_hash64;
+pub use acdd_core::format::hash::stable_hash64;
 
 #[cfg(test)]
 mod tests {

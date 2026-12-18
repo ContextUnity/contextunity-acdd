@@ -1,49 +1,50 @@
 //! Shared lifecycle infrastructure: lock ordering, path policies, profile/spec resolution,
 //! cross-workspace dependency queries, PID liveness checks, and tombstone cleanup recovery.
 
+mod archive_reconcile;
 mod cleanup;
 mod io;
+mod profile_gate;
+mod repo_lock;
 mod runs;
 mod specs;
 mod workspace;
 
 pub use acdd_spec::{next_spec_id_for_prefix, read_confined_utf8};
+pub(crate) use archive_reconcile::reconcile_restored_runs_with_archives;
+pub(super) use cleanup::cleanup_tombstone;
+pub(crate) use cleanup::{
+    build_tombstone_cleanup_manifest_from_snapshot, resume_pending_tombstone_cleanups_dyn,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use io::prune_old_run_trace_dirs;
 pub use io::{
     append_trace_event, current_session_fingerprint, is_local_pid_alive, list_all_runs,
     list_all_tombstones, prune_old_run_trace_dirs_for_state_db,
 };
-pub(super) use runs::cleanup_tombstone;
-pub(crate) use runs::{
-    build_tombstone_cleanup_manifest_from_snapshot, is_managed_run_branch,
-    resume_pending_tombstone_cleanups_dyn,
+pub(crate) use profile_gate::apply_effective_isolation;
+pub use profile_gate::{
+    effective_modules_for_profile, ensure_blackboard_enabled, ensure_state_enabled,
+    validate_profile_fail_closed,
+};
+pub(super) use repo_lock::snapshot_worktree_layout;
+pub use repo_lock::{acquire_repo_lock, resolve_repo_layout_optional};
+pub(crate) use repo_lock::{
+    with_repo_lock_and_maintenance, with_repo_lock_and_maintenance_unchecked,
 };
 pub use runs::{
-    collect_integration_inputs, compute_unintegrated_tasks, generate_run_id, load_active_run_graph,
+    collect_integration_inputs, compute_unintegrated_tasks, load_active_run_graph,
     resolve_active_run, resolve_run_optional, LoadedRunGraph,
 };
-pub(crate) use specs::auto_select_ready_cursor_in;
 pub use specs::{
-    auto_select_context_cursor, auto_select_ready_cursor, parse_cursor_for_snapshot,
-    parse_profile_from_run, to_machine_profile,
+    auto_select_context_cursor, parse_cursor_for_snapshot, parse_profile_from_run,
+    to_machine_profile,
 };
-pub(crate) use specs::{
-    compute_archive_relpath, owning_collection_for, parse_spec_in_collections,
-    reconcile_restored_runs_with_archives,
-};
-pub(super) use workspace::snapshot_worktree_layout;
+pub(crate) use specs::{compute_archive_relpath, owning_collection_for};
 pub use workspace::{
-    acquire_repo_lock, build_path_policy, checkout_config, effective_modules_for_profile,
-    ensure_blackboard_enabled, ensure_state_enabled, primary_workspace_root,
-    resolve_bound_node_worktree, resolve_node_worktree, resolve_repo_layout_optional,
-    resolve_source_checkout, validate_profile_fail_closed,
+    build_path_policy, checkout_config, primary_workspace_root, resolve_bound_node_worktree,
+    resolve_node_worktree, resolve_source_checkout,
 };
-pub(crate) use workspace::{
-    apply_effective_isolation, with_repo_lock_and_maintenance,
-    with_repo_lock_and_maintenance_unchecked,
-};
-
 #[cfg(test)]
 mod tests {
     use super::io::current_host_id;

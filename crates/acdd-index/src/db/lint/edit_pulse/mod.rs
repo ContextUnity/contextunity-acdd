@@ -137,14 +137,21 @@ impl EditPulseReport {
                 self.skipped_paths.push(rel);
                 continue;
             }
-            match acdd_core::fs::read_confined_regular_utf8(canonical_root, Path::new(&rel)) {
+            match acdd_core::fs::confined_io::read_confined_regular_utf8(
+                canonical_root,
+                Path::new(&rel),
+            ) {
                 Ok(source) => {
                     self.checked_paths.push(rel.clone());
                     admitted_files.push((rel, source));
                 }
                 Err(err) => {
                     if err.kind() == std::io::ErrorKind::NotFound
-                        && acdd_core::fs::checked_child(canonical_root, Path::new(&rel)).is_ok()
+                        && acdd_core::fs::confined_io::checked_child(
+                            canonical_root,
+                            Path::new(&rel),
+                        )
+                        .is_ok()
                     {
                         suppressed_paths.insert(rel.clone());
                     }

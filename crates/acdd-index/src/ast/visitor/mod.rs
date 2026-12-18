@@ -1,8 +1,7 @@
+use super::bindings::binding_scope_kind;
 use super::places::PlaceScopes;
-use super::syntax::{
-    module_export_enter_kind, module_export_exit_kind, scope_boundary_kind,
-    walk_in_order_with_ancestors, ScopeBindings,
-};
+use super::syntax::ScopeBindings;
+use super::walk::walk_in_order_with_ancestors;
 use crate::languages::{routes, types::SyntaxContext};
 use crate::models::{details::NodeDetailKey, Diagnostic, Facts};
 #[cfg(feature = "lang-typescript")]
@@ -581,10 +580,60 @@ fn finish_python_actions(
     facts.restore_append_order(base, node_batches, edge_batches, reference_batches);
 }
 
+fn module_export_enter_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_definition"
+            | "class_definition"
+            | "lambda"
+            | "assignment"
+            | "augmented_assignment"
+            | "delete_statement"
+            | "import_statement"
+            | "import_from_statement"
+            | "for_statement"
+            | "named_expression"
+            | "as_pattern"
+    )
+}
+
+fn module_export_exit_kind(kind: &str) -> bool {
+    matches!(kind, "function_definition" | "class_definition" | "lambda")
+}
+
+fn scope_boundary_kind(language: &str, kind: &str) -> bool {
+    match language {
+        "python" => matches!(kind, "function_definition" | "class_definition" | "lambda"),
+        "rust" => matches!(
+            kind,
+            "function_item"
+                | "function_signature_item"
+                | "closure_expression"
+                | "impl_item"
+                | "trait_item"
+                | "mod_item"
+        ),
+        "javascript" | "typescript" | "vue" => matches!(
+            kind,
+            "function_declaration"
+                | "function_expression"
+                | "generator_function_declaration"
+                | "generator_function"
+                | "generator_function_expression"
+                | "arrow_function"
+                | "method_definition"
+                | "method_declaration"
+                | "class_declaration"
+                | "class"
+        ),
+        _ => binding_scope_kind(kind),
+    }
+}
+
 #[cfg(all(test, feature = "lang-python"))]
 mod tree_cursor_walk_tests {
     use super::*;
-    use crate::ast::syntax::walk_in_order;
+    use crate::ast::walk::walk_in_order;
 
     fn reference_walk<'tree>(
         node: Syntax<'tree>,

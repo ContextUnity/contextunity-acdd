@@ -7,7 +7,7 @@ use super::ranking::{any_glob_matches, is_archived_doc_rel};
 use super::walk::collect_matching_worktree_files_where;
 use acdd_core::config::SpecConfig;
 use acdd_core::file_roles::FileRoleClassifier;
-use acdd_core::fs::is_doc_path;
+use acdd_core::fs::workspace_paths::is_doc_path;
 use acdd_index::db::CodeMapReader;
 use acdd_index::lint_config::LintConfig;
 use anyhow::Result;
@@ -135,7 +135,8 @@ pub(super) fn collect_filesystem_invariants(
     for (_, rel) in collect_matching_worktree_files_where(worktree, |rel| {
         is_doc_path(rel) && filter.is_eligible(rel)
     }) {
-        let Ok(text) = acdd_core::fs::read_confined_utf8(worktree, std::path::Path::new(&rel))
+        let Ok(text) =
+            acdd_core::fs::confined_io::read_confined_utf8(worktree, std::path::Path::new(&rel))
         else {
             continue;
         };

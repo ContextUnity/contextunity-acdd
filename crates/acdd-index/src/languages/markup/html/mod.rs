@@ -2,8 +2,11 @@ use crate::ast::syntax::{text, Syntax};
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
 use crate::languages::profile::{
-    imports::ImportLinker, language_profile::{LanguageProfile, TreeExtractArgs, TreeExtractor},
-    references::ReferenceLinker, type_resolution::TypeLinker, value_flow::ValueFlowLinker,
+    imports::ImportLinker,
+    language_profile::{LanguageProfile, TreeExtractArgs, TreeExtractor},
+    references::ReferenceLinker,
+    type_resolution::TypeLinker,
+    value_flow::ValueFlowLinker,
     LanguageLinker, GENERIC_LINKER,
 };
 use crate::languages::template::{TemplateMasker, TemplateTagKind};
@@ -208,7 +211,8 @@ impl TypeLinker for HtmlLinker {
     fn normalize_dom_receiver<'a>(&self, receiver: &'a str) -> &'a str {
         #[cfg(feature = "lang-typescript")]
         {
-            crate::languages::programming::typescript::typed_dom_receiver(receiver).unwrap_or(receiver)
+            crate::languages::programming::typescript::typed_dom_receiver(receiver)
+                .unwrap_or(receiver)
         }
         #[cfg(not(feature = "lang-typescript"))]
         {
@@ -404,10 +408,14 @@ fn stamp_dialect_rule_origin(
     for node in &mut facts.nodes_mut()[first_node..] {
         *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
             json!(crate::semantic::types::model::ValueFlowFacts {
-                framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
-                    facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(origin.clone())],
-                    ..Default::default()
-                })),
+                framework: Some(Box::new(
+                    crate::semantic::types::model::FrameworkScopeFacts {
+                        facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(
+                            origin.clone()
+                        )],
+                        ..Default::default()
+                    }
+                )),
                 ..Default::default()
             });
     }
@@ -492,7 +500,11 @@ fn preprocess_template<'a>(
 }
 
 /// Resolves a local template target path relative to an owner.
-pub fn local_template_target(owner: &str, target: &str, rules: &LanguageContext) -> Option<String> {
+pub(crate) fn local_template_target(
+    owner: &str,
+    target: &str,
+    rules: &LanguageContext,
+) -> Option<String> {
     let target = target.strip_prefix("./").unwrap_or(target);
     if target.is_empty()
         || target.contains([':', '\\'])

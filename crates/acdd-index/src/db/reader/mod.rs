@@ -3,8 +3,12 @@
 pub(crate) mod diagnostics;
 pub use diagnostics::SqlStatementClass;
 pub(crate) mod docs;
+mod enclosing;
+pub(crate) mod governance;
+pub mod idle;
 pub(crate) mod inspect;
 mod open;
+pub(crate) mod projection;
 mod search;
 pub(crate) mod selectors;
 pub use selectors::SymbolSelector;
@@ -12,15 +16,16 @@ pub(crate) mod sql;
 pub(crate) mod types;
 
 pub use docs::{get_doc_paged, search_docs_with_options};
-pub use inspect::{
-    batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range, governing_invariants,
-    governing_invariants_for_scope, inspect_paged_with_path, preload_governance, EnclosingSymbol,
-    PreloadedGovernance,
+pub use enclosing::{
+    batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range, EnclosingSymbol,
 };
+pub use governance::{
+    governing_invariants, governing_invariants_for_scope, preload_governance, PreloadedGovernance,
+};
+pub use inspect::inspect_paged_with_path;
 pub use open::{
-    inventory_snapshot, open, open_locked, open_raw_confined_readonly,
+    check_rebuild_needed, inventory_snapshot, open, open_locked, open_raw_confined_readonly,
     open_strict_readonly_snapshot, open_with_diagnostics, read_policy, validate_database_header,
-    validate_database_integrity, validate_workspace,
 };
 pub use search::{documentation_hubs, overview_for_path, overview_with_options};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};

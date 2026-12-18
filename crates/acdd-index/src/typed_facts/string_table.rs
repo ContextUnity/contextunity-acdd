@@ -424,7 +424,7 @@ mod tests {
             }
             let mut bytes = Vec::new();
             TypedFacts::from_public(facts).encode_with_string_table(&mut bytes);
-            assert_eq!(acdd_core::format::sha256_hex(&bytes), expected);
+            assert_eq!(acdd_core::format::hash::sha256_hex(&bytes), expected);
             let decoded = TypedFacts::decode_with_string_table(&bytes, &mut 0).expect("decodes");
             let mut again = Vec::new();
             decoded.encode_with_string_table(&mut again);

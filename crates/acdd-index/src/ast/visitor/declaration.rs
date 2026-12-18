@@ -5,7 +5,7 @@ use super::publication::{VisitContext, VisitState};
 use crate::ast::declarations::{declaration_signature_if_informative, symbol_metadata_details};
 use crate::ast::places::PlaceScopes;
 use crate::ast::{
-    relations,
+    mutation, relations,
     syntax::{qualified, text},
 };
 use crate::languages::{
@@ -275,7 +275,7 @@ pub(super) fn emit_node_references<'a>(
     {
         if let Some(shape) = crate::languages::mutation_shape(context.profile) {
             let span = relations::RelationSpan::from_ctx(&ctx);
-            relations::mutation(span, facts, shape, (places, event.ancestors));
+            mutation::mutation(span, facts, shape, (places, event.ancestors));
         }
         context.profile.extract_mutations(&ctx, facts);
     }

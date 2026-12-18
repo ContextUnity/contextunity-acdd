@@ -38,6 +38,7 @@ closed_lint_enum! {
         DesignDepthFieldLeak => "arch.design_depth.field_leak",
         DesignDepthPassThrough => "arch.design_depth.pass_through",
         DesignDepthTestOnlyParam => "arch.design_depth.test_only_param",
+        DesignDepthOverWideVisibility => "arch.design_depth.over_wide_visibility",
         DuplicatesExact => "duplicates.exact",
         DuplicatesBlock => "duplicates.block",
         DuplicatesSimilar => "duplicates.similar",
@@ -257,6 +258,7 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
         ..rule("arch.design_depth.pass_through", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable forwards parameters in a single delegation call without adding logic.", "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.")
     },
     rule("arch.design_depth.test_only_param", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable parameter is only ever passed from test callers.", "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait."),
+    rule("arch.design_depth.over_wide_visibility", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Public item whose every consumer sits inside its own package source root.", "Narrow the item to `pub(crate)`, `pub(super)`, or private."),
     rule("duplicates.exact", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Identical normalized AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
     rule("duplicates.block", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract a shared canonical helper or parameterize the differences."),
     RuleDecl {

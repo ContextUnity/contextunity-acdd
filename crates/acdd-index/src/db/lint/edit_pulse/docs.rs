@@ -102,7 +102,8 @@ fn resolve_citation(
         }
         let base_dir = Path::new(doc_path).parent().unwrap_or(Path::new(""));
         let joined = acdd_core::fs::normalize_path(&base_dir.join(raw_path));
-        return if acdd_core::fs::checked_child(root, &joined).is_ok_and(|p| p.exists()) {
+        return if acdd_core::fs::confined_io::checked_child(root, &joined).is_ok_and(|p| p.exists())
+        {
             CitationStatus::Valid
         } else {
             CitationStatus::BrokenLink
@@ -119,7 +120,7 @@ fn resolve_citation(
             CitationStatus::BrokenAnchor
         };
     }
-    if !acdd_core::fs::checked_child(root, Path::new(resolved_path.as_ref()))
+    if !acdd_core::fs::confined_io::checked_child(root, Path::new(resolved_path.as_ref()))
         .is_ok_and(|p| p.is_file())
     {
         return CitationStatus::BrokenLink;
@@ -161,7 +162,8 @@ fn load_anchor_slugs(
         if anchors_by_path.contains_key(target_path) {
             continue;
         }
-        let Ok(content) = acdd_core::fs::read_confined_regular_utf8(root, Path::new(target_path))
+        let Ok(content) =
+            acdd_core::fs::confined_io::read_confined_regular_utf8(root, Path::new(target_path))
         else {
             continue;
         };
@@ -286,7 +288,8 @@ fn load_unindexed_disk_symbol_targets(
         let Some(lang) = crate::languages::for_path(Path::new(target_path)) else {
             continue;
         };
-        let Ok(src) = acdd_core::fs::read_confined_regular_utf8(root, Path::new(target_path))
+        let Ok(src) =
+            acdd_core::fs::confined_io::read_confined_regular_utf8(root, Path::new(target_path))
         else {
             continue;
         };
@@ -359,7 +362,7 @@ fn check_live_symbol_claims(
         if matched.is_empty() {
             if !indexed_code_paths.contains(&claim.target_path)
                 && !claim.target_path.starts_with('[')
-                && acdd_core::fs::checked_child(root, Path::new(&claim.target_path))
+                && acdd_core::fs::confined_io::checked_child(root, Path::new(&claim.target_path))
                     .is_ok_and(|p| p.is_file())
             {
                 continue;
@@ -382,9 +385,12 @@ fn check_live_symbol_claims(
         let source_lines = *line_count_cache
             .entry(claim.target_path.clone())
             .or_insert_with(|| {
-                acdd_core::fs::read_confined_regular_utf8(root, Path::new(&claim.target_path))
-                    .ok()
-                    .map(|src| src.lines().count().max(1))
+                acdd_core::fs::confined_io::read_confined_regular_utf8(
+                    root,
+                    Path::new(&claim.target_path),
+                )
+                .ok()
+                .map(|src| src.lines().count().max(1))
             });
         if let Some((start, end, _)) = claim.line_range_mismatch(&matched, source_lines, true) {
             out.push(EditPulseFinding::new(

@@ -3,9 +3,7 @@
 //! Ownership edges (`contains`, `implements`, same-qualname impl blocks) contract into nominal
 //! units, facade hubs are discounted, and each file is classified from its remaining clusters.
 
-use super::common::{
-    is_symbol_kind, load_nodes, page_slice, resolve_indexed_scope, NodeSummary, NODE_COLS,
-};
+use super::common::{is_symbol_kind, page_slice, resolve_indexed_scope, NodeSummary, NODE_COLS};
 use crate::db::{
     paging::{self, QueryBudget},
     reader::selectors::path_bounds,
@@ -351,7 +349,7 @@ pub(crate) fn classify_files(
          AND n.kind NOT IN('document','invariant') ORDER BY p.path,n.line,n.id"
     );
     let mut file_of: HashMap<i64, String> = HashMap::new();
-    for n in load_nodes(conn, &node_sql, &[&json_paths], None, true, budget)? {
+    for n in NodeSummary::load(conn, &node_sql, &[&json_paths], None, true, budget)? {
         file_of.insert(n.hash, n.path.clone());
         by_path.entry(n.path.clone()).or_default().push(n);
     }

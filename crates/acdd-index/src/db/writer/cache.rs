@@ -6,7 +6,7 @@ use crate::models::Reference;
 #[cfg(test)]
 use crate::typed_facts::FlowState;
 use crate::typed_facts::TypedFacts;
-use acdd_core::format::{sha256_bytes, sha256_serde_json_hex};
+use acdd_core::format::hash::{sha256_bytes, sha256_serde_json_hex};
 use anyhow::Context;
 use serde::Serialize;
 use std::{
@@ -30,7 +30,7 @@ thread_local! {
 
 /// Contiguous packed string table backed by one string buffer and end offsets.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct PackedStrings {
+pub(crate) struct PackedStrings {
     pub(super) data: String,
     pub(super) ends: Vec<u32>,
 }
@@ -86,7 +86,7 @@ pub(super) struct NodeDocumentation {
 }
 
 #[derive(Debug)]
-pub struct PreparedCatalogStorage {
+pub(crate) struct PreparedCatalogStorage {
     pub(super) node_docs: Vec<NodeDocumentation>,
     pub(super) doc_bodies: Vec<(String, Vec<String>)>,
     pub(super) search_texts: PackedStrings,
@@ -221,7 +221,7 @@ struct CacheIdentity<'a> {
 }
 
 /// Computes cache key for file extraction identity.
-pub fn key(
+pub(crate) fn key(
     source_digest: &str,
     relative_path: &str,
     grammar_id: &str,
@@ -239,14 +239,14 @@ pub fn key(
 }
 
 /// Computes combined effective ruleset hash from adapter and dependency digests.
-pub fn effective_ruleset_hash(adapter_digest: &str, dependency_digest: &str) -> String {
+pub(crate) fn effective_ruleset_hash(adapter_digest: &str, dependency_digest: &str) -> String {
     let mut input = Vec::with_capacity(adapter_digest.len() + dependency_digest.len() + 32);
     input.extend_from_slice(b"acdd-effective-ruleset-v1\0");
     input.extend_from_slice(&(adapter_digest.len() as u64).to_le_bytes());
     input.extend_from_slice(adapter_digest.as_bytes());
     input.extend_from_slice(&(dependency_digest.len() as u64).to_le_bytes());
     input.extend_from_slice(dependency_digest.as_bytes());
-    acdd_core::format::sha256_hex(&input)
+    acdd_core::format::hash::sha256_hex(&input)
 }
 
 /// File-backed persistent extraction cache.
@@ -407,7 +407,7 @@ pub fn cache_root_or(fallback: Option<PathBuf>) -> Option<PathBuf> {
         return fallback;
     }
     #[cfg(test)]
-    return Some(acdd_core::fs::temp_dir_root().join(format!(
+    return Some(acdd_core::fs::temp::temp_dir_root().join(format!(
         "contextunity-acdd-cache-tests-{}",
         std::process::id()
     )));

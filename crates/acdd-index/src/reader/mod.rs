@@ -19,7 +19,6 @@ use search::{
     SearchSink,
 };
 
-use crate::db::facade::read_facade::batch_enclosing_ranges_for_read;
 use crate::db::CodeMapReader;
 use crate::lint_config::LintConfig;
 use acdd_core::response::{QueryOptions, SourceOptions};
@@ -120,12 +119,12 @@ pub(super) fn admitted_file(
     // owner's policy identities before any filesystem access, then again after confinement.
     let (base, rel, prefix) = split_linked_workspace(root, adapter, path);
     if !Path::new(rel.as_ref()).is_absolute() {
-        let base_ci = acdd_core::fs::is_case_insensitive_volume(base);
+        let base_ci = acdd_core::fs::path_identity::is_case_insensitive_volume(base);
         check_scope_sensitive(adapter, &rel, prefix.as_deref(), base_ci)?;
     }
     let file = resolve_file_path(root, adapter, path)?;
     let file_str = file.to_string_lossy();
-    let file_ci = acdd_core::fs::is_case_insensitive_volume(&file);
+    let file_ci = acdd_core::fs::path_identity::is_case_insensitive_volume(&file);
     let owners = std::iter::once((root, None)).chain(
         adapter
             .linked_workspaces
@@ -140,7 +139,8 @@ pub(super) fn admitted_file(
                 .map(|rel| rel.to_string_lossy().into_owned())
         }) {
             if !relative.is_empty() {
-                let base_ci = acdd_core::fs::is_case_insensitive_volume(base) || file_ci;
+                let base_ci =
+                    acdd_core::fs::path_identity::is_case_insensitive_volume(base) || file_ci;
                 check_scope_sensitive(adapter, &relative, prefix.as_deref(), base_ci)?;
             }
             owned = true;
@@ -410,11 +410,10 @@ fn find_enclosing_symbol(
         .unwrap_or(start_line)
         .max(start_line)
         .cast_unsigned();
-    Ok(
-        batch_enclosing_ranges_for_read(conn, path, &[(start, end)])?
-            .remove(&(start, end))
-            .map(|sym| (sym.kind, sym.selector)),
-    )
+    Ok(conn
+        .batch_enclosing_ranges(path, &[(start, end)])?
+        .remove(&(start, end))
+        .map(|sym| (sym.kind, sym.selector)))
 }
 
 fn read_snippet_value(
@@ -459,7 +458,7 @@ fn read_outline_content(
     let name = file.file_name().context("outline file needs a file name")?;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
-    let handle = acdd_core::fs::open_confined(parent, Path::new(name), &mut opts)?;
+    let handle = acdd_core::fs::confined_io::open_confined(parent, Path::new(name), &mut opts)?;
     let metadata = handle.metadata()?;
     ensure!(metadata.is_file(), "reader path must name a regular file");
     ensure!(
@@ -476,10 +475,10 @@ fn read_outline_content(
         bytes.len() as u64 <= adapter.limits.max_file_bytes,
         "outline file exceeds max_file_bytes"
     );
-    let digest = acdd_core::format::sha256_hex(&bytes);
+    let digest = acdd_core::format::hash::sha256_hex(&bytes);
     let text = String::from_utf8(bytes).context("outline file is not valid UTF-8")?;
     if markdown {
-        return Ok((crate::docs::render_outline(&text)?, false, digest));
+        return Ok((crate::docs::render_outline(&text), false, digest));
     }
     let profile =
         crate::languages::for_path(file).context("no compiled language profile for outline")?;
@@ -666,7 +665,7 @@ fn acdd_read_single(
     let (val, returned) = if mode == ReadMode::Snippet {
         let mut v = read_snippet_value(root, adapter, request, page, source, conn, targets)?;
         if let Some(src) = v.get("source").and_then(Value::as_str) {
-            v["_file_digest"] = json!(acdd_core::format::sha256_hex(src.as_bytes()));
+            v["_file_digest"] = json!(acdd_core::format::hash::sha256_hex(src.as_bytes()));
         }
         (v, false)
     } else {

@@ -13,7 +13,8 @@ use super::schema::{
     ScannerLimits, SpecConfig, StrictAdapterReport,
 };
 use crate::errors::{AcddError, ErrorCode};
-use crate::fs::{checked_child, safe_relative};
+use crate::fs::confined_io::checked_child;
+use crate::fs::workspace_paths::safe_relative;
 use crate::response::ResponsePolicy;
 use crate::subsystems::{SubsystemId, SubsystemRegistry};
 use anyhow::{Context, Result};
@@ -369,7 +370,7 @@ fn load_adapter_inner(
                 "modules_docs": docs_enabled,
                 "specs_paths": specs_paths,
             });
-            crate::format::canonical_json_sha256(&payload)
+            crate::format::json::canonical_json_sha256(&payload)
         };
     let raw_roots = raw
         .roots
@@ -550,7 +551,7 @@ pub fn persisted_adapter_path(root: &Path, value: &Value) -> Result<Option<PathB
                         .any(|c| matches!(c, std::path::Component::ParentDir)),
                     "persisted adapter path must not contain parent traversal"
                 );
-                crate::fs::check_ancestors_no_symlinks_abs(candidate)?;
+                crate::fs::confined_dirs::check_ancestors_no_symlinks_abs(candidate)?;
                 if let Ok(meta) = fs::symlink_metadata(candidate) {
                     anyhow::ensure!(
                         !meta.file_type().is_symlink(),

@@ -3,7 +3,7 @@ use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::RunId;
 use acdd_core::contracts::swarm::NamespaceRoot;
 use acdd_core::errors::ErrorCode;
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::{
     AgentReuseMode, AgentReusePolicy, BlackboardRecipient, BlackboardWaitReq, GateMode, SwarmDef,
     SwarmPulseResp, SwarmSupervisorDef, WithSource,

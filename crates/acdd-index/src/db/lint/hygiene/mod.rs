@@ -3,5 +3,5 @@
 pub(in crate::db::lint) mod baseline_source;
 pub(super) mod cycles;
 pub(in crate::db::lint) mod dead_tails;
-mod unused_public_api;
+pub(in crate::db::lint) mod unused_public_api;
 pub(super) mod weakened_assertions;

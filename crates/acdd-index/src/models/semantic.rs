@@ -90,7 +90,7 @@ impl NodeSemanticEntry {
     }
 }
 
-pub struct ParameterTypesView<'a>(pub &'a NodeSemanticEntry);
+pub(crate) struct ParameterTypesView<'a>(pub &'a NodeSemanticEntry);
 
 impl Serialize for ParameterTypesView<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

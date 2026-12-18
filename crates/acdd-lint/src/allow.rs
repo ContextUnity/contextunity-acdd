@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// Default workspace-relative path to the operator-regenerated lint allow baseline.
 pub const DEFAULT_LINT_ALLOW_PATH: &str = ".acdd/lint/allow.yaml";
 /// Filename excluded from `load_lint_architecture` rule merging inside `lint_dirs`.
-pub const LINT_ALLOW_FILE_NAME: &str = "allow.yaml";
+pub(crate) const LINT_ALLOW_FILE_NAME: &str = "allow.yaml";
 
 const fn default_allow_version() -> u32 {
     LintAllowFile::VERSION

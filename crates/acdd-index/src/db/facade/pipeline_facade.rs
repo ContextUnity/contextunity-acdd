@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::path::Path;
 
 /// Opens a temporary candidate database and prepares the pipeline schema.
-pub fn open_temporary_session(
+pub(crate) fn open_temporary_session(
     path: &Path,
     memory_budget: u64,
     fail_consumer: bool,
@@ -23,7 +23,7 @@ pub fn open_temporary_session(
 }
 
 /// Populates owned tables on a `PipelineDbSession`.
-pub fn populate_owned_session(
+pub(crate) fn populate_owned_session(
     session: &mut PipelineDbSession,
     params: PopulateOwnedParams<'_>,
 ) -> Result<Value> {

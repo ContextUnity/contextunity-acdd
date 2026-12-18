@@ -1,20 +1,19 @@
 //! Scoped plumbing Git commits and crash-safe archive commits.
 
-use super::exec::{
-    commit_has_exact_trailer, ensure_non_empty_git_identity, first_commit_with_exact_trailer,
-    format_message_with_trailer, git_z_path_list, run_git_checked, run_git_raw, run_git_stdout,
-    sync_default_index_paths,
+use super::archive_links::{prepare_archive_link_rewrites, RewrittenDoc};
+use super::candidates::{
+    collect_literal_scope_paths, guard_candidate_path, list_stage_entries, list_untracked_entries,
 };
-use super::snapshot::{
-    blob_oid_at, collect_literal_scope_paths, guard_candidate_path, list_stage_entries,
-    list_untracked_entries, remove_confined_file, TemporaryGitIndex,
-};
+use super::exec::{git_z_path_list, run_git_checked, run_git_raw, run_git_stdout};
+use super::snapshot::blob_oid_at;
+use super::temp_index::{remove_confined_file, TemporaryGitIndex};
 use acdd_core::contracts::ids::{CommitOid, RunId, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::sha256_hex;
-use acdd_core::fs::ScopedTempDir;
-use acdd_core::fs::{atomic_write, checked_child, open_confined};
-use acdd_core::path_policy::{normalize_rel_path, resolve_relative_path, WorkspacePathPolicy};
+use acdd_core::format::hash::sha256_hex;
+use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_io::{checked_child, open_confined};
+use acdd_core::fs::temp::ScopedTempDir;
+use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -108,7 +107,7 @@ pub fn current_head_commit(worktree: &Path) -> Result<CommitOid, AcddError> {
 }
 
 /// Read the current symbolic branch name (`None` when detached).
-pub fn current_branch_name(worktree: &Path) -> Result<Option<String>, AcddError> {
+pub(crate) fn current_branch_name(worktree: &Path) -> Result<Option<String>, AcddError> {
     run_git_stdout(
         worktree,
         &["rev-parse", "--git-dir"],
@@ -139,7 +138,7 @@ pub fn current_branch_name(worktree: &Path) -> Result<Option<String>, AcddError>
 }
 
 /// Return `true` when `branch` is `main` or `master` (`refs/heads/{main,master}`).
-pub fn is_protected_main_branch(branch: Option<&str>) -> bool {
+pub(crate) fn is_protected_main_branch(branch: Option<&str>) -> bool {
     matches!(
         branch,
         Some("main" | "master" | "refs/heads/main" | "refs/heads/master")
@@ -392,7 +391,7 @@ fn verify_staged_scoped_tree(
 
 /// Commit the working-tree contents of `paths` onto `HEAD` in `worktree` without a claim trailer,
 /// returning `None` when every path is already clean against `HEAD`.
-pub fn commit_paths_onto_head(
+pub(crate) fn commit_paths_onto_head(
     worktree: &Path,
     paths: &[String],
     message: &str,
@@ -742,247 +741,89 @@ pub(crate) fn find_claim_commit_in_range(
     first_commit_with_exact_trailer(worktree, &rev_out.stdout, claim_trailer)
 }
 
-struct RewrittenDoc {
-    relpath: String,
-    original: String,
-    updated: String,
-}
-
-struct PreparedArchiveRewrites {
-    archive_markdown: String,
-    updated_docs: Vec<RewrittenDoc>,
-}
-
-fn prepare_archive_link_rewrites(
+fn commit_has_exact_trailer(
     worktree: &Path,
-    norm_spec: &str,
-    norm_archive: &str,
-    archive_markdown: &str,
-) -> Result<PreparedArchiveRewrites, AcddError> {
-    let spec_dir = norm_spec.rfind('/').map_or("", |i| &norm_spec[..i]);
-    let archive_dir = norm_archive.rfind('/').map_or("", |i| &norm_archive[..i]);
-    let mut errors = Vec::new();
-    let links = ArchiveLinks {
+    commit_oid: &str,
+    trailer_line: &str,
+) -> Result<bool, AcddError> {
+    let msg = run_git_stdout(
         worktree,
-        norm_spec,
-        norm_archive,
-    };
-
-    let archive_markdown = process_markdown_links(archive_markdown, |line_no, path_part| {
-        let new_path = if spec_dir == archive_dir {
-            path_part.to_owned()
-        } else if let Some(res) = resolve_relative_path(spec_dir, path_part) {
-            relative_path_between(
-                archive_dir,
-                if res == norm_spec { norm_archive } else { &res },
-            )
-        } else {
-            path_part.to_owned()
-        };
-        links.check(
-            norm_archive,
-            line_no,
-            archive_dir,
-            &new_path,
-            true,
-            &mut errors,
-        );
-        (new_path != path_part).then_some(new_path)
-    });
-
-    let candidate_docs =
-        collect_archive_candidate_docs(worktree, spec_dir, norm_spec, norm_archive);
-
-    let mut updated_docs = Vec::new();
-    for doc_rel in candidate_docs {
-        let Ok(original) = acdd_core::fs::read_confined_utf8(worktree, Path::new(&doc_rel)) else {
-            continue;
-        };
-        let doc_dir = doc_rel.rfind('/').map_or("", |i| &doc_rel[..i]);
-        let updated = process_markdown_links(&original, |line_no, path_part| {
-            let rewritten = resolve_relative_path(doc_dir, path_part)
-                .filter(|r| r == norm_spec)
-                .map(|_| relative_path_between(doc_dir, norm_archive));
-            let effective = rewritten.as_deref().unwrap_or(path_part);
-            links.check(&doc_rel, line_no, doc_dir, effective, false, &mut errors);
-            rewritten
-        });
-        if updated != original {
-            updated_docs.push(RewrittenDoc {
-                relpath: doc_rel,
-                original,
-                updated,
-            });
-        }
-    }
-
-    if !errors.is_empty() {
-        return Err(drift_err(format!(
-            "post-archive docs check failed with broken relative links: {}",
-            errors.join("; ")
-        )));
-    }
-    Ok(PreparedArchiveRewrites {
-        archive_markdown,
-        updated_docs,
-    })
+        &["show", "-s", "--format=%B", commit_oid],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    Ok(msg.lines().any(|line| line.trim() == trailer_line))
 }
 
-fn collect_archive_candidate_docs(
+fn first_commit_with_exact_trailer(
     worktree: &Path,
-    spec_dir: &str,
-    norm_spec: &str,
-    norm_archive: &str,
-) -> Vec<String> {
-    let mut candidate_docs = Vec::new();
-    if fs::symlink_metadata(worktree.join("ROADMAP.md")).is_ok_and(|m| m.is_file()) {
-        candidate_docs.push("ROADMAP.md".to_owned());
+    rev_list_stdout: &[u8],
+    trailer_line: &str,
+) -> Result<Option<CommitOid>, AcddError> {
+    let stdout = String::from_utf8_lossy(rev_list_stdout);
+    for oid in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if commit_has_exact_trailer(worktree, oid, trailer_line)? {
+            return Ok(Some(CommitOid::new(oid)?));
+        }
     }
-    let spec_dir_abs = if spec_dir.is_empty() {
-        worktree.to_path_buf()
+    Ok(None)
+}
+
+fn sync_default_index_paths(
+    worktree: &Path,
+    target_commit: &str,
+    rel_paths: &[String],
+) -> Result<(), AcddError> {
+    if rel_paths.is_empty() {
+        return Ok(());
+    }
+    let mut pathspecs = Vec::new();
+    for path in rel_paths {
+        pathspecs.extend_from_slice(b":(literal)");
+        pathspecs.extend_from_slice(path.as_bytes());
+        pathspecs.push(0);
+    }
+    run_git_checked(
+        worktree,
+        &[
+            "reset",
+            "--quiet",
+            target_commit,
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ],
+        None,
+        Some(&pathspecs),
+        ErrorCode::ExternalGitDrift,
+    )?;
+    Ok(())
+}
+
+pub(super) fn format_message_with_trailer(message: &str, trailer: &str) -> String {
+    let trimmed = message.trim_end();
+    if trimmed.lines().any(|line| line.trim() == trailer) {
+        return format!("{trimmed}\n");
+    }
+    if trimmed.is_empty() {
+        format!("{trailer}\n")
     } else {
-        worktree.join(spec_dir)
-    };
-    if let Ok(entries) = fs::read_dir(&spec_dir_abs) {
-        let mut siblings: Vec<String> = entries
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.ends_with(".md"))
-            .map(|n| {
-                if spec_dir.is_empty() {
-                    n
-                } else {
-                    format!("{spec_dir}/{n}")
-                }
-            })
-            .filter(|rel| rel != norm_spec && rel != norm_archive)
-            .collect();
-        siblings.sort();
-        candidate_docs.extend(siblings);
-    }
-    candidate_docs
-}
-
-fn relative_path_between(from_dir: &str, to_path: &str) -> String {
-    let from_parts: Vec<&str> = from_dir.split('/').filter(|s| !s.is_empty()).collect();
-    let to_parts: Vec<&str> = to_path.split('/').filter(|s| !s.is_empty()).collect();
-    let common = from_parts
-        .iter()
-        .zip(to_parts.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut out = vec![".."; from_parts.len() - common];
-    out.extend_from_slice(&to_parts[common..]);
-    if out.is_empty() {
-        ".".to_owned()
-    } else {
-        out.join("/")
+        format!("{trimmed}\n\n{trailer}\n")
     }
 }
 
-/// Workspace and the spec -> archive move that relative doc links are checked against.
-struct ArchiveLinks<'a> {
-    worktree: &'a Path,
-    norm_spec: &'a str,
-    norm_archive: &'a str,
-}
-
-impl ArchiveLinks<'_> {
-    fn check(
-        &self,
-        doc_relpath: &str,
-        line_no: usize,
-        doc_dir: &str,
-        path_part: &str,
-        is_archive: bool,
-        errors: &mut Vec<String>,
-    ) {
-        match resolve_relative_path(doc_dir, path_part) {
-            None => errors.push(format!(
-                "{doc_relpath}:{line_no}: link escapes workspace '{path_part}'"
-            )),
-            Some(r) if r == self.norm_spec => errors.push(format!(
-                "{doc_relpath}:{line_no}: dangling link '{path_part}'"
-            )),
-            Some(r)
-                if r != self.norm_archive
-                    && (!is_archive || acdd_core::fs::is_doc_path(&r))
-                    && !checked_child(self.worktree, Path::new(&r)).is_ok_and(|p| p.exists()) =>
-            {
-                errors.push(format!(
-                    "{doc_relpath}:{line_no}: missing target '{path_part}'"
-                ));
-            }
-            _ => {}
-        }
+pub(super) fn ensure_non_empty_git_identity<'a>(worktree: &Path) -> Vec<(&'a str, &'a str)> {
+    let has_name = run_git_raw(worktree, &["config", "user.name"], None, &[], None)
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+    let has_email = run_git_raw(worktree, &["config", "user.email"], None, &[], None)
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+    let mut env = Vec::new();
+    if !has_name {
+        env.push(("GIT_AUTHOR_NAME", "acdd-agent"));
+        env.push(("GIT_COMMITTER_NAME", "acdd-agent"));
     }
-}
-
-fn rewrite_link_target(
-    inner: &str,
-    on_link: impl FnOnce(&str) -> Option<String>,
-) -> Option<String> {
-    let trimmed = inner.trim();
-    let (url_part, tail) = trimmed
-        .find(char::is_whitespace)
-        .map_or((trimmed, ""), |w| (&trimmed[..w], &trimmed[w..]));
-    let (wrap, raw) = url_part
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .map_or((false, url_part), |u| (true, u));
-    let (pq, frag) = raw.find('#').map_or((raw, ""), |p| (&raw[..p], &raw[p..]));
-    let (path, query) = pq.find('?').map_or((pq, ""), |p| (&pq[..p], &pq[p..]));
-    let is_ext = trimmed.starts_with('#')
-        || trimmed.starts_with('/')
-        || trimmed.split_once(':').is_some_and(|(s, _)| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        });
-    if path.is_empty() || is_ext {
-        return None;
+    if !has_email {
+        env.push(("GIT_AUTHOR_EMAIL", "acdd@contextunity.local"));
+        env.push(("GIT_COMMITTER_EMAIL", "acdd@contextunity.local"));
     }
-    let rep = on_link(path)?;
-    let (open, close) = if wrap { ("<", ">") } else { ("", "") };
-    Some(format!("{open}{rep}{query}{frag}{close}{tail}"))
-}
-
-fn process_markdown_links(
-    text: &str,
-    mut on_link: impl FnMut(usize, &str) -> Option<String>,
-) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut fences = acdd_core::markdown::FenceTracker::default();
-    for (idx, line) in text.split_inclusive('\n').enumerate() {
-        if fences.step(line) != acdd_core::markdown::FenceLine::Text {
-            out.push_str(line);
-            continue;
-        }
-        let bytes = line.as_bytes();
-        let (mut i, mut in_code) = (0usize, false);
-        while i < bytes.len() {
-            if bytes[i] == b'`' {
-                in_code = !in_code;
-                out.push('`');
-                i += 1;
-                continue;
-            }
-            if !in_code && bytes[i] == b']' && bytes.get(i + 1) == Some(&b'(') {
-                if let Some(close) = bytes[i + 2..].iter().position(|&b| b == b')') {
-                    let inner = &line[i + 2..i + 2 + close];
-                    let rewritten = rewrite_link_target(inner, |path| on_link(idx + 1, path));
-                    out.push_str("](");
-                    out.push_str(rewritten.as_deref().unwrap_or(inner));
-                    out.push(')');
-                    i += close + 3;
-                    continue;
-                }
-            }
-            let clen = line[i..].chars().next().map_or(1, char::len_utf8);
-            out.push_str(&line[i..i + clen]);
-            i += clen;
-        }
-    }
-    out
+    env
 }

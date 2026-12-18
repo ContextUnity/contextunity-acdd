@@ -17,14 +17,14 @@ pub use types::{ClaimContextRequest, ClaimResp};
 use self::slices::{
     collect_dependency_receipts, extract_slice_and_proof_pointers, read_spec_readonly,
 };
-use crate::machine::schedule::{contended_task_nodes, ScopeContention::Reserved};
+use crate::machine::contention::{contended_task_nodes, ScopeContention::Reserved};
 use crate::machine::{container_scope, graph::find_shard_root};
 use crate::types::{BlackboardListReq, BlackboardStatus, ClaimOutcome, NodeKind};
 use crate::workflow::{ProofDef, ProofKind};
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::AcddError;
-use acdd_core::format::estimate_json_bytes;
-use acdd_core::fs::canonicalize_macos_var;
+use acdd_core::format::json::estimate_json_bytes;
+use acdd_core::fs::path_identity::canonicalize_macos_var;
 use acdd_core::ports::{CompositeDomainProvider, DomainTaskScope};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::{Subtask, SubtaskStatus};

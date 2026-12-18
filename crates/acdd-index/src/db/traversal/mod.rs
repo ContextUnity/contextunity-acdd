@@ -11,6 +11,7 @@ mod slice;
 mod types;
 
 use super::{paging, reader, symbols};
+use crate::db::reader::projection;
 use crate::models::{
     details::NodeDetailKey,
     tags::{EdgeKind, NodeKind},
@@ -118,7 +119,7 @@ pub fn query_with_path_options(
                     conn,
                     &format!(
                         "SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {candidates} AND json_extract(n.details,'$.{entrypoint_key}') IS NULL ORDER BY p.path,n.line,n.id",
-                        paging::nodes_with_path("n", options.detail, "p.path")
+                        projection::nodes_with_path("n", options.detail, "p.path")
                     ),
                     &[],
                     options,

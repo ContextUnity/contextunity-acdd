@@ -66,7 +66,7 @@ fn validate_full_oid(raw: &str, kind: &'static str) -> Result<(), IdError> {
 }
 
 /// Return whether `raw` is an acceptable CLI short Git hash prefix (`7..=64` ASCII hex digits).
-pub fn is_valid_short_hex_prefix(raw: &str) -> bool {
+pub(crate) fn is_valid_short_hex_prefix(raw: &str) -> bool {
     (7..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

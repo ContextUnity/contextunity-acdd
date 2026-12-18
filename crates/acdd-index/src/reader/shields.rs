@@ -1,10 +1,6 @@
 //! Mode-aware `acdd_read` pre-edit shields (`<= 512 B` UTF-8-safe), search annotations, and `Delta` pulse.
 
 pub(super) use crate::db::facade::read_facade::PreloadedReadData;
-use crate::db::facade::read_facade::{
-    batch_enclosing_for_paths_for_read, edge_stats_for_path_or_id, inspect_paged_for_read,
-    snippet_paged_for_read, tests_paged_for_read, trait_siblings_for_id,
-};
 use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
 use crate::db::CodeMapReader;
 use crate::lint_config::LintConfig;
@@ -43,19 +39,19 @@ fn resolve_graph_counts(
             .unwrap_or(0);
         return Ok((stats, tests));
     }
-    let stats = edge_stats_for_path_or_id(db, id, path)?;
+    let stats = db.edge_stats_for_path_or_id(id, path)?;
     let page = super::QueryOptions::resolve(&adapter.response, Some(1), 0, None, None)?;
-    let tests = tests_paged_for_read(
-        db,
-        if id.is_empty() { path } else { id },
-        None,
-        "inbound",
-        &page,
-    )
-    .ok()
-    .filter(|v| v["discovery_method"] == "graph")
-    .and_then(|v| v["nodes"]["total"].as_u64())
-    .unwrap_or(0);
+    let tests = db
+        .tests_paged_with_path(
+            if id.is_empty() { path } else { id },
+            None,
+            "inbound",
+            &page,
+        )
+        .ok()
+        .filter(|v| v["discovery_method"] == "graph")
+        .and_then(|v| v["nodes"]["total"].as_u64())
+        .unwrap_or(0);
     Ok((stats, tests))
 }
 
@@ -86,7 +82,7 @@ pub(super) fn graph_signals(
         let sibs: Vec<String> = if let Some(pre) = preloaded {
             pre.id_siblings.get(id).cloned().unwrap_or_default()
         } else {
-            trait_siblings_for_id(db, id)
+            db.trait_siblings_for_id(id)
         };
         if !sibs.is_empty() {
             pulse.insert("trait_siblings".into(), json!(sibs));
@@ -170,8 +166,18 @@ pub(super) fn attach_delta_edit_pulse(
     if path.is_empty() {
         return;
     }
-    let pulse = crate::db::facade::read_facade::evaluate_edit_pulse_for_read;
-    if let Ok(report) = pulse(db, root, adapter, lint, path, revision) {
+    let paths = [path.to_owned()];
+    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    let request = crate::db::lint::EditPulseRequest {
+        workspace_root: root,
+        paths: &paths,
+        architecture: Some(lint),
+        policy: &policy,
+        git_baseline: Some(revision),
+        adapter: Some(adapter),
+        link_fn: None,
+    };
+    if let Ok(report) = crate::db::evaluate_edit_pulse(db, &request) {
         if !report.lines.is_empty() {
             value["edit_pulse"] = json!({
                 "lines": report.lines,
@@ -197,13 +203,12 @@ pub(super) fn resolve_snippet_entry(
     page: &super::QueryOptions,
     source: &super::SourceOptions,
 ) -> anyhow::Result<Value> {
-    let inspection = inspect_paged_for_read(db, selector, path_filter, false, page)?;
+    let inspection = db.inspect_paged_with_path(selector, path_filter, false, page)?;
     let path = inspection["node"]["path"]
         .as_str()
         .context("selected symbol has no path")?;
     super::admitted_file(root, adapter, path)?;
-    let mut value = snippet_paged_for_read(
-        db,
+    let mut value = db.snippet_paged_with_response_budget(
         root,
         selector,
         path_filter,
@@ -407,7 +412,7 @@ pub(super) fn render_search_hits(
         db.and_then(|c| {
             let missing = collect_missing_enclosing_paths(hits, default_path);
             (!missing.is_empty())
-                .then(|| batch_enclosing_for_paths_for_read(c, &missing).ok())
+                .then(|| c.batch_enclosing_for_paths(&missing).ok())
                 .flatten()
         })
         .unwrap_or_default()

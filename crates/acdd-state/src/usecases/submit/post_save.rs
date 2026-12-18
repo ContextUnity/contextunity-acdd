@@ -7,11 +7,12 @@ use crate::git_ops::commit::{
     current_head_commit, head_parent_if_exact_claim_commit, is_protected_main_branch,
     ArchiveCommitReq, ScopedCommitReq,
 };
-use crate::git_ops::repack::{repack_run_worktree, RepackWorktreeReq};
-use crate::git_ops::snapshot::{save_task_snapshot, snapshot_prefix};
-use crate::git_ops::worktree::{
-    cleanup_locked_refs, lock_cleanup_repos, try_lock_secondary_repo, RepoWorktreeLayout,
+use crate::git_ops::ref_cleanup::{
+    cleanup_locked_refs, lock_cleanup_repos, try_lock_secondary_repo,
 };
+use crate::git_ops::repack::{repack_run_worktree, RepackWorktreeReq};
+use crate::git_ops::task_snapshot::{save_task_snapshot, snapshot_prefix};
+use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::inputs::MachineProofKind;
 use crate::machine::plan_container_blackboard_cleanup;
 use crate::store::traits::StateBackend;
@@ -28,7 +29,9 @@ use crate::usecases::lifecycle::{
 use crate::workflow::schema::{HandoffRepackMode, SavePolicy};
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, RunId, SubtaskRef, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::{atomic_write, checked_child, is_normalized_relative};
+use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_io::checked_child;
+use acdd_core::fs::workspace_paths::is_normalized_relative;
 use acdd_core::path_policy::{has_json_extension, WorkspacePathPolicy};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::{is_safe_path_segment_id, render_archive_markdown_with_collections};

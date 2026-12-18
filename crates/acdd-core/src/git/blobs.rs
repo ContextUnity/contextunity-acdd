@@ -223,7 +223,7 @@ pub fn diff_worktree_file_against_rev(
     let rev = validate_git_rev(baseline_rev)?;
     let norm_rel = crate::path_policy::normalize_rel_path_exact(rel_path)
         .with_context(|| format!("invalid relative delta path '{rel_path}'"))?;
-    let live_path = crate::fs::checked_child(worktree, Path::new(&norm_rel))?;
+    let live_path = crate::fs::confined_io::checked_child(worktree, Path::new(&norm_rel))?;
 
     let tree_spec = format!("{rev}^{{tree}}");
     let tree_oid = run_git_stdout(
@@ -350,7 +350,7 @@ pub fn diff_worktree_file_against_rev(
         });
     }
 
-    let tmp_dir = crate::fs::ScopedTempDir::create("contextunity-delta")?;
+    let tmp_dir = crate::fs::temp::ScopedTempDir::create("contextunity-delta")?;
     let tmp_path = tmp_dir.write_private_file("baseline", &baseline_blob.stdout)?;
     let tmp_str = tmp_path.to_str().context("temp delta path is not UTF-8")?;
     let raw = run_no_index_diff(worktree, &unified_arg, Some(tmp_str), abs_str)?;
@@ -405,7 +405,7 @@ fn run_no_index_diff(
 ) -> Result<Vec<u8>> {
     #[cfg(not(unix))]
     let _empty_guard = if baseline_tmp.is_none() {
-        let dir = crate::fs::ScopedTempDir::create("contextunity-delta")?;
+        let dir = crate::fs::temp::ScopedTempDir::create("contextunity-delta")?;
         let empty = dir.write_private_file("empty", b"")?;
         Some((dir, empty))
     } else {

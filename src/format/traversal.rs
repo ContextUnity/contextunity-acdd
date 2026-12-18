@@ -1,7 +1,6 @@
-use super::core::{
-    escape_label, escape_text, inline_code, line_number, page_items, render_markdown_fields,
-    scalar_text, text_field, u64_field,
-};
+use super::core::render_markdown_fields;
+use super::fields::{line_number, page_items, scalar_text, text_field, u64_field};
+use super::text::{escape_label, escape_text, inline_code};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]

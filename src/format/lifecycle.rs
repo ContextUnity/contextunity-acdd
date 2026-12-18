@@ -432,7 +432,7 @@ fn render_show_markdown(resp: &ShowResp) -> String {
             if let Some(ref payload) = art.payload {
                 let pretty =
                     serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
-                super::core::append_fenced_block(&mut out, "json", &pretty, 1);
+                super::text::append_fenced_block(&mut out, "json", &pretty, 1);
             }
         }
     }

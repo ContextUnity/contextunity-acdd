@@ -12,7 +12,8 @@ pub(crate) use freshness::save_none_verify_paths;
 mod observations;
 mod post_save;
 
-use crate::git_ops::snapshot::{current_scope_tree, remove_confined_file};
+use crate::git_ops::snapshot::current_scope_tree;
+use crate::git_ops::temp_index::remove_confined_file;
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::{MachineProfileInput, SubmitInput};
 use crate::store::traits::{exec_tx_with, StateBackend};
@@ -31,7 +32,7 @@ use crate::usecases::queries::find_profile_gate_def_for_node;
 use crate::usecases::verify::find_machine_gate;
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::ports::{BudgetTestFacts, CompositeDomainProvider};
 use acdd_spec::Receipt;
 use serde_json::json;

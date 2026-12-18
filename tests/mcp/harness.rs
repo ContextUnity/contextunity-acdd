@@ -143,7 +143,7 @@ impl WorkspaceSnapshot {
             write_metadata(
                 &conn,
                 K::CorpusHash,
-                &acdd_core::format::sha256_serde_json_hex(&entries).unwrap(),
+                &acdd_core::format::hash::sha256_serde_json_hex(&entries).unwrap(),
             )
             .unwrap();
 

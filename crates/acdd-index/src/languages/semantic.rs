@@ -7,7 +7,7 @@ pub(crate) use super::manifests::semantic::{SemanticRelation, SemanticTarget};
 pub(crate) use crate::semantic::{SemanticFact, SemanticFactRole, SemanticIdentity};
 
 /// Decodes semantic facts stored in node details.
-pub fn decode(node: &Node) -> anyhow::Result<Vec<SemanticFact>> {
+pub(crate) fn decode(node: &Node) -> anyhow::Result<Vec<SemanticFact>> {
     match node.detail_get(crate::models::details::NodeDetailKey::SEMANTIC_FACTS) {
         None => Ok(Vec::new()),
         Some(value) => Ok(serde_json::from_value(value.clone())?),

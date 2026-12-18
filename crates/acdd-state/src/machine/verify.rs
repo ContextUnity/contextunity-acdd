@@ -13,7 +13,7 @@ use crate::types::{
     TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::canonical_json_sha256;
+use acdd_core::format::json::canonical_json_sha256;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -179,7 +179,7 @@ pub(crate) fn effective_path_policy(
 }
 
 /// Check pure scope barrier for changed paths against `container_scope` and `protected_paths`.
-pub fn detect_scope_violations(
+pub(crate) fn detect_scope_violations(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
     obs: &ValidatedObservations,
@@ -377,7 +377,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
 ) -> Result<&'a GateNodeRecord, AcddError> {
     let target = crate::machine::graph::resolve_relative_gate_target(snapshot, node, fail_id)
         .filter(|t| {
-            !super::tree::is_precompleted_skip(snapshot, &plan.node_patches, t)
+            !super::tree::patch::is_precompleted_skip(snapshot, &plan.node_patches, t)
                 && t.status != NodeStatus::Cancelled
         })
         .ok_or_else(|| {
@@ -389,7 +389,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
                 ),
             )
         })?;
-    super::tree::reset_subtree(
+    super::tree::patch::reset_subtree(
         snapshot,
         target,
         NodeStatus::Ready,
@@ -406,7 +406,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
                 && mid.seq_order < node.seq_order
                 && mid.node_id != node.node_id
             {
-                super::tree::reset_subtree(
+                super::tree::patch::reset_subtree(
                     snapshot,
                     mid,
                     NodeStatus::Pending,

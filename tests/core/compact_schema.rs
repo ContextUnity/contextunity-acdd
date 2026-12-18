@@ -1,5 +1,5 @@
 use crate::common::Workspace;
-use acdd_core::format::stable_hash64;
+use acdd_core::format::hash::stable_hash64;
 use acdd_index::db::{commitments, reader, schema::SCHEMA_DDL};
 use acdd_index::pipeline as writer;
 use anyhow::Result;

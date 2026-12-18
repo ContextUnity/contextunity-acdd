@@ -1,5 +1,5 @@
 use crate::languages::{harness::ExtractorHarness, PersistedWorkspaceHarness};
-use acdd_index::{languages, scanner};
+use acdd_index::languages;
 use std::collections::BTreeSet;
 
 struct Fixture {
@@ -394,7 +394,7 @@ fn scanner_and_database_keep_documents_and_only_compiled_languages() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(semantic, scanner::INDEX_SEMANTICS_VERSION);
+    assert_eq!(semantic, acdd_index::models::INDEX_SEMANTICS_VERSION);
 }
 
 #[test]

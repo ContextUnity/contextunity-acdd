@@ -1,7 +1,6 @@
-use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::support;
-use crate::languages::types::ImportPath;
 use crate::ast::syntax::{text, ScopeBindings};
+use crate::languages::profile::language_profile::LanguageProfile;
+use crate::languages::types::ImportPath;
 use tree_sitter::Node as Syntax;
 
 struct Toml;
@@ -48,6 +47,6 @@ impl LanguageProfile for Toml {
         kind == "document"
     }
     fn bindings(&self, _node: Syntax<'_>, _source: &str) -> ScopeBindings {
-        support::empty_bindings()
+        ScopeBindings::default()
     }
 }

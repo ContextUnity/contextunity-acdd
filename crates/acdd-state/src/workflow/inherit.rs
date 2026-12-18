@@ -9,7 +9,7 @@ use acdd_core::config::{
     verify_confined_sha256_prefix,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
 use std::collections::BTreeSet;
 use std::path::Path;

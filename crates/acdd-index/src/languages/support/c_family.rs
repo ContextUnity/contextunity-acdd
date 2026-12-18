@@ -51,7 +51,7 @@ pub(in crate::languages) fn bindings(
 pub(in crate::languages) fn include(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if ctx.node.kind() == "preproc_include" {
         if let Some(path) = field(ctx.node, ctx.source, "path") {
-            super::import(ctx, facts, path, Some("*".to_owned()));
+            ctx.import(facts, path.into(), Some("*".to_owned()), Some(path.into()));
         }
     }
 }

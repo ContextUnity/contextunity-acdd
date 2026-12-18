@@ -30,7 +30,7 @@ impl RuleSource {
 
 /// Parsed root shape of rule YAML: a `rules:` mapping (`.acdd/lint`), a root sequence, or one rule mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleLayout {
+pub(crate) enum RuleLayout {
     RulesSection,
     RootSequence,
     SingleRule,
@@ -39,7 +39,7 @@ pub enum RuleLayout {
 /// Document line of each of `count` parsed rule entries of `yaml`, whose first line is document line
 /// `base_line`, for the parsed root `layout`: each entry's own start line. A single rule reports
 /// `base_line`; an entry without its own event reports the `rules:` key line, else `base_line`.
-pub fn rule_entry_lines(
+pub(crate) fn rule_entry_lines(
     yaml: &str,
     base_line: usize,
     count: usize,
@@ -67,7 +67,7 @@ pub fn rule_entry_lines(
 
 /// Document line of each of `names` declared as a key of the top-level `zones:` mapping of `yaml` (the
 /// first declaration wins); a zone without its own key event reports the `zones:` key line, else `base_line`.
-pub fn zone_key_lines<'a>(
+pub(crate) fn zone_key_lines<'a>(
     yaml: &str,
     base_line: usize,
     names: impl IntoIterator<Item = &'a String>,

@@ -1,5 +1,5 @@
 use crate::ast::syntax::{text, Syntax};
-use crate::languages::types::{module_stem, workspace_path, ImportPath};
+use crate::languages::types::workspace_path;
 use crate::models::details::NodeDetailKey;
 use crate::models::Node;
 
@@ -10,89 +10,94 @@ pub(crate) struct RestrictedExport {
     pub scope: String,
 }
 
+impl RestrictedExport {
+    /// Restricted re-exports persisted on a module node.
+    pub(crate) fn of_module(module: &Node) -> Vec<Self> {
+        module
+            .detail_get(NodeDetailKey::RUST_RESTRICTED_EXPORTS)
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default()
+    }
+}
+
 /// Rust visibility read from a declaration's parsed `visibility_modifier`, so whitespace and
 /// comments inside the modifier never change the decision.
-enum DeclaredVisibility {
+pub(super) enum DeclaredVisibility {
     Private,
     Public,
     /// Normalized `pub(..)` restriction: `crate`, `self`, `super`, or `in <path>`.
     Restricted(String),
 }
 
-fn declared_visibility(declaration: Syntax<'_>, source: &str) -> DeclaredVisibility {
-    let mut cursor = declaration.walk();
-    let Some(modifier) = declaration
-        .children(&mut cursor)
-        .find(|child| child.kind() == "visibility_modifier")
-    else {
-        return DeclaredVisibility::Private;
-    };
-    let mut tokens = Vec::new();
-    let mut pending = vec![modifier];
-    while let Some(node) = pending.pop() {
-        if node.is_extra() {
-            continue;
+impl DeclaredVisibility {
+    pub(super) fn of(declaration: Syntax<'_>, source: &str) -> Self {
+        let mut cursor = declaration.walk();
+        let Some(modifier) = declaration
+            .children(&mut cursor)
+            .find(|child| child.kind() == "visibility_modifier")
+        else {
+            return Self::Private;
+        };
+        let mut tokens = Vec::new();
+        let mut pending = vec![modifier];
+        while let Some(node) = pending.pop() {
+            if node.is_extra() {
+                continue;
+            }
+            if node.child_count() == 0 {
+                tokens.push(text(node, source));
+                continue;
+            }
+            let mut cursor = node.walk();
+            let children: Vec<_> = node.children(&mut cursor).collect();
+            pending.extend(children.into_iter().rev());
         }
-        if node.child_count() == 0 {
-            tokens.push(text(node, source));
-            continue;
+        let Some(open) = tokens.iter().position(|token| *token == "(") else {
+            return Self::Public;
+        };
+        let restriction = tokens[open + 1..]
+            .iter()
+            .take_while(|token| **token != ")")
+            .map(|token| if *token == "in" { "in " } else { token })
+            .collect();
+        Self::Restricted(restriction)
+    }
+
+    /// Whether the declaration is exported without any restriction (including `#[macro_export]`).
+    pub(super) fn exported(node: Syntax<'_>, source: &str) -> bool {
+        if node.kind() == "macro_definition"
+            && super::has_outer_attribute(node, source, &["#[macro_export"])
+        {
+            return true;
         }
-        let mut cursor = node.walk();
-        let children: Vec<_> = node.children(&mut cursor).collect();
-        pending.extend(children.into_iter().rev());
+        matches!(Self::of(node, source), Self::Public)
     }
-    let Some(open) = tokens.iter().position(|token| *token == "(") else {
-        return DeclaredVisibility::Public;
-    };
-    let restriction = tokens[open + 1..]
-        .iter()
-        .take_while(|token| **token != ")")
-        .map(|token| if *token == "in" { "in " } else { token })
-        .collect();
-    DeclaredVisibility::Restricted(restriction)
-}
 
-pub(super) fn unrestricted_public(node: Syntax<'_>, source: &str) -> bool {
-    if node.kind() == "macro_definition"
-        && super::has_outer_attribute(node, source, &["#[macro_export"])
-    {
-        return true;
-    }
-    matches!(
-        declared_visibility(node, source),
-        DeclaredVisibility::Public
-    )
-}
-
-/// Normalized `pub(..)` restriction of a declaration, persisted as
-/// `NodeDetailKey::RESTRICTED_VISIBILITY` so consumers never re-parse signature text.
-pub(super) fn visibility_restriction(declaration: Syntax<'_>, source: &str) -> Option<String> {
-    match declared_visibility(declaration, source) {
-        DeclaredVisibility::Restricted(restriction) => Some(restriction),
-        DeclaredVisibility::Private | DeclaredVisibility::Public => None,
-    }
-}
-
-/// Records a field's visibility facts: `is_public: false` when module-private, `true` for bare
-/// `pub`, and the restriction (with `is_public` absent) for `pub(..)` scopes.
-pub(super) fn record_field_visibility(field: &mut Node, declaration: Syntax<'_>, source: &str) {
-    match declared_visibility(declaration, source) {
-        DeclaredVisibility::Private => field.set_detail(NodeDetailKey::IS_PUBLIC, false.into()),
-        DeclaredVisibility::Public => field.set_detail(NodeDetailKey::IS_PUBLIC, true.into()),
-        DeclaredVisibility::Restricted(restriction) => {
-            field.set_detail(NodeDetailKey::RESTRICTED_VISIBILITY, restriction.into());
+    /// Normalized `pub(..)` restriction, persisted as `NodeDetailKey::RESTRICTED_VISIBILITY` so
+    /// consumers never re-parse signature text.
+    pub(super) fn restriction(self) -> Option<String> {
+        match self {
+            Self::Restricted(restriction) => Some(restriction),
+            Self::Private | Self::Public => None,
         }
     }
-}
 
-/// Scope admitted by the restriction a parsed declaration carries, resolved against `module`.
-pub(super) fn syntax_restricted_scope(
-    declaration: Syntax<'_>,
-    source: &str,
-    module: &str,
-    path: &str,
-) -> Option<String> {
-    restricted_scope(&visibility_restriction(declaration, source)?, module, path)
+    /// Records a field's visibility facts: `is_public: false` when module-private, `true` for
+    /// bare `pub`, and the restriction (with `is_public` absent) for `pub(..)` scopes.
+    pub(super) fn record_on(self, field: &mut Node) {
+        match self {
+            Self::Private => field.set_detail(NodeDetailKey::IS_PUBLIC, false.into()),
+            Self::Public => field.set_detail(NodeDetailKey::IS_PUBLIC, true.into()),
+            Self::Restricted(restriction) => {
+                field.set_detail(NodeDetailKey::RESTRICTED_VISIBILITY, restriction.into());
+            }
+        }
+    }
+
+    /// Scope admitted by the restriction a parsed declaration carries, resolved against `module`.
+    pub(super) fn restricted_scope(self, module: &str, path: &str) -> Option<String> {
+        restricted_scope(&self.restriction()?, module, path)
+    }
 }
 
 /// Scope admitted by an indexed node's persisted restriction, resolved against `module`.
@@ -186,23 +191,6 @@ fn path_namespace(mut rest: &str, module: &str, crate_root: &str) -> Option<Stri
     })
 }
 
-/// The nominal type an `impl` block names, without generic arguments.
-pub(super) fn impl_type_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-    if node.kind() != "impl_item" {
-        return None;
-    }
-    let mut nominal = node.child_by_field_name("type")?;
-    while nominal.kind() == "generic_type" {
-        let Some(base) = nominal.child_by_field_name("type") else {
-            break;
-        };
-        nominal = base;
-    }
-    let raw = text(nominal, source).trim();
-    let clean = raw.split_once('<').map_or(raw, |(base, _)| base.trim_end());
-    (!clean.is_empty()).then_some(clean)
-}
-
 /// The name a type path written in the file at `path`, inside `module` and its lexical `scopes`,
 /// declares a member owner under: a path to that same namespace (`self::Store`,
 /// `crate::ops::Store` inside `ops`) names the bare `Store`, as the unqualified spelling does.
@@ -222,42 +210,4 @@ pub(super) fn local_type_name<'a>(
         Some(scope) if scope == here => name,
         _ => ty,
     }
-}
-
-pub(crate) fn restricted_exports(module: &Node) -> Vec<RestrictedExport> {
-    module
-        .detail_get(crate::models::details::NodeDetailKey::RUST_RESTRICTED_EXPORTS)
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
-        .unwrap_or_default()
-}
-
-pub(crate) fn rust_module_name(path: &str) -> String {
-    let mut stem = module_stem(path);
-    while let Some(parent) = stem.strip_suffix("/mod") {
-        stem = parent;
-    }
-    stem.replace('/', ".")
-}
-
-pub(crate) fn normalize_root_crate_import(crate_name: &str, module: &str) -> Option<ImportPath> {
-    let (head, tail) = module.split_once("::").unwrap_or((module, ""));
-    if head != crate_name {
-        return None;
-    }
-    Some(ImportPath {
-        namespace: if tail.is_empty() || tail == "*" {
-            "src".into()
-        } else {
-            format!("src.{}", tail.replace("::", "."))
-        },
-        relative: true,
-        symbol_path: true,
-    })
-}
-
-pub(crate) fn is_rust_stdlib(module: &str) -> bool {
-    matches!(
-        module.split("::").next(),
-        Some("std" | "core" | "alloc" | "proc_macro")
-    )
 }

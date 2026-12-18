@@ -1,4 +1,5 @@
 use crate::db::paging;
+use crate::db::reader::projection;
 use crate::db::reader::{
     selectors::{escape_like, select_detail_with_path},
     sql::rows,
@@ -242,7 +243,7 @@ fn page_call_nodes(
         .collect::<Vec<_>>();
     let hashes = page.iter().map(|(hash, _)| *hash).collect::<Vec<_>>();
     let serialized = serde_json::to_string(&hashes)?;
-    let columns = paging::nodes_with_path("n", options.detail, "p.path");
+    let columns = projection::nodes_with_path("n", options.detail, "p.path");
     let sql = format!(
         "SELECT {columns},json_extract(n.details,'$.test_role') AS test_role FROM json_each(?1) requested JOIN nodes n ON n.node_hash=CAST(requested.value AS INTEGER) JOIN path_dictionary p ON p.path_id=n.path_id ORDER BY CAST(requested.key AS INTEGER)"
     );
@@ -311,7 +312,7 @@ fn admit_test_mapping(conn: &Connection, id: &str, inbound: bool) -> Result<()> 
         ),
         &[&stable_hash64(id)],
     )?;
-    let dependencies = paging::immediate_links(conn, id, inbound, false)?;
+    let dependencies = crate::db::traversal::impact::immediate_links(conn, id, inbound, false)?;
     let immediate = seeds.saturating_add(dependencies);
     if immediate > 1000 {
         bail!(
@@ -451,7 +452,7 @@ pub fn tests_paged_with_path(
                 conn,
                 &format!(
                     "SELECT {},json_extract(n.details,'$.test_role') AS test_role FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE node_search MATCH ?1 AND n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' AND f.is_test=1 AND n.kind IN('{}','{}','{}','{}') AND n.id!=?2 AND (n.name=?3 COLLATE NOCASE OR n.name=('test_'||?3) COLLATE NOCASE OR n.name LIKE ('%'||?4||'%') ESCAPE '\\' OR f.path LIKE ('%'||?4||'%') ESCAPE '\\') ORDER BY bm25(node_search),p.path,n.line,n.id",
-                    paging::nodes_with_path("n", options.detail, "p.path"),
+                    projection::nodes_with_path("n", options.detail, "p.path"),
                     NodeKind::Function.as_str(),
                     NodeKind::Method.as_str(),
                     NodeKind::Class.as_str(),

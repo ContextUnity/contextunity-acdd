@@ -1,8 +1,8 @@
 //! Rust mutation vocabulary: plain, compound, indexed and `&mut` writes plus mutating calls, and
 //! the places and binding sites they resolve through.
 
+use crate::ast::mutation::MutationShape;
 use crate::ast::places::{Accessor, Binder, PlaceVocab, Reach, Role};
-use crate::ast::relations::MutationShape;
 
 const PARAMS: (&[&str], Option<&str>) = (&["parameters"], None);
 const BOUND: (&[&str], Option<&str>) = (&["pattern"], Some("value"));

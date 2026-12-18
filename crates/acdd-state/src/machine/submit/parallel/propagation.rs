@@ -13,10 +13,10 @@ use crate::machine::graph::{
 };
 use crate::machine::inputs::{SubmitEvaluation, SubmitInput};
 use crate::machine::submit::eval_ctx::{Attempt, EvalCtx, TransitionSink};
-use crate::machine::tree::{
-    cancel_pending_recovery_siblings_if_terminal, effective_node_status, is_linear_container,
-    is_terminal_eff,
+use crate::machine::tree::linear::{
+    cancel_pending_recovery_siblings_if_terminal, is_linear_container,
 };
+use crate::machine::tree::patch::{effective_node_status, is_terminal_eff};
 use crate::types::{
     ClaimOutcome, GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch,
     RunGraphSnapshot,

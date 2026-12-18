@@ -1,8 +1,8 @@
 //! Python mutation vocabulary: attribute and subscript writes plus mutating method calls, and the
 //! places and binding sites they resolve through.
 
+use crate::ast::mutation::MutationShape;
 use crate::ast::places::{Binder, PlaceVocab, Reach, Role};
-use crate::ast::relations::MutationShape;
 
 const CALLABLES: &[&str] = &["function_definition", "lambda"];
 const REBINDS: Reach = Reach::Rebinds(CALLABLES);

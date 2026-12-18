@@ -505,7 +505,7 @@ fn acdd_read_handles_path_aliases_and_rejects_unsafe_paths() {
         assert!(error.starts_with("SENSITIVE_FILE"), "{batch}");
     }
     assert!(batch.to_string().contains("safe"), "{batch}");
-    if acdd_core::fs::is_case_insensitive_volume(w.root()) {
+    if acdd_core::fs::path_identity::is_case_insensitive_volume(w.root()) {
         for args in [
             json!({"path": ".ENV.local", "mode": "raw"}),
             json!({"paths": [".ENV.local"], "mode": "outline"}),

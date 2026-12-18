@@ -273,7 +273,7 @@ fn extraction_rejects_a_file_entry_digest_mismatch() {
         is_doc: false,
         role: Default::default(),
     };
-    let actual_digest = acdd_core::format::sha256_hex(source.as_bytes());
+    let actual_digest = acdd_core::format::hash::sha256_hex(source.as_bytes());
     let dependencies = crate::languages::dependency_registry::DependencyRegistry::collect(None);
     let error = super::shared::extract_typed_source_with_digest(
         &entry,

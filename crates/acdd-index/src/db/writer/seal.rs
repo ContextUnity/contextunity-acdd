@@ -5,8 +5,8 @@ use crate::typed_facts::TypedFacts;
 use crate::{
     commitments::DOMAINS,
     db::commitments::{
-        encode_int as encode_integer, encode_real, encode_text, hash_shared_owner_leaves,
-        key as leaf_key, new_leaf_hasher, SharedOwnerKind, SharedOwnerRow,
+        encode_coverage_fields, hash_shared_owner_leaves, key as leaf_key, new_leaf_hasher,
+        LeafEncode, SharedOwnerKind, SharedOwnerRow,
     },
     models::{stable_hash64, Node, NodeDetailKey},
 };
@@ -191,22 +191,22 @@ fn project_file_domains<'a>(
         let path_hash = stable_hash64(&file.path);
         {
             let hasher = row_hasher(&mut inventory, "source_inventory", &file.path);
-            encode_text(hasher, &file.path);
-            encode_text(hasher, "indexed");
-            encode_text(hasher, &file.digest);
-            encode_integer(hasher, size);
+            hasher.encode_text(&file.path);
+            hasher.encode_text("indexed");
+            hasher.encode_text(&file.digest);
+            hasher.encode_int(size);
         }
         {
             let hasher = row_hasher(&mut files, "files", &file.path);
-            encode_text(hasher, &file.path);
-            encode_text(hasher, "indexed");
-            encode_text(hasher, &file.digest);
-            encode_integer(hasher, size);
-            encode_text(hasher, &file.language);
-            encode_integer(hasher, test);
-            encode_integer(hasher, 0);
-            encode_integer(hasher, path_hash);
-            encode_text(hasher, file.role.as_str());
+            hasher.encode_text(&file.path);
+            hasher.encode_text("indexed");
+            hasher.encode_text(&file.digest);
+            hasher.encode_int(size);
+            hasher.encode_text(&file.language);
+            hasher.encode_int(test);
+            hasher.encode_int(0);
+            hasher.encode_int(path_hash);
+            hasher.encode_text(file.role.as_str());
         }
 
         let mut file_errors: Vec<_> = file_facts.errors.iter().collect();
@@ -218,9 +218,9 @@ fn project_file_domains<'a>(
         for error in file_errors {
             let line = i64::try_from(error.line).context("diagnostic line exceeds SQLite range")?;
             let hasher = row_hasher(&mut errors, "errors", &error.path);
-            encode_text(hasher, &error.path);
-            encode_integer(hasher, line);
-            encode_text(hasher, &error.message);
+            hasher.encode_text(&error.path);
+            hasher.encode_int(line);
+            hasher.encode_text(&error.message);
         }
 
         if include_documents {
@@ -273,16 +273,13 @@ fn encode_edge_core(
     edge: &crate::models::compact_graph::CompactEdge,
     owner: &str,
 ) -> Result<()> {
-    encode_text(hasher, edge.src.as_ref());
-    encode_text(hasher, edge.dst.as_ref());
-    encode_text(hasher, edge.kind.as_str());
-    encode_text(hasher, owner);
-    encode_integer(
-        hasher,
-        i64::try_from(edge.line).context("edge line exceeds SQLite range")?,
-    );
-    encode_text(hasher, edge.evidence.as_str());
-    encode_text(hasher, edge.confidence.as_str());
+    hasher.encode_text(edge.src.as_ref());
+    hasher.encode_text(edge.dst.as_ref());
+    hasher.encode_text(edge.kind.as_str());
+    hasher.encode_text(owner);
+    hasher.encode_int(i64::try_from(edge.line).context("edge line exceeds SQLite range")?);
+    hasher.encode_text(edge.evidence.as_str());
+    hasher.encode_text(edge.confidence.as_str());
     Ok(())
 }
 
@@ -313,8 +310,8 @@ fn project_graph_domains<'a>(
             .entry(owner)
             .or_insert_with(|| new_leaf_hasher("edge_occurrences", owner));
         occurrence_hasher.update([0xff]);
-        encode_text(occurrence_hasher, owner);
-        encode_integer(occurrence_hasher, *ordinal);
+        occurrence_hasher.encode_text(owner);
+        occurrence_hasher.encode_int(*ordinal);
         encode_edge_core(occurrence_hasher, edge, owner)?;
         *ordinal = (*ordinal)
             .checked_add(1)
@@ -350,7 +347,7 @@ fn project_graph_domains<'a>(
                 let edge = row.edge;
                 hasher.update([0xff]);
                 encode_edge_core(hasher, edge, owner)?;
-                encode_integer(hasher, row.count);
+                hasher.encode_int(row.count);
             }
             Ok((
                 finish_hashers("edges", edge_hashers),
@@ -419,16 +416,16 @@ fn hash_doc_sections<'a>(
         let invariants = serde_json::to_string(&doc.invariants)?;
         let referenced = serde_json::to_string(&doc.referenced_symbols)?;
         let hasher = row_hasher(docs, "doc_sections", &doc.path);
-        encode_text(hasher, &doc.doc_id);
-        encode_text(hasher, &doc.path);
-        encode_text(hasher, &doc.section_title);
-        encode_text(hasher, &doc.doc_type);
-        encode_text(hasher, &doc.content);
-        encode_text(hasher, &invariants);
-        encode_text(hasher, &referenced);
-        encode_real(hasher, doc.mtime);
-        encode_integer(hasher, size);
-        encode_integer(hasher, i64::from(doc.is_invariant));
+        hasher.encode_text(&doc.doc_id);
+        hasher.encode_text(&doc.path);
+        hasher.encode_text(&doc.section_title);
+        hasher.encode_text(&doc.doc_type);
+        hasher.encode_text(&doc.content);
+        hasher.encode_text(&invariants);
+        hasher.encode_text(&referenced);
+        hasher.encode_real(doc.mtime);
+        hasher.encode_int(size);
+        hasher.encode_int(i64::from(doc.is_invariant));
     }
     Ok(())
 }
@@ -531,11 +528,7 @@ fn project_coverage_domains<'a>(
         let status = coverage.status.as_str();
         let evidence = coverage.evidence.as_ref();
         let hasher = row_hasher(&mut coverage_hashers, "resolution_coverage", owner);
-        encode_text(hasher, owner);
-        encode_integer(hasher, line);
-        encode_text(hasher, expression);
-        encode_text(hasher, status);
-        encode_text(hasher, evidence);
+        encode_coverage_fields(hasher, owner, line, [expression, status, evidence]);
 
         let html_language = prepared.owner_language(coverage);
         if let Some(language) = html_language {
@@ -575,12 +568,12 @@ fn project_coverage_domains<'a>(
         let mut hasher = new_leaf_hasher("coverage_owner_language", owner);
         for row in rows {
             hasher.update([0xff]);
-            encode_text(&mut hasher, owner);
-            encode_integer(&mut hasher, row.line);
-            encode_text(&mut hasher, row.expression);
-            encode_text(&mut hasher, row.status);
-            encode_text(&mut hasher, row.evidence);
-            encode_text(&mut hasher, row.language);
+            hasher.encode_text(owner);
+            hasher.encode_int(row.line);
+            hasher.encode_text(row.expression);
+            hasher.encode_text(row.status);
+            hasher.encode_text(row.evidence);
+            hasher.encode_text(row.language);
         }
         owner_language.insert(
             leaf_key("coverage_owner_language", owner),
@@ -593,10 +586,10 @@ fn project_coverage_domains<'a>(
         let mut hasher = new_leaf_hasher("coverage_language_counts", owner);
         for ((language, status), count) in counts {
             hasher.update([0xff]);
-            encode_text(&mut hasher, owner);
-            encode_text(&mut hasher, language);
-            encode_text(&mut hasher, status);
-            encode_integer(&mut hasher, count);
+            hasher.encode_text(owner);
+            hasher.encode_text(language);
+            hasher.encode_text(status);
+            hasher.encode_int(count);
         }
         language_count_leaves.insert(
             leaf_key("coverage_language_counts", owner),
@@ -650,15 +643,15 @@ fn project_dependency_domain<'a>(
         let mut hasher = new_leaf_hasher("dependencies", owner);
         for row in &scratch_rows {
             hasher.update([0xff]);
-            encode_text(&mut hasher, owner);
+            hasher.encode_text(owner);
             if let Some(target) = row.target {
-                encode_text(&mut hasher, target);
+                hasher.encode_text(target);
             } else {
                 hasher.update(b"n");
             }
-            encode_text(&mut hasher, row.kind);
-            encode_text(&mut hasher, row.symbol);
-            encode_text(&mut hasher, row.resolution);
+            hasher.encode_text(row.kind);
+            hasher.encode_text(row.symbol);
+            hasher.encode_text(row.resolution);
         }
         leaves.insert(
             leaf_key("dependencies", owner),

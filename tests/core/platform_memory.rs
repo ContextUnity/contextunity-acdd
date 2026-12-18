@@ -1,6 +1,6 @@
 //! Linux cgroup-aware available-memory resolution over injected `/proc` membership and cgroup trees.
 
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::platform::sys::available_memory_from_sources_probe;
 use std::{fs, path::PathBuf};
 

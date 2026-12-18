@@ -1,6 +1,7 @@
+use crate::ast::declarations::symbol_name;
 use crate::ast::relations;
 use crate::ast::scope_analysis::ScopeAnalysis;
-use crate::ast::syntax::{symbol_name, text, ScopeBindings, Syntax};
+use crate::ast::syntax::{text, ScopeBindings, Syntax};
 use crate::languages::context::{FileContext, LanguageContext};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
@@ -37,7 +38,7 @@ use items::{
 };
 use macros::tokens::extract_macro_invocation_paths;
 use patterns::collect_use;
-use visibility::{record_field_visibility, unrestricted_public, visibility_restriction};
+use visibility::DeclaredVisibility;
 
 fn language() -> tree_sitter::Language {
     tree_sitter_rust::language()
@@ -72,6 +73,23 @@ fn has_cfg_test(node: Syntax<'_>, source: &str) -> bool {
         current = declaration.parent();
     }
     false
+}
+
+/// The nominal type an `impl` block names, without generic arguments.
+fn impl_type_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    if node.kind() != "impl_item" {
+        return None;
+    }
+    let mut nominal = node.child_by_field_name("type")?;
+    while nominal.kind() == "generic_type" {
+        let Some(base) = nominal.child_by_field_name("type") else {
+            break;
+        };
+        nominal = base;
+    }
+    let raw = text(nominal, source).trim();
+    let clean = raw.split_once('<').map_or(raw, |(base, _)| base.trim_end());
+    (!clean.is_empty()).then_some(clean)
 }
 
 fn has_outer_attribute(node: Syntax<'_>, source: &str, prefixes: &[&str]) -> bool {
@@ -240,7 +258,10 @@ impl LanguageProfile for Rust {
         cargo_manifest_metadata(content).1
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        visibility::is_rust_stdlib(module)
+        matches!(
+            module.split("::").next(),
+            Some("std" | "core" | "alloc" | "proc_macro")
+        )
     }
     fn extensions(&self) -> &'static [&'static str] {
         &["rs"]
@@ -273,10 +294,10 @@ impl LanguageProfile for Rust {
         }
     }
     fn module_name(&self, path: &str) -> String {
-        visibility::rust_module_name(path)
+        cargo::rust_module_name(path)
     }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-        visibility::impl_type_name(node, source).or_else(|| symbol_name(node, source))
+        impl_type_name(node, source).or_else(|| symbol_name(node, source))
     }
     fn declared_name<'a>(
         &self,
@@ -284,7 +305,7 @@ impl LanguageProfile for Rust {
         source: &'a str,
         scope: (&str, &str, &[String]),
     ) -> Option<&'a str> {
-        visibility::impl_type_name(node, source)
+        impl_type_name(node, source)
             .map(|ty| visibility::local_type_name(ty, scope))
             .or_else(|| symbol_name(node, source))
     }
@@ -348,7 +369,7 @@ impl LanguageProfile for Rust {
             }
             if declaration.kind() == "mod_item" {
                 let is_inline = declaration.child_by_field_name("body").is_some();
-                if unrestricted_public(declaration, source)
+                if DeclaredVisibility::exported(declaration, source)
                     && !declaration.has_error()
                     && (is_inline || static_module_path(declaration, source).is_some())
                 {
@@ -365,7 +386,7 @@ impl LanguageProfile for Rust {
                 }
                 continue;
             }
-            if !unrestricted_public(declaration, source) {
+            if !DeclaredVisibility::exported(declaration, source) {
                 continue;
             }
             let Some(argument) = declaration.child_by_field_name("argument") else {
@@ -387,7 +408,11 @@ impl LanguageProfile for Rust {
         }
         Some(exports)
     }
-    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::types::model::ValueFlowFacts {
+    fn value_flow(
+        &self,
+        node: Syntax<'_>,
+        source: &str,
+    ) -> crate::semantic::types::model::ValueFlowFacts {
         value_flow::extract(node, source)
     }
     fn scope_analysis<'source, 'tree>(
@@ -441,19 +466,13 @@ impl LanguageProfile for Rust {
             return;
         }
         if let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
-            if let Some(scope) = visibility::syntax_restricted_scope(
-                ctx.node,
-                ctx.source,
-                &owner.qualname,
-                &owner.path,
-            ) {
+            if let Some(scope) = DeclaredVisibility::of(ctx.node, ctx.source)
+                .restricted_scope(&owner.qualname, &owner.path)
+            {
                 if let Some(argument) = ctx.node.child_by_field_name("argument") {
                     let mut imports = Vec::new();
                     collect_use(argument, ctx.source, "", &mut imports);
-                    let mut exports: Vec<visibility::RestrictedExport> = owner
-                        .detail_get(crate::models::details::NodeDetailKey::RUST_RESTRICTED_EXPORTS)
-                        .and_then(|value| serde_json::from_value(value.clone()).ok())
-                        .unwrap_or_default();
+                    let mut exports = visibility::RestrictedExport::of_module(owner);
                     exports.extend(imports.into_iter().map(|(target, name)| {
                         visibility::RestrictedExport {
                             module: (name == "*").then_some(target),
@@ -682,7 +701,7 @@ impl LanguageProfile for Rust {
                 .parent()
                 .and_then(|list| list.parent())
                 .filter(|parent| parent.kind() == "enum_item")
-                .is_some_and(|enum_node| unrestricted_public(enum_node, source));
+                .is_some_and(|enum_node| DeclaredVisibility::exported(enum_node, source));
             return SymbolMetadata {
                 param_types,
                 decorators,
@@ -697,8 +716,8 @@ impl LanguageProfile for Rust {
                 param_types,
                 decorators,
                 is_async: value_flow::is_async(node, source),
-                is_public: Some(unrestricted_public(node, source)),
-                restricted_visibility: visibility_restriction(node, source),
+                is_public: Some(DeclaredVisibility::exported(node, source)),
+                restricted_visibility: DeclaredVisibility::of(node, source).restriction(),
                 ..Default::default()
             };
         };
@@ -712,9 +731,9 @@ impl LanguageProfile for Rust {
         };
         let has_receiver = is_callable && params::has_receiver(node);
         let is_public = if owner.kind() == "trait_item" {
-            unrestricted_public(owner, source)
+            DeclaredVisibility::exported(owner, source)
         } else {
-            unrestricted_public(node, source)
+            DeclaredVisibility::exported(node, source)
         };
         SymbolMetadata {
             params,
@@ -726,7 +745,7 @@ impl LanguageProfile for Rust {
             is_method: is_callable.then_some(true),
             is_static: Some(!has_receiver),
             is_public: Some(is_public),
-            restricted_visibility: visibility_restriction(node, source),
+            restricted_visibility: DeclaredVisibility::of(node, source).restriction(),
             ..Default::default()
         }
     }
@@ -744,7 +763,7 @@ impl LanguageProfile for Rust {
                             "signature": text(ctx.node, ctx.source),
                             "rust_declared_field": true,
                         }));
-                        record_field_visibility(field, ctx.node, ctx.source);
+                        DeclaredVisibility::of(ctx.node, ctx.source).record_on(field);
                     }
                 }
             }

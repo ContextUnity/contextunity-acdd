@@ -16,24 +16,27 @@ use crate::usecases::deps::{collect_external_satisfied_deps, verify_run_level_de
 use crate::usecases::dto::{StartReq, StartResp};
 use crate::usecases::lifecycle::{
     append_trace_event, apply_effective_isolation, checkout_config, ensure_state_enabled,
-    generate_run_id, read_confined_utf8, resolve_source_checkout,
-    resume_pending_tombstone_cleanups_dyn, to_machine_profile, validate_profile_fail_closed,
-    with_repo_lock_and_maintenance_unchecked,
+    read_confined_utf8, resolve_source_checkout, resume_pending_tombstone_cleanups_dyn,
+    to_machine_profile, validate_profile_fail_closed, with_repo_lock_and_maintenance_unchecked,
 };
 use crate::workflow::{resolve_optional_workflow_ref_with_dirs, ResolvedWorkflow};
 use acdd_core::config::{Adapter, SpecConfig, ACDD_CONFIG_FILE, ACDD_DIR, WORKTREES_DIR};
 use acdd_core::contracts::ids::{RunId, RunName, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::{atomic_write, checked_child};
+use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::platform::telemetry::TraceId;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_spec::discovery::{collect_workspace_specs, parse_spec_at_relpath};
+use acdd_spec::discovery::collections::parse_spec_at_relpath;
+use acdd_spec::discovery::workspace::collect_workspace_specs;
 use acdd_spec::{
     materialize_ephemeral_goal_spec_with_options, parse_spec, SpecDocument, SpecStatus,
 };
+use chrono::Utc;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::common::{
     build_machine_spec_input, derive_run_name, ensure_no_managed_worktree_collision,
@@ -55,7 +58,7 @@ fn resolve_spec_relpath(
     source: &Path,
     collections: &BTreeMap<String, SpecConfig>,
     raw_spec: &str,
-    cached_scan: &mut Option<acdd_spec::discovery::WorkspaceSpecScan>,
+    cached_scan: &mut Option<acdd_spec::discovery::workspace::WorkspaceSpecScan>,
 ) -> Result<String, AcddError> {
     let norm = normalize_spec_relpath(raw_spec)?;
     if !raw_spec.contains('/') && !raw_spec.ends_with(".md") {
@@ -969,4 +972,25 @@ fn derive_spec_planning_scope(
     }
     push_entry(&format!("{ACDD_DIR}/workflows/**"), false);
     scope
+}
+
+static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Generate a fresh unique run identifier matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`.
+fn generate_run_id(prefix: &str) -> Result<RunId, AcddError> {
+    let seq = RUN_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let ts = Utc::now().format("%Y%m%d%H%M%S");
+    let pid = std::process::id();
+    let clean_prefix: String = prefix
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(20)
+        .collect();
+    let head = if clean_prefix.is_empty() || !clean_prefix.as_bytes()[0].is_ascii_alphanumeric() {
+        "run"
+    } else {
+        clean_prefix.as_str()
+    };
+    let raw = format!("{head}-{ts}-{pid}-{seq}");
+    RunId::new(raw).map_err(AcddError::from)
 }

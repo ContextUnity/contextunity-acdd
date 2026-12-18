@@ -242,7 +242,11 @@ fn member_value(node: Syntax<'_>, source: &str, depth: usize) -> ValueExpr {
 }
 
 /// Canonical bounded call evidence shared by assigned values and direct receivers.
-pub(in crate::languages::programming::typescript) fn call_value(node: Syntax<'_>, source: &str, offset: usize) -> ValueExpr {
+pub(in crate::languages::programming::typescript) fn call_value(
+    node: Syntax<'_>,
+    source: &str,
+    offset: usize,
+) -> ValueExpr {
     call_value_at(node, source, offset, 0)
 }
 

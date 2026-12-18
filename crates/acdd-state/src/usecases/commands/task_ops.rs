@@ -1,13 +1,14 @@
 //! Task/node mutation and plugin handlers (`extend_scope`, `reopen`, `subtask`, `blackboard_post`, `call_plugin_tool`).
 
-use crate::git_ops::snapshot::{
-    current_scope_tree, list_snapshot_refs, parse_canonical_revision, parse_older_than,
-    restore_task_snapshot, save_task_snapshot, snapshot_prefix, validate_snapshot_label,
+use crate::git_ops::ref_cleanup::{
+    cleanup_locked_refs, lock_cleanup_repos, try_lock_secondary_repo,
 };
-use crate::git_ops::worktree::{
-    canonicalize_macos_var, cleanup_locked_refs, lock_cleanup_repos, resolve_repo_layout,
-    try_lock_secondary_repo, RepoWorktreeLayout,
+use crate::git_ops::snapshot::current_scope_tree;
+use crate::git_ops::task_snapshot::{
+    list_snapshot_refs, parse_canonical_revision, restore_task_snapshot, save_task_snapshot,
+    snapshot_prefix, validate_snapshot_label,
 };
+use crate::git_ops::worktree::{canonicalize_macos_var, resolve_repo_layout, RepoWorktreeLayout};
 use crate::machine::{
     container_scope, evaluate_transition, ExtendScopeInput, ReopenInput, TransitionInput,
     TransitionOutcome,
@@ -33,7 +34,7 @@ use crate::usecases::lifecycle::{
 use acdd_core::config::SNAPSHOT_REF_PREFIX;
 use acdd_core::contracts::ids::{NodeCursor, RunId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::{check_ancestors_no_symlinks, check_git_entry_no_symlinks};
+use acdd_core::fs::confined_dirs::{check_ancestors_no_symlinks, check_git_entry_no_symlinks};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::ports::{CompositeDomainProvider, DomainToolReq};
@@ -823,4 +824,29 @@ pub(crate) fn handle_call_plugin_tool_dyn(
         tool_name: req.tool_name,
         output,
     })
+}
+
+fn parse_older_than(raw: &str) -> Result<u64, AcddError> {
+    let bad = || {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid duration '{raw}'"),
+        )
+    };
+    let (n, unit) = (!raw.is_empty() && raw.is_ascii())
+        .then(|| raw.split_at(raw.len() - 1))
+        .ok_or_else(bad)?;
+    let mult = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        "w" => 604800,
+        _ => return Err(bad()),
+    };
+    n.parse::<u64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .and_then(|v| v.checked_mul(mult))
+        .ok_or_else(bad)
 }

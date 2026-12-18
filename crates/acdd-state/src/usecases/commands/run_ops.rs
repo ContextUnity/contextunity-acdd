@@ -10,15 +10,15 @@ use crate::observability::build_completed_run_digest;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     ArchiveCleanupEntry, RunGraphSnapshot, RunRecord, RunTombstoneRecord, StoragePreconditions,
-    TerminalStatus, ValidatedObservations,
+    TerminalStatus, ValidatedObservations, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{ClearReq, ClearResp, DraftReq, DraftResp, SyncReq, SyncResp};
 use crate::usecases::lifecycle::{
     apply_effective_isolation, build_tombstone_cleanup_manifest_from_snapshot, checkout_config,
-    cleanup_tombstone, ensure_state_enabled, is_managed_run_branch, list_all_runs,
-    list_all_tombstones, load_active_run_graph, primary_workspace_root, read_confined_utf8,
+    cleanup_tombstone, ensure_state_enabled, list_all_runs, list_all_tombstones,
+    load_active_run_graph, parse_profile_from_run, primary_workspace_root, read_confined_utf8,
     resolve_active_run, resolve_source_checkout, to_machine_profile, validate_profile_fail_closed,
     with_repo_lock_and_maintenance,
 };
@@ -27,9 +27,10 @@ use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::{Adapter, SpecConfig, ACDD_DIR};
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::{atomic_write, checked_child};
+use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_spec::discovery::parse_spec_at_relpath;
+use acdd_spec::discovery::collections::parse_spec_at_relpath;
 use serde_json::json;
 use std::path::Path;
 
@@ -475,4 +476,10 @@ fn handle_clear_purge(
         cleaned_items: vec![format!("tombstone:{}", tombstone.run_id)],
         tombstone,
     })
+}
+
+/// Return `true` only when `branch` is an ACDD-managed `run/<run_name>` branch for a `worktrees: managed` run.
+fn is_managed_run_branch(run: &RunRecord, branch: &str) -> bool {
+    parse_profile_from_run(run).is_ok_and(|p| p.git.worktrees == WorktreeLifecycle::Managed)
+        && branch == format!("run/{}", run.run_name)
 }

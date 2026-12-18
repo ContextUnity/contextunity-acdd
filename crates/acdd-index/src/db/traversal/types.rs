@@ -1,4 +1,4 @@
-use super::super::{paging, reader::selectors::strip_selector_uri_prefix};
+use super::super::reader::selectors::strip_selector_uri_prefix;
 use crate::lint_config::LintConfig;
 use crate::models::tags::EdgeKind;
 use acdd_core::response::{CoverageOptions, QueryOptions};
@@ -142,7 +142,7 @@ impl FromStr for TraversalMode {
 
 /// Typed operation dispatched by [`super::query_with_path_options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GraphQueryOp {
+pub(crate) enum GraphQueryOp {
     Overview,
     Inspect,
     Explain,
@@ -322,20 +322,20 @@ pub(super) fn resolve_traversal_kinds(
         TraversalMode::All => (
             format!(
                 "{}{}",
-                paging::FORWARD_DEPENDENCIES,
-                paging::STRUCTURAL_DEPENDENCIES
+                super::impact::FORWARD_DEPENDENCIES,
+                super::impact::STRUCTURAL_DEPENDENCIES
             ),
-            paging::REVERSE_DEPENDENCIES.into(),
+            super::impact::REVERSE_DEPENDENCIES.into(),
         ),
         TraversalMode::Calls => {
             let extra = if structural {
-                paging::STRUCTURAL_DEPENDENCIES
+                super::impact::STRUCTURAL_DEPENDENCIES
             } else {
                 ""
             };
             (
-                format!("{}{extra}", paging::FORWARD_DEPENDENCIES),
-                paging::REVERSE_DEPENDENCIES.into(),
+                format!("{}{extra}", super::impact::FORWARD_DEPENDENCIES),
+                super::impact::REVERSE_DEPENDENCIES.into(),
             )
         }
     }

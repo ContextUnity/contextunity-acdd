@@ -1,7 +1,8 @@
 //! Test-runner detection: imported and configured runners and callback-style test helpers.
 
 use super::scope_facts::collect_pattern_binding_names;
-use crate::ast::syntax::{field, scope_bindings, text, Syntax};
+use crate::ast::bindings::scope_bindings;
+use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::context::FileContext;
 use crate::languages::manifests;
 use acdd_core::contracts::facts::TestRole;

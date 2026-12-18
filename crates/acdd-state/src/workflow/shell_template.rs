@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Glob specificity ordering: `(literal_segments, single_wildcard_segments, !globstar_count, literal_len)`.
-pub fn glob_specificity(pattern: &str) -> (usize, usize, usize, usize) {
+pub(crate) fn glob_specificity(pattern: &str) -> (usize, usize, usize, usize) {
     let norm = pattern.trim().replace('\\', "/");
     let mut literal_segs = 0usize;
     let mut single_wild_segs = 0usize;
@@ -199,7 +199,7 @@ fn substitute_active_placeholder(
 
 /// Validate balanced POSIX shell quotes and ensure every substitution `placeholder`
 /// occurs strictly in `Unquoted`, non-escaped shell position before rendering.
-pub fn validate_shell_template_placeholders(
+pub(crate) fn validate_shell_template_placeholders(
     template: &str,
     placeholders: &[&str],
     ctx: &str,

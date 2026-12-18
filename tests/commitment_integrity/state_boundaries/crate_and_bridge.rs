@@ -147,7 +147,7 @@ fn acdd_state_cargo_dependencies_and_pure_core_import_fence() {
 fn three_crate_wiring_and_state_bridge_providers_seam() {
     // acdd-core: hashing, scanner limits, and path policy predicates
     assert_eq!(
-        acdd_core::format::stable_hash64("workspace_boundary"),
+        acdd_core::format::hash::stable_hash64("workspace_boundary"),
         7897085170651836845
     );
     assert_eq!(

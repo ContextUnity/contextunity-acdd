@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use rusqlite::ToSql;
 
 /// Drops a temporary table when its scope ends.
-pub struct TempTableGuard<'a> {
+pub(crate) struct TempTableGuard<'a> {
     conn: &'a Connection,
     name: &'static str,
 }

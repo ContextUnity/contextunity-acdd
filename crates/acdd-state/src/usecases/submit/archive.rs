@@ -13,14 +13,15 @@ use crate::usecases::archive_notes::{build_archive_render_input, build_provision
 use crate::usecases::dto::SubmitReq;
 use crate::usecases::lifecycle::{
     build_tombstone_cleanup_manifest_from_snapshot, compute_archive_relpath, owning_collection_for,
-    parse_spec_in_collections, read_confined_utf8, resume_pending_tombstone_cleanups_dyn,
+    read_confined_utf8, resume_pending_tombstone_cleanups_dyn,
 };
 use acdd_core::config::{SpecConfig, CLAIM_TRAILER_KEY};
 use acdd_core::contracts::ids::{CommitOid, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::sha256_hex;
-use acdd_core::fs::checked_child;
+use acdd_core::format::hash::sha256_hex;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::read_git_blob_utf8;
+use acdd_spec::parse_spec_with_collections;
 use acdd_spec::{
     render_archive_markdown_with_collections, ArchiveTaskUpdate, SpecDocument, SpecStatus,
 };
@@ -469,8 +470,8 @@ fn build_prune_cleanup_manifest(
     let Some(spec_rel) = snapshot.run.spec_path.as_deref() else {
         return cleanup_manifest;
     };
-    let canon_primary = acdd_core::fs::canonicalize_macos_var(primary);
-    let canon_target = acdd_core::fs::canonicalize_macos_var(target_worktree);
+    let canon_primary = acdd_core::fs::path_identity::canonicalize_macos_var(primary);
+    let canon_target = acdd_core::fs::path_identity::canonicalize_macos_var(target_worktree);
     if closed_commit.is_some() && canon_target != canon_primary && is_git_tracked(primary, spec_rel)
     {
         cleanup_manifest.retain(|e| !(e.kind == "spec_file" && e.workspace.is_none()));
@@ -490,7 +491,7 @@ fn build_prune_cleanup_manifest(
         if !should_remove {
             continue;
         }
-        let canon_ws = acdd_core::fs::canonicalize_macos_var(&wt_path)
+        let canon_ws = acdd_core::fs::path_identity::canonicalize_macos_var(&wt_path)
             .to_string_lossy()
             .into_owned();
         let already_listed = cleanup_manifest
@@ -625,4 +626,15 @@ pub(super) fn finalize_with_prune(
 
     resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
     Ok(())
+}
+
+/// Parse raw spec content using `collection_hint` / `rel_path` owning collection resolution.
+fn parse_spec_in_collections(
+    raw: &str,
+    collections: &BTreeMap<String, SpecConfig>,
+    collection_hint: Option<&str>,
+    rel_path: Option<&str>,
+) -> Result<SpecDocument, AcddError> {
+    let owning = owning_collection_for(collections, collection_hint, rel_path);
+    parse_spec_with_collections(raw, owning, collections)
 }

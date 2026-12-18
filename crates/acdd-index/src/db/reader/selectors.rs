@@ -1,4 +1,4 @@
-use super::super::paging;
+use super::projection;
 use super::sql::rows;
 use super::types::{AmbiguousCandidate, SelectorError};
 use crate::models::details::{NodeDetailFlags, NodeDetailKey};
@@ -703,7 +703,7 @@ fn load_selected_node(conn: &Connection, id: &str, detail: Detail) -> Result<Val
         conn,
         &format!(
             "SELECT {} FROM nodes n WHERE n.id=?1 LIMIT 1",
-            paging::nodes("n", detail)
+            projection::nodes("n", detail)
         ),
         &[&id],
         1,

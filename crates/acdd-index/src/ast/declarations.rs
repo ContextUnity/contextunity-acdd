@@ -1,6 +1,6 @@
-//! Details a declaration node carries: its rendered signature and the profile's symbol metadata.
-
-use crate::models::details::NodeDetailKey;
+use super::relations::{reference, RelationSpan};
+use super::syntax::{field, text};
+use crate::models::{details::NodeDetailKey, Facts};
 use serde_json::json;
 use tree_sitter::Node as Syntax;
 
@@ -102,4 +102,93 @@ pub(super) fn symbol_metadata_details(
             .into_iter()
             .filter_map(|(k, v)| Some((k.to_owned(), v?))),
     );
+}
+
+/// Extracts doc comments preceding the syntax node.
+pub(crate) fn doc_comment(node: Syntax<'_>, source: &str) -> String {
+    let mut anchor = node;
+    while let Some(parent) = anchor.parent() {
+        if matches!(
+            parent.kind(),
+            "export_statement"
+                | "variable_declarator"
+                | "lexical_declaration"
+                | "variable_declaration"
+                | "decorated_definition"
+        ) {
+            anchor = parent;
+        } else {
+            break;
+        }
+    }
+    let mut comments = Vec::new();
+    let mut previous = anchor.prev_named_sibling();
+    while let Some(n) = previous {
+        if !n.kind().contains("comment") {
+            break;
+        }
+        comments.push(text(n, source));
+        previous = n.prev_named_sibling();
+    }
+    comments.reverse();
+    comments.join("\n")
+}
+
+/// Extracts symbol name from a syntax node.
+pub(crate) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    let inferred = node.parent().and_then(|p| {
+        if matches!(p.kind(), "variable_declarator" | "pair" | "assignment") {
+            field(p, source, "name")
+                .or_else(|| field(p, source, "left"))
+                .or_else(|| field(p, source, "key"))
+        } else {
+            None
+        }
+    });
+    field(node, source, "name")
+        .or_else(|| field(node, source, "type"))
+        .or(inferred)
+}
+
+pub(crate) fn decorator_references(span: RelationSpan<'_, '_>, facts: &mut Facts) {
+    let (node, source, id, offset) = (span.node, span.source, span.owner, span.offset);
+    for decorator in decorators(node) {
+        if let Some(expr) = decorator.named_child(0) {
+            let name = expr.child_by_field_name("function").unwrap_or(expr);
+            reference(
+                facts,
+                id,
+                text(name, source),
+                "decorates",
+                decorator.start_position().row + offset + 1,
+            );
+        }
+    }
+}
+
+pub(crate) fn decorators(node: Syntax<'_>) -> Vec<Syntax<'_>> {
+    let container = node
+        .parent()
+        .filter(|p| matches!(p.kind(), "decorated_definition" | "export_statement"))
+        .unwrap_or(node);
+    let mut c = container.walk();
+    let mut result: Vec<_> = container
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "decorator")
+        .collect();
+    if container != node {
+        let mut c = node.walk();
+        result.extend(
+            node.named_children(&mut c)
+                .filter(|n| n.kind() == "decorator"),
+        );
+    }
+    if node.kind() == "method_definition" {
+        let mut previous = node.prev_named_sibling();
+        while let Some(decorator) = previous.filter(|n| n.kind() == "decorator") {
+            result.push(decorator);
+            previous = decorator.prev_named_sibling();
+        }
+    }
+    result
 }

@@ -1,5 +1,7 @@
-use super::base::{batch_insert_commitments, root, write_metadata, MetadataKey, FTS};
 use super::fts5_fastpath::fts_digest;
+use super::fts5_fastpath::FTS;
+use super::leaf_store::{batch_insert_commitments, root};
+use super::metadata::{write_metadata, MetadataKey};
 use crate::commitments::{aggregate_domain_digest, ALGORITHM, DOMAINS};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};

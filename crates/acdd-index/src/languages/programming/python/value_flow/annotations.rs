@@ -4,7 +4,11 @@ use super::expr::{call_value_depth, static_name};
 use crate::ast::syntax::{strip_outer_parentheses, text};
 use crate::languages::programming::python::common::split_python_pipe_types;
 use crate::languages::support::value_flow_core::ValueFlowCollectorCore;
-use crate::semantic::types::{framework_facts::AnnotationReferenceFact, model::{ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, TypeExpr}};
+use crate::semantic::types::{
+    framework_facts::AnnotationReferenceFact,
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, TypeExpr},
+};
 use tree_sitter::Node;
 
 pub(super) fn annotation_reference_positions(

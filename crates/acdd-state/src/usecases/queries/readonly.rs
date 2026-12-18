@@ -22,7 +22,7 @@ fn resolve_active_run_with_reader(
     reader: &SqliteStateReader,
     worktree: &Path,
 ) -> Result<Option<RunRecord>, AcddError> {
-    let wt_canon = acdd_core::fs::canonicalize_macos_var(worktree);
+    let wt_canon = acdd_core::fs::path_identity::canonicalize_macos_var(worktree);
     let wt_canon_str = wt_canon.to_string_lossy();
     let wt_raw_str = worktree.to_string_lossy();
     match reader.resolve_active_run_by_worktree(&wt_canon_str)? {

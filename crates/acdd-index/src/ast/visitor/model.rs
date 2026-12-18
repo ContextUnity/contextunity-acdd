@@ -1,7 +1,8 @@
 use super::publication::{ScopePublication, VisitContext, VisitState};
+use crate::ast::bindings::{binding_scope_kind, BindingCollector};
 use crate::ast::places::FrameSites;
 use crate::ast::scope_analysis::{ScopeAnalysis, ScopeEvent};
-use crate::ast::syntax::{binding_scope_kind, text, BindingCollector, ScopeBindings};
+use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::{
     context::{FileContext, LanguageContext, RuleIRHandle},
     profile::language_profile::LanguageProfile,

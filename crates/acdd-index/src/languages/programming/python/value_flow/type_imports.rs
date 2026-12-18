@@ -1,6 +1,7 @@
 //! Python `TYPE_CHECKING` guard analysis and single-write type-alias tracking.
 
-use crate::ast::syntax::{field, text, BitStack};
+use crate::ast::syntax::{field, text};
+use crate::ast::walk::BitStack;
 use crate::languages::programming::python::common::type_alias;
 use crate::semantic::types::framework_facts::{GuardImportFact, TypeOnlyImportFact};
 use std::collections::{HashMap, HashSet};

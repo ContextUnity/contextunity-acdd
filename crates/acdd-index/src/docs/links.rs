@@ -450,7 +450,7 @@ fn decode(value: &str) -> String {
 
 fn load(root: &Path, path: &Path) -> Result<MarkdownDocument> {
     let rel = path.strip_prefix(root).unwrap_or(path);
-    let text = acdd_core::fs::read_confined_utf8(root, rel)
+    let text = acdd_core::fs::confined_io::read_confined_utf8(root, rel)
         .with_context(|| format!("reading {}", path.display()))?;
     Ok(parse(&text))
 }
@@ -484,7 +484,7 @@ fn collect_doc_files(root: &Path, scoped_rel_paths: Option<&[String]>) -> Result
     let mut files = Vec::new();
     for path in crate::scanner::try_workspace_files_ignoring(root, options, ignored_names) {
         let path = path?;
-        if !acdd_core::fs::is_doc_path(&path.to_string_lossy()) {
+        if !acdd_core::fs::workspace_paths::is_doc_path(&path.to_string_lossy()) {
             continue;
         }
         if let Some(scope) = scoped_rel_paths.filter(|s| !s.is_empty()) {
@@ -585,7 +585,8 @@ fn check_link_target(
         return Ok(());
     };
     if !target.exists() {
-        if !(is_archive && !acdd_core::fs::is_doc_path(&target.to_string_lossy())) {
+        if !(is_archive && !acdd_core::fs::workspace_paths::is_doc_path(&target.to_string_lossy()))
+        {
             errors.push(format!(
                 "{display}:{}: missing target {}",
                 link.line, link.target
@@ -601,7 +602,7 @@ fn check_link_target(
         match range_res {
             Ok((start, end)) => {
                 let rel = target.strip_prefix(root).unwrap_or(&target);
-                let text = acdd_core::fs::read_confined_utf8(root, rel)
+                let text = acdd_core::fs::confined_io::read_confined_utf8(root, rel)
                     .with_context(|| format!("reading {}", target.display()))?;
                 let count = text.lines().count();
                 if start == 0 || end < start || end > count {
@@ -618,7 +619,7 @@ fn check_link_target(
         }
         return Ok(());
     }
-    if !acdd_core::fs::is_doc_path(&target.to_string_lossy()) {
+    if !acdd_core::fs::workspace_paths::is_doc_path(&target.to_string_lossy()) {
         return Ok(());
     }
     if !documents.contains_key(&target) {

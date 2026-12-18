@@ -1,13 +1,16 @@
 //! Rust pattern destructuring into value-flow bindings, including tuple `let` slots.
 
+use super::collector::{PatternBindOptions, RustValueFlowCollector};
 use super::{
     expr::{unwrap_option_result_member, value_depth, PatternProjection},
     paths::strip_pattern_wrappers,
     types::{generic_names, type_expr_inner},
 };
-use super::collector::{PatternBindOptions, RustValueFlowCollector};
 use crate::ast::syntax::text;
-use crate::semantic::types::{model::{BindingFact, ValueExpr}, primitives::SourcePosition};
+use crate::semantic::types::{
+    model::{BindingFact, ValueExpr},
+    primitives::SourcePosition,
+};
 use tree_sitter::Node;
 
 impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
@@ -95,7 +98,7 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
             }
             _ => {
                 let mut bound_names = Vec::new();
-                crate::ast::syntax::rust_pattern_bindings(pat, |id_node| {
+                crate::ast::bindings::rust_pattern_bindings(pat, |id_node| {
                     bound_names.push(text(id_node, self.source).to_owned());
                 });
                 for name in bound_names {

@@ -20,7 +20,8 @@ fn read_confined_regular_header<const N: usize>(open_path: &Path) -> Result<[u8;
     let name = open_path
         .file_name()
         .context("database path needs a file name")?;
-    let mut file = acdd_core::fs::open_confined_regular_readonly(parent, Path::new(name))?;
+    let mut file =
+        acdd_core::fs::confined_io::open_confined_regular_readonly(parent, Path::new(name))?;
     let mut header = [0u8; N];
     file.read_exact(&mut header)?;
     Ok(header)
@@ -28,7 +29,7 @@ fn read_confined_regular_header<const N: usize>(open_path: &Path) -> Result<[u8;
 
 /// Validates SQLite database header magic using a confined `O_NOFOLLOW` open.
 pub fn validate_database_header(path: &Path) -> Result<()> {
-    let confined = acdd_core::fs::confined_database_open_path(path)?;
+    let confined = acdd_core::fs::database_path::confined_database_open_path(path)?;
     let header: [u8; 16] = read_confined_regular_header(&confined)?;
     if &header != SQLITE_HEADER_MAGIC {
         bail!("database has an invalid SQLite header");
@@ -37,20 +38,20 @@ pub fn validate_database_header(path: &Path) -> Result<()> {
 }
 
 struct IntegritySnapshot {
-    _dir: acdd_core::fs::ScopedTempDir,
+    _dir: acdd_core::fs::temp::ScopedTempDir,
     path: PathBuf,
 }
 
 impl IntegritySnapshot {
     fn create() -> Result<Self> {
-        let dir = acdd_core::fs::ScopedTempDir::create("contextunity-acdd-integrity")?;
+        let dir = acdd_core::fs::temp::ScopedTempDir::create("contextunity-acdd-integrity")?;
         let path = dir.write_private_file("snapshot.sqlite", &[])?;
         Ok(Self { _dir: dir, path })
     }
 }
 
 /// Validates SQLite database quick_check integrity pragma.
-pub fn validate_database_integrity(conn: &Connection) -> Result<()> {
+fn validate_database_integrity(conn: &Connection) -> Result<()> {
     let source_integrity: String =
         conn.query_row("PRAGMA integrity_check(sqlite_schema)", [], |row| {
             row.get(0)
@@ -59,7 +60,8 @@ pub fn validate_database_integrity(conn: &Connection) -> Result<()> {
         bail!("database integrity check failed: {source_integrity}");
     }
     let snapshot = IntegritySnapshot::create()?;
-    let snapshot_open_path = acdd_core::fs::confined_database_open_path(&snapshot.path)?;
+    let snapshot_open_path =
+        acdd_core::fs::database_path::confined_database_open_path(&snapshot.path)?;
     let mut copy = Connection::open_with_flags(
         &snapshot_open_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -133,7 +135,7 @@ fn sqlite_immutable_uri(path: &Path) -> Option<String> {
 ///   with `PRAGMA query_only = ON` so uncheckpointed WAL frames are recovered
 ///   rather than silently skipped.
 pub fn open_raw_confined_readonly(db_path: &Path) -> Result<Connection> {
-    let confined = acdd_core::fs::confined_database_open_path(db_path)?;
+    let confined = acdd_core::fs::database_path::confined_database_open_path(db_path)?;
     let configure = |conn: &Connection| -> rusqlite::Result<()> {
         conn.execute_batch(
             "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000;",
@@ -197,6 +199,23 @@ fn sidecar_strictly_absent(db_path: &Path, suffix: &str) -> bool {
     )
 }
 
+/// Attempts a non-creating, non-blocking shared lock on an existing SQLite generation lock file.
+fn try_shared_lock_existing(path: &Path) -> Result<acdd_core::platform::lock::FileLockGuard> {
+    #[cfg(unix)]
+    {
+        match acdd_core::platform::lock::try_acquire_existing_shared(&cache::suffix(path, ".lock"))?
+        {
+            Some(guard) => Ok(guard),
+            None => bail!("database writer holds exclusive generation lock"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        bail!("generation locks require Unix file locking")
+    }
+}
+
 fn validate_rollback_header(open_path: &Path) -> Result<()> {
     let header: [u8; 20] = read_confined_regular_header(open_path)?;
     ensure!(
@@ -221,8 +240,8 @@ pub fn open_strict_readonly_snapshot(
     root: &Path,
     after_open: Option<&dyn Fn(&Path)>,
 ) -> Result<LockedConnection> {
-    let open_path = acdd_core::fs::confined_database_open_path(path)?;
-    let lock = cache::try_shared_lock_existing(&open_path)?;
+    let open_path = acdd_core::fs::database_path::confined_database_open_path(path)?;
+    let lock = try_shared_lock_existing(&open_path)?;
     let before = cache::identity(&open_path)?;
     validate_rollback_header(&open_path)?;
     ensure!(
@@ -296,7 +315,7 @@ pub fn open_with_diagnostics(
     root: &Path,
     diagnostic: &mut dyn FnMut(String),
 ) -> Result<Connection> {
-    let open_path = acdd_core::fs::confined_database_open_path(path)?;
+    let open_path = acdd_core::fs::database_path::confined_database_open_path(path)?;
     let before = cache::identity(&open_path)?;
     validate_database_header(&open_path)?;
     let conn = open_raw_confined_readonly(&open_path)?;
@@ -355,11 +374,11 @@ pub fn open_with_diagnostics(
     if current != before {
         bail!(
             "database changed during reader admission ({})",
-            cache::describe_diff(&before, &current)
+            before.describe_diff(&current)
         );
     }
     if receipt_missing {
-        match cache::publish_verified_identity(path, root, &seal, &before) {
+        match before.publish(path, root, &seal) {
             Ok(true) => {}
             Ok(false) => diagnostic(format!(
                 "verified receipt publication refused for {}: generation changed or WAL is present",
@@ -390,7 +409,7 @@ pub fn inventory_snapshot(conn: &Connection) -> Result<Vec<crate::models::FileEn
 }
 
 /// Validates workspace root matches database metadata.
-pub fn validate_workspace(conn: &Connection, root: &Path) -> Result<()> {
+fn validate_workspace(conn: &Connection, root: &Path) -> Result<()> {
     let stored = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
     if Path::new(&stored) != root.canonicalize()? {
         return Err(anyhow::Error::new(super::IndexRebuildRequired(
@@ -408,4 +427,95 @@ pub fn read_policy(root: &Path, conn: &Connection) -> Result<acdd_core::config::
     let raw = read_metadata(conn, MetadataKey::Adapter)?;
     let value: serde_json::Value = serde_json::from_str(&raw)?;
     acdd_core::config::read_policy_from_value(root, &value)
+}
+
+/// Reports whether the persisted index at `db_path` needs a full rebuild for `current_adapter`.
+pub fn check_rebuild_needed(
+    db_path: &Path,
+    root: &Path,
+    current_adapter: &acdd_core::config::Adapter,
+) -> Result<bool> {
+    match std::fs::symlink_metadata(db_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+        Ok(metadata) => ensure!(metadata.is_file(), "database must be a regular file"),
+    }
+    let _generation_lock = cache::shared_lock(db_path)?;
+    let conn = open_raw_confined_readonly(db_path)?;
+    conn.execute_batch("BEGIN DEFERRED")?;
+    let has_metadata_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_metadata_table {
+        validate_database_header(db_path)?;
+        validate_database_integrity(&conn)?;
+        return Ok(true);
+    }
+    if let Err(err) = validate_workspace(&conn, root) {
+        return match err.downcast_ref::<IndexRebuildRequired>() {
+            Some(_) => Ok(true),
+            None => Err(err),
+        };
+    }
+    ensure!(
+        read_metadata(&conn, MetadataKey::IndexerEngine)? == "contextunity-acdd-rust",
+        "incompatible database engine"
+    );
+    if read_metadata(&conn, MetadataKey::SchemaVersion)? != acdd_core::config::ENGINE_SCHEMA_VERSION
+        || read_metadata_optional(&conn, MetadataKey::IndexSemanticsVersion)?.as_deref()
+            != Some(crate::models::INDEX_SEMANTICS_VERSION)
+        || read_metadata_optional(&conn, MetadataKey::CompiledCapability)?
+            != Some(compiled_capability())
+    {
+        validate_database_integrity(&conn)?;
+        return Ok(true);
+    }
+    if persisted_adapter_differs(&conn, root, current_adapter)? {
+        validate_database_integrity(&conn)?;
+        open(db_path, root)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn persisted_adapter_differs(
+    conn: &Connection,
+    root: &Path,
+    current: &acdd_core::config::Adapter,
+) -> Result<bool> {
+    let persisted = read_policy(root, conn)?;
+    if current.adapter_path != persisted.adapter_path
+        || current.digest != read_metadata(conn, MetadataKey::AdapterDigest)?
+        || current.adapter_version.as_deref().unwrap_or("")
+            != read_metadata(conn, MetadataKey::AdapterVersion)?
+    {
+        return Ok(true);
+    }
+    let policy: serde_json::Value =
+        serde_json::from_str(&read_metadata(conn, MetadataKey::Adapter)?)?;
+    let persisted_roots: Vec<String> = serde_json::from_value(policy["roots"].clone())?;
+    let canon_root = crate::scanner::canonical_root(root)?;
+    let current_roots: Vec<String> = current
+        .roots
+        .iter()
+        .map(|p| {
+            p.strip_prefix(&canon_root)
+                .or_else(|_| p.strip_prefix(root))
+                .unwrap_or(p)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    if current_roots != persisted_roots {
+        return Ok(true);
+    }
+    let linked_json = serde_json::to_string(&current.linked_workspaces)?;
+    Ok(
+        match read_metadata_optional(conn, MetadataKey::AdapterLinkedWorkspaces)? {
+            Some(persisted) => persisted != linked_json,
+            None => !current.linked_workspaces.is_empty(),
+        },
+    )
 }

@@ -11,17 +11,17 @@ use std::sync::Arc;
 
 /// Typed per-frame flags tracked across scope-aware AST traversals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ScopeFrameFlags {
+pub(crate) struct ScopeFrameFlags {
     bits: u8,
 }
 
 impl ScopeFrameFlags {
-    pub const ACTIVE: u8 = 1 << 0;
-    pub const BRANCH_CONDITIONAL: u8 = 1 << 1;
-    pub const TRY_CONDITIONAL: u8 = 1 << 2;
-    pub const COLLECT_FACTS: u8 = 1 << 3;
-    pub const LEXICAL_SCOPE: u8 = 1 << 4;
-    pub const ANNOTATION_OWNER: u8 = 1 << 5;
+    pub(crate) const ACTIVE: u8 = 1 << 0;
+    pub(crate) const BRANCH_CONDITIONAL: u8 = 1 << 1;
+    pub(crate) const TRY_CONDITIONAL: u8 = 1 << 2;
+    pub(crate) const COLLECT_FACTS: u8 = 1 << 3;
+    pub(crate) const LEXICAL_SCOPE: u8 = 1 << 4;
+    pub(crate) const ANNOTATION_OWNER: u8 = 1 << 5;
 
     /// Returns a cleared frame flag set.
     pub const fn new() -> Self {
@@ -76,7 +76,7 @@ impl ScopeFrameFlags {
 
 /// Explicit stack of [`ScopeFrameFlags`] shared across value-flow collectors.
 #[derive(Clone, Debug, Default)]
-pub struct ScopeState {
+pub(crate) struct ScopeState {
     frames: Vec<ScopeFrameFlags>,
 }
 
@@ -130,7 +130,7 @@ pub struct PatternBinding {
 
 /// Shared value-flow collector accumulator and scope stack.
 #[derive(Debug, Default)]
-pub struct ValueFlowCollectorCore {
+pub(crate) struct ValueFlowCollectorCore {
     scope_state: ScopeState,
     facts: ValueFlowFacts,
 }
@@ -267,7 +267,7 @@ impl ValueFlowCollectorCore {
 }
 
 /// Declarative single-pass scope analyzer driven by [`CompiledSyntaxGrammar`] selectors.
-pub struct GenericScopeAnalysis<'source, 'tree> {
+pub(crate) struct GenericScopeAnalysis<'source, 'tree> {
     root: Syntax<'tree>,
     source: &'source str,
     compiled: Arc<CompiledSyntaxGrammar>,

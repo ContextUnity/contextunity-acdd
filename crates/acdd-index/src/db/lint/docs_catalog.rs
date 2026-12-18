@@ -123,13 +123,13 @@ pub fn collect_doc_catalog_errors(
         };
         let rel_owned = rel_path.to_string_lossy().replace('\\', "/");
         let rel = rel_owned.as_str();
-        if !acdd_core::fs::is_doc_path(rel)
+        if !acdd_core::fs::workspace_paths::is_doc_path(rel)
             || classify_path(rel).is_archive()
             || (!rel.starts_with("docs/") && rel != "README.md" && rel != "INSTALL.md")
         {
             continue;
         }
-        let Ok(src) = acdd_core::fs::read_confined_utf8(root, Path::new(rel)) else {
+        let Ok(src) = acdd_core::fs::confined_io::read_confined_utf8(root, Path::new(rel)) else {
             continue;
         };
         let Ok(sections) = crate::docs::extract_with_details_with_zones(

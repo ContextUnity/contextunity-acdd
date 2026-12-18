@@ -86,7 +86,7 @@ use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::CLAIM_TRAILER_KEY;
 use acdd_core::contracts::ids::{GateId, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{CompositeDomainProvider, DomainCheckReq, FreshnessObservation};
 use serde_json::json;

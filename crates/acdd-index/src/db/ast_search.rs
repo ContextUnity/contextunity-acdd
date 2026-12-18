@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 /// Executes an unpaged structural AST pattern search across `languages` under `root`.
-pub fn search_languages_with_adapter(
+pub(crate) fn search_languages_with_adapter(
     conn: &rusqlite::Connection,
     root: &Path,
     adapter: &scanner::Adapter,
@@ -138,7 +138,7 @@ fn infer_directory_ast_languages(
 }
 
 /// Resolves an explicit AST language or infers compatible language(s) from `path` or `pattern`.
-pub fn resolve_ast_languages(
+pub(crate) fn resolve_ast_languages(
     conn: &rusqlite::Connection,
     root: &Path,
     adapter: &scanner::Adapter,
@@ -407,14 +407,14 @@ fn read_indexed_source(
 ) -> Result<String> {
     let abs = scanner::resolve_file_path(root, adapter, file_path)?;
     let source = if let Ok(rel) = abs.strip_prefix(root) {
-        acdd_core::fs::read_confined_utf8(root, rel)?
+        acdd_core::fs::confined_io::read_confined_utf8(root, rel)?
     } else {
         let parent = abs.parent().unwrap_or(root);
         let name = abs
             .file_name()
             .map(Path::new)
             .unwrap_or_else(|| Path::new(""));
-        acdd_core::fs::read_confined_utf8(parent, name)?
+        acdd_core::fs::confined_io::read_confined_utf8(parent, name)?
     };
     anyhow::ensure!(
         scanner::digest(source.as_bytes()) == file_digest,

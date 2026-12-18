@@ -2,8 +2,8 @@ use super::bindings::{
     callee, callee_matches, literal, positional_argument, positional_arguments, prefixed_path,
     RouteContext,
 };
-use crate::ast::relations;
 use crate::ast::syntax::text;
+use crate::ast::{declarations, relations};
 use crate::languages::context::{LanguageContext, RuleIRHandle};
 use crate::languages::manifests;
 use crate::languages::manifests::framework::RoutePrefixRule;
@@ -170,7 +170,7 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
 
 #[cfg(feature = "lang-python")]
 pub(crate) fn declaration_candidate(ctx: &SyntaxContext<'_, '_>, rule_ir: &RuleIRHandle) -> bool {
-    relations::decorators(ctx.node)
+    declarations::decorators(ctx.node)
         .into_iter()
         .any(|decorator| {
             let Some(call) = decorator
@@ -203,7 +203,7 @@ pub(crate) fn declaration_with_context(
     route_context: &RouteContext,
 ) {
     let (node, source, owner, offset) = (ctx.node, ctx.source, ctx.owner, ctx.offset);
-    for decorator in relations::decorators(node) {
+    for decorator in declarations::decorators(node) {
         let Some(call) = decorator
             .named_child(0)
             .filter(|n| matches!(n.kind(), "call" | "call_expression"))

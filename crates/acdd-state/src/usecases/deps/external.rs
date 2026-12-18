@@ -17,14 +17,15 @@ use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::canonical_root;
+use acdd_core::fs::workspace_paths::canonical_root;
 use acdd_core::git::{list_owned_worktrees, read_git_blob_utf8};
 use acdd_spec::deps::{
     parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
 };
-use acdd_spec::discovery::{
-    is_git_repo, parse_spec_at_relpath, read_confined_utf8, resolve_linked_workspace_root,
-    resolve_spec_repositories,
+use acdd_spec::discovery::collections::parse_spec_at_relpath;
+use acdd_spec::discovery::confined::read_confined_utf8;
+use acdd_spec::discovery::repos::{
+    is_git_repo, resolve_linked_workspace_root, resolve_spec_repositories,
 };
 use acdd_spec::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
 use acdd_spec::{SpecDocument, SpecStatus};

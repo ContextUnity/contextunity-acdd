@@ -92,10 +92,14 @@ pub(super) fn extract_request_attributes(
     context.insert(
         "value_flow".into(),
         json!(crate::semantic::types::model::ValueFlowFacts {
-            framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
-                facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(origin)],
-                ..Default::default()
-            })),
+            framework: Some(Box::new(
+                crate::semantic::types::model::FrameworkScopeFacts {
+                    facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(
+                        origin
+                    )],
+                    ..Default::default()
+                }
+            )),
             ..Default::default()
         }),
     );

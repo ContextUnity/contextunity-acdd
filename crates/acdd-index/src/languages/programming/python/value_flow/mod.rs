@@ -3,20 +3,24 @@ mod branches;
 mod expr;
 mod type_imports;
 
-use branches::{branch_blocks, direct_assignment, direct_branch_end};
 use annotations::{
     annotation, annotation_reference_positions, extract_python_callback_params,
     record_python_lambda_callback_params,
 };
+use branches::{branch_blocks, direct_assignment, direct_branch_end};
 pub(super) use expr::{call_value_depth, value_depth};
 use expr::{literal_value, receiver_call};
 use type_imports::type_only_imports;
 pub(crate) use type_imports::AliasWrites;
 
-use crate::ast::syntax::{collect, field, text, ScopeBindings, ScopeVisitor, SyntaxCollector};
+use crate::ast::syntax::{field, text, ScopeBindings, ScopeVisitor};
+use crate::ast::walk::{collect, SyntaxCollector};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
 use crate::languages::types::source_end;
-use crate::semantic::types::{model::{CollectionElementFact, ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, TypeExpr}};
+use crate::semantic::types::{
+    model::{CollectionElementFact, ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, TypeExpr},
+};
 use std::collections::HashSet;
 use tree_sitter::Node;
 
@@ -90,10 +94,12 @@ fn type_alias_facts(node: Node<'_>, source: &str) -> ValueFlowFacts {
             .map_or(TypeExpr::Unknown, |value| annotation(value, source))
     });
     ValueFlowFacts {
-        framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
-            alias_type: Some(alias_type),
-            ..Default::default()
-        })),
+        framework: Some(Box::new(
+            crate::semantic::types::model::FrameworkScopeFacts {
+                alias_type: Some(alias_type),
+                ..Default::default()
+            },
+        )),
         ..Default::default()
     }
 }
@@ -910,7 +916,10 @@ impl<'source, 'tree> ScopeVisitor<'source, 'tree> for PythonValueFlowCollector<'
     fn module_exports(
         &self,
         bindings: &ScopeBindings,
-    ) -> Option<(Vec<crate::semantic::types::model::ExportBinding>, serde_json::Value)> {
+    ) -> Option<(
+        Vec<crate::semantic::types::model::ExportBinding>,
+        serde_json::Value,
+    )> {
         PythonValueFlowCollector::module_exports(self, bindings)
             .map(|(exports, lazy)| (exports, serde_json::json!(lazy)))
     }

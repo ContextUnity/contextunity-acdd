@@ -3,7 +3,8 @@
 use super::patch::{is_target_precompleted_skip, PatchAccumulator};
 use crate::machine::graph::{is_pre_task_root_node, is_swarm_container_node};
 use crate::machine::inputs::MachineProfileInput;
-use crate::machine::tree::{collect_descendant_nodes_with_added, resolve_gate_def_in_snapshot};
+use crate::machine::tree::gate_def::resolve_gate_def_in_snapshot;
+use crate::machine::tree::nav::collect_descendant_nodes_with_added;
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot};
 use std::collections::{BTreeMap, BTreeSet};
 

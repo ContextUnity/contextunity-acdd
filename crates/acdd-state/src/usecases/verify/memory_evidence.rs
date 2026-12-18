@@ -113,7 +113,8 @@ fn parse_changed_memory_doc(
     if is_ignored {
         return None;
     }
-    let content = acdd_core::fs::read_confined_utf8(worktree, std::path::Path::new(rel)).ok()?;
+    let content =
+        acdd_core::fs::confined_io::read_confined_utf8(worktree, std::path::Path::new(rel)).ok()?;
     let doc = acdd_spec::parse_spec_with_collections(&content, owning_col, collections).ok()?;
     let is_memory = match doc.spec.as_deref() {
         Some(sel) => {
@@ -254,18 +255,21 @@ fn preload_workspace_spec_items(
 ) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
     let mut specs_by_id: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
-    let active_scan = acdd_spec::discovery::collect_workspace_specs(worktree, collections);
+    let active_scan =
+        acdd_spec::discovery::workspace::collect_workspace_specs(worktree, collections);
     for item in active_scan.specs {
         let entry = specs_by_id.entry(item.doc.id.clone()).or_default();
         entry.extend(item.doc.all_item_refs().into_iter().map(str::to_owned));
     }
-    if acdd_core::fs::canonicalize_macos_var(workspace_root)
-        != acdd_core::fs::canonicalize_macos_var(worktree)
+    if acdd_core::fs::path_identity::canonicalize_macos_var(workspace_root)
+        != acdd_core::fs::path_identity::canonicalize_macos_var(worktree)
     {
         let ignored = acdd_core::git::collect_gitignored_untracked_files(workspace_root);
         if !ignored.is_empty() {
-            let primary_scan =
-                acdd_spec::discovery::collect_workspace_specs(workspace_root, collections);
+            let primary_scan = acdd_spec::discovery::workspace::collect_workspace_specs(
+                workspace_root,
+                collections,
+            );
             for item in primary_scan.specs {
                 if ignored.contains(&item.rel_path) {
                     let entry = specs_by_id.entry(item.doc.id.clone()).or_default();
@@ -275,7 +279,7 @@ fn preload_workspace_spec_items(
         }
     }
     if let Ok((archived, _)) =
-        acdd_spec::discovery::collect_archived_specs(worktree, collections, false, None)
+        acdd_spec::discovery::archive::collect_archived_specs(worktree, collections, false, None)
     {
         for (_, _, doc) in archived {
             let entry = specs_by_id.entry(doc.id.clone()).or_default();
@@ -311,7 +315,7 @@ fn is_valid_workspace_spec_or_path_citation(
         }
     };
     !file_part.contains('\\')
-        && acdd_core::fs::is_normalized_relative(std::path::Path::new(file_part))
-        && acdd_core::fs::checked_child(worktree, std::path::Path::new(file_part))
+        && acdd_core::fs::workspace_paths::is_normalized_relative(std::path::Path::new(file_part))
+        && acdd_core::fs::confined_io::checked_child(worktree, std::path::Path::new(file_part))
             .is_ok_and(|abs| std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_file()))
 }

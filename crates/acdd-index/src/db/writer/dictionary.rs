@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 
 #[derive(Default)]
-pub struct PathDictionaryCache {
+pub(crate) struct PathDictionaryCache {
     cache: hashbrown::HashMap<String, i64>,
 }
 

@@ -2,9 +2,11 @@
 //! spec `owners` confinement, and `TASK_SCOPE_CONFLICT` checks against every non-terminal
 //! task's reserved scope.
 
+use crate::machine::contention::{
+    check_task_scope_overlap, is_task_claimed_unfinished, task_bound_worktree, ScopeContention,
+};
 use crate::machine::graph::{build_preconditions, container_scope};
 use crate::machine::inputs::{ExtendScopeInput, MachineProfileInput};
-use crate::machine::schedule::{check_task_scope_overlap, ScopeContention};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
     TransitionPlan, ValidatedObservations,
@@ -30,69 +32,6 @@ fn resolve_task_container<'a>(
     crate::machine::graph::find_shard_root(snapshot, node)
 }
 
-/// Resolve the concrete bound canonical worktree string for a task container from `snapshot`.
-///
-/// Prefers `task_node.worktree`, then any descendant gate's `worktree`, then any active claim's
-/// `worktree` for the task or its descendant gates. Returns `None` when unresolved or blank.
-pub(crate) fn task_bound_worktree<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    task_node: &'a GateNodeRecord,
-) -> Option<&'a str> {
-    let non_empty = |s: &'a str| {
-        let trimmed = s.trim();
-        (!trimmed.is_empty()).then_some(trimmed)
-    };
-    if let Some(wt) = task_node.worktree.as_deref().and_then(non_empty) {
-        return Some(wt);
-    }
-    if let Some(wt) = snapshot
-        .nodes
-        .iter()
-        .filter(|n| !n.is_shard_root() && n.task_ref == task_node.task_ref)
-        .find_map(|n| n.worktree.as_deref().and_then(non_empty))
-    {
-        return Some(wt);
-    }
-    snapshot
-        .claims
-        .iter()
-        .filter(|c| {
-            c.outcome == crate::types::ClaimOutcome::Active
-                && (c.node_id == task_node.node_id
-                    || snapshot.nodes.iter().any(|n| {
-                        n.node_id == c.node_id
-                            && n.task_ref == task_node.task_ref
-                            && !n.is_shard_root()
-                    }))
-        })
-        .find_map(|c| non_empty(&c.worktree))
-}
-
-/// Return `true` iff both tasks are `Worktree`-isolated and resolve to concrete, distinct
-/// canonical worktree paths.
-pub(crate) fn tasks_have_distinct_worktrees(
-    snapshot: &RunGraphSnapshot,
-    task_a: &GateNodeRecord,
-    task_a_worktree_override: Option<&str>,
-    task_b: &GateNodeRecord,
-) -> bool {
-    if snapshot.run.isolation != IsolationMode::Worktree
-        || task_a.isolation != IsolationMode::Worktree
-        || task_b.isolation != IsolationMode::Worktree
-    {
-        return false;
-    }
-    let wt_a = task_a_worktree_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| task_bound_worktree(snapshot, task_a));
-    let wt_b = task_bound_worktree(snapshot, task_b);
-    match (wt_a, wt_b) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    }
-}
-
 /// Canonical scope-mode resolver shared by `verify`, `schedule`, `commit`, and `budget`.
 ///
 /// Worktree-isolated task builds/gates use [`ScopeMode::Lazy`] so `protected_paths` and
@@ -116,7 +55,7 @@ pub fn effective_scope_mode(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) 
         let shares_worktree = snapshot.nodes.iter().any(|other| {
             other.is_shard_root()
                 && other.node_id != task_node.node_id
-                && crate::machine::schedule::is_task_claimed_unfinished(snapshot, other)
+                && is_task_claimed_unfinished(snapshot, other)
                 && task_bound_worktree(snapshot, other) == Some(my_wt)
         });
         if shares_worktree {

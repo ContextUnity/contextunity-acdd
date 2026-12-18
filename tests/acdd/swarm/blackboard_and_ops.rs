@@ -4,7 +4,7 @@ use super::{
 };
 use acdd_core::contracts::ids::{RunId, RunName, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::{
     CompositeDomainProvider, DomainActionReq, DomainActionResult, DomainCapabilities,
     DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,

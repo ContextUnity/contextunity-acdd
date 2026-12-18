@@ -324,10 +324,10 @@ pub fn persist_delta(
     if current_identity != admitted_identity {
         bail!(
             "database changed during delta admission ({})",
-            crate::db::cache::describe_diff(&admitted_identity, &current_identity)
+            admitted_identity.describe_diff(&current_identity)
         );
     }
-    let open_path = acdd_core::fs::confined_database_open_path(db)?;
+    let open_path = acdd_core::fs::database_path::confined_database_open_path(db)?;
     let mut conn = Connection::open_with_flags(
         &open_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -469,7 +469,7 @@ pub fn persist_delta(
     commitments::write_metadata(
         &tx,
         MetadataKey::CorpusHash,
-        &acdd_core::format::sha256_serde_json_hex(entries)?,
+        &acdd_core::format::hash::sha256_serde_json_hex(entries)?,
     )?;
     commitments::write_metadata(
         &tx,
@@ -490,7 +490,7 @@ pub fn persist_delta(
     let committing = Instant::now();
     drop((candidates_table, replaced_table, changed_table));
     tx.commit()?;
-    crate::db::cache::checkpoint(&conn, true)
+    super::pipeline_session::checkpoint(&conn, true)
         .map_err(|err| anyhow::anyhow!("delta committed but checkpoint failed: {err:#}"))?;
     let mode: String = conn
         .query_row("PRAGMA journal_mode=DELETE;", [], |r| r.get(0))

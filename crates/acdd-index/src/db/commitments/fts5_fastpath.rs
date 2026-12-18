@@ -1,11 +1,8 @@
 //! Pure Rust decoder for SQLite FTS5 segment postings.
 
-use super::base::{
-    finalize_fts_postings_digest, fts_commitment_spec, fts_digest_vocab, load_fts_documents,
-    FtsDocumentMap, FtsPosting,
-};
+use super::leaf_encoding::encode_row;
 use crate::commitments::FtsDomain;
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use hashbrown::HashMap;
 use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -494,7 +491,7 @@ pub(crate) fn fts_digest_fastpath(conn: &Connection, table: &str) -> Result<Opti
     {
         return Ok(None);
     }
-    let column_sort_keys = super::base::fts_column_sort_keys(spec.columns)?;
+    let column_sort_keys = fts_column_sort_keys(spec.columns)?;
 
     let mut state = Fts5DecodeState {
         multi_segment: segments.len() > 1,
@@ -555,4 +552,433 @@ pub(super) fn fts_digest(conn: &Connection, table: &str, order_by: &str) -> Resu
         snapshot.commit()?;
     }
     Ok(digest)
+}
+
+pub(super) const FTS: &[(&str, &str)] = &[
+    ("node_search_postings", "term,doc,col,offset"),
+    ("node_search_config", "k"),
+    ("doc_search_postings", "term,doc,col,offset"),
+    ("doc_search_config", "k"),
+];
+
+fn append_text(buffer: &mut Vec<u8>, text: &[u8]) {
+    buffer.push(b't');
+    buffer.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    buffer.extend_from_slice(text);
+}
+
+fn append_integer(buffer: &mut Vec<u8>, value: i64) {
+    buffer.push(b'i');
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn append_fts_posting(
+    buffer: &mut Vec<u8>,
+    term: &[u8],
+    identity: FtsRowIdentityRef<'_>,
+    column: &[u8],
+    offset: i64,
+) {
+    buffer.push(0xff);
+    append_text(buffer, term);
+    match identity {
+        FtsRowIdentityRef::NodeHash(node_hash) => append_integer(buffer, node_hash),
+        FtsRowIdentityRef::DocId(doc_id) => append_text(buffer, doc_id),
+    }
+    append_text(buffer, column);
+    append_integer(buffer, offset);
+}
+
+fn ensure_fts_vocab(conn: &Connection, index: &str) -> Result<&'static str> {
+    let (table, create_sql) = match index {
+        "node_search" => (
+            "node_search_commit_vocab",
+            "CREATE VIRTUAL TABLE IF NOT EXISTS temp.node_search_commit_vocab \
+             USING fts5vocab(main,node_search,'instance')",
+        ),
+        "doc_search" => (
+            "doc_search_commit_vocab",
+            "CREATE VIRTUAL TABLE IF NOT EXISTS temp.doc_search_commit_vocab \
+             USING fts5vocab(main,doc_search,'instance')",
+        ),
+        _ => anyhow::bail!("unsupported FTS commitment index: {index}"),
+    };
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name=?1)",
+        [table],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(table);
+    }
+
+    let query_only: i64 = conn.query_row("PRAGMA query_only", [], |row| row.get(0))?;
+    if query_only != 0 {
+        conn.pragma_update(None, "query_only", false)?;
+    }
+    let create_result = conn.execute_batch(create_sql);
+    let restore_result = if query_only != 0 {
+        conn.pragma_update(None, "query_only", true)
+    } else {
+        Ok(())
+    };
+    create_result?;
+    restore_result?;
+    Ok(table)
+}
+
+pub(super) fn decode_fts5_size_array(bytes: &[u8], columns: usize) -> Result<[u32; 3]> {
+    let mut offset = 0;
+    let mut sizes = [0; 3];
+    for size in sizes.iter_mut().take(columns) {
+        let mut value = 0u32;
+        let mut encoded_bytes = 0;
+        loop {
+            let byte = *bytes
+                .get(offset)
+                .context("truncated FTS5 document-size vector")?;
+            offset += 1;
+            encoded_bytes += 1;
+            anyhow::ensure!(encoded_bytes <= 5, "oversized FTS5 document-size value");
+            value = value
+                .checked_mul(128)
+                .and_then(|value| value.checked_add(u32::from(byte & 0x7f)))
+                .context("FTS5 document-size value overflow")?;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        *size = value;
+    }
+    anyhow::ensure!(
+        offset == bytes.len(),
+        "FTS5 document-size vector has trailing bytes"
+    );
+    Ok(sizes)
+}
+
+pub(super) struct FtsCommitmentSpec {
+    pub(super) docsize_table: &'static str,
+    pub(super) fts_table: &'static str,
+    pub(super) owner_join: &'static str,
+    pub(super) identity: &'static str,
+    pub(super) identity_kind: FtsIdentityKind,
+    pub(super) columns: &'static [&'static str],
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FtsIdentityKind {
+    NodeHash,
+    DocId,
+}
+
+enum FtsRowIdentity {
+    NodeHash(i64),
+    DocId(Vec<u8>),
+}
+
+enum FtsRowIdentityRef<'a> {
+    NodeHash(i64),
+    DocId(&'a [u8]),
+}
+
+pub(super) struct FtsDocument {
+    pub(super) identity_sort_key: Option<i64>,
+    pub(super) sizes: [u32; 3],
+    pub(super) token_counts: [u32; 3],
+}
+
+pub(super) type FtsDocumentMap = HashMap<i64, FtsDocument>;
+pub(super) type FtsOwnerIds = Vec<Vec<u8>>;
+
+pub(super) struct FtsPosting {
+    pub(super) term: u32,
+    pub(super) identity_sort_key: i64,
+    pub(super) column_index: u8,
+    pub(super) column_sort_key: u8,
+    pub(super) offset: i64,
+}
+
+pub(super) fn fts_commitment_spec(index: FtsDomain) -> FtsCommitmentSpec {
+    match index {
+        FtsDomain::NodeSearch => FtsCommitmentSpec {
+            docsize_table: "node_search_docsize",
+            fts_table: "node_search",
+            owner_join: "LEFT JOIN nodes AS n ON n.node_hash=d.id",
+            identity: "n.node_hash",
+            identity_kind: FtsIdentityKind::NodeHash,
+            columns: &["search_text"],
+        },
+        FtsDomain::DocSearch => FtsCommitmentSpec {
+            docsize_table: "doc_search_docsize",
+            fts_table: "doc_search",
+            owner_join: "LEFT JOIN doc_sections AS s ON s.rowid=d.id",
+            identity: "s.doc_id",
+            identity_kind: FtsIdentityKind::DocId,
+            columns: &["section_title", "content", "invariants"],
+        },
+    }
+}
+
+pub(super) fn load_fts_documents(
+    conn: &Connection,
+    spec: &FtsCommitmentSpec,
+) -> Result<(FtsDocumentMap, FtsOwnerIds)> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT d.id,{identity},d.sz
+         FROM {docsize} AS d
+         {owner_join}",
+        identity = spec.identity,
+        owner_join = spec.owner_join,
+        docsize = spec.docsize_table,
+    ))?;
+    let mut rows = stmt.query([])?;
+    let mut documents = Vec::new();
+    while let Some(row) = rows.next()? {
+        let doc: i64 = row.get(0)?;
+        let identity = match (spec.identity_kind, row.get_ref(1)?) {
+            (FtsIdentityKind::NodeHash, ValueRef::Integer(node_hash)) => {
+                Some(FtsRowIdentity::NodeHash(node_hash))
+            }
+            (FtsIdentityKind::DocId, ValueRef::Text(doc_id)) => {
+                Some(FtsRowIdentity::DocId(doc_id.to_vec()))
+            }
+            (_, ValueRef::Null) => None,
+            _ => anyhow::bail!("invalid FTS5 owner identity: {}:{doc}", spec.fts_table),
+        };
+        let ValueRef::Blob(size_blob) = row.get_ref(2)? else {
+            bail!(
+                "missing active FTS5 docsize row: {}:{doc}",
+                spec.docsize_table
+            );
+        };
+        let sizes = decode_fts5_size_array(size_blob, spec.columns.len()).with_context(|| {
+            format!("invalid FTS5 document sizes: {}:{doc}", spec.docsize_table)
+        })?;
+        documents.push((doc, identity, sizes));
+    }
+
+    let mut owner_ids: Vec<Vec<u8>> = documents
+        .iter()
+        .filter_map(|(_, identity, _)| match identity {
+            Some(FtsRowIdentity::DocId(doc_id)) => Some(doc_id.clone()),
+            _ => None,
+        })
+        .collect();
+    owner_ids.sort_unstable();
+    owner_ids.dedup();
+    let owner_ranks: HashMap<Vec<u8>, i64> = owner_ids
+        .iter()
+        .enumerate()
+        .map(|(rank, doc_id)| Ok((doc_id.clone(), i64::try_from(rank)?)))
+        .collect::<Result<_>>()?;
+
+    let mut by_doc = HashMap::with_capacity(documents.len());
+    for (doc, identity, sizes) in documents {
+        let identity_sort_key = match identity.as_ref() {
+            Some(FtsRowIdentity::NodeHash(node_hash)) => Some(*node_hash),
+            Some(FtsRowIdentity::DocId(doc_id)) => owner_ranks.get(doc_id).copied(),
+            None => None,
+        };
+        by_doc.insert(
+            doc,
+            FtsDocument {
+                identity_sort_key,
+                sizes,
+                token_counts: [0; 3],
+            },
+        );
+    }
+    Ok((by_doc, owner_ids))
+}
+
+fn validate_fts_docsize(
+    spec: &FtsCommitmentSpec,
+    documents: &HashMap<i64, FtsDocument>,
+) -> Result<()> {
+    for (doc, document) in documents {
+        for (column_index, column) in spec.columns.iter().enumerate() {
+            anyhow::ensure!(
+                document.sizes[column_index] == document.token_counts[column_index],
+                "FTS5 document size mismatch: {}:{doc} column {column}",
+                spec.docsize_table
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn finalize_fts_postings_digest<T: AsRef<[u8]> + Ord>(
+    h: &mut Sha256,
+    spec: &FtsCommitmentSpec,
+    documents: &FtsDocumentMap,
+    owner_ids: &FtsOwnerIds,
+    terms: Vec<T>,
+    mut postings: Vec<FtsPosting>,
+) -> Result<()> {
+    let terms = if terms.windows(2).all(|w| w[0] < w[1]) {
+        terms
+    } else {
+        let mut sorted_indexed: Vec<(u32, T)> = terms
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| Ok((u32::try_from(i)?, t)))
+            .collect::<Result<_>>()?;
+        sorted_indexed.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        let mut remap = vec![0u32; sorted_indexed.len()];
+        let mut sorted_terms = Vec::with_capacity(sorted_indexed.len());
+        for (new_rank, (old_id, term)) in sorted_indexed.into_iter().enumerate() {
+            remap[old_id as usize] = u32::try_from(new_rank)?;
+            sorted_terms.push(term);
+        }
+        for posting in &mut postings {
+            posting.term = remap[posting.term as usize];
+        }
+        sorted_terms
+    };
+
+    postings.sort_unstable_by_key(|posting| {
+        (
+            posting.term,
+            posting.identity_sort_key,
+            posting.column_sort_key,
+            posting.offset,
+        )
+    });
+    let mut encoded_rows = Vec::with_capacity(256 * 1024);
+    for posting in postings {
+        let identity = match spec.identity_kind {
+            FtsIdentityKind::NodeHash => FtsRowIdentityRef::NodeHash(posting.identity_sort_key),
+            FtsIdentityKind::DocId => {
+                let rank = usize::try_from(posting.identity_sort_key)?;
+                FtsRowIdentityRef::DocId(
+                    owner_ids
+                        .get(rank)
+                        .context("sorted FTS5 posting lost its document identity")?,
+                )
+            }
+        };
+        append_fts_posting(
+            &mut encoded_rows,
+            terms
+                .get(posting.term as usize)
+                .context("sorted FTS5 posting lost its term")?
+                .as_ref(),
+            identity,
+            spec.columns[posting.column_index as usize].as_bytes(),
+            posting.offset,
+        );
+        if encoded_rows.len() >= 256 * 1024 {
+            h.update(&encoded_rows);
+            encoded_rows.clear();
+        }
+    }
+    h.update(&encoded_rows);
+    validate_fts_docsize(spec, documents)?;
+    Ok(())
+}
+
+pub(super) fn fts_column_sort_keys(columns: &[&str]) -> Result<Vec<u8>> {
+    let mut column_order: Vec<usize> = (0..columns.len()).collect();
+    column_order.sort_unstable_by_key(|column| columns[*column].as_bytes());
+    let mut column_sort_keys = vec![0; columns.len()];
+    for (rank, column) in column_order.into_iter().enumerate() {
+        column_sort_keys[column] = u8::try_from(rank)?;
+    }
+    Ok(column_sort_keys)
+}
+
+/// Computes the canonical FTS digest using SQLite's instance vocabulary.
+pub(crate) fn fts_digest_vocab(conn: &Connection, table: &str, order_by: &str) -> Result<String> {
+    let table = match table {
+        "node_search" => "node_search_postings",
+        "doc_search" => "doc_search_postings",
+        _ => table,
+    };
+    let mut h = Sha256::new();
+    h.update(table);
+    if let Some(index) = table.strip_suffix("_postings") {
+        let vocab = ensure_fts_vocab(conn, index)?;
+        let spec = fts_commitment_spec(
+            FtsDomain::from_name(index)
+                .with_context(|| format!("unsupported FTS commitment index: {index}"))?,
+        );
+        let (mut documents, owner_ids) = load_fts_documents(conn, &spec)?;
+        let column_sort_keys = fts_column_sort_keys(spec.columns)?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT v.term,v.col,v.offset,v.doc FROM temp.{vocab} AS v"
+        ))?;
+        let mut rows = stmt.query([])?;
+        let mut term_map: HashMap<Vec<u8>, u32> = HashMap::new();
+        let mut terms: Vec<Vec<u8>> = Vec::new();
+        let mut last_term: Vec<u8> = Vec::new();
+        let mut last_term_id: u32 = 0;
+        let mut postings = Vec::new();
+        while let Some(row) = rows.next()? {
+            let term_bytes = match row.get_ref(0)? {
+                ValueRef::Text(term) => term,
+                _ => anyhow::bail!("invalid FTS5 vocabulary term in {table}"),
+            };
+            let term_id = if !terms.is_empty() && term_bytes == last_term.as_slice() {
+                last_term_id
+            } else if let Some(&id) = term_map.get(term_bytes) {
+                last_term.clear();
+                last_term.extend_from_slice(term_bytes);
+                last_term_id = id;
+                id
+            } else {
+                let id = u32::try_from(terms.len())?;
+                let owned = term_bytes.to_vec();
+                term_map.insert(owned.clone(), id);
+                last_term.clear();
+                last_term.extend_from_slice(term_bytes);
+                last_term_id = id;
+                terms.push(owned);
+                id
+            };
+            let column = match row.get_ref(1)? {
+                ValueRef::Text(column) => column,
+                _ => anyhow::bail!("invalid FTS5 document-size column in {table}"),
+            };
+            let column_index = spec
+                .columns
+                .iter()
+                .position(|candidate| candidate.as_bytes() == column)
+                .with_context(|| {
+                    format!(
+                        "unknown FTS5 document-size column: {index}:{}",
+                        String::from_utf8_lossy(column)
+                    )
+                })?;
+            let doc: i64 = row.get(3)?;
+            let document = documents
+                .get_mut(&doc)
+                .with_context(|| format!("FTS5 postings refer to missing owner rows: {table}"))?;
+            let identity_sort_key = document
+                .identity_sort_key
+                .with_context(|| format!("FTS5 postings refer to missing owner rows: {table}"))?;
+            document.token_counts[column_index] = document.token_counts[column_index]
+                .checked_add(1)
+                .context("FTS5 token count exceeds document-size range")?;
+            postings.push(FtsPosting {
+                term: term_id,
+                identity_sort_key,
+                column_index: u8::try_from(column_index)?,
+                column_sort_key: column_sort_keys[column_index],
+                offset: row.get(2)?,
+            });
+        }
+        drop(rows);
+        drop(stmt);
+
+        finalize_fts_postings_digest(&mut h, &spec, &documents, &owner_ids, terms, postings)?;
+    } else {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY {order_by}"))?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            encode_row(&mut h, row, columns)?;
+        }
+    }
+    Ok(hex::encode(h.finalize()))
 }

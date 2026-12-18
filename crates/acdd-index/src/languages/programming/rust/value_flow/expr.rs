@@ -2,7 +2,10 @@ use super::macros::{collect_ancestor_shadows, file_macro_facts};
 use super::paths::pattern_identifier;
 use super::types::{static_name, type_expr_inner};
 use crate::ast::syntax::text;
-use crate::semantic::types::{model::{CallSiteEvidence, ValueExpr}, primitives::{SourcePosition, TypeExpr}};
+use crate::semantic::types::{
+    model::{CallSiteEvidence, ValueExpr},
+    primitives::{SourcePosition, TypeExpr},
+};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 

@@ -151,10 +151,10 @@ pub fn execute_snapshot_readonly(
     req: SnapshotReq,
 ) -> Result<StateCommandOutput, AcddError> {
     lifecycle::ensure_state_enabled(config)?;
-    acdd_core::fs::check_git_entry_no_symlinks(&config.workspace_root)
+    acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(&config.workspace_root)
         .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
     let wt = req.worktree.as_deref().unwrap_or(&config.worktree);
-    acdd_core::fs::check_git_entry_no_symlinks(wt)
+    acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(wt)
         .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
     let reader = crate::store::sqlite::SqliteStateReader::new(config.resolved_state_db_path().0);
     commands::task_ops::handle_snapshot_dyn(config, &reader, req).map(StateCommandOutput::Snapshot)

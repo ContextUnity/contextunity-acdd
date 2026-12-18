@@ -1,7 +1,7 @@
 use super::core::OperationKind;
 use super::discovery::{file_uri_for_path, DiscoveryKind};
 use acdd_core::config::{resolve_file_path, Adapter};
-use acdd_core::fs::canonical_root;
+use acdd_core::fs::workspace_paths::canonical_root;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};

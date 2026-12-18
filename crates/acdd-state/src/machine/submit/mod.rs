@@ -328,7 +328,7 @@ fn try_advance_pass_chain<'a>(
     }
     let in_linear_container = node.parent_id.as_deref().is_some_and(|pid| {
         find_node(snapshot, pid)
-            .is_ok_and(|p| crate::machine::tree::is_linear_container(snapshot, profile, p))
+            .is_ok_and(|p| crate::machine::tree::linear::is_linear_container(snapshot, profile, p))
     });
     if gate.pass.is_none() && !in_linear_container {
         return Ok((false, None));

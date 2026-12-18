@@ -1,6 +1,7 @@
 //! Specification drafting and slug sanitization (`draft_spec`).
 
-use crate::discovery::{effective_spec_collections, next_spec_id_for_prefix};
+use crate::discovery::collections::effective_spec_collections;
+use crate::discovery::spec_id::next_spec_id_for_prefix;
 use crate::overlay::SpecRuntimeOverlay;
 use crate::schema::{resolve_spec_schema, SpecItemSchemaDef};
 use crate::spec::parse_spec_with_collections;
@@ -135,16 +136,15 @@ pub fn draft_spec(
 
     parse_spec_with_collections(&rendered, Some((req.spec.as_str(), col)), &collections)?;
 
-    acdd_core::fs::write_new_confined(primary, Path::new(&spec_rel), rendered.as_bytes()).map_err(
-        |err| {
-            let message = if err.kind() == std::io::ErrorKind::AlreadyExists {
-                format!("draft target '{spec_rel}' already exists")
-            } else {
-                format!("failed to write drafted spec '{spec_rel}': {err}")
-            };
-            AcddError::new(ErrorCode::SpecSchemaInvalid, message)
-        },
-    )?;
+    acdd_core::fs::atomic::write_new_confined(primary, Path::new(&spec_rel), rendered.as_bytes())
+        .map_err(|err| {
+        let message = if err.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("draft target '{spec_rel}' already exists")
+        } else {
+            format!("failed to write drafted spec '{spec_rel}': {err}")
+        };
+        AcddError::new(ErrorCode::SpecSchemaInvalid, message)
+    })?;
 
     Ok(DraftResp {
         spec_id,

@@ -3,7 +3,7 @@ use super::{
 };
 use acdd_core::contracts::ids::{RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::response::Detail;
 use acdd_state::harness::RunHarness;

@@ -5,8 +5,8 @@ use acdd_core::config::{
     default_specs, load_adapter, load_adapter_report, policy, read_policy_from_value, SpecConfig,
 };
 use acdd_core::errors::ErrorCode;
-use acdd_core::format::sha256_hex;
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::format::hash::sha256_hex;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_index::docs::extract_with_details_with_zones;
 use acdd_spec::effective_spec_collections;
 use acdd_state::validate::{validate_document, validate_workspace};

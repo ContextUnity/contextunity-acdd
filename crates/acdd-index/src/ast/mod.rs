@@ -1,5 +1,7 @@
-mod declarations;
+pub(crate) mod bindings;
+pub(crate) mod declarations;
 pub(crate) mod fingerprints;
+pub(crate) mod mutation;
 /// Low-level AST file extraction entrypoint.
 pub mod parse;
 pub(crate) mod places;
@@ -10,6 +12,7 @@ pub mod search;
 pub(crate) mod string_literal;
 pub mod syntax;
 pub mod visitor;
+pub(crate) mod walk;
 use crate::languages;
 use crate::models::{
     tags::{LanguageId, NodeKind},
@@ -63,7 +66,7 @@ pub fn extract_typed(path: &str, language: &str, source: &str) -> Result<TypedFa
 }
 
 /// Like [`extract_typed`], but with the workspace-effective file role (configured roles and framework test paths).
-pub fn extract_typed_with_role(
+pub(crate) fn extract_typed_with_role(
     path: &str,
     language: &str,
     source: &str,

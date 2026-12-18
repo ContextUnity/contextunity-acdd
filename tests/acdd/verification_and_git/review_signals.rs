@@ -708,7 +708,7 @@ fn review_signals_multi_round_deltas_and_provider_edge_cases() {
         )
         .unwrap();
     assert!(
-        acdd_core::format::estimate_json_bytes(&tight) <= 220,
+        acdd_core::format::json::estimate_json_bytes(&tight) <= 220,
         "{tight}"
     );
     assert!(

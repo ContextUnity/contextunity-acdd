@@ -76,7 +76,7 @@ impl SemanticIdentity {
     pub fn dependency_key(&self) -> String {
         format!(
             "semantic:{}",
-            acdd_core::format::sha256_serde_json_hex(self).expect("identity serializes")
+            acdd_core::format::hash::sha256_serde_json_hex(self).expect("identity serializes")
         )
     }
 }

@@ -1,4 +1,5 @@
-use crate::ast::syntax::{ancestors, text, Syntax};
+use crate::ast::syntax::{text, Syntax};
+use crate::ast::walk::ancestors;
 use crate::languages::context::FileContext;
 use crate::languages::programming::typescript::prototypes::lexical_this_method;
 use crate::languages::programming::typescript::scope_facts::nearest_binding_scope;

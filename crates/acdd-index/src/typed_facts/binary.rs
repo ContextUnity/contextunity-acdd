@@ -10,7 +10,7 @@ use crate::models::types::{Diagnostic, DocSection, Edge, Node, ReceiverHint, Ref
 pub trait BinaryEncode {
     fn encode(&self, buf: &mut Vec<u8>);
 }
-pub trait BinaryDecode: Sized {
+pub(crate) trait BinaryDecode: Sized {
     fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self>;
 }
 
@@ -635,7 +635,7 @@ impl BinaryDecode for TypedFacts {
     }
 }
 
-pub fn encode_references(references: &[Reference], buf: &mut Vec<u8>) {
+pub(crate) fn encode_references(references: &[Reference], buf: &mut Vec<u8>) {
     references.encode(buf);
 }
 

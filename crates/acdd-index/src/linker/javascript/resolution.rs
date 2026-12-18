@@ -139,15 +139,15 @@ fn object_factory_binding_shadowed<'a>(
                                 .interner
                                 .lookup_symbol(&node.id)
                                 .is_some_and(|node_id| {
-                                    crate::linker::typescript::resolution::has_indexed_symbol_id(
-                                    input.node_bindings,
-                                    node_id,
-                                    binding_id,
-                                ) || crate::linker::typescript::resolution::has_indexed_symbol_id(
-                                    input.node_rebindings,
-                                    node_id,
-                                    binding_id,
-                                )
+                                    crate::linker::indexing::has_indexed_symbol_id(
+                                        input.node_bindings,
+                                        node_id,
+                                        binding_id,
+                                    ) || crate::linker::indexing::has_indexed_symbol_id(
+                                        input.node_rebindings,
+                                        node_id,
+                                        binding_id,
+                                    )
                                 })
                     })
                 })

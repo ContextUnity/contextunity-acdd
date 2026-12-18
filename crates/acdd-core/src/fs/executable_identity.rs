@@ -84,7 +84,7 @@ fn hash_open_file_identity(
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let len = meta.len();
     if len < 64 * 1024 {
-        return Ok((len, crate::format::sha256_reader(file)?));
+        return Ok((len, crate::format::hash::sha256_reader(file)?));
     }
     // Racy-timestamp guard (cf. git's racy-clean): a same-length in-place rewrite within the
     // same coarse timestamp tick as the hash would be indistinguishable, so never cache a
@@ -97,13 +97,13 @@ fn hash_open_file_identity(
     };
     #[cfg(not(unix))]
     let Ok(changed) = meta.modified() else {
-        return Ok((len, crate::format::sha256_reader(file)?));
+        return Ok((len, crate::format::hash::sha256_reader(file)?));
     };
     if std::time::SystemTime::now()
         .duration_since(changed)
         .map_or(true, |age| age < std::time::Duration::from_secs(2))
     {
-        return Ok((len, crate::format::sha256_reader(file)?));
+        return Ok((len, crate::format::hash::sha256_reader(file)?));
     }
     #[cfg(unix)]
     let stamp = {
@@ -120,7 +120,7 @@ fn hash_open_file_identity(
     };
     #[cfg(not(unix))]
     let Ok(stamp) = meta.modified().map(|m| (len, m)) else {
-        return Ok((len, crate::format::sha256_reader(file)?));
+        return Ok((len, crate::format::hash::sha256_reader(file)?));
     };
     let key = (path.to_path_buf(), stamp);
     let mut guard = CACHE
@@ -142,7 +142,7 @@ fn hash_open_file_identity(
     if let Some(cached) = *digest {
         return Ok((len, cached));
     }
-    let computed = crate::format::sha256_reader(file)?;
+    let computed = crate::format::hash::sha256_reader(file)?;
     *digest = Some(computed);
     Ok((len, computed))
 }

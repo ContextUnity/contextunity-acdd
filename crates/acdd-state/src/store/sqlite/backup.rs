@@ -4,9 +4,8 @@
 use super::migrations::{ensure_schema, read_meta};
 use crate::types::RunTombstoneRecord;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::{
-    confined_database_create_path, confined_database_open_path, ensure_confined_dir_all,
-};
+use acdd_core::fs::confined_dirs::ensure_confined_dir_all;
+use acdd_core::fs::database_path::{confined_database_create_path, confined_database_open_path};
 use acdd_core::platform::lock::acquire_exclusive;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::BTreeMap;

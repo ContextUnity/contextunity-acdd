@@ -155,7 +155,13 @@ pub(crate) fn component_environment_config_path(
 ) -> Option<String> {
     rule.activation_family()
         .is_some_and(|family| dependencies.declares_for_path(family, path, package))
-        .then(|| crate::languages::manifests::semantic::scoped_relative_path(scope, config_file))
+        .then(|| {
+            if scope.is_empty() {
+                config_file.to_owned()
+            } else {
+                format!("{scope}/{config_file}")
+            }
+        })
 }
 
 pub(crate) fn component_export_matches_provider(

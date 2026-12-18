@@ -1,6 +1,6 @@
 use super::component_graph::component_owners;
 use crate::{
-    db::writer::{delta_queries, pipeline_session::PipelineDbSession},
+    db::writer::pipeline_session::PipelineDbSession,
     languages, linker,
     models::{Facts, FileEntry, NodeDetailKey},
     typed_facts::{decode_facts, TypedFacts},
@@ -17,8 +17,8 @@ pub(super) fn delta_components(
     facts: &BTreeMap<String, TypedFacts>,
     replace_files: &mut BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>> {
-    let previous = delta_queries::load_component_owners_map(session)?;
-    let paths = delta_queries::load_unmodified_module_owners(session, modified)?;
+    let previous = session.load_component_owners_map()?;
+    let paths = session.load_unmodified_module_owners(modified)?;
     let current = component_owners(paths.iter().map(String::as_str).chain(
         facts.iter().filter_map(|(path, f)| {
             f.nodes
@@ -171,7 +171,7 @@ fn collect_python_module_paths(
     inventory: &BTreeMap<&str, &FileEntry>,
 ) -> Result<std::collections::HashMap<(String, String), String>> {
     let mut module_paths = std::collections::HashMap::new();
-    for (path, module) in delta_queries::load_python_module_paths(session)? {
+    for (path, module) in session.load_python_module_paths()? {
         if modified.contains(&path) || inventory.contains_key(path.as_str()) {
             module_paths.insert((config::workspace_path(&path).0.to_owned(), module), path);
         }
@@ -195,7 +195,7 @@ fn collect_route_include_rows(
     inventory: &BTreeMap<&str, &FileEntry>,
 ) -> Result<Vec<(String, String)>> {
     let mut include_rows = Vec::new();
-    for (owner, details) in delta_queries::load_route_include_details(session)? {
+    for (owner, details) in session.load_route_include_details()? {
         if modified.contains(&owner) || !inventory.contains_key(owner.as_str()) {
             continue;
         }
@@ -290,12 +290,12 @@ pub(super) fn semantic_fact_owners(
         collect_file_semantic_keys(typed, &mut keys)?;
     }
     if !seeds.is_empty() {
-        keys.extend(delta_queries::load_old_semantic_keys(session, seeds)?);
+        keys.extend(session.load_old_semantic_keys(seeds)?);
     }
     if keys.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let paths = delta_queries::load_shared_owners_for_text_keys(session, &keys)?;
+    let paths = session.load_shared_owners_for_text_keys(&keys)?;
     Ok(paths
         .into_iter()
         .filter(|path| inventory.contains_key(path.as_str()))
@@ -394,21 +394,17 @@ pub(super) fn named_projection_candidates(
         );
     }
     let selectors_vec: Vec<_> = selectors.into_iter().collect();
-    delta_queries::query_named_domain_owners(
-        session,
-        &selectors_vec,
-        |path, owner, domain, definition| {
-            if inventory.contains_key(path.as_str())
-                && if definition {
-                    dependencies.named_scope_admits(&path, &owner, &domain)
-                } else {
-                    dependencies.named_scope_admits(&owner, &path, &domain)
-                }
-            {
-                selected.insert(path);
+    session.query_named_domain_owners(&selectors_vec, |path, owner, domain, definition| {
+        if inventory.contains_key(path.as_str())
+            && if definition {
+                dependencies.named_scope_admits(&path, &owner, &domain)
+            } else {
+                dependencies.named_scope_admits(&owner, &path, &domain)
             }
-        },
-    )?;
+        {
+            selected.insert(path);
+        }
+    })?;
     Ok(selected)
 }
 
@@ -416,14 +412,14 @@ pub(super) fn persisted_possible_call_owners(
     session: &PipelineDbSession,
     changed_rust_paths: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
-    delta_queries::load_persisted_possible_call_owners(session, changed_rust_paths)
+    session.load_persisted_possible_call_owners(changed_rust_paths)
 }
 
 pub(super) fn unchanged_trait_dispatch_owners(
     session: &PipelineDbSession,
     implementation_methods: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
-    delta_queries::load_unchanged_trait_dispatch_owners(session, implementation_methods)
+    session.load_unchanged_trait_dispatch_owners(implementation_methods)
 }
 
 pub(super) fn contract_mentions_import(
@@ -600,7 +596,7 @@ pub(super) fn module_exposes_provider_contract(
     };
     let mut import_edges: BTreeMap<(usize, String), ImportTargetKinds> = BTreeMap::new();
     for (line, expression, target_kind) in
-        delta_queries::load_import_edges_for_owner_pair(session, owner, upstream)?
+        session.load_import_edges_for_owner_pair(owner, upstream)?
     {
         let targets = import_edges.entry((line, expression)).or_default();
         match target_kind.as_str() {

@@ -6,7 +6,8 @@
 //! introduces ([`FrameSites`]), read through the open frame stack ([`PlaceScopes`]). A write resolves its root to the nearest live site by
 //! position, splices aliases by binding identity, and drops writes it cannot attribute.
 
-use super::syntax::{binding_names, text, Syntax};
+use super::bindings::binding_names;
+use super::syntax::{text, Syntax};
 use std::collections::{HashMap, HashSet};
 
 /// Path segment of an indexed element in a write path (`a.items[i].name` -> `a.items.[].name`).

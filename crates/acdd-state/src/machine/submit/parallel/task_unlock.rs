@@ -4,8 +4,9 @@ use super::helpers::{activate_node_and_parallel_children, activate_pass_chain};
 use crate::machine::graph::{is_swarm_container_node, resolve_gate_def_in_snapshot};
 use crate::machine::inputs::{MachineProfileInput, SubmitInput};
 use crate::machine::submit::eval_ctx::{EvalCtx, TransitionSink};
-use crate::machine::tree::{
-    effective_node_status, is_precompleted_skip, is_terminal_eff, validate_shard_subtasks_complete,
+use crate::machine::tree::gate_def::validate_shard_subtasks_complete;
+use crate::machine::tree::patch::{
+    effective_node_status, is_precompleted_skip, is_terminal_eff, upsert_patch,
 };
 use crate::types::{
     ArtifactKind, GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
@@ -305,13 +306,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
         }
     }
     task_patch.invariants = Some(inv.clone());
-    crate::machine::tree::upsert_patch(
-        watch_ids,
-        transition,
-        &shard_root.node_id,
-        task_patch,
-        None,
-    );
+    upsert_patch(watch_ids, transition, &shard_root.node_id, task_patch, None);
 
     for sibling in &snapshot.nodes {
         if sibling.task_ref.as_ref() == Some(task_ref)
@@ -320,7 +315,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
             && effective_node_status(snapshot, &transition.node_patches, &sibling.node_id)
                 == Some(NodeStatus::Pending)
         {
-            crate::machine::tree::upsert_patch(
+            upsert_patch(
                 watch_ids,
                 transition,
                 &sibling.node_id,

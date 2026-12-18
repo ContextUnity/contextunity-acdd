@@ -1,33 +1,23 @@
 //! Active run loading/resolution, tombstone cleanup manifests, run ID generation, and integration checks.
 
-use super::cleanup::{build_tombstone_cleanup_manifest_with_policy, CleanupManifestInput};
-use super::io::{list_all_runs, list_all_tombstones, prune_old_run_trace_dirs};
+use super::io::list_all_runs;
+use super::repo_lock::resolve_repo_layout_optional;
 use super::specs::{parse_profile_from_run, to_machine_profile};
-use super::workspace::{build_path_policy, primary_workspace_root, resolve_repo_layout_optional};
+use super::workspace::{build_path_policy, primary_workspace_root};
 use crate::git_ops::integrate::{verify_tasks_integrated, TaskIntegrationCheckInput};
-use crate::git_ops::worktree::{
-    canonicalize_macos_var, cleanup_run_refs, is_branch_merged_into_ref,
-    remove_worktree_and_branch, RepoWorktreeLayout,
-};
+use crate::git_ops::worktree::canonicalize_macos_var;
 use crate::machine::{container_scope, MachineProfileInput};
-use crate::store::traits::{exec_tx_with, StateBackend, StateReader};
+use crate::store::traits::StateReader;
 use crate::types::{
-    ArchiveCleanupEntry, GateNodeRecord, IsolationMode, NodeStatus, RunGraphSnapshot, RunRecord,
-    RunStatus, RunTombstoneRecord, TerminalStatus, WorktreeLifecycle,
+    GateNodeRecord, IsolationMode, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::ResolvedWorkflow;
-use acdd_core::contracts::ids::{RunId, TaskRef};
+use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::checked_child;
 use acdd_core::path_policy::WorkspacePathPolicy;
-use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Active run graph snapshot paired with its parsed resolved and machine profiles.
 pub struct LoadedRunGraph {
@@ -190,115 +180,6 @@ pub fn resolve_run_optional(
     }
 }
 
-/// Return `true` only when `branch` is an ACDD-managed `run/<run_name>` branch for a `worktrees: managed` run.
-pub(crate) fn is_managed_run_branch(run: &RunRecord, branch: &str) -> bool {
-    parse_profile_from_run(run).is_ok_and(|p| p.git.worktrees == WorktreeLifecycle::Managed)
-        && branch == format!("run/{}", run.run_name)
-}
-
-/// Adapter building the canonical cleanup manifest from a [`RunGraphSnapshot`].
-pub(crate) fn build_tombstone_cleanup_manifest_from_snapshot(
-    snapshot: &RunGraphSnapshot,
-    primary: &Path,
-) -> Vec<ArchiveCleanupEntry> {
-    let worktrees_managed = parse_profile_from_run(&snapshot.run)
-        .is_ok_and(|p| p.git.worktrees == WorktreeLifecycle::Managed);
-    let task_wt_br: Vec<(Option<&str>, Option<&str>)> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.is_shard_root())
-        .map(|n| (n.worktree.as_deref(), n.branch.as_deref()))
-        .collect();
-    build_tombstone_cleanup_manifest_with_policy(
-        &CleanupManifestInput {
-            spec_path: snapshot.run.spec_path.as_deref(),
-            run_worktree: snapshot.run.worktree.as_deref(),
-            run_branch: snapshot.run.branch.as_deref(),
-            task_worktrees_and_branches: &task_wt_br,
-        },
-        primary,
-        worktrees_managed,
-        Some(snapshot.run.run_name.as_str()),
-    )
-}
-
-pub(crate) fn resume_pending_tombstone_cleanups_dyn(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    layout: Option<&RepoWorktreeLayout>,
-) -> Result<Vec<String>, AcddError> {
-    let mut cleaned = Vec::new();
-    for tomb in list_all_tombstones(backend)?
-        .iter()
-        .filter(|t| t.cleanup_pending)
-    {
-        cleaned.extend(cleanup_tombstone(config, backend, tomb, layout)?);
-    }
-    Ok(cleaned)
-}
-
-pub(in crate::usecases) fn cleanup_tombstone(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    tomb: &RunTombstoneRecord,
-    locked: Option<&RepoWorktreeLayout>,
-) -> Result<Vec<String>, AcddError> {
-    let primary = primary_workspace_root(config);
-    let mut workspaces = config
-        .linked_workspaces
-        .values()
-        .map(|ws| canonicalize_macos_var(ws))
-        .collect::<BTreeSet<_>>();
-    if locked.is_none() && resolve_repo_layout_optional(&primary)?.is_some() {
-        workspaces.insert(primary.clone());
-    }
-    let mut cleaned = Vec::new();
-    let mut all_ok = true;
-    for entry in &tomb.cleanup_manifest {
-        let path = Path::new(&entry.path_or_ref);
-        let workspace = entry.workspace.as_deref().map(Path::new);
-        if let Some(ws) = workspace
-            .filter(|ws| !matches!(entry.kind.as_str(), "spec_file" | "worktree") && ws.exists())
-        {
-            workspaces.insert(canonicalize_macos_var(ws));
-        }
-        let result = match entry.kind.as_str() {
-            "spec_file" => match checked_child(workspace.unwrap_or(&primary), path) {
-                Ok(target) if !target.exists() => continue,
-                Ok(target) => fs::remove_file(target).is_ok(),
-                Err(_) => false,
-            },
-            "worktree" => {
-                remove_worktree_and_branch(&primary, Some(path), None, entry.force).is_ok()
-            }
-            "branch" => {
-                let force = entry.force
-                    || (tomb.terminal_status == TerminalStatus::Completed
-                        && tomb.closed_commit.as_ref().is_some_and(|closed| {
-                            is_branch_merged_into_ref(&primary, &entry.path_or_ref, closed.as_str())
-                                .unwrap_or(false)
-                        }));
-                remove_worktree_and_branch(&primary, None, Some(&entry.path_or_ref), force).is_ok()
-            }
-            _ => continue,
-        };
-        if result {
-            cleaned.push(entry.path_or_ref.clone());
-        }
-        all_ok &= result;
-    }
-    match cleanup_run_refs(locked, &workspaces, &tomb.run_id) {
-        Ok(refs) => cleaned.extend(refs),
-        Err(_) => all_ok = false,
-    }
-    #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
-    let _ = prune_old_run_trace_dirs(&primary, backend, config.retain_traces, None, None);
-    if all_ok {
-        exec_tx_with(backend, |tx| tx.mark_tombstone_cleaned(&tomb.run_id))?;
-    }
-    Ok(cleaned)
-}
-
 /// Compute `unintegrated_tasks` against `run_worktree` when `Worktree` isolation and all tasks are completed.
 pub fn compute_unintegrated_tasks(
     config: &StateEngineConfig,
@@ -321,25 +202,6 @@ pub fn compute_unintegrated_tasks(
     }
     let inputs = collect_integration_inputs(snapshot);
     verify_tasks_integrated(&snapshot.run.run_id, &run_wt, &inputs)
-}
-
-/// Generate a fresh unique run identifier matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`.
-pub fn generate_run_id(prefix: &str) -> Result<RunId, AcddError> {
-    let seq = RUN_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let ts = Utc::now().format("%Y%m%d%H%M%S");
-    let pid = std::process::id();
-    let clean_prefix: String = prefix
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .take(20)
-        .collect();
-    let head = if clean_prefix.is_empty() || !clean_prefix.as_bytes()[0].is_ascii_alphanumeric() {
-        "run"
-    } else {
-        clean_prefix.as_str()
-    };
-    let raw = format!("{head}-{ts}-{pid}-{seq}");
-    RunId::new(raw).map_err(AcddError::from)
 }
 
 /// Collect `TaskIntegrationCheckInput` descriptors for all completed tasks in `snapshot`.

@@ -250,14 +250,14 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/ast/visitor/mod.rs` (`walk`), tree traversal must remain a flat iterative loop over `tree_sitter::TreeCursor` (`goto_first_child`, `goto_next_sibling`, `goto_parent`). Agents must not replace `walk()` with `tree_sitter::QueryCursor` or introduce per-node FFI guards like `named_child_count() == 0`. The traversal must yield balanced `(node, entering)` events required by `SinglePassExtractor` and `ScopeAnalysis`.
 
-- INV-PERF-FLAT-TREE-CURSOR-WALK: Traverse syntax trees with a flat iterative `TreeCursor` loop yielding balanced `(node, entering)` events without `QueryCursor` state machines or per-node `named_child_count` FFI pre-checks. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs).
+- INV-PERF-FLAT-TREE-CURSOR-WALK: Traverse syntax trees with a flat iterative `TreeCursor` loop yielding balanced `(node, entering)` events without `QueryCursor` state machines or per-node `named_child_count` FFI pre-checks. [`walk_in_order`](../../crates/acdd-index/src/ast/walk.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs).
 
 > [!IMPORTANT]
 > Invariant: Single-Pass AST Extraction Without Pre-Pass Walks
 >
 > In `crates/acdd-index/src/ast/visitor/model.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes/bindings.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
 
-- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
+- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk_in_order`](../../crates/acdd-index/src/ast/walk.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
 
 > [!IMPORTANT]
 > Invariant: Native Typed Sidecar Facts Without Intermediate JSON
@@ -418,7 +418,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/linker/mod.rs` and downstream resolution modules, `NodeBindingIndex` must store per-node symbol identifiers in a sorted, deduplicated `Vec<SymbolId>` rather than separate heap hash tables (`hashbrown::HashSet<SymbolId>`). Membership checks must perform binary searches (`binary_search(&id).is_ok()`). Normalization (`sort_unstable()` and `dedup()`) must occur once after collecting declarations, Python flow bindings, and branch joins before publishing immutable indexes.
 
-- INV-PERF-NORMALIZED-NODE-BINDING-VECTORS: Store per-node binding identifiers in sorted, deduplicated vectors with binary search membership checks. [`NodeBindingIndex`](../../crates/acdd-index/src/linker/model/types.rs) [`has_indexed_symbol_id`](../../crates/acdd-index/src/linker/typescript/resolution.rs).
+- INV-PERF-NORMALIZED-NODE-BINDING-VECTORS: Store per-node binding identifiers in sorted, deduplicated vectors with binary search membership checks. [`NodeBindingIndex`](../../crates/acdd-index/src/linker/model/types.rs) [`has_indexed_symbol_id`](../../crates/acdd-index/src/linker/indexing.rs).
 
 > [!IMPORTANT]
 > Invariant: Borrowed Map Keys in Package Export Indexing

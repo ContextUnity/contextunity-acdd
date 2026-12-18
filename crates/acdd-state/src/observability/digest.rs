@@ -4,7 +4,7 @@ use crate::types::{
     ClaimOutcome, CompletedRunDigest, NodeStatus, RunGraphSnapshot, RunTombstoneRecord,
 };
 use acdd_core::errors::AcddError;
-use acdd_core::format::canonical_json_string;
+use acdd_core::format::json::canonical_json_string;
 use acdd_spec::ClosureSummary;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};

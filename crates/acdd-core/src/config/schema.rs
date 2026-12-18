@@ -908,7 +908,7 @@ impl Adapter {
     #[must_use]
     pub fn with_index_zones(mut self, zones: BTreeMap<String, Vec<String>>) -> Self {
         if !zones.is_empty() {
-            self.digest = crate::format::canonical_json_sha256(
+            self.digest = crate::format::json::canonical_json_sha256(
                 &serde_json::json!({ "digest": self.digest, "zones": zones }),
             );
             self.index_zones = zones;

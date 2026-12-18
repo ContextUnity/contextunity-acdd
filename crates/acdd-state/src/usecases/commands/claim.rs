@@ -8,6 +8,7 @@ use crate::git_ops::worktree::{
     canonicalize_macos_var, create_task_worktree, remove_worktree_and_branch, CreateWorktreeReq,
     RepoWorktreeLayout,
 };
+use crate::machine::compute_schedule;
 use crate::machine::{
     evaluate_transition, ClaimDecision, ClaimInput, TransitionInput, TransitionOutcome,
 };
@@ -21,9 +22,9 @@ use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{ClaimReq, SwarmClaimReq};
 use crate::usecases::lifecycle::{
-    append_trace_event, auto_select_ready_cursor, compute_unintegrated_tasks,
-    current_session_fingerprint, ensure_state_enabled, is_local_pid_alive, load_active_run_graph,
-    parse_cursor_for_snapshot, primary_workspace_root, read_confined_utf8, resolve_node_worktree,
+    append_trace_event, compute_unintegrated_tasks, current_session_fingerprint,
+    ensure_state_enabled, is_local_pid_alive, load_active_run_graph, parse_cursor_for_snapshot,
+    primary_workspace_root, read_confined_utf8, resolve_node_worktree,
     with_repo_lock_and_maintenance, LoadedRunGraph,
 };
 use crate::usecases::queries::find_profile_gate_def_for_node;
@@ -31,7 +32,7 @@ use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::WORKTREES_DIR;
 use acdd_core::contracts::ids::{NodeCursor, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::sha256_hex;
+use acdd_core::format::hash::sha256_hex;
 use acdd_core::platform::telemetry::SpanId;
 use acdd_core::ports::CompositeDomainProvider;
 use serde_json::json;
@@ -70,7 +71,7 @@ fn resolve_claim_cursor(
     if let Some(raw) = node {
         return parse_cursor_for_snapshot(snapshot, raw);
     }
-    crate::usecases::lifecycle::auto_select_ready_cursor_in(snapshot, sched_obs, container)
+    auto_select_ready_cursor_in(snapshot, sched_obs, container)
 }
 
 fn handle_claim_with_container(
@@ -183,7 +184,7 @@ fn claim_with_loaded(
     };
     let cursor = match req.node {
         Some(ref raw) => parse_cursor_for_snapshot(&loaded.snapshot, raw)?,
-        None => auto_select_ready_cursor(&loaded.snapshot, &sched_obs_base)?,
+        None => auto_select_ready_cursor_in(&loaded.snapshot, &sched_obs_base, None)?,
     };
     let node_id = cursor.to_node_id()?;
     let node = loaded
@@ -683,4 +684,59 @@ fn plan_claim_worktree(
         snapshot.run.branch.clone()
     };
     Ok((wt, branch, None))
+}
+
+/// Auto-select the next ready gate cursor, optionally restricted to a swarm container subtree.
+fn auto_select_ready_cursor_in(
+    snapshot: &RunGraphSnapshot,
+    obs: &ValidatedObservations,
+    container: Option<&str>,
+) -> Result<NodeCursor, AcddError> {
+    let scope = container
+        .map(|raw| crate::usecases::swarm_ops::ContainerScope::resolve(snapshot, raw))
+        .transpose()?;
+    let in_scope = |nid: &str| scope.as_ref().is_none_or(|s| s.contains(nid));
+
+    let schedule = compute_schedule(snapshot, obs)?;
+    if let Some(root_node_id) = schedule.ready_root_nodes.iter().find(|nid| in_scope(nid)) {
+        return NodeCursor::from_node_id(root_node_id).map_err(AcddError::from);
+    }
+    for task_ref in &schedule.ready_tasks {
+        if let Some(gate_node) = snapshot
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::Gate
+                    && n.task_ref.as_ref() == Some(task_ref)
+                    && matches!(n.status, NodeStatus::Ready | NodeStatus::InProgress)
+                    && in_scope(&n.node_id)
+            })
+            .min_by_key(|n| n.seq_order)
+        {
+            return NodeCursor::from_node_id(&gate_node.node_id).map_err(AcddError::from);
+        }
+    }
+    if let Some(in_prog) = snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.kind == NodeKind::Gate && n.status == NodeStatus::Ready && in_scope(&n.node_id)
+        })
+        .min_by_key(|n| n.seq_order)
+    {
+        return NodeCursor::from_node_id(&in_prog.node_id).map_err(AcddError::from);
+    }
+    if let Some(raw) = container {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("no ready shard/gate found under container '{raw}'"),
+        ));
+    }
+    Err(AcddError::new(
+        ErrorCode::GateVerificationFailed,
+        format!(
+            "no ready gate nodes available to claim in run '{}'",
+            snapshot.run.run_id
+        ),
+    ))
 }

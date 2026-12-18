@@ -160,7 +160,7 @@ fn run_admission_cases(cases: &[AdmissionCase]) {
     for &(ref fault, accepted, mcp) in cases {
         let fault_label = format!("{fault:?}");
         {
-            let _readers = db::cache::release_idle_readers(&database).unwrap();
+            let _readers = db::reader::idle::release_idle_readers(&database).unwrap();
             let _lock = db::cache::exclusive_lock(&database).unwrap();
             if ws.path("acdd.yaml").exists() {
                 fs::remove_file(ws.path("acdd.yaml")).unwrap();

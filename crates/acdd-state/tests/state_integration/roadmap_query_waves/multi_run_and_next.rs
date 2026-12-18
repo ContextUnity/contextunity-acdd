@@ -685,7 +685,7 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
             planned_wt.to_str().unwrap(),
         ],
     );
-    let planned_canon = acdd_core::fs::canonical_root(&planned_wt).unwrap();
+    let planned_canon = acdd_core::fs::workspace_paths::canonical_root(&planned_wt).unwrap();
     db.execute(
         "UPDATE task_dependencies SET depends_on_run_id = ?1, depends_on_workspace = ?2, satisfied = 0 WHERE run_id = ?3 AND task_ref = 'T-01'",
         [run_a.run.run_id.as_str(), planned_canon.to_str().unwrap(), binding.run.run_id.as_str()],

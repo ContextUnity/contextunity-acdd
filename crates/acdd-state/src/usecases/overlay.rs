@@ -1,10 +1,10 @@
 //! Runtime `SpecRuntimeOverlay` implementations bridging `StateReader` / `StateBackend` into `acdd-spec`.
 
 use crate::context::slices::read_spec_readonly;
+use crate::machine::contention::claimed_unfinished_mutating_scopes;
 use crate::machine::graph::container_scope;
 use crate::machine::schedule::{
-    claimed_unfinished_mutating_scopes, is_dep_satisfied_against_statuses,
-    is_task_schedule_eligible, task_dependencies_satisfied,
+    is_dep_satisfied_against_statuses, is_task_schedule_eligible, task_dependencies_satisfied,
 };
 use crate::store::sqlite::SqliteStateReader;
 use crate::store::traits::{StateBackend, StateReader};
@@ -22,7 +22,7 @@ use crate::usecases::lifecycle::list_all_runs;
 use acdd_core::config::{resolve_effective_state_db_path, Adapter, SpecConfig};
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
-use acdd_core::fs::canonical_root;
+use acdd_core::fs::workspace_paths::canonical_root;
 use acdd_spec::overlay::{
     RuntimeActiveExternalDep, RuntimeActiveRun, RuntimeActiveTask, RuntimeDepResolution,
     RuntimeTaskStatus, SpecRuntimeOverlay,
@@ -414,7 +414,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             .filter(|n| n.status == NodeStatus::Completed)
             .filter_map(|n| n.task_ref.clone())
             .collect();
-        let machine_profile = crate::machine::schedule::decode_machine_profile_from_run(&graph.run);
+        let machine_profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run);
         let claimed_scopes = claimed_unfinished_mutating_scopes(&graph, machine_profile.as_ref());
         let mut projected_tasks = Vec::with_capacity(task_nodes.len());
         for node in &task_nodes {

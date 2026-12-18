@@ -1,8 +1,8 @@
 //! Deterministic PageRank centrality and hotspots analyzer over `code-map.sqlite`.
 
 use super::common::{
-    is_symbol_kind, load_nodes, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary,
-    NODE_COLS, NON_DEP_EDGES,
+    is_symbol_kind, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary, NODE_COLS,
+    NON_DEP_EDGES,
 };
 use crate::db::facade::codemap_handle::IndexError;
 use crate::db::{
@@ -151,7 +151,7 @@ pub fn pagerank_centrality(conn: &Connection, config: &PageRankConfig) -> Result
     let node_sql = format!(
         "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.is_test=0 AND n.generated=0 AND n.kind NOT IN('document','invariant') ORDER BY n.node_hash"
     );
-    let nodes = load_nodes(conn, &node_sql, &[], Some(config.max_nodes), true, &budget)?;
+    let nodes = NodeSummary::load(conn, &node_sql, &[], Some(config.max_nodes), true, &budget)?;
     let eligible: HashSet<i64> = nodes.iter().map(|n| n.hash).collect();
     let mut edge_stmt = conn.prepare(&format!(
         "SELECT DISTINCT e.src_hash,e.dst_hash FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash \

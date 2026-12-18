@@ -3,7 +3,7 @@ use serde_json::Value;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 /// Sends SIGHUP to matching servers and returns their process IDs.
-pub fn run() -> Result<Value> {
+pub(crate) fn run() -> Result<Value> {
     let executable = std::env::current_exe()?;
     // SAFETY: geteuid has no pointer arguments or caller preconditions.
     let uid = unsafe { libc::geteuid() };
@@ -272,7 +272,8 @@ fn matching_servers(executable: &std::path::Path, uid: libc::uid_t) -> Result<Ve
             std::io::Error::last_os_error()
         );
     }
-    let canonical_executable = acdd_core::fs::resolve_path_with_existing_prefix(executable);
+    let canonical_executable =
+        acdd_core::fs::path_identity::resolve_path_with_existing_prefix(executable);
     let executable_device = std::fs::metadata(&canonical_executable)
         .ok()
         .map(|meta| meta.dev());
@@ -332,7 +333,8 @@ fn executable_matches(
 ) -> bool {
     use std::os::unix::ffi::OsStrExt;
     proc_path.as_os_str().as_bytes() == executable.as_os_str().as_bytes()
-        || acdd_core::fs::resolve_path_with_existing_prefix(proc_path) == canonical_executable
+        || acdd_core::fs::path_identity::resolve_path_with_existing_prefix(proc_path)
+            == canonical_executable
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]

@@ -70,7 +70,7 @@ fn delta_rollback_receipt_verification_matrix() {
             .set_times(fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
             .unwrap();
     }
-    let base = acdd_core::fs::ScopedTempDir::create("acdd-delta-rollback-base").unwrap();
+    let base = acdd_core::fs::temp::ScopedTempDir::create("acdd-delta-rollback-base").unwrap();
     fs::write(base.path().join("main.rs"), "pub fn before() {}\n").unwrap();
     let base_database = base.path().join(".acdd/code-map.sqlite");
     let first = build_with_cache_dir(
@@ -87,7 +87,7 @@ fn delta_rollback_receipt_verification_matrix() {
     assert!(db::cache::publish_verified(&base_database, base.path(), root).unwrap());
     fs::write(base.path().join("main.rs"), "pub fn after_() {}\n").unwrap();
     let seed = fs::read(&base_database).unwrap();
-    let copy = acdd_core::fs::ScopedTempDir::create("acdd-delta-rollback-copy").unwrap();
+    let copy = acdd_core::fs::temp::ScopedTempDir::create("acdd-delta-rollback-copy").unwrap();
     fs::create_dir_all(copy.path().join(".acdd")).unwrap();
     let database = copy.path().join(".acdd/code-map.sqlite");
     let receipt = PathBuf::from(format!("{}.verified.json", database.display()));

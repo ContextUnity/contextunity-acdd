@@ -1,6 +1,7 @@
 use super::super::commitments::{read_metadata, MetadataKey};
 use super::super::traversal::cycles;
 use super::super::{paging, source, symbols};
+use super::projection;
 use super::selectors::path_bounds;
 use super::sql::rows;
 use crate::db::facade::codemap_handle::IndexError;
@@ -146,12 +147,12 @@ fn populate_exact_file_diagnostics(
         options,
     )?;
     let resolution_sql = if options.detail == Detail::Full {
-        format!("SELECT {},{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", paging::coverage("c", Detail::Full), resolution_cause_sql())
+        format!("SELECT {},{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", projection::coverage("c", Detail::Full), resolution_cause_sql())
     } else {
         format!("SELECT c.line,(SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) AS expression,c.status,{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", resolution_cause_sql())
     };
     let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
-    let external_sql = format!("SELECT {},e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status='{external}' AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.evidence_id", paging::coverage("c", options.detail));
+    let external_sql = format!("SELECT {},e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status='{external}' AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.evidence_id", projection::coverage("c", options.detail));
     let mut external_imports = paging::query(conn, &external_sql, &[&path], options)?;
     let workspace_root = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
     let source = source::verified_source(conn, Path::new(&workspace_root), path)?;
@@ -218,7 +219,7 @@ pub(crate) fn analyze_summary_paged(
     let public_surface_sql = format!(
         "{} SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND n.is_test=0 AND {} AND json_extract(n.details,'$.is_public')=1 AND NOT EXISTS(SELECT 1 FROM covered c WHERE c.node_hash=n.node_hash) ORDER BY p.path,n.line,n.id",
         symbols::verified_calls_covered_cte(),
-        paging::nodes_with_path("n", options.detail, "p.path"),
+        projection::nodes_with_path("n", options.detail, "p.path"),
         crate::db::schema::not_archived_sql("p.path"),
     );
     result["untested_public_surface"] = paging::query(conn, &public_surface_sql, params, options)?;
@@ -294,7 +295,7 @@ fn annotate_diagnostic_page(page: &mut Value, source: &str) {
                     .nth(crate::models::json_usize(line - 1))
             })
             .map(|line| line.trim_end_matches(['\r', '\n']))
-            .map(|line| line[..acdd_core::format::utf8_floor_boundary(line, 512)].to_owned());
+            .map(|line| line[..acdd_core::format::json::utf8_floor_boundary(line, 512)].to_owned());
         if let Ok(encoded) = serde_json::to_value(row) {
             *item = encoded;
         }

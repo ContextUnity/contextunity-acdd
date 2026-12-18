@@ -1,6 +1,9 @@
 //! `acdd_core::fs` confinement, atomic replace, and executable-identity contracts over real temporary directories.
 
-use acdd_core::fs::{test_support, *};
+use acdd_core::fs::{
+    atomic::*, confined_dirs::*, confined_io::*, database_path::*, path_identity::*, temp::*,
+    test_support, ExecutableDrift,
+};
 use std::{
     fs,
     path::{Path, PathBuf},

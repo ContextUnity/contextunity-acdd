@@ -1,7 +1,7 @@
+use crate::ast::declarations::symbol_name;
+use crate::ast::syntax::text;
 use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::support;
 use crate::languages::types::{DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec};
-use crate::ast::syntax::{symbol_name, text};
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 
@@ -96,7 +96,7 @@ impl LanguageProfile for Json {
         if file_part.is_empty() || file_part.contains("://") {
             return None;
         }
-        support::relative_file_import(owner, file_part)
+        ImportPath::relative_file(owner, file_part)
     }
 
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -126,7 +126,7 @@ impl LanguageProfile for Json {
             .next()
             .unwrap_or("");
         if !frag_tail.is_empty() && !file_part.contains("://") {
-            support::push_static_reference(ctx, facts, frag_tail);
+            ctx.static_reference(facts, frag_tail);
         }
     }
 }

@@ -209,7 +209,7 @@ thread_local! {
 }
 
 /// Executes a closure with a warm, thread-local Tree-sitter parser configured for the grammar.
-pub fn with_warm_parser<R>(
+pub(crate) fn with_warm_parser<R>(
     lang_key: &'static str,
     grammar: tree_sitter::Language,
     f: impl FnOnce(&mut tree_sitter::Parser) -> R,
@@ -287,6 +287,43 @@ impl ImportPath {
             relative: false,
             symbol_path: false,
         }
+    }
+
+    /// Creates a symbol-path import of `module`.
+    #[cfg(any(feature = "lang-java", feature = "lang-kotlin"))]
+    pub(crate) fn symbol(module: &str) -> Self {
+        Self {
+            namespace: module.to_owned(),
+            relative: false,
+            symbol_path: true,
+        }
+    }
+
+    /// Creates a relative import of the file `target` as seen from `owner`.
+    #[cfg(any(feature = "lang-bash", feature = "lang-css", feature = "lang-json"))]
+    pub(crate) fn relative_file(owner: &str, target: &str) -> Option<Self> {
+        Some(Self {
+            namespace: relative_namespace(owner, module_stem(target))?,
+            relative: true,
+            symbol_path: false,
+        })
+    }
+
+    /// Interprets `module` as an import rooted at the workspace crate named `crate_name`.
+    pub fn root_crate_import(crate_name: &str, module: &str) -> Option<Self> {
+        let (head, tail) = module.split_once("::").unwrap_or((module, ""));
+        if head != crate_name {
+            return None;
+        }
+        Some(Self {
+            namespace: if tail.is_empty() || tail == "*" {
+                "src".into()
+            } else {
+                format!("src.{}", tail.replace("::", "."))
+            },
+            relative: true,
+            symbol_path: true,
+        })
     }
 }
 
@@ -618,6 +655,177 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
             receiver_hint: None,
         });
     }
+
+    #[cfg(any(
+        feature = "lang-bash",
+        feature = "lang-cpp",
+        feature = "lang-csharp",
+        feature = "lang-css",
+        feature = "lang-java",
+        feature = "lang-json",
+        feature = "lang-kotlin",
+        feature = "lang-php",
+        feature = "lang-ruby"
+    ))]
+    fn push_reference(&self, facts: &mut Facts, kind: &str, expression: String, dynamic: bool) {
+        facts.push_reference(Reference {
+            source: self.owner.into(),
+            expression,
+            kind: kind.into(),
+            line: self.line(),
+            column: self.node.start_position().column,
+            alias: None,
+            module: None,
+            dynamic,
+            receiver_hint: None,
+        });
+    }
+
+    /// Appends a static `references` reference to `expression`.
+    #[cfg(any(feature = "lang-css", feature = "lang-json"))]
+    pub(crate) fn static_reference(&self, facts: &mut Facts, expression: &str) {
+        self.push_reference(facts, "references", expression.to_owned(), false);
+    }
+
+    /// Appends a bounded `calls` reference with the caller-decided dynamism.
+    #[cfg(any(
+        feature = "lang-bash",
+        feature = "lang-cpp",
+        feature = "lang-csharp",
+        feature = "lang-java",
+        feature = "lang-kotlin",
+        feature = "lang-php",
+        feature = "lang-ruby"
+    ))]
+    pub(crate) fn raw_call_reference(&self, facts: &mut Facts, expression: &str, dynamic: bool) {
+        self.push_reference(facts, "calls", bounded_expression(expression), dynamic);
+    }
+
+    /// Appends a `calls` reference, marking non-identifier callees dynamic.
+    #[cfg(any(
+        feature = "lang-cpp",
+        feature = "lang-csharp",
+        feature = "lang-java",
+        feature = "lang-kotlin",
+        feature = "lang-php",
+        feature = "lang-ruby"
+    ))]
+    pub(crate) fn call_reference(&self, facts: &mut Facts, expression: &str, dynamic: bool) {
+        let is_dynamic = dynamic
+            || !expression
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_.:$".contains(c));
+        self.raw_call_reference(facts, expression, is_dynamic);
+    }
+
+    /// Callee text of a constructor expression, without generic arguments or call syntax.
+    #[cfg(any(
+        feature = "lang-cpp",
+        feature = "lang-csharp",
+        feature = "lang-java",
+        feature = "lang-kotlin"
+    ))]
+    pub(crate) fn base_constructor_target(raw: &str) -> &str {
+        let trimmed = raw.trim();
+        trimmed
+            .split(['<', '(', ';'])
+            .next()
+            .map(str::trim)
+            .filter(|head| !head.is_empty())
+            .unwrap_or(trimmed)
+    }
+
+    #[cfg(any(
+        feature = "lang-cpp",
+        feature = "lang-csharp",
+        feature = "lang-java",
+        feature = "lang-kotlin"
+    ))]
+    pub(crate) fn constructor_call_reference(&self, facts: &mut Facts, ty: Syntax<'_>) {
+        self.call_reference(
+            facts,
+            Self::base_constructor_target(text(ty, self.source)),
+            false,
+        );
+    }
+
+    /// Extracts a constructor reference for `creation` nodes (from their `type` field) and a plain
+    /// call reference for `invocation` nodes.
+    #[cfg(any(feature = "lang-cpp", feature = "lang-csharp"))]
+    pub(crate) fn creation_and_invocation_calls(
+        &self,
+        facts: &mut Facts,
+        (creation, invocation): (&str, &str),
+    ) {
+        if self.node.kind() == creation {
+            if let Some(ty) = self.node.child_by_field_name("type") {
+                self.constructor_call_reference(facts, ty);
+            }
+        } else if self.node.kind() == invocation {
+            call(self, facts, false);
+        }
+    }
+
+    #[cfg(any(feature = "lang-java", feature = "lang-ruby"))]
+    pub(crate) fn member_call(
+        &self,
+        facts: &mut Facts,
+        name: Syntax<'_>,
+        receiver: Option<Syntax<'_>>,
+    ) {
+        let expression = match receiver {
+            Some(receiver) => format!(
+                "{}.{}",
+                text(receiver, self.source),
+                text(name, self.source)
+            ),
+            None => text(name, self.source).into(),
+        };
+        self.call_reference(facts, &expression, false);
+    }
+
+    /// Appends an import of `module`, which is also the imported module name.
+    #[cfg(any(
+        feature = "lang-c",
+        feature = "lang-cpp",
+        feature = "lang-csharp",
+        feature = "lang-java",
+        feature = "lang-kotlin",
+        feature = "lang-php",
+        feature = "lang-ruby"
+    ))]
+    pub(crate) fn import_module(&self, facts: &mut Facts, module: &str, alias: Option<String>) {
+        self.import(facts, module.into(), alias, Some(module.into()));
+    }
+
+    #[cfg(any(
+        feature = "lang-cpp",
+        feature = "lang-csharp",
+        feature = "lang-java",
+        feature = "lang-php",
+        feature = "lang-ruby"
+    ))]
+    pub(crate) fn type_references(
+        &self,
+        facts: &mut Facts,
+        container: Syntax<'_>,
+        kind: &str,
+        ignored: &[&str],
+    ) {
+        let mut cursor = container.walk();
+        for node in container
+            .named_children(&mut cursor)
+            .filter(|n| !ignored.contains(&n.kind()))
+        {
+            crate::ast::relations::reference(
+                facts,
+                self.owner,
+                crate::ast::relations::type_name(node, self.source),
+                kind,
+                self.line(),
+            );
+        }
+    }
 }
 
 /// AST pattern-search capabilities declared by a language profile.
@@ -663,7 +871,7 @@ pub struct AstSearchProbe {
 }
 
 /// Returns the workspace-relative path with its file extension removed.
-pub fn module_stem(path: &str) -> &str {
+pub(crate) fn module_stem(path: &str) -> &str {
     let file_start = path.rfind('/').map_or(0, |index| index + 1);
     path[file_start..]
         .rsplit_once('.')
@@ -698,13 +906,13 @@ pub(crate) fn parse_package_declaration(source: &str, block_comments: bool) -> O
 pub use acdd_core::config::workspace_path;
 
 /// Resolves a relative import path (`./`, `../`) against the importing module directory.
-pub fn relative_namespace(owner: &str, module: &str) -> Option<String> {
+pub(crate) fn relative_namespace(owner: &str, module: &str) -> Option<String> {
     let (_, owner) = workspace_path(owner);
     let dir = owner.rsplit_once('/').map_or("", |(p, _)| p);
     acdd_core::path_policy::resolve_relative_path(dir, module).map(|path| path.replace('/', "."))
 }
 /// Extracts a function or macro call reference from the current syntax node.
-pub fn call(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, dynamic_imports: bool) {
+pub(crate) fn call(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, dynamic_imports: bool) {
     let Some(callee) =
         field(ctx.node, ctx.source, "function").or_else(|| field(ctx.node, ctx.source, "macro"))
     else {

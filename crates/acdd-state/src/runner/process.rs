@@ -2,8 +2,9 @@
 
 use acdd_core::contracts::ids::{NodeCursor, RunId};
 use acdd_core::errors::{AcddError, ErrorCode};
-pub(super) use acdd_core::format::{utf8_floor_boundary, utf8_tail};
-use acdd_core::fs::{ensure_confined_dir_all, open_confined};
+pub(super) use acdd_core::format::json::{utf8_floor_boundary, utf8_tail};
+use acdd_core::fs::confined_dirs::ensure_confined_dir_all;
+use acdd_core::fs::confined_io::open_confined;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

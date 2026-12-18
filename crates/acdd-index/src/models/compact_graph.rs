@@ -299,7 +299,7 @@ pub struct CompactGraph {
     pub node_id_pool: hashbrown::HashSet<Arc<str>>,
     pub evidence_pool: hashbrown::HashSet<Arc<str>>,
 }
-pub fn compare_edges(a: &CompactEdge, b: &CompactEdge) -> std::cmp::Ordering {
+pub(crate) fn compare_edges(a: &CompactEdge, b: &CompactEdge) -> std::cmp::Ordering {
     (&a.path, a.line, &a.src, &a.dst, a.kind.as_str()).cmp(&(
         &b.path,
         b.line,
@@ -309,7 +309,7 @@ pub fn compare_edges(a: &CompactEdge, b: &CompactEdge) -> std::cmp::Ordering {
     ))
 }
 
-pub fn compare_coverage(a: &CompactCoverage, b: &CompactCoverage) -> std::cmp::Ordering {
+pub(crate) fn compare_coverage(a: &CompactCoverage, b: &CompactCoverage) -> std::cmp::Ordering {
     (&a.path, a.line, &a.expression, &a.status, &a.evidence).cmp(&(
         &b.path,
         b.line,

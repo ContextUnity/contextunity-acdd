@@ -7,7 +7,7 @@ use super::super::forwarding::{
 use crate::interner::LinkerInterner;
 use crate::languages::{
     profile::language_profile::LanguageProfile,
-    programming::rust::{visibility::normalize_root_crate_import, RUST},
+    programming::rust::RUST,
     types::{self as languages, ImportPath, LanguageFamily},
 };
 use crate::linker::traits::{
@@ -154,7 +154,7 @@ fn normalize_single_rust_import(
         return None;
     }
     if let Some(normalized) =
-        root_rust_crate.and_then(|name| normalize_root_crate_import(name, module))
+        root_rust_crate.and_then(|name| ImportPath::root_crate_import(name, module))
     {
         return Some(normalized);
     }

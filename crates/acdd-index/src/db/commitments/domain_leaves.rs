@@ -1,7 +1,4 @@
-use super::base::{
-    encode_int, encode_null, encode_row, encode_text, key, new_leaf_hasher, shape, TextArena,
-    TextSpan,
-};
+use super::leaf_encoding::{encode_row, key, new_leaf_hasher, LeafEncode};
 use crate::commitments::CommitmentDomain;
 use anyhow::{bail, Context, Result};
 use hashbrown::HashMap;
@@ -9,6 +6,38 @@ use rayon::prelude::*;
 use rusqlite::{types::ValueRef, Connection};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+
+fn shape(table: &str) -> (&'static str, &'static str, &'static str) {
+    match table {
+        "errors" => ("t.path", "", "t.line,t.message"),
+        "doc_sections" => ("t.path", "", "t.doc_id"),
+        _ => ("t.path", "", "t.path"),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TextSpan {
+    start: usize,
+    end: usize,
+}
+
+#[derive(Default)]
+struct TextArena(String);
+
+impl TextArena {
+    fn push(&mut self, text: &str) -> TextSpan {
+        let start = self.0.len();
+        self.0.push_str(text);
+        TextSpan {
+            start,
+            end: self.0.len(),
+        }
+    }
+
+    fn get(&self, span: TextSpan) -> &str {
+        &self.0[span.start..span.end]
+    }
+}
 
 /// Discriminant kinds for `shared_owners` rows persisted in SQLite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,13 +90,13 @@ fn hash_shared_owner_leaf(owner: &str, shared_rows: &mut [SharedOwnerRow<'_>]) -
     let mut hasher = new_leaf_hasher(CommitmentDomain::SharedOwners.as_str(), owner);
     for row in shared_rows.iter() {
         hasher.update([0xff]);
-        encode_text(&mut hasher, row.kind.as_str());
-        encode_text(&mut hasher, row.key);
-        encode_text(&mut hasher, owner);
+        hasher.encode_text(row.kind.as_str());
+        hasher.encode_text(row.key);
+        hasher.encode_text(owner);
         if let Some(node_id) = row.node_id {
-            encode_text(&mut hasher, node_id);
+            hasher.encode_text(node_id);
         } else {
-            encode_int(&mut hasher, row.ordinal);
+            hasher.encode_int(row.ordinal);
         }
     }
     (
@@ -142,16 +171,16 @@ pub(super) fn leaves_nodes(
             .or_insert_with(|| new_leaf_hasher("nodes", owner));
         hasher.update([0xff]);
         for index in 0..4 {
-            encode_text(hasher, row.get_ref(index)?.as_str()?);
+            hasher.encode_text(row.get_ref(index)?.as_str()?);
         }
-        encode_text(hasher, path);
+        hasher.encode_text(path);
         for index in 5..=7 {
-            encode_int(hasher, row.get(index)?);
+            hasher.encode_int(row.get(index)?);
         }
-        encode_text(hasher, row.get_ref(8)?.as_str()?);
-        encode_int(hasher, row.get(9)?);
-        encode_text(hasher, row.get_ref(10)?.as_str()?);
-        encode_int(hasher, row.get(11)?);
+        hasher.encode_text(row.get_ref(8)?.as_str()?);
+        hasher.encode_int(row.get(9)?);
+        hasher.encode_text(row.get_ref(10)?.as_str()?);
+        hasher.encode_int(row.get(11)?);
     }
     Ok(hashers
         .into_iter()
@@ -258,15 +287,15 @@ pub(super) fn leaves_edge_occurrences(
         }
 
         sha2::digest::Update::update(&mut current_hasher, &[0xff]);
-        encode_text(&mut current_hasher, current_owner_path);
-        encode_int(&mut current_hasher, ordinal);
-        encode_text(&mut current_hasher, src);
-        encode_text(&mut current_hasher, dst);
-        encode_text(&mut current_hasher, kind);
-        encode_text(&mut current_hasher, current_owner_path);
-        encode_int(&mut current_hasher, line);
-        encode_text(&mut current_hasher, evidence);
-        encode_text(&mut current_hasher, confidence);
+        current_hasher.encode_text(current_owner_path);
+        current_hasher.encode_int(ordinal);
+        current_hasher.encode_text(src);
+        current_hasher.encode_text(dst);
+        current_hasher.encode_text(kind);
+        current_hasher.encode_text(current_owner_path);
+        current_hasher.encode_int(line);
+        current_hasher.encode_text(evidence);
+        current_hasher.encode_text(confidence);
     }
 
     if current_owner_id.is_some() {
@@ -351,14 +380,14 @@ pub(super) fn leaves_edges(
         let mut hasher = new_leaf_hasher("edges", owner);
         for e in edge_rows {
             hasher.update([0xff]);
-            encode_text(&mut hasher, e.src);
-            encode_text(&mut hasher, e.dst);
-            encode_text(&mut hasher, text.get(e.kind));
-            encode_text(&mut hasher, owner);
-            encode_int(&mut hasher, e.line);
-            encode_text(&mut hasher, text.get(e.evidence));
-            encode_text(&mut hasher, text.get(e.confidence));
-            encode_int(&mut hasher, e.count);
+            hasher.encode_text(e.src);
+            hasher.encode_text(e.dst);
+            hasher.encode_text(text.get(e.kind));
+            hasher.encode_text(owner);
+            hasher.encode_int(e.line);
+            hasher.encode_text(text.get(e.evidence));
+            hasher.encode_text(text.get(e.confidence));
+            hasher.encode_int(e.count);
         }
         (key("edges", owner), hex::encode(hasher.finalize()))
     };
@@ -506,15 +535,15 @@ pub(super) fn leaves_dependencies(
         let mut hasher = new_leaf_hasher("dependencies", owner);
         for d in dep_rows {
             hasher.update([0xff]);
-            encode_text(&mut hasher, owner);
+            hasher.encode_text(owner);
             if let Some(target) = d.target {
-                encode_text(&mut hasher, target);
+                hasher.encode_text(target);
             } else {
-                encode_null(&mut hasher);
+                hasher.encode_null();
             }
-            encode_text(&mut hasher, text.get(d.kind));
-            encode_text(&mut hasher, text.get(d.symbol));
-            encode_text(&mut hasher, text.get(d.resolution));
+            hasher.encode_text(text.get(d.kind));
+            hasher.encode_text(text.get(d.symbol));
+            hasher.encode_text(text.get(d.resolution));
         }
         (key("dependencies", owner), hex::encode(hasher.finalize()))
     };
@@ -572,9 +601,10 @@ pub(super) fn leaves_generic(
 
 #[cfg(test)]
 mod tests {
-    use super::super::base::{
-        encode_int, encode_text, key, new_leaf_hasher, read_metadata, read_metadata_optional,
-        write_metadata, MetadataKey, MAX_QUERY_RESULT_BYTES, MAX_SQLITE_VALUE_BYTES,
+    use super::super::leaf_encoding::{key, new_leaf_hasher, LeafEncode};
+    use super::super::metadata::{
+        read_metadata, read_metadata_optional, write_metadata, MetadataKey, MAX_QUERY_RESULT_BYTES,
+        MAX_SQLITE_VALUE_BYTES,
     };
     use super::{hash_shared_owner_leaves, SharedOwnerKind, SharedOwnerRow};
     use rusqlite::Connection;
@@ -608,13 +638,13 @@ mod tests {
             let mut h = new_leaf_hasher("shared_owners", owner);
             for (kind, k, node_id, ord) in order {
                 h.update([0xff]);
-                encode_text(&mut h, kind);
-                encode_text(&mut h, k);
-                encode_text(&mut h, owner);
+                h.encode_text(kind);
+                h.encode_text(k);
+                h.encode_text(owner);
                 if let Some(id) = node_id {
-                    encode_text(&mut h, id);
+                    h.encode_text(id);
                 } else {
-                    encode_int(&mut h, ord);
+                    h.encode_int(ord);
                 }
             }
             hex::encode(h.finalize())

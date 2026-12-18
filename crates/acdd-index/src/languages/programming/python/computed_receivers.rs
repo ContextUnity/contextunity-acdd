@@ -17,7 +17,10 @@ fn static_callee(node: Node<'_>) -> bool {
     }
 }
 
-fn typed_call_hint(value: crate::semantic::types::model::ValueExpr, member: String) -> Option<ReceiverHint> {
+fn typed_call_hint(
+    value: crate::semantic::types::model::ValueExpr,
+    member: String,
+) -> Option<ReceiverHint> {
     matches!(value, crate::semantic::types::model::ValueExpr::Call { .. })
         .then_some(ReceiverHint::TypedCallResult { value, member })
 }

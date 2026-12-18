@@ -91,7 +91,7 @@ mod local_field_reference_contract {
 
 #[cfg(feature = "lang-rust")]
 mod self_crate_resolution_tests {
-    use acdd_core::fs::ScopedTempDir;
+    use acdd_core::fs::temp::ScopedTempDir;
     use acdd_index::ast::extract;
     use acdd_index::languages::dependency_registry::DependencyRegistry;
     use acdd_index::linker;

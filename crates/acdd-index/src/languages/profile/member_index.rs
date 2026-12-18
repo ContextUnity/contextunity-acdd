@@ -3,7 +3,7 @@
 use crate::models::Node;
 
 /// Language-owned, borrowed index of members for one or more compiled profiles.
-pub trait LanguageMemberIndex: Send + Sync {
+pub(crate) trait LanguageMemberIndex: Send + Sync {
     /// Returns every language profile ID served by this member index.
     fn language_ids(&self) -> &'static [&'static str];
 
@@ -95,10 +95,9 @@ pub trait LanguageMemberIndex: Send + Sync {
 }
 
 /// Result of a language member-index query, independent of any profile's storage shape.
-pub enum LanguageMemberResult<'a> {
+pub(crate) enum LanguageMemberResult<'a> {
     Local(&'a Node),
     Candidates(Vec<&'a Node>),
-    DynamicDispatch(&'a Node, Vec<&'a Node>),
     External {
         module: &'a str,
         import_line: usize,

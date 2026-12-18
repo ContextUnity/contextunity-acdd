@@ -244,3 +244,35 @@ impl<'a> InheritanceIndexes<'a> {
         }
     }
 }
+
+pub(in crate::linker) fn has_indexed_name(
+    interner: &LinkerInterner<'_>,
+    index: &super::NodeBindingIndex,
+    node: &Node,
+    name: &str,
+) -> bool {
+    interner
+        .lookup_symbol(name)
+        .is_some_and(|name| has_indexed_symbol(interner, index, node, name))
+}
+
+pub(in crate::linker) fn has_indexed_symbol(
+    interner: &LinkerInterner<'_>,
+    index: &super::NodeBindingIndex,
+    node: &Node,
+    name: SymbolId,
+) -> bool {
+    interner
+        .lookup_symbol(&node.id)
+        .is_some_and(|node| has_indexed_symbol_id(index, node, name))
+}
+
+pub(in crate::linker) fn has_indexed_symbol_id(
+    index: &super::NodeBindingIndex,
+    node: SymbolId,
+    name: SymbolId,
+) -> bool {
+    index
+        .get(&node)
+        .is_some_and(|names| names.binary_search(&name).is_ok())
+}

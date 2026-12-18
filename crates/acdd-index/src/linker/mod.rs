@@ -34,7 +34,7 @@ pub(crate) use model::types::LinkerIndex;
 pub use model::types::NodeBindingIndex;
 
 /// Reports whether reference identities in `facts` must be diffed for incremental relinking.
-pub fn needs_reference_identity(path: &str, facts: &Facts) -> bool {
+pub(crate) fn needs_reference_identity(path: &str, facts: &Facts) -> bool {
     let language = facts
         .nodes
         .iter()
@@ -48,7 +48,7 @@ pub fn needs_reference_identity(path: &str, facts: &Facts) -> bool {
         .needs_reference_identity(path, facts)
 }
 /// Reports whether stored reference identities differ between `old` and `new` facts.
-pub fn reference_identity_changed(path: &str, old: &Facts, new: &Facts) -> bool {
+pub(crate) fn reference_identity_changed(path: &str, old: &Facts, new: &Facts) -> bool {
     let language = new
         .nodes
         .iter()
@@ -63,7 +63,7 @@ pub fn reference_identity_changed(path: &str, old: &Facts, new: &Facts) -> bool 
 }
 
 /// Resolves full typed facts required for linker resolution.
-pub fn required_full_typed_facts(
+pub(crate) fn required_full_typed_facts(
     facts: &BTreeMap<String, crate::typed_facts::TypedFacts>,
     affected: &std::collections::BTreeSet<String>,
     catalog: &[(&str, &str)],
@@ -201,7 +201,7 @@ fn collect_http_client_route_paths(
 
 /// Seeds shared-name invalidation from exports and configured factory results.
 /// Discovers configured callable provider paths across dependencies.
-pub fn configured_callable_provider_paths<'a>(
+pub(crate) fn configured_callable_provider_paths<'a>(
     changed: &std::collections::BTreeSet<String>,
     catalog: impl IntoIterator<Item = (&'a str, &'a str)>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
@@ -284,7 +284,7 @@ fn collect_callable_provider_directories(
 
 /// Seeds shared-name invalidation from exports and configured factory results.
 /// Resolves configured result names from typed facts.
-pub fn configured_result_names(
+pub(crate) fn configured_result_names(
     facts: &crate::typed_facts::TypedFacts,
     dependencies: &languages::dependency_registry::DependencyRegistry,
 ) -> std::collections::BTreeSet<String> {

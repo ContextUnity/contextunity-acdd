@@ -3,7 +3,10 @@ pub(super) mod setup_summaries;
 use super::types::kind;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
-use crate::semantic::types::{model::{ValueExpr, ValueFlowFacts}, primitives::TypeExpr};
+use crate::semantic::types::{
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::TypeExpr,
+};
 use std::collections::HashSet;
 
 pub(super) mod module_exports;
@@ -52,11 +55,13 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
     pub(crate) fn new(root: Syntax<'tree>, source: &'source str) -> Self {
         if root.kind() == "object" {
             let result = ValueFlowFacts {
-                framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
-                    return_value: Some(object_value(root, source, None)),
-                    return_position: Some(crate::languages::types::source_start(root)),
-                    ..Default::default()
-                })),
+                framework: Some(Box::new(
+                    crate::semantic::types::model::FrameworkScopeFacts {
+                        return_value: Some(object_value(root, source, None)),
+                        return_position: Some(crate::languages::types::source_start(root)),
+                        ..Default::default()
+                    },
+                )),
                 ..Default::default()
             };
             return Self {
@@ -71,11 +76,13 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 .filter(|value| value.kind() == "array")
             {
                 let result = ValueFlowFacts {
-                    framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
-                        return_value: Some(value(field_value, source)),
-                        return_position: Some(crate::languages::types::source_end(field_value)),
-                        ..Default::default()
-                    })),
+                    framework: Some(Box::new(
+                        crate::semantic::types::model::FrameworkScopeFacts {
+                            return_value: Some(value(field_value, source)),
+                            return_position: Some(crate::languages::types::source_end(field_value)),
+                            ..Default::default()
+                        },
+                    )),
                     ..Default::default()
                 };
                 return Self {
@@ -468,13 +475,13 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
             && node.named_child_count() == 1
         {
             if let Some(identifier) = node.named_child(0).filter(|n| n.kind() == "identifier") {
-                self.core
-                    .facts_mut()
-                    .push(crate::semantic::types::framework_facts::AnnotationReferenceFact {
+                self.core.facts_mut().push(
+                    crate::semantic::types::framework_facts::AnnotationReferenceFact {
                         expression: text(identifier, source).to_owned(),
                         position: crate::languages::types::source_start(identifier),
                         value_query: true,
-                    });
+                    },
+                );
             }
         }
         let conditional = branch_conditional || try_conditional;
@@ -536,7 +543,10 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
     }
 }
 
-fn scope_value(value: ValueExpr, scope_end: Option<crate::semantic::types::primitives::SourcePosition>) -> ValueExpr {
+fn scope_value(
+    value: ValueExpr,
+    scope_end: Option<crate::semantic::types::primitives::SourcePosition>,
+) -> ValueExpr {
     match scope_end {
         Some(body_end) => ValueExpr::Scoped {
             value: Box::new(value),
@@ -669,9 +679,9 @@ impl<'tree> ReturnSummary<'tree> {
 }
 
 pub(super) fn extract(root: Syntax<'_>, source: &str) -> ValueFlowFacts {
-    crate::ast::syntax::collect(root, TypeScriptValueFlowCollector::new(root, source))
+    crate::ast::walk::collect(root, TypeScriptValueFlowCollector::new(root, source))
 }
-impl<'tree> crate::ast::syntax::SyntaxCollector<'tree> for TypeScriptValueFlowCollector<'_, 'tree> {
+impl<'tree> crate::ast::walk::SyntaxCollector<'tree> for TypeScriptValueFlowCollector<'_, 'tree> {
     type Output = ValueFlowFacts;
     fn enter(&mut self, node: Syntax<'tree>) {
         TypeScriptValueFlowCollector::enter(self, node);
@@ -792,7 +802,7 @@ fn callback_call_expr(call: Syntax<'_>, source: &str) -> Option<ValueExpr> {
 pub(super) fn final_return(root: Syntax<'_>) -> Option<Syntax<'_>> {
     let mut summary = ReturnSummary::new(root);
     let mut active = Vec::new();
-    crate::ast::syntax::walk_in_order(root, false, &mut |node, entering| {
+    crate::ast::walk::walk_in_order(root, false, &mut |node, entering| {
         if entering {
             let included =
                 node == root || (active.last().copied().unwrap_or(false) && !nested_scope(node));

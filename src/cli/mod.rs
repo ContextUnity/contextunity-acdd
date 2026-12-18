@@ -308,7 +308,8 @@ impl Cli {
         }
         if matches!(self.command.as_ref(), Some(Command::Snapshot { .. })) {
             if let Some(root) = effective_root.as_deref() {
-                acdd_core::fs::check_git_entry_no_symlinks(root).map_err(|e| anyhow::anyhow!(e))?;
+                acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(root)
+                    .map_err(|e| anyhow::anyhow!(e))?;
             }
         }
         let positional_root = match self.command.as_ref() {

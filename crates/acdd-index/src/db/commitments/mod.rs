@@ -2,10 +2,12 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod base;
 mod coverage_leaves;
 mod domain_leaves;
 mod fts5_fastpath;
+mod leaf_encoding;
+mod leaf_store;
+mod metadata;
 #[cfg(test)]
 pub(crate) use fts5_fastpath::fts_digest_fastpath;
 mod snapshot;
@@ -14,19 +16,21 @@ mod tests;
 
 use crate::commitments::{aggregate_domain_digest, CommitmentDomain, FtsDomain};
 pub use crate::commitments::{ALGORITHM, DOMAINS};
-pub use acdd_core::format::sha256_hex as hash;
+pub use acdd_core::format::hash::sha256_hex as hash;
+pub(crate) use domain_leaves::{hash_shared_owner_leaves, SharedOwnerKind, SharedOwnerRow};
 #[cfg(test)]
-pub(crate) use base::fts_digest_vocab;
-pub use base::{
-    compiled_capability, key, read_metadata, read_metadata_optional, write_metadata, MetadataKey,
+pub(crate) use fts5_fastpath::fts_digest_vocab;
+pub use leaf_encoding::key;
+pub(crate) use leaf_encoding::{encode_coverage_fields, new_leaf_hasher, LeafEncode};
+pub use metadata::{
+    compiled_capability, read_metadata, read_metadata_optional, write_metadata, MetadataKey,
     MAX_QUERY_RESULT_BYTES, MAX_SQLITE_VALUE_BYTES,
 };
-pub(crate) use base::{encode_blob, encode_int, encode_real, encode_text, new_leaf_hasher};
-pub(crate) use domain_leaves::{hash_shared_owner_leaves, SharedOwnerKind, SharedOwnerRow};
 pub(crate) use snapshot::{fts_commitment_digests, seal_snapshot_from_projection, SnapshotTimings};
 
-use base::{batch_insert_commitments, load_paths, root, stored, FTS};
 use fts5_fastpath::fts_digest;
+use fts5_fastpath::FTS;
+use leaf_store::{batch_insert_commitments, load_paths, root, stored};
 
 fn leaves(
     conn: &Connection,
@@ -125,7 +129,7 @@ pub(crate) fn seal_owners_with_dirty_fts(
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                base::decode_stored_digest(row.get_ref(2)?)?,
+                leaf_store::decode_stored_digest(row.get_ref(2)?)?,
             ))
         })?;
         for row in rows {
@@ -280,11 +284,11 @@ pub fn reseal_inventory_snapshot(
     entries: &[crate::models::FileEntry],
 ) -> Result<()> {
     use rusqlite::OpenFlags;
-    let path = acdd_core::fs::confined_database_open_path(db)?;
+    let path = acdd_core::fs::database_path::confined_database_open_path(db)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut conn = Connection::open_with_flags(path, flags)?;
     let tx = conn.transaction()?;
-    let corpus = acdd_core::format::sha256_serde_json_hex(entries)?;
+    let corpus = acdd_core::format::hash::sha256_serde_json_hex(entries)?;
     write_metadata(
         &tx,
         MetadataKey::InventorySnapshot,
