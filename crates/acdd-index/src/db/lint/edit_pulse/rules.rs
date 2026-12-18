@@ -276,9 +276,10 @@ fn extract_unindexed_link_neighbors(
             }));
         }
     }
+    let mut ignores = crate::scanner::IgnoreCache::default();
     for cand in candidate_paths {
         if live_paths.contains(cand.as_str())
-            || crate::scanner::is_rel_path_ignored(root, &cand, adapter)
+            || crate::scanner::is_rel_path_ignored(root, &cand, adapter, &mut ignores)
         {
             continue;
         }

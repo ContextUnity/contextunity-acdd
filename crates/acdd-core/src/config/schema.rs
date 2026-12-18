@@ -5,6 +5,7 @@ use super::constants::{
     DEFAULT_MAX_TOTAL_BYTES, DEFAULT_RETAIN_TRACES, DEFAULT_SPECS_DIR, DEFAULT_SPEC_DIGITS,
     DEFAULT_STATE_DB, DEFAULT_WORKFLOWS_DIR, MAX_METADATA_BYTES,
 };
+use super::hooks::HooksConfig;
 use crate::contracts::schema::SchemaDef;
 use crate::errors::{AcddError, ErrorCode};
 use crate::response::ResponsePolicy;
@@ -700,6 +701,9 @@ pub struct AdapterFile {
     /// Optional CLI roadmap display settings (`roadmap:`).
     #[serde(default)]
     pub roadmap: Option<RoadmapDisplayConfig>,
+    /// PreToolUse hook settings (`hooks:`).
+    #[serde(default)]
+    pub hooks: HooksConfig,
     /// State SQLite database path relative to primary worktree root.
     #[serde(default)]
     pub state_db: Option<String>,
@@ -873,6 +877,8 @@ pub struct Adapter {
     pub lint_dirs: Vec<String>,
     /// Resolved CLI roadmap display settings (`roadmap:`).
     pub roadmap: RoadmapDisplayConfig,
+    /// Resolved PreToolUse hook settings (`hooks:`); not persisted with the index.
+    pub hooks: HooksConfig,
     /// State SQLite database path.
     pub state_db: String,
     /// Number of retained run trace files.
@@ -941,6 +947,7 @@ impl Default for Adapter {
             workflows_dirs: default_workflows_dirs(),
             lint_dirs: default_lint_dirs(),
             roadmap: RoadmapDisplayConfig::default(),
+            hooks: HooksConfig::default(),
             state_db: DEFAULT_STATE_DB.into(),
             retain_traces: DEFAULT_RETAIN_TRACES,
             index_zones: BTreeMap::new(),

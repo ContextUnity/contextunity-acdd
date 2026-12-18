@@ -663,6 +663,8 @@ pub enum Command {
     /// Run unified architectural, graph hygiene, syntax, and documentation lint rules.
     #[command(args_conflicts_with_subcommands = true)]
     Lint(LintArgs),
+    /// Evaluate harness tool-call hooks (`pre-tool`) without writing any state.
+    Hook(super::hooks::HookArgs),
     /// Display built-in ACDD guidance topics (`init | adapter | docs | acdd | query | ast | lint | validate | lifecycle | gates | subtasks | code`).
     Guide {
         /// Topic name (defaults to `query`).

@@ -2,6 +2,7 @@
 
 pub mod constants;
 mod external_spec;
+pub mod hooks;
 pub mod linked;
 pub mod loader;
 mod memory_budget;

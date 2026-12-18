@@ -74,9 +74,6 @@ pub(crate) fn open_strict_readonly_code_snapshot(
     code_db: Option<&Path>,
 ) -> Option<LockedCodeMapSession> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
-    let primary_root = primary_worktree_root(worktree)
-        .or_else(|| primary_worktree_root(root))
-        .unwrap_or_else(|| root.to_path_buf());
     if wt_candidate.is_file() {
         if let Ok(locked) =
             LockedCodeMapSession::open_strict_readonly_snapshot(&wt_candidate, worktree, None)
@@ -85,6 +82,9 @@ pub(crate) fn open_strict_readonly_code_snapshot(
         }
     }
     if primary_candidate != wt_candidate && primary_candidate.is_file() {
+        let primary_root = primary_worktree_root(worktree)
+            .or_else(|| primary_worktree_root(root))
+            .unwrap_or_else(|| root.to_path_buf());
         if let Ok(locked) = LockedCodeMapSession::open_strict_readonly_snapshot(
             &primary_candidate,
             &primary_root,
