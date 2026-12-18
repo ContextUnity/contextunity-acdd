@@ -41,6 +41,152 @@ pub(super) struct VisitState<'a, 'flow> {
     pub(super) projections: HashMap<String, crate::semantic::ValueFlowFacts>,
 }
 
+impl VisitState<'_, '_> {
+    /// Allocates the unique node id for a declaration and records its syntax-node symbol.
+    pub(super) fn register_declaration(
+        &mut self,
+        node_id: crate::models::NodeId,
+        syntax_id: usize,
+        column: usize,
+    ) -> String {
+        let mut id = node_id.to_string();
+        if !self.ids.insert(id.clone()) {
+            id = node_id.with_column(column).to_string();
+            self.ids.insert(id.clone());
+        }
+        self.symbols.insert(syntax_id, id.clone());
+        id
+    }
+
+    /// Takes the pre-collected bindings of a scope root; the module root frame only
+    /// claims them while no whole-file root bindings are prepared.
+    pub(super) fn claim_scope_bindings(
+        &mut self,
+        syntax_id: usize,
+        module_root: bool,
+    ) -> Option<ScopeBindings> {
+        let bindings = self.prepared_scope_bindings.remove(&syntax_id);
+        bindings.filter(|_| !module_root || self.prepared_root_bindings.is_none())
+    }
+
+    /// Resolves the prepared bindings a closing scope publishes, root scopes preferring whole-file ones.
+    pub(super) fn take_publication_bindings(
+        &mut self,
+        syntax_id: usize,
+        is_root: bool,
+        own: Option<ScopeBindings>,
+    ) -> Option<ScopeBindings> {
+        let collected = self.prepared_scope_bindings.remove(&syntax_id).or(own);
+        if is_root {
+            self.prepared_root_bindings.take().or(collected)
+        } else {
+            collected
+        }
+    }
+
+    /// Runs a route extraction step against the shared symbol table and scope projections.
+    pub(super) fn with_route_sinks<R>(
+        &mut self,
+        step: impl FnOnce(
+            &HashMap<usize, String>,
+            &mut HashMap<String, crate::semantic::ValueFlowFacts>,
+        ) -> R,
+    ) -> R {
+        step(self.symbols, &mut self.projections)
+    }
+
+    fn drain_scope_projections(&mut self, owner: &str, flow: &mut crate::semantic::ValueFlowFacts) {
+        let Some(projections) = self.projections.remove(owner) else {
+            return;
+        };
+        if projections.fact_limit_exceeded {
+            flow.fact_limit_exceeded = true;
+        }
+        if let Some(mut projections) = projections.framework {
+            retain_scope_framework_facts(&mut projections.facts);
+            if !projections.facts.is_empty() {
+                flow.framework
+                    .get_or_insert_with(Default::default)
+                    .facts
+                    .append(&mut projections.facts);
+            }
+        }
+    }
+
+    fn record_root_summary(&mut self, bindings: &ScopeBindings) {
+        self.root_summary = Some(ScopeBindings {
+            all: bindings.all.clone(),
+            rebindings: bindings.rebindings.clone(),
+        });
+    }
+
+    fn take_previous_scope_flow(
+        &mut self,
+        node: &Node,
+        preserve_invalid: &mut bool,
+    ) -> Option<crate::semantic::ValueFlowFacts> {
+        if let Some(flows) = self.flows.as_mut() {
+            if matches!(
+                flows.state(node),
+                Some(crate::typed_facts::FlowState::Invalid(_))
+            ) {
+                *preserve_invalid = true;
+                return None;
+            }
+            return flows.take(&node.id);
+        }
+        let raw = node.detail_entry(NodeDetailKey::VALUE_FLOW);
+        if raw.is_null() {
+            return None;
+        }
+        if raw["fact_limit_exceeded"] == true
+            || crate::typed_facts::encoded_scope_fact_count(raw)
+                > crate::semantic::DEFAULT_FACTS_PER_SCOPE
+        {
+            *preserve_invalid = true;
+            return None;
+        }
+        match crate::semantic::ValueFlowFacts::deserialize(raw) {
+            Ok(previous) => Some(previous),
+            Err(_) => {
+                *preserve_invalid = true;
+                None
+            }
+        }
+    }
+
+    fn write_scope_flow(
+        &mut self,
+        node: &mut Node,
+        context: &VisitContext<'_>,
+        boxed: Box<crate::semantic::ValueFlowFacts>,
+    ) -> bool {
+        let is_overflow = |flow_state: Option<&crate::typed_facts::FlowState>| {
+            matches!(
+                flow_state,
+                Some(crate::typed_facts::FlowState::Invalid(v)) if v["fact_limit_exceeded"] == true
+            )
+        };
+        let mut fact_limit_exceeded = boxed.fact_limit_exceeded;
+        if let Some(flows) = self.flows.as_mut() {
+            set_optional_json_detail(node, NodeDetailKey::VALUE_FLOW, None);
+            flows.insert(node.id.clone(), boxed);
+            fact_limit_exceeded |= is_overflow(flows.state(node));
+        } else if context.profile.typed_scope_projections() {
+            let mut validated = FlowStore::default();
+            validated.insert(node.id.clone(), boxed);
+            fact_limit_exceeded |= is_overflow(validated.state(node));
+            node.set_detail(
+                NodeDetailKey::VALUE_FLOW,
+                json!(validated.state(node).expect("published scope flow").view()),
+            );
+        } else {
+            node.set_detail(NodeDetailKey::VALUE_FLOW, json!(boxed.as_ref()));
+        }
+        fact_limit_exceeded
+    }
+}
+
 pub(super) struct ScopePublication<'tree> {
     pub(super) root: Syntax<'tree>,
     pub(super) owner: std::sync::Arc<str>,
@@ -95,20 +241,7 @@ fn merge_scope_projections(
     node: &Node,
     flow: &mut crate::semantic::ValueFlowFacts,
 ) {
-    if let Some(projections) = state.projections.remove(owner) {
-        if projections.fact_limit_exceeded {
-            flow.fact_limit_exceeded = true;
-        }
-        if let Some(mut projections) = projections.framework {
-            retain_scope_framework_facts(&mut projections.facts);
-            if !projections.facts.is_empty() {
-                flow.framework
-                    .get_or_insert_with(Default::default)
-                    .facts
-                    .append(&mut projections.facts);
-            }
-        }
-    }
+    state.drain_scope_projections(owner, flow);
     if context.profile.typed_scope_projections() {
         return;
     }
@@ -154,41 +287,6 @@ fn set_optional_json_detail(node: &mut Node, key: &'static str, value: Option<se
     }
 }
 
-fn take_previous_scope_flow(
-    node: &Node,
-    state: &mut VisitState<'_, '_>,
-    preserve_invalid: &mut bool,
-) -> Option<crate::semantic::ValueFlowFacts> {
-    if let Some(flows) = state.flows.as_mut() {
-        if matches!(
-            flows.state(node),
-            Some(crate::typed_facts::FlowState::Invalid(_))
-        ) {
-            *preserve_invalid = true;
-            return None;
-        }
-        return flows.take(&node.id);
-    }
-    let raw = node.detail_entry(NodeDetailKey::VALUE_FLOW);
-    if raw.is_null() {
-        return None;
-    }
-    if raw["fact_limit_exceeded"] == true
-        || crate::typed_facts::encoded_scope_fact_count(raw)
-            > crate::semantic::DEFAULT_FACTS_PER_SCOPE
-    {
-        *preserve_invalid = true;
-        return None;
-    }
-    match crate::semantic::ValueFlowFacts::deserialize(raw) {
-        Ok(previous) => Some(previous),
-        Err(_) => {
-            *preserve_invalid = true;
-            None
-        }
-    }
-}
-
 fn merge_previous_scope_flow(
     context: &VisitContext<'_>,
     state: &mut VisitState<'_, '_>,
@@ -199,7 +297,7 @@ fn merge_previous_scope_flow(
     if flow.is_empty() {
         return false;
     }
-    if let Some(mut previous) = take_previous_scope_flow(node, state, &mut preserve_invalid) {
+    if let Some(mut previous) = state.take_previous_scope_flow(node, &mut preserve_invalid) {
         if context.profile.typed_scope_projections() {
             if let Some(mut projections) = previous.framework.take() {
                 retain_scope_framework_facts(&mut projections.facts);
@@ -238,37 +336,6 @@ fn write_scope_bindings(node: &mut Node, state: &VisitState<'_, '_>, bindings: S
         NodeDetailKey::REBINDINGS,
         (!bindings.rebindings.is_empty()).then(|| json!(bindings.rebindings)),
     );
-}
-
-fn write_scope_flow(
-    node: &mut Node,
-    context: &VisitContext<'_>,
-    state: &mut VisitState<'_, '_>,
-    boxed: Box<crate::semantic::ValueFlowFacts>,
-) -> bool {
-    let is_overflow = |flow_state: Option<&crate::typed_facts::FlowState>| {
-        matches!(
-            flow_state,
-            Some(crate::typed_facts::FlowState::Invalid(v)) if v["fact_limit_exceeded"] == true
-        )
-    };
-    let mut fact_limit_exceeded = boxed.fact_limit_exceeded;
-    if let Some(flows) = state.flows.as_mut() {
-        set_optional_json_detail(node, NodeDetailKey::VALUE_FLOW, None);
-        flows.insert(node.id.clone(), boxed);
-        fact_limit_exceeded |= is_overflow(flows.state(node));
-    } else if context.profile.typed_scope_projections() {
-        let mut validated = FlowStore::default();
-        validated.insert(node.id.clone(), boxed);
-        fact_limit_exceeded |= is_overflow(validated.state(node));
-        node.set_detail(
-            NodeDetailKey::VALUE_FLOW,
-            json!(validated.state(node).expect("published scope flow").view()),
-        );
-    } else {
-        node.set_detail(NodeDetailKey::VALUE_FLOW, json!(boxed.as_ref()));
-    }
-    fact_limit_exceeded
 }
 
 impl ScopePublication<'_> {
@@ -326,10 +393,7 @@ impl ScopePublication<'_> {
                 NodeDetailKey::EXPORTS,
                 exports.filter(|e| !e.is_empty()).map(|e| json!(e)),
             );
-            state.root_summary = Some(ScopeBindings {
-                all: bindings.all.clone(),
-                rebindings: bindings.rebindings.clone(),
-            });
+            state.record_root_summary(&bindings);
             bindings.all.extend(node.binding_names().map(str::to_owned));
             bindings
                 .rebindings
@@ -356,7 +420,7 @@ impl ScopePublication<'_> {
         write_scope_bindings(node, state, bindings);
         if !preserve_invalid && !flow_is_empty {
             let boxed = prepared_flow.unwrap_or_else(|| Box::new(empty_flow));
-            fact_limit_exceeded = write_scope_flow(node, context, state, boxed);
+            fact_limit_exceeded = state.write_scope_flow(node, context, boxed);
         } else if !preserve_invalid && reserved_flow_slot {
             set_optional_json_detail(node, NodeDetailKey::VALUE_FLOW, None);
         }

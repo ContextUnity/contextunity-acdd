@@ -62,7 +62,7 @@ impl<'src> SinglePassExtractor<'src> {
         if !has_class || node.kind() != "module" || node.has_error() || deferred_python {
             return None;
         }
-        let registration = crate::languages::python::has_class_registration_import();
+        let registration = crate::languages::programming::python::has_class_registration_import();
         let orm = self.language_context.semantic_rules.iter().any(|rule| {
             rule.active
                 && matches!(
@@ -89,13 +89,15 @@ impl<'src> SinglePassExtractor<'src> {
         facts: &mut Facts,
         deferred: Vec<PythonAction<'a>>,
         lexical: Option<routes::RouteContext>,
-        main_guards: Option<crate::languages::python::lexical::MainGuardTracker>,
+        main_guards: Option<crate::languages::programming::python::lexical::MainGuardTracker>,
     ) {
         if let Some(lexical) = lexical {
             finish_python_actions(context, state, facts, deferred, &lexical);
-            crate::languages::python::extract_class_method_registrations(facts, &lexical);
+            crate::languages::programming::python::extract_class_method_registrations(
+                facts, &lexical,
+            );
         } else if context.language == "python" {
-            crate::languages::python::extract_class_method_registrations(
+            crate::languages::programming::python::extract_class_method_registrations(
                 facts,
                 context.route_context,
             );
@@ -164,7 +166,7 @@ impl<'src> SinglePassExtractor<'src> {
         };
         #[cfg(feature = "lang-python")]
         let mut main_guards = (context.language == "python")
-            .then(crate::languages::python::lexical::MainGuardTracker::default);
+            .then(crate::languages::programming::python::lexical::MainGuardTracker::default);
         walk_in_order_with_ancestors(node, false, &mut |node, ancestors, entering| {
             let node_kind = node.kind();
             #[cfg(feature = "lang-python")]
@@ -215,7 +217,7 @@ impl<'src> SinglePassExtractor<'src> {
         }
         #[cfg(feature = "lang-typescript")]
         if matches!(context.language, "typescript" | "javascript") {
-            crate::languages::typescript::finalize_configured_projections(
+            crate::languages::programming::typescript::finalize_configured_projections(
                 facts,
                 state.flows.as_deref_mut(),
                 context.file,
@@ -301,7 +303,7 @@ impl<'src> SinglePassExtractor<'src> {
         );
         #[cfg(feature = "lang-python")]
         if context.deferred_python {
-            if let Some(event) = crate::languages::python::prepare_deferred_event(
+            if let Some(event) = crate::languages::programming::python::prepare_deferred_event(
                 &ctx,
                 facts,
                 state.symbols,
@@ -324,17 +326,20 @@ impl<'src> SinglePassExtractor<'src> {
                 frontiers: (facts.nodes.len(), facts.edges.len(), facts.references.len()),
             });
         }
-        context.profile.extract_routes_with_typed_projections(
-            &ctx,
-            facts,
-            state.symbols,
-            &crate::languages::RuleExtraction {
-                rules: context.language_context,
-                rule_ir: context.rule_ir,
-                routes: context.route_context,
-            },
-            &mut state.projections,
-        );
+        let extraction = crate::languages::RuleExtraction {
+            rules: context.language_context,
+            rule_ir: context.rule_ir,
+            routes: context.route_context,
+        };
+        state.with_route_sinks(|symbols, projections| {
+            context.profile.extract_routes_with_typed_projections(
+                &ctx,
+                facts,
+                symbols,
+                &extraction,
+                projections,
+            )
+        });
     }
 
     fn exit_traversal_frames<'a>(
@@ -373,10 +378,7 @@ impl<'src> SinglePassExtractor<'src> {
         is_boundary: bool,
     ) {
         let (node, node_kind) = (event.node, event.kind);
-        let prepared_bindings = state
-            .prepared_scope_bindings
-            .remove(&node.id())
-            .filter(|_| state.prepared_root_bindings.is_none());
+        let prepared_bindings = state.claim_scope_bindings(node.id(), true);
         let mut frame = ScopeFrame::new(
             node,
             std::sync::Arc::from(owner),
@@ -399,7 +401,7 @@ impl<'src> SinglePassExtractor<'src> {
         let module = &mut facts.nodes_mut()[module_index];
         #[cfg(feature = "lang-python")]
         if context.language == "python" {
-            let factories = crate::languages::python::collect_logging_factories(
+            let factories = crate::languages::programming::python::collect_logging_factories(
                 node,
                 context.source,
                 context.offset,
@@ -421,12 +423,14 @@ impl<'src> SinglePassExtractor<'src> {
                 .map_or(&empty_shadows, |state| &*state.shadowed_require_scopes);
             module.set_detail(
                 NodeDetailKey::COMMONJS_BINDINGS,
-                json!(crate::languages::typescript::commonjs_bindings(
-                    node,
-                    context.source,
-                    context.offset,
-                    shadowed,
-                )),
+                json!(
+                    crate::languages::programming::typescript::commonjs_bindings(
+                        node,
+                        context.source,
+                        context.offset,
+                        shadowed,
+                    )
+                ),
             );
         }
         if context.language == "python" {
@@ -504,7 +508,7 @@ impl<'src> SinglePassExtractor<'src> {
         }
         #[cfg(feature = "lang-typescript")]
         if context.language == "javascript"
-            && crate::languages::typescript::commonjs_default_callable(node, source)
+            && crate::languages::programming::typescript::commonjs_default_callable(node, source)
         {
             details.insert("commonjs_default_callable".into(), json!(true));
         }
@@ -553,17 +557,10 @@ impl<'src> SinglePassExtractor<'src> {
             .unwrap_or_else(|| format!("anonymous@{}:{}", line, node.start_position().column + 1));
         let prefix = context.profile.node_prefix(kind);
         let node_id = crate::models::NodeId::new(prefix, path, line, &name);
-        let mut id = node_id.to_string();
-        if !state.ids.insert(id.clone()) {
-            id = node_id
-                .with_column(node.start_position().column)
-                .to_string();
-            state.ids.insert(id.clone());
-        }
-        state.symbols.insert(node.id(), id.clone());
+        let id = state.register_declaration(node_id, node.id(), node.start_position().column);
         let shared_id: std::sync::Arc<str> = std::sync::Arc::from(id.as_str());
         let shared_name: std::sync::Arc<str> = std::sync::Arc::from(name.as_str());
-        let prepared_bindings = state.prepared_scope_bindings.remove(&node.id());
+        let prepared_bindings = state.claim_scope_bindings(node.id(), false);
         let is_callable = matches!(kind, "function" | "method" | "constructor");
         let mut frame = ScopeFrame::new(
             node,
@@ -866,7 +863,7 @@ fn route_candidate(enabled: bool, language: &str, node_kind: &str) -> bool {
 
 #[cfg(feature = "lang-python")]
 enum PythonAction<'tree> {
-    Candidate(crate::languages::python::DeferredEvent<'tree>),
+    Candidate(crate::languages::programming::python::DeferredEvent<'tree>),
     Orm {
         node: Syntax<'tree>,
         owner: std::sync::Arc<str>,
@@ -903,7 +900,7 @@ fn finish_python_actions(
                     context.offset,
                     &context.file.state,
                 );
-                crate::languages::python::finish_default_table(
+                crate::languages::programming::python::finish_default_table(
                     &ctx,
                     facts,
                     context.language_context,
@@ -922,18 +919,21 @@ fn finish_python_actions(
                     context.offset,
                     &context.file.state,
                 );
-                crate::languages::python::finish_deferred_event(
-                    &event,
-                    &ctx,
-                    facts,
-                    state.symbols,
-                    &crate::languages::RuleExtraction {
-                        rules: context.language_context,
-                        rule_ir: context.rule_ir,
-                        routes: lexical,
-                    },
-                    &mut state.projections,
-                );
+                let extraction = crate::languages::RuleExtraction {
+                    rules: context.language_context,
+                    rule_ir: context.rule_ir,
+                    routes: lexical,
+                };
+                state.with_route_sinks(|symbols, projections| {
+                    crate::languages::programming::python::finish_deferred_event(
+                        &event,
+                        &ctx,
+                        facts,
+                        symbols,
+                        &extraction,
+                        projections,
+                    )
+                });
                 node_batches.push((event.frontiers.0, facts.nodes.len() - before.0));
                 edge_batches.push((event.frontiers.1, facts.edges.len() - before.1));
                 reference_batches.push((event.frontiers.2, facts.references.len() - before.2));
@@ -1080,15 +1080,11 @@ impl<'a> ScopeFrame<'a> {
         context: &VisitContext<'_>,
         state: &mut VisitState<'_, '_>,
     ) -> ScopeBindings {
-        let collected = state
-            .prepared_scope_bindings
-            .remove(&self.root.id())
-            .or_else(|| self.prepared_bindings.take());
-        let prepared = if self.name.is_none() {
-            state.prepared_root_bindings.take().or(collected)
-        } else {
-            collected
-        };
+        let prepared = state.take_publication_bindings(
+            self.root.id(),
+            self.name.is_none(),
+            self.prepared_bindings.take(),
+        );
         if let Some(bindings) = prepared {
             return bindings;
         }
@@ -1146,7 +1142,7 @@ impl<'a> ScopeFrame<'a> {
         #[cfg(feature = "lang-html")]
         if let Some(framework) = flow.framework.as_mut() {
             for template in framework.template_contexts_mut() {
-                template.target_path = crate::languages::html::local_template_target(
+                template.target_path = crate::languages::markup::html::local_template_target(
                     context.path,
                     &template.target,
                     context.language_context,
@@ -1235,7 +1231,7 @@ mod tree_cursor_walk_tests {
             "import os\nx = call(1, [2, 3])\ndef f(a):\n    if a:\n        return {'x': a}\n";
         let mut parser = tree_sitter::Parser::new();
         parser
-            .set_language(&crate::languages::python::language())
+            .set_language(&crate::languages::programming::python::language())
             .expect("Python grammar");
         let tree = parser.parse(source, None).expect("Python syntax tree");
         let root = tree.root_node();

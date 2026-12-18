@@ -18,70 +18,161 @@ fn main() {
     println!("cargo:rerun-if-changed=vendor/tree-sitter-proto/src/parser.c");
 }
 
-fn generate_profiles() {
-    let directory = std::path::Path::new("src/languages");
-    let manifest = std::fs::read_to_string("Cargo.toml").expect("read Cargo manifest");
-    println!("cargo:rerun-if-changed={}", directory.display());
-    let mut profiles = Vec::new();
-    for entry in std::fs::read_dir(directory).expect("read language profile directory") {
-        let entry = entry.expect("read language profile entry");
-        let entry_path = entry.path();
-        let file_type = entry.file_type().expect("read profile file type");
-        let (name, path) = if file_type.is_file()
-            && entry_path.extension().and_then(|p| p.to_str()) == Some("rs")
-        {
-            let name = entry_path
-                .file_stem()
-                .and_then(|p| p.to_str())
-                .expect("UTF-8 profile filename")
-                .to_owned();
-            if name == "mod" || !manifest_declares_feature(&manifest, &format!("lang-{name}")) {
-                continue;
-            }
-            (name, entry_path)
-        } else if file_type.is_dir() {
-            let name = entry_path
-                .file_name()
-                .and_then(|p| p.to_str())
-                .expect("UTF-8 profile directory name")
-                .to_owned();
-            let module_path = entry_path.join("mod.rs");
-            if !module_path.is_file()
-                || !manifest_declares_feature(&manifest, &format!("lang-{name}"))
-            {
-                continue;
-            }
-            (name, module_path)
-        } else {
-            continue;
-        };
-        if name == "mod" {
-            continue;
-        }
-        assert!(
-            name.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                && name.as_bytes()[0].is_ascii_lowercase(),
-            "invalid language profile filename: {name}"
-        );
-        profiles.push((
-            name,
-            path.canonicalize()
-                .expect("canonical language profile path"),
-        ));
+struct Profile {
+    name: String,
+    path: std::path::PathBuf,
+    family: Option<String>,
+}
+
+enum Entry {
+    Profile(Profile),
+    Family(std::path::PathBuf),
+    Skip,
+}
+
+fn classify_entry(path: &std::path::Path, manifest: &str) -> Entry {
+    let is_dir = path.is_dir();
+    if !is_dir && path.extension().and_then(|p| p.to_str()) != Some("rs") {
+        return Entry::Skip;
     }
-    profiles.sort_by(|a, b| a.0.cmp(&b.0));
+    let name = path
+        .file_stem()
+        .and_then(|p| p.to_str())
+        .expect("UTF-8 profile name");
+    let declared = manifest_declares_feature(manifest, &format!("lang-{name}"));
+    let module = if is_dir {
+        let module = path.join("mod.rs");
+        if !(module.is_file() && declared) {
+            return Entry::Family(path.to_path_buf());
+        }
+        module
+    } else {
+        path.to_path_buf()
+    };
+    if name == "mod" || !declared {
+        return Entry::Skip;
+    }
+    assert!(
+        name.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && name.as_bytes()[0].is_ascii_lowercase(),
+        "invalid language profile filename: {name}"
+    );
+    Entry::Profile(Profile {
+        name: name.to_owned(),
+        path: module
+            .canonicalize()
+            .expect("canonical language profile path"),
+        family: None,
+    })
+}
+
+/// Finds profiles directly under `directory` or one level down in family directories.
+fn discover_profiles(
+    directory: &std::path::Path,
+    family: Option<&str>,
+    manifest: &str,
+    profiles: &mut Vec<Profile>,
+) {
+    println!("cargo:rerun-if-changed={}", directory.display());
+    for entry in std::fs::read_dir(directory).expect("read language profile directory") {
+        let path = entry.expect("read language profile entry").path();
+        match classify_entry(&path, manifest) {
+            Entry::Profile(profile) => profiles.push(Profile {
+                family: family.map(str::to_owned),
+                ..profile
+            }),
+            Entry::Family(path) if family.is_none() => {
+                let name = path.file_name().and_then(|p| p.to_str());
+                discover_profiles(&path, name, manifest, profiles);
+            }
+            Entry::Family(_) | Entry::Skip => {}
+        }
+    }
+}
+
+fn profile_registry_source(profiles: &[Profile], enabled: &[&Profile]) -> String {
+    let mut source = String::new();
+    for (heading, constant, list) in [
+        (
+            "recognized by this build",
+            "AVAILABLE_LANGUAGE_FEATURES",
+            profiles.iter().collect::<Vec<_>>(),
+        ),
+        (
+            "compiled into this build",
+            "ENABLED_LANGUAGE_FEATURES",
+            enabled.to_vec(),
+        ),
+    ] {
+        source.push_str(&format!(
+            "/// Language features {heading}.\npub const {constant}: &[&str] = &[\n"
+        ));
+        for profile in list {
+            source.push_str(&format!("\"lang-{}\",\n", profile.name));
+        }
+        source.push_str("];\n");
+    }
+    let mut families = std::collections::BTreeMap::<Option<&str>, Vec<&Profile>>::new();
+    for profile in enabled {
+        families
+            .entry(profile.family.as_deref())
+            .or_default()
+            .push(profile);
+    }
+    for (family, members) in &families {
+        if let Some(family) = family {
+            source.push_str(&format!(
+                "/// Language profiles grouped in the `{family}` family.\npub mod {family} {{\n"
+            ));
+        }
+        for Profile { name, path, .. } in members {
+            let vis = if name == "rust" || name == "html" {
+                "pub"
+            } else {
+                "pub(crate)"
+            };
+            source.push_str(&format!(
+                "/// {name} language profile and extraction rules.\n#[path = {:?}] {vis} mod {name};\n",
+                path.to_str().expect("UTF-8 profile path")
+            ));
+        }
+        if family.is_some() {
+            source.push_str("}\n");
+        }
+    }
+    source.push_str("static PROFILE_GROUPS: &[&[&dyn LanguageProfile]] = &[\n");
+    for profile in enabled {
+        if let Some(family) = &profile.family {
+            source.push_str(&format!("{family}::"));
+        }
+        source.push_str(&format!("{}::PROFILES,\n", profile.name));
+    }
+    source.push_str("];\n");
+    source
+}
+
+fn generate_profiles() {
+    let manifest = std::fs::read_to_string("Cargo.toml").expect("read Cargo manifest");
+    let mut profiles = Vec::new();
+    discover_profiles(
+        std::path::Path::new("src/languages"),
+        None,
+        &manifest,
+        &mut profiles,
+    );
+    profiles.sort_by(|a, b| a.name.cmp(&b.name));
     for pair in profiles.windows(2) {
         assert_ne!(
-            pair[0].0, pair[1].0,
-            "language profile has both a flat and directory module: {}",
-            pair[0].0
+            pair[0].name, pair[1].name,
+            "language profile is declared more than once: {}",
+            pair[0].name
         );
     }
     let enabled: Vec<_> = profiles
         .iter()
-        .filter(|(name, _)| {
-            let variable = format!("CARGO_FEATURE_LANG_{}", name.to_ascii_uppercase());
+        .filter(|profile| {
+            let variable = format!("CARGO_FEATURE_LANG_{}", profile.name.to_ascii_uppercase());
             println!("cargo:rerun-if-env-changed={variable}");
             std::env::var_os(variable).is_some()
         })
@@ -89,41 +180,16 @@ fn generate_profiles() {
 
     emit_language_profile_digest(&enabled);
 
-    let mut source = String::new();
-    source.push_str("/// Language features recognized by this build.\n");
-    source.push_str("pub const AVAILABLE_LANGUAGE_FEATURES: &[&str] = &[\n");
-    for (name, _) in &profiles {
-        source.push_str(&format!("\"lang-{name}\",\n"));
-    }
-    source.push_str("];\n");
-    source.push_str("/// Language features compiled into this build.\n");
-    source.push_str("pub const ENABLED_LANGUAGE_FEATURES: &[&str] = &[\n");
-    for (name, _) in &enabled {
-        source.push_str(&format!("\"lang-{name}\",\n"));
-    }
-    source.push_str("];\n");
-    for (name, path) in &enabled {
-        let vis = if name == "rust" || name == "html" {
-            "pub"
-        } else {
-            "pub(crate)"
-        };
-        source.push_str(&format!(
-            "/// {name} language profile and extraction rules.\n#[path = {:?}] {vis} mod {name};\n",
-            path.to_str().expect("UTF-8 profile path")
-        ));
-    }
-    source.push_str("static PROFILE_GROUPS: &[&[&dyn LanguageProfile]] = &[\n");
-    for (name, _) in &enabled {
-        source.push_str(&format!("{name}::PROFILES,\n"));
-    }
-    source.push_str("];\n");
     let output =
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
-    std::fs::write(output.join("language_profiles.rs"), source).expect("write language registry");
+    std::fs::write(
+        output.join("language_profiles.rs"),
+        profile_registry_source(&profiles, &enabled),
+    )
+    .expect("write language registry");
 }
 
-fn emit_language_profile_digest(enabled: &[&(String, std::path::PathBuf)]) {
+fn emit_language_profile_digest(enabled: &[&Profile]) {
     use sha2::Digest;
 
     let mut fingerprint_files = vec![
@@ -168,7 +234,7 @@ fn emit_language_profile_digest(enabled: &[&(String, std::path::PathBuf)]) {
     fingerprint_files.dedup();
 
     let mut digest = sha2::Sha256::new();
-    for (name, _) in enabled {
+    for Profile { name, .. } in enabled {
         digest.update(format!("lang-{name}"));
         digest.update([0]);
     }

@@ -1,6 +1,8 @@
 //! Rust module-visibility domains, alias-target restriction sets, and export predicates.
 
-use crate::languages::rust::visibility::{crate_namespace, declared_restricted_scope, within};
+use crate::languages::programming::rust::visibility::{
+    crate_namespace, declared_restricted_scope, within,
+};
 use crate::models::Node;
 use hashbrown::HashMap;
 

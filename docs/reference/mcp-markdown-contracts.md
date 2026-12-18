@@ -359,7 +359,7 @@ relation headings unless the page is an intentional compact omission stub.
 | AST | `crates/acdd-index/src/db/ast_search.rs`, `crates/acdd-index/src/ast/`, `crates/acdd-index/src/languages/` | AST results and language-specific alerts |
 | Relations / Git impact | `crates/acdd-index/src/db/traversal/`, `crates/acdd-index/src/db/symbols/test_discovery.rs` | Explain/impact/tests/query/removal |
 | Test breadcrumbs | `crates/acdd-index/src/db/symbols/test_discovery.rs` hydrates only returned `connection.call_path` IDs; `src/format/traversal.rs` renders them | Linked ordered test -> helper -> target breadcrumb |
-| Diagnostics / docs | `crates/acdd-index/src/db/reader/`, `crates/acdd-index/src/docs.rs`, `crates/acdd-index/src/docs_check.rs` | Analyze/search-doc/get-doc |
+| Diagnostics / docs | `crates/acdd-index/src/db/reader/`, `crates/acdd-index/src/docs/mod.rs`, `crates/acdd-index/src/docs/links.rs` | Analyze/search-doc/get-doc |
 | State & Lifecycle | `crates/acdd-state/src/`, `src/state_bridge/`, `src/format/lifecycle.rs` | `acdd_state`/`acdd_claim`/`acdd_verify`/`acdd_submit`/`acdd_blackboard`, flat CLI, `acdd run` |
 | Blocker alerts | Canonical `blockers` topic, stored blackboard rows and existing claim summaries | Standalone blackboard and embedded `ClaimResp` callouts |
 | Guide & Init | `src/engine/guide.rs`, `src/engine/init.rs` | `acdd_guide` and `acdd guide` / `acdd init` |

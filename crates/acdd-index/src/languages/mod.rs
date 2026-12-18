@@ -1,4 +1,3 @@
-pub(crate) mod build_manifest;
 /// Per-file language context, rule IR, and scope projections.
 pub mod context;
 /// Workspace dependency discovery and classification.
@@ -21,8 +20,6 @@ pub mod sql;
 pub mod support;
 #[cfg(any(feature = "lang-html", feature = "lang-vue"))]
 pub mod template;
-#[cfg(any(feature = "lang-python", feature = "lang-rust", feature = "lang-toml"))]
-pub(crate) mod toml_manifest;
 /// Shared leaf language types, parser pool, and grammar selectors.
 pub mod types;
 
@@ -201,7 +198,9 @@ fn collect_rust_import_candidates(
     out: &mut BTreeSet<String>,
 ) {
     if let Some(root_crate) = registry.root_rust_crate_for_path(owner_path) {
-        if let Some(norm) = rust::visibility::normalize_root_crate_import(root_crate, module) {
+        if let Some(norm) =
+            programming::rust::visibility::normalize_root_crate_import(root_crate, module)
+        {
             push_namespace_candidates(profile, &norm.namespace, out);
         }
     }

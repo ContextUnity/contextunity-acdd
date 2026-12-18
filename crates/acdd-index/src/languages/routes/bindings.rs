@@ -28,7 +28,8 @@ pub(crate) struct LexicalBindings {
     pub(super) python_module: bool,
     pub(super) scopes: HashMap<usize, HashSet<String>>,
     #[cfg(feature = "lang-python")]
-    pub(super) python_writes: HashMap<usize, crate::languages::python::lexical::BindingWrites>,
+    pub(super) python_writes:
+        HashMap<usize, crate::languages::programming::python::lexical::BindingWrites>,
     #[cfg(feature = "lang-python")]
     pub(super) python_class_lines: HashMap<usize, usize>,
 }
@@ -43,7 +44,7 @@ impl LexicalBindings {
     fn record_python_scope(
         &mut self,
         scope: Syntax<'_>,
-        writes: crate::languages::python::lexical::BindingWrites,
+        writes: crate::languages::programming::python::lexical::BindingWrites,
     ) {
         if scope.kind() == "class_definition" {
             self.python_class_lines
@@ -56,7 +57,7 @@ impl LexicalBindings {
         if self.scopes.is_empty() {
             return None;
         }
-        crate::languages::python::lexical::lexical_binding_owner_with(node, |scope| {
+        crate::languages::programming::python::lexical::lexical_binding_owner_with(node, |scope| {
             self.scopes
                 .get(&scope.id())
                 .is_some_and(|names| names.contains(name))
@@ -563,7 +564,7 @@ pub(crate) struct RouteContextBuilder<'source, 'tree> {
     #[cfg(feature = "lang-python")]
     python_collectors: Vec<(
         Syntax<'tree>,
-        crate::languages::python::lexical::BindingWriteCollector<'source, 'tree>,
+        crate::languages::programming::python::lexical::BindingWriteCollector<'source, 'tree>,
     )>,
 }
 
@@ -741,10 +742,11 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
                 }
             }
             if python_scope {
-                let mut collector = crate::languages::python::lexical::BindingWriteCollector::new(
-                    node,
-                    self.source,
-                );
+                let mut collector =
+                    crate::languages::programming::python::lexical::BindingWriteCollector::new(
+                        node,
+                        self.source,
+                    );
                 collector.enter(node, kind);
                 self.python_collectors.push((node, collector));
             }
@@ -814,7 +816,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
                 if self.python_root {
                     let writes = self.context.lexical.python_writes.get(&scope_node.id());
                     names.extend(
-                        crate::languages::python::lexical::type_parameter_names(
+                        crate::languages::programming::python::lexical::type_parameter_names(
                             scope_node,
                             self.source,
                         )

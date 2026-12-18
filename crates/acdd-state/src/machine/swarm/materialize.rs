@@ -33,6 +33,42 @@ pub(crate) struct SwarmMaterialization {
     pub from_spec_tasks: bool,
 }
 
+impl SwarmMaterialization {
+    /// Appends a shard root node together with its input payload and returns the node index.
+    fn push_shard_root(&mut self, root: GateNodeRecord, input: &Value) -> usize {
+        self.shard_inputs
+            .push((root.node_id.clone(), input.clone()));
+        self.added_nodes.push(root);
+        self.added_nodes.len() - 1
+    }
+
+    /// Records a shard's spec subtasks and its `depends_on` edges once its subtree is emitted.
+    fn record_shard_tail(
+        &mut self,
+        subtasks: Vec<SubtaskRecord>,
+        dependencies: Vec<TaskDependencyRecord>,
+    ) {
+        self.added_subtasks.extend(subtasks);
+        self.added_dependencies.extend(dependencies);
+    }
+
+    /// Opens an emit state that appends the shard's subtree directly into this materialization.
+    fn subtree_state<'a>(
+        &'a mut self,
+        seq_counter: &'a mut u32,
+        existing_task_refs: &'a mut BTreeSet<String>,
+    ) -> SubtreeEmitState<'a> {
+        SubtreeEmitState {
+            nodes: &mut self.added_nodes,
+            dependencies: &mut self.added_dependencies,
+            subtasks: &mut self.added_subtasks,
+            shard_inputs: &mut self.shard_inputs,
+            seq_counter,
+            existing_task_refs,
+        }
+    }
+}
+
 fn shard_tags(
     spec_task: Option<&MachineTaskSpec>,
     item_tags: &[String],
@@ -260,10 +296,6 @@ fn emit_swarm_shard(
         .filter_map(|(key, value)| Some((key.to_owned(), value?.clone())))
         .collect::<Map<String, Value>>(),
     );
-    acc.out
-        .shard_inputs
-        .push((task_node_id.clone(), shard_input_val.clone()));
-
     let (inherit_branch, inherit_worktree, inherit_baseline) =
         if sctx.env.profile.git.isolation == crate::types::IsolationMode::Worktree {
             (None, None, None)
@@ -288,32 +320,29 @@ fn emit_swarm_shard(
         shard_item: Some(&shard.item),
         shard_input: Some(&shard_input_val),
     };
-    let shard_root_idx = acc.out.added_nodes.len();
-    acc.out.added_nodes.push(make_node_record(
-        &owner,
-        NodeSpec {
-            node_id: task_node_id.clone(),
-            parent_id: Some(sctx.container.node_id.clone()),
-            kind: NodeKind::Container,
-            gate_id: "__task__".to_owned(),
-            seq_order: task_seq,
-            status: if shard_ready {
-                NodeStatus::Ready
-            } else {
-                NodeStatus::Pending
+    let shard_root_idx = acc.out.push_shard_root(
+        make_node_record(
+            &owner,
+            NodeSpec {
+                node_id: task_node_id.clone(),
+                parent_id: Some(sctx.container.node_id.clone()),
+                kind: NodeKind::Container,
+                gate_id: "__task__".to_owned(),
+                seq_order: task_seq,
+                status: if shard_ready {
+                    NodeStatus::Ready
+                } else {
+                    NodeStatus::Pending
+                },
+                max_attempts: 3,
+                scope: task_scope.clone(),
             },
-            max_attempts: 3,
-            scope: task_scope.clone(),
-        },
-    ));
-    let mut emit_state = SubtreeEmitState {
-        nodes: &mut acc.out.added_nodes,
-        dependencies: &mut acc.out.added_dependencies,
-        subtasks: &mut acc.out.added_subtasks,
-        shard_inputs: &mut acc.out.shard_inputs,
-        seq_counter: acc.seq_counter,
-        existing_task_refs: acc.existing_task_refs,
-    };
+        ),
+        &shard_input_val,
+    );
+    let mut emit_state = acc
+        .out
+        .subtree_state(acc.seq_counter, acc.existing_task_refs);
     let mut activated_child = false;
     for g in sctx.child_gates {
         let mode = EntryMode::Pending.child(shard_ready && !activated_child);
@@ -338,10 +367,11 @@ fn emit_swarm_shard(
         acc.completed_empty_shards.insert(shard.id.clone());
     }
 
-    if let Some(task) = spec_task {
-        let updated_at = sctx.env.ctx.created_at.unwrap_or("").to_owned();
-        for (sub_idx, sub) in (0u32..).zip(&task.subtasks) {
-            acc.out.added_subtasks.push(SubtaskRecord {
+    let subtasks = spec_task.map_or_else(Vec::new, |task| {
+        let updated_at = sctx.env.ctx.created_at.unwrap_or("");
+        (0u32..)
+            .zip(&task.subtasks)
+            .map(|(sub_idx, sub)| SubtaskRecord {
                 run_id: sctx.run_id.clone(),
                 node_id: task_node_id.clone(),
                 subtask_ref: sub.subtask_ref.clone(),
@@ -349,11 +379,11 @@ fn emit_swarm_shard(
                 title: sub.title.clone(),
                 status: sub.status,
                 evidence: sub.evidence.clone(),
-                updated_at: updated_at.clone(),
-            });
-        }
-    }
-    acc.out.added_dependencies.extend(dependencies);
+                updated_at: updated_at.to_owned(),
+            })
+            .collect()
+    });
+    acc.out.record_shard_tail(subtasks, dependencies);
     Ok(())
 }
 

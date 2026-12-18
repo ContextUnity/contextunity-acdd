@@ -7,7 +7,7 @@ use crate::semantic::SourcePosition;
 fn typed_dom_receiver(name: &str) -> Option<&'static str> {
     #[cfg(feature = "lang-typescript")]
     {
-        crate::languages::typescript::typed_dom_receiver(name)
+        crate::languages::programming::typescript::typed_dom_receiver(name)
     }
     #[cfg(not(feature = "lang-typescript"))]
     {

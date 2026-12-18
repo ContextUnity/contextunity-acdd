@@ -61,6 +61,15 @@ pub(crate) struct PostSubmitSwarmAdditions {
     pub supervisor_interventions: Vec<(String, u32)>,
 }
 
+impl PostSubmitSwarmAdditions {
+    /// Moves the nodes, edges, and shard inputs out of `mat`, leaving its subtasks in place.
+    fn absorb(&mut self, mat: &mut crate::machine::swarm::SwarmMaterialization) {
+        self.added_nodes.append(&mut mat.added_nodes);
+        self.added_dependencies.append(&mut mat.added_dependencies);
+        self.shard_inputs.append(&mut mat.shard_inputs);
+    }
+}
+
 fn all_children_terminal(
     snapshot: &RunGraphSnapshot,
     patches: &[NodeStatusPatch],
@@ -709,7 +718,7 @@ fn activate_ready_swarm(
         .copied()
         .unwrap_or(node.seq_order);
     let mut local_seq = container_seq + 1;
-    let mat = materialize_swarm_container(
+    let mut mat = materialize_swarm_container(
         ctx.env,
         &snapshot.run.run_id,
         existing_task_refs,
@@ -733,9 +742,7 @@ fn activate_ready_swarm(
         for added in &mat.added_nodes {
             ctx.live_seqs.insert(added.node_id.clone(), added.seq_order);
         }
-        additions.added_nodes.extend(mat.added_nodes);
-        additions.added_dependencies.extend(mat.added_dependencies);
-        additions.shard_inputs.extend(mat.shard_inputs);
+        additions.absorb(&mut mat);
         ctx.plan.extend_subtasks(mat.added_subtasks);
     }
     if mat.empty_container {

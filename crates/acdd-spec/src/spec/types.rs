@@ -273,6 +273,17 @@ pub(super) struct TaskCoreYaml {
     pub receipt: Option<Receipt>,
 }
 
+impl TaskCoreYaml {
+    /// Moves out the declared tags, falling back to the default tag set when none were declared.
+    pub(super) fn take_tags_or_default(&mut self) -> Vec<String> {
+        if self.tags.is_empty() {
+            default_task_tags()
+        } else {
+            std::mem::take(&mut self.tags)
+        }
+    }
+}
+
 pub(super) fn default_task_tags() -> Vec<String> {
     vec!["default".to_owned()]
 }

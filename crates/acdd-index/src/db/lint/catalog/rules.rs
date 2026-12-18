@@ -163,6 +163,17 @@ pub(in crate::db::lint) fn push_arch_violation(
 }
 
 impl RuleLoadResult {
+    fn reject_doc_rule(
+        &mut self,
+        rule_id: BuiltinRuleId,
+        source: RuleSource,
+        message: String,
+        invariant: Option<String>,
+    ) {
+        self.violations
+            .push(doc_rule_violation(rule_id, source, message, invariant));
+    }
+
     /// Record a repository rule as seen and keep it active, or list it as disabled when `enabled: false`.
     fn push_repository(&mut self, loaded: LoadedRule, seen_ids: &mut SeenRuleIds) {
         seen_ids.insert(loaded.spec.id.clone(), loaded.source.clone());
@@ -207,26 +218,26 @@ fn load_validated_doc_rules(
         let spec = match serde_json::from_value::<ArchRuleSpec>(rule_val) {
             Ok(spec) => spec,
             Err(err) => {
-                out.violations.push(doc_rule_violation(
+                out.reject_doc_rule(
                     BuiltinRuleId::DocsInvalidArchRule,
                     source,
                     format!("invalid persisted acdd-rule: {err}"),
                     None,
-                ));
+                );
                 continue;
             }
         };
         if let Err(err) = spec.validate(Some(known_zones)) {
-            out.violations.push(doc_rule_violation(
+            out.reject_doc_rule(
                 BuiltinRuleId::DocsInvalidArchRule,
                 source,
                 format!("invalid acdd-rule '{}': {err}", spec.id),
                 spec.invariant().map(str::to_owned),
-            ));
+            );
             continue;
         }
         if let Some(first_source) = seen_ids.get(&spec.id) {
-            out.violations.push(doc_rule_violation(
+            out.reject_doc_rule(
                 BuiltinRuleId::DocsDuplicateRuleId,
                 source,
                 format!(
@@ -238,7 +249,7 @@ fn load_validated_doc_rules(
                     )
                 ),
                 spec.invariant().map(str::to_owned),
-            ));
+            );
             continue;
         }
         out.push_repository(

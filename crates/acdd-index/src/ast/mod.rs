@@ -231,7 +231,7 @@ pub fn extract_typed_with_registry(
             profile.finish(&mut typed.facts);
         }
         #[cfg(feature = "lang-html")]
-        "html" => languages::html::extract_typed_with_context(
+        "html" => languages::markup::html::extract_typed_with_context(
             path,
             source,
             &module,
@@ -241,7 +241,7 @@ pub fn extract_typed_with_registry(
             extract_tree_with_language_context,
         )?,
         #[cfg(feature = "lang-vue")]
-        "vue" => languages::vue::extract_typed(
+        "vue" => languages::markup::vue::extract_typed(
             path,
             source,
             &module,
@@ -303,7 +303,7 @@ mod tests {
     #[cfg(feature = "lang-rust")]
     #[test]
     fn test_ast_parameterless_declaration() {
-        let capabilities = crate::languages::rust::RUST.ast_search_capabilities();
+        let capabilities = crate::languages::programming::rust::RUST.ast_search_capabilities();
         assert!(capabilities.declaration_kinds.contains(&"function_item"));
         let matches = super::search::PreparedAstMatcher::new("rust", "fn target")
             .unwrap()

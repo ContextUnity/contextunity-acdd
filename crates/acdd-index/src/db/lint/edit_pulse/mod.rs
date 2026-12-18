@@ -110,46 +110,48 @@ fn push_duplicate_advisories(
     }
 }
 
-fn admit_live_files(
-    request: &EditPulseRequest<'_>,
-    canonical_root: &Path,
-    roles: &FileRoleClassifier,
-    report: &mut EditPulseReport,
-) -> (Vec<(String, String)>, HashSet<String>) {
-    let mut seen_paths = HashSet::new();
-    let mut suppressed_paths = HashSet::new();
-    let mut admitted_files: Vec<(String, String)> = Vec::new();
-    for raw in request.paths {
-        let Some(rel) = normalize_rel_path(raw) else {
-            report.skipped_paths.push(raw.clone());
-            continue;
-        };
-        if !seen_paths.insert(rel.clone()) {
-            continue;
-        }
-        if !request.policy.is_candidate_included(&rel)
-            || roles.classify(&rel).is_archive()
-            || crate::scanner::is_rel_path_ignored(canonical_root, &rel, request.adapter)
-        {
-            report.skipped_paths.push(rel);
-            continue;
-        }
-        match acdd_core::fs::read_confined_regular_utf8(canonical_root, Path::new(&rel)) {
-            Ok(source) => {
-                report.checked_paths.push(rel.clone());
-                admitted_files.push((rel, source));
+impl EditPulseReport {
+    fn admit_live_files(
+        &mut self,
+        request: &EditPulseRequest<'_>,
+        canonical_root: &Path,
+        roles: &FileRoleClassifier,
+    ) -> (Vec<(String, String)>, HashSet<String>) {
+        let mut seen_paths = HashSet::new();
+        let mut suppressed_paths = HashSet::new();
+        let mut admitted_files: Vec<(String, String)> = Vec::new();
+        for raw in request.paths {
+            let Some(rel) = normalize_rel_path(raw) else {
+                self.skipped_paths.push(raw.clone());
+                continue;
+            };
+            if !seen_paths.insert(rel.clone()) {
+                continue;
             }
-            Err(err) => {
-                if err.kind() == std::io::ErrorKind::NotFound
-                    && acdd_core::fs::checked_child(canonical_root, Path::new(&rel)).is_ok()
-                {
-                    suppressed_paths.insert(rel.clone());
+            if !request.policy.is_candidate_included(&rel)
+                || roles.classify(&rel).is_archive()
+                || crate::scanner::is_rel_path_ignored(canonical_root, &rel, request.adapter)
+            {
+                self.skipped_paths.push(rel);
+                continue;
+            }
+            match acdd_core::fs::read_confined_regular_utf8(canonical_root, Path::new(&rel)) {
+                Ok(source) => {
+                    self.checked_paths.push(rel.clone());
+                    admitted_files.push((rel, source));
                 }
-                report.skipped_paths.push(rel);
+                Err(err) => {
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        && acdd_core::fs::checked_child(canonical_root, Path::new(&rel)).is_ok()
+                    {
+                        suppressed_paths.insert(rel.clone());
+                    }
+                    self.skipped_paths.push(rel);
+                }
             }
         }
+        (admitted_files, suppressed_paths)
     }
-    (admitted_files, suppressed_paths)
 }
 
 type ExtractedLiveFiles = (Vec<LiveCodeFile>, Vec<Option<TypedFacts>>, Vec<LiveDocFile>);
@@ -241,7 +243,7 @@ pub(crate) fn evaluate(
             crate::pipeline::effective_file_role_classifier(&canonical_root, adapter)
         });
     let (admitted_files, suppressed_paths) =
-        admit_live_files(request, &canonical_root, &roles, &mut report);
+        report.admit_live_files(request, &canonical_root, &roles);
     if admitted_files.is_empty() {
         return Ok(report);
     }

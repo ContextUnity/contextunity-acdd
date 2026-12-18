@@ -19,20 +19,27 @@ crates/acdd-index/src/
 │   │   ├── c_family.rs
 │   │   └── value_flow_core.rs # ScopeFrameFlags, ScopeState, ValueFlowCollectorCore, GenericScopeAnalysis
 │   ├── template.rs         # Shared byte-preserving template masker
-│   ├── html/               # HTML extraction and configured request attributes
-│   │   ├── mod.rs
-│   │   ├── javascript.rs   # Embedded JavaScript islands
-│   │   └── request_attributes.rs # Manifest-driven HTML request operation
-│   ├── vue/                # Vue grammar and template extraction
-│   │   ├── mod.rs
-│   │   ├── setup_facts.rs
-│   │   └── template.rs
-│   ├── python/             # Python profile extraction
-│   │   ├── mod.rs
-│   │   ├── dependencies.rs # Python package dependency extraction
-│   │   ├── logging_factories.rs # Finite logging.getLogger factory eligibility
-│   │   └── value_flow/     # Python value-flow, annotations, and TYPE_CHECKING analysis
-│   ├── manifests/          # Typed framework rule data, ActivationCondition & manifests/{rust,python,typescript,web}/
+│   ├── markup/             # Markup and data profiles discovered by build.rs (family directory, no mod.rs)
+│   │   ├── html/           # HTML extraction and configured request attributes
+│   │   │   ├── mod.rs
+│   │   │   ├── javascript.rs   # Embedded JavaScript islands
+│   │   │   └── request_attributes.rs # Manifest-driven HTML request operation
+│   │   ├── vue/            # Vue grammar and template extraction
+│   │   │   ├── mod.rs
+│   │   │   ├── setup_facts.rs
+│   │   │   └── template.rs
+│   │   └── css.rs, json.rs, proto.rs, toml.rs, yaml.rs # Style, data, and schema profiles
+│   ├── programming/        # Programming-language profiles discovered by build.rs (family directory, no mod.rs)
+│   │   ├── python/         # Python profile extraction
+│   │   │   ├── mod.rs
+│   │   │   ├── dependencies.rs # Python package dependency extraction
+│   │   │   ├── logging_factories.rs # Finite logging.getLogger factory eligibility
+│   │   │   └── value_flow/     # Python value-flow, annotations, and TYPE_CHECKING analysis
+│   │   ├── rust/           # Rust profile extraction, registrations.rs, cli_registration.rs, value_flow/, macros/
+│   │   ├── typescript/     # TypeScript/JavaScript profile extraction
+│   │   ├── bash.rs         # Default shell profile on SyntaxGrammarSpec
+│   │   └── go.rs, java.rs, kotlin.rs, csharp.rs, php.rs, ruby.rs, c.rs, cpp.rs # Tier-2 declarative profiles
+│   ├── manifests/          # Typed framework rule data, ActivationCondition & manifests/{rust,python,typescript,web}/; build_manifest.rs and toml_manifest.rs dependency traversal
 │   ├── dependency_registry/ # Modular ManifestParser plugins, Ecosystem, & framework rules
 │   │   ├── mod.rs
 │   │   ├── parser.rs       # ManifestParser trait, MANIFEST_PARSERS, ModulePrefix
@@ -40,12 +47,7 @@ crates/acdd-index/src/
 │   │   ├── collect.rs      # Manifest collection and framework manifest loading
 │   │   ├── framework_packs.rs # Scoped type-flow policy preparation and component pack helpers
 │   │   └── parsers/        # Per-ecosystem parsers (cargo, npm, python, go, jvm, php, csharp, ruby, c_cpp)
-│   ├── registries/         # JavaScript package and TypeScript path registries
-│   ├── rust/               # Rust profile extraction, registrations.rs, cli_registration.rs, value_flow/, macros/
-│   ├── typescript/         # TypeScript/JavaScript profile extraction
-│   ├── bash.rs, css.rs, json.rs # Default shell/style/JSON profiles on SyntaxGrammarSpec
-│   ├── go.rs, java.rs, kotlin.rs, csharp.rs, php.rs, ruby.rs, c.rs, cpp.rs # Tier-2 declarative profiles
-│   └── toml_manifest.rs    # TOML traversal for package dependency metadata
+│   └── registries/         # JavaScript package and TypeScript path registries
 └── linker/                 # Shared graph construction and dispatch (`mod.rs`)
     ├── traits.rs
     ├── framework_relations.rs
@@ -335,17 +337,9 @@ id: ARCH-LANGUAGE-PROFILE-MUST-IMPLEMENT
 severity: error
 kind: must_implement
 from:
-  paths: ["crates/acdd-index/src/languages/*.rs"]
-  exclude_paths:
-    - "crates/acdd-index/src/languages/mod.rs"
-    - "crates/acdd-index/src/languages/build_manifest.rs"
-    - "crates/acdd-index/src/languages/context.rs"
-    - "crates/acdd-index/src/languages/import_context.rs"
-    - "crates/acdd-index/src/languages/profile.rs"
-    - "crates/acdd-index/src/languages/semantic.rs"
-    - "crates/acdd-index/src/languages/template.rs"
-    - "crates/acdd-index/src/languages/toml_manifest.rs"
-    - "crates/acdd-index/src/languages/types.rs"
+  paths:
+    - "crates/acdd-index/src/languages/programming/*.rs"
+    - "crates/acdd-index/src/languages/markup/*.rs"
 to:
   paths: ["crates/acdd-index/src/languages/profile.rs"]
   symbols: ["LanguageProfile"]

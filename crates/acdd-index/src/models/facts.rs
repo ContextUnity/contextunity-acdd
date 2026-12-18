@@ -202,6 +202,18 @@ impl Facts {
         &mut self.references
     }
 
+    /// Rewrites reference sources and edge endpoints through an old-to-new node id map.
+    pub fn remap_node_ids(&mut self, ids: &std::collections::HashMap<String, String>) {
+        for reference in &mut self.references {
+            if let Some(id) = ids.get(&reference.source) {
+                reference.source.clone_from(id);
+            }
+        }
+        for edge in &mut self.edges {
+            edge.remap_endpoints(ids);
+        }
+    }
+
     pub fn retain_edges(&mut self, keep: impl FnMut(&Edge) -> bool) {
         self.edges.retain(keep);
     }

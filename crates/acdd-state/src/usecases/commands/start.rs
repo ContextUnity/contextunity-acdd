@@ -233,7 +233,7 @@ fn start_holding_repo_lock(
         spec_source,
         source_override,
     };
-    let mut prepared = prepare_start_spec(&start_ctx, &requested_specs, &mut req)?;
+    let mut prepared = prepare_start_spec(&start_ctx, &requested_specs, &req)?;
 
     crate::validate::validate_spec_for_run(
         &checkout,
@@ -471,7 +471,7 @@ struct PreparedStartSpec {
 fn prepare_start_spec(
     ctx: &StartCtx<'_>,
     requested_specs: &[String],
-    req: &mut StartReq,
+    req: &StartReq,
 ) -> Result<PreparedStartSpec, AcddError> {
     if !requested_specs.is_empty() {
         let collections = acdd_spec::effective_spec_collections(&ctx.checkout.spec_collections);
@@ -518,7 +518,7 @@ fn prepare_start_spec(
         let run_id = generate_run_id(&doc.id)?;
         let run_name = req
             .run_name
-            .take()
+            .clone()
             .map_or_else(|| derive_run_name(&doc.id, run_id.as_str()), Ok)?;
         return Ok(PreparedStartSpec {
             run_id,
@@ -534,7 +534,7 @@ fn prepare_start_spec(
         });
     }
 
-    let requested_scope = std::mem::take(&mut req.scope);
+    let requested_scope = req.scope.to_vec();
     let goal_text = req.goal.as_deref().unwrap_or("");
     let mut resolved = resolve_optional_workflow_ref_with_dirs(
         req.workflow.as_deref(),
@@ -546,7 +546,7 @@ fn prepare_start_spec(
     let run_id = generate_run_id("goal")?;
     let run_name = req
         .run_name
-        .take()
+        .clone()
         .map_or_else(|| RunName::new(run_id.as_str()), Ok)?;
     let has_tasks_block = resolved
         .gates

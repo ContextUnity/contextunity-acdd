@@ -216,7 +216,7 @@ pub fn parse_file(
             source,
             module,
             facts,
-            crate::languages::html::extract_typed_with_context,
+            crate::languages::markup::html::extract_typed_with_context,
         ),
         #[cfg(feature = "lang-vue")]
         "vue" if source.contains("<script") || source.contains("<template") => parse_embedded_file(
@@ -224,7 +224,7 @@ pub fn parse_file(
             source,
             module,
             facts,
-            crate::languages::vue::extract_typed,
+            crate::languages::markup::vue::extract_typed,
         ),
         _ if !profile.has_grammar() => profile.extract_file(path, source, module, facts),
         _ => {

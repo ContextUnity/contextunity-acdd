@@ -8,14 +8,31 @@ use std::{collections::HashSet, marker::PhantomData, sync::Arc};
 
 enum LanguageAnalysis<'source, 'tree> {
     #[cfg(feature = "lang-python")]
-    Python(Box<crate::languages::python::value_flow::PythonValueFlowCollector<'source, 'tree>>),
+    Python(
+        Box<
+            crate::languages::programming::python::value_flow::PythonValueFlowCollector<
+                'source,
+                'tree,
+            >,
+        >,
+    ),
     #[cfg(feature = "lang-rust")]
     Rust(
-        Box<crate::languages::rust::value_flow::collector::RustValueFlowCollector<'source, 'tree>>,
+        Box<
+            crate::languages::programming::rust::value_flow::collector::RustValueFlowCollector<
+                'source,
+                'tree,
+            >,
+        >,
     ),
     #[cfg(feature = "lang-typescript")]
     TypeScript(
-        Box<crate::languages::typescript::value_flow::TypeScriptValueFlowCollector<'source, 'tree>>,
+        Box<
+            crate::languages::programming::typescript::value_flow::TypeScriptValueFlowCollector<
+                'source,
+                'tree,
+            >,
+        >,
     ),
     Generic(Box<GenericScopeAnalysis<'source, 'tree>>),
     #[cfg(test)]
@@ -55,7 +72,7 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
     pub(crate) fn python(root: Syntax<'tree>, source: &'source str) -> Self {
         Self {
             state: Some(LanguageAnalysis::Python(Box::new(
-                crate::languages::python::value_flow::PythonValueFlowCollector::new(
+                crate::languages::programming::python::value_flow::PythonValueFlowCollector::new(
                     root,
                     source,
                     root.kind() == "module",
@@ -69,7 +86,7 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
     pub(crate) fn rust(root: Syntax<'tree>, source: &'source str) -> Self {
         Self {
             state: Some(LanguageAnalysis::Rust(Box::new(
-                crate::languages::rust::value_flow::collector::RustValueFlowCollector::new(
+                crate::languages::programming::rust::value_flow::collector::RustValueFlowCollector::new(
                     root, source,
                 ),
             ))),
@@ -81,7 +98,7 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
     pub(crate) fn typescript(root: Syntax<'tree>, source: &'source str) -> Self {
         Self {
             state: Some(LanguageAnalysis::TypeScript(Box::new(
-                crate::languages::typescript::value_flow::TypeScriptValueFlowCollector::new(
+                crate::languages::programming::typescript::value_flow::TypeScriptValueFlowCollector::new(
                     root, source,
                 ),
             ))),

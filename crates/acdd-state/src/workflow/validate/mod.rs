@@ -2,18 +2,18 @@
 
 mod commands;
 mod gates;
+mod glob_warnings;
 mod options;
-mod refs;
 
 pub use super::shell_template::{check_guidance_budget, resolve_and_budget_guidance};
 pub use commands::resolve_command_for_scope;
+pub use glob_warnings::collect_workflow_glob_warnings;
 pub use options::{ResolvedCommandInvocation, WorkflowValidationOptions};
-pub use refs::collect_workflow_glob_warnings;
 
 use super::schema::ResolvedWorkflow;
 use commands::validate_commands;
 use gates::{collect_all_task_gate_ids, validate_gate_container, GateScopeKind};
-use refs::{is_subsystem_effectively_enabled, validate_tool_name};
+use options::{is_subsystem_effectively_enabled, validate_tool_name};
 
 use crate::types::SaveAction;
 use acdd_core::config::ensure_not_blank;

@@ -8,6 +8,7 @@ pub use framework::{
     RouteDecoratorRule, RuleCoverageCode, RuleCoverageDiagnostic, RuleDomain, RuleIdentity,
 };
 
+pub(crate) mod build_manifest;
 /// Manifest node projection rules mapping syntax captures onto graph edges.
 pub mod projections;
 /// Manifest semantic rule engine.
@@ -15,6 +16,8 @@ pub mod semantic;
 /// Manifest syntax operations and AST rules.
 pub mod syntax;
 mod syntax_validation;
+#[cfg(any(feature = "lang-python", feature = "lang-rust", feature = "lang-toml"))]
+pub(crate) mod toml_manifest;
 pub use semantic::{ActivationCondition, ActivationMatch};
 pub(crate) use semantic::{SemanticCallee, SemanticOperation, SemanticRule, SemanticTarget};
 

@@ -55,6 +55,14 @@ impl SubtreeEmitState<'_> {
         self.nodes.len() - 1
     }
 
+    /// Appends the nodes, edges, subtasks, and shard inputs of a swarm materialization.
+    pub(crate) fn extend_swarm(&mut self, mat: crate::machine::swarm::SwarmMaterialization) {
+        self.nodes.extend(mat.added_nodes);
+        self.dependencies.extend(mat.added_dependencies);
+        self.subtasks.extend(mat.added_subtasks);
+        self.shard_inputs.extend(mat.shard_inputs);
+    }
+
     /// Appends a nested swarm materialization, completing the container at `container_idx` when it is empty.
     /// Returns whether open shards were added.
     pub(crate) fn absorb_swarm(
@@ -62,14 +70,12 @@ impl SubtreeEmitState<'_> {
         container_idx: usize,
         mat: crate::machine::swarm::SwarmMaterialization,
     ) -> bool {
-        self.nodes.extend(mat.added_nodes);
-        self.dependencies.extend(mat.added_dependencies);
-        self.subtasks.extend(mat.added_subtasks);
-        self.shard_inputs.extend(mat.shard_inputs);
-        if mat.empty_container {
+        let empty = mat.empty_container;
+        self.extend_swarm(mat);
+        if empty {
             self.nodes[container_idx].complete();
         }
-        !mat.empty_container
+        !empty
     }
 }
 

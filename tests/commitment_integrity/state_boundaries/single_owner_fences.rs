@@ -123,7 +123,7 @@ fn inv_single_owner_architectural_fences() {
         violations.join("\n")
     );
     for delegator in [
-        "crates/acdd-state/src/workflow/validate/refs.rs",
+        "crates/acdd-state/src/workflow/validate/mod.rs",
         "crates/acdd-state/src/machine/schedule.rs",
         "crates/acdd-state/src/validate.rs",
     ] {

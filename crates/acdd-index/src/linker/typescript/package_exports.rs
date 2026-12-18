@@ -7,8 +7,8 @@ pub(super) fn javascript(file: &Facts) -> bool {
 }
 use crate::interner::LinkerInterner;
 use crate::languages::{
+    programming::typescript::commonjs::normalize_ts_import,
     types::{self as languages, LanguageFamily},
-    typescript::commonjs::normalize_ts_import,
 };
 use crate::linker::traits::{
     insert_package_export, package_export, ModulesByNamespace, PackageExports,

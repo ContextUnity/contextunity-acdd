@@ -2,7 +2,7 @@
 
 use crate::interner::LinkerInterner;
 use crate::languages::dependency_registry::DependencyRegistry;
-pub(in crate::linker) use crate::languages::rust::visibility::{
+pub(in crate::linker) use crate::languages::programming::rust::visibility::{
     crate_namespace, module_namespace, restricted_exports, within,
 };
 use crate::languages::types::{self, ImportPath, LanguageFamily};

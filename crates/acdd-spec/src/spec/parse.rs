@@ -1,8 +1,8 @@
 //! Spec Markdown/YAML parsing: frontmatter, item-block location, projected fields, and schema validation.
 
 use super::types::{
-    default_contract_revision, default_task_tags, RepoEntry, SpecCoreFrontmatter, SpecDocument,
-    SpecItem, SpecStatus, Subtask, TaskCoreYaml, TaskSpec, CORE_ITEM_FIELDS, CORE_SPEC_FIELDS,
+    default_contract_revision, RepoEntry, SpecCoreFrontmatter, SpecDocument, SpecItem, SpecStatus,
+    Subtask, TaskCoreYaml, TaskSpec, CORE_ITEM_FIELDS, CORE_SPEC_FIELDS,
 };
 use crate::deltas::{is_safe_path_segment_id, validate_spec_deltas};
 use crate::frontmatter::split_frontmatter_required;
@@ -442,11 +442,7 @@ fn project_parsed_items(
             &format!("{} '{}'", parsed.item_token, parsed.heading_ref),
         )?;
 
-        let tags = if parsed.core.tags.is_empty() {
-            default_task_tags()
-        } else {
-            std::mem::take(&mut parsed.core.tags)
-        };
+        let tags = parsed.core.take_tags_or_default();
 
         if col_key == "tasks" {
             tasks.push(build_task_spec_from_parsed(parsed, tags)?);

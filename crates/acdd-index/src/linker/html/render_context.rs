@@ -38,9 +38,11 @@ impl<'a> RenderContextRegistry<'a> {
             }
             let context = dependencies.language_context_for_path(path);
             for reference in include_refs {
-                if let Some(target) =
-                    languages::html::local_template_target(path, &reference.expression, &context)
-                {
+                if let Some(target) = languages::markup::html::local_template_target(
+                    path,
+                    &reference.expression,
+                    &context,
+                ) {
                     if let Some((&target_path, _)) = modules.get_key_value(target.as_str()) {
                         includes.entry(path).or_default().push(target_path);
                     }

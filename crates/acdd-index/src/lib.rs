@@ -12,7 +12,6 @@ pub mod ast;
 pub mod commitments;
 pub mod db;
 pub mod docs;
-pub mod docs_check;
 pub mod interner;
 pub mod languages;
 pub mod linker;

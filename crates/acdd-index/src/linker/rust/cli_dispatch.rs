@@ -4,7 +4,7 @@ use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::manifests::syntax::SyntaxOperation;
 use crate::languages::profile::LanguageMemberResult;
-use crate::languages::rust::cli_registration::{
+use crate::languages::programming::rust::cli_registration::{
     CliDispatchMetadata, CliParserMetadata, CliSubcommandMetadata,
 };
 use crate::linker::semantic_context;

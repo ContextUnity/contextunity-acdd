@@ -57,9 +57,11 @@ impl<'a> ScriptRegistry<'a> {
                 .iter()
                 .filter(|reference| reference.kind == "includes")
             {
-                let Some(target) =
-                    languages::html::local_template_target(path, &reference.expression, &context)
-                else {
+                let Some(target) = languages::markup::html::local_template_target(
+                    path,
+                    &reference.expression,
+                    &context,
+                ) else {
                     continue;
                 };
                 let Some((target_path, target_facts)) = all.get_entry(&target) else {

@@ -73,6 +73,26 @@ impl<'a> SyncPlanBuilder<'a> {
 }
 
 impl<'a> SyncPlanBuilder<'a> {
+    /// Adds a target node absent from the run, pending unless it is a pre-completed skip.
+    pub(super) fn insert_target_node(&mut self, t_node: &GateNodeRecord) {
+        let mut inserted = t_node.clone();
+        if !is_target_precompleted_skip(t_node) {
+            inserted.status = NodeStatus::Pending;
+        }
+        self.added_nodes.push(inserted);
+    }
+
+    /// Cancels `node` and its descendants, recording the resulting claim patches.
+    pub(super) fn cancel_subtree(
+        &mut self,
+        snapshot: &'a RunGraphSnapshot,
+        node: &'a GateNodeRecord,
+        now_utc: &str,
+    ) {
+        self.acc
+            .cancel_subtree(snapshot, node, now_utc, &mut self.claim_patches);
+    }
+
     fn sync_missing_task_subtasks(&mut self, node_id: &str) {
         for sub in self.target.subtasks.iter().filter(|s| s.node_id == node_id) {
             if !self

@@ -7,7 +7,7 @@ use super::super::forwarding::{
 use crate::interner::LinkerInterner;
 use crate::languages::{
     profile::LanguageProfile,
-    rust::{visibility::normalize_root_crate_import, RUST},
+    programming::rust::{visibility::normalize_root_crate_import, RUST},
     types::{self as languages, ImportPath, LanguageFamily},
 };
 use crate::linker::traits::{
@@ -203,8 +203,8 @@ fn resolve_forwarding_import_fallback<'a>(
     context: &mut ImportContext<'_, 'a, '_>,
     forwarding: &'a dyn crate::languages::profile::LanguageImportState,
     requester: &str,
-    resolution: &mut ImportResolution<'a>,
-) {
+    resolution: ImportResolution<'a>,
+) -> ImportResolution<'a> {
     let requester_node = context
         .by_module
         .get(context.path)
@@ -227,24 +227,27 @@ fn resolve_forwarding_import_fallback<'a>(
             if !resolved.is_empty() {
                 context.push_module(req_mod);
                 context.extend_candidates(resolved);
-                resolution.reexport_symbol = true;
+                return ImportResolution {
+                    reexport_symbol: true,
+                    ..resolution
+                };
             }
         }
-        return;
+        return resolution;
     }
     let Some(name) = context
         .tail()
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
     else {
-        return;
+        return resolution;
     };
     if context.modules.len() != 1 {
-        return;
+        return resolution;
     }
     let module = context.modules[0];
     if module.language != crate::models::tags::LanguageId::Rust {
-        return;
+        return resolution;
     }
     let requester = if requester.is_empty() {
         requester_node.map_or(module.qualname.as_str(), |owner| owner.qualname.as_str())
@@ -258,8 +261,12 @@ fn resolve_forwarding_import_fallback<'a>(
             node.kind != crate::models::tags::NodeKind::Module || node.path != module.path
         })
     {
-        resolution.reexport_symbol = true;
+        return ImportResolution {
+            reexport_symbol: true,
+            ..resolution
+        };
     }
+    resolution
 }
 
 pub(super) fn resolve_import<'a>(context: &mut ImportContext<'_, 'a, '_>) -> ImportResolution<'a> {
@@ -286,7 +293,7 @@ pub(super) fn resolve_import<'a>(context: &mut ImportContext<'_, 'a, '_>) -> Imp
         context.clear_selection();
         return ImportResolution::default();
     }
-    let mut resolution = resolve_default_import(context);
+    let resolution = resolve_default_import(context);
     let language_state = context.language_state;
     context.retain_candidates(|node| {
         node.kind != crate::models::tags::NodeKind::Impl
@@ -303,7 +310,7 @@ pub(super) fn resolve_import<'a>(context: &mut ImportContext<'_, 'a, '_>) -> Imp
         return resolution;
     }
     if let Some(forwarding) = context.language_state {
-        resolve_forwarding_import_fallback(context, forwarding, requester, &mut resolution);
+        return resolve_forwarding_import_fallback(context, forwarding, requester, resolution);
     }
     resolution
 }

@@ -53,6 +53,9 @@ scope:
   - crates/acdd-spec/src/
   - crates/acdd-index/
   - crates/acdd-state/src/
+  - src/
+  - .acdd/lint/
+  - docs/
   - tests/
 status: planned
 ```

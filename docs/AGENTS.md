@@ -56,7 +56,7 @@ to code symbols in the SQLite code map. Follow these structural standards:
    declaration. Do not invent a qualified name or present an approximate symbol
    as a verified code claim. For example, this claim names a real declaration
    and explicitly selects its source file:
-   [`extract_with_details_with_zones`](../crates/acdd-index/src/docs.rs).
+   [`extract_with_details_with_zones`](../crates/acdd-index/src/docs/mod.rs).
    Ordinary inline code remains useful for commands, configuration keys, and
    other technical text; a code span alone does not certify that its contents
    match an indexed declaration.
@@ -95,7 +95,7 @@ to code symbols in the SQLite code map. Follow these structural standards:
    the governed declaration. Pair machine-enforceable architectural invariants
    with fenced `acdd-rule` YAML blocks (`arch_rules`) referencing `.acdd/lint/*.yaml`
    `zones` (loaded via `lint_dirs:`) or path globs, and keep illustrative `INV-*` examples
-   inside fenced code blocks (skipped by `docs.rs` `declared_invariants`). Verify
+   inside fenced code blocks (skipped by `docs/mod.rs` `declared_invariants`). Verify
    with `acdd lint` (`code_map_lint`) and `acdd docs check`. See [documentation queries](reference/mcp-tools.md#documentation-queries)
    for the distinction between invariant discovery and verified governance.
 

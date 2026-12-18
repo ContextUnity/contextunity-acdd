@@ -1,7 +1,5 @@
 #[cfg(feature = "lint")]
-use super::super::lint::selector_matches_file;
-#[cfg(feature = "lint")]
-pub(crate) use super::super::lint::ValidatedArchitectureRules;
+use super::super::lint::{selector_matches_file, ValidatedArchitectureRules};
 use super::super::paging;
 use super::selectors::select_detail_with_path;
 use super::sql::rows;
@@ -383,6 +381,7 @@ pub struct EnclosingSymbol {
 /// Preloaded architecture rules and optional per-path governance cache for zero-N+1 lookups.
 #[derive(Clone, Debug)]
 pub struct PreloadedGovernance {
+    #[cfg(feature = "lint")]
     pub(crate) arch_rules: ValidatedArchitectureRules,
     file_langs: BTreeMap<String, String>,
     summaries: BTreeMap<String, FileGovernanceSummary>,
@@ -396,7 +395,10 @@ pub fn preload_governance(
     protected_paths: &[String],
     include_summaries: bool,
 ) -> Result<PreloadedGovernance> {
+    #[cfg(feature = "lint")]
     let arch_rules = load_governance(conn, lint)?;
+    #[cfg(not(feature = "lint"))]
+    let _ = lint;
     let norm_paths: Vec<String> = paths
         .iter()
         .filter_map(|p| acdd_core::path_policy::normalize_rel_path(p))
@@ -437,6 +439,7 @@ pub fn preload_governance(
             let policy = WorkspacePathPolicy::default();
             for p in &norm_paths {
                 let (zones, arch_rules_for_file) = zones_and_rules_for_file_inner(
+                    #[cfg(feature = "lint")]
                     &arch_rules,
                     p,
                     file_langs.get(p).map(String::as_str),
@@ -465,6 +468,7 @@ pub fn preload_governance(
         }
     }
     Ok(PreloadedGovernance {
+        #[cfg(feature = "lint")]
         arch_rules,
         file_langs,
         summaries,
@@ -482,7 +486,12 @@ impl PreloadedGovernance {
             return (Vec::new(), Vec::new());
         };
         let lang = file_lang.or_else(|| self.file_langs.get(&norm).map(String::as_str));
-        zones_and_rules_for_file_inner(&self.arch_rules, &norm, lang)
+        zones_and_rules_for_file_inner(
+            #[cfg(feature = "lint")]
+            &self.arch_rules,
+            &norm,
+            lang,
+        )
     }
 
     /// Returns a preloaded governance summary if precomputed for `rel_path`.
@@ -492,33 +501,18 @@ impl PreloadedGovernance {
     }
 }
 
-/// Governance of a binary built without the `lint` feature: no zones and no rules.
-#[cfg(not(feature = "lint"))]
-#[derive(Clone, Debug)]
-pub(crate) struct ValidatedArchitectureRules;
-
-/// Validated zones and rules a read evaluates; governance-free when the `lint` feature is not compiled.
-#[cfg_attr(
-    not(feature = "lint"),
-    expect(clippy::unnecessary_wraps, reason = "lint builds load fallibly")
-)]
+/// Validated zones and rules a read evaluates.
+#[cfg(feature = "lint")]
 pub(crate) fn load_governance(
     conn: &Connection,
     lint: Option<&LintConfig>,
 ) -> Result<ValidatedArchitectureRules> {
-    #[cfg(feature = "lint")]
-    let governance = super::super::lint::load_validated_architecture_and_rules(conn, lint)?;
-    #[cfg(not(feature = "lint"))]
-    let governance = {
-        let _ = (conn, lint);
-        ValidatedArchitectureRules
-    };
-    Ok(governance)
+    super::super::lint::load_validated_architecture_and_rules(conn, lint)
 }
 
+/// Binaries without the `lint` feature have no zones or rules.
 #[cfg(not(feature = "lint"))]
 pub(crate) fn zones_and_rules_for_file_inner(
-    _: &ValidatedArchitectureRules,
     _: &str,
     _: Option<&str>,
 ) -> (Vec<String>, Vec<String>) {
@@ -564,7 +558,7 @@ pub(crate) fn zones_and_rules_for_file_inner(
 /// Resolves applicable lint zones and active `ARCH-*` rules across all indexed files in a directory or file scope.
 pub(crate) fn zones_and_rules_for_scope(
     conn: &Connection,
-    validated: &ValidatedArchitectureRules,
+    #[cfg(feature = "lint")] validated: &ValidatedArchitectureRules,
     norm_scope: &str,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let (start, end) = super::selectors::path_bounds(norm_scope);
@@ -581,8 +575,12 @@ pub(crate) fn zones_and_rules_for_scope(
     }
     let (mut zones, mut rules) = (BTreeSet::new(), BTreeSet::new());
     for (path, lang) in files {
-        let (fz, fr) =
-            zones_and_rules_for_file_inner(validated, &path, (!lang.is_empty()).then_some(&lang));
+        let (fz, fr) = zones_and_rules_for_file_inner(
+            #[cfg(feature = "lint")]
+            validated,
+            &path,
+            (!lang.is_empty()).then_some(&lang),
+        );
         zones.extend(fz);
         rules.extend(fr);
     }

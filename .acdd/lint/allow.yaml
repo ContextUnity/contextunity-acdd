@@ -57,8 +57,8 @@ entries:
   symbol: module:crates/acdd-index/src/languages/manifests/semantic.rs
   reason: Semantic manifest rule executors invoked by language projections; the rule interpreter is the shared owner for all packs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/languages/rust/visibility.rs
-  symbol: module:crates/acdd-index/src/languages/rust/visibility.rs
+  path: crates/acdd-index/src/languages/programming/rust/visibility.rs
+  symbol: module:crates/acdd-index/src/languages/programming/rust/visibility.rs
   reason: Single owner of Rust `pub(..)` restriction parsing and crate-namespace rules; every caller is one of the >1000-line Rust extractor or linker modules (rust/mod.rs, forwarding/, linker_impl/), so merging the entries into them would grow files the file-size limit forbids
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/support/mod.rs

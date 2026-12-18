@@ -171,7 +171,7 @@ impl<'a> TemplateRegistry<'a> {
                     continue;
                 };
                 let Some(library_name) = template_library_name(path, directory).filter(|name| {
-                    !name.contains('/') && languages::html::valid_template_name(name)
+                    !name.contains('/') && languages::markup::html::valid_template_name(name)
                 }) else {
                     continue;
                 };
@@ -344,7 +344,7 @@ fn registration<'a, 'm>(
         (declaration.trim(), None)
     };
     let (receiver, method) = callee.rsplit_once('.')?;
-    if !languages::html::valid_template_name(receiver) {
+    if !languages::markup::html::valid_template_name(receiver) {
         return None;
     }
     let kind = members.get(method)?.as_str();
@@ -363,7 +363,7 @@ fn registration<'a, 'm>(
             &literal[1..literal.len() - 1]
         }
     };
-    languages::html::valid_template_name(name).then_some((receiver, kind, name))
+    languages::markup::html::valid_template_name(name).then_some((receiver, kind, name))
 }
 
 fn verified_library_instance(
@@ -391,7 +391,7 @@ fn verified_library_instance(
     };
     let (alias, expected_symbol, expected_module) = match callee.rsplit_once('.') {
         Some((alias, member))
-            if member == constructor && languages::html::valid_template_name(alias) =>
+            if member == constructor && languages::markup::html::valid_template_name(alias) =>
         {
             let Some((parent_module, module_export)) = provider_module.rsplit_once('.') else {
                 return false;

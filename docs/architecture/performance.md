@@ -14,9 +14,9 @@ owners:
   - crates/acdd-index/src/ast/visitor/
   - crates/acdd-index/src/languages/dependency_registry/mod.rs
   - crates/acdd-index/src/languages/mod.rs
-  - crates/acdd-index/src/languages/python/projections.rs
-  - crates/acdd-index/src/languages/python/syntax_operations.rs
-  - crates/acdd-index/src/languages/typescript/projections/
+  - crates/acdd-index/src/languages/programming/python/projections.rs
+  - crates/acdd-index/src/languages/programming/python/syntax_operations/mod.rs
+  - crates/acdd-index/src/languages/programming/typescript/projections/
   - crates/acdd-index/src/linker/mod.rs
   - crates/acdd-index/src/linker/resolution/mod.rs
   - crates/acdd-index/src/linker/resolution/value_flow_phase/
@@ -187,10 +187,10 @@ better request latency.
 - **Single-Pass Linker Post-Processing**: [`link_compact_with_typed_registry`](../../crates/acdd-index/src/linker/mod.rs) fuses value-flow propagation, uncertainty collection, and fault aggregation into a single pass over `all.values()`.
 
 ### 8. Shared Rule-IR Dispatch and Zero-Allocation Proof Lookups
-- **Workspace-Scoped `Arc<LanguageContext>`**: [`DependencyRegistry`](../../crates/acdd-index/src/languages/dependency_registry/registry.rs) builds [`LanguageContext`](../../crates/acdd-index/src/languages/context.rs) per effective workspace/manifest scope and shares it via `Arc` across files without cloning `Vec<SyntaxRule>` per file. Python [`prepare_file`](../../crates/acdd-index/src/languages/python/syntax_operations.rs) prepares per-file render/import candidates while borrowing that shared context.
-- **Grammar-Sized Tables**: [`CompiledSyntaxGrammar`](../../crates/acdd-index/src/languages/types/grammar.rs) and [`CompiledRuleIR`](../../crates/acdd-index/src/languages/context.rs) dispatch by numeric kind ID through vectors sized by the actual grammar's node-kind count. Warm parser reuse also covers Vue script islands and HTML JavaScript fragment import scans through [`with_warm_parser`](../../crates/acdd-index/src/languages/types.rs).
-- **Indexed AST Kind & Callee Dispatch**: [`extract_projections`](../../crates/acdd-index/src/languages/typescript/projections/mod.rs) and [`extract_with_frontier`](../../crates/acdd-index/src/languages/python/projections.rs) pre-index declarative projection rules by AST node `kind` (`call_expression`, `jsx_Element`, `pair`, `decorator`) and callee/member name instead of scanning all rules linearly on every AST node.
-- **Zero-Allocation Proof Maps**: Python projection proofs in [`observe_import`](../../crates/acdd-index/src/languages/python/projections.rs) and [`Proof`](../../crates/acdd-index/src/languages/python/projections.rs) store imported statement lines and constructors in borrowed-key memo maps (`ImportProofMemo`) so per-call and per-attribute `Proof::imported` / `Proof::api` checks query borrowed `&str` keys without allocating `String`s on the heap.
+- **Workspace-Scoped `Arc<LanguageContext>`**: [`DependencyRegistry`](../../crates/acdd-index/src/languages/dependency_registry/registry.rs) builds [`LanguageContext`](../../crates/acdd-index/src/languages/context.rs) per effective workspace/manifest scope and shares it via `Arc` across files without cloning `Vec<SyntaxRule>` per file. Python [`prepare_file`](../../crates/acdd-index/src/languages/programming/python/syntax_operations/mod.rs) prepares per-file render/import candidates while borrowing that shared context.
+- **Grammar-Sized Tables**: [`CompiledSyntaxGrammar`](../../crates/acdd-index/src/languages/types/grammar.rs) and [`CompiledRuleIR`](../../crates/acdd-index/src/languages/context.rs) dispatch by numeric kind ID through vectors sized by the actual grammar's node-kind count. Warm parser reuse also covers Vue script islands and HTML JavaScript fragment import scans through [`with_warm_parser`](../../crates/acdd-index/src/languages/types/mod.rs).
+- **Indexed AST Kind & Callee Dispatch**: [`extract_projections`](../../crates/acdd-index/src/languages/programming/typescript/projections/mod.rs) and [`extract_with_frontier`](../../crates/acdd-index/src/languages/programming/python/projections.rs) pre-index declarative projection rules by AST node `kind` (`call_expression`, `jsx_Element`, `pair`, `decorator`) and callee/member name instead of scanning all rules linearly on every AST node.
+- **Zero-Allocation Proof Maps**: Python projection proofs in [`observe_import`](../../crates/acdd-index/src/languages/programming/python/projections.rs) and [`Proof`](../../crates/acdd-index/src/languages/programming/python/projections.rs) store imported statement lines and constructors in borrowed-key memo maps (`ImportProofMemo`) so per-call and per-attribute `Proof::imported` / `Proof::api` checks query borrowed `&str` keys without allocating `String`s on the heap.
 
 ### 9. Language-Gated Linker Resolution and Semantic Context Memoization
 - **Per-File Language Context Binding**: [`resolve`](../../crates/acdd-index/src/linker/resolution/mod.rs) binds `file_language_context = dependency_registry.language_context_for_path(path)` once at the top of the per-file `all.par_iter()` closure and reuses it across all candidate resolutions in that file.
@@ -201,7 +201,7 @@ better request latency.
 ### 10. Pipeline Hot-Path and Peak-RSS Optimizations
 - **Zero-Allocation Route Mismatch Matching**: `has_client_route_mismatch` in `crates/acdd-index/src/linker/html/relations.rs` traverses URL paths using parallel iterators without heap vector allocations, verifying segment counts and parameter boundaries inline.
 - **Segment-Length Route Candidate Pre-Filtering**: `RouteIndex` in `crates/acdd-index/src/linker/framework/routes.rs` indexes routes by segment count (`entries_by_len`), allowing `matching_routes_in_context` to filter candidate evaluations to matching lengths immediately and eliminating duplicate candidate scans in `match_request_route`.
-- **Pre-Indexed HTML Rule Operation Dispatch**: HTML extraction in `crates/acdd-index/src/languages/html/mod.rs` pre-indexes `HtmlRequestAttributes` and `TemplateNamedRoute` rule families once per file context, avoiding linear syntax ruleset scans on every HTML tag and template directive.
+- **Pre-Indexed HTML Rule Operation Dispatch**: HTML extraction in `crates/acdd-index/src/languages/markup/html/mod.rs` pre-indexes `HtmlRequestAttributes` and `TemplateNamedRoute` rule families once per file context, avoiding linear syntax ruleset scans on every HTML tag and template directive.
 - **Direct Borrowed Storage Node Serialization**: `prepare_catalog_storage_with_facts` in `crates/acdd-index/src/db/writer/` serializes storage nodes directly from borrowed `TypedFacts.nodes` without cloning intermediate `Node` records or heap strings.
 - **Bounded Owner-Group Scratch Buffer for Dependency Sealing**: `project_dependency_domain` in `crates/acdd-index/src/db/writer/seal.rs` processes contiguous owner slices from sorted dependencies using a single reusable scratch row buffer, bounding peak auxiliary RSS to $O(\text{largest owner group})$.
 - **Batch SQL Statement Shape Reuse**: `insert_multi_value_batch` in `crates/acdd-index/src/db/writer/batch.rs` uses `prepare_cached` to reuse compiled SQLite statement shapes across manual node/fact flush paths.
@@ -271,14 +271,14 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > Share effective rule tables through `Arc<LanguageContext>` per workspace/manifest scope and index declarative candidates by AST kind and callee/member name. Keep source-dependent render/import preparation per file through `prepare_file`. Reuse the shared rule vectors rather than cloning `Vec<SyntaxRule>` per file or scanning all rules on every AST node.
 
-- INV-PERF-SHARED-RULE-CONTEXT-AND-DISPATCH: Share compiled rule tables via `Arc<LanguageContext>` per workspace scope and index declarative projection rules by AST node kind and callee/member name instead of scanning all rules per node. [`DependencyRegistry`](../../crates/acdd-index/src/languages/dependency_registry/registry.rs) [`LanguageContext`](../../crates/acdd-index/src/languages/context.rs) [`extract_projections`](../../crates/acdd-index/src/languages/typescript/projections/mod.rs).
+- INV-PERF-SHARED-RULE-CONTEXT-AND-DISPATCH: Share compiled rule tables via `Arc<LanguageContext>` per workspace scope and index declarative projection rules by AST node kind and callee/member name instead of scanning all rules per node. [`DependencyRegistry`](../../crates/acdd-index/src/languages/dependency_registry/registry.rs) [`LanguageContext`](../../crates/acdd-index/src/languages/context.rs) [`extract_projections`](../../crates/acdd-index/src/languages/programming/typescript/projections/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: Zero-Allocation Projection Proof Lookups
 >
-> In `crates/acdd-index/src/languages/python/projections.rs` (`observe_import`, `Proof`), per-call and per-attribute projection proofs (`Proof::imported`, `Proof::api`) must query borrowed-key memo maps (`ImportProofMemo`) and pre-indexed import heads without allocating owned `String` keys inside per-node or per-reference proof predicates.
+> In `crates/acdd-index/src/languages/programming/python/projections.rs` (`observe_import`, `Proof`), per-call and per-attribute projection proofs (`Proof::imported`, `Proof::api`) must query borrowed-key memo maps (`ImportProofMemo`) and pre-indexed import heads without allocating owned `String` keys inside per-node or per-reference proof predicates.
 
-- INV-PERF-ZERO-ALLOC-PROJECTION-PROOFS: Query borrowed-key memo maps in extractor proof predicates without allocating owned `String` keys per call or reference. [`observe_import`](../../crates/acdd-index/src/languages/python/projections.rs) [`Proof`](../../crates/acdd-index/src/languages/python/projections.rs).
+- INV-PERF-ZERO-ALLOC-PROJECTION-PROOFS: Query borrowed-key memo maps in extractor proof predicates without allocating owned `String` keys per call or reference. [`observe_import`](../../crates/acdd-index/src/languages/programming/python/projections.rs) [`Proof`](../../crates/acdd-index/src/languages/programming/python/projections.rs).
 
 > [!IMPORTANT]
 > Invariant: Language-Gated Linker Resolution and Memoized Semantic Context
