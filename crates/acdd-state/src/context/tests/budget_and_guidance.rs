@@ -171,7 +171,7 @@ fn context_guidance_overflow_fails_closed() {
 #[test]
 fn context_tier_priority_drops_lower_lenses_first_and_caps_blackboard() {
     // Tier priority ordering drops lower-priority context lenses first, keeps higher tiers,
-    // caps blackboard at 8 x 600 chars, and preserves YAML lens declaration order.
+    // caps blackboard at 8 x 1200 chars, and preserves YAML lens declaration order.
     let (mut tiered_req, provider) = tiered_fixture();
     let full = build_claim_context(&tiered_req, &provider).unwrap();
     assert_eq!(full.blackboard.len(), MAX_BLACKBOARD_ITEMS);

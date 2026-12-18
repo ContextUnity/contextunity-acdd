@@ -66,7 +66,7 @@ ordered across 6 priority tiers inside a default `<= 24,576`-byte (`24 KiB`) com
    `new_file`) and edit-time co-change sibling hints.
 4. **Tier 4 (`dependency_receipts`)**: Receipts from completed dependency tasks.
 5. **Tier 5 (`blackboard`)**: Up to 8 relevant blackboard `notes`, `blockers`,
-   and `decisions` entries capped at 600 characters each (excludes `findings`,
+   and `decisions` entries capped at 1200 characters each (excludes `findings`,
    which arrive in Tier 2 `unresolved_findings`), recording omitted counts in
    `omitted_sections` whenever `shown < relevant_total`.
 6. **Tier 6 (`context_lenses`)**: Dynamic `DomainProvider` lenses declared on the

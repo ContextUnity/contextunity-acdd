@@ -873,8 +873,8 @@ fn live_search_annotates_prod_and_test_hits_and_snippet_shield_is_bounded() {
         .unwrap();
     let prod_shield = prod_snip["pre_edit_shield"].as_str().unwrap_or("");
     assert!(
-        prod_shield.len() > 250 && prod_shield.len() <= 512,
-        "raised PRE_EDIT_SHIELD_MAX_BYTES (512 B) must preserve >250 B shield without exceeding 512 B: len={}, shield={prod_shield:?}",
+        prod_shield.len() > 250 && prod_shield.len() <= 1024,
+        "raised PRE_EDIT_SHIELD_MAX_BYTES (1024 B) must preserve >250 B shield without exceeding 1024 B: len={}, shield={prod_shield:?}",
         prod_shield.len()
     );
 }

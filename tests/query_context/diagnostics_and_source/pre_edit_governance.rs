@@ -14,12 +14,12 @@ use acdd_index::reader::{acdd_read_tool, ReadConfig, ReadRequest};
 use contextunity_acdd::format::{render_for_operation, DiscoveryKind, OperationKind, OutputFormat};
 use serde_json::json;
 
-/// 24 long `from: core` rules overflow the shield byte cap; `R-TO-CORE` targets core only from its `to:` side and
+/// 48 long `from: core` rules overflow the shield byte cap; `R-TO-CORE` targets core only from its `to:` side and
 /// `R-BOTH` from both sides. A multibyte zone name longer than the cap overflows the shield head.
 fn governance_workspace(docs: bool) -> Workspace {
     let mut rules = format!(
-        "zones:\n  core: [\"src/core/**\"]\n  {}: [\"src/core/**\"]\n{}",
-        "ядро".repeat(70),
+        "zones:\n  core: [\"src/core/**\"]\n  ? {}\n  : [\"src/core/**\"]\n{}",
+        "ядро".repeat(140),
         concat!(
             "settings:\n  syntax.file_prod_lines_exceeded:\n    enabled: true\n    max_file_prod_lines: 50\n",
             "  arch.design_depth.wide_directory:\n    enabled: true\n    max_entries: 10\n",
@@ -30,18 +30,18 @@ fn governance_workspace(docs: bool) -> Workspace {
             "    owner_paths: [\"src/core/**\"]\n    message: \"directory walks stay in core\"\n",
         )
     );
-    for i in 0..24 {
+    for i in 0..48 {
         rules.push_str(&format!(
             "  - id: R-FROM-CORE-{i:02}-KEEP-CORE-FREE-OF-IO\n    severity: error\n    kind: forbid_dependency\n    from: {{ zones: [core] }}\n    to: {{ paths: [\"src/io.rs\"] }}\n"
         ));
     }
     let modules = format!("roots: [.]\nmodules:\n  code: true\n  docs: {docs}\n");
-    // Three 179-byte invariant IDs beside `INV-CORE-PURE` overflow the room left for `inv=`.
+    // Three 351-byte invariant IDs beside `INV-CORE-PURE` overflow the room left for `inv=`.
     let mut arch = String::from(
         "# Core\n\n- INV-CORE-PURE: Core stays pure through [`core_api`](../src/core/lib.rs#L1).\n",
     );
     for tag in ['A', 'B', 'C'] {
-        let id = format!("INV-LONG-{tag}-{}", "X".repeat(168));
+        let id = format!("INV-LONG-{tag}-{}", "X".repeat(340));
         arch.push_str(&format!(
             "- {id}: Also [`core_api`](../src/core/lib.rs#L1).\n"
         ));
@@ -82,7 +82,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
     let source = SourceOptions::resolve(&ResponsePolicy::default(), None, None, None, 0).unwrap();
     // (docs enabled, shield head before the rule tail): invariants come from indexed docs. Near the cap, `inv=` and
     // `zones=` keep their leading ids with a `+N` tail, leaving room for the rule marker.
-    let long = |tag: char| format!("INV-LONG-{tag}-{}", "X".repeat(168));
+    let long = |tag: char| format!("INV-LONG-{tag}-{}", "X".repeat(340));
     for (docs, head) in [
         (
             true,
@@ -111,7 +111,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         let gov = preload_governance(&conn, Some(&lint), &paths, &[], true).unwrap();
         let summary = gov.cached_summary(&file).unwrap();
         // `OWN-CORE` governs through `owner_paths`; `R-TO-CORE` only targets core.
-        assert_eq!(summary.arch_rules.len(), 26);
+        assert_eq!(summary.arch_rules.len(), 50);
         assert!(!summary.arch_rules.iter().any(|r| r == "R-TO-CORE"));
         assert_eq!(
             summary.arch_rules.iter().filter(|r| *r == "R-BOTH").count(),
@@ -163,10 +163,10 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
             shield.starts_with(&format!("{head} | rules=OWN-CORE,R-BOTH,R-FROM-CORE-00-")),
             "{shield}"
         );
-        assert!(shield.len() <= 512, "{shield}");
+        assert!(shield.len() <= 1024, "{shield}");
         let (listed, dropped) = shield.rsplit_once(" +").expect("dropped-rule marker");
         let listed = listed.rsplit_once("rules=").unwrap().1.split(',').count();
-        assert_eq!(listed + dropped.parse::<usize>().unwrap(), 26, "{shield}");
+        assert_eq!(listed + dropped.parse::<usize>().unwrap(), 50, "{shield}");
         // No persisted report and no lint evaluation: the single-path outline shield carries no `lint=` counts.
         assert!(!shield.contains("lint="), "{shield}");
         assert!(
@@ -193,7 +193,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         // `core_two` imports IO, violating every `from: core` rule in the persisted report.
         let (no_lint_head, _) = head.split_once(" | zones=").unwrap();
         assert!(
-            warm_shield.starts_with(&format!("{no_lint_head} | lint=24E/")),
+            warm_shield.starts_with(&format!("{no_lint_head} | lint=48E/")),
             "{warm_shield}"
         );
         // A regular outline under a lint configuration with every headroom rule disabled misses the warm report (its

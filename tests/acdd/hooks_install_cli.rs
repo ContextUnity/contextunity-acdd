@@ -82,6 +82,22 @@ fn init_hooks_merges_idempotently_dry_runs_and_isolates_malformed_configs() {
         "acdd lint --live-edit --harness antigravity"
     );
     assert!(dry["harnesses"][4]["content"].get("hooks").is_none());
+    // Installed PreToolUse matchers dispatch lean-ctx MCP tools (and Gemini search_file_content).
+    let pre_matcher = |harness: usize, group: &str, event: &str| {
+        dry["harnesses"][harness]["content"][group][event][0]["matcher"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(pre_matcher(0, "hooks", "PreToolUse").contains("mcp__.*__ctx_(read|tree|shell)"));
+    assert!(pre_matcher(1, "hooks", "PreToolUse").contains("mcp__.*__ctx_(read|tree|shell)"));
+    assert!(pre_matcher(2, "hooks", "preToolUse").contains("ctx_read|ctx_tree|ctx_shell"));
+    let gemini_pre = pre_matcher(3, "hooks", "BeforeTool");
+    assert!(
+        gemini_pre.contains("search_file_content")
+            && gemini_pre.contains("mcp_.*_ctx_(read|tree|shell)")
+    );
+    assert!(pre_matcher(4, "acdd", "PreToolUse").contains("ctx_read|ctx_tree|ctx_shell"));
 
     // The human report prints copyable JSON and the paste destination of snippets.
     let text = crate::common::cli::run_acdd_with_root(

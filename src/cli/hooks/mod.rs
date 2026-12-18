@@ -103,10 +103,20 @@ fn resolve_target(
     raw: &str,
 ) -> Option<String> {
     let inside = |path: &Path| {
-        let rel = path
+        let owned;
+        let rel = match path
             .strip_prefix(target_root)
             .or_else(|_| path.strip_prefix(canonical))
-            .ok()?;
+        {
+            Ok(rel) => rel,
+            Err(_) => {
+                owned = path.canonicalize().ok().or_else(|| {
+                    let parent = path.parent()?.canonicalize().ok()?;
+                    Some(parent.join(path.file_name()?))
+                })?;
+                owned.strip_prefix(canonical).ok()?
+            }
+        };
         Some(rel.to_string_lossy().replace('\\', "/"))
     };
     let base = match cwd.map(Path::new).filter(|c| c.is_absolute()) {
