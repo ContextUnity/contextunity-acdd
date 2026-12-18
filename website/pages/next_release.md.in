@@ -1,11 +1,26 @@
-# Upcoming Releases: `v0.9.2` & Next
+# Upcoming Releases: `v0.9.3` & Next
 
-`v0.9.1` shipped file-domain cohesion analysis, a rename-aware cognitive-complexity ratchet lowered to `<= 20` across all workspace crates, cross-type `field_leak` fidelity, the unified lint settings layer, canonical file roles and symbol identity, compiler-lint enforcement, and `acdd sync --rebind-base`. The `v0.9.2` patch targets test-suite consolidation, the decoupled `acdd-lint` contract crate and subsystem registry, and zero-warning / zero-allow strict lint debt; the next wave adds language facts, integrity rules, the incident ledger, live observability, zero-daemon approvals, and the ACP multi-harness connector.
+`v0.9.2` shipped test-suite consolidation, the decoupled `acdd-lint` contract crate and subsystem registry, and zero-warning strict lint debt. The `v0.9.3` patch (staged on `dev`) targets engine performance, PreToolUse enforcement hooks and the pre-edit shield, the language facts layer, agent-integrity lint rules, and the architecture cleanliness index; the next wave adds the incident ledger, live observability, zero-daemon approvals, and the ACP multi-harness connector.
 
-- **Current stable**: `v0.9.1` (`main`)
+- **Current stable**: `v0.9.2` (`main`)
 - **Staging branch**: `dev` (published automatically as `nightly`)
 
 ---
+
+## Shipped in `v0.9.2`
+
+Installed by default with `install.sh`:
+
+### Strict Lint Zero-Debt (`LS-009`)
+- New `arch.design_depth.over_wide_visibility` rule; this repository now runs `acdd lint --categories all` at `0` errors and `0` warnings with an empty `allow.yaml`.
+- Compile-time `lint` Cargo feature (default on) and `skipped_categories` in Markdown lint output.
+
+### Subsystem Registry & `acdd-lint` Contract (`AR-010`)
+- One `acdd-core` subsystem table owns MCP tools, CLI groups, and providers; a missing required subsystem fails configuration loading closed.
+- Breaking: `code.lint` -> `lint.lint` and `code.edit_pulse` -> `lint.edit_pulse` (no aliases).
+
+### Recalibrated Budgets (`LS-008`)
+- Larger claim, reader, shield, and paging budgets; Tier 6 lens packing and `code.review_signals` priority fixes.
 
 ## Shipped in `v0.9.1`
 
@@ -39,11 +54,6 @@ Installed by default with `install.sh`:
 - Specializes `acdd_read` pre-edit shields per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`), routes `delta` through strict read-only snapshot admission, and adds a 60s-TTL per-server read dedup cache.
 - Adds `inbound_callers` search ranking and directory zone/memory summaries to `code_map_overview`.
 - Introduces strictly read-only `acdd lint --live-edit <path>` (`<= 25ms`, `PostToolUse` hook, zero SQLite write locks) and `lint.edit_pulse` in `acdd context`.
-
-### PreToolUse Enforcement Hooks & Idempotent Hook Setup (`UX-006`)
-- Adds `acdd hook pre-tool`, a read-only, fail-open guard driven by a declarative tool-matcher table (`hooks:` in `acdd.yaml`, `ACDD_HOOKS=off`) that redirects raw `Grep`/`Glob`/full-file `Read`/`rg`/`cat`/`sed`/`lean-ctx` calls on indexed paths to ACDD and blocks writes outside the active claim scope.
-- Adds `acdd init --hooks <claude|codex|cursor|gemini|antigravity|all> [--mode block|advisory] [--dry-run]` to idempotently merge `PreToolUse` and `PostToolUse` entries without clobbering user hooks (snippets for Codex and Antigravity), and `acdd lint --live-edit` now reads the `PostToolUse` envelope from stdin.
-- Source-scoped `pre_edit_shield` with structural headroom and lint counts, Canonical Owners, projected `pre_task_slice`, live `budget`, and `edit_pulse` ratchet findings on `acdd verify`.
 
 ### Unified Swarm Mode & Agent Session Reuse (`AC-005`)
 - Replaces `- tasks:` blocks with one orthogonal `mode: linear | parallel` + `swarm:` engine model.
@@ -100,17 +110,13 @@ Installed by default with `install.sh`:
 - Fixed false `unresolved` `shadowed_binding` accounting on local-variable `EdgeKind::Mutates` across all languages.
 - Organized built-in framework manifests under `manifests/{rust,python,typescript,web}/` with declarative `rmcp`, `axum`, `actix`, and `clap` packs.
 
-## Planned for `v0.9.1`: Sharper Design Lints
+## Planned for `v0.9.3`: Engine Performance, Agent UX & Full Linter Suite
 
-### File-Domain Analysis & Complexity Ceiling (`LN-004`)
-- Clusters each oversized file into domain clusters (discounting facade hubs) and classifies it as `multi_domain` (with a split plan) or `oversized_callables` (simplify instead of split).
-- Adds a configurable absolute cognitive-complexity ceiling reported regardless of the Git baseline; callables below it keep the growth-only ratchet.
-
-### Cross-Type `field_leak` Fidelity (`LS-005`)
-- Emits cross-type `Mutates` edges for any receiver (Rust, Python, TypeScript/JavaScript) so `field_leak` reports real encapsulation breaks; `pass_through` excludes trait-impl members and package boundary facades, `shallow_module` counts free functions only, and `acdd lint --rule` matches exact rule ids.
-
-### Dogfooding (`LS-005`, `LS-007`)
-- ACDD's own codebase is brought to a zero-entry `allow.yaml` and under the cognitive-complexity limit with these rules before the release.
+- **Engine performance (`PF-006`)**: Precompiled arch-lint selectors cut `acdd lint --categories all` from ~22s to under 2s; typed `UnresolvedReason` ids replace prose reasons.
+- **PreToolUse hooks & pre-edit shield (`UX-006`)**: `acdd hook pre-tool` redirects full-file reads and searches to ACDD and guards claim scope; `acdd init --hooks` registers it for Claude, Codex, Cursor, Gemini, and Antigravity.
+- **Language facts layer (`LS-006`)**: Language knowledge moves into `LanguageProfile` facts so shared code stays language-free, with Tier-2 parity for Go, Java, C#, Kotlin, PHP, and Ruby.
+- **Agent-integrity lint rules (`LN-006`)**: Rules for test weakening, swallowed errors, in-loop I/O, and unproven claims.
+- **Cleanliness index & `debloat` workflow (`LN-007`)**: `acdd score` computes a 0–100 architecture score, with an embedded `debloat` workflow.
 
 ## Planned for `v0.10`
 

@@ -784,15 +784,15 @@ Verify protected configuration, receipts, and privileged delivery remain governe
     <div class="split-2col">
       <div class="panel panel-flex">
         <div class="release-col-head">
-          <h3>Next patch · v0.9.1</h3>
+          <h3>Next patch · v0.9.3</h3>
           <span class="badge-nightly">nightly · dev</span>
         </div>
-        <p class="release-col-sub">Sharper design lints, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as they land:</p>
+        <p class="release-col-sub">Engine performance and agent UX, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as they land:</p>
         <ul class="release-list">
-          <li><strong>File-domain analysis</strong> — oversized files split into domain clusters (multi-domain vs. oversized callables) with a concrete split plan.</li>
-          <li><strong>Absolute complexity ceiling</strong> — a configurable hard cognitive-complexity limit reported regardless of the Git baseline; below it, the growth-only ratchet still applies.</li>
-          <li><strong>Cross-type <code>field_leak</code> fidelity</strong> — real encapsulation breaks across Rust, Python, and TypeScript.</li>
-          <li><strong>Dogfooded</strong> — ACDD’s own codebase brought to a zero-entry <code>allow.yaml</code> under these rules before release.</li>
+          <li><strong>Engine performance</strong> — <code>acdd lint --categories all</code> cut from ~22s to under 2s via precompiled selectors, plus typed unresolved-reason ids.</li>
+          <li><strong>PreToolUse hooks &amp; pre-edit shield</strong> — <code>acdd hook pre-tool</code> redirects reads and searches to ACDD, with <code>acdd init --hooks</code> for Claude, Codex, Cursor, Gemini, and Antigravity.</li>
+          <li><strong>Language facts &amp; integrity lints</strong> — shared code stays language-free, and new rules catch test weakening, swallowed errors, and stubs.</li>
+          <li><strong>Cleanliness index</strong> — a 0–100 architecture score with a built-in <code>debloat</code> workflow.</li>
         </ul>
       </div>
 
