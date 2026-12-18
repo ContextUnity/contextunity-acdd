@@ -12,7 +12,9 @@ use crate::models::{
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
 };
 use acdd_core::config::LinkedWorkspace;
-use acdd_core::contracts::facts::{EntrypointCategory, FileRole, TestRole, Visibility};
+use acdd_core::contracts::facts::{
+    EntrypointCategory, FileRole, TestRole, UnresolvedReason, Visibility,
+};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
 pub use acdd_lint::RuleSource;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
@@ -339,24 +341,16 @@ impl ExternalOccurrence {
     }
 }
 
-pub(super) fn extract_external_module_from_evidence(evidence: &str) -> Option<String> {
-    let raw =
-        if let Some((_, rest)) = evidence.split_once("no indexed provider for absolute import ") {
-            rest.split(';').next().unwrap_or(rest)
-        } else if let Some((_, rest)) = evidence.split_once("no indexed provider for ") {
-            rest.split(';').next().unwrap_or(rest)
-        } else if let Some((_, rest)) = evidence.split_once("external import ") {
-            rest.split(" at line ")
-                .next()
-                .unwrap_or(rest)
-                .split(';')
-                .next()
-                .unwrap_or(rest)
-        } else {
-            return None;
-        };
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+/// Whether an external coverage row is a real external-symbol occurrence; unverified method calls
+/// (`NoWorkspaceMethod`) name no external symbol.
+pub(super) fn is_external_symbol_reason(reason: UnresolvedReason) -> bool {
+    reason != UnresolvedReason::NoWorkspaceMethod
+}
+
+/// The module named by an external coverage row's typed `subject`; only import-backed reasons carry one.
+pub(super) fn external_module_subject(reason: UnresolvedReason, subject: &str) -> Option<String> {
+    let trimmed = subject.trim();
+    (reason.subject_is_module() && !trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 pub(super) struct LintIndexData {
@@ -563,7 +557,7 @@ impl LintIndexData {
             let external = CoverageStatus::External.as_str();
             {
                 let mut stmt = conn.prepare(&format!(
-                    "SELECT p.path, c.line, x.expression, ev.evidence
+                    "SELECT p.path, c.line, x.expression, ev.evidence, c.reason_id
                      FROM resolution_coverage c
                      JOIN path_dictionary p ON p.path_id = c.path_id
                      JOIN coverage_expressions x ON x.expression_id = c.expression_id
@@ -577,9 +571,13 @@ impl LintIndexData {
                     let line: i64 = row.get(1)?;
                     let symbol: String = row.get(2)?;
                     let evidence: String = row.get(3)?;
+                    let reason = UnresolvedReason::from_id(row.get(4)?);
+                    if !is_external_symbol_reason(reason) {
+                        continue;
+                    }
                     let line_usize = crate::models::sql_usize(line, 1);
                     let module_symbol =
-                        extract_external_module_from_evidence(&evidence).filter(|m| m != &symbol);
+                        external_module_subject(reason, &evidence).filter(|m| m != &symbol);
                     seen_in_coverage.insert((path.clone(), symbol.clone()));
                     by_path.entry(path.clone()).or_default().push(list.len());
                     list.push(ExternalOccurrence {

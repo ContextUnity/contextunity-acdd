@@ -926,7 +926,7 @@ fn coverage_is_opt_in_and_snippet_preserves_source_continuation() {
             column_name,
         } if !matches!(
             column_name,
-            "line" | "path_id" | "expression_id" | "evidence_id"
+            "line" | "path_id" | "expression_id" | "evidence_id" | "reason_id"
         ) =>
         {
             Authorization::Deny

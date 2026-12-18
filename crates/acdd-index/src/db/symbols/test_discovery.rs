@@ -342,17 +342,19 @@ pub fn verified_calls_covered_hashes(
         return Ok(HashSet::new());
     }
     let _budget = paging::QueryBudget::new(conn);
-    let cte = verified_calls_covered_cte();
-    let (sql, param) = match candidates {
-        Some(h) => (format!("{cte} SELECT c.node_hash FROM covered c JOIN json_each(?1) cand ON c.node_hash=CAST(cand.value AS INTEGER)"), Some(serde_json::to_string(h)?)),
-        None => (format!("{cte} SELECT node_hash FROM covered"), None),
-    };
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(param.iter()), |r| {
-        r.get::<_, i64>(0)
-    })?;
-    rows.collect::<rusqlite::Result<HashSet<_>>>()
-        .map_err(Into::into)
+    let mut stmt = conn.prepare(&format!(
+        "{} SELECT node_hash FROM covered",
+        verified_calls_covered_cte()
+    ))?;
+    let mut covered = stmt
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    // The covered set is computed once; membership is a hash probe, not a join per candidate.
+    if let Some(candidates) = candidates {
+        let wanted: HashSet<i64> = candidates.iter().copied().collect();
+        covered.retain(|hash| wanted.contains(hash));
+    }
+    Ok(covered)
 }
 
 /// Discovers test cases covering or covered by symbols matching selector.

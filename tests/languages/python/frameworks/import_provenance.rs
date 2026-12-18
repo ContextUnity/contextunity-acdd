@@ -11,10 +11,7 @@ fn known_external_alias_is_external_without_claiming_a_callable_target() {
     );
     let (status, evidence) = persisted_coverage(&conn, "consumer.py", 2, "http.get");
     assert_eq!(status, "external");
-    assert_eq!(
-        evidence,
-        "call through external import requests; callable target unverified"
-    );
+    assert_eq!(evidence, "requests");
     let edges: i64 = query_scalar(&conn, "SELECT count(*) FROM edges WHERE kind='calls'", []);
     assert_eq!(edges, 0);
     let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
@@ -155,8 +152,8 @@ fn external_import_authority() {
  &[(3,
 "missing.get",
 "external",
-"prefix",
-"call through external import unknown_package;",
+"exact",
+"unknown_package",
 true),
 (4,
 "http.get",
@@ -186,7 +183,7 @@ false)][..]),
 "http.get",
 "",
 "exact",
-"call through external import requests; callable target unverified",
+"requests",
 false),
 (4,
 "http.get",
@@ -218,14 +215,8 @@ false)][..]),
  &[(3,
 "cursor.execute",
 "external",
-"contains",
+"exact",
 "sqlite3.Cursor",
-false),
-(3,
-"cursor.execute",
-"external",
-"contains",
-"line 1",
 false),
 (4,
 "cursor.unsupported_method",
@@ -330,14 +321,14 @@ fn changing_import_provenance_preserves_cold_delta_equivalence() {
     );
     assert_eq!(
         persisted_coverage(&w.open(), "consumer.py", 2, "client.get").1,
-        "call through external import unknown_package; callable target unverified"
+        "unknown_package"
     );
     w.write("consumer.py", external);
     w.delta(&["consumer.py"]);
     crate::languages::harness::assert_cold_relations(&w);
     assert_eq!(
         persisted_coverage(&w.open(), "consumer.py", 2, "client.get").1,
-        "call through external import requests; callable target unverified"
+        "requests"
     );
 }
 

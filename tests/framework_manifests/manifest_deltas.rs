@@ -13,10 +13,9 @@ fn manifest_reclassification_matrix() {
     ]);
     workspace.build();
     let cold_workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for (name, listed, present, declared) in [
+    for (name, listed, present) in [
         (
             "manifest_addition_reclassifies_existing_import_and_matches_cold_graph",
-            true,
             true,
             true,
         ),
@@ -24,12 +23,10 @@ fn manifest_reclassification_matrix() {
             "manifest_removal_restores_unlisted_import_origin",
             true,
             false,
-            false,
         ),
         (
             "unlisted_manifest_change_rebuilds_unmodified_import_owners",
             false,
-            true,
             true,
         ),
     ] {
@@ -51,7 +48,7 @@ fn manifest_reclassification_matrix() {
             incremental.iter().any(
                 |(expression, status, evidence)| expression == "novel_library"
                     && status == "external"
-                    && evidence.contains("manifest") == declared
+                    && evidence == "novel_library"
             ),
             "{name}: {incremental:?}"
         );

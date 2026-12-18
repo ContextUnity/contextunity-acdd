@@ -160,18 +160,20 @@ pub(in crate::linker) fn resolve_component_tag<'a>(
                 .semantic_context
                 .component_builtin(path, &reference.expression)
             {
-                graph.reference_coverage(
+                graph.reference_coverage_reason(
                     path,
                     reference,
                     "external",
+                    acdd_core::contracts::facts::UnresolvedReason::LanguageBuiltin,
                     format!("{origin} component registered for this project").into(),
                 );
             } else {
-                graph.reference_coverage(
+                graph.reference_coverage_reason(
                     path,
                     reference,
                     "unresolved",
-                    "unregistered Vue template component tag".into(),
+                    acdd_core::contracts::facts::UnresolvedReason::NoLexicalCandidate,
+                    reference.expression.clone().into(),
                 );
             }
         }

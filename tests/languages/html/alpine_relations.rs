@@ -20,7 +20,7 @@ fn alpine_magic_members_require_declared_alpine_dependency() {
     ]
     .map(|(path, expression, expected)| {
         let statuses: Vec<(String, String)> = conn
-            .prepare("SELECT rc.status,ev.evidence FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions ce ON ce.expression_id=rc.expression_id JOIN coverage_evidence ev ON ev.evidence_id=rc.evidence_id WHERE pd.path=?1 AND ce.expression=?2 ORDER BY rc.status,ev.evidence")
+            .prepare(&format!("SELECT {},ev.evidence FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions ce ON ce.expression_id=rc.expression_id JOIN coverage_evidence ev ON ev.evidence_id=rc.evidence_id WHERE pd.path=?1 AND ce.expression=?2 ORDER BY rc.status,ev.evidence", crate::support::outcome_sql("rc")))
             .unwrap()
             .query_map(rusqlite::params![path, expression], |row| {
                 Ok((row.get(0)?, row.get(1)?))
@@ -65,8 +65,8 @@ fn alpine_syntax_activation_and_x_data_members_without_package_json() {
 
     let conn = workspace.build_and_open();
     let status_for = |conn: &rusqlite::Connection, path: &str, expression: &str| -> Vec<String> {
-        conn.prepare(
-            "SELECT DISTINCT rc.status FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions ce ON ce.expression_id=rc.expression_id WHERE pd.path=?1 AND ce.expression=?2 ORDER BY rc.status",
+        conn.prepare(&format!(
+            "SELECT DISTINCT {} FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions ce ON ce.expression_id=rc.expression_id WHERE pd.path=?1 AND ce.expression=?2 ORDER BY 1", crate::support::outcome_sql("rc")),
         )
         .unwrap()
         .query_map(rusqlite::params![path, expression], |row| row.get(0))

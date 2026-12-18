@@ -6,6 +6,7 @@ use super::selectors::path_bounds;
 use super::sql::rows;
 use crate::db::facade::codemap_handle::IndexError;
 use crate::models::tags::CoverageStatus;
+use acdd_core::contracts::facts::UnresolvedReason;
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{bail, Result};
 use rusqlite::{Connection, ToSql};
@@ -147,12 +148,12 @@ fn populate_exact_file_diagnostics(
         options,
     )?;
     let resolution_sql = if options.detail == Detail::Full {
-        format!("SELECT {},{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", projection::coverage("c", Detail::Full), resolution_cause_sql())
+        format!("SELECT {},{} cause,c.reason_id AS __reason FROM resolution_coverage c WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", projection::coverage("c", Detail::Full), resolution_cause_sql())
     } else {
-        format!("SELECT c.line,(SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) AS expression,c.status,{} cause,e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", resolution_cause_sql())
+        format!("SELECT c.line,(SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) AS expression,c.status,{} cause,c.reason_id AS __reason FROM resolution_coverage c WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", resolution_cause_sql())
     };
     let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
-    let external_sql = format!("SELECT {},e.evidence AS __evidence FROM resolution_coverage c JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status='{external}' AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.evidence_id", projection::coverage("c", options.detail));
+    let external_sql = format!("SELECT {},c.reason_id AS __reason FROM resolution_coverage c WHERE c.status='{external}' AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.evidence_id", projection::coverage("c", options.detail));
     let mut external_imports = paging::query(conn, &external_sql, &[&path], options)?;
     let workspace_root = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
     let source = source::verified_source(conn, Path::new(&workspace_root), path)?;
@@ -229,7 +230,7 @@ pub(crate) fn analyze_summary_paged(
     } else {
         result["top_files"] = json!(rows(conn, &format!("SELECT path,sum(parse_errors) parse_errors,sum(unresolved) unresolved FROM (SELECT path,count(*) parse_errors,0 unresolved FROM errors WHERE {scope} GROUP BY path UNION ALL SELECT p.path,0 parse_errors,count(*) unresolved FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope} GROUP BY p.path) GROUP BY path ORDER BY sum(parse_errors)+sum(unresolved) DESC,path LIMIT 5"), params, 5)?);
         result["resolution_statuses"] = json!(rows(conn, &format!("SELECT c.status,count(*) total FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE {coverage_scope} GROUP BY c.status ORDER BY c.status LIMIT 20"), params, 20)?);
-        result["resolution_causes"] = json!(rows(conn, &format!("SELECT status,cause,count(*) total,count(DISTINCT path) affected_files FROM (SELECT p.path,c.status,{} cause FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope}) GROUP BY status,cause ORDER BY total DESC,status,cause", resolution_cause_sql()), params, 20)?);
+        result["resolution_causes"] = json!(rows(conn, &format!("SELECT status,cause,count(*) total,count(DISTINCT path) affected_files FROM (SELECT p.path,c.status,{} cause FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope}) GROUP BY status,cause ORDER BY total DESC,status,cause", resolution_cause_sql()), params, 20)?);
         result["parse_error_languages"] = json!(rows(conn, "SELECT f.language,count(*) errors,count(DISTINCT e.path) affected_files FROM errors e JOIN files f ON f.path=e.path WHERE (?1='' OR e.path=?1 OR (e.path>=?2 AND e.path<?3)) GROUP BY f.language ORDER BY errors DESC,f.language", params, 100)?);
         result["cause_note"] = json!("Causes classify recorded resolver evidence; inspect an exact file with detail='full' for evidence and parse error messages.");
         result["continuation_hint"] = json!(
@@ -252,14 +253,20 @@ pub(crate) fn analyze_summary_paged(
     Ok(result)
 }
 
-pub(super) fn resolution_cause_sql() -> &'static str {
-    "CASE WHEN c.status='ambiguous' THEN 'ambiguous_candidates' WHEN e.evidence='computed receiver or dynamic callee; callable identity is unknown' THEN 'dynamic_callee' WHEN e.evidence='callee is shadowed by a parameter or local binding of unknown callable identity' THEN 'shadowed_binding' WHEN e.evidence LIKE 'call through external import %' THEN 'external_import_call' WHEN e.evidence LIKE 'import %: 1 modules, 0 alias targets' THEN 'alias_target_missing' WHEN e.evidence LIKE 'no indexed provider for absolute import %' THEN 'missing_indexed_import' WHEN e.evidence LIKE 'import %: 0 modules, %' THEN 'missing_indexed_import' WHEN e.evidence LIKE '0 lexically justified candidates;%' THEN 'no_lexical_candidate' ELSE 'other' END"
+/// SQL expression naming the typed resolution cause of coverage alias `c` from `reason_id`.
+pub(super) fn resolution_cause_sql() -> String {
+    let arms: String = UnresolvedReason::ALL
+        .iter()
+        .skip(1)
+        .map(|reason| format!(" WHEN {} THEN '{}'", reason.id(), reason.as_str()))
+        .collect();
+    format!("CASE WHEN c.status='ambiguous' THEN 'ambiguous_candidates' ELSE CASE c.reason_id{arms} ELSE 'other' END END")
 }
 
 #[derive(Deserialize, Serialize)]
 struct AnnotatedDiagnosticRow {
     #[serde(default, skip_serializing)]
-    __evidence: Option<String>,
+    __reason: Option<i64>,
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
@@ -276,12 +283,16 @@ fn annotate_diagnostic_page(page: &mut Value, source: &str) {
         let Ok(mut row) = serde_json::from_value::<AnnotatedDiagnosticRow>(item.clone()) else {
             continue;
         };
-        let evidence = row.__evidence.as_deref().unwrap_or_default();
         row.reason = diagnostic_reason(
-            row.fields.get("status").and_then(Value::as_str),
-            row.fields.get("cause").and_then(Value::as_str),
-            row.fields.get("expression").and_then(Value::as_str),
-            evidence,
+            row.fields
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            UnresolvedReason::from_id(row.__reason.unwrap_or_default()),
+            row.fields
+                .get("expression")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
         )
         .map(str::to_owned);
         row.snippet = row
@@ -302,36 +313,22 @@ fn annotate_diagnostic_page(page: &mut Value, source: &str) {
     }
 }
 
+/// Diagnostic reason key for a coverage row, read from its typed reason; `None` when unclassified.
 pub(super) fn diagnostic_reason(
-    status: Option<&str>,
-    cause: Option<&str>,
-    expression: Option<&str>,
-    evidence: &str,
+    status: &str,
+    reason: UnresolvedReason,
+    expression: &str,
 ) -> Option<&'static str> {
-    if status == Some(CoverageStatus::Ambiguous.as_str()) {
+    if status == CoverageStatus::Ambiguous.as_str() {
         return Some("ambiguous_candidates");
     }
-    if evidence.contains("diagnostic_reason=framework_magic") {
-        return Some("framework_magic");
-    }
-    if evidence
-        .contains("callee is shadowed by a parameter or local binding of unknown callable identity")
-    {
-        return Some(
-            if expression.is_some_and(|expression| expression.contains('.')) {
-                "unresolved_receiver_type"
-            } else {
-                "dynamic_callback"
-            },
-        );
-    }
-    if evidence.starts_with("call through external import ")
-        || cause == Some("external_import_call")
-    {
-        return Some("external_unindexed");
-    }
-    match cause {
-        Some("shadowed_binding") => Some("shadowed_binding"),
-        _ => None,
+    match reason {
+        UnresolvedReason::Unclassified => None,
+        UnresolvedReason::ShadowedBinding if expression.contains('.') => {
+            Some("unresolved_receiver_type")
+        }
+        UnresolvedReason::ShadowedBinding => Some("dynamic_callback"),
+        UnresolvedReason::ExternalImportCall => Some("external_unindexed"),
+        reason => Some(reason.as_str()),
     }
 }

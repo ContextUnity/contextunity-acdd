@@ -28,9 +28,6 @@ use wildcards::{
 pub(crate) struct RustLinker;
 pub(crate) static RUST_LINKER: RustLinker = RustLinker;
 impl ImportLinker for RustLinker {
-    fn preserves_external_import_line(&self) -> bool {
-        true
-    }
     fn explicit_module_visible(
         &self,
         query: &crate::linker::traits::ExplicitModuleVisibility<'_, '_>,
@@ -389,13 +386,8 @@ impl ReferenceLinker for RustLinker {
         )
     }
 
-    fn builtin_evidence(&self, first: &str, expression: &str) -> Option<(&'static str, String)> {
-        (first != "Self").then(|| {
-            (
-                "Rust standard library",
-                format!("Rust standard library prelude: {expression}"),
-            )
-        })
+    fn builtin_callee_origin(&self, first: &str) -> Option<&'static str> {
+        (first != "Self").then_some("Rust standard library")
     }
 
     fn external_annotation(

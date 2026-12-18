@@ -4,6 +4,7 @@ use crate::languages::profile::ProfileLinker;
 use crate::languages::LanguageProfile;
 use crate::linker::{semantic_context, value_flow};
 use crate::models::{compact_graph::CompactGraph as Graph, Node, ReceiverHint, Reference};
+use acdd_core::contracts::facts::UnresolvedReason;
 
 pub(super) fn resolve_computed_call(
     input: &ResolutionInput<'_>,
@@ -203,44 +204,15 @@ pub(super) fn resolve_candidate_join(
         .map(|target| target.qualname.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let (status, evidence): (&str, std::borrow::Cow<'static, str>) = if *exhausted {
-        (
-            "unresolved",
-            format!(
-                "candidate branch join overflow: more than {} distinct declarations; Unknown/Incomplete; no truncated target set emitted",
-                value_flow::MAX_CANDIDATE_BRANCH_JOINS
-            )
-            .into(),
-        )
-    } else if member_complete && candidates.len() > 1 {
-        (
-            "ambiguous",
-            format!(
-                "complete local branch join (K={}) possible receiver types: {candidate_names}",
-                value_flow::MAX_CANDIDATE_BRANCH_JOINS
-            )
-            .into(),
-        )
-    } else if member_complete {
-        (
-            "unresolved",
-            format!(
-                "complete local branch join (K={}) has one possible call target: {candidate_names}",
-                value_flow::MAX_CANDIDATE_BRANCH_JOINS
-            )
-            .into(),
-        )
+    // An overflowing or incomplete join is an analysis gap; a complete single-target join is unverified.
+    let (status, reason) = if !member_complete {
+        ("unresolved", UnresolvedReason::AnalysisGap)
+    } else if candidates.len() > 1 {
+        ("ambiguous", UnresolvedReason::Unclassified)
     } else {
-        (
-            "unresolved",
-            format!(
-                "incomplete local branch join (K={}); unknown or unsupported alternatives retained; known receiver types: {candidate_names}",
-                value_flow::MAX_CANDIDATE_BRANCH_JOINS
-            )
-            .into(),
-        )
+        ("unresolved", UnresolvedReason::NoVerifiedMethod)
     };
-    graph.reference_coverage(path, reference, status, evidence);
+    graph.reference_coverage_reason(path, reference, status, reason, candidate_names.into());
     for target in candidates {
         graph.reference_edge(
             path,

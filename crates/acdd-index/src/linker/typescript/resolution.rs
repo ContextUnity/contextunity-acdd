@@ -264,11 +264,12 @@ pub(in crate::linker) fn lexical_this_member<'a>(
     let ambiguous =
         methods.len() > 1 || fields.next().is_some() || (field.is_some() && method.is_some());
     if ambiguous {
-        graph.reference_coverage(
+        graph.reference_coverage_reason(
             path,
             reference,
             "unresolved",
-            "lexical this has ambiguous class members in this file".into(),
+            acdd_core::contracts::facts::UnresolvedReason::AnalysisGap,
+            "this".into(),
         );
         return true;
     }
@@ -316,11 +317,12 @@ pub(in crate::linker) fn lexical_this_member<'a>(
         );
         return true;
     }
-    graph.reference_coverage(
+    graph.reference_coverage_reason(
         path,
         reference,
         "unresolved",
-        "lexical this has no matching class member in this file and static mode".into(),
+        acdd_core::contracts::facts::UnresolvedReason::NoLexicalCandidate,
+        "this".into(),
     );
     true
 }

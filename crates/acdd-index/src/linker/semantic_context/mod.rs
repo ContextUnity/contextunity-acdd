@@ -243,10 +243,9 @@ impl<'a> Context<'a> {
                     .map_or(Member::Unknown, Member::Local),
                 crate::languages::profile::member_index::LanguageMemberResult::External {
                     module,
-                    import_line,
                     provider,
                     ..
-                } => Member::External(module, import_line, provider),
+                } => Member::External(module, provider),
                 crate::languages::profile::member_index::LanguageMemberResult::Ambiguous => {
                     Member::Ambiguous
                 }
@@ -298,7 +297,7 @@ impl<'a> Context<'a> {
     ) -> Member<'s> {
         if let Some(receiver) = self.receiver_type(&caller.path, module) {
             if receiver.members.iter().any(|allowed| allowed == member) {
-                Member::External(module, import_line, Some(module))
+                Member::External(module, Some(module))
             } else {
                 Member::Unknown
             }
@@ -313,11 +312,11 @@ impl<'a> Context<'a> {
                 crate::languages::profile::member_index::LanguageMemberResult::External {
                     provider,
                     ..
-                } => Member::External(module, import_line, provider),
+                } => Member::External(module, provider),
                 _ => Member::Unknown,
             }
         } else {
-            Member::External(module, import_line, None)
+            Member::External(module, None)
         }
     }
 

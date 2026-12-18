@@ -75,7 +75,11 @@ fn typed_receiver_linker_contract() {
                 .iter()
                 .find(|row| row.expression == expression)
                 .unwrap_or_else(|| panic!("{path}:{expression}: {graph:#?}"));
-            assert_eq!(row.status, expected, "{path}:{expression}: {row:#?}");
+            assert_eq!(
+                crate::support::outcome(&row.status, &row.evidence),
+                expected,
+                "{path}:{expression}: {row:#?}"
+            );
             if expected == "external" {
                 assert!(row.evidence.contains("builtin:web_api"), "{row:#?}");
             }

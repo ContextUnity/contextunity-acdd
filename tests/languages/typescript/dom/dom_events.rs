@@ -57,7 +57,12 @@ fn dom_callback_receiver_authority() {
                 .filter(|row| row.expression == expression)
                 .collect();
             assert!(
-                !rows.is_empty() && rows.iter().all(|row| row.status == expected),
+                !rows.is_empty()
+                    && rows.iter().all(|row| crate::support::has_outcome(
+                        &row.status,
+                        &row.evidence,
+                        expected
+                    )),
                 "{source}: {expression}: {graph:#?}"
             );
             if expected == "external" {
@@ -276,7 +281,7 @@ function use(target: ParentNode, child: ChildNode, fragment: DocumentFragment) {
     {
         let coverage = |expression: &str| -> String {
             conn.query_row(
-            "SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='dom.ts' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?1",
+            &format!("SELECT {} FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='dom.ts' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?1", crate::support::outcome_sql("resolution_coverage")),
             rusqlite::params![expression],
             |row| row.get(0),
         )
@@ -293,7 +298,7 @@ function use(target: ParentNode, child: ChildNode, fragment: DocumentFragment) {
     {
         let coverage = |path: &str, expression: &str| -> (String, String) {
             conn.query_row(
-            "SELECT status, (SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2",
+            &format!("SELECT {}, (SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2", crate::support::outcome_sql("resolution_coverage")),
             rusqlite::params![path, expression],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap_or_else(|error| panic!("missing {path}:{expression}: {error}"))
@@ -394,7 +399,7 @@ async function probe(el: Element, resp: Response) {
     ]);
     let coverage = |path: &str, expression: &str| -> String {
         conn.query_row(
-            "SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2",
+            &format!("SELECT {} FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2", crate::support::outcome_sql("resolution_coverage")),
             rusqlite::params![path, expression],
             |row| row.get(0),
         )

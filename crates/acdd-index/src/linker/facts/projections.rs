@@ -12,6 +12,7 @@ use crate::{
         primitives::StaticString,
     },
 };
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
 
 fn declaration(symbol: Symbol<'_>) -> Result<Option<&Node>, ()> {
@@ -56,7 +57,7 @@ fn emit(
     line: usize,
     expression: String,
 ) {
-    let status = match target {
+    let (status, reason) = match target {
         Ok(Some(target)) => {
             graph.push_edge(
                 owner.path.as_str(),
@@ -66,18 +67,12 @@ fn emit(
                 line,
                 expression.as_str(),
             );
-            "resolved"
+            ("resolved", UnresolvedReason::Unclassified)
         }
-        Ok(None) => "unresolved",
-        Err(()) => "ambiguous",
+        Ok(None) => ("unresolved", UnresolvedReason::NoLexicalCandidate),
+        Err(()) => ("ambiguous", UnresolvedReason::Unclassified),
     };
-    graph.push_coverage(
-        owner.path.as_str(),
-        line,
-        expression,
-        status,
-        "configured projection; unique canonical declaration required",
-    );
+    graph.push_coverage_reason(owner.path.as_str(), line, expression, status, reason, "");
 }
 
 pub(in crate::linker) fn compose<'a>(

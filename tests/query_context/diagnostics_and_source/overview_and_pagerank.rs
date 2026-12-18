@@ -1,10 +1,12 @@
 use super::*;
+use acdd_core::contracts::facts::UnresolvedReason;
 use acdd_index::db::analyze::{
     analyze_with_mode,
     hotspots::{pagerank_centrality, PageRankConfig},
     AnalyzeMode, AnalyzeRequest,
 };
 use acdd_index::models::stable_hash64;
+use std::collections::HashSet;
 use std::time::Duration;
 
 #[test]
@@ -98,47 +100,65 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             )
             .unwrap();
         let populations = [
-            (80, "resolved", "target", "exact indexed target"),
+            (
+                80,
+                "resolved",
+                "target",
+                "exact indexed target",
+                UnresolvedReason::Unclassified,
+            ),
             (
                 6,
                 "unresolved",
                 "callback",
-                "callee is shadowed by a parameter or local binding of unknown callable identity",
+                "callback",
+                UnresolvedReason::ShadowedBinding,
             ),
             (
                 4,
                 "unresolved",
                 "receiver.call",
-                "callee is shadowed by a parameter or local binding of unknown callable identity",
+                "receiver",
+                UnresolvedReason::ShadowedBinding,
             ),
             (
                 3,
                 "unresolved",
                 "framework",
-                "diagnostic_reason=framework_magic",
+                "framework",
+                UnresolvedReason::FrameworkMagic,
             ),
             (
                 2,
                 "unresolved",
                 "external.call",
-                "call through external import package; callable target unverified",
+                "package",
+                UnresolvedReason::ExternalImportCall,
             ),
-            (5, "ambiguous", "candidate", "multiple indexed candidates"),
+            (
+                5,
+                "ambiguous",
+                "candidate",
+                "candidate",
+                UnresolvedReason::Unclassified,
+            ),
             (
                 unknown,
                 "unresolved",
                 "unknown",
-                "unclassified resolver evidence",
+                "unknown",
+                UnresolvedReason::Unclassified,
             ),
             (
                 external,
                 "external",
                 "external.import",
-                "call through external import package; callable target unverified",
+                "package",
+                UnresolvedReason::ExternalImportCall,
             ),
         ];
         let mut line = 0;
-        for (count, status, expression, evidence) in populations {
+        for (count, status, expression, evidence, reason) in populations {
             recorded
                 .execute(
                     "INSERT OR IGNORE INTO coverage_expressions(expression) VALUES(?1)",
@@ -154,8 +174,8 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             for _ in 0..count {
                 line += 1;
                 recorded.execute(
-                    "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id) VALUES((SELECT path_id FROM path_dictionary WHERE path='scope.py'),?1,(SELECT expression_id FROM coverage_expressions WHERE expression=?2),?3,(SELECT evidence_id FROM coverage_evidence WHERE evidence=?4))",
-                    rusqlite::params![line, expression, status, evidence],
+                    "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES((SELECT path_id FROM path_dictionary WHERE path='scope.py'),?1,(SELECT expression_id FROM coverage_expressions WHERE expression=?2),?3,(SELECT evidence_id FROM coverage_evidence WHERE evidence=?4),?5)",
+                    rusqlite::params![line, expression, status, evidence, reason.id()],
                 ).unwrap();
             }
         }
@@ -173,7 +193,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             .unwrap();
         recorded
             .execute(
-                "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id) VALUES((SELECT path_id FROM path_dictionary WHERE path='[library]/linked_scope.py'),1,(SELECT expression_id FROM coverage_expressions WHERE expression='linked target'),'resolved',(SELECT evidence_id FROM coverage_evidence WHERE evidence='exact indexed linked target'))",
+                "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES((SELECT path_id FROM path_dictionary WHERE path='[library]/linked_scope.py'),1,(SELECT expression_id FROM coverage_expressions WHERE expression='linked target'),'resolved',(SELECT evidence_id FROM coverage_evidence WHERE evidence='exact indexed linked target'),0)",
                 [],
             )
             .unwrap();
@@ -676,6 +696,14 @@ fn verified_test_coverage_pagerank_and_hotspots_are_deterministic_and_read_only(
         !covered.contains(&h_hub),
         "lexical-only test_central_hub must not count as verified coverage"
     );
+    // Workspace-scale candidate sets are one pass over the covered set, never a join per candidate.
+    let everything = symbols::verified_calls_covered_hashes(&conn, None).unwrap();
+    let workspace_scale: Vec<i64> = (0..200_000)
+        .chain([h_hub, h_tested, h_tested_leaf])
+        .collect();
+    let scaled = symbols::verified_calls_covered_hashes(&conn, Some(&workspace_scale)).unwrap();
+    assert_eq!(scaled, HashSet::from([h_tested, h_tested_leaf]));
+    assert!(scaled.is_subset(&everything));
 
     // 4. Deterministic PageRank + hotspots + budget enforcement
     let db_pr = pagerank_centrality(&conn, &PageRankConfig::default()).unwrap();

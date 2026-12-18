@@ -3,6 +3,7 @@ use crate::linker::semantic_context::LanguageMemberLookup;
 #[cfg(feature = "lang-rust")]
 use crate::linker::value_flow::types::{Symbol, TypeTarget};
 use crate::models::{compact_graph::CompactGraph, Node, Reference};
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
 
 #[cfg(feature = "lang-rust")]
@@ -84,11 +85,12 @@ pub(in crate::linker) fn explicit_reexport_targets<'a>(
 }
 
 fn emit_self_unresolved(graph: &mut CompactGraph, path: &str, reference: &Reference) -> bool {
-    graph.reference_coverage(
+    graph.reference_coverage_reason(
         path,
         reference,
         "unresolved",
-        "Self has no indexed impl receiver".into(),
+        UnresolvedReason::AnalysisGap,
+        "Self".into(),
     );
     true
 }
@@ -166,15 +168,12 @@ pub(in crate::linker) fn resolve_self_reference<'a>(
                     || matches!(member, "try_from" | "from" | "default")
             });
             if valid {
-                graph.reference_coverage(
+                graph.reference_coverage_reason(
                     path,
                     reference,
                     "external",
-                    format!(
-                        "Rust standard library built-in: {} on {recv_ty}",
-                        reference.expression
-                    )
-                    .into(),
+                    UnresolvedReason::LanguageBuiltin,
+                    recv_ty.to_owned().into(),
                 );
                 return true;
             }
@@ -209,15 +208,12 @@ pub(in crate::linker) fn resolve_self_reference<'a>(
                     .into(),
                 );
             }
-            [] => graph.reference_coverage(
+            [] => graph.reference_coverage_reason(
                 path,
                 reference,
                 "unresolved",
-                format!(
-                    "Self::{member} has no declared associated member on {}",
-                    receiver.qualname
-                )
-                .into(),
+                UnresolvedReason::AnalysisGap,
+                receiver.qualname.clone().into(),
             ),
             _ => graph.reference_coverage(
                 path,
@@ -279,15 +275,13 @@ pub(in crate::linker) fn macro_analysis_gap(
     {
         return;
     }
-    graph.push_coverage(
+    graph.push_coverage_reason(
         path,
         reference.line,
-        "macro_expansion_not_analyzed",
+        acdd_core::contracts::facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER,
         "unresolved",
-        format!(
-            "analysis gap: Rust macro invocation {} is linked to its declaration, but its expansion is not analyzed",
-            reference.expression
-        ),
+        UnresolvedReason::AnalysisGap,
+        reference.expression.as_str(),
     );
 }
 

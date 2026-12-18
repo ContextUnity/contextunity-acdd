@@ -112,9 +112,6 @@ pub(crate) trait ImportLinker: Send + Sync {
     ) -> bool {
         true
     }
-    fn preserves_external_import_line(&self) -> bool {
-        false
-    }
     fn associated_module_owner(&self, _node: &crate::models::Node) -> bool {
         false
     }

@@ -270,7 +270,7 @@ fn rows_next_obeys_effective_return_policy_after_persistence() {
             let status: String = db.query_row("SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='row.kind'", [], |row| row.get(0)).unwrap();
             assert_eq!(status, "external", "{policy}");
         }
-        let status: String = db.query_row("SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='value.kind'", [], |row| row.get(0)).unwrap();
+        let status: String = db.query_row(&format!("SELECT {} FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='value.kind'", crate::support::outcome_sql("c")), [], |row| row.get(0)).unwrap();
         assert_eq!(status, "unresolved", "{policy}: generic Row.get payload must remain unknown");
     }
 }
@@ -877,7 +877,11 @@ fn rust_recovery_reexports_trait_dispatch_and_bounded_inherents_matrix() {
                     graph.coverage
                 )
             });
-        assert_eq!(row.status, expected, "{path} `{expr}`: {row:#?}");
+        assert_eq!(
+            crate::support::outcome(&row.status, &row.evidence),
+            expected,
+            "{path} `{expr}`: {row:#?}"
+        );
     }
 
     let trait_dispatch_rows: Vec<_> = graph
@@ -890,19 +894,19 @@ fn rust_recovery_reexports_trait_dispatch_and_bounded_inherents_matrix() {
     assert!(
         trait_dispatch_rows
             .iter()
-            .any(|c| c.evidence.contains("through factory") && c.status == "resolved"),
+            .any(|c| c.evidence == "factory" && c.status == "resolved"),
         "bounded trait_object_dispatch (2<=8) must be resolved with analysis gap evidence: {trait_dispatch_rows:#?}"
     );
     assert!(
         trait_dispatch_rows
             .iter()
-            .any(|c| c.evidence.contains("through empty") && c.status == "unresolved"),
+            .any(|c| c.evidence == "empty" && c.status == "unresolved"),
         "0-implementor trait_object_dispatch must remain unresolved: {trait_dispatch_rows:#?}"
     );
     assert!(
         trait_dispatch_rows
             .iter()
-            .any(|c| c.evidence.contains("through crowded") && c.status == "unresolved"),
+            .any(|c| c.evidence == "crowded" && c.status == "unresolved"),
         ">8-implementor trait_object_dispatch must remain unresolved: {trait_dispatch_rows:#?}"
     );
 }

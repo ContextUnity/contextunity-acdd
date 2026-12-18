@@ -1,4 +1,4 @@
-use super::super::context::{emit_inferred, reference_scope};
+use super::super::context::{absent_workspace_method, emit_inferred, reference_scope};
 use super::candidates;
 use super::context::PhaseContext;
 use super::inferred::{self, RefQuery, ReferenceState};
@@ -14,6 +14,7 @@ use crate::models::{
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind, ReferenceKind},
     Node, ReceiverHint, Reference,
 };
+use acdd_core::contracts::facts::UnresolvedReason;
 use std::borrow::Cow;
 
 pub(super) fn resolve_reference<'a, 'file, 'res>(
@@ -102,10 +103,11 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
                 .value_flow
                 .configured_callable(owner, &expression, r.position())
         }) {
-            graph.reference_coverage(
+            graph.reference_coverage_reason(
                 ctx.path,
                 r,
                 CoverageStatus::External.as_str(),
+                UnresolvedReason::LanguageBuiltin,
                 evidence.into(),
             );
             return;
@@ -238,11 +240,12 @@ fn configured_hint_is_effective(
         })
     };
     if !effective {
-        graph.reference_coverage(
+        graph.reference_coverage_reason(
             ctx.path,
             r,
             CoverageStatus::Unresolved.as_str(),
-            "extraction rule is no longer effective".into(),
+            UnresolvedReason::AnalysisGap,
+            "".into(),
         );
     }
     effective
@@ -293,6 +296,7 @@ fn resolve_dynamic_reference<'a, 'file, 'res>(
                 lookup: lookup_key,
                 resolver: ctx,
             });
+    let mut reason = UnresolvedReason::Unclassified;
     let (status, evidence): (&str, Cow<'static, str>) = match computed {
         LanguageMemberResult::Local(method)
             if matches!(
@@ -318,41 +322,41 @@ fn resolve_dynamic_reference<'a, 'file, 'res>(
         }
         LanguageMemberResult::External {
             module,
-            import_line: line,
-            provider: Some(provider),
+            provider: Some(_),
             ..
         } => {
-            let diagnostic_marker = if ctx
+            reason = if ctx
                 .profile
                 .is_some_and(|profile| profile.linker().framework_magic_diagnostic(profile, module))
             {
-                "; diagnostic_reason=framework_magic"
+                UnresolvedReason::FrameworkMagic
             } else {
-                ""
+                UnresolvedReason::FrameworkMember
             };
-            (
-                CoverageStatus::External.as_str(),
-                format!("{} of {provider}: {} via external import {module} at line {line}{diagnostic_marker}", ctx.language_linker.framework_member_label(), r.expression).into(),
-            )
+            (CoverageStatus::External.as_str(), module.to_string().into())
         }
         LanguageMemberResult::External {
             module,
             provider: None,
             ..
-        } => (
-            CoverageStatus::External.as_str(),
-            format!("call through external import {module}; callable target unverified").into(),
-        ),
+        } => {
+            reason = UnresolvedReason::ExternalImportCall;
+            (CoverageStatus::External.as_str(), module.to_string().into())
+        }
         _ if literal_builtin => (
             CoverageStatus::Resolved.as_str(),
             format!("standard library or built-in callee: {}", r.expression).into(),
         ),
-        _ => (
-            CoverageStatus::Unresolved.as_str(),
-            "computed receiver or dynamic callee; callable identity is unknown".into(),
-        ),
+        _ if absent_workspace_method(ctx.input.by_name, r) => {
+            reason = UnresolvedReason::NoWorkspaceMethod;
+            (CoverageStatus::External.as_str(), "".into())
+        }
+        _ => {
+            reason = UnresolvedReason::DynamicCallee;
+            (CoverageStatus::Unresolved.as_str(), "".into())
+        }
     };
-    graph.reference_coverage(ctx.path, r, status, evidence);
+    graph.reference_coverage_reason(ctx.path, r, status, reason, evidence);
 }
 
 fn resolve_language_reference<'a>(
@@ -419,10 +423,11 @@ fn resolve_early_language_specials<'a>(
             .language_linker
             .macro_callable_origin(q.r, ctx.language_context)
         {
-            graph.reference_coverage(
+            graph.reference_coverage_reason(
                 ctx.path,
                 q.r,
                 CoverageStatus::External.as_str(),
+                UnresolvedReason::LanguageBuiltin,
                 evidence.into(),
             );
             return true;
@@ -446,11 +451,12 @@ fn resolve_early_language_specials<'a>(
             Some(ReceiverHint::TypeOnlyImport)
         )
     {
-        graph.reference_coverage(
+        graph.reference_coverage_reason(
             ctx.path,
             q.r,
             CoverageStatus::Unresolved.as_str(),
-            "type-only import cannot be referenced at runtime".into(),
+            UnresolvedReason::TypeOnlyImport,
+            q.first.to_owned().into(),
         );
         return true;
     }
@@ -701,26 +707,22 @@ where
     'a: 'file,
     'file: 'res,
 {
-    let reason = if matches!(
-        r.kind.as_str(),
-        k if k == EdgeKind::Calls.as_str()
-            || k == EdgeKind::Mutates.as_str()
-            || k == EdgeKind::Handles.as_str()
-    ) {
-        Some("type-only import cannot be used as a runtime callable")
-    } else if !tail.is_empty() {
-        Some("type-only import member cannot be referenced at runtime")
-    } else {
-        None
-    };
-    let Some(reason) = reason.filter(|_| ctx.is_type_only(first, owner, definition_scope)) else {
+    let runtime_use = !tail.is_empty()
+        || matches!(
+            r.kind.as_str(),
+            k if k == EdgeKind::Calls.as_str()
+                || k == EdgeKind::Mutates.as_str()
+                || k == EdgeKind::Handles.as_str()
+        );
+    if !runtime_use || !ctx.is_type_only(first, owner, definition_scope) {
         return false;
-    };
-    graph.reference_coverage(
+    }
+    graph.reference_coverage_reason(
         ctx.path,
         r,
         CoverageStatus::Unresolved.as_str(),
-        reason.into(),
+        UnresolvedReason::TypeOnlyImport,
+        first.to_owned().into(),
     );
     true
 }
@@ -754,13 +756,18 @@ where
         if !resolve_language_reference(ctx, graph, r, owner, true)
             && !matches!(r.receiver_hint, Some(ReceiverHint::CallableArg))
         {
-            graph.reference_coverage(
-                ctx.path,
-                r,
-                CoverageStatus::Unresolved.as_str(),
-                "callee is shadowed by a parameter or local binding of unknown callable identity"
-                    .into(),
-            );
+            let (status, reason) = if absent_workspace_method(ctx.input.by_name, r) {
+                (
+                    CoverageStatus::External,
+                    UnresolvedReason::NoWorkspaceMethod,
+                )
+            } else {
+                (
+                    CoverageStatus::Unresolved,
+                    UnresolvedReason::ShadowedBinding,
+                )
+            };
+            graph.reference_coverage_reason(ctx.path, r, status.as_str(), reason, "".into());
         }
         return true;
     }
@@ -893,10 +900,11 @@ where
                     })
         });
     if !locally_owned_member {
-        graph.reference_coverage(
+        graph.reference_coverage_reason(
             ctx.path,
             q.r,
             CoverageStatus::External.as_str(),
+            UnresolvedReason::LanguageBuiltin,
             evidence.into(),
         );
         return true;

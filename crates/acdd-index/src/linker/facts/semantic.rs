@@ -5,6 +5,7 @@ use crate::languages::{
     types::{workspace_path, LanguageFamily},
 };
 use crate::models::{compact_graph::CompactGraph as Graph, Node};
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +23,6 @@ pub(crate) enum DeclarativeRulePrimitive {
     EmitRoute {
         kind: crate::models::tags::EdgeKind,
         resolved_prefix: &'static str,
-        unmatched_prefix: &'static str,
         ambiguous_prefix: &'static str,
     },
     /// Emits a declarative semantic occurrence edge (`EmitEdge`).
@@ -69,12 +69,13 @@ impl OccurrenceTable {
             self.entries
         {
             let expression = interner.resolve_symbol(expression).to_owned();
-            let status = if ambiguous || targets.len() > 1 {
-                "ambiguous"
+            // The rule's manifest-declared evidence label is the subject of every outcome.
+            let (status, reason) = if ambiguous || targets.len() > 1 {
+                ("ambiguous", UnresolvedReason::Unclassified)
             } else if unresolved || targets.is_empty() {
-                "unresolved"
+                ("unresolved", UnresolvedReason::NoLexicalCandidate)
             } else {
-                "resolved"
+                ("resolved", UnresolvedReason::Unclassified)
             };
             if status == "resolved" {
                 graph.push_edge(
@@ -86,7 +87,7 @@ impl OccurrenceTable {
                     expression.as_str(),
                 );
             }
-            graph.push_coverage(path, line, expression, status, evidence);
+            graph.push_coverage_reason(path, line, expression, status, reason, evidence);
         }
     }
 }
@@ -187,7 +188,6 @@ pub(in crate::linker) const ENDPOINT_ROUTE_PRIMITIVE: DeclarativeRulePrimitive =
     DeclarativeRulePrimitive::EmitRoute {
         kind: crate::models::tags::EdgeKind::CallsEndpoint,
         resolved_prefix: "endpoint route",
-        unmatched_prefix: "unmatched endpoint route",
         ambiguous_prefix: "ambiguous endpoint route",
     };
 
@@ -195,7 +195,6 @@ pub(in crate::linker) const NAMED_ROUTE_PRIMITIVE: DeclarativeRulePrimitive =
     DeclarativeRulePrimitive::EmitRoute {
         kind: crate::models::tags::EdgeKind::ReferencesRoute,
         resolved_prefix: "unique route name",
-        unmatched_prefix: "unmatched route name",
         ambiguous_prefix: "ambiguous route name",
     };
 
@@ -224,7 +223,6 @@ pub(in crate::linker) fn emit_route_match<E>(
     let DeclarativeRulePrimitive::EmitRoute {
         kind,
         resolved_prefix,
-        unmatched_prefix,
         ambiguous_prefix,
     } = primitive
     else {
@@ -241,7 +239,17 @@ pub(in crate::linker) fn emit_route_match<E>(
                 ),
             )
         }
-        Ok(None) => ("unresolved", format!("{unmatched_prefix}: {error_value}")),
+        Ok(None) => {
+            graph.push_coverage_reason(
+                path,
+                line,
+                expression,
+                "unresolved",
+                UnresolvedReason::NoLexicalCandidate,
+                error_value,
+            );
+            return;
+        }
         Err(_) => ("ambiguous", format!("{ambiguous_prefix}: {error_value}")),
     };
     graph.push_coverage(path, line, expression, status, evidence);

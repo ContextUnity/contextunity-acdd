@@ -277,11 +277,12 @@ pub(in crate::linker) fn object_factory_this_member<'a>(
     }) {
         return false;
     }
-    graph.reference_coverage(
+    graph.reference_coverage_reason(
         path,
         reference,
         "unresolved",
-        "object member has no unique unshadowed same-file provider".into(),
+        acdd_core::contracts::facts::UnresolvedReason::NoLexicalCandidate,
+        tail.to_owned().into(),
     );
     true
 }

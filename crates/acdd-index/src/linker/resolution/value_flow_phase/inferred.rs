@@ -72,17 +72,12 @@ pub(super) fn emit_resolved_with_polymorphism(
                 semantic_context.polymorphic_implementors(abstract_type, member, contract_decl)
             {
                 if implementors.len() > value_flow::MAX_CANDIDATE_BRANCH_JOINS {
-                    graph.reference_coverage(
+                    graph.reference_coverage_reason(
                         path,
                         reference,
                         "unresolved",
-                        format!(
-                            "polymorphic dispatch exceeded bound (K={}): {} has {} concrete implementors; Unknown/Incomplete; no truncated possible_calls emitted",
-                            value_flow::MAX_CANDIDATE_BRANCH_JOINS,
-                            contract_decl.qualname,
-                            implementors.len()
-                        )
-                        .into(),
+                        acdd_core::contracts::facts::UnresolvedReason::AnalysisGap,
+                        contract_decl.qualname.to_string().into(),
                     );
                     graph.reference_edge(
                         path,
@@ -213,10 +208,9 @@ where
                     init => init,
                 }
             }
-            value_flow::TypeTarget::External {
-                module,
-                import_line,
-            } => semantic_context::Member::External(module, *import_line, None),
+            value_flow::TypeTarget::External { module, .. } => {
+                semantic_context::Member::External(module, None)
+            }
             value_flow::TypeTarget::Builtin(_) => semantic_context::Member::Builtin,
             _ => semantic_context::Member::Unknown,
         },
@@ -753,7 +747,7 @@ where
         return false;
     };
     let phase = ctx.reference_phase(graph, q.r, q.owner, ctx.profile);
-    let Some((origin, line, provider)) = ctx
+    let Some((origin, _, provider)) = ctx
         .language_linker
         .imported_external_member(&phase, module, q.tail, lookup_key)
     else {
@@ -763,7 +757,7 @@ where
         graph,
         ctx.path,
         q.r,
-        semantic_context::Member::External(origin, line, provider),
+        semantic_context::Member::External(origin, provider),
         q.builtin_origin,
     );
     true

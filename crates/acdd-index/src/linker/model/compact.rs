@@ -2,6 +2,7 @@ pub(in crate::linker) use crate::models::compact_graph::{compare_coverage, compa
 use crate::models::compact_graph::{
     shared_from_pool, CompactCoverage as Coverage, CompactEdge as Edge, CompactGraph as Graph,
 };
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashSet;
 use std::sync::Arc;
 
@@ -89,6 +90,7 @@ impl GraphPart {
                     write_string(&mut bytes, value);
                 }
                 bytes.extend_from_slice(&(row.line as u64).to_le_bytes());
+                bytes.extend_from_slice(&row.reason.id().cast_unsigned().to_le_bytes());
             }
             LOCAL_GRAPH_COMPRESSOR.with(|slot| {
                 let mut slot = slot.borrow_mut();
@@ -179,11 +181,15 @@ impl GraphPart {
                         let status = read_str(&mut cursor).into();
                         let evidence = shared_from_pool(&mut evidence_pool, read_str(&mut cursor));
                         let line = read_number(&mut cursor);
+                        let reason = UnresolvedReason::from_id(
+                            i64::try_from(read_number(&mut cursor)).unwrap_or(0),
+                        );
                         Coverage {
                             path,
                             line,
                             expression,
                             status,
+                            reason,
                             evidence,
                         }
                     })
@@ -295,7 +301,14 @@ mod tests {
             20,
             "a()",
         );
-        second.push_coverage("src/a.rs", 22, "d()", "unresolved", "custom diagnostic");
+        second.push_coverage_reason(
+            "src/a.rs",
+            22,
+            "d()",
+            "unresolved",
+            acdd_core::contracts::facts::UnresolvedReason::NoLexicalCandidate,
+            "d",
+        );
         second.push_coverage(
             "src/a.rs",
             24,
@@ -315,7 +328,11 @@ mod tests {
             &merged.coverage[0].evidence,
             &merged.coverage[3].evidence
         ));
-        assert_eq!(merged.coverage[2].evidence.as_ref(), "custom diagnostic");
+        assert_eq!(merged.coverage[2].evidence.as_ref(), "d");
+        assert_eq!(
+            merged.coverage[2].reason,
+            acdd_core::contracts::facts::UnresolvedReason::NoLexicalCandidate
+        );
         merged.clear_pools();
         assert!(merged.path_pool.is_empty());
         assert!(merged.node_id_pool.is_empty());

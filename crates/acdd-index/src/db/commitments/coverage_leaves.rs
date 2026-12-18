@@ -168,7 +168,7 @@ pub(super) fn canonical_coverage_leaves(
         }
     }
     let mut statement = conn.prepare(&format!(
-        "SELECT path_id,line,expression_id,status,evidence_id FROM resolution_coverage {filter}"
+        "SELECT path_id,line,expression_id,status,evidence_id,reason_id FROM resolution_coverage {filter}"
     ))?;
     let mut rows = if let Some(encoded) = encoded {
         statement.query([encoded])?
@@ -180,6 +180,7 @@ pub(super) fn canonical_coverage_leaves(
         expression: &'a str,
         status: &'a str,
         evidence: &'a str,
+        reason: i64,
     }
     let mut by_owner: HashMap<&str, Vec<CoverageRow<'_>>> = HashMap::new();
     let mut accepted = 0;
@@ -190,12 +191,14 @@ pub(super) fn canonical_coverage_leaves(
             ValueRef::Integer(expression),
             ValueRef::Text(status),
             ValueRef::Integer(proof),
+            ValueRef::Integer(reason),
         ) = (
             row.get_ref(0)?,
             row.get_ref(1)?,
             row.get_ref(2)?,
             row.get_ref(3)?,
             row.get_ref(4)?,
+            row.get_ref(5)?,
         )
         else {
             return Ok(None);
@@ -223,6 +226,7 @@ pub(super) fn canonical_coverage_leaves(
                 expression: expression.as_str(),
                 status: status.as_str(),
                 evidence: proof.as_str(),
+                reason,
             });
         accepted += 1;
     }
@@ -232,6 +236,7 @@ pub(super) fn canonical_coverage_leaves(
                 (left.line, left.expression, left.status, left.evidence),
                 (right.line, right.expression, right.status, right.evidence),
             )
+            .then_with(|| left.reason.cmp(&right.reason))
         });
         let mut hasher = new_leaf_hasher("resolution_coverage", owner);
         for row in rows {
@@ -242,6 +247,7 @@ pub(super) fn canonical_coverage_leaves(
                 row.line,
                 [row.expression, row.status, row.evidence],
             );
+            hasher.encode_int(row.reason);
         }
         (
             key("resolution_coverage", owner),

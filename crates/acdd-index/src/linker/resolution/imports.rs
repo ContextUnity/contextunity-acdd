@@ -9,6 +9,7 @@ use crate::linker::{
 };
 use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
 use crate::models::{Node, ReceiverHint, Reference};
+use acdd_core::contracts::facts::UnresolvedReason;
 use std::borrow::Cow;
 
 #[expect(
@@ -285,44 +286,51 @@ where
     } else {
         CoverageStatus::Unresolved.as_str()
     };
-    let evidence = import_coverage_evidence(item, resolved);
-    resolver.graph.reference_coverage(path, r, status, evidence);
+    let (reason, evidence) = import_coverage_evidence(item, resolved);
+    resolver
+        .graph
+        .reference_coverage_reason(path, r, status, reason, evidence);
     resolved
 }
 
-fn import_coverage_evidence(item: &ImportItem<'_, '_, '_>, resolved: bool) -> Cow<'static, str> {
+fn import_coverage_evidence(
+    item: &ImportItem<'_, '_, '_>,
+    resolved: bool,
+) -> (UnresolvedReason, Cow<'static, str>) {
+    let untyped = |evidence: Cow<'static, str>| (UnresolvedReason::Unclassified, evidence);
     if item.unproven_guard {
-        "type guard condition is unproven or shadowed".into()
+        (UnresolvedReason::AnalysisGap, item.symbol.to_owned().into())
     } else if item.is_wildcard && resolved {
-        format!(
-            "wildcard import from {}: imported from {}",
-            item.symbol, item.modules[0].path
+        untyped(
+            format!(
+                "wildcard import from {}: imported from {}",
+                item.symbol, item.modules[0].path
+            )
+            .into(),
         )
-        .into()
     } else if item.reexport_symbol {
-        format!("import {}: explicit local package re-export", item.symbol).into()
+        untyped(format!("import {}: explicit local package re-export", item.symbol).into())
     } else if item.stub_symbol {
-        format!(
-            "import {}: declaration from paired type stub; runtime declaration not indexed",
-            item.symbol
+        untyped(
+            format!(
+                "import {}: declaration from paired type stub; runtime declaration not indexed",
+                item.symbol
+            )
+            .into(),
         )
-        .into()
-    } else if let Some(kind) = item.external.as_deref() {
-        format!("{kind}; no indexed provider for {}", item.symbol).into()
-    } else if item.modules.is_empty() && item.normalized.is_some_and(|n| !n.relative) {
-        format!(
-            "no indexed provider for absolute import {}; external dependency or missing source remains unverified",
-            item.symbol
+    } else if item.external.is_some() || item.modules.is_empty() {
+        (
+            UnresolvedReason::MissingIndexedImport,
+            item.symbol.to_owned().into(),
         )
-        .into()
+    } else if item.modules.len() == 1 && item.candidates.is_empty() {
+        (
+            UnresolvedReason::AliasTargetMissing,
+            item.symbol.to_owned().into(),
+        )
     } else {
-        format!(
-            "import {}: {} modules, {} alias targets",
-            item.symbol,
-            item.modules.len(),
-            item.candidates.len()
-        )
-        .into()
+        // Multi-module imports without a unique alias target; the reason applies only when unresolved.
+        (UnresolvedReason::AnalysisGap, item.symbol.to_owned().into())
     }
 }
 

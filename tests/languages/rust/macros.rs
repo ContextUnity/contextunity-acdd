@@ -79,16 +79,10 @@ fn run_unimported_macros() {
                     "tracing::info".to_owned(),
                     "external",
                     true,
-                    "macro tracing::",
+                    "tracing",
                     false,
                 ),
-                (
-                    "log::info".to_owned(),
-                    "external",
-                    true,
-                    "macro log::",
-                    false,
-                ),
+                ("log::info".to_owned(), "external", true, "log", false),
             ]);
         }
         cases.push(Case {
@@ -205,7 +199,7 @@ fn run() {
                 coverage(&graph, &expression)
             };
             assert_eq!(
-                row.status == status,
+                crate::support::has_outcome(&row.status, &row.evidence, status),
                 equal,
                 "{}: {expression}: {row:#?}",
                 case.case_id
@@ -262,7 +256,8 @@ fn run_over_eight_chain() {
     ] {
         let cov = coverage(&over_eight_graph, expr);
         assert_eq!(
-            cov.status, expected,
+            crate::support::outcome(&cov.status, &cov.evidence),
+            expected,
             "chain call {expr} expected status {expected}: {cov:#?}"
         );
     }

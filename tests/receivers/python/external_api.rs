@@ -19,17 +19,18 @@ fn psycopg_alias_members_require_declared_dependency_and_finite_api() {
                 "{declared} {expression}: {coverage:?}"
             );
             if declared {
+                assert_eq!(
+                    coverage[0].1, "psycopg.AsyncConnection",
+                    "{expression}: {coverage:?}"
+                );
+            } else {
                 assert!(
-                    coverage[0].1.contains("finite Python framework member"),
+                    coverage[0].1 == "src.storage.PgConnection",
                     "{expression}: {coverage:?}"
                 );
                 assert!(
-                    coverage[0].1.contains("psycopg.AsyncConnection"),
-                    "{expression}: {coverage:?}"
-                );
-                assert!(
-                    coverage[0].1.contains("line 1"),
-                    "{expression}: {coverage:?}"
+                    !coverage[0].1.contains("psycopg"),
+                    "undeclared dependency claims no provider: {coverage:?}"
                 );
             }
         }

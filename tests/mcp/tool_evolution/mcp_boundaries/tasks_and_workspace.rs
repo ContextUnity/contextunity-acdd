@@ -144,7 +144,7 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
         let external = collect_pages(arguments, "external_imports");
         for (expression, reason, status, line) in [
             ("callback", "dynamic_callback", "unresolved", 7),
-            ("value.run", "unresolved_receiver_type", "unresolved", 9),
+            ("value.run", "no_workspace_method", "external", 9),
             ("record.model_dump", "framework_magic", "external", 11),
             ("requests.get", "external_unindexed", "external", 13),
             ("Record.model_validate", "framework_magic", "external", 15),
@@ -187,8 +187,8 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
             .iter()
             .find(|item| item["expression"] == "missing_target")
             .unwrap();
-        assert!(
-            generic["reason"].is_null(),
+        assert_eq!(
+            generic["reason"], "no_lexical_candidate",
             "generic absence is not framework evidence: {generic}"
         );
         let stdlib = external
@@ -196,7 +196,11 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
             .find(|item| item["line"] == 12)
             .expect("finite pathlib member remains recorded as external");
         assert_ne!(stdlib["reason"], "framework_magic", "{stdlib}");
-        for (expression, line) in [("value.missing", 18), ("make()", 20), ("make().run", 21)] {
+        for (expression, line, status, reason) in [
+            ("value.missing", 18, "unresolved", "no_verified_method"),
+            ("make()", 20, "unresolved", "dynamic_callee"),
+            ("make().run", 21, "external", "no_workspace_method"),
+        ] {
             let item = items
                 .iter()
                 .chain(&external)
@@ -204,20 +208,19 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
                 .unwrap_or_else(|| {
                     panic!("{expression}: resolution={items:?}, external={external:?}")
                 });
-            assert_eq!(
-                item["status"], "unresolved",
-                "{detail}/{expression}: {item}"
-            );
-            assert!(item["cause"].is_string(), "{detail}/{expression}: {item}");
+            assert_eq!(item["status"], status, "{detail}/{expression}: {item}");
+            if status == "unresolved" {
+                assert_eq!(item["cause"], reason, "{detail}/{expression}: {item}");
+            }
             if detail == "full" {
                 assert!(
                     item["evidence"].is_string(),
                     "{detail}/{expression}: {item}"
                 );
             }
-            if !item["reason"].is_null() {
+            if item["reason"] != reason {
                 diagnostic_failures.push(format!(
-                    "{detail}/{expression}: unproven category must stay null, actual={item}"
+                    "{detail}/{expression}: expected typed reason {reason}, actual={item}"
                 ));
             }
         }

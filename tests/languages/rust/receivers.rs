@@ -360,7 +360,11 @@ fn callback_guard_payload_identity() {
                 }
                 Expected::Coverage(expression, status) => {
                     let row = coverage(&graph, expression);
-                    assert_eq!(row.status, status, "{case_id}: {row:#?}");
+                    assert_eq!(
+                        crate::support::outcome(&row.status, &row.evidence),
+                        status,
+                        "{case_id}: {row:#?}"
+                    );
                 }
             }
         }

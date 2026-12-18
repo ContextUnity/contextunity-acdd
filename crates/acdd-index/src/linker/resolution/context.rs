@@ -5,6 +5,7 @@ use crate::linker::{
     model::types::qualified, semantic_context, traits::ImportScopeState, value_flow,
 };
 use crate::models::{compact_graph::CompactGraph as Graph, Facts, Node, Reference};
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::{HashMap, HashSet};
 use std::borrow::Cow;
 use std::path::Path;
@@ -16,6 +17,7 @@ pub(in crate::linker) fn emit_inferred(
     result: semantic_context::Member<'_>,
     builtin_origin: Option<&str>,
 ) {
+    let mut reason = UnresolvedReason::Unclassified;
     let (status, evidence): (&str, Cow<'static, str>) = match &result {
         semantic_context::Member::Local(node) => (
             "resolved",
@@ -42,7 +44,10 @@ pub(in crate::linker) fn emit_inferred(
                     import_line,
                 } => format!("external import {module} at line {import_line}"),
                 value_flow::TypeTarget::Local(node) | value_flow::TypeTarget::Callable(node) => {
-                    format!("local receiver {} in {} at line {}", node.qualname, node.path, node.line)
+                    format!(
+                        "local receiver {} in {} at line {}",
+                        node.qualname, node.path, node.line
+                    )
                 }
                 value_flow::TypeTarget::ConfiguredReceiver { evidence, .. } => {
                     format!("configured receiver {evidence}")
@@ -51,6 +56,7 @@ pub(in crate::linker) fn emit_inferred(
             };
             let language =
                 languages::for_path(Path::new(path)).map_or("unknown", |profile| profile.id());
+            reason = UnresolvedReason::LanguageBuiltin;
             (
                 "external",
                 format!(
@@ -60,51 +66,45 @@ pub(in crate::linker) fn emit_inferred(
                 .into(),
             )
         }
-        semantic_context::Member::External(module, line, Some(provider)) => {
-            let member = reference.expression.rsplit('.').next().unwrap_or_default();
+        semantic_context::Member::External(module, Some(_)) => {
             let profile = languages::for_path(Path::new(path));
-            let diagnostic_marker = if profile.is_some_and(|profile| {
-                profile.linker().framework_magic_diagnostic(profile, module)
-            }) {
-                "; diagnostic_reason=framework_magic"
+            reason = if profile
+                .is_some_and(|profile| profile.linker().framework_magic_diagnostic(profile, module))
+            {
+                UnresolvedReason::FrameworkMagic
             } else {
-                ""
+                UnresolvedReason::FrameworkMember
             };
-            let label = profile.map_or("finite framework member", |profile| {
-                profile.linker().framework_member_label()
-            });
-            (
-                "external",
-                format!(
-                    "{label} from {provider} via external import {module} at line {line}; resolved member {provider}.{member}; receiver origin statically inferred{diagnostic_marker}"
-                )
-                .into(),
-            )
+            ("external", module.to_string().into())
         }
-        semantic_context::Member::External(module, line, None) => (
-            "external",
-            format!("call through external import {module} at line {line}; receiver origin statically inferred").into(),
-        ),
+        semantic_context::Member::External(module, None) => {
+            reason = UnresolvedReason::ExternalImportCall;
+            ("external", module.to_string().into())
+        }
         semantic_context::Member::Builtin => match builtin_origin {
-            Some(origin) => (
-                "external",
-                format!("{origin} built-in: {}", reference.expression).into(),
-            ),
+            Some(origin) => {
+                reason = UnresolvedReason::LanguageBuiltin;
+                ("external", origin.to_owned().into())
+            }
             None => (
                 "resolved",
-                format!("standard library or built-in callee: {}", reference.expression).into(),
+                format!(
+                    "standard library or built-in callee: {}",
+                    reference.expression
+                )
+                .into(),
             ),
         },
         semantic_context::Member::Ambiguous => (
             "ambiguous",
             "statically inferred receiver has multiple method candidates".into(),
         ),
-        semantic_context::Member::Unknown => (
-            "unresolved",
-            "statically inferred receiver has no verified method candidate".into(),
-        ),
+        semantic_context::Member::Unknown => {
+            reason = UnresolvedReason::NoVerifiedMethod;
+            ("unresolved", "".into())
+        }
     };
-    graph.reference_coverage(path, reference, status, evidence);
+    graph.reference_coverage_reason(path, reference, status, reason, evidence);
     if let semantic_context::Member::Local(node) = result {
         graph.reference_edge(
             path,
@@ -114,6 +114,28 @@ pub(in crate::linker) fn emit_inferred(
             crate::models::tags::EdgeConfidence::Inferred,
         );
     }
+}
+
+/// Whether a dotted call `expression` names a method no workspace callable declares, so the
+/// unresolved call targets an external (std/dependency) method rather than a workspace gap.
+pub(in crate::linker) fn absent_workspace_method(
+    by_name: &HashMap<&str, Vec<&Node>>,
+    reference: &Reference,
+) -> bool {
+    let expression = reference.expression.as_str();
+    reference.kind == crate::models::tags::EdgeKind::Calls.as_str()
+        && expression.contains('.')
+        && by_name
+            .get(expression.rsplit('.').next().unwrap_or(expression))
+            .is_none_or(|nodes| {
+                !nodes.iter().any(|node| {
+                    matches!(
+                        node.kind,
+                        crate::models::tags::NodeKind::Method
+                            | crate::models::tags::NodeKind::Function
+                    )
+                })
+            })
 }
 
 pub(crate) type ExternalAliases<'a> = HashMap<&'a str, Option<(String, usize)>>;

@@ -136,15 +136,12 @@ for expression in [
         .edges
         .iter()
         .any(|edge| edge.kind == "calls" && edge.evidence == "custom.custom"));
-    assert_eq!(
-        graph
-            .coverage
-            .iter()
-            .find(|coverage| coverage.expression == "raw.get")
-            .unwrap()
-            .status,
-        "unresolved"
-    );
+    let raw_get = graph
+        .coverage
+        .iter()
+        .find(|coverage| coverage.expression == "raw.get")
+        .unwrap();
+    assert_eq!(outcome(raw_get), "unresolved");
             }
             Case::ContainerAliasesPreserveArgumentsAndRequireBuiltinBaseProof => {
 let data_get = graph

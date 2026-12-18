@@ -56,7 +56,7 @@ fn gridviewspec_pack_bindings_follow_unique_targets() {
             );
             if family_active {
                 assert!(
-                    evidence.contains(&format!("grid_view_spec.types.{module}.{base}")),
+                    evidence == format!("grid_view_spec.types.{module}"),
                     "{evidence}"
                 );
             }

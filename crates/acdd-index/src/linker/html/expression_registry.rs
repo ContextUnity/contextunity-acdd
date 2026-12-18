@@ -3,6 +3,7 @@ use crate::languages;
 use crate::languages::manifests::syntax::RuleProvenance;
 use crate::linker::{resolution::input::ResolutionInput, semantic_context, value_flow};
 use crate::models::{compact_graph::CompactGraph as Graph, Node, Reference};
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
 
 /// Combine configured registries without replacing the existing library/builtin
@@ -240,7 +241,7 @@ pub(in crate::linker) fn resolve_reference(
         if let Some((symbol, provenance)) =
             registry_symbol(owner, kind, name, registry_rules, input.semantic_context)
         {
-            let (status, evidence) = match symbol {
+            let (status, reason, evidence) = match symbol {
                 value_flow::Symbol::Callable(target) => {
                     graph.push_edge(
                         path,
@@ -255,6 +256,7 @@ pub(in crate::linker) fn resolve_reference(
                     );
                     (
                         "resolved",
+                        UnresolvedReason::Unclassified,
                         format!(
                             "configured template {kind} registered in {}{provenance}",
                             target.path
@@ -263,16 +265,12 @@ pub(in crate::linker) fn resolve_reference(
                 }
                 value_flow::Symbol::Ambiguous => (
                     "ambiguous",
+                    UnresolvedReason::Unclassified,
                     format!("configured template {kind} {name} has multiple providers{provenance}"),
                 ),
-                _ => (
-                    "unresolved",
-                    format!(
-                        "configured template {kind} {name} has uncertain registration{provenance}"
-                    ),
-                ),
+                _ => ("unresolved", UnresolvedReason::AnalysisGap, name.to_owned()),
             };
-            graph.reference_coverage(path, reference, status, evidence.into());
+            graph.reference_coverage_reason(path, reference, status, reason, evidence.into());
             return true;
         }
     }

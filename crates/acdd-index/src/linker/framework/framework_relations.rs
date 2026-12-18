@@ -17,6 +17,7 @@ use crate::models::{
     Facts, Node,
 };
 use crate::typed_facts::FlowState;
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,7 +217,13 @@ fn emit_file_endpoint_and_route_relations(
             .split_once(' ')
             .unwrap_or(("ANY", &reference.expression));
         if routes::is_remote_client_url(url) {
-            graph.reference_coverage(path, reference, "external", "remote HTTP endpoint".into());
+            graph.reference_coverage_reason(
+                path,
+                reference,
+                "external",
+                UnresolvedReason::RemoteEndpoint,
+                url.to_owned().into(),
+            );
             continue;
         }
         let target_context = origin.and_then(|origin| http_target_contexts.get(path, origin));
@@ -410,6 +417,7 @@ pub(in crate::linker) fn compose<'a>(
                     line: *line,
                     expression: expression.clone(),
                     status: "unresolved".into(),
+                    reason: Default::default(),
                     evidence: format!("invalid persisted semantic fact: {error}").into(),
                 });
             }

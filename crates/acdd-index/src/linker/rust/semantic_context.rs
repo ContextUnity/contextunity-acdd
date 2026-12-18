@@ -426,7 +426,7 @@ pub(in crate::linker) fn special_member_lookup<'s, 'a>(
             .rayon_extension_base(receiver, member, caller)
             .is_some()
     {
-        return Some(Member::External("rayon", 0, None));
+        return Some(Member::External("rayon", None));
     }
     let standard = standard
         && if matches!(receiver, TypeTarget::Builtin(_)) {
@@ -464,7 +464,7 @@ fn lookup_rust_deref_member<'s, 'a>(
         .rayon_extension_base(receiver, member, caller)
         .is_some()
     {
-        return Member::External("rayon", 0, None);
+        return Member::External("rayon", None);
     }
     let linker = languages::by_id(caller.language.as_str()).map(|profile| profile.linker());
     if linker.is_some_and(|linker| linker.wrapper_value_member(wrapper, member))

@@ -1,12 +1,13 @@
 use super::super::commitments::{read_metadata, read_metadata_optional, MetadataKey};
 use super::super::paging;
 use super::super::traversal::cycles;
-use super::diagnostics::{diagnostic_reason, is_query_budget_exhaustion, resolution_cause_sql};
+use super::diagnostics::{diagnostic_reason, is_query_budget_exhaustion};
 use super::sql::rows;
 use super::types::{OverviewAspect, OverviewOptions};
 use crate::lint_config::LintConfig;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{CoverageStatus, EdgeKind, EntrypointCategory, NodeKind};
+use acdd_core::contracts::facts::UnresolvedReason;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -537,22 +538,24 @@ fn workspace_diagnostic_reason_counts(
     prefix: &str,
     linked_json: &str,
 ) -> Result<Value> {
-    let cause = resolution_cause_sql();
-    let select_from = format!(
-        "SELECT c.status,{cause} cause,x.expression,e.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence e ON e.evidence_id=c.evidence_id"
-    );
+    let select_from = "SELECT c.status,c.reason_id,x.expression FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id";
 
     const REASONS: &[&str] = &[
         "dynamic_callback",
         "unresolved_receiver_type",
-        "framework_magic",
         "external_unindexed",
         "ambiguous_candidates",
         "shadowed_binding",
         "unknown",
     ];
+    let typed = UnresolvedReason::ALL
+        .iter()
+        .skip(1)
+        .map(|reason| reason.as_str());
     let mut counts: BTreeMap<String, BTreeMap<String, u64>> = REASONS
         .iter()
+        .copied()
+        .chain(typed)
         .map(|reason| {
             (
                 (*reason).to_owned(),
@@ -564,12 +567,11 @@ fn workspace_diagnostic_reason_counts(
         })
         .collect();
 
-    for_each_workspace_row(conn, &select_from, "", prefix, linked_json, &mut |row| {
+    for_each_workspace_row(conn, select_from, "", prefix, linked_json, &mut |row| {
         let status = row.get_ref(0)?.as_str()?;
-        let cause = row.get_ref(1)?.as_str()?;
+        let reason_id = row.get_ref(1)?.as_i64()?;
         let expression = row.get_ref(2)?.as_str()?;
-        let evidence = row.get_ref(3)?.as_str()?;
-        let reason = diagnostic_reason(Some(status), Some(cause), Some(expression), evidence)
+        let reason = diagnostic_reason(status, UnresolvedReason::from_id(reason_id), expression)
             .or_else(|| (status != CoverageStatus::Resolved.as_str()).then_some("unknown"));
         if let Some(reason) = reason {
             let count = counts

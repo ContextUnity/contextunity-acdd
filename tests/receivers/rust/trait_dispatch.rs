@@ -164,7 +164,7 @@ fn rust_computed_and_qualified_callees_keep_opaque_dispatch() {
                 .iter()
                 .any(|coverage| coverage.expression == expression
                     && coverage.status == "unresolved"
-                    && coverage.evidence.starts_with("computed receiver")),
+                    && coverage.evidence.is_empty()),
             "{graph:#?}"
         );
     }

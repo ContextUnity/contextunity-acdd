@@ -101,9 +101,6 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     ) -> Option<LanguageMemberResult<'a>> {
         None
     }
-    fn framework_member_label(&self) -> &'static str {
-        "finite framework member"
-    }
     fn wrapper_value_member(&self, _wrapper: &str, _member: &str) -> bool {
         false
     }
@@ -305,13 +302,8 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     fn framework_magic_diagnostic(&self, _profile: &dyn LanguageProfile, _module: &str) -> bool {
         false
     }
-    fn external_builtin_evidence(
-        &self,
-        _profile: &dyn LanguageProfile,
-        _module: &str,
-        _expression: &str,
-    ) -> Option<String> {
-        None
+    fn is_external_builtin_module(&self, _profile: &dyn LanguageProfile, _module: &str) -> bool {
+        false
     }
     fn admits_lexical_candidate(&self, _node: &Node) -> bool {
         true
@@ -351,8 +343,8 @@ pub(crate) trait ReferenceLinker: Send + Sync {
         None
     }
 
-    /// Classifies a language builtin and its reference evidence.
-    fn builtin_evidence(&self, _first: &str, _expression: &str) -> Option<(&'static str, String)> {
+    /// Origin of a language builtin callee.
+    fn builtin_callee_origin(&self, _first: &str) -> Option<&'static str> {
         None
     }
 

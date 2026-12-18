@@ -43,7 +43,7 @@ fn persisted_status(
     expression: &str,
 ) -> String {
     conn.query_row(
-        "SELECT c.status FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path=?1 AND c.line=?2 AND x.expression=?3",
+        &format!("SELECT {} FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path=?1 AND c.line=?2 AND x.expression=?3", crate::support::outcome_sql("c")),
         rusqlite::params![path, line, expression], |row| row.get(0),
     ).unwrap_or_else(|_| panic!("missing coverage {path}:{line} {expression}"))
 }
@@ -55,7 +55,7 @@ fn persisted_coverage(
     expression: &str,
 ) -> (String, String) {
     conn.query_row(
-        "SELECT c.status,e.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE p.path=?1 AND c.line=?2 AND x.expression=?3",
+        &format!("SELECT {},e.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence e ON e.evidence_id=c.evidence_id WHERE p.path=?1 AND c.line=?2 AND x.expression=?3", crate::support::outcome_sql("c")),
         rusqlite::params![path, line, expression], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap_or_else(|_| panic!("missing coverage {path}:{line} {expression}"))
 }
@@ -66,7 +66,7 @@ fn persisted_status_rows(
     line: i64,
     expression: &str,
 ) -> Vec<String> {
-    query_strings(conn, "SELECT c.status FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path=?1 AND c.line=?2 AND x.expression=?3 ORDER BY c.status", rusqlite::params![path, line, expression])
+    query_strings(conn, &format!("SELECT {} FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path=?1 AND c.line=?2 AND x.expression=?3 ORDER BY 1", crate::support::outcome_sql("c")), rusqlite::params![path, line, expression])
 }
 
 mod frameworks;

@@ -128,7 +128,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(schema, "15");
+    assert_eq!(schema, "16");
     for (inside, outside, index) in [
         ("src_hash", "dst_hash", "PRIMARY KEY"),
         ("dst_hash", "src_hash", "idx_edges_dst_kind"),

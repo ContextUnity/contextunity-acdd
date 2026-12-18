@@ -60,7 +60,7 @@ fn template_targets_require_indexed_local_providers_even_with_framework_dependen
                 coverage.path == django_path
                     && coverage.expression == target
                     && coverage.status == "unresolved"
-                    && coverage.evidence == format!("template '{target}' not found")
+                    && coverage.evidence == target
             }),
             "{target}: {graph:#?}"
         );

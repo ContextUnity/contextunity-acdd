@@ -57,6 +57,13 @@ wire_tags!(CoverageStatus {
     Unresolved => "unresolved",
 });
 
+impl CoverageStatus {
+    /// Whether a row with wire `status` carries an `UnresolvedReason` (unresolved and external outcomes only).
+    pub(crate) fn carries_reason(status: &str) -> bool {
+        status == Self::Unresolved.as_str() || status == Self::External.as_str()
+    }
+}
+
 wire_tags!(ReferenceKind {
     Call => "call",
     CallsEndpoint => "calls_endpoint",

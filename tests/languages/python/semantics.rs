@@ -256,30 +256,6 @@ fn python_local_receiver_identity() {
                     1),
                 ("decode.py",
                     0,
-                    "logger.info",
-                    "external",
-                    "line 3",
-                    1),
-                ("decode.py",
-                    0,
-                    "logger.warning",
-                    "external",
-                    "line 3",
-                    1),
-                ("decode.py",
-                    0,
-                    "logger.debug",
-                    "external",
-                    "line 3",
-                    1),
-                ("decode.py",
-                    0,
-                    "logger.error",
-                    "external",
-                    "line 3",
-                    1),
-                ("decode.py",
-                    0,
                     "logger.exception",
                     "unresolved",
                     "",
@@ -339,7 +315,7 @@ fn python_local_receiver_identity() {
                     0,
                     "owned.execute",
                     "external",
-                    "builtin:sqlite3",
+                    "sqlite3.Connection",
                     1)],
             &[]),
 
@@ -390,10 +366,7 @@ fn logging_factory_methods_have_verified_builtin_origin_after_persistence() {
             let expression = format!("logger.{method}");
             let (status, evidence) = persisted_coverage(conn, "src/factory.py", line, &expression);
             assert_eq!(status, "external", "{expression}: {evidence}");
-            assert_eq!(
-                evidence,
-                format!("builtin:logging.Logger built-in: {expression}")
-            );
+            assert_eq!(evidence, "builtin:logging.Logger");
         }
         assert_eq!(
             persisted_status(conn, "src/factory.py", 9, "logger.process"),
@@ -410,7 +383,7 @@ fn logging_factory_methods_have_verified_builtin_origin_after_persistence() {
 
         let (status, evidence) = persisted_coverage(conn, "src/service.py", 1, "sqlite3");
         assert_eq!(status, "external");
-        assert!(evidence.contains("standard library"), "{evidence}");
+        assert_eq!(evidence, "sqlite3");
 
         let (status, evidence) =
             persisted_coverage(conn, "src/service.py", 4, "sqlite3.Connection");
@@ -428,7 +401,7 @@ fn logging_factory_methods_have_verified_builtin_origin_after_persistence() {
             let (status, evidence) = persisted_coverage(conn, "src/service.py", line, &expression);
             assert_eq!(status, "external", "{expression}: {evidence}");
             assert!(
-                evidence.contains("builtin:sqlite3"),
+                evidence.contains("sqlite3.Connection"),
                 "{expression}: {evidence}"
             );
         }
@@ -449,7 +422,7 @@ fn logging_factory_methods_have_verified_builtin_origin_after_persistence() {
             let (status, evidence) = persisted_coverage(conn, "src/service.py", line, &expression);
             assert_eq!(status, "external", "{expression}: {evidence}");
             assert!(
-                evidence.contains("builtin:logging.LoggerAdapter"),
+                evidence == "logging.LoggerAdapter",
                 "{expression}: {evidence}"
             );
         }
@@ -523,19 +496,19 @@ fn python_context_value_returns() {
                     6,
                     "db.execute",
                     "external",
-                    "builtin:sqlite3",
+                    "sqlite3.Connection",
                     1),
                 ("consumer.py",
                     10,
                     "conn.execute",
                     "external",
-                    "builtin:sqlite3",
+                    "sqlite3.Connection",
                     1),
                 ("mixin_consumer.py",
                     9,
                     "db.execute",
                     "external",
-                    "builtin:sqlite3",
+                    "sqlite3.Connection",
                     1)],
             &[])
     ];
@@ -685,7 +658,7 @@ fn assert_link_cases(cases: &[LinkCase<'_>]) {
             assert_eq!(rows.len(), count, "{case_id}: {path}:{line} {expression}");
             for actual in rows {
                 let observed = if line == 0 {
-                    actual.status.as_str()
+                    crate::support::outcome(&actual.status, &actual.evidence)
                 } else {
                     catalog.coverage_line(path, line, expression)
                 };
@@ -952,13 +925,16 @@ fn agnostic_destructuring_callback_and_polymorphic_protocol_dispatch() {
         overflow_possible, 0,
         ">8 implementors must not emit truncated possible_calls"
     );
-    let (overflow_status, overflow_ev): (String, String) = conn
+    let (overflow_status, overflow_reason): (String, i64) = conn
         .query_row(
-            "SELECT c.status, v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path='overflow.py' AND x.expression='m.handle'",
+            "SELECT c.status, c.reason_id FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='overflow.py' AND x.expression='m.handle'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(overflow_status, "unresolved", "{overflow_ev}");
-    assert!(overflow_ev.contains("Unknown/Incomplete"), "{overflow_ev}");
+    assert_eq!(overflow_status, "unresolved");
+    assert_eq!(
+        overflow_reason,
+        acdd_core::contracts::facts::UnresolvedReason::AnalysisGap.id()
+    );
 }

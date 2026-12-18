@@ -5,6 +5,7 @@ use crate::languages;
 use crate::models::{compact_graph::CompactGraph as Graph, Facts, Node};
 use crate::semantic::types::model::ValueFlowFacts;
 use crate::typed_facts::FlowState;
+use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
 
 fn is_html_file(facts: &Facts) -> bool {
@@ -151,12 +152,13 @@ pub(in crate::linker) fn emit_request_routes(
             .as_str()
             .unwrap_or("");
         match status {
-            "remote" => graph.push_coverage(
+            "remote" => graph.push_coverage_reason(
                 path,
                 node.line,
                 node.name.clone(),
                 "external",
-                "remote HTTP endpoint",
+                UnresolvedReason::RemoteEndpoint,
+                url.to_owned(),
             ),
             "current_page" => graph.push_coverage(
                 path,
@@ -181,12 +183,13 @@ pub(in crate::linker) fn emit_request_routes(
                     &node.name,
                 );
             }
-            _ => graph.push_coverage(
+            _ => graph.push_coverage_reason(
                 path,
                 node.line,
                 node.name.clone(),
                 "unresolved",
-                format!("unverified HTTP endpoint: {}", node.name),
+                UnresolvedReason::AnalysisGap,
+                url,
             ),
         }
     }
@@ -240,7 +243,7 @@ pub(in crate::linker) fn emit_template_references(
                         .iter()
                         .any(|provider| provider.context.keys.iter().any(|item| item == key))
                 });
-                let (status, evidence): (&str, std::borrow::Cow<'static, str>) =
+                let (status, reason, evidence): (_, _, std::borrow::Cow<'static, str>) =
                     match (providers.as_slice(), has_matching) {
                         ([provider], true) => {
                             graph.push_edge(
@@ -253,15 +256,22 @@ pub(in crate::linker) fn emit_template_references(
                             );
                             (
                                 "resolved",
+                                UnresolvedReason::Unclassified,
                                 format!("render context: {}", provider.source.path).into(),
                             )
                         }
-                        ([_, _, ..], true) => {
-                            ("ambiguous", "multiple render context providers".into())
-                        }
-                        _ => ("unresolved", "no proven template binding".into()),
+                        ([_, _, ..], true) => (
+                            "ambiguous",
+                            UnresolvedReason::Unclassified,
+                            "multiple render context providers".into(),
+                        ),
+                        _ => (
+                            "unresolved",
+                            UnresolvedReason::NoLexicalCandidate,
+                            key.unwrap_or_default().to_owned().into(),
+                        ),
                     };
-                graph.reference_coverage(path, reference, status, evidence);
+                graph.reference_coverage_reason(path, reference, status, reason, evidence);
             }
         }
     }

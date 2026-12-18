@@ -90,7 +90,7 @@ pub(in crate::linker) enum Imported<'a> {
 
 pub(crate) enum Member<'a> {
     Local(&'a Node),
-    External(&'a str, usize, Option<&'a str>),
+    External(&'a str, Option<&'a str>),
     ConfiguredExternal {
         authority: &'a crate::linker::value_flow::ConfiguredReceiverAuthority,
         origin: &'a TypeTarget<'a>,

@@ -107,7 +107,7 @@ fn commonjs_provenance_matrix() {
         assert_eq!(provenance[0]["captured_safe"], prefix.is_empty(), "{source}");
         let graph = FrameworkHarness::link(&BTreeMap::from([("origin.cjs".into(), facts)]));
         let coverage = graph.coverage.iter().find(|item| item.expression == "assert.equal" && item.line == source.lines().position(|line| line.contains("assert.equal(")).unwrap() + 1).unwrap();
-        assert_eq!(coverage.status, expected_status, "{source}: {}", coverage.evidence);
+        assert_eq!(crate::support::outcome(&coverage.status, &coverage.evidence), expected_status, "{source}: {}", coverage.evidence);
         if expected_status == "external" {
             assert!(coverage.evidence.contains("node:assert.strict"), "{}", coverage.evidence);
         }
@@ -142,15 +142,12 @@ fn commonjs_provenance_matrix() {
             .unwrap();
         assert_eq!(module.details["commonjs_bindings"], serde_json::json!([]));
         let graph = FrameworkHarness::link(&BTreeMap::from([("scope.cjs".into(), facts)]));
-        assert_eq!(
-            graph
-                .coverage
-                .iter()
-                .find(|item| item.expression == "assert.equal")
-                .unwrap()
-                .status,
-            "unresolved"
-        );
+        let row = graph
+            .coverage
+            .iter()
+            .find(|item| item.expression == "assert.equal")
+            .unwrap();
+        assert_eq!(crate::support::outcome(&row.status, &row.evidence), "unresolved");
     }
             }
         }

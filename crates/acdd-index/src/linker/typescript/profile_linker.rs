@@ -402,14 +402,12 @@ impl ReferenceLinker for TypeScriptLinker {
         let receiver = receiver.strip_prefix("Web.").unwrap_or(receiver);
         super::semantic_context::typed_dom_receiver(receiver).unwrap_or(receiver)
     }
-    fn external_builtin_evidence(
+    fn is_external_builtin_module(
         &self,
         profile: &dyn crate::languages::LanguageProfile,
         module: &str,
-        expression: &str,
-    ) -> Option<String> {
-        (matches!(profile.id(), "javascript" | "typescript") && profile.is_stdlib(module))
-            .then(|| format!("builtin:node import {module}: {expression}"))
+    ) -> bool {
+        matches!(profile.id(), "javascript" | "typescript") && profile.is_stdlib(module)
     }
     fn configured_template_reference(
         &self,

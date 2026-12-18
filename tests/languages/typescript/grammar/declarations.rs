@@ -103,7 +103,11 @@ fn declaration_type_contract_matrix() {
                 .collect();
             assert!(!rows.is_empty(), "{source}: {expression}");
             assert!(
-                rows.iter().all(|row| row.status == status),
+                rows.iter().all(|row| crate::support::has_outcome(
+                    &row.status,
+                    &row.evidence,
+                    status
+                )),
                 "{source}: {rows:#?}"
             );
         }
@@ -278,7 +282,7 @@ fn finite_standard_static_members_require_unshadowed_globals() {
                 graph
                     .coverage
                     .iter()
-                    .any(|row| row.expression == expression && row.status == expected),
+                    .any(|row| row.expression == expression && crate::support::has_outcome(&row.status, &row.evidence, expected)),
                 "{expression}: {graph:#?}"
             );
         }
@@ -288,7 +292,8 @@ fn finite_standard_static_members_require_unshadowed_globals() {
         .linked("function run(document) { document.createElement('div'); } // require");
     assert!(
         graph.coverage.iter().any(|row| {
-            row.expression == "document.createElement" && row.status == "unresolved"
+            row.expression == "document.createElement"
+                && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")
         }),
         "shadowed document must stay unresolved even when a comment mentions require: {graph:#?}"
     );
@@ -301,10 +306,8 @@ fn finite_standard_static_members_require_unshadowed_globals() {
         "crypto.noSuchMember",
     ] {
         assert!(
-            graph
-                .coverage
-                .iter()
-                .any(|row| row.expression == expression && row.status == "unresolved"),
+            graph.coverage.iter().any(|row| row.expression == expression
+                && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
             "{expression}: {graph:#?}"
         );
     }
@@ -453,13 +456,16 @@ function draw(r: Renderer) { r.render(); }
         )
         .unwrap();
     assert_eq!(overflow_possible, 0, ">8 implementors must widen cleanly");
-    let (overflow_status, overflow_ev): (String, String) = conn
+    let (overflow_status, overflow_reason): (String, i64) = conn
         .query_row(
-            "SELECT c.status, v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path='overflow.ts' AND x.expression='m.render'",
+            "SELECT c.status, c.reason_id FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='overflow.ts' AND x.expression='m.render'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(overflow_status, "unresolved", "{overflow_ev}");
-    assert!(overflow_ev.contains("Unknown/Incomplete"), "{overflow_ev}");
+    assert_eq!(overflow_status, "unresolved");
+    assert_eq!(
+        overflow_reason,
+        acdd_core::contracts::facts::UnresolvedReason::AnalysisGap.id()
+    );
 }

@@ -338,3 +338,84 @@ impl EntrypointCategory {
             .copied()
     }
 }
+
+/// Synthetic coverage expression marking a `dyn Trait` dispatch site.
+pub const TRAIT_OBJECT_DISPATCH_MARKER: &str = "trait_object_dispatch";
+/// Synthetic coverage expression marking an unanalyzed macro expansion.
+pub const MACRO_EXPANSION_NOT_ANALYZED_MARKER: &str = "macro_expansion_not_analyzed";
+
+closed_wire_enum! {
+    /// Why a reference is not resolved to a workspace declaration; the single typed reason vocabulary.
+    ///
+    /// The declaration index is the persisted `resolution_coverage.reason_id` (append-only).
+    #[derive(Default)]
+    pub enum UnresolvedReason {
+        #[default]
+        Unclassified =>"unclassified",
+        DynamicCallee => "dynamic_callee",
+        ShadowedBinding => "shadowed_binding",
+        NoLexicalCandidate => "no_lexical_candidate",
+        NoVerifiedMethod => "no_verified_method",
+        NoWorkspaceMethod => "no_workspace_method",
+        AnalysisGap => "analysis_gap",
+        FrameworkMagic => "framework_magic",
+        FrameworkMember => "framework_member",
+        ExternalImportCall => "external_import_call",
+        LanguageBuiltin => "language_builtin",
+        MissingIndexedImport => "missing_indexed_import",
+        AliasTargetMissing => "alias_target_missing",
+        TypeOnlyImport => "type_only_import",
+        RemoteEndpoint => "remote_endpoint",
+    }
+}
+
+impl UnresolvedReason {
+    /// Stable persisted id (declaration index).
+    pub fn id(self) -> i64 {
+        Self::ALL
+            .iter()
+            .position(|reason| *reason == self)
+            .map_or(0, |index| i64::try_from(index).unwrap_or(0))
+    }
+
+    /// The reason with persisted `id`; unknown ids read as `Unclassified`.
+    pub fn from_id(id: i64) -> Self {
+        usize::try_from(id)
+            .ok()
+            .and_then(|index| Self::ALL.get(index))
+            .copied()
+            .unwrap_or(Self::Unclassified)
+    }
+
+    /// Human label shown in overview and diagnostics.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unclassified => "Unclassified",
+            Self::DynamicCallee => "Dynamic callee",
+            Self::ShadowedBinding => "Shadowed binding",
+            Self::NoLexicalCandidate => "No lexical candidate",
+            Self::NoVerifiedMethod => "No verified method candidate",
+            Self::NoWorkspaceMethod => "Method not declared in workspace",
+            Self::AnalysisGap => "Analysis gap",
+            Self::FrameworkMagic => "Framework magic",
+            Self::FrameworkMember => "Framework member",
+            Self::ExternalImportCall => "Call through external import",
+            Self::LanguageBuiltin => "Language built-in",
+            Self::MissingIndexedImport => "Import has no indexed provider",
+            Self::AliasTargetMissing => "Import alias target missing",
+            Self::TypeOnlyImport => "Type-only import used at runtime",
+            Self::RemoteEndpoint => "Remote HTTP endpoint",
+        }
+    }
+
+    /// Whether `subject` of this reason names an external module (import-backed externals only).
+    pub const fn subject_is_module(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalImportCall
+                | Self::MissingIndexedImport
+                | Self::FrameworkMagic
+                | Self::FrameworkMember
+        )
+    }
+}

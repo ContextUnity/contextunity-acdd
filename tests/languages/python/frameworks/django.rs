@@ -208,7 +208,7 @@ const RETURNS: &[(&str, &str)] = &[
 ];
 
 fn statuses_in(conn: &Connection, path: &str, expression: &str) -> Vec<(String, String)> {
-    conn.prepare("SELECT c.status,v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path=?1 AND x.expression=?2 ORDER BY c.line")
+    conn.prepare(&format!("SELECT {},v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path=?1 AND x.expression=?2 ORDER BY c.line", crate::support::outcome_sql("c")))
         .unwrap().query_map([path, expression], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap().map(Result::unwrap).collect()
 }
@@ -224,7 +224,15 @@ fn framework_member_authority() {
     for &(path, line, expression, provider) in MEMBERS {
         let (status, evidence) = persisted_coverage(&conn, path, line, expression);
         assert_eq!(status, "external", "{path}:{line} {expression}: {evidence}");
-        assert!(evidence.contains(provider), "{path}:{line} {evidence}");
+        assert!(
+            provider.starts_with(&format!("{evidence}.")),
+            "{path}:{line} {evidence}"
+        );
+        assert_eq!(
+            crate::support::persisted_reason(&conn, path, Some(line), expression),
+            acdd_core::contracts::facts::UnresolvedReason::FrameworkMagic,
+            "{path}:{line} {expression}"
+        );
     }
     assert_eq!(
         persisted_coverage(&conn, "app/models.py", 17, "self.filter").0,

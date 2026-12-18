@@ -165,7 +165,7 @@ fn binding_position_and_pattern_matrix() {
                     graph.coverage.iter().any(|row| row.line == 9
                         && row.expression == "Some"
                         && row.status == "unresolved"
-                        && row.evidence.contains("shadowed")),
+                        && row.evidence.is_empty()),
                     "{graph:#?}"
                 );
             }

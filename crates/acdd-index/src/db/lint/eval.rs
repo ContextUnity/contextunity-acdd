@@ -592,9 +592,9 @@ fn populate_eval_db(
             &cov.expression,
         )?;
         tx.execute(
-            "INSERT OR IGNORE INTO resolution_coverage(path_id, line, expression_id, status, evidence_id)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![pid, cov.line, expr_id, cov.status.as_str(), ev_id],
+            "INSERT OR IGNORE INTO resolution_coverage(path_id, line, expression_id, status, evidence_id, reason_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![pid, cov.line, expr_id, cov.status.as_str(), ev_id, cov.reason.id()],
         )?;
     }
     let endpoint = |id: &str| Some(stable_hash64(id) as i64);
