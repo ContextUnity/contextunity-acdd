@@ -3,6 +3,7 @@ mod ctx;
 mod dispatch_code;
 mod dispatch_state;
 mod docs_check;
+mod hooks;
 mod lint;
 mod paths;
 /// Sends a reload signal to running MCP servers.
@@ -112,6 +113,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Delta { .. } => (OperationKind::General, "delta result", None),
         Command::Validate { .. } => (OperationKind::Task, "validate result", None),
         Command::Reload => (OperationKind::General, "reload result", None),
+        Command::Hook(_) => (OperationKind::General, "hook result", None),
         Command::Serve => (OperationKind::General, "server", None),
         Command::Exec { .. } => (OperationKind::Task, P::Exec.as_str(), None),
     }
@@ -391,12 +393,16 @@ impl Cli {
             return Ok(None);
         }
 
+        if matches!(self.command.as_ref(), Some(Command::Hook(_))) && !hooks::is_active(&root) {
+            return Ok(None);
+        }
         let workflow_at_root = match &self.command {
             Some(Command::Start {
                 specs,
                 worktree_path: Some(_),
                 ..
             }) if !specs.is_empty() => None,
+            Some(Command::Hook(_)) => None,
             _ => self.workflow.as_deref(),
         };
         let settings =
@@ -523,6 +529,22 @@ impl Cli {
             ..
         } = settings;
 
+        // Hooks are strictly read-only: no telemetry span, trace file, or services are created.
+        if let Command::Hook(args) = &command {
+            let target_root = effective_root
+                .map(std::path::absolute)
+                .transpose()?
+                .unwrap_or_else(|| root.clone());
+            let env = hooks::HookEnv {
+                root: &root,
+                target_root: &target_root,
+                db: &db,
+                state_db: state_db.as_deref(),
+                adapter: &adapter,
+                lint: &lint,
+            };
+            return hooks::run(&env, args, output);
+        }
         let mut span = build_cli_span_guard(&root, &command, state_db.as_deref(), &adapter, title);
         let checkout_root = effective_root.map(std::path::absolute).transpose()?;
         let adapter_arc = std::sync::Arc::new(adapter);
@@ -560,7 +582,10 @@ impl Cli {
         let is_live_edit_lint = matches!(&command, Command::Lint(args) if args.live_edit.is_some());
         let exec_result: Result<(Value, Option<String>)> = (|| async {
             match command {
-                Command::Init { .. } | Command::Validate { .. } | Command::Exec { .. } => {
+                Command::Init { .. }
+                | Command::Validate { .. }
+                | Command::Exec { .. }
+                | Command::Hook(_) => {
                     unreachable!("handled prior to run_selected")
                 }
                 Command::Serve => {

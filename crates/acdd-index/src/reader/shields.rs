@@ -1,5 +1,5 @@
 //! Mode-aware `acdd_read` pre-edit shields (`<= 512 B` UTF-8-safe), search annotations, `Delta` pulse, and the
-//! single-path outline shield seam for pre-tool hooks.
+//! batched outline shield seam for pre-tool hooks.
 
 pub(super) use crate::db::facade::read_facade::PreloadedReadData;
 use crate::db::reader::governance::FileGovernanceSummary;
@@ -535,27 +535,31 @@ pub(super) fn build_pre_edit_shield(
     fit_shield(head.collect(), arch_rules)
 }
 
-/// Outline pre-edit shield of one indexed `path`, also the pre-tool hook seam. It reuses the read's `preloaded`
-/// governance snapshot and file caller count; without them it loads a single-path snapshot itself, which carries
-/// no lint counts, so that path resolves no Git and evaluates no lint.
-pub fn outline_pre_edit_shield(
+/// Outline pre-edit shields of `paths` (the pre-tool hook seam) from one governance snapshot, which carries no
+/// lint counts so it resolves no Git and evaluates no lint, and one batched caller count; shielded paths only.
+pub fn outline_pre_edit_shields(
     db: &CodeMapReader,
     lint: &LintConfig,
-    path: &str,
+    paths: &[String],
     protected: &[String],
-    preloaded: Option<(&PreloadedGovernance, u64)>,
-) -> Option<String> {
-    let own;
-    let (gov, callers) = match preloaded {
-        Some(snapshot) => snapshot,
-        None => {
-            let paths = [path.to_owned()];
-            own = preload_governance(db.conn(), Some(lint), &paths, protected, true);
-            let callers = db.edge_stats_for_path_or_id("", path).map_or(0, |s| s.1);
-            (own.as_ref().ok()?, callers)
-        }
+) -> BTreeMap<String, String> {
+    let (Ok(gov), Ok(callers)) = (
+        preload_governance(db.conn(), Some(lint), paths, protected, true),
+        db.caller_counts(paths),
+    ) else {
+        return BTreeMap::new();
     };
-    outline_shield(path, gov.cached_summary(path), callers)
+    let shield = |p: &String| {
+        outline_shield(
+            p,
+            gov.cached_summary(p),
+            callers.get(p).copied().unwrap_or(0),
+        )
+    };
+    paths
+        .iter()
+        .filter_map(|p| Some((p.clone(), shield(p)?)))
+        .collect()
 }
 
 /// Outline shield from a file's governance summary and `callers`: flags, `callers=`, `inv=`, headroom, persisted

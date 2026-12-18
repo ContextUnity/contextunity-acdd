@@ -476,3 +476,397 @@ status: planned
     assert!(!is_builtin_mcp_tool("code_map_search"));
     assert!(!is_builtin_mcp_tool("search_docs"));
 }
+
+fn run_hook(root: &Path, env: &[(&str, &str)], args: &[&str], envelope: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_acdd"));
+    command
+        .arg("--root")
+        .arg(root)
+        .args(["hook", "pre-tool"])
+        .args(args)
+        .envs(env.iter().copied())
+        .env_remove("ACDD_RUN")
+        .env_remove("ACDD_DB")
+        .env_remove("ACDD_STATE_DB")
+        .env_remove("ACDD_WORKTREE")
+        .env_remove("ACDD_WORKSPACE_ROOT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn acdd hook");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(envelope.as_bytes())
+        .expect("write envelope");
+    child.wait_with_output().expect("hook output")
+}
+
+fn hook_tool(name: &str, input: &str) -> String {
+    format!(r#"{{"tool_name":"{name}","tool_input":{input}}}"#)
+}
+
+/// Every plain file directly under `.acdd/` (index, state, WAL/SHM/journal sidecars): name, length, and content digest.
+fn acdd_dir_bytes(root: &Path) -> std::collections::BTreeMap<String, (usize, u64)> {
+    std::fs::read_dir(root.join(".acdd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| {
+            let bytes = std::fs::read(entry.path()).expect("acdd file");
+            let digest = std::hash::BuildHasher::hash_one(
+                &std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(),
+                &bytes,
+            );
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                (bytes.len(), digest),
+            )
+        })
+        .collect()
+}
+
+/// Runs every `(args, envelope, expected)` row: `Some(text)` must be a verdict containing `text` (denied unless
+/// `advisory`), `None` must be silent.
+fn assert_hook_rows(root: &Path, rows: &[(&[&str], String, Option<&str>)]) {
+    for (args, envelope, expected) in rows {
+        let out = run_hook(root, &[], args, envelope);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{envelope}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        match expected {
+            Some(text) => assert!(stdout.contains(text), "{args:?} {envelope}: {stdout}"),
+            None => assert!(stdout.is_empty(), "{args:?} {envelope}: {stdout}"),
+        }
+    }
+}
+
+#[test]
+fn cli_pre_tool_hook_decision_matrix_is_silent_when_off_and_never_writes_state() {
+    let ws = Workspace::new();
+    init_git_repo_on_branch(ws.root(), "main");
+    ws.write(
+        "acdd.yaml",
+        "roots: [.]\nmodules:\n  code: true\n  docs: true\n  state: true\n",
+    );
+    ws.write(
+        ".acdd/workflows/default.yaml",
+        "version: 2\nprotected_paths:\n  - Cargo.toml\n  - .acdd/workflows/**\nagents:\n  builder:\n    mode: subagent\ncommands:\n  build_check: \"cargo check --lib\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          save: snapshot\n          command: build_check\n",
+    );
+    ws.write(
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+    );
+    let body: String = (0..160)
+        .map(|i| format!("pub fn f{i}() -> i32 {{ {i} }}\n"))
+        .collect();
+    ws.write("src/big.rs", &body);
+    ws.write("src/small.rs", "pub fn small_symbol() -> i32 { 1 }\n");
+    ws.write("src/scoped.rs", "pub fn scoped_symbol() -> i32 { 3 }\n");
+    ws.write(
+        "src/other.rs",
+        "pub fn other_symbol() -> i32 { crate::scoped::scoped_symbol() }\n",
+    );
+    ws.write("src/stale.rs", &body);
+    // A same-named symbol outside `src` and an option-shaped directory for the emitted-command rows.
+    ws.write("lib/dup.rs", "pub fn small_symbol() -> i32 { 2 }\n");
+    ws.write("-d/dash.rs", "pub fn dash_symbol() -> i32 { 4 }\n");
+    git_cmd(ws.root(), &["add", "."]);
+    git_cmd(ws.root(), &["commit", "-m", "fixture"]);
+    assert!(run_acdd(ws.root(), &["build"]).status.success());
+    let root = ws.root().canonicalize().expect("root");
+    let root_str = root.display().to_string();
+    let db = ws.root().join(".acdd/code-map.sqlite");
+    let before = std::fs::read(&db).expect("index db");
+
+    let big = hook_tool("Read", r#"{"file_path":"src/big.rs"}"#);
+    let cwd_grep = format!(
+        r#"{{"hook_event_name":"PreToolUse","tool_name":"Grep","cwd":"{root_str}/src","tool_input":{{"pattern":"small_symbol","path":"."}}}}"#
+    );
+    let rows: Vec<(&[&str], String, Option<&str>)> = vec![
+        (&[], hook_tool("Grep", r#"{"pattern":"small_symbol","path":"src"}"#), Some("acdd query inspect --path=src small_symbol")),
+        (&[], hook_tool("Grep", r#"{"pattern":"nothing here"}"#), Some("acdd search 'nothing here'`")),
+        (&[], hook_tool("Glob", r#"{"pattern":"**/*.rs"}"#), Some("acdd search '**/*.rs'")),
+        (&[], big.clone(), Some("acdd read --mode outline src/big.rs")),
+        (&[], hook_tool("mcp__lean-ctx__ctx_read", r#"{"path":"src/big.rs"}"#), Some("--mode outline")),
+        (&[], hook_tool("mcp__lean-ctx__ctx_read", r#"{"path":"src/small.rs"}"#), Some("acdd read --mode outline src/small.rs")),
+        (&[], hook_tool("ctx_tree", r#"{"path":"src"}"#), Some("acdd query overview")),
+        (&[], hook_tool("ctx_tree", r#"{"path":"."}"#), Some("Run `acdd query overview` instead")),
+        (&[], hook_tool("Bash", r#"{"command":"rg foo src/ | head"}"#), Some("acdd search --path=src foo")),
+        (&[], hook_tool("Bash", r#"{"command":"cat src/big.rs > /tmp/acdd-hook-out"}"#), Some("acdd read --mode outline src/big.rs")),
+        (&[], hook_tool("Bash", r#"{"command":"true && rg foo src"}"#), Some("acdd search --path=src foo")),
+        (&[], hook_tool("Bash", r#"{"command":"echo hi\nrg -g '*.rs' foo src"}"#), Some("acdd search --path=src foo")),
+        (&[], hook_tool("ctx_shell", r#"{"command":"acdd lint --severity error"}"#), Some("Run `acdd lint --severity error` directly in Bash instead of through `ctx_shell`")),
+        (&[], cwd_grep, Some("acdd query inspect --path=src small_symbol")),
+        (&["--harness", "gemini"], r#"{"hook_event_name":"BeforeTool","tool_name":"mcp_lean-ctx_ctx_read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#""decision":"deny""#)),
+        (&["--harness", "cursor"], format!(r#"{{"hook_event_name":"beforeReadFile","file_path":"{root_str}/src/big.rs"}}"#), Some(r#""permission":"deny""#)),
+        (&["--harness", "cursor"], r#"{"hook_event_name":"beforeShellExecution","command":"rg foo src"}"#.to_owned(), Some(r#""permission":"deny""#)),
+        (&["--harness", "claude"], r#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#""permissionDecision":"deny""#)),
+        (&["--harness", "claude"], r#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), None),
+        (&[], r#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), None),
+        (&["--harness", "antigravity"], r#"{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#""decision":"deny""#)),
+        (&[], hook_tool("Grep", r#"{"pattern":"-x","path":"src"}"#), Some("acdd search --path=src -- -x")),
+        (&[], hook_tool("Grep", r#"{"pattern":"needle","path":"-d"}"#), Some("acdd search --path=-d needle")),
+        (&[], hook_tool("Bash", r#"{"command":"grep \"123\"< /tmp/in src"}"#), Some("acdd search --path=src 123")),
+        (&[], hook_tool("Grep", r#"{"pattern":"","path":"src"}"#), None),
+        (&[], hook_tool("custom_grep", r#"{"pattern":"foo","path":"src"}"#), None),
+        (&[], hook_tool("Grep", "{}"), None),
+        (&[], hook_tool("Grep", r#"{"pattern":"foo","path":7}"#), None),
+        (&[], r#"{"toolName":"ctx_read","toolInput":{"path":"src/big.rs"}}"#.to_owned(), Some(r#""decision":"deny""#)),
+        (&["--harness", "claude", "--mode", "advisory"], r#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#""additionalContext":"Run `acdd read --mode outline src/big.rs"#)),
+        (&["--harness", "codex", "--mode", "advisory"], r#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#""additionalContext":"Run `acdd read --mode outline src/big.rs"#)),
+        (&["--harness", "cursor", "--mode", "advisory"], r#"{"hook_event_name":"beforeReadFile","file_path":"src/big.rs"}"#.to_owned(), Some(r#""permission":"allow""#)),
+        (&["--harness", "gemini", "--mode", "advisory"], r#"{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#"{"systemMessage":"Run `acdd read"#)),
+        (&["--harness", "claude"], hook_tool("Grep", "null"), None),
+        (&[], hook_tool("Read", r#"{"file_path":"src/big.rs","limit":50}"#), None),
+        (&[], hook_tool("Read", r#"{"file_path":"src/small.rs"}"#), None),
+        (&[], hook_tool("Grep", r"null"), None),
+        (&[], hook_tool("Bash", r#"{"command":"git grep foo src"}"#), None),
+        (&[], hook_tool("Bash", r#"{"command":"cargo test | rg foo"}"#), None),
+        (&[], hook_tool("Bash", r#"{"command":"cat /tmp/x"}"#), None),
+        (&[], hook_tool("Bash", r#"{"command":"cat .acdd/tmp/x"}"#), None),
+        (&[], hook_tool("Read", r#"{"file_path":"../outside.rs"}"#), None),
+        (&[], hook_tool("Edit", r#"{"file_path":"src/big.rs"}"#), None),
+        (&[], hook_tool("UnknownTool", r#"{"path":"src"}"#), None),
+        (&[], "not json".to_owned(), None),
+    ];
+    assert_hook_rows(ws.root(), &rows);
+    // Emitted suggestions execute as rendered: option-terminated, path-scoped exact symbol, dash-led path.
+    for args in [
+        &["search", "--path=src", "--", "-x"][..],
+        &["query", "inspect", "--path=src", "small_symbol"],
+        &["search", "--path=-d", "dash_symbol"],
+    ] {
+        let out = run_acdd(ws.root(), args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // A stale indexed path replaced by a symlink leaving the checkout is never evaluated.
+    std::fs::remove_file(ws.root().join("src/stale.rs")).expect("remove stale");
+    std::os::unix::fs::symlink("/etc/hostname", ws.root().join("src/stale.rs")).expect("symlink");
+    assert_hook_rows(
+        ws.root(),
+        &[
+            (
+                &[],
+                hook_tool("mcp__lean-ctx__ctx_read", r#"{"path":"src/stale.rs"}"#),
+                None,
+            ),
+            (
+                &[],
+                hook_tool("Read", r#"{"file_path":"src/big.rs"}"#),
+                Some("acdd read"),
+            ),
+        ],
+    );
+    let mcp = run_hook(ws.root(), &[], &["--surface", "mcp"], &big);
+    assert!(String::from_utf8_lossy(&mcp.stdout).contains("acdd_read(path=\\\"src/big.rs\\\""));
+    let advisory = run_hook(ws.root(), &[], &["--mode", "advisory"], &big);
+    let advisory = String::from_utf8_lossy(&advisory.stdout);
+    assert!(
+        advisory.contains("additionalContext") && !advisory.contains("\"deny\""),
+        "{advisory}"
+    );
+    assert_eq!(
+        std::fs::read(&db).expect("index db"),
+        before,
+        "hook must not write the index"
+    );
+
+    // Active claim: out-of-scope and protected writes block with `extend-scope`, an in-scope write allows,
+    // scratch paths and `scope_guard: false` stay silent, and no hook row changes index, state, or sidecars.
+    assert!(run_acdd(
+        ws.root(),
+        &[
+            "start",
+            "--goal",
+            "hook",
+            "--in-place",
+            "--scope",
+            "src/scoped.rs",
+            "--scope",
+            "src/small.rs"
+        ]
+    )
+    .status
+    .success());
+    let claim = run_acdd(ws.root(), &["claim", "--worker", "w1"]);
+    assert!(
+        claim.status.success(),
+        "{}",
+        String::from_utf8_lossy(&claim.stderr)
+    );
+    // A current-checkout ignore change exempts reads and unprotected writes; a protected ignored write still blocks.
+    ws.write(".gitignore", "gen/\nsrc/big.rs\nlib/\n");
+    let guarded = acdd_dir_bytes(ws.root());
+    let other = hook_tool("Edit", r#"{"file_path":"src/other.rs"}"#);
+    let patch = r#"{"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Update File: src/other.rs\n@@\n-a\n+b\n*** End Patch"}}"#;
+    let multi = r#"{"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Update File: gen/out.rs\n*** Update File: src/scoped.rs\n*** Update File: src/small.rs\n*** Add File: .acdd/tmp/n.txt\n*** End Patch"}}"#;
+    assert_hook_rows(
+        ws.root(),
+        &[
+            (&[], other.clone(), Some("`src/other.rs` is outside the scope of claim `goal.build` or protected. Run `acdd extend-scope goal.build --path=src/other.rs")),
+            (&[], hook_tool("Write", r#"{"file_path":"Cargo.toml"}"#), Some("`Cargo.toml` is outside the scope")),
+            (&[], hook_tool("Write", r#"{"file_path":".acdd/workflows/x.yaml"}"#), Some("`.acdd/workflows/x.yaml` is outside the scope")),
+            (&["--harness", "codex"], patch.to_owned(), Some(r#""permissionDecision":"deny""#)),
+            (&[], hook_tool("Edit", r#"{"file_path":"src/scoped.rs"}"#), Some("pre_edit_shield for `src/scoped.rs`")),
+            (&[], hook_tool("Write", r#"{"file_path":".acdd/tmp/scratch.txt"}"#), None),
+            (&[], hook_tool("Write", r#"{"file_path":"gen/out.rs"}"#), None),
+            (&[], hook_tool("Read", r#"{"file_path":"src/big.rs"}"#), None),
+            (&[], hook_tool("Grep", r#"{"pattern":"small_symbol","path":"lib"}"#), None),
+            (&[], hook_tool("Grep", r#"{"pattern":"small_symbol","path":"lib/dup.rs"}"#), None),
+            (&[], multi.to_owned(), Some("pre_edit_shield for `src/scoped.rs`")),
+            (&[], multi.to_owned(), Some("pre_edit_shield for `src/small.rs`")),
+            (&[], hook_tool("Write", r#"{"file_path":"/tmp/outside.txt"}"#), None),
+            (&["--mode", "advisory"], other.clone(), Some("additionalContext")),
+        ],
+    );
+    // Across the first invocation every file keeps its bytes; the only additions are the read-only state
+    // reader's empty WAL and its shared-memory index, which later hooks leave byte-identical.
+    let first = acdd_dir_bytes(ws.root());
+    let added: Vec<&String> = first
+        .keys()
+        .filter(|name| !guarded.contains_key(*name))
+        .collect();
+    assert_eq!(added, ["state.sqlite-shm", "state.sqlite-wal"]);
+    assert_eq!(first["state.sqlite-wal"].0, 0, "the state WAL stays empty");
+    assert!(
+        guarded
+            .iter()
+            .all(|(name, bytes)| first.get(name) == Some(bytes)),
+        "{first:?}"
+    );
+    // Without a readable index the live claim's otherwise-denied write allows silently.
+    let parked = ws.root().join(".acdd/tmp/parked.sqlite");
+    std::fs::create_dir_all(parked.parent().expect("tmp")).expect("tmp dir");
+    std::fs::rename(&db, &parked).expect("park index");
+    assert_hook_rows(ws.root(), &[(&[], other.clone(), None)]);
+    std::fs::rename(&parked, &db).expect("restore index");
+    ws.write("acdd.yaml", "roots: [.]\nmodules:\n  code: true\n  docs: true\n  state: true\nhooks:\n  scope_guard: false\n");
+    assert_hook_rows(ws.root(), &[(&[], other.clone(), None)]);
+    assert_eq!(
+        acdd_dir_bytes(ws.root()),
+        first,
+        "repeat hooks keep every file byte-identical"
+    );
+
+    // Switched off by env or config: silent even with an unrelated missing workflow, and nothing is created.
+    let off = run_hook(ws.root(), &[("ACDD_HOOKS", "off")], &[], &big);
+    assert!(off.status.success() && off.stdout.is_empty());
+    let cold = Workspace::new();
+    cold.write("acdd.yaml", "roots: [.]\nhooks:\n  enabled: false\n");
+    let disabled = run_hook(cold.root(), &[], &["--workflow", "missing.yaml"], &big);
+    assert!(
+        disabled.status.success() && disabled.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&disabled.stderr)
+    );
+    cold.write("acdd.yaml", "roots: [.]\n");
+    let missing_index = [
+        hook_tool("Grep", r#"{"pattern":"x","path":"src"}"#),
+        hook_tool("ctx_shell", r#"{"command":"acdd lint"}"#),
+        hook_tool("Edit", r#"{"file_path":"src/a.rs"}"#),
+    ];
+    for envelope in &missing_index {
+        let out = run_hook(cold.root(), &[], &[], envelope);
+        assert!(out.status.success() && out.stdout.is_empty(), "{envelope}");
+    }
+    let absent = run_hook(Workspace::new().root(), &[], &[], &big);
+    assert!(absent.status.success() && absent.stdout.is_empty());
+    assert!(
+        !cold.root().join(".acdd").exists(),
+        "disabled, off, and index-less hooks create nothing"
+    );
+
+    // Linked worktree with its own active claim (the default worker layout): guarded verdicts with zero Git
+    // processes. A `git` wrapper first on the child's `PATH` records every invocation; this process's environment
+    // stays untouched.
+    ws.write(
+        "acdd.yaml",
+        "roots: [.]\nmodules:\n  code: true\n  docs: true\n  state: true\n",
+    );
+    for args in [
+        &[
+            "start",
+            "--goal",
+            "linked",
+            "--name",
+            "linked",
+            "--worktree",
+            "--scope",
+            "src/scoped.rs",
+        ][..],
+        &["claim", "--run", "linked", "--worker", "w2"],
+    ] {
+        let out = run_acdd(ws.root(), args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let linked = root.join(".worktrees/linked");
+    let probe = root.join(".acdd/probe");
+    std::fs::create_dir_all(&probe).expect("probe dir");
+    let calls = probe.join("calls");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let real_git = std::env::split_paths(&path)
+        .map(|d| d.join("git"))
+        .find(|g| g.is_file())
+        .expect("git");
+    let wrapper = probe.join("git");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            calls.display(),
+            real_git.display()
+        ),
+    )
+    .expect("wrapper");
+    std::fs::set_permissions(
+        &wrapper,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("chmod");
+    let probed = std::env::join_paths(std::iter::once(probe).chain(std::env::split_paths(&path)))
+        .expect("PATH");
+    let probed = probed.to_str().expect("utf8");
+    std::fs::write(linked.join(".gitignore"), "lib/\n").expect("linked ignore");
+    for (envelope, expected) in [
+        (hook_tool("Grep", r#"{"pattern":"small_symbol","path":"src"}"#), Some("acdd query inspect --path=src small_symbol")),
+        (other, Some("`src/other.rs` is outside the scope of claim `goal.build` or protected. Run `acdd extend-scope goal.build --path=src/other.rs")),
+        (hook_tool("Edit", r#"{"file_path":"src/scoped.rs"}"#), Some("pre_edit_shield for `src/scoped.rs`")),
+        (hook_tool("Grep", r#"{"pattern":"small_symbol","path":"lib"}"#), None),
+    ] {
+        let out = run_hook(&linked, &[("PATH", probed)], &[], &envelope);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let verdict = expected.map_or(stdout.is_empty(), |text| stdout.contains(text));
+        assert!(out.status.success() && verdict, "{envelope}: {stdout}");
+    }
+    // A `--separate-git-dir` primary (`.git` pointer, gitdir without `commondir`) also resolves without Git.
+    std::fs::rename(root.join(".git"), root.join(".sepgit")).expect("separate gitdir");
+    std::fs::write(root.join(".git"), "gitdir: .sepgit\n").expect("pointer");
+    let grep = hook_tool("Grep", r#"{"pattern":"small_symbol","path":"src"}"#);
+    let out = run_hook(ws.root(), &[("PATH", probed)], &[], &grep);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("acdd query inspect --path=src small_symbol")
+    );
+    std::fs::remove_file(root.join(".git")).expect("drop pointer");
+    std::fs::rename(root.join(".sepgit"), root.join(".git")).expect("restore gitdir");
+    assert!(
+        !calls.exists(),
+        "linked-worktree and separate-gitdir hooks must not spawn Git: {:?}",
+        std::fs::read_to_string(&calls)
+    );
+}

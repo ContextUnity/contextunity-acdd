@@ -460,35 +460,37 @@ fn collect_source_root_manifests(
     Ok(())
 }
 
+/// Confined ignore files parsed once per hook or lint pass, keyed by workspace-relative path (`None` when absent).
+pub type IgnoreCache =
+    std::collections::HashMap<PathBuf, Option<std::rc::Rc<ignore::gitignore::Gitignore>>>;
+type Matchers = Vec<(PathBuf, std::rc::Rc<ignore::gitignore::Gitignore>)>;
+
 fn try_push_gitignore(
-    matchers: &mut Vec<(PathBuf, ignore::gitignore::Gitignore)>,
+    matchers: &mut Matchers,
+    cache: &mut IgnoreCache,
     canonical_root: &Path,
     rel_gi: &Path,
     prefix: PathBuf,
 ) {
-    let Ok(content) =
-        acdd_core::fs::confined_io::read_confined_regular_utf8(canonical_root, rel_gi)
-    else {
-        return;
-    };
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(canonical_root.join(&prefix));
-    for line in content.lines() {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "git skips malformed ignore patterns; the walker matches that behavior"
-        )]
-        let _ = builder.add_line(None, line);
-    }
-    if let Ok(gi) = builder.build() {
-        matchers.push((prefix, gi));
+    let parsed = cache.entry(rel_gi.to_path_buf()).or_insert_with(|| {
+        let content =
+            acdd_core::fs::confined_io::read_confined_regular_utf8(canonical_root, rel_gi).ok()?;
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(canonical_root.join(&prefix));
+        for line in content.lines() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "git skips malformed ignore patterns; the walker matches that behavior"
+            )]
+            let _ = builder.add_line(None, line);
+        }
+        builder.build().ok().map(std::rc::Rc::new)
+    });
+    if let Some(gi) = parsed {
+        matchers.push((prefix, std::rc::Rc::clone(gi)));
     }
 }
 
-fn eval_gitignore_matchers(
-    matchers: &[(PathBuf, ignore::gitignore::Gitignore)],
-    target: &Path,
-    is_dir: bool,
-) -> bool {
+fn eval_gitignore_matchers(matchers: &Matchers, target: &Path, is_dir: bool) -> bool {
     let mut state = false;
     for (prefix, gi) in matchers {
         let match_rel = target.strip_prefix(prefix).unwrap_or(target);
@@ -503,11 +505,13 @@ fn eval_gitignore_matchers(
 
 /// Returns `true` when `rel_path` is excluded by workspace ignore policy:
 /// `ignored_names` (defaulting to `DEFAULT_IGNORED_NAMES`), confined ancestor
-/// `.gitignore` / `.git/info/exclude` rules, or `is_spec_collection_path` for code files.
+/// `.gitignore` / `.git/info/exclude` rules (parsed once per `cache`, matching an existing target by its kind), or
+/// `is_spec_collection_path` for code files.
 pub fn is_rel_path_ignored(
     canonical_root: &Path,
     rel_path: &str,
     adapter: Option<&Adapter>,
+    cache: &mut IgnoreCache,
 ) -> bool {
     let default_adapter;
     let active = match adapter {
@@ -533,6 +537,7 @@ pub fn is_rel_path_ignored(
     let mut matchers = Vec::new();
     try_push_gitignore(
         &mut matchers,
+        cache,
         canonical_root,
         Path::new(".git/info/exclude"),
         PathBuf::new(),
@@ -554,7 +559,13 @@ pub fn is_rel_path_ignored(
         } else {
             ancestor.join(".gitignore")
         };
-        try_push_gitignore(&mut matchers, canonical_root, &gi_rel, ancestor.clone());
+        try_push_gitignore(
+            &mut matchers,
+            cache,
+            canonical_root,
+            &gi_rel,
+            ancestor.clone(),
+        );
     }
-    eval_gitignore_matchers(&matchers, rel, false)
+    eval_gitignore_matchers(&matchers, rel, canonical_root.join(rel).is_dir())
 }

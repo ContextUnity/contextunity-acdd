@@ -710,14 +710,7 @@ fn acdd_read_single(
         shields::attach_delta_edit_pulse(root, adapter, lint, conn, &path, &revision, &mut value);
     }
     let hint = footer_hint.as_deref();
-    let shield = match (mode, conn.zip(preloaded_gov)) {
-        (ReadMode::Outline, Some((db, gov))) => {
-            let snapshot = (gov, value["graph_pulse"]["callers"].as_u64().unwrap_or(0));
-            shields::outline_pre_edit_shield(db, lint, &path, &[], Some(snapshot))
-        }
-        _ => shields::build_pre_edit_shield(mode, &path, &value, preloaded_gov, hint),
-    };
-    if let Some(shield) = shield {
+    if let Some(shield) = shields::build_pre_edit_shield(mode, &path, &value, preloaded_gov, hint) {
         value["pre_edit_shield"] = json!(shield);
     }
     if let Some(ref footer) = footer_hint {

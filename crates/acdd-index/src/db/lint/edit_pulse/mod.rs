@@ -126,6 +126,7 @@ impl EditPulseReport {
         let mut seen_paths = HashSet::new();
         let mut suppressed_paths = HashSet::new();
         let mut admitted_files: Vec<(String, String)> = Vec::new();
+        let mut ignores = crate::scanner::IgnoreCache::default();
         for raw in request.paths {
             let Some(rel) = normalize_rel_path(raw) else {
                 self.skipped_paths.push(raw.clone());
@@ -136,7 +137,12 @@ impl EditPulseReport {
             }
             if !request.policy.is_candidate_included(&rel)
                 || roles.classify(&rel).is_archive()
-                || crate::scanner::is_rel_path_ignored(canonical_root, &rel, request.adapter)
+                || crate::scanner::is_rel_path_ignored(
+                    canonical_root,
+                    &rel,
+                    request.adapter,
+                    &mut ignores,
+                )
             {
                 self.skipped_paths.push(rel);
                 continue;

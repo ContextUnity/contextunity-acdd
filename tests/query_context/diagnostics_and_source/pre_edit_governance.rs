@@ -9,7 +9,7 @@ use acdd_index::db::reader::{
     overview_with_options, preload_governance, Headroom, OverviewOptions,
 };
 use acdd_index::db::CodeMapReader;
-use acdd_index::reader::shields::outline_pre_edit_shield;
+use acdd_index::reader::shields::outline_pre_edit_shields;
 use acdd_index::reader::{acdd_read_tool, ReadConfig, ReadRequest};
 use contextunity_acdd::format::{render_for_operation, DiscoveryKind, OperationKind, OutputFormat};
 use serde_json::json;
@@ -312,7 +312,8 @@ fn hook_probe_child(root: &std::path::Path) {
     let adapter = acdd_core::config::load_adapter(root, None).unwrap();
     let lint = crate::common::lint_of(root, &adapter);
     let reader = CodeMapReader::open(&root.join(".acdd/code-map.sqlite"), root).unwrap();
-    let hook = |lint| outline_pre_edit_shield(&reader, lint, "src/core/lib.rs", &[], None);
+    let paths = ["src/core/lib.rs".to_owned()];
+    let hook = |lint| outline_pre_edit_shields(&reader, lint, &paths, &[]).remove(&paths[0]);
     let (configured, bare) = (hook(&lint), hook(&Default::default()));
     let hook_calls = std::fs::read_to_string(root.join(".acdd/probe/calls")).ok();
     let resolved = acdd_core::git::resolve_git_commit(root, "HEAD").is_ok();

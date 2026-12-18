@@ -199,6 +199,22 @@ fn parse_worktree_porcelain_attrs<'a>(
     (head, branch)
 }
 
+/// Common Git directory behind a `.git` pointer file (`gitdir:`), without spawning Git: the gitdir's `commondir`
+/// target for a linked worktree, or `<root>/.git` (so `root` is the primary checkout) for a `--separate-git-dir`
+/// checkout whose gitdir has no `commondir`; `None` when the pointer is absent or malformed.
+fn linked_common_dir(root: &Path) -> Option<PathBuf> {
+    let pointer = std::fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = Path::new(pointer.lines().next()?.strip_prefix("gitdir:")?.trim());
+    let gitdir = root.join(gitdir);
+    let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) else {
+        return gitdir.is_dir().then(|| root.join(".git"));
+    };
+    gitdir
+        .join(common.trim_end_matches(['\r', '\n']))
+        .canonicalize()
+        .ok()
+}
+
 /// Resolves the primary worktree root for a repository or linked worktree.
 pub fn primary_worktree_root(root: &Path) -> Option<PathBuf> {
     if is_real_git_dir(root) {
@@ -207,7 +223,7 @@ pub fn primary_worktree_root(root: &Path) -> Option<PathBuf> {
     if !root.join(".git").exists() {
         return None;
     }
-    if let Ok(common_dir) = git_common_dir(root) {
+    if let Some(common_dir) = linked_common_dir(root).or_else(|| git_common_dir(root).ok()) {
         if common_dir.file_name() == Some(std::ffi::OsStr::new(".git")) {
             if let Some(parent) = common_dir.parent().filter(|p| p.is_dir()) {
                 return Some(
