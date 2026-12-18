@@ -52,9 +52,13 @@ pub struct LintArgs {
     /// Continuation generation from the preceding result page.
     #[arg(long)]
     pub generation: Option<String>,
-    /// Strictly read-only live post-edit advisory pulse for 1+ workspace-relative paths.
-    #[arg(long = "live-edit", num_args = 1..)]
+    /// Strictly read-only live post-edit advisory pulse for workspace-relative paths (none: the edit targets of a
+    /// harness PostToolUse envelope on stdin).
+    #[arg(long = "live-edit", num_args = 0..)]
     pub live_edit: Option<Vec<String>>,
+    /// Answer `--live-edit` advisories in this harness's native PostToolUse response format.
+    #[arg(long, value_enum, requires = "live_edit")]
+    pub harness: Option<super::hooks::HarnessKind>,
     /// Lint only staged changes (`git diff --cached`).
     #[arg(long, conflicts_with_all = ["changed", "base", "live_edit", "write_allow"])]
     pub staged: bool,
@@ -194,6 +198,10 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     {
         live_paths.insert(0, t.to_owned());
     }
+    let mut tool_result = None;
+    if live_paths.is_empty() {
+        (live_paths, tool_result) = super::hooks::live_edit_input(ctx.root, ctx.adapter);
+    }
     let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
     let snapshot = ctx.services.open_strict_readonly_codemap();
     let reader = snapshot.as_ref().map(|s| s.reader());
@@ -209,7 +217,15 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
             link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
         },
     )?;
-    Ok(rendered(ctx, serde_json::to_value(&report)?))
+    let (val, text) = rendered(ctx, serde_json::to_value(&report)?);
+    let text =
+        match (args.harness, text) {
+            (Some(kind), Some(advisory)) if !advisory.is_empty() => Some(
+                super::hooks::encode_post(kind, &advisory, tool_result.as_deref()),
+            ),
+            (_, text) => text,
+        };
+    Ok((val, text))
 }
 
 /// Subcommands under `acdd lint`.

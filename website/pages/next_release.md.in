@@ -40,6 +40,11 @@ Installed by default with `install.sh`:
 - Adds `inbound_callers` search ranking and directory zone/memory summaries to `code_map_overview`.
 - Introduces strictly read-only `acdd lint --live-edit <path>` (`<= 25ms`, `PostToolUse` hook, zero SQLite write locks) and `lint.edit_pulse` in `acdd context`.
 
+### PreToolUse Enforcement Hooks & Idempotent Hook Setup (`UX-006`)
+- Adds `acdd hook pre-tool`, a read-only, fail-open guard driven by a declarative tool-matcher table (`hooks:` in `acdd.yaml`, `ACDD_HOOKS=off`) that redirects raw `Grep`/`Glob`/full-file `Read`/`rg`/`cat`/`sed`/`lean-ctx` calls on indexed paths to ACDD and blocks writes outside the active claim scope.
+- Adds `acdd init --hooks <claude|codex|cursor|gemini|antigravity|all> [--mode block|advisory] [--dry-run]` to idempotently merge `PreToolUse` and `PostToolUse` entries without clobbering user hooks (snippets for Codex and Antigravity), and `acdd lint --live-edit` now reads the `PostToolUse` envelope from stdin.
+- Source-scoped `pre_edit_shield` with structural headroom and lint counts, Canonical Owners, projected `pre_task_slice`, live `budget`, and `edit_pulse` ratchet findings on `acdd verify`.
+
 ### Unified Swarm Mode & Agent Session Reuse (`AC-005`)
 - Replaces `- tasks:` blocks with one orthogonal `mode: linear | parallel` + `swarm:` engine model.
 - Renames `roles:` to `agents:` with structured `agents.<name>.reuse` policies (`never | on_reject | always`, `max_reuses`, `max_context_tokens`).

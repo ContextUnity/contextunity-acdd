@@ -7,6 +7,7 @@ mod code_seam_live_worktree;
 mod diff_scoped_lint;
 mod docs_domain_contract;
 mod fixtures_matrix;
+mod hooks_install_cli;
 mod lifecycle_and_state;
 mod lint_gate_and_docs_profile;
 mod live_edit_cli_and_context;

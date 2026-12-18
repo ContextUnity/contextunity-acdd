@@ -93,6 +93,127 @@ fn cli_live_edit_silent_on_clean_bounded_on_trigger_and_resilient_under_locks_an
     assert_eq!(parsed["checked_paths"], serde_json::json!(["src/lib.rs"]));
     assert!(!parsed["findings"].as_array().unwrap().is_empty());
 
+    // 3b. Without paths, the PostToolUse envelope on stdin names the edit targets; others stay silent. With
+    // `--harness`, the advisory comes back in that harness's native response (pointer, expected prefix).
+    let envelope = |tool: &str, path: String| {
+        format!(
+            r#"{{"hook_event_name":"PostToolUse","tool_name":"{tool}","tool_input":{{"file_path":"{path}"}}}}"#
+        )
+    };
+    let absolute = ws.root().join("src/lib.rs").display().to_string();
+    // Each harness's native post-tool envelope: Codex `apply_patch` body, Cursor `postToolUse`, Gemini
+    // `AfterTool`, Antigravity `toolCall`.
+    let patch = "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch";
+    let codex = serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+        "tool_input": {"command": patch}})
+    .to_string();
+    let cursor = r#"{"hook_event_name":"postToolUse","tool_name":"Write","tool_input":{"file_path":"src/lib.rs"}}"#;
+    let gemini = r#"{"hook_event_name":"AfterTool","tool_name":"write_file","tool_input":{"file_path":"src/lib.rs"}}"#;
+    let native = r#"{"hookEventName":"PostToolUse","result":"done","toolCall":{"name":"edit_file","args":{"Path":"src/lib.rs"}}}"#;
+    let edit = envelope("Edit", "src/lib.rs".into());
+    let off = [("ACDD_HOOKS", "off")];
+    let any = Some(("", ""));
+    type Stdin<'a> = (
+        String,
+        &'a [&'a str],
+        &'a [(&'a str, &'a str)],
+        Option<(&'a str, &'a str)>,
+    );
+    let rows: [Stdin; 12] = [
+        (edit.clone(), &[], &[], any),
+        (envelope("Write", absolute), &[], &[], any),
+        (envelope("Read", "src/lib.rs".into()), &[], &[], None),
+        (envelope("Edit", "/elsewhere/lib.rs".into()), &[], &[], None),
+        (String::new(), &[], &[], None),
+        (edit.clone(), &[], &off, None),
+        (
+            edit.clone(),
+            &["--harness", "claude"],
+            &[],
+            Some(("/hookSpecificOutput/additionalContext", "")),
+        ),
+        (
+            codex,
+            &["--harness", "codex"],
+            &[],
+            Some(("/hookSpecificOutput/additionalContext", "")),
+        ),
+        (
+            cursor.to_owned(),
+            &["--harness", "cursor"],
+            &[],
+            Some(("/additional_context", "")),
+        ),
+        (
+            gemini.to_owned(),
+            &["--harness", "gemini"],
+            &[],
+            Some(("/hookSpecificOutput/additionalContext", "")),
+        ),
+        (
+            native.to_owned(),
+            &["--harness", "antigravity"],
+            &[],
+            Some(("/overwriteResult", "done\n")),
+        ),
+        (
+            envelope("Read", "src/lib.rs".into()),
+            &["--harness", "claude"],
+            &[],
+            None,
+        ),
+    ];
+    let live_edit = |ws: &Workspace, stdin: &str, extra: &[&str], env: &[(&str, &str)]| {
+        let out = run_stdin(
+            ws.root(),
+            env,
+            &[&["lint", "--live-edit"][..], extra].concat(),
+            stdin,
+        );
+        assert!(
+            out.status.success(),
+            "{stdin}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    for (stdin, extra, env, expected) in rows {
+        let stdout = live_edit(&ws, &stdin, extra, env);
+        assert_eq!(!stdout.is_empty(), expected.is_some(), "{stdin} {extra:?}");
+        if let Some((pointer, prefix)) = expected.filter(|(pointer, _)| !pointer.is_empty()) {
+            let reply: Value = serde_json::from_slice(&stdout).expect("native JSON response");
+            let text = reply
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                text.starts_with(prefix) && text.contains("unwrap"),
+                "{extra:?}: {reply}"
+            );
+            // Nested responses always carry the exact native event discriminator they answer.
+            if pointer.starts_with("/hookSpecificOutput/") {
+                let event = if extra == ["--harness", "gemini"] {
+                    "AfterTool"
+                } else {
+                    "PostToolUse"
+                };
+                assert_eq!(
+                    reply.pointer("/hookSpecificOutput/hookEventName"),
+                    Some(&Value::from(event)),
+                    "{extra:?}: {reply}"
+                );
+            }
+        }
+    }
+    // `hooks.enabled: false` silences the same dirty edit.
+    let config = std::fs::read_to_string(ws.root().join("acdd.yaml")).unwrap();
+    ws.write(
+        "acdd.yaml",
+        &format!("{config}\nhooks:\n  enabled: false\n"),
+    );
+    assert!(live_edit(&ws, &edit, &["--harness", "claude"], &[]).is_empty());
+    ws.write("acdd.yaml", &config);
+
     // 4. Exclusive lock held on .acdd/code-map.sqlite.lock -> non-blocking RAM-only fallback, exit 0.
     let lock_file = OpenOptions::new()
         .read(true)
@@ -478,13 +599,22 @@ status: planned
 }
 
 fn run_hook(root: &Path, env: &[(&str, &str)], args: &[&str], envelope: &str) -> Output {
+    run_stdin(
+        root,
+        env,
+        &[&["hook", "pre-tool"][..], args].concat(),
+        envelope,
+    )
+}
+
+/// Runs `acdd --root <root> <args>` with `envelope` piped to stdin and the ambient ACDD environment removed.
+fn run_stdin(root: &Path, env: &[(&str, &str)], args: &[&str], envelope: &str) -> Output {
     use std::io::Write;
     use std::process::Stdio;
     let mut command = Command::new(env!("CARGO_BIN_EXE_acdd"));
     command
         .arg("--root")
         .arg(root)
-        .args(["hook", "pre-tool"])
         .args(args)
         .envs(env.iter().copied())
         .env_remove("ACDD_RUN")
@@ -611,7 +741,7 @@ fn cli_pre_tool_hook_decision_matrix_is_silent_when_off_and_never_writes_state()
         (&["--harness", "claude"], r#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#""permissionDecision":"deny""#)),
         (&["--harness", "claude"], r#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), None),
         (&[], r#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), None),
-        (&["--harness", "antigravity"], r#"{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"src/big.rs"}}"#.to_owned(), Some(r#""decision":"deny""#)),
+        (&["--harness", "antigravity"], r#"{"hookEventName":"PreToolUse","toolCall":{"name":"read_file","args":{"Path":"src/big.rs"}}}"#.to_owned(), Some(r#""decision":"deny""#)),
         (&[], hook_tool("Grep", r#"{"pattern":"-x","path":"src"}"#), Some("acdd search --path=src -- -x")),
         (&[], hook_tool("Grep", r#"{"pattern":"needle","path":"-d"}"#), Some("acdd search --path=-d needle")),
         (&[], hook_tool("Bash", r#"{"command":"grep \"123\"< /tmp/in src"}"#), Some("acdd search --path=src 123")),

@@ -61,7 +61,7 @@ acdd delta src/mod.rs                                  # or: acdd build
 acdd lint [src/] --categories all                     # at most one positional [TARGET]
 acdd lint --list-rules                                 # list active repo + embedded rules with origin and fix text
 acdd lint --categories syntax --no-baseline          # full cognitive-complexity debt without Git baseline suppression (ceiling breaches always report)
-acdd lint --live-edit src/mod.rs                       # optional PostToolUse read-only advisory pulse (silent on clean, exit 0)
+acdd lint --live-edit src/mod.rs                       # optional PostToolUse read-only advisory pulse (silent on clean, exit 0; no paths: harness envelope on stdin)
 acdd query run duplicates --level symbol --min-lines 5 --path src/
 acdd query run dead_tails --path src/
 
@@ -193,26 +193,24 @@ MCP equivalent:
 
 This call is strictly read-only (`SQLITE_OPEN_READ_ONLY`) and must not create `.acdd/state.sqlite` or mutate `claim_revision`.
 
-## Live-edit advisory hook (optional `PostToolUse`)
+## Tool hooks (`acdd init --hooks`)
 
-For read-only, sub-25ms post-edit advisories (signature/caller impact, local duplicate clones, broken doc links) without SQLite write locks or rebuilds, wire `acdd lint --live-edit` in a harness `PostToolUse` hook (emits zero stdout bytes with exit `0` when clean; `<= 6` priority lines with exit `0` when triggered):
+Prose rules lose to habit over long sessions; install physical hooks once per repository instead:
+
+```sh
+acdd init --hooks all --dry-run          # preview merged configs and snippets, writes nothing
+acdd init --hooks claude [--mode advisory]   # or codex | cursor | gemini | antigravity | all
+```
+
+It idempotently merges a `PreToolUse` entry (`acdd hook pre-tool`, redirects raw `Grep`/`Glob`/full-file `Read`/`rg`/`cat`/`sed`/`lean-ctx` on indexed code to ACDD, and blocks writes outside the claim `scope:`) and a `PostToolUse` entry (`acdd lint --live-edit --harness <h>`, a read-only post-edit advisory that reads the harness envelope from stdin and answers in that harness's native response shape: silent and exit `0` when clean) into `.claude/settings.json`, `.cursor/hooks.json`, and `.gemini/settings.json`, preserving your own hooks; Codex (`.codex/hooks.json`, trust the project hooks) and Antigravity (`.agents/hooks.json`) print JSON to paste into that file. Existing empty or malformed files are errors, never overwritten. Reruns report `unchanged`.
+
+- A blocked call names the replacement command; follow it. `hooks.mode: advisory` (or `--mode advisory`) allows and only advises.
+- Escape hatches: `ACDD_HOOKS=off` in the environment, `hooks.enabled: false` or `hooks.scope_guard: false` in `acdd.yaml`; unindexed, gitignored, and narrow reads are always allowed. To widen scope after a scope-guard block, run `acdd extend-scope`.
+- `pre_edit_shield` (from `acdd read`) lists the rules governing the file (`inv=`, `callers=`) with `lines=X/max`, `dir_entries=Y/max`, and active lint counts; `acdd claim` adds Canonical Owners, a projected `pre_task_slice` when the blueprint overflows, and live `budget` (`max_net_loc`, `approved`, `net_loc`, `remaining`); `acdd verify` reports ratchet findings (`file_growth`, `complexity_regression`, `new_public_symbol`, `new_file`).
+- Manual wiring for `acdd lint --live-edit` takes either explicit paths or the envelope on stdin:
 
 ```json
-{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "acdd lint --live-edit \"$TOOL_INPUT_FILE_PATH\""
-          }
-        ]
-      }
-    ]
-  }
-}
+{ "hooks": { "PostToolUse": [ { "matcher": "Edit|Write|MultiEdit", "hooks": [ { "type": "command", "command": "acdd lint --live-edit" } ] } ] } }
 ```
 
 Workflows that opt into `lint.edit_pulse` in gate `context:` also surface uncommitted edit-pulse advisories and `specs.memories` owner overlaps during `acdd context` / `acdd_claim`.

@@ -172,6 +172,21 @@ rules:
   - `acdd validate` (workspace-wide, code module enabled) emits an `UNMATCHED_RULE_SELECTOR` warning when a rule's file/zone selector matches zero indexed files. It reads a strict read-only code-map snapshot of the target worktree and falls back to the primary worktree's code map when the worktree has none, so in a worktree without its own index the warning reflects the primary checkout; it is skipped silently when neither index exists. The warning carries the declaring `path` and `line` of the rule: the `.acdd/lint/<file>.yaml` line for lint-file rules, the entry line for `acdd-rule` blocks; only a programmatic configuration without recorded sources omits both.
 - **`.acdd/lint/allow.yaml` (`LintAllowFile`)**: operator-managed baseline file (`version: 1`, `entries: [{ rule_id, path, symbol?, target?, reason? }]`, where `reason` is a non-blank owner-accepted justification that regeneration carries over to the same finding) regenerated via `acdd lint --categories all --write-allow` (or `--allow-file <PATH>`). Excluded from `load_lint_architecture` rule merging and `adapter.digest` so baseline updates never trigger index rebuilds.
 
+### PreToolUse hooks (`hooks:`)
+
+```yaml
+hooks:
+  enabled: true      # false: `acdd hook pre-tool` allows silently
+  mode: block        # block | advisory (advisory allows and attaches the ACDD alternative as context)
+  scope_guard: true  # block writes outside the active claim scope or inside protected_paths
+  matchers:          # extra harness tool names beyond the built-in table
+    - { tool: my_cat_tool, kind: read }
+```
+
+`hooks.matchers[].kind` is one of `read`, `read_wrapper`, `search`, `tree`, `shell`, `shell_wrapper`, `write`; tool names are case-insensitive and MCP prefixes (`mcp__<server>__`, `mcp_<server>_`) are ignored. Custom rows win over the built-in table (`Read`, `Grep`, `Glob`, `Bash`, `Edit`/`Write`/`MultiEdit`/`apply_patch`, Gemini and Cursor equivalents, `ctx_read`, `ctx_tree`, `ctx_shell`). Unknown keys are rejected. `acdd init --hooks` ([CLI](cli.md#workspace-initialization-and-specification-drafting)) registers the hooks in each harness.
+
+Escape hatches (the hook then allows with zero output, and `acdd lint --live-edit` on stdin stays silent): `hooks.enabled: false`, the `ACDD_HOOKS=off` environment variable, and a workspace without `acdd.yaml`. `hooks.mode: advisory` (or `--mode advisory`) is not an opt-out: it still prints the ACDD alternative as non-blocking context instead of denying. Reads of unindexed or gitignored paths and narrow reads (`limit <= 80`) are always allowed.
+
 ## Cold-build memory budget
 
 Bound transient memory usage during source extraction under `limits`:

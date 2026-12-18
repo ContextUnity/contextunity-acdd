@@ -358,17 +358,31 @@ impl Cli {
         };
 
         // `init` and `guide init` must work even before `.acdd/workflows/default.yaml` exists.
-        if matches!(self.command.as_ref(), Some(Command::Init { .. })) {
-            let force = matches!(self.command.as_ref(), Some(Command::Init { force: true }));
-            let result = init::initialize(&root, force)?;
-            let formatted = format::render_for_operation(
-                &result,
-                OutputFormat::from(self.format),
-                PresentationKey::Init.as_str(),
-                None,
-                OperationKind::General,
-            );
+        if let Some(Command::Init {
+            force,
+            hooks,
+            mode,
+            dry_run,
+        }) = self.command.as_ref()
+        {
+            let (result, failed) = match hooks {
+                Some(target) => hooks::install_hooks(&root, *target, *mode, *dry_run),
+                None => (init::initialize(&root, *force)?, 0),
+            };
+            let formatted = match hooks {
+                Some(_) if OutputFormat::from(self.format) != OutputFormat::Json => {
+                    hooks::render_install(&result)
+                }
+                _ => format::render_for_operation(
+                    &result,
+                    OutputFormat::from(self.format),
+                    PresentationKey::Init.as_str(),
+                    None,
+                    OperationKind::General,
+                ),
+            };
             writeln!(output, "{formatted}")?;
+            anyhow::ensure!(failed == 0, "{failed} hook config(s) could not be merged");
             return Ok(None);
         }
         if let Some(Command::Guide { topic, force, mcp }) = self.command.as_ref() {

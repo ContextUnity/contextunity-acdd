@@ -5,6 +5,7 @@
 //! index) allows silently.
 
 mod decision;
+mod install;
 mod matchers;
 mod protocol;
 mod shell;
@@ -18,7 +19,11 @@ use acdd_index::lint_config::LintConfig;
 use acdd_index::scanner::{is_rel_path_ignored, IgnoreCache};
 use clap::{Args, Subcommand};
 use decision::Surface;
-use protocol::{HarnessKind, HookDecision, HookPhase, ToolCall};
+pub use install::HooksTarget;
+pub(super) use install::{render as render_install, run as install_hooks};
+pub(super) use protocol::encode_post;
+pub use protocol::HarnessKind;
+use protocol::{HookDecision, HookPhase, ToolCall};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -216,4 +221,29 @@ fn evaluate_write(
             (a, b) => a.max(b),
         })
         .filter(|d| *d != HookDecision::Allow)
+}
+
+/// Workspace-relative edit targets and tool result text of the PostToolUse envelope on stdin (`acdd lint
+/// --live-edit` without paths); no targets for hooks switched off, empty or malformed input, non-edit tools, and
+/// targets outside the checkout.
+pub(super) fn live_edit_input(root: &Path, adapter: &Adapter) -> (Vec<String>, Option<String>) {
+    let call = (adapter.hooks.enabled && is_active(root))
+        .then(|| io::read_to_string(io::stdin()).ok())
+        .flatten()
+        .and_then(|raw| protocol::decode(&raw, None))
+        .filter(|call| call.phase != Some(HookPhase::Pre))
+        .filter(|call| {
+            matchers::classify(&call.tool, &adapter.hooks.matchers) == Some(Kind::Write)
+        });
+    let (Some(call), Ok(canonical)) = (call, root.canonicalize()) else {
+        return (Vec::new(), None);
+    };
+    let paths = call
+        .path
+        .iter()
+        .chain(&call.patch_paths)
+        .filter_map(|raw| resolve_target(root, &canonical, call.cwd.as_deref(), raw))
+        .filter(|rel| !rel.is_empty())
+        .collect();
+    (paths, call.result)
 }
