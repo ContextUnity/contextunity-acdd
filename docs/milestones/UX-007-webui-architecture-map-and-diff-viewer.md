@@ -27,6 +27,7 @@ invariants:
 acceptance_criteria:
   - 'AC-01: GIVEN an indexed workspace served by `acdd serve --webui`, WHEN `GET /api/map?view=communities|files|symbols` is queried, THEN it returns read-only PageRank centrality, deterministic AST complexity, fan-in/fan-out coupling, Kosaraju cycle flags, and `dead_tails` counts filtered through `WorkspacePathPolicy` (zero raw source snippets or sensitive paths), supports a Planned Specs Blast-Radius overlay, and `GET /events` streams Live Agent Lens pulses highlighting active task scopes and tool targets in the offline HTML5 Canvas/SVG map.'
   - 'AC-02: GIVEN a single workspace served by `acdd serve --webui`, WHEN `GET /api/roadmap` and `GET /api/docs` / `GET /api/docs/content?path=...` are queried, THEN `/api/roadmap` returns `StateQuery::Roadmap` waves/overlaps/task statuses and `/api/docs` serves strictly `acdd.yaml`-admitted Markdown via `open_confined` (rejecting raw code, sensitive paths, and `../` escapes with `403`/`404`); WHEN `GET /api/diff?run=<id>&task=<ref>` is queried on loopback `127.0.0.1` with loopback `Host`/`Origin`, THEN it returns bounded unified diff hunks strictly confined to that task scope (refusing non-loopback `--bind` without `AC-009` auth with `403`).'
+  - 'AC-03: GIVEN an indexed workspace, WHEN `acdd query export --format json|graphml` or `GET /api/map?format=graphml` runs, THEN both serialize the exact same `crates/acdd-index/src/db/map.rs` projection (`INV-SINGLE-OWNER`) into valid Property Graph JSON or GraphML with node/edge metrics and `WorkspacePathPolicy` filtering (zero sensitive paths or raw source bodies).'
 required_skills:
   - acdd
   - contract-planning
@@ -67,6 +68,28 @@ status: planned
 ```
 
 - **Wave**: `0` | **Budget**: `~500` net prod LOC. Proves `/api/map` ranks hub modules above leaves via deterministic PageRank, flags synthetic cycle/`dead_tail` fixtures, omits sensitive paths and raw source bodies, and emits SSE lens pulses on trace appends.
+
+### task: readonly-graph-export
+
+```yaml
+task_ref: readonly-graph-export
+target: "Add read-only Property Graph JSON and GraphML serializers over the canonical crates/acdd-index/src/db/map.rs projection and expose them via acdd query export --format json|graphml and GET /api/map?format=graphml with WorkspacePathPolicy filtering and zero raw source bodies"
+contract_revision: 1
+tags:
+- default
+depends_on:
+- architecture-map-and-live-lens
+scope:
+- crates/acdd-index/src/db/map.rs
+- src/cli/args.rs
+- src/cli/dispatch_code.rs
+- src/observability/http.rs
+- tests/acdd/observability.rs
+- docs/reference/
+status: planned
+```
+
+- **Wave**: `1` | **Budget**: `~200` net prod LOC. Reuses the single `db/map.rs` projection (`INV-SINGLE-OWNER`) with zero new XML/graph crate dependencies; proves valid GraphML/JSON output and sensitive-path redaction.
 
 ### task: roadmap-docs-and-diff-viewer
 

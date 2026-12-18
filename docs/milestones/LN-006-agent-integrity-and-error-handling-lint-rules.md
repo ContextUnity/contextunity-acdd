@@ -30,6 +30,7 @@ invariants:
   - 'INV-DIFF-RULES-NEED-BASE: Rules that judge a change (test weakening, suppression growth) run only when `acdd lint --changed`, `--staged`, or `--base` supplies a base, and report against that base; a full-workspace run without a base skips them explicitly instead of reporting the whole history.'
   - 'INV-ERROR-DISCARD-EXPLICIT: A fallible result is either propagated, handled with its error used, or discarded through a profile-declared explicit-discard form with a stated reason; the swallowed-error rule reports every other discard, and a language whose profile declares no fallibility facts reports nothing.'
   - 'INV-TESTS-ASSERT-BEHAVIOR: Tests assert observable values; a test whose only assertions check presence or success (`is_ok`, `is_some`, truthiness), that contains no assertion, or that waits on wall-clock sleeps is reported by the test-strength rule.'
+  - 'INV-AGENT-CLAIMS-GROUNDED: Every agent-authored claim in any schema-declared `SpecDocument` collection (such as `memories`, `milestones`, `incidents`, `adrs`, or custom `acdd.yaml` collections) and in `custom_evidence` review contours that cites a file, line span, symbol, or commit is deterministically verified by one universal `ClaimGrounder` against the indexed code-map and candidate tree; unverified claims are quarantined into an explicit `held` status with a diagnostic reason rather than silently accepted.'
 acceptance_criteria:
   - 'AC-01: GIVEN a change against a base where production code changed and, in the same change, a test lost assertions, changed an expected literal, or gained a skip or ignore marker, WHEN `acdd lint --base <ref>` runs, THEN it reports a test-weakening finding that names the test and the production symbols changed with it, and a change that only adds tests, or changes a test without touching production code, reports nothing.'
   - 'AC-02: GIVEN production code that returns or branches on a literal that appears only in a test fixture, or reads a test-environment flag declared by the profile, WHEN `acdd lint` runs, THEN it reports a special-case finding naming the literal, the test it came from, and the production branch; literals shared with configuration, constants used by both sides through one owner, and test code itself report nothing.'
@@ -214,7 +215,7 @@ status: planned
 
 ```yaml
 task_ref: loop-call-and-type-pattern-selectors
-target: "Persist an in_loop fact on Calls edges inside profile-declared loop/iteration constructs, add in_loop edge filtering and field/parameter type_patterns selectors to the declarative YAML rule engine, and ship repository rules for N+1 I/O-in-loop (PERF-NO-IO-IN-LOOP) and typed domain IDs outside transport DTO zones with multi-language pass/fail acdd lint eval examples"
+target: "Persist an in_loop fact on Calls edges inside profile-declared loop/iteration constructs, add in_loop edge filtering and field/parameter/return_type type_patterns selectors (plus nominal-type consistency across parameters and declarative table_single_writer beside single_owner) to the declarative YAML rule engine, and ship repository rules for N+1 I/O-in-loop (PERF-NO-IO-IN-LOOP), hot-loop glob/regex compilation or matching (PERF-NO-HOTLOOP-RECOMPILE), error-type outliers on return_type, and typed domain IDs outside transport DTO zones with multi-language pass/fail acdd lint eval examples"
 contract_revision: 1
 depends_on:
   - test-strength-rule
@@ -230,4 +231,25 @@ scope:
 status: planned
 ```
 
-- **Wave**: `6` | **Budget**: `~350` net prod LOC.
+- **Wave**: `6` | **Budget**: `~450` net prod LOC. Also adds shared `edge.confidence` gating for builtins and preserves `occurrence_count` on `IndexedEdge`, enabling `duplicates.signature_homonym` (identical free-function name + params across files), diff-scoped `arch.design_depth.extracted_state_carrier` (ceiling-hugging complexity-smearing detector — configurable `min_params` excluding receiver `self`/`this` and configurable `ceiling_margin` in `decl.rs`, firing on newly added same-file single-caller private helpers when the caller's complexity drops across the ceiling; `Warn` default globally, enforced as `severity: error` on new diff-scoped smears in this repository's `.acdd/lint/`, plus remediation of the worst existing complexity-20 smears such as `evaluate_pass`), `docs.invariant_without_test_reach` (via dead-tails reachability), and upgraded actionable anti-gaming `fix_hint` remediation guidance on every built-in rule in `crates/acdd-lint/src/settings/decl.rs` (explicitly steering agents away from mechanical state-carrier helpers, line-count splits, setter wrappers, and re-export shims).
+
+### task: agent-claim-provenance-and-held-quarantine
+
+```yaml
+task_ref: agent-claim-provenance-and-held-quarantine
+target: "Ship one universal, collection-agnostic ClaimGrounder enforcing deterministic proof-before-output verification across any schema-declared SpecDocument collection (memories, milestones, incidents, adrs, custom acdd.yaml collections) and custom_evidence review contours: verify every cited file, line span, symbol, or commit against code-map.sqlite and the candidate tree, routing unverified claims into an explicit held quarantine state with a diagnostic reason"
+contract_revision: 1
+depends_on:
+  - loop-call-and-type-pattern-selectors
+tags: [default]
+scope:
+  - crates/acdd-spec/src/
+  - crates/acdd-state/src/
+  - crates/acdd-index/src/db/lint/
+  - src/state_bridge/
+  - tests/
+  - docs/reference/
+status: planned
+```
+
+- **Wave**: `7` | **Budget**: `~300` net prod LOC. Driven by collection schema declarations (never hardcoded to `docs/memories/`); extends `verify_memory_spec_evidence` and `custom_evidence` validation through the same `ClaimGrounder` owner.
