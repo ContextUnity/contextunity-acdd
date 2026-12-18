@@ -241,5 +241,6 @@ pub(super) fn base_request() -> ClaimContextRequest {
         hard_max_bytes: None,
         full_detail: false,
         proof_pointers: Vec::new(),
+        budget: None,
     }
 }

@@ -971,7 +971,7 @@ fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
     //    must NEVER leak and must NOT crowd out eligible_ninth.rs (1 shared callee).
     fs::write(
         root.join("src/baseline.rs"),
-        format!("// leading line shift comment\n// second comment line\n{BASE_OWNER}"),
+        format!("// leading line shift comment\n// second comment line\n{BASE_OWNER}pub fn ratchet_probe() -> u8 {{ 7 }}\n"),
     )
     .unwrap();
     let outcome = providers
@@ -989,6 +989,13 @@ fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
                         .any(|d| d.starts_with("[xray.cochange]") && d.contains("src/eligible_ninth.rs")),
                     "expected [xray.cochange] for eligible_ninth.rs in passing diagnostics: {diagnostics:?}"
                 );
+            // Verify-side edit_pulse ratchets name the new public callable against the gate baseline.
+            assert!(
+                diagnostics.iter().any(|d| d
+                    .starts_with("[edit_pulse.new_public_symbol] src/baseline.rs:")
+                    && d.contains("`ratchet_probe`")),
+                "{diagnostics:?}"
+            );
             assert!(
                     diagnostics
                         .iter()
@@ -1039,6 +1046,8 @@ fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
                 same_name_outcome,
                 DomainCheckOutcome::Failed { ref diagnostics, .. }
                     if diagnostics.iter().any(|d| d.contains("duplicates.exact"))
+                        // Ratchet advisories stay on a failing verify too.
+                        && diagnostics.iter().any(|d| d.starts_with("[edit_pulse.new_public_symbol] src/baseline.rs:"))
             ),
             "Introduced::same_name in same file as Original::same_name must fail with duplicates.exact: {same_name_outcome:?}"
         );

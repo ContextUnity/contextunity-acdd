@@ -432,6 +432,7 @@ fn execute_claim_in_worktree(
             config,
             backend,
             provider,
+            &loaded.machine_profile,
             SnapshotContextInput {
                 config,
                 reader: backend,
@@ -464,6 +465,7 @@ fn execute_claim_in_worktree(
                 config,
                 backend,
                 provider,
+                &loaded.machine_profile,
                 SnapshotContextInput {
                     config,
                     reader: backend,
@@ -490,11 +492,25 @@ fn assemble_claim_response(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
+    machine_profile: &crate::machine::MachineProfileInput,
     input: SnapshotContextInput<'_>,
 ) -> Result<crate::context::ClaimResp, AcddError> {
     let run_id = &input.snapshot.run.run_id;
     let node_id = input.node.node_id.clone();
-    let ctx_req = GateContextAssembler::build_request_from_snapshot(input)?;
+    let budget = crate::usecases::submit::live_budget_status(
+        (config, backend),
+        provider,
+        machine_profile,
+        &crate::usecases::submit::BudgetTarget {
+            snapshot: input.snapshot,
+            node: input.node,
+            worktree: &input.worktree,
+            tree: &input.candidate_tree,
+            policy: &input.path_policy,
+        },
+    );
+    let mut ctx_req = GateContextAssembler::build_request_from_snapshot(input)?;
+    ctx_req.budget = budget;
     let swarm_state = backend.load_swarm_runtime_state(run_id)?;
     let inputs = swarm_state
         .node_inputs

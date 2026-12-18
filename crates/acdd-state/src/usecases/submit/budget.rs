@@ -1,5 +1,6 @@
 //! Blueprint `max_net_loc` enforcement and container budget override checks.
 
+use crate::context::BudgetStatus;
 use crate::machine::{MachineGateDef, MachineProfileInput};
 use crate::store::traits::StateBackend;
 use crate::types::{
@@ -7,7 +8,7 @@ use crate::types::{
     ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
-use acdd_core::contracts::ids::TreeOid;
+use acdd_core::contracts::ids::{CommitOid, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::file_roles::{classify_path, is_test_line};
 use acdd_core::git::{read_git_blobs_at_paths_batch, run_git_raw};
@@ -176,6 +177,80 @@ fn blueprint_max_net_loc(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> 
         .as_i64()
 }
 
+/// One task gate's candidate tree whose scoped production net LOC is measured.
+pub(crate) struct BudgetTarget<'a> {
+    pub(crate) snapshot: &'a RunGraphSnapshot,
+    pub(crate) node: &'a GateNodeRecord,
+    pub(crate) worktree: &'a Path,
+    pub(crate) tree: &'a TreeOid,
+    pub(crate) policy: &'a WorkspacePathPolicy,
+}
+
+impl BudgetTarget<'_> {
+    /// The node's claim baseline, else the worktree `HEAD`; `None` for an unobserved (all-zero) tree.
+    fn baseline(&self) -> Option<CommitOid> {
+        (!self.tree.as_str().bytes().all(|b| b == b'0')).then_some(())?;
+        (self.node.baseline_commit.clone())
+            .or_else(|| crate::git_ops::commit::current_head_commit(self.worktree).ok())
+    }
+
+    /// Content-bound budget facts for the tree over `scope`; `None` when the host cannot supply them.
+    fn facts(
+        &self,
+        provider: &CompositeDomainProvider,
+        scope: &[String],
+    ) -> Option<BudgetTestFacts> {
+        provider.budget_test_facts(&BudgetFactsReq {
+            worktree: self.worktree.to_path_buf(),
+            baseline: self.baseline()?.to_string(),
+            candidate_tree: self.tree.clone(),
+            scope: scope.to_vec(),
+            path_policy: self.policy.clone(),
+            alt_object_dir: None,
+        })
+    }
+
+    /// The sole [`BudgetStatus`] derivation (blueprint `max_net_loc`, latest numeric approval, scoped net LOC) with
+    /// the approval author; `None` when neither a blueprint budget nor an approval applies or the tree is unobserved.
+    fn status(
+        &self,
+        (config, backend): (&StateEngineConfig, &dyn StateBackend),
+        scope: &[String],
+        facts: Option<&BudgetTestFacts>,
+    ) -> Result<Option<(BudgetStatus, Option<String>)>, AcddError> {
+        let (snapshot, node) = (self.snapshot, self.node);
+        let max_net_loc = blueprint_max_net_loc(snapshot, node);
+        let approval = latest_container_budget_approval(config, backend, snapshot, node)?;
+        let applies = max_net_loc.is_some() || approval.is_some();
+        let Some(baseline) = self.baseline().filter(|_| applies) else {
+            return Ok(None);
+        };
+        let wt = self.worktree;
+        let net_loc = compute_scoped_prod_net_loc(
+            wt,
+            baseline.as_str(),
+            self.tree,
+            scope,
+            self.policy,
+            facts,
+            None,
+        )?;
+        let (author, approved) = approval.unzip();
+        let remaining = approved
+            .or(max_net_loc)
+            .map(|budget| budget.saturating_sub(net_loc));
+        Ok(Some((
+            BudgetStatus {
+                max_net_loc,
+                approved,
+                net_loc,
+                remaining,
+            },
+            author,
+        )))
+    }
+}
+
 /// Content-bound budget facts for a preflighted submit, computed before `repo.lock` is taken; `None` when no
 /// budget applies to the node or the host cannot supply the facts.
 pub(super) fn collect_budget_test_facts(
@@ -183,22 +258,32 @@ pub(super) fn collect_budget_test_facts(
     pf: &SubmitPreflight,
 ) -> Option<BudgetTestFacts> {
     blueprint_max_net_loc(pf.snapshot, pf.node)?;
-    if pf.current_tree.as_str().bytes().all(|b| b == b'0') {
-        return None;
-    }
-    let baseline = pf
-        .node
-        .baseline_commit
-        .clone()
-        .or_else(|| crate::git_ops::commit::current_head_commit(&pf.target_worktree).ok())?;
-    provider.budget_test_facts(&BudgetFactsReq {
-        worktree: pf.target_worktree.clone(),
-        baseline: baseline.to_string(),
-        candidate_tree: pf.current_tree.clone(),
-        scope: pf.admitted_scope.clone(),
-        path_policy: pf.policy.clone(),
-        alt_object_dir: None,
-    })
+    let worktree = pf.target_worktree.as_path();
+    let (snapshot, node, tree, policy) = (pf.snapshot, pf.node, &pf.current_tree, &pf.policy);
+    let target = BudgetTarget {
+        snapshot,
+        node,
+        worktree,
+        tree,
+        policy,
+    };
+    target.facts(provider, &pf.admitted_scope)
+}
+
+/// Live budget of a budget-enforced task gate for claim and verify responses (best effort).
+pub(crate) fn live_budget_status(
+    (config, backend): (&StateEngineConfig, &dyn StateBackend),
+    provider: &CompositeDomainProvider,
+    profile: &MachineProfileInput,
+    target: &BudgetTarget<'_>,
+) -> Option<BudgetStatus> {
+    let (snapshot, node) = (target.snapshot, target.node);
+    let gate = crate::usecases::verify::find_machine_gate(snapshot, profile, node).ok()?;
+    is_budget_enforced_gate(profile, snapshot, node, gate).then_some(())?;
+    let scope = crate::machine::container_scope(snapshot, node);
+    let facts = target.facts(provider, &scope);
+    let status = target.status((config, backend), &scope, facts.as_ref());
+    status.ok().flatten().map(|(status, _)| status)
 }
 
 /// Fail a budget-enforced gate's submit whose production net LOC exceeds the blueprint budget without a covering approval.
@@ -209,23 +294,12 @@ pub(super) fn enforce_blueprint_max_net_loc(
 ) -> Result<(), AcddError> {
     let (config, backend, snapshot, node, machine_gate) =
         (pf.config, pf.backend, pf.snapshot, pf.node, pf.machine_gate);
-    let target_worktree = pf.target_worktree.as_path();
     if !is_budget_enforced_gate(profile, snapshot, node, machine_gate) {
         return Ok(());
     }
-    let (Some(task_ref), Some(max_net_loc)) =
-        (&node.task_ref, blueprint_max_net_loc(snapshot, node))
-    else {
+    let (Some(task_ref), Some(_)) = (&node.task_ref, blueprint_max_net_loc(snapshot, node)) else {
         return Ok(());
     };
-    let Some(baseline_commit) = node
-        .baseline_commit
-        .clone()
-        .or_else(|| crate::git_ops::commit::current_head_commit(target_worktree).ok())
-    else {
-        return Ok(());
-    };
-
     let current_tree = observations.current_tree.as_ref().ok_or_else(|| {
         AcddError::new(
             ErrorCode::BackendConflict,
@@ -238,18 +312,22 @@ pub(super) fn enforce_blueprint_max_net_loc(
             "submit observations are missing path_policy",
         )
     })?;
-    if current_tree.as_str().bytes().all(|b| b == b'0') {
-        return Ok(());
-    }
-    let net_loc = compute_scoped_prod_net_loc(
-        target_worktree,
-        baseline_commit.as_str(),
-        current_tree,
-        &pf.admitted_scope,
+    let worktree = pf.target_worktree.as_path();
+    let target = BudgetTarget {
+        snapshot,
+        node,
+        worktree,
+        tree: current_tree,
         policy,
-        observations.budget_test_facts.as_ref(),
-        None,
-    )?;
+    };
+    let facts = observations.budget_test_facts.as_ref();
+    let Some((status, author)) = target.status((config, backend), &pf.admitted_scope, facts)?
+    else {
+        return Ok(());
+    };
+    let (Some(max_net_loc), net_loc) = (status.max_net_loc, status.net_loc) else {
+        return Ok(());
+    };
     if net_loc <= max_net_loc {
         return Ok(());
     }
@@ -258,19 +336,19 @@ pub(super) fn enforce_blueprint_max_net_loc(
         "escalate (`submit --action escalate`) for a numeric `{{\"approved_max_net_loc\": N}}` decision (N >= {net_loc}) from architect/coordinator/operator in `acdd_blackboard` (topic: decisions); free-text `BUDGET_OVERRIDE` lines never lift the budget"
     );
     let fail = |message: String| Err(AcddError::new(ErrorCode::GateVerificationFailed, message));
-    match latest_container_budget_approval(config, backend, snapshot, node)? {
-        None => fail(format!(
-            "task '{task_ref}' production net LOC delta (+{net_loc}) exceeds blueprint budget max_net_loc={max_net_loc}; reuse existing canonical owners or simplify the implementation, or {required}"
-        )),
-        Some((author, _)) if is_self_author(snapshot, node, machine_gate.agent.as_deref(), &author) => {
+    match (author, status.approved) {
+        (Some(author), _) if is_self_author(snapshot, node, machine_gate.agent.as_deref(), &author) => {
             fail(format!(
                 "budget approval for task '{task_ref}' (+{net_loc} net LOC) cannot be self-approved by implementer '{author}'; {required}"
             ))
         }
-        Some((author, approved)) if approved < net_loc => fail(format!(
+        (Some(author), Some(approved)) if approved < net_loc => fail(format!(
             "latest budget approval for task '{task_ref}' (approved_max_net_loc={approved} by '{author}') does not cover the production net LOC delta (+{net_loc}); the latest approval governs, so {required}"
         )),
-        Some(_) => Ok(()),
+        (Some(_), Some(_)) => Ok(()),
+        _ => fail(format!(
+            "task '{task_ref}' production net LOC delta (+{net_loc}) exceeds blueprint budget max_net_loc={max_net_loc}; reuse existing canonical owners or simplify the implementation, or {required}"
+        )),
     }
 }
 

@@ -3,10 +3,13 @@
 pub(crate) mod common;
 pub(crate) mod universal;
 
-use super::types::{ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintViolation};
+use super::types::{
+    ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintScope, LintViolation,
+};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
+use acdd_core::contracts::facts::FileRole;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};
@@ -18,63 +21,62 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 const PREVIEW_CAP: usize = 8;
 const DIR_PREVIEW_CAP: usize = 12;
 
+#[derive(Default)]
 struct GeneratedStubExclusions {
     generated_files: HashSet<String>,
-    real_def_files: HashSet<String>,
+    /// Files with a real (non-stub) definition, with their indexed language and role.
+    real_def_files: HashMap<String, (Option<String>, FileRole)>,
     stub_node_hashes: HashSet<i64>,
 }
 
-fn load_generated_and_stub_exclusions(conn: &Connection) -> GeneratedStubExclusions {
-    let mut generated_files = HashSet::new();
-    let mut real_def_files = HashSet::new();
-    let mut stub_node_hashes = HashSet::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT path FROM files WHERE generated != 0") {
-        if let Ok(mut rows) = stmt.query([]) {
-            while let Ok(Some(row)) = rows.next() {
-                if let Ok(path) = row.get::<_, String>(0) {
-                    generated_files.insert(path);
-                }
-            }
-        }
-    }
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT n.node_hash, p.path, n.kind, n.generated, n.details FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id",
-    ) else {
-        return GeneratedStubExclusions { generated_files, real_def_files, stub_node_hashes };
+/// Generated files, files with a real (non-stub) definition, and stub nodes under `dir` (`""` = the workspace), from
+/// one scan of the indexed nodes: a generated file without nodes has no real definition either.
+fn load_generated_and_stub_exclusions(conn: &Connection, dir: &str) -> GeneratedStubExclusions {
+    let (lower, upper) = match dir {
+        "" => (String::new(), char::MAX.to_string()),
+        dir => crate::db::reader::path_bounds(dir),
     };
-    let Ok(mut rows) = stmt.query([]) else {
-        return GeneratedStubExclusions {
-            generated_files,
-            real_def_files,
-            stub_node_hashes,
-        };
+    let mut exclusions = GeneratedStubExclusions::default();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT n.node_hash, p.path, n.kind, n.generated, n.details, f.generated, f.language, f.file_role FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id JOIN files f ON f.path = p.path WHERE p.path >= ?1 AND p.path < ?2",
+    ) else {
+        return exclusions;
+    };
+    let Ok(mut rows) = stmt.query([&lower, &upper]) else {
+        return exclusions;
     };
     while let Ok(Some(row)) = rows.next() {
-        let (Ok(hash), Ok(path), Ok(kind), Ok(gen), Ok(details_raw)) = (
+        let (Ok(hash), Ok(path), Ok(kind), Ok(gen), Ok(details_raw), Ok(file_gen)) = (
             row.get::<_, i64>(0),
             row.get::<_, String>(1),
             row.get::<_, String>(2),
             row.get::<_, i64>(3),
             row.get::<_, String>(4),
+            row.get::<_, i64>(5),
         ) else {
             continue;
         };
+        if file_gen != 0 {
+            exclusions.generated_files.insert(path.clone());
+        }
         let is_stub = details_raw.contains("\"is_stub\"")
             && serde_json::from_str::<Value>(&details_raw)
                 .ok()
                 .and_then(|v| v.get("is_stub")?.as_bool())
                 .unwrap_or(false);
         if is_stub {
-            stub_node_hashes.insert(hash);
+            exclusions.stub_node_hashes.insert(hash);
         } else if gen == 0 && !matches!(kind.as_str(), "module" | "file" | "import") {
-            real_def_files.insert(path);
+            exclusions.real_def_files.entry(path).or_insert_with(|| {
+                let role = row
+                    .get::<_, String>(7)
+                    .ok()
+                    .and_then(|r| FileRole::parse(&r));
+                (row.get(6).ok().flatten(), role.unwrap_or_default())
+            });
         }
     }
-    GeneratedStubExclusions {
-        generated_files,
-        real_def_files,
-        stub_node_hashes,
-    }
+    exclusions
 }
 
 /// Loads the graph facts once per run, then runs `collect` over them.
@@ -98,7 +100,7 @@ pub(super) fn wide_directory(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
-    let exclusions = load_generated_and_stub_exclusions(conn);
+    let exclusions = load_generated_and_stub_exclusions(conn, "");
     collect_wide_directory(index, &exclusions, cfg, violations);
 }
 
@@ -109,7 +111,7 @@ pub(super) fn shallow_module(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let exclusions = load_generated_and_stub_exclusions(conn);
+    let exclusions = load_generated_and_stub_exclusions(conn, "");
     let unresolved = load_unresolved_references(conn)?;
     with_graph(conn, index, |index, nodes, edges| {
         let graph = ModuleGraph::new(index, nodes, edges, &unresolved);
@@ -556,7 +558,7 @@ fn collect_shallow_modules(
                 && !is_node_excluded(index, n)
                 && !index.file_role(&n.path).is_generated()
                 && !exclusions.generated_files.contains(&n.path)
-                && exclusions.real_def_files.contains(&n.path)
+                && exclusions.real_def_files.contains_key(&n.path)
                 && index.scope.in_scope(&n.path)
                 && index.file_language(&n.path).is_some_and(is_source_language)
         })
@@ -646,24 +648,25 @@ fn measure_shallow_group(
     );
 }
 
-fn collect_wide_directory(
-    index: &LintIndexData,
+/// Direct `wide_directory` entries (`name` files, `name/` directories) per directory: source-language files with a
+/// real definition, outside test and generated roles and non-linted linked workspaces.
+fn directory_entries<'a>(
+    files: impl IntoIterator<Item = (&'a str, Option<&'a str>, FileRole)>,
     exclusions: &GeneratedStubExclusions,
-    cfg: &ArchitectureConfig,
-    violations: &mut Vec<LintViolation>,
-) {
+    is_excluded_linked: impl Fn(&str) -> bool,
+) -> BTreeMap<String, BTreeSet<String>> {
     let mut dir_entries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (path, file) in &index.files {
-        if file.role.is_test()
-            || index.scope.is_excluded_linked_workspace(path)
-            || file.role.is_generated()
+    for (path, language, role) in files {
+        if role.is_test()
+            || is_excluded_linked(path)
+            || role.is_generated()
             || exclusions.generated_files.contains(path)
-            || !exclusions.real_def_files.contains(path)
-            || !file.language.as_deref().is_some_and(is_source_language)
+            || !exclusions.real_def_files.contains_key(path)
+            || !language.is_some_and(is_source_language)
         {
             continue;
         }
-        let mut cur = path.as_str();
+        let mut cur = path;
         let mut first = true;
         while let Some((parent, name)) = cur.rsplit_once('/') {
             let entry = if first {
@@ -688,6 +691,20 @@ fn collect_wide_directory(
             .or_default()
             .insert(root_entry);
     }
+    dir_entries
+}
+
+fn collect_wide_directory(
+    index: &LintIndexData,
+    exclusions: &GeneratedStubExclusions,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) {
+    let files =
+        (index.files.iter()).map(|(path, f)| (path.as_str(), f.language.as_deref(), f.role));
+    let dir_entries = directory_entries(files, exclusions, |path| {
+        index.scope.is_excluded_linked_workspace(path)
+    });
 
     for (dir, entries) in dir_entries {
         if entries.len()
@@ -723,6 +740,43 @@ fn collect_wide_directory(
             "Group related files into cohesive subdirectories.",
         );
     }
+}
+
+/// `wide_directory` source-entry counts of `dirs` (`""` = the workspace root), from one scan of the indexed nodes
+/// under their deepest common directory.
+pub(crate) fn directory_entry_counts(
+    conn: &Connection,
+    dirs: &[&str],
+) -> Result<BTreeMap<String, usize>> {
+    let Some((&first, rest)) = dirs.split_first() else {
+        return Ok(BTreeMap::new());
+    };
+    let common = rest.iter().fold(first, |mut acc, dir| {
+        while !(acc.is_empty()
+            || *dir == acc
+            || dir.strip_prefix(acc).is_some_and(|r| r.starts_with('/')))
+        {
+            acc = acc.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+        acc
+    });
+    let exclusions = load_generated_and_stub_exclusions(conn, common);
+    // Only files with a real definition can be entries; linked-workspace metadata is read only for `[name]/` paths.
+    let facts = &exclusions.real_def_files;
+    let linked = (facts.keys().any(|path| path.starts_with('[')))
+        .then(|| LintScope::from_request(conn, None, None))
+        .transpose()?;
+    let files =
+        (facts.iter()).map(|(path, (language, role))| (path.as_str(), language.as_deref(), *role));
+    let entries = directory_entries(files, &exclusions, |path| {
+        linked
+            .as_ref()
+            .is_some_and(|scope| scope.is_excluded_linked_workspace(path))
+    });
+    Ok(dirs
+        .iter()
+        .map(|&dir| (dir.to_owned(), entries.get(dir).map_or(0, BTreeSet::len)))
+        .collect())
 }
 
 /// A mutation stays inside the owner's encapsulation boundary when the caller is an owner method

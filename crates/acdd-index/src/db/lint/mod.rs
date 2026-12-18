@@ -19,7 +19,7 @@ mod syntax;
 mod types;
 
 use super::paging;
-use super::writer::lint_reports::load_or_store;
+use super::writer::lint_reports::{load_or_store, sidecar};
 use acdd_core::format::hash::sha256_serde_json_hex;
 use acdd_core::response::QueryOptions;
 use acdd_lint::{
@@ -39,11 +39,13 @@ pub use catalog::rules::{
 pub(crate) use catalog::rules::{
     load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
 };
+pub(crate) use design_depth::directory_entry_counts;
 pub use docs_catalog::collect_doc_catalog_errors;
 pub(crate) use docs_lint::document_diagnostics_paged;
 pub use edit_pulse::EditPulseRequest;
 pub use eval::{eval_rules, RuleEvalRequest};
 use hygiene::baseline_source::BaselineSource;
+pub(crate) use syntax::prod_max_end_by_path;
 pub use syntax::syntax_paged;
 pub use types::LintDiffContext;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
@@ -255,25 +257,7 @@ impl LintReportCache {
         let db = (reuse != ReportReuse::Memory)
             .then(|| conn.path().filter(|p| !p.is_empty()).map(Path::new))
             .flatten();
-        let generation = paging::generation(conn, request.page)?;
-        // Ratchet rules read blobs of the baseline ref (`HEAD` when unset), so its commit OID is key content.
-        let baseline = request.workspace_root.map(|root| {
-            let rev = diff.and_then(|d| d.baseline_ref).unwrap_or("HEAD");
-            acdd_core::git::resolve_git_commit(root, rev).map_err(|e| e.to_string())
-        });
-        let key = sha256_serde_json_hex(&json!({
-            "generation": generation,
-            "baseline": baseline,
-            "target": request.target,
-            "paths": request.paths,
-            "categories": request.categories.map(|c| c.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
-            "rule_ids": request.rule_ids,
-            "minimum_severity": request.minimum_severity.map(|s| s.as_str()),
-            "architecture": request.architecture,
-            "workspace_root": request.workspace_root,
-            "diff": diff.map(|d| json!([d.diff_paths, d.baseline_ref, d.deferred_public_seams, d.custom_allow_path, d.no_baseline])),
-            "engine": db.map(|_| engine_build()),
-        }))?;
+        let key = report_key(conn, request, diff, db.is_some())?;
         let refresh = reuse == ReportReuse::Refresh;
         let hit = self.0.lock().ok().and_then(|slot| {
             slot.as_ref()
@@ -293,6 +277,80 @@ impl LintReportCache {
         }
         Ok(report)
     }
+
+    /// Per-path error/warning counts of the already persisted default full-workspace report (`acdd lint` with no
+    /// filters, docs gated by `docs_enabled` like the CLI default) for `paths`; never evaluates or persists lint, so a
+    /// missing or other-key report yields `None`.
+    pub(crate) fn peek_default_counts(
+        &self,
+        conn: &Connection,
+        root: &Path,
+        (architecture, docs_enabled): (&ArchitectureConfig, bool),
+        paths: &[String],
+    ) -> Option<std::collections::BTreeMap<String, crate::db::reader::LintCounts>> {
+        let policy = acdd_core::response::ResponsePolicy::default();
+        let page = QueryOptions::resolve(&policy, Some(1), 0, None, None).ok()?;
+        let (categories, _) = LintCategory::gate_docs(None, docs_enabled);
+        let request = LintRequest {
+            target: None,
+            paths: None,
+            categories: categories.as_deref(),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(architecture),
+            workspace_root: Some(root),
+            page: &page,
+        };
+        let db = conn.path().filter(|p| !p.is_empty()).map(Path::new)?;
+        let key = report_key(conn, &request, Some(&LintDiffContext::default()), true).ok()?;
+        let memory = self.0.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .filter(|(cached, _)| *cached == key)
+                .map(|(_, report)| Arc::clone(report))
+        });
+        let report = memory.or_else(|| sidecar(db, &key, true).1.map(Arc::new))?;
+        let mut counts: std::collections::BTreeMap<String, crate::db::reader::LintCounts> = paths
+            .iter()
+            .map(|p| (p.clone(), Default::default()))
+            .collect();
+        for v in &report.violations {
+            if let Some(c) = counts.get_mut(&v.path) {
+                match v.severity {
+                    LintSeverity::Error => c.errors += 1,
+                    _ => c.warnings += 1,
+                }
+            }
+        }
+        Some(counts)
+    }
+}
+
+/// The single cache key of a lint report request; `persisted` keys also bind the engine build.
+fn report_key(
+    conn: &Connection,
+    request: &LintRequest<'_>,
+    diff: Option<&LintDiffContext<'_>>,
+    persisted: bool,
+) -> Result<String> {
+    let generation = paging::generation(conn, request.page)?;
+    // Ratchet rules read blobs of the baseline ref (`HEAD` when unset), so its commit OID is key content.
+    let baseline = request.workspace_root.map(|root| {
+        let rev = diff.and_then(|d| d.baseline_ref).unwrap_or("HEAD");
+        acdd_core::git::resolve_git_commit(root, rev).map_err(|e| e.to_string())
+    });
+    sha256_serde_json_hex(&json!({
+        "generation": generation,
+        "baseline": baseline,
+        "target": request.target,
+        "paths": request.paths,
+        "categories": request.categories.map(|c| c.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+        "rule_ids": request.rule_ids,
+        "minimum_severity": request.minimum_severity.map(|s| s.as_str()),
+        "architecture": request.architecture,
+        "workspace_root": request.workspace_root,
+        "diff": diff.map(|d| json!([d.diff_paths, d.baseline_ref, d.deferred_public_seams, d.custom_allow_path, d.no_baseline])),
+        "engine": persisted.then(engine_build),
+    }))
 }
 
 /// The package version and running executable's size and modification time.

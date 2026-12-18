@@ -20,7 +20,8 @@ pub use enclosing::{
     batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range, EnclosingSymbol,
 };
 pub use governance::{
-    governing_invariants, governing_invariants_for_scope, preload_governance, PreloadedGovernance,
+    governing_invariants, governing_invariants_for_scope, preload_governance, CanonicalOwnerCard,
+    Headroom, LintCounts, PreloadedGovernance,
 };
 pub use inspect::inspect_paged_with_path;
 pub use open::{

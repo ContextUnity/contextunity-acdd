@@ -400,9 +400,20 @@ impl LintDomainProvider {
             .and_then(Value::as_u64)
             .unwrap_or(0);
 
+        let pulse = super::edit_pulse::live_edit_request(
+            (&req.worktree, &req.path_policy, req.baseline_ref.as_deref()),
+            &req.changed_paths,
+            &lint,
+            &worktree_adapter,
+        );
+        let ratchets = ratchet_diagnostics(session.reader(), req, &pulse);
         if errors == 0 {
-            let mut xray_diagnostics =
-                collect_lint_pass_xray_diagnostics(session.reader(), req, &report);
+            let mut xray_diagnostics = ratchets;
+            xray_diagnostics.extend(collect_lint_pass_xray_diagnostics(
+                session.reader(),
+                req,
+                &report,
+            ));
             if gated.docs_skipped {
                 xray_diagnostics.push(
                     "[lint.skipped] category 'docs' skipped: subsystem 'docs' is disabled"
@@ -420,7 +431,7 @@ impl LintDomainProvider {
             });
         }
 
-        let diagnostics: Vec<String> = report
+        let mut diagnostics: Vec<String> = report
             .get("items")
             .and_then(Value::as_array)
             .map(|items| {
@@ -441,13 +452,13 @@ impl LintDomainProvider {
                     .collect()
             })
             .unwrap_or_default();
-
         let detail = diagnostics
             .iter()
             .take(3)
             .cloned()
             .collect::<Vec<_>>()
             .join("; ");
+        diagnostics.extend(ratchets);
         let summary = if detail.is_empty() {
             format!("lint.lint failed with {errors} error(s) and {warnings} warning(s)")
         } else {
@@ -458,6 +469,29 @@ impl LintDomainProvider {
             diagnostics,
         })
     }
+}
+
+/// Edit-pulse ratchet advisories of the changed paths, delivered whether lint passes or fails.
+fn ratchet_diagnostics(
+    reader: &CodeMapReader,
+    req: &DomainCheckReq,
+    pulse: &db_lint::EditPulseRequest<'_>,
+) -> Vec<String> {
+    let findings = (!req.changed_paths.is_empty())
+        .then(|| acdd_index::db::evaluate_edit_pulse(Some(reader), pulse).ok())
+        .flatten()
+        .map(|report| report.findings)
+        .unwrap_or_default();
+    let is_ratchet = |kind: &str| db_lint::edit_pulse::RatchetKind::parse(kind).is_some();
+    (findings.iter().filter(|f| is_ratchet(&f.kind)))
+        .take(6)
+        .map(|f| {
+            format!(
+                "[edit_pulse.{}] {}:{} — {}",
+                f.kind, f.path, f.line, f.message
+            )
+        })
+        .collect()
 }
 
 fn collect_lint_pass_xray_diagnostics(

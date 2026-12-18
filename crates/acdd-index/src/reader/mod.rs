@@ -4,7 +4,7 @@ pub mod env;
 mod hints;
 mod inline_budget;
 mod search;
-mod shields;
+pub mod shields;
 
 use env::{ActiveNodeContext, LineTooLong, ReadEnv};
 use hints::render_read_hints;
@@ -240,7 +240,7 @@ pub fn acdd_read_tool_with_digest(
     let preloaded = (cm || dh)
         .then(|| {
             conn.map(|c| {
-                shields::PreloadedReadData::load(
+                let data = shields::PreloadedReadData::load(
                     c,
                     cm.then_some(lint),
                     &targets.gov_paths,
@@ -248,7 +248,17 @@ pub fn acdd_read_tool_with_digest(
                     protected,
                     mode,
                     dh,
-                )
+                );
+                // Outline shields show the persisted default lint report's counts; a read never evaluates lint.
+                #[cfg(feature = "lint")]
+                let mut data = data;
+                #[cfg(feature = "lint")]
+                if let (Some(gov), ReadMode::Outline) = (data.gov.as_mut(), mode) {
+                    let docs = resolved.contains(SubsystemId::Docs);
+                    let counts = c.peek_lint_counts(root, (lint, docs), &targets.gov_paths);
+                    gov.attach_lint_counts(counts.unwrap_or_default());
+                }
+                data
             })
         })
         .flatten();
@@ -699,9 +709,15 @@ fn acdd_read_single(
         let revision = shields::resolve_delta_revision(request.baseline.as_deref(), ctx_revs);
         shields::attach_delta_edit_pulse(root, adapter, lint, conn, &path, &revision, &mut value);
     }
-    if let Some(shield) =
-        shields::build_pre_edit_shield(mode, &path, &value, preloaded_gov, footer_hint.as_deref())
-    {
+    let hint = footer_hint.as_deref();
+    let shield = match (mode, conn.zip(preloaded_gov)) {
+        (ReadMode::Outline, Some((db, gov))) => {
+            let snapshot = (gov, value["graph_pulse"]["callers"].as_u64().unwrap_or(0));
+            shields::outline_pre_edit_shield(db, lint, &path, &[], Some(snapshot))
+        }
+        _ => shields::build_pre_edit_shield(mode, &path, &value, preloaded_gov, hint),
+    };
+    if let Some(shield) = shield {
         value["pre_edit_shield"] = json!(shield);
     }
     if let Some(ref footer) = footer_hint {

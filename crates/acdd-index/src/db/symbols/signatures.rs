@@ -1,32 +1,13 @@
 //! Public callable signature surface and the one baseline-vs-live public-signature diff.
 
-use crate::db::test_scope::compute_test_scope;
-use crate::models::{
-    details::{NodeDetailFlags, NodeDetailKey},
-    tags::NodeKind,
-    Facts, Node,
-};
+use crate::db::test_scope::{compute_test_scope, public_callable_nodes};
+use crate::models::{details::NodeDetailKey, Node};
 use crate::typed_facts::TypedFacts;
-use acdd_core::file_roles::is_test_line;
 use std::collections::BTreeMap;
 
 /// Whitespace-normalized signature text compared by the public-signature diff.
 pub fn normalize_sig(sig: &str) -> String {
     sig.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Canonical public non-test callables of a file: the surface the public-signature diff compares.
-pub fn public_callable_nodes<'a, 'b>(
-    facts: &'a Facts,
-    file_is_test: bool,
-    test_spans: &'b [(usize, usize)],
-) -> impl Iterator<Item = &'a Node> + use<'a, 'b> {
-    facts.nodes.iter().filter(move |node| {
-        matches!(node.kind, NodeKind::Function | NodeKind::Method)
-            && !node.is_test
-            && !is_test_line(test_spans, file_is_test, node.line)
-            && NodeDetailFlags::from_value(&node.details).is_public
-    })
 }
 
 /// Public callables keyed by `(kind, qualname)`; overloads keep one entry each.

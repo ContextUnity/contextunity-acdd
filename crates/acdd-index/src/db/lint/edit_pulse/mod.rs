@@ -1,12 +1,16 @@
 //! Read-only post-edit advisory evaluator (`evaluate_edit_pulse`).
 
 mod docs;
+mod ratchets;
 mod rules;
 mod signatures;
 pub mod types;
 
+pub use crate::models::tags::RatchetKind;
 pub use types::EditPulseRequest;
 
+use super::hygiene::baseline_source::BaselineSource;
+use super::syntax::changed_baseline_callables;
 use crate::db::test_scope::compute_test_scope;
 use crate::db::traversal::duplicates::{
     callable_baseline_set, collect_symbol_duplicates_with_live, DuplicateScanRequest,
@@ -167,7 +171,7 @@ type ExtractedLiveFiles = (Vec<LiveCodeFile>, Vec<Option<TypedFacts>>, Vec<LiveD
 
 fn extract_live_files(
     admitted_files: Vec<(String, String)>,
-    baselines: &HashMap<String, String>,
+    baselines: &HashMap<String, Option<String>>,
     roles: &FileRoleClassifier,
     known_zones: &std::collections::BTreeSet<String>,
     parse_priority: Option<u8>,
@@ -178,7 +182,10 @@ fn extract_live_files(
     let mut live_docs: Vec<LiveDocFile> = Vec::new();
 
     for (rel, source) in admitted_files {
-        if baselines.get(&rel).is_some_and(|base| base == &source) {
+        if baselines
+            .get(&rel)
+            .is_some_and(|base| base.as_ref() == Some(&source))
+        {
             continue;
         }
         if rel.ends_with(".md") || rel.ends_with(".mdx") {
@@ -220,9 +227,12 @@ fn extract_live_files(
             };
         let (file_is_test, test_spans) = compute_test_scope(&typed);
         let file_is_test = file_is_test || roles.classify(&rel).is_test();
-        let base_typed = baselines.get(&rel).and_then(|base_src| {
-            crate::ast::extract_typed_with_role(&rel, lang, base_src, roles.classify(&rel)).ok()
-        });
+        let base_typed = baselines
+            .get(&rel)
+            .and_then(Option::as_ref)
+            .and_then(|base_src| {
+                crate::ast::extract_typed_with_role(&rel, lang, base_src, roles.classify(&rel)).ok()
+            });
         let unchanged_callables = base_typed.as_ref().map(callable_baseline_set);
         base_typed_by_idx.push(base_typed);
         live_code.push(LiveCodeFile {
@@ -257,22 +267,32 @@ pub(crate) fn evaluate(
         return Ok(report);
     }
 
-    let baselines: HashMap<String, String> = match request.git_baseline {
-        Some(rev) => {
-            let pairs: Vec<(&str, &str)> = admitted_files
-                .iter()
-                .map(|(p, _)| (rev, p.as_str()))
-                .collect();
-            acdd_core::git::read_git_blobs_at_paths_batch(&canonical_root, &pairs, &[])
-                .ok()
-                .into_iter()
-                .flatten()
-                .zip(admitted_files.iter().map(|(p, _)| p.as_str()))
-                .filter_map(|(res, path)| res.ok().flatten().map(|s| (path.to_string(), s)))
-                .collect()
-        }
-        None => HashMap::new(),
-    };
+    // Per readable path: `Some(source)` at the baseline (a Git-renamed file's from its origin path), `None` absent there;
+    // `None` without a requested or available baseline revision, so ratchets never treat existing files as new.
+    // Callables of deleted baseline files: the origins of A/D split moves (staged or not) that Git pairs as no rename.
+    let mut deleted_origins = Vec::new();
+    let baselines: Option<HashMap<String, Option<String>>> = request.git_baseline.and_then(|rev| {
+        let source = BaselineSource::Git(&canonical_root, Some(rev));
+        let changed = source.changed_origins();
+        let renamed_from: HashMap<&str, &str> = (changed.iter())
+            .filter_map(|(origin, renamed_to)| Some((renamed_to.as_deref()?, origin.as_str())))
+            .collect();
+        let deleted = (changed.iter())
+            .filter(|(origin, to)| to.is_none() && !canonical_root.join(origin).exists())
+            .cloned();
+        deleted_origins = changed_baseline_callables(&source, deleted, |p| roles.classify(p)).1;
+        let origins: Vec<(&String, &str)> = (admitted_files.iter())
+            .map(|(p, _)| (p, renamed_from.get(p.as_str()).copied().unwrap_or(p)))
+            .collect();
+        let paths: Vec<&str> = origins.iter().map(|(_, origin)| *origin).collect();
+        let mut sources = HashMap::new();
+        let read = |path: &str, source: Option<&str>| {
+            sources.insert(path.to_owned(), source.map(str::to_owned));
+        };
+        let available = source.read(&paths, read);
+        let at_live = |(p, o): &(&String, &str)| Some(((*p).clone(), sources.get(*o)?.clone()));
+        available.then(|| origins.iter().filter_map(at_live).collect())
+    });
 
     let (arch_cfg, loaded_rules) = rules::resolve_live_rules(conn, request.architecture)?;
     let known_zones = arch_cfg.zone_names();
@@ -282,7 +302,7 @@ pub(crate) fn evaluate(
         .then(|| severity_priority(parse.severity(), PRIORITY_WARN_RULE));
     let (live_code, base_typed_by_idx, live_docs) = extract_live_files(
         admitted_files,
-        &baselines,
+        baselines.as_ref().unwrap_or(&HashMap::new()),
         &roles,
         &known_zones,
         parse_priority,
@@ -290,6 +310,9 @@ pub(crate) fn evaluate(
     )?;
 
     if !live_code.is_empty() {
+        let live = (&live_code[..], &base_typed_by_idx[..]);
+        let (baselines, findings) = (baselines.as_ref(), &mut report.findings);
+        ratchets::push_ratchet_findings(&arch_cfg, live, baselines, deleted_origins, findings);
         rules::evaluate_live_rules(
             &rules::LiveRuleContext {
                 root: &canonical_root,

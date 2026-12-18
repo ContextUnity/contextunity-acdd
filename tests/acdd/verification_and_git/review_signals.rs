@@ -455,6 +455,9 @@ fn review_signals_multi_round_deltas_and_provider_edge_cases() {
     s.pass(&rid, "t3.build", "b3", None);
     let r3 = s.claim(&rid, "t3.review", "rev3");
     assert!(r3.context_lenses.contains_key(LENS));
+    assert!(r3.context_lenses[LENS]
+        .get("foreign_scope_writes_hint")
+        .is_none());
     s.pass(&rid, "t3.review", "rev3", review_ok);
     s.claim(&rid, "t3.deliver", "rev3");
     s.pass(&rid, "t3.deliver", "rev3", None);
@@ -560,6 +563,9 @@ fn review_signals_multi_round_deltas_and_provider_edge_cases() {
             { "path": "src/shared.rs", "task_ref": "t2" }
         ])
     );
+    assert!(sig1["foreign_scope_writes_hint"]
+        .as_str()
+        .is_some_and(|h| h.contains("escalate") && h.contains("extend-scope")));
 
     let md1 = render_claim_prompt_markdown(&rev1, None);
     assert!(md1.contains(LENS), "{md1}");

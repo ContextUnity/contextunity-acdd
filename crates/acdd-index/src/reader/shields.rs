@@ -1,7 +1,9 @@
-//! Mode-aware `acdd_read` pre-edit shields (`<= 512 B` UTF-8-safe), search annotations, and `Delta` pulse.
+//! Mode-aware `acdd_read` pre-edit shields (`<= 512 B` UTF-8-safe), search annotations, `Delta` pulse, and the
+//! single-path outline shield seam for pre-tool hooks.
 
 pub(super) use crate::db::facade::read_facade::PreloadedReadData;
-use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
+use crate::db::reader::governance::FileGovernanceSummary;
+use crate::db::reader::{find_enclosing_range, preload_governance, Headroom, PreloadedGovernance};
 use crate::db::CodeMapReader;
 use crate::lint_config::LintConfig;
 use crate::scanner::Adapter;
@@ -476,20 +478,8 @@ pub(super) fn build_pre_edit_shield(
         (!items.is_empty()).then(|| format!("{label}={}", items.join(",")))
     };
     let callers_part = (callers > 0).then(|| format!("callers={callers}"));
-    let parts: Vec<String> = match mode {
-        ReadMode::Outline => {
-            let inv_ids: Vec<&str> = gov
-                .map(|g| g.invariants.iter().map(|i| i.id.as_str()).take(3).collect())
-                .unwrap_or_default();
-            vec![
-                flag(is_protected, "protected"),
-                flag(role.is_archive(), "archive"),
-                list("zones", &zones),
-                list("rules", &arch_rules),
-                list("inv", &inv_ids),
-                callers_part,
-            ]
-        }
+    let head: Vec<Option<String>> = match mode {
+        ReadMode::Outline => return outline_shield(path, gov, callers),
         ReadMode::Snippet => {
             let impls_part = (impls > 0).then(|| {
                 let sibs: Vec<&str> = pulse_str_list(pulse, "trait_siblings")
@@ -522,9 +512,8 @@ pub(super) fn build_pre_edit_shield(
             vec![
                 callers_part,
                 impls_part,
-                list("tests", &tests),
                 (!inv_items.is_empty()).then(|| format!("inv={}", inv_items.join("; "))),
-                list("rules", &arch_rules),
+                list("tests", &tests),
             ]
         }
         ReadMode::Lines => vec![
@@ -532,17 +521,114 @@ pub(super) fn build_pre_edit_shield(
             flag(role.is_archive(), "archive"),
             flag(role.is_doc(), "docs"),
             footer_hint.map(str::to_owned),
-            list("rules", &arch_rules),
         ],
-        ReadMode::Search => vec![list("zones", &zones), list("rules", &arch_rules)],
-        ReadMode::Delta => vec![value
-            .pointer("/edit_pulse/findings")
-            .and_then(Value::as_u64)
-            .map(|n| format!("edit_pulse={n} findings"))],
-        ReadMode::Auto | ReadMode::Raw => Vec::new(),
+        ReadMode::Search => vec![list("zones", &zones)],
+        ReadMode::Delta => {
+            return value
+                .pointer("/edit_pulse/findings")
+                .and_then(Value::as_u64)
+                .map(|n| format!("edit_pulse={n} findings"));
+        }
+        ReadMode::Auto | ReadMode::Raw => return None,
+    };
+    let head = head.into_iter().flatten().map(ShieldPart::Text);
+    fit_shield(head.collect(), arch_rules)
+}
+
+/// Outline pre-edit shield of one indexed `path`, also the pre-tool hook seam. It reuses the read's `preloaded`
+/// governance snapshot and file caller count; without them it loads a single-path snapshot itself, which carries
+/// no lint counts, so that path resolves no Git and evaluates no lint.
+pub fn outline_pre_edit_shield(
+    db: &CodeMapReader,
+    lint: &LintConfig,
+    path: &str,
+    protected: &[String],
+    preloaded: Option<(&PreloadedGovernance, u64)>,
+) -> Option<String> {
+    let own;
+    let (gov, callers) = match preloaded {
+        Some(snapshot) => snapshot,
+        None => {
+            let paths = [path.to_owned()];
+            own = preload_governance(db.conn(), Some(lint), &paths, protected, true);
+            let callers = db.edge_stats_for_path_or_id("", path).map_or(0, |s| s.1);
+            (own.as_ref().ok()?, callers)
+        }
+    };
+    outline_shield(path, gov.cached_summary(path), callers)
+}
+
+/// Outline shield from a file's governance summary and `callers`: flags, `callers=`, `inv=`, headroom, persisted
+/// `lint=` counts (when the summary carries them), and zones, then the source-scoped `rules=` tail.
+fn outline_shield(path: &str, gov: Option<&FileGovernanceSummary>, callers: u64) -> Option<String> {
+    let role = acdd_core::file_roles::classify_path(path);
+    let text = |on: bool, s: String| on.then_some(ShieldPart::Text(s));
+    let headroom = |label: &str, h: Option<Headroom>| {
+        h.map(|h| ShieldPart::Text(format!("{label}={}/{}", h.used, h.limit)))
+    };
+    let head = [
+        text(gov.is_some_and(|g| g.protected), "protected".to_owned()),
+        text(role.is_archive(), "archive".to_owned()),
+        text(callers > 0, format!("callers={callers}")),
+        gov.map(|g| ShieldPart::List("inv", g.invariants.iter().map(|i| &*i.id).collect())),
+        headroom("lines", gov.and_then(|g| g.prod_lines)),
+        headroom("dir_entries", gov.and_then(|g| g.dir_entries)),
+        (gov.and_then(|g| g.lint))
+            .map(|c| ShieldPart::Text(format!("lint={}E/{}W", c.errors, c.warnings))),
+        gov.map(|g| ShieldPart::List("zones", g.zones.iter().map(String::as_str).collect())),
+    ];
+    let rules = gov.map_or_else(Vec::new, |g| {
+        (g.arch_rules.iter()).map(String::as_str).collect()
+    });
+    fit_shield(head.into_iter().flatten().collect(), rules)
+}
+
+/// A shield head part: a fixed signal, or a `label=` id list budgeted per id.
+enum ShieldPart<'a> {
+    Text(String),
+    List(&'static str, Vec<&'a str>),
+}
+
+/// `label=` with as many leading `items` as fit in `room` bytes and the dropped tail marked `+N`, so a non-empty
+/// list keeps at least its `label=+N` hint whenever that fits. One pass measures each prefix (`sum`: item bytes plus
+/// one separator each); only the longest fitting prefix renders.
+fn fit_list(label: &str, items: &[&str], room: usize) -> Option<String> {
+    let sums = items.iter().scan(0, |sum, item| {
+        *sum += item.len() + 1;
+        Some(*sum)
+    });
+    let width = |&(listed, sum): &(usize, usize)| match items.len() - listed {
+        0 => label.len() + sum,
+        dropped => label.len() + sum + 3 + dropped.ilog10() as usize,
+    };
+    let fitting = std::iter::once(0).chain(sums).enumerate();
+    let (listed, _) = fitting.filter(|prefix| width(prefix) <= room).last()?;
+    let head = items[..listed].join(",");
+    (!items.is_empty()).then(|| match items.len() - listed {
+        0 => format!("{label}={head}"),
+        dropped if listed == 0 => format!("{label}=+{dropped}"),
+        dropped => format!("{label}={head} +{dropped}"),
+    })
+}
+
+/// Joins the head parts in priority order within [`PRE_EDIT_SHIELD_MAX_BYTES`] minus the room the `rules=+N` marker
+/// needs, skipping a part that no longer fits so later short signals stay (an oversized first text part alone is
+/// UTF-8 truncated), then appends as many `rules=` ids as fit, marking the dropped tail as `+N`.
+fn fit_shield<'a>(mut parts: Vec<ShieldPart<'a>>, rules: Vec<&'a str>) -> Option<String> {
+    let reserve = (!rules.is_empty()).then(|| format!(" | rules=+{}", rules.len()).len());
+    let tail = parts.len();
+    parts.push(ShieldPart::List("rules", rules));
+    let mut out = String::new();
+    for (idx, part) in parts.into_iter().enumerate() {
+        let sep = if out.is_empty() { "" } else { " | " };
+        let cap = PRE_EDIT_SHIELD_MAX_BYTES - if idx == tail { 0 } else { reserve.unwrap_or(0) };
+        let room = cap.saturating_sub(out.len() + sep.len());
+        let fitted = match part {
+            ShieldPart::Text(t) if t.len() <= room => Some(t),
+            ShieldPart::Text(t) => out.is_empty().then(|| truncate_utf8_bytes(&t, room)),
+            ShieldPart::List(label, items) => fit_list(label, &items, room),
+        };
+        out.extend(fitted.map(|part| format!("{sep}{part}")));
     }
-    .into_iter()
-    .flatten()
-    .collect();
-    (!parts.is_empty()).then(|| truncate_utf8_bytes(&parts.join(" | "), PRE_EDIT_SHIELD_MAX_BYTES))
+    (!out.is_empty()).then_some(out)
 }

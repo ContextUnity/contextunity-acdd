@@ -361,8 +361,15 @@ fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
         }
 
         fn capabilities(&self) -> DomainCapabilities {
+            let mut symbols = ContextCapability::simple("symbols");
+            symbols.input_schema.properties.insert(
+                REFERENCE_PATTERNS_PARAM.to_owned(),
+                acdd_core::contracts::schema::SchemaDef::array(
+                    acdd_core::contracts::schema::SchemaDef::string(),
+                ),
+            );
             DomainCapabilities {
-                context: vec![ContextCapability::simple("review_signals")],
+                context: vec![ContextCapability::simple("review_signals"), symbols],
                 ..DomainCapabilities::default()
             }
         }
@@ -417,7 +424,13 @@ fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
     //    chronological non-zero rejected_claim_trees, and reserved_task_scopes.
     let mut req = base_request();
     req.gate.id = "review".to_owned();
-    req.gate.context = vec!["code.review_signals".into()];
+    // The undeclared lens keeps its own parameters and never receives the slice's reference patterns.
+    let lens_params = json!({"window": 3});
+    req.gate.context = vec![crate::workflow::schema::ContextEntry {
+        context: "code.review_signals".to_owned(),
+        with: lens_params.clone(),
+    }];
+    req.pre_task_slice = Some(json!({ REFERENCE_PATTERNS_PARAM: ["src/a.rs::f"] }));
     let tree_r1 = TreeOid::new("a".repeat(40)).unwrap();
     let tree_r2 = TreeOid::new("b".repeat(40)).unwrap();
     let shard_base = CommitOid::new("c".repeat(40)).unwrap();
@@ -447,6 +460,7 @@ fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
     assert_eq!(calls[0].1.candidate_tree.as_ref(), Some(&tree_r2));
     assert_eq!(calls[0].1.rejected_claim_trees, vec![tree_r1]);
     assert_eq!(calls[0].1.reserved_task_scopes, req.reserved_task_scopes);
+    assert_eq!(calls[0].1.params, lens_params);
 
     // 3. Zero candidate_tree maps cleanly to candidate_tree: None.
     drop(calls);
@@ -454,6 +468,16 @@ fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
     let _ = build_claim_context(&req, &provider).unwrap();
     let calls = recorded.0.lock().unwrap();
     assert_eq!(calls[1].1.candidate_tree, None);
+
+    // 4. A lens declaring `reference_patterns` receives the slice's patterns beside its own parameters.
+    drop(calls);
+    req.gate.context[0].context = "code.symbols".to_owned();
+    let _ = build_claim_context(&req, &provider).unwrap();
+    let calls = recorded.0.lock().unwrap();
+    assert_eq!(
+        calls[2].1.params,
+        json!({"window": 3, REFERENCE_PATTERNS_PARAM: ["src/a.rs::f"]})
+    );
 }
 
 #[test]

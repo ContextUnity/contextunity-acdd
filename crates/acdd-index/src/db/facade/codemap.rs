@@ -245,6 +245,19 @@ impl CodeMapReader {
             .map_err(IndexError::from_anyhow)
     }
 
+    /// Per-path counts of the persisted default lint report (docs gated by the `bool` docs-enabled flag) for `paths`,
+    /// read only (`None` on a miss).
+    #[cfg(feature = "lint")]
+    pub(crate) fn peek_lint_counts(
+        &self,
+        root: &Path,
+        lint: (&crate::lint_config::LintConfig, bool),
+        paths: &[String],
+    ) -> Option<std::collections::BTreeMap<String, crate::db::reader::LintCounts>> {
+        self.lint_cache
+            .peek_default_counts(self.conn(), root, lint, paths)
+    }
+
     /// Evaluate lint once and return one page, reusing no report: gate checks prove the findings they evaluated.
     #[cfg(feature = "lint")]
     pub fn run_lint_with_diff(

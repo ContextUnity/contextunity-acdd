@@ -390,6 +390,7 @@ gates:
             - paths.instructions
             - paths.adrs
             - docs.invariants
+            - code.review_signals
             - code.symbols
             - code.tests
             - code.external_callers

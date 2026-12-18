@@ -9,3 +9,5 @@ mod analyze_modes;
 mod diagnostics_and_source_preview;
 #[path = "diagnostics_and_source/overview_and_pagerank.rs"]
 mod overview_and_pagerank;
+#[path = "diagnostics_and_source/pre_edit_governance.rs"]
+mod pre_edit_governance;

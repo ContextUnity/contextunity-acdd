@@ -4,7 +4,9 @@ use super::budget::{
     is_pre_task_root_in_profile, pack_json_lens, record_omitted_section, MAX_BLACKBOARD_CHARS,
     MAX_BLACKBOARD_ITEMS, MIN_LENS_BUDGET_BYTES,
 };
-use super::types::{baseline_ref_from_node_record, ClaimContextRequest, ClaimResp};
+use super::types::{
+    baseline_ref_from_node_record, ClaimContextRequest, ClaimResp, REFERENCE_PATTERNS_PARAM,
+};
 use crate::types::{
     ArtifactKind, BlackboardRecord, BlackboardStatus, BlackboardTopic, ClaimOutcome,
     GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, RejectionFindings, RunGraphSnapshot,
@@ -214,6 +216,16 @@ pub(super) fn apply_tier2_findings(
     Ok(())
 }
 
+/// Implementation-critical `pre_task_slice` keys kept when the full slice exceeds the claim budget.
+const PROJECTED_SLICE_KEYS: [&str; 6] = [
+    "max_net_loc",
+    "canonical_owners",
+    REFERENCE_PATTERNS_PARAM,
+    "consumers",
+    "edge_cases",
+    "negative_boundaries",
+];
+
 pub(super) fn apply_tier3_pre_task_slice(
     resp: &mut ClaimResp,
     running_bytes: &mut usize,
@@ -222,26 +234,32 @@ pub(super) fn apply_tier3_pre_task_slice(
     hard_cap: usize,
 ) -> Result<(), AcddError> {
     let optional_target_cap = req.optional_target_cap();
-    if let Some(slice) = &req.pre_task_slice {
-        // `,"pre_task_slice":` = 18 bytes
-        let slice_delta = 18 + estimate_json_bytes(slice);
-        if *running_bytes + slice_delta <= optional_target_cap {
-            resp.attach_pre_task_slice(slice.clone());
-            *running_bytes += slice_delta;
-        } else {
-            if !req.proof_pointers.is_empty() {
-                resp.set_omitted_proof_pointers(req.proof_pointers.clone());
-            }
-            record_omitted_section(
-                resp,
-                running_bytes,
-                "pre_task_slice",
-                target_cap,
-                hard_cap,
-                None,
-            )?;
-        }
+    let Some(slice) = &req.pre_task_slice else {
+        return Ok(());
+    };
+    // `,"pre_task_slice":` = 18 bytes
+    let slice_delta = 18 + estimate_json_bytes(slice);
+    if *running_bytes + slice_delta <= optional_target_cap {
+        resp.attach_pre_task_slice(slice.clone());
+        *running_bytes += slice_delta;
+        return Ok(());
     }
+    if !req.proof_pointers.is_empty() {
+        resp.set_omitted_proof_pointers(req.proof_pointers.clone());
+    }
+    let core: Map<String, Value> = PROJECTED_SLICE_KEYS
+        .iter()
+        .filter_map(|key| Some(((*key).to_owned(), slice.get(*key)?.clone())))
+        .collect();
+    let core_delta = 18 + estimate_json_bytes(&core);
+    let section = if !core.is_empty() && *running_bytes + core_delta <= optional_target_cap {
+        resp.attach_pre_task_slice(Value::Object(core));
+        *running_bytes += core_delta;
+        "pre_task_slice (projected core)"
+    } else {
+        "pre_task_slice"
+    };
+    record_omitted_section(resp, running_bytes, section, target_cap, hard_cap, None)?;
     Ok(())
 }
 
@@ -565,6 +583,29 @@ struct LensRunContext {
     candidate_tree: Option<acdd_core::contracts::ids::TreeOid>,
 }
 
+/// `params` plus the slice's `reference_patterns`, injected only when the lens input schema declares that property.
+fn with_reference_patterns(
+    params: &Value,
+    cap: Option<&acdd_core::ports::ContextCapability>,
+    slice: Option<&Value>,
+) -> Value {
+    let declared = |c: &acdd_core::ports::ContextCapability| {
+        c.input_schema
+            .properties
+            .contains_key(REFERENCE_PATTERNS_PARAM)
+    };
+    let patterns = slice.and_then(|s| s.get(REFERENCE_PATTERNS_PARAM));
+    let mut params = params.clone();
+    if let (Some(patterns), true) = (patterns, cap.is_some_and(declared)) {
+        // A non-object `with` carries no named parameters to preserve.
+        if !params.is_object() {
+            params = json!({});
+        }
+        params[REFERENCE_PATTERNS_PARAM] = patterns.clone();
+    }
+    params
+}
+
 fn fetch_context_lens_value(
     req: &ClaimContextRequest,
     provider: &CompositeDomainProvider,
@@ -611,7 +652,7 @@ fn fetch_context_lens_value(
         reserved_task_scopes: req.reserved_task_scopes.clone(),
         lens_globs,
         citation_text: shared.citation_text.clone(),
-        params: params.clone(),
+        params: with_reference_patterns(params, cap, req.pre_task_slice.as_ref()),
     };
     provider
         .provide_context(qualified_lens, &ctx_req)
@@ -707,9 +748,9 @@ pub(super) fn apply_tier6_context_lenses(
         } else {
             pack_oversized_items_lens(val, remaining)
         };
-        if let Some((accepted_val, accepted_bytes)) = accepted {
-            resp.insert_context_lens(qualified_lens.to_owned(), accepted_val);
-            *running_bytes = effective_base + accepted_bytes;
+        if let Some((accepted_val, _)) = accepted {
+            *running_bytes =
+                effective_base + resp.insert_context_lens(qualified_lens.to_owned(), accepted_val);
         } else {
             budget_exhausted = omit(resp, running_bytes, qualified_lens)?;
         }

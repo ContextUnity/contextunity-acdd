@@ -21,22 +21,9 @@ impl GatedCategories {
         requested: Option<&[LintCategory]>,
     ) -> Result<Self> {
         let requested = requested.filter(|cats| !cats.is_empty());
-        let keep = |skipped| Self {
-            categories: requested.map(<[_]>::to_vec),
-            docs_skipped: skipped,
-        };
-        let effective = requested.unwrap_or(&LintCategory::DEFAULT_VERIFY);
-        if modules.is_subsystem_enabled(SubsystemId::Docs)
-            || !effective.contains(&LintCategory::Docs)
-        {
-            return Ok(keep(false));
-        }
-        let kept: Vec<LintCategory> = effective
-            .iter()
-            .copied()
-            .filter(|cat| *cat != LintCategory::Docs)
-            .collect();
-        if kept.is_empty() {
+        let docs_enabled = modules.is_subsystem_enabled(SubsystemId::Docs);
+        let (categories, docs_skipped) = LintCategory::gate_docs(requested, docs_enabled);
+        if categories.as_ref().is_some_and(Vec::is_empty) {
             return Err(AcddError::new(
                 ErrorCode::FeatureDisabled,
                 "FEATURE_DISABLED: lint category 'docs' requires enabled 'docs' subsystem",
@@ -44,8 +31,8 @@ impl GatedCategories {
             .into());
         }
         Ok(Self {
-            categories: Some(kept),
-            docs_skipped: true,
+            categories,
+            docs_skipped,
         })
     }
 

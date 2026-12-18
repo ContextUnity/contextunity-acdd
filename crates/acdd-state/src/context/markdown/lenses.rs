@@ -274,23 +274,42 @@ pub(super) fn render_context_lenses_markdown(out: &mut String, lenses: &Map<Stri
 
 fn render_code_symbols_lens(out: &mut String, val: &Value) {
     out.push_str("\n## Scoped Symbols\n\n");
-    for item in val
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let qn = item
-            .get("qualname")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+    let keys = ["reference_outlines", "canonical_owners", "items"];
+    let section = |key| (val[key].as_array().into_iter().flatten()).map(move |i| (key, i));
+    for (key, item) in keys.into_iter().flat_map(section) {
+        let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
         let line = item.get("line").and_then(Value::as_u64).unwrap_or(0);
         let end = item.get("end_line").and_then(Value::as_u64).unwrap_or(line);
-        let sig = item
-            .get("signature")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        out.push_str(&format!("- `{qn}` : {line}:{end} : `{sig}`\n"));
+        let entry = match key {
+            "canonical_owners" => {
+                let owners: Vec<&str> = (item.get("owners").and_then(Value::as_array).into_iter())
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                format!(
+                    "- Canonical owner `{}`: `{}` — {}",
+                    text("rule"),
+                    owners.join("`, `"),
+                    text("concern")
+                )
+            }
+            "reference_outlines" if item.get("unresolved").is_some() => {
+                format!("- Reference `{}`: unresolved", text("selector"))
+            }
+            "reference_outlines" => format!(
+                "- Reference `{}` → `{}` : {line}:{end} : `{}`",
+                text("selector"),
+                text("qualname"),
+                text("signature")
+            ),
+            _ => format!(
+                "- `{}` : {line}:{end} : `{}`",
+                text("qualname"),
+                text("signature")
+            ),
+        };
+        out.push_str(&entry);
+        out.push('\n');
     }
 }
 

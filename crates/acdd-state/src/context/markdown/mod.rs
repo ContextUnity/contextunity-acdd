@@ -214,6 +214,16 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
             cycles.count, cycles.limit
         ));
     }
+    if let Some(b) = claim.budget {
+        let show = |v: Option<i64>| v.map_or_else(|| "-".to_owned(), |n| n.to_string());
+        out.push_str(&format!(
+            "- Budget: net_loc `{}` | max_net_loc `{}` | approved `{}` | remaining `{}`\n",
+            b.net_loc,
+            show(b.max_net_loc),
+            show(b.approved),
+            show(b.remaining)
+        ));
+    }
     if claim.context_reset_required {
         out.push_str(
             "\n> [!WARNING]\n\

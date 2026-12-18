@@ -39,6 +39,8 @@ struct OverviewPayload {
     lint_zones: Option<BTreeMap<String, Vec<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_rules: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_owners: Option<Vec<super::governance::CanonicalOwnerCard>>,
     generation: String,
 }
 
@@ -152,19 +154,21 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
         })
         .transpose()?;
     #[cfg(not(feature = "lint"))]
-    let (lint_zones, active_rules) = {
+    let (lint_zones, active_rules, canonical_owners) = {
         let _ = lint; // zone/rule governance needs the `lint` feature
-        (None, None::<Vec<String>>)
+        (None, None::<Vec<String>>, None)
     };
     #[cfg(feature = "lint")]
-    let (lint_zones, active_rules) =
+    let (lint_zones, active_rules, canonical_owners) =
         if has_aspect(OverviewAspect::Topology) || has_aspect(OverviewAspect::Metadata) {
             let validated = crate::db::lint::load_validated_architecture_and_rules(conn, lint)?;
+            let owners = super::governance::canonical_owners(conn, &validated, &[])?;
             let zones = (!validated.arch.zones.is_empty()).then_some(validated.arch.zones);
             let rule_ids: Vec<String> = validated.rules.into_iter().map(|r| r.id).collect();
-            (zones, (!rule_ids.is_empty()).then_some(rule_ids))
+            let owners = (!owners.is_empty()).then_some(owners);
+            (zones, (!rule_ids.is_empty()).then_some(rule_ids), owners)
         } else {
-            (None, None)
+            (None, None, None)
         };
     Ok(serde_json::to_value(OverviewPayload {
         topology,
@@ -178,6 +182,7 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
         metadata,
         lint_zones,
         active_rules,
+        canonical_owners,
         generation,
     })?)
 }

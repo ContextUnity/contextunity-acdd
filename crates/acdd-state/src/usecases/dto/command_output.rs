@@ -1,4 +1,4 @@
-use crate::context::ClaimResp;
+use crate::context::{BudgetStatus, ClaimResp};
 use crate::runner::WaveExecutionReport;
 use crate::types::{
     BlackboardRecord, CheckResultRecord, RunRecord, RunStatus, RunTombstoneRecord, SubmitAction,
@@ -47,6 +47,9 @@ pub struct VerifyResp {
     pub log_relpath: String,
     /// Whether verification succeeded (`true` means trace is valid for `submit --action pass`).
     pub passed: bool,
+    /// Live production net-LOC budget of a budget-enforced task gate after the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetStatus>,
 }
 
 /// Response payload returned by `StateCommand::Submit`.
