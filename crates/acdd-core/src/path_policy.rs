@@ -501,11 +501,48 @@ fn find_expandable_brace_group(s: &str) -> Option<(usize, usize, Vec<&str>)> {
 
 /// Return `true` if `path` matches `pattern` using normalized segments, `{a,b}` braces, and `**`/`*`/`?` wildcards.
 pub fn glob_matches(pattern: &str, path: &str) -> bool {
-    let Some(norm_path) = normalize_rel_path(path) else {
-        return false;
-    };
-    let path_segs: Vec<&str> = norm_path.split('/').collect();
-    pattern_matches_segments(pattern, &path_segs)
+    CompiledGlob::new(pattern).matches(path)
+}
+
+/// A scope glob with braces expanded and segments split once, the single matching algorithm behind `glob_matches`.
+#[derive(Debug, Clone)]
+pub struct CompiledGlob {
+    variants: Vec<(Vec<String>, bool)>,
+}
+
+impl CompiledGlob {
+    /// Compile `raw_pattern`; brace variants that do not normalize are dropped, as `glob_matches` always did.
+    pub fn new(raw_pattern: &str) -> Self {
+        let variants = expand_glob_braces(raw_pattern)
+            .iter()
+            .filter_map(|variant| normalize_rel_path(variant))
+            .map(|norm| {
+                let segs: Vec<String> = norm.split('/').map(str::to_owned).collect();
+                let wildcard = segs
+                    .iter()
+                    .any(|seg| seg == "**" || seg.contains('*') || seg.contains('?'));
+                (segs, wildcard)
+            })
+            .collect();
+        Self { variants }
+    }
+
+    /// Return `true` when the already-normalized `path_segs` match any brace variant.
+    pub fn matches_segments(&self, path_segs: &[&str]) -> bool {
+        self.variants.iter().any(|(segs, wildcard)| {
+            if *wildcard {
+                match_segments(segs, path_segs)
+            } else {
+                path_segs.len() >= segs.len() && path_segs[..segs.len()] == segs[..]
+            }
+        })
+    }
+
+    /// Return `true` when `path` normalizes and matches.
+    pub fn matches(&self, path: &str) -> bool {
+        normalize_rel_path(path)
+            .is_some_and(|norm| self.matches_segments(&norm.split('/').collect::<Vec<_>>()))
+    }
 }
 
 /// Return `true` if two scope pattern lists can match at least one common normalized path.
@@ -637,41 +674,29 @@ fn segment_chars_intersect(
 }
 
 fn pattern_matches_segments(raw_pattern: &str, path_segs: &[&str]) -> bool {
-    for variant in expand_glob_braces(raw_pattern) {
-        let Some(norm_pat) = normalize_rel_path(&variant) else {
-            continue;
-        };
-        let pat_segs: Vec<&str> = norm_pat.split('/').collect();
-        let has_wildcard = pat_segs
-            .iter()
-            .any(|seg| *seg == "**" || seg.contains('*') || seg.contains('?'));
-        let matched = if !has_wildcard {
-            path_segs.len() >= pat_segs.len() && path_segs[..pat_segs.len()] == pat_segs[..]
-        } else {
-            match_segments(&pat_segs, path_segs)
-        };
-        if matched {
-            return true;
-        }
-    }
-    false
+    CompiledGlob::new(raw_pattern).matches_segments(path_segs)
 }
 
-fn match_segments(pat: &[&str], path: &[&str]) -> bool {
+fn match_segments<S: AsRef<str>>(pat: &[S], path: &[&str]) -> bool {
     match (pat.first(), path.first()) {
         (None, None) => true,
-        (Some(&"**"), _) => {
+        (Some(p), _) if p.as_ref() == "**" => {
             if match_segments(&pat[1..], path) {
                 return true;
             }
             !path.is_empty() && match_segments(pat, &path[1..])
         }
-        (Some(p), Some(s)) => segment_glob_match(p, s) && match_segments(&pat[1..], &path[1..]),
+        (Some(p), Some(s)) => {
+            segment_glob_match(p.as_ref(), s) && match_segments(&pat[1..], &path[1..])
+        }
         _ => false,
     }
 }
 
 fn segment_glob_match(pattern: &str, text: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return pattern == text;
+    }
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);

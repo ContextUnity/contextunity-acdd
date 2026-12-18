@@ -373,3 +373,60 @@ fn mcp_lint_is_opt_in_bounded_and_rejects_incompatible_requests() {
     }
     client.finish().expect("server must finish successfully");
 }
+
+#[test]
+fn lint_report_is_evaluated_once_per_generation_request_and_live_architecture() {
+    let workspace = Workspace::with_files(&[("src/lib.rs", "pub fn a() {}\n")]);
+    crate::harness::build_workspace(&workspace);
+    let conn = workspace.open();
+    let cache = lint::LintReportCache::default();
+    let page = |offset, generation: Option<String>| {
+        QueryOptions::resolve(
+            &ResponsePolicy::default(),
+            Some(1),
+            offset,
+            None,
+            generation,
+        )
+        .unwrap()
+    };
+    let mut edited = acdd_lint::ArchitectureConfig::default();
+    edited
+        .zones
+        .insert("edited".to_owned(), vec!["src/**".to_owned()]);
+    let diff_paths = ["src/lib.rs".to_owned()];
+    let diff = lint::LintDiffContext {
+        diff_paths: &diff_paths,
+        baseline_ref: Some("HEAD"),
+        ..Default::default()
+    };
+    let report = |page: &QueryOptions, arch: &acdd_lint::ArchitectureConfig, diff| {
+        let request = lint::LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[acdd_lint::LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(arch),
+            workspace_root: Some(workspace.root()),
+            page,
+        };
+        let report = cache.report(&conn, &request, diff).unwrap();
+        let generation = report.page(&request, diff).unwrap()["generation"]
+            .as_str()
+            .map(str::to_owned);
+        (report, generation)
+    };
+    let default = acdd_lint::ArchitectureConfig::default();
+    let (first, generation) = report(&page(0, None), &default, None);
+    // A later page of the same generation reuses the report; a live config edit re-evaluates it.
+    let (second, _) = report(&page(1, generation.clone()), &default, None);
+    let (edited_report, _) = report(&page(0, generation.clone()), &edited, None);
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert!(!std::sync::Arc::ptr_eq(&first, &edited_report));
+    // Diff-aware requests are cached too: another page hits, the diff context itself is part of the key.
+    let (diff_first, _) = report(&page(0, generation.clone()), &default, Some(&diff));
+    let (diff_second, _) = report(&page(1, generation), &default, Some(&diff));
+    assert!(std::sync::Arc::ptr_eq(&diff_first, &diff_second));
+    assert!(!std::sync::Arc::ptr_eq(&first, &diff_first));
+}

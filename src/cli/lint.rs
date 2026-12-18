@@ -10,7 +10,7 @@ use {
     super::ctx::{parse_cli_detail, require_subsystem},
     crate::format::{self, OperationKind, OutputFormat},
     crate::state_bridge::lint_domain::GatedCategories,
-    acdd_core::response::{QueryOptions, ResponsePolicy},
+    acdd_core::response::QueryOptions,
     acdd_core::subsystems::SubsystemId,
     acdd_index::db::lint as db_lint,
     acdd_lint::{LintCategory, LintSeverity},
@@ -223,47 +223,15 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         ..Default::default()
     };
     if !args.write_allow {
-        let mut report = reader.run_lint_with_diff(&lint_req, Some(&diff))?;
+        let mut report = reader.run_lint_once(&lint_req, Some(&diff))?;
         gated.annotate(&mut report);
         return Ok((report, None));
     }
     let (rel_path, norm) =
         db_lint::allow::resolve_confined_allow_rel(ctx.root, diff.custom_allow_path)?;
-    let mut all_violations = Vec::new();
-    let mut next_offset = Some(0usize);
-    let mut scan_gen = args.generation;
-    while let Some(off) = next_offset {
-        let p = QueryOptions::resolve(
-            &ResponsePolicy::default(),
-            Some(100),
-            off,
-            None,
-            scan_gen.take(),
-        )?;
-        let scan_diff = db_lint::LintDiffContext {
-            bypass_allow: true,
-            ..diff
-        };
-        let resp = reader.run_lint_with_diff(
-            &db_lint::LintRequest {
-                page: &p,
-                ..lint_req
-            },
-            Some(&scan_diff),
-        )?;
-        scan_gen = resp
-            .get("generation")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if let Some(items) = resp.get("items").and_then(Value::as_array) {
-            all_violations.extend(items.iter().cloned());
-        }
-        next_offset = resp
-            .get("next_offset")
-            .and_then(Value::as_u64)
-            .map(usize::try_from)
-            .transpose()?;
-    }
+    let all_violations = reader
+        .lint_report(&lint_req, Some(&diff))?
+        .violations_json()?;
     let previous = db_lint::allow::load_allow_file(ctx.root, diff.custom_allow_path)?;
     let allow_obj =
         db_lint::allow::allow_file_from_violation_values(&all_violations, previous.as_ref());

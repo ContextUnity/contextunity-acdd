@@ -1,10 +1,11 @@
 //! `forbid_cycles` rule evaluation over zone, directory, or file buckets.
 
-use super::edges::iter_rule_edges;
+use super::edges::ArchGraph;
+use super::membership::PathMembership;
 use crate::db::lint::catalog::rules::{push_arch_violation, selector_matches_node, LoadedRule};
 use crate::db::lint::types::{LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
-use acdd_core::path_policy::glob_matches;
+use acdd_core::path_policy::{normalize_rel_path, CompiledGlob};
 use acdd_lint::{ArchRuleSpec, ArchitectureConfig};
 use petgraph::graphmap::DiGraphMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -20,7 +21,9 @@ fn dir_bucket(path: &str, depth: usize) -> String {
     parts.join("/")
 }
 
-fn glob_specificity(glob: &str) -> (usize, usize, bool, usize) {
+type GlobSpecificity = (usize, usize, bool, usize);
+
+fn glob_specificity(glob: &str) -> GlobSpecificity {
     let literal_prefix_len = glob.find(['*', '?', '{']).unwrap_or(glob.len());
     let non_wildcard_len = glob
         .chars()
@@ -30,41 +33,67 @@ fn glob_specificity(glob: &str) -> (usize, usize, bool, usize) {
     (literal_prefix_len, non_wildcard_len, exact_glob, glob.len())
 }
 
-fn zone_bucket(
-    path: &str,
-    zone_names: &[String],
-    zones: &BTreeMap<String, Vec<String>>,
-) -> Option<String> {
-    zone_names
-        .iter()
-        .filter_map(|name| {
-            let best = zones
-                .get(name)?
-                .iter()
-                .filter(|g| glob_matches(g, path))
-                .map(|g| glob_specificity(g))
-                .max()?;
-            Some((best, name))
-        })
-        .max_by(|(spec_a, name_a), (spec_b, name_b)| {
-            spec_a.cmp(spec_b).then_with(|| name_b.cmp(name_a))
-        })
-        .map(|(_, name)| name.clone())
-}
-
-fn cycle_bucket_for_path(
-    path: &str,
-    zone_list: &[String],
-    zones: &BTreeMap<String, Vec<String>>,
+/// Resolves a path to its cycle bucket with zone globs compiled up front.
+struct BucketResolver<'a> {
+    zones: Vec<(&'a str, Vec<(CompiledGlob, GlobSpecificity)>)>,
+    zone_level: bool,
     file_level: bool,
     depth: usize,
-) -> Option<String> {
-    if !zone_list.is_empty() {
-        zone_bucket(path, zone_list, zones)
-    } else if file_level {
-        Some(path.to_owned())
-    } else {
-        Some(dir_bucket(path, depth))
+}
+
+impl<'a> BucketResolver<'a> {
+    fn new(
+        zone_names: &'a [String],
+        zones: &'a BTreeMap<String, Vec<String>>,
+        file_level: bool,
+        depth: usize,
+    ) -> Self {
+        let zones = zone_names
+            .iter()
+            .filter_map(|name| {
+                let globs = zones.get(name)?;
+                let compiled = globs
+                    .iter()
+                    .map(|g| (CompiledGlob::new(g), glob_specificity(g)))
+                    .collect();
+                Some((name.as_str(), compiled))
+            })
+            .collect();
+        Self {
+            zones,
+            zone_level: !zone_names.is_empty(),
+            file_level,
+            depth,
+        }
+    }
+
+    fn bucket(&self, path: &str) -> Option<String> {
+        if self.zone_level {
+            self.zone_bucket(path)
+        } else if self.file_level {
+            Some(path.to_owned())
+        } else {
+            Some(dir_bucket(path, self.depth))
+        }
+    }
+
+    fn zone_bucket(&self, path: &str) -> Option<String> {
+        let norm = normalize_rel_path(path)?;
+        let segs: Vec<&str> = norm.split('/').collect();
+        self.zones
+            .iter()
+            .filter_map(|(name, globs)| {
+                let best = globs
+                    .iter()
+                    .filter(|(g, _)| g.matches_segments(&segs))
+                    .map(|(_, spec)| *spec)
+                    .max()?;
+                Some((best, *name))
+            })
+            .max_by(|(spec_a, name_a), (spec_b, name_b)| {
+                spec_a.cmp(spec_b).then_with(|| name_b.cmp(name_a))
+            })
+            .map(|(_, name)| name.to_owned())
     }
 }
 
@@ -77,6 +106,7 @@ type CycleGraphData = (
 fn build_cycle_graph(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
+    arch_graph: &ArchGraph<'_>,
     spec: &ArchRuleSpec,
 ) -> CycleGraphData {
     let zone_list: Vec<String> = if !spec.zones.is_empty() {
@@ -87,22 +117,26 @@ fn build_cycle_graph(
         Vec::new()
     };
     let file_level = zone_list.is_empty() && spec.depth.is_none();
-    let depth = spec.depth.unwrap_or(2);
+    let resolver =
+        BucketResolver::new(&zone_list, &arch.zones, file_level, spec.depth.unwrap_or(2));
     let mut buckets: Vec<String> = Vec::new();
     let mut bucket_ids: HashMap<String, usize> = HashMap::new();
     let mut graph = DiGraphMap::<usize, ()>::new();
     let mut sample_edges: HashMap<(usize, usize), (String, usize, bool)> = HashMap::new();
 
-    for (edge, src, dst) in iter_rule_edges(index, spec, false) {
+    let from_m = spec
+        .from
+        .as_ref()
+        .map(|sel| PathMembership::for_selector(sel, &arch.zones));
+    let admits = |s: &str, _: &str| from_m.as_ref().is_none_or(|m| m.admits(s));
+    for (edge, src, dst) in arch_graph.rule_edges(spec, false, admits) {
         if spec.from.as_ref().is_some_and(|from_sel| {
             !selector_matches_node(from_sel, src, &arch.zones, index.file_language(&src.path))
         }) {
             continue;
         }
-        let (Some(src_b), Some(dst_b)) = (
-            cycle_bucket_for_path(&src.path, &zone_list, &arch.zones, file_level, depth),
-            cycle_bucket_for_path(&dst.path, &zone_list, &arch.zones, file_level, depth),
-        ) else {
+        let (Some(src_b), Some(dst_b)) = (resolver.bucket(&src.path), resolver.bucket(&dst.path))
+        else {
             continue;
         };
         if src_b == dst_b {
@@ -158,10 +192,11 @@ fn best_scc_cycle_location(
 pub(super) fn eval_forbid_cycles(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
+    arch_graph: &ArchGraph<'_>,
     loaded: &LoadedRule,
     violations: &mut Vec<LintViolation>,
 ) {
-    let (buckets, graph, sample_edges) = build_cycle_graph(index, arch, &loaded.spec);
+    let (buckets, graph, sample_edges) = build_cycle_graph(index, arch, arch_graph, &loaded.spec);
 
     for scc in kosaraju_cycle_sccs(&graph) {
         let scc_set: HashSet<usize> = scc.iter().copied().collect();

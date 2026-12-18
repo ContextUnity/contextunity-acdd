@@ -19,13 +19,18 @@ mod syntax;
 mod types;
 
 use super::paging;
+use acdd_core::format::hash::sha256_serde_json_hex;
 use acdd_core::response::QueryOptions;
-use acdd_lint::{ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
+use acdd_lint::{
+    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintAllowFile, LintCategory, LintSeverity,
+};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 pub use catalog::rules::{
     collect_unmatched_rule_selector_warnings, enforced_invariant_ids, rule_catalog,
@@ -54,12 +59,33 @@ pub struct LintRequest<'a> {
     pub page: &'a QueryOptions,
 }
 
-/// Executes the unified lint engine with explicit candidate diff provenance.
+/// Typed, generation-stamped lint result evaluated once and paged by [`LintReport::page`].
+///
+/// Violations are scoped, filtered, and sorted but not yet allow-filtered, so the allow baseline
+/// stays live per page and `--write-allow` can list every finding.
+pub struct LintReport {
+    categories: Vec<LintCategory>,
+    rules_evaluated: usize,
+    violations: Vec<LintViolation>,
+    reuse_hints: Vec<String>,
+    generation: String,
+}
+
+/// Evaluates the request once without the reader cache and returns one page (direct-connection callers and tests).
 pub fn run_lint_with_diff(
     conn: &Connection,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
 ) -> Result<Value> {
+    evaluate_lint(conn, request, diff)?.page(request, diff)
+}
+
+/// Evaluates every requested rule once; the page window of `request` only selects the generation.
+fn evaluate_lint(
+    conn: &Connection,
+    request: &LintRequest<'_>,
+    diff: Option<&LintDiffContext<'_>>,
+) -> Result<LintReport> {
     let generation = paging::generation(conn, request.page)?;
     let scope = LintScope::from_request(conn, request.target, request.paths)?;
     let categories = resolve_categories(request.categories);
@@ -147,16 +173,91 @@ pub fn run_lint_with_diff(
     let diff_reuse_hints = std::mem::take(&mut cx.reuse_hints);
 
     filter_and_sort_violations(&mut violations, &index.scope, request, minimum_severity);
-    let suppressed = apply_allow_file(request, diff, &mut violations)?;
-    build_lint_response(
-        request,
-        &categories,
-        active_rules.len(),
-        &violations,
-        suppressed,
-        diff_reuse_hints,
-        &generation,
-    )
+    Ok(LintReport {
+        categories,
+        rules_evaluated: active_rules.len(),
+        violations,
+        reuse_hints: diff_reuse_hints,
+        generation,
+    })
+}
+
+impl LintReport {
+    /// One response page; the allow baseline is read live and never mutated.
+    pub fn page(
+        &self,
+        request: &LintRequest<'_>,
+        diff: Option<&LintDiffContext<'_>>,
+    ) -> Result<Value> {
+        let (visible, suppressed) = match load_allow(request, diff)? {
+            Some(allow) if !allow.entries.is_empty() => {
+                let mut kept = self.violations.clone();
+                let suppressed = allow::filter_violations(&mut kept, &allow);
+                (Cow::Owned(kept), suppressed)
+            }
+            _ => (Cow::Borrowed(self.violations.as_slice()), 0),
+        };
+        build_lint_response(self, request, &visible, suppressed)
+    }
+
+    /// Every violation as its serialized JSON object, before the allow baseline applies.
+    pub fn violations_json(&self) -> Result<Vec<Value>> {
+        Ok(self
+            .violations
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<_, _>>()?)
+    }
+}
+
+/// Single-slot [`LintReport`] cache owned by one code-map reader.
+///
+/// The key holds the index generation plus a digest of every request input except the page window
+/// and `bypass_allow`, including the live `request.architecture`: `.acdd/lint` edits do not change
+/// the generation, so they must change the key.
+#[derive(Default)]
+pub struct LintReportCache(Mutex<Option<(String, Arc<LintReport>)>>);
+
+impl LintReportCache {
+    /// The cached report for this request, evaluating it once on a miss.
+    pub fn report(
+        &self,
+        conn: &Connection,
+        request: &LintRequest<'_>,
+        diff: Option<&LintDiffContext<'_>>,
+    ) -> Result<Arc<LintReport>> {
+        let generation = paging::generation(conn, request.page)?;
+        // Ratchet rules read blobs of the baseline ref (`HEAD` when unset), so its commit OID is key content.
+        let baseline = request.workspace_root.map(|root| {
+            let rev = diff.and_then(|d| d.baseline_ref).unwrap_or("HEAD");
+            acdd_core::git::resolve_git_commit(root, rev).map_err(|e| e.to_string())
+        });
+        let key = sha256_serde_json_hex(&json!({
+            "generation": generation,
+            "baseline": baseline,
+            "target": request.target,
+            "paths": request.paths,
+            "categories": request.categories.map(|c| c.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+            "rule_ids": request.rule_ids,
+            "minimum_severity": request.minimum_severity.map(|s| s.as_str()),
+            "architecture": request.architecture,
+            "workspace_root": request.workspace_root,
+            "diff": diff.map(|d| json!([d.diff_paths, d.baseline_ref, d.deferred_public_seams, d.custom_allow_path, d.no_baseline])),
+        }))?;
+        let hit = self.0.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .filter(|(cached, _)| *cached == key)
+                .map(|(_, report)| Arc::clone(report))
+        });
+        if let Some(report) = hit {
+            return Ok(report);
+        }
+        let report = Arc::new(evaluate_lint(conn, request, diff)?);
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some((key, Arc::clone(&report)));
+        }
+        Ok(report)
+    }
 }
 
 fn filter_and_sort_violations(
@@ -187,33 +288,33 @@ fn filter_and_sort_violations(
     violations.dedup();
 }
 
-fn apply_allow_file(
+fn load_allow(
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
-    violations: &mut Vec<LintViolation>,
-) -> Result<usize> {
+) -> Result<Option<LintAllowFile>> {
     if diff.is_some_and(|d| d.bypass_allow) {
-        return Ok(0);
+        return Ok(None);
     }
     let custom_allow_path = diff.and_then(|d| d.custom_allow_path);
-    Ok(request
+    request
         .workspace_root
         .and_then(|r| allow::load_allow_file(r, custom_allow_path).transpose())
-        .transpose()?
-        .map_or(0, |allow_file| {
-            allow::filter_violations(violations, &allow_file)
-        }))
+        .transpose()
 }
 
 fn build_lint_response(
+    report: &LintReport,
     request: &LintRequest<'_>,
-    categories: &[LintCategory],
-    rules_evaluated: usize,
     violations: &[LintViolation],
     suppressed: usize,
-    diff_reuse_hints: Vec<String>,
-    generation: &str,
 ) -> Result<Value> {
+    let LintReport {
+        categories,
+        rules_evaluated,
+        reuse_hints: diff_reuse_hints,
+        generation,
+        ..
+    } = report;
     let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
     let mut errors = 0usize;
     let mut warnings = 0usize;

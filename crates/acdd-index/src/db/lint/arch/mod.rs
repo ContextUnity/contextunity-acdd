@@ -3,6 +3,7 @@
 mod contracts;
 mod cycles;
 mod edges;
+mod membership;
 mod predicates;
 
 pub(in crate::db::lint) use predicates::{
@@ -19,7 +20,8 @@ use acdd_lint::{ArchRuleKind, ArchitectureConfig, ZoneSelector};
 use anyhow::Result;
 use contracts::{eval_boundary_entry, eval_must_implement};
 use cycles::eval_forbid_cycles;
-use edges::{eval_dependency_rule, eval_single_owner, InterfaceDispatchIndex};
+use edges::{eval_dependency_rule, eval_single_owner, ArchGraph};
+use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::HashSet;
 
@@ -81,39 +83,12 @@ pub(super) fn evaluate_arch_rules(
     if needs_external {
         index.ensure_external(conn)?;
     }
-    let dispatch_idx = needs_graph.then(|| InterfaceDispatchIndex::build(index));
+    let graph = needs_graph.then(|| ArchGraph::build(index));
 
     let mut source_cache = VerifiedSourceCache::new();
     let mut ast_rules: Vec<&LoadedRule> = Vec::new();
     for &loaded in rules {
-        let spec = &loaded.spec;
-        match spec.kind {
-            ArchRuleKind::ForbidDependency => eval_dependency_rule(
-                index,
-                arch,
-                dispatch_idx.as_ref().expect("dispatch_idx built"),
-                loaded,
-                false,
-                violations,
-            ),
-            ArchRuleKind::AllowOnlyDependencies => eval_dependency_rule(
-                index,
-                arch,
-                dispatch_idx.as_ref().expect("dispatch_idx built"),
-                loaded,
-                true,
-                violations,
-            ),
-            ArchRuleKind::SingleOwner => eval_single_owner(index, arch, loaded, violations),
-            ArchRuleKind::ForbidCycles => eval_forbid_cycles(index, arch, loaded, violations),
-            ArchRuleKind::BoundaryEntry => eval_boundary_entry(
-                index,
-                arch,
-                dispatch_idx.as_ref().expect("dispatch_idx built"),
-                loaded,
-                violations,
-            ),
-            ArchRuleKind::MustImplement => eval_must_implement(index, arch, loaded, violations),
+        match loaded.spec.kind {
             ArchRuleKind::DocIntegrity => evaluate_doc_integrity_rule(
                 index,
                 loaded,
@@ -123,8 +98,16 @@ pub(super) fn evaluate_arch_rules(
                 &mut doc_integrity_covered,
             ),
             ArchRuleKind::AstPattern => ast_rules.push(loaded),
-            ArchRuleKind::Builtin => {}
+            _ => {}
         }
+    }
+    if let Some(graph) = &graph {
+        // Graph rules only read the loaded index; results concatenate in rule order.
+        let per_rule: Vec<Vec<LintViolation>> = rules
+            .par_iter()
+            .map(|&loaded| eval_graph_rule(index, arch, graph, loaded))
+            .collect();
+        violations.extend(per_rule.into_iter().flatten());
     }
     eval_ast_patterns_batched(
         conn,
@@ -136,4 +119,28 @@ pub(super) fn evaluate_arch_rules(
         violations,
     )?;
     Ok(doc_integrity_covered)
+}
+
+fn eval_graph_rule(
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    graph: &ArchGraph<'_>,
+    loaded: &LoadedRule,
+) -> Vec<LintViolation> {
+    let mut found = Vec::new();
+    let out = &mut found;
+    match loaded.spec.kind {
+        ArchRuleKind::ForbidDependency => {
+            eval_dependency_rule(index, arch, graph, loaded, false, out)
+        }
+        ArchRuleKind::AllowOnlyDependencies => {
+            eval_dependency_rule(index, arch, graph, loaded, true, out)
+        }
+        ArchRuleKind::SingleOwner => eval_single_owner(index, arch, graph, loaded, out),
+        ArchRuleKind::ForbidCycles => eval_forbid_cycles(index, arch, graph, loaded, out),
+        ArchRuleKind::BoundaryEntry => eval_boundary_entry(index, arch, graph, loaded, out),
+        ArchRuleKind::MustImplement => eval_must_implement(index, arch, loaded, out),
+        ArchRuleKind::DocIntegrity | ArchRuleKind::AstPattern | ArchRuleKind::Builtin => {}
+    }
+    found
 }
