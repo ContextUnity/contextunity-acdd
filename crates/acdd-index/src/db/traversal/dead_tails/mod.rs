@@ -8,6 +8,7 @@ use super::types::{normalize_scope, page_bounds};
 use crate::db::{paging, reader::selectors as reader};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
+pub(crate) use graph::decode_local_facts;
 use graph::load_dead_tails_graph;
 use reachability::{collect_dangling_calls, collect_test_reachability, compute_prod_live};
 use rusqlite::Connection;

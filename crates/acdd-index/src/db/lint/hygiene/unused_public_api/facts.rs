@@ -1,9 +1,8 @@
 use super::emit::ModuleExport;
 use super::naming::{evidence_tail, pkg_scope_for_path};
-use crate::db::traversal::dead_tails::DeadTailsNode;
+use crate::db::traversal::dead_tails::{decode_local_facts, DeadTailsNode};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::{EdgeKind, NodeKind};
-use crate::typed_facts::decode_facts;
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -213,20 +212,18 @@ pub(super) fn load_rust_local_facts(
             .map(|&p| (p.to_owned(), HashSet::new()))
             .collect(),
     };
-    let mut stmt =
-        conn.prepare("SELECT path, facts_blob FROM local_facts WHERE language = 'rust'")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
+    let decoded = decode_local_facts(
+        conn,
+        "SELECT path, facts_blob FROM local_facts WHERE language = 'rust'",
+        |_| true,
+        |typed| typed.facts.references,
+    )?;
+    for (path, references) in decoded {
         let need_lines = paths_needing_lines.contains(&path);
         let is_mixed = mixed_files.contains(path.as_str());
-        let blob: Vec<u8> = row.get(1)?;
-        let Ok(typed) = decode_facts(&blob) else {
-            continue;
-        };
         data.record_file_references(
             &path,
-            typed.facts.references,
+            references,
             need_lines,
             is_mixed,
             nodes_by_id,

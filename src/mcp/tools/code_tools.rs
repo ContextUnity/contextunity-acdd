@@ -724,7 +724,7 @@ fn run_lint_tool(
             base: p.base.as_deref(),
         },
         allow_file: None,
-        one_shot: false,
+        reuse: acdd_index::db::lint::ReportReuse::Persisted,
         page: &page,
     });
     server.read_with_adapter(adapter, |c| {

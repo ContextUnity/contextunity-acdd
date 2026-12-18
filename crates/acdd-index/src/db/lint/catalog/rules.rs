@@ -454,23 +454,23 @@ pub(crate) fn selector_matches_file(
     zones: &BTreeMap<String, Vec<String>>,
     file_lang: Option<&str>,
 ) -> bool {
-    if selector.is_excluded(path) {
-        return false;
-    }
-    if !selector.languages.is_empty()
-        && !file_lang.is_some_and(|lang| {
+    !selector.is_excluded(path)
+        && selector_admits_language(selector, file_lang)
+        && (!selector.has_path_scope() || selector.matches_path(path, zones))
+}
+
+/// The `languages` criterion of [`selector_matches_file`]: unconstrained, or the file language is listed.
+pub(in crate::db::lint) fn selector_admits_language(
+    selector: &ZoneSelector,
+    file_lang: Option<&str>,
+) -> bool {
+    selector.languages.is_empty()
+        || file_lang.is_some_and(|lang| {
             selector
                 .languages
                 .iter()
                 .any(|allowed| allowed.eq_ignore_ascii_case(lang))
         })
-    {
-        return false;
-    }
-    if selector.has_path_scope() {
-        return selector.matches_path(path, zones);
-    }
-    true
 }
 
 pub(in crate::db::lint) fn selector_has_internal_criteria(selector: &ZoneSelector) -> bool {
@@ -487,6 +487,19 @@ pub(in crate::db::lint) fn selector_matches_node(
     zones: &BTreeMap<String, Vec<String>>,
     file_lang: Option<&str>,
 ) -> bool {
+    node_matches_selector(selector, node, file_lang, |path, lang| {
+        selector_matches_file(selector, path, zones, lang)
+    })
+}
+
+/// [`selector_matches_node`] with the file-level match (`path`, effective language) supplied by the caller, so a
+/// per-rule compiled matcher can answer it.
+pub(in crate::db::lint) fn node_matches_selector(
+    selector: &ZoneSelector,
+    node: &IndexedNode,
+    file_lang: Option<&str>,
+    matches_file: impl FnOnce(&str, Option<&str>) -> bool,
+) -> bool {
     if !selector_has_internal_criteria(selector) {
         return false;
     }
@@ -495,7 +508,7 @@ pub(in crate::db::lint) fn selector_matches_node(
     } else {
         Some(node.language.as_str())
     };
-    if !selector_matches_file(selector, &node.path, zones, effective_lang) {
+    if !matches_file(&node.path, effective_lang) {
         return false;
     }
     if !selector.symbols.is_empty() && !node_matches_symbols(node, &selector.symbols) {

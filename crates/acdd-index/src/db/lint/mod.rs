@@ -19,6 +19,7 @@ mod syntax;
 mod types;
 
 use super::paging;
+use super::writer::lint_reports::load_or_store;
 use acdd_core::format::hash::sha256_serde_json_hex;
 use acdd_core::response::QueryOptions;
 use acdd_lint::{
@@ -63,6 +64,7 @@ pub struct LintRequest<'a> {
 ///
 /// Violations are scoped, filtered, and sorted but not yet allow-filtered, so the allow baseline
 /// stays live per page and `--write-allow` can list every finding.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct LintReport {
     categories: Vec<LintCategory>,
     rules_evaluated: usize,
@@ -135,42 +137,52 @@ fn evaluate_lint(
         Vec::new()
     };
 
-    let doc_integrity_covered = if categories.contains(&LintCategory::Arch) {
-        arch::evaluate_arch_rules(
-            conn,
-            &mut index,
-            arch_cfg.as_ref(),
-            &active_rules,
-            &scoped_doc_findings,
-            ArchSourceProvider::Disk(request.workspace_root),
-            &mut violations,
-        )?
-    } else {
-        HashSet::new()
-    };
     let run_dups = categories.contains(&LintCategory::Duplicates);
     let reuse_hints_only =
         !run_dups && request.categories.is_none() && diff.is_some_and(|d| !d.diff_paths.is_empty());
-    let mut cx = registry::Cx {
-        conn,
-        index: &mut index,
+    let ids = (BuiltinRuleId::ALL.iter().copied().filter(requested))
+        .chain(reuse_hints_only.then_some(BuiltinRuleId::DuplicatesReuseHint));
+    let passes = registry::plan(arch_cfg.as_ref(), ids);
+    let inputs = registry::LaneInputs {
         arch: arch_cfg.as_ref(),
         sources: ArchSourceProvider::Disk(request.workspace_root),
         diff,
         baseline: request.workspace_root.map_or(BaselineSource::None, |root| {
             BaselineSource::Git(root, diff.and_then(|d| d.baseline_ref))
         }),
-        docs: registry::DocInputs {
+    };
+    let no_docs = registry::DocInputs {
+        findings: &[],
+        covered: &HashSet::new(),
+        rule_loading: &[],
+    };
+    registry::preload_dependency_registry(&inputs.cx(conn, &mut index, no_docs), &passes);
+    // Worker lanes run their passes while the arch rules run here; the main lane needs the docs those rules cover.
+    let diff_reuse_hints = std::thread::scope(|scope| -> Result<Vec<String>> {
+        let workers = registry::spawn(scope, conn, &index, inputs, &passes, &generation);
+        let doc_integrity_covered = if categories.contains(&LintCategory::Arch) {
+            arch::evaluate_arch_rules(
+                conn,
+                &mut index,
+                arch_cfg.as_ref(),
+                &active_rules,
+                &scoped_doc_findings,
+                inputs.sources,
+                &mut violations,
+            )?
+        } else {
+            HashSet::new()
+        };
+        let docs = registry::DocInputs {
             findings: &scoped_doc_findings,
             covered: &doc_integrity_covered,
             rule_loading: &rule_loading,
-        },
-        reuse_hints: Vec::new(),
-    };
-    let ids = (BuiltinRuleId::ALL.iter().copied().filter(requested))
-        .chain(reuse_hints_only.then_some(BuiltinRuleId::DuplicatesReuseHint));
-    registry::run(&mut cx, ids, &mut violations)?;
-    let diff_reuse_hints = std::mem::take(&mut cx.reuse_hints);
+        };
+        let mut cx = inputs.cx(conn, &mut index, docs);
+        let (found, lane_hints) = registry::finish(workers, &mut cx, &passes)?;
+        violations.extend(found);
+        Ok([cx.reuse_hints, lane_hints].concat())
+    })?;
 
     filter_and_sort_violations(&mut violations, &index.scope, request, minimum_severity);
     Ok(LintReport {
@@ -218,14 +230,31 @@ impl LintReport {
 #[derive(Default)]
 pub struct LintReportCache(Mutex<Option<(String, Arc<LintReport>)>>);
 
+/// Where [`LintReportCache::report`] may reuse a report from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReportReuse {
+    /// Only the reader's in-memory report.
+    Memory,
+    /// Also the report persisted beside a file-backed index database by an earlier process.
+    Persisted,
+    /// None: evaluate again and refresh the in-memory and persisted reports.
+    Refresh,
+}
+
 impl LintReportCache {
-    /// The cached report for this request, evaluating it once on a miss.
+    /// The report for this request from `reuse`, evaluating it on a miss; a persisted-store write is best effort.
+    ///
+    /// A persisted key also holds the engine build, so a rebuilt binary never reads an older engine's report.
     pub fn report(
         &self,
         conn: &Connection,
         request: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
+        reuse: ReportReuse,
     ) -> Result<Arc<LintReport>> {
+        let db = (reuse != ReportReuse::Memory)
+            .then(|| conn.path().filter(|p| !p.is_empty()).map(Path::new))
+            .flatten();
         let generation = paging::generation(conn, request.page)?;
         // Ratchet rules read blobs of the baseline ref (`HEAD` when unset), so its commit OID is key content.
         let baseline = request.workspace_root.map(|root| {
@@ -243,21 +272,34 @@ impl LintReportCache {
             "architecture": request.architecture,
             "workspace_root": request.workspace_root,
             "diff": diff.map(|d| json!([d.diff_paths, d.baseline_ref, d.deferred_public_seams, d.custom_allow_path, d.no_baseline])),
+            "engine": db.map(|_| engine_build()),
         }))?;
+        let refresh = reuse == ReportReuse::Refresh;
         let hit = self.0.lock().ok().and_then(|slot| {
             slot.as_ref()
-                .filter(|(cached, _)| *cached == key)
+                .filter(|(cached, _)| !refresh && *cached == key)
                 .map(|(_, report)| Arc::clone(report))
         });
         if let Some(report) = hit {
             return Ok(report);
         }
-        let report = Arc::new(evaluate_lint(conn, request, diff)?);
+        let evaluate = || evaluate_lint(conn, request, diff);
+        let report = Arc::new(match db {
+            Some(db) => load_or_store(db, &key, refresh, evaluate)?,
+            None => evaluate()?,
+        });
         if let Ok(mut slot) = self.0.lock() {
             *slot = Some((key, Arc::clone(&report)));
         }
         Ok(report)
     }
+}
+
+/// The package version and running executable's size and modification time.
+fn engine_build() -> Value {
+    let exe = std::env::current_exe().and_then(std::fs::metadata);
+    let stamp = exe.ok().map(|m| (m.len(), m.modified().ok()));
+    json!([env!("CARGO_PKG_VERSION"), format!("{stamp:?}")])
 }
 
 fn filter_and_sort_violations(

@@ -336,64 +336,98 @@ fn record_tree_match(
     !bounded && matches.len() >= target.limit
 }
 
-fn match_prepared_tree(
-    profile: &dyn LanguageProfile,
-    variant: &PreparedVariant,
-    tree: &Tree,
-    target: TreeMatchTarget<'_>,
-    budget: &mut SearchBudget,
-) -> Result<SearchPage> {
-    let bounded = budget.deadline.is_some();
-    let pn = variant
-        .prepared
-        .node(profile)
-        .context("search pattern root is empty")?;
-    let capabilities = profile.ast_search_capabilities();
-    let mut stack = vec![tree.root_node()];
-    let mut matches = Vec::new();
-    let mut spans = Vec::new();
-    let mut matched_count = 0;
-    let mut visited = 0;
-    while let Some(n) = stack.pop() {
-        visited += 1;
-        if !budget.step() || (bounded && visited > 100_000) {
-            return Ok(SearchPage::new(matches, spans, matched_count, false, true));
+/// One matcher's state in a shared tree walk: its pattern, its own budget, and the page collected so far.
+struct TreeWalk<'v> {
+    variant: &'v PreparedVariant,
+    pattern: Syntax<'v>,
+    capabilities: AstSearchCapabilities,
+    budget: SearchBudget,
+    matches: Vec<serde_json::Value>,
+    spans: Vec<Range<usize>>,
+    matched_count: usize,
+    page: Option<SearchPage>,
+}
+
+impl<'v> TreeWalk<'v> {
+    fn new(
+        profile: &dyn LanguageProfile,
+        variant: &'v PreparedVariant,
+        budget: SearchBudget,
+    ) -> Result<Self> {
+        Ok(Self {
+            variant,
+            pattern: (variant.prepared.node(profile)).context("search pattern root is empty")?,
+            capabilities: profile.ast_search_capabilities(),
+            budget,
+            matches: Vec::new(),
+            spans: Vec::new(),
+            matched_count: 0,
+            page: None,
+        })
+    }
+
+    /// Matches `node`, the `visited`-th node of the walk; `false` once this walk's page is final.
+    fn visit(&mut self, node: Syntax<'_>, visited: usize, target: &TreeMatchTarget<'_>) -> bool {
+        let bounded = self.budget.deadline.is_some();
+        if !self.budget.step() || (bounded && visited > 100_000) {
+            return self.finish(false, true);
         }
         let mut captures = serde_json::Map::new();
         let matched = structural_match(
-            pn,
-            n,
-            &variant.prepared.source,
+            self.pattern,
+            node,
+            &self.variant.prepared.source,
             target.source,
             &mut captures,
-            budget,
+            &mut self.budget,
             StructuralMatchOptions {
-                capabilities: &capabilities,
-                declaration_root: variant.prepared.mode == PatternMode::Declaration,
-                declaration_prefix_end: variant.prepared.declaration_prefix_end,
+                capabilities: &self.capabilities,
+                declaration_root: self.variant.prepared.mode == PatternMode::Declaration,
+                declaration_prefix_end: self.variant.prepared.declaration_prefix_end,
             },
         );
-        if budget.exhausted {
-            return Ok(SearchPage::new(matches, spans, matched_count, false, true));
+        if self.budget.exhausted {
+            return self.finish(false, true);
         }
-        if matched
-            && record_tree_match(
-                n,
-                &target,
-                captures,
-                bounded,
-                &mut matched_count,
-                &mut matches,
-                &mut spans,
-            )
-        {
-            return Ok(SearchPage::new(matches, spans, matched_count, false, false));
+        let (count, matches, spans) = (&mut self.matched_count, &mut self.matches, &mut self.spans);
+        if matched && record_tree_match(node, target, captures, bounded, count, matches, spans) {
+            return self.finish(false, false);
         }
-        let mut c = n.walk();
-        let children: Vec<_> = n.named_children(&mut c).collect();
-        stack.extend(children.into_iter().rev());
+        true
     }
-    Ok(SearchPage::new(matches, spans, matched_count, true, false))
+
+    fn finish(&mut self, complete: bool, work_limited: bool) -> bool {
+        let (items, spans) = (
+            std::mem::take(&mut self.matches),
+            std::mem::take(&mut self.spans),
+        );
+        let page = SearchPage::new(items, spans, self.matched_count, complete, work_limited);
+        self.page = Some(page);
+        false
+    }
+
+    /// The final page; a walk still active when the tree ran out traversed it completely.
+    fn into_page(mut self) -> SearchPage {
+        if self.page.is_none() {
+            self.finish(true, false);
+        }
+        self.page.expect("page finished")
+    }
+}
+
+/// Walks `tree` once in pre-order over named nodes, visiting each still-active walk at every node, so the tree is
+/// traversed once for all matchers of a file.
+fn walk_tree(tree: &Tree, target: &TreeMatchTarget<'_>, walks: &mut [TreeWalk<'_>]) {
+    let mut active: Vec<usize> = (0..walks.len()).collect();
+    let mut stack = vec![tree.root_node()];
+    let mut visited = 0;
+    while let Some(node) = stack.pop().filter(|_| !active.is_empty()) {
+        visited += 1;
+        active.retain(|&i| walks[i].visit(node, visited, target));
+        let (mut cursor, start) = (node.walk(), stack.len());
+        stack.extend(node.named_children(&mut cursor));
+        stack[start..].reverse();
+    }
 }
 
 fn evaluate_active_matchers(
@@ -417,22 +451,19 @@ fn evaluate_active_matchers(
         }
         return Ok(());
     };
-    for &idx in active_indices {
-        let matcher = &matchers[idx];
-        let variant = &matcher
-            .prepared_by_grammar
-            .iter()
-            .find(|(cached, _)| cached == grammar)
-            .expect("variant prepared above")
-            .1;
-        let mut match_budget = SearchBudget::bounded(deadline);
-        pages[idx] = Some(match_prepared_tree(
-            matcher.profile,
-            variant,
-            &tree,
-            TreeMatchTarget { ..target },
-            &mut match_budget,
-        )?);
+    let mut walks = (active_indices.iter())
+        .map(|&idx| {
+            let matcher = &matchers[idx];
+            let variant = &(matcher.prepared_by_grammar.iter())
+                .find(|(cached, _)| cached == grammar)
+                .expect("variant prepared above")
+                .1;
+            TreeWalk::new(matcher.profile, variant, SearchBudget::bounded(deadline))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    walk_tree(&tree, &target, &mut walks);
+    for (&idx, walk) in active_indices.iter().zip(walks) {
+        pages[idx] = Some(walk.into_page());
     }
     Ok(())
 }
@@ -627,18 +658,16 @@ impl PreparedAstMatcher {
             None if bounded => return Ok(SearchPage::limited()),
             None => bail!("parse cancelled"),
         };
-        match_prepared_tree(
-            self.profile,
-            variant,
-            &tree,
-            TreeMatchTarget {
-                source,
-                path,
-                offset,
-                limit,
-            },
-            &mut budget,
-        )
+        let target = TreeMatchTarget {
+            source,
+            path,
+            offset,
+            limit,
+        };
+        let mut walk = [TreeWalk::new(self.profile, variant, budget)?];
+        walk_tree(&tree, &target, &mut walk);
+        let [walk] = walk;
+        Ok(walk.into_page())
     }
 }
 

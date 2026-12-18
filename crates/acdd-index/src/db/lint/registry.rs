@@ -9,11 +9,14 @@ use super::hygiene::baseline_source::BaselineSource;
 use super::types::LintDiffContext;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use super::{design_depth, duplicates, hygiene, syntax};
+use crate::db::commitments::{read_metadata, MetadataKey};
+use crate::db::reader::open::open_raw_confined_readonly;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::path::Path;
+use std::thread::{Scope, ScopedJoinHandle};
 
 /// Document and rule-loading findings of one run, reported by the `docs.*` rules.
 pub(super) struct DocInputs<'a> {
@@ -215,34 +218,227 @@ impl Evaluator {
     }
 }
 
-/// Runs the evaluators of the enabled rules among `ids`, each evaluator once, into `out`: a family pass runs when any
-/// of its requested members is enabled and keeps only the findings of those members.
+/// Independent groups of passes: a worker lane reads only its own connection and index facts, so lanes run in
+/// parallel; `Main` passes read the document findings the arch rules mark covered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lane {
+    Main,
+    Index,
+    DeadTails,
+    Graph,
+}
+
+/// One family pass and the enabled members it reports.
+pub(super) struct Pass {
+    evaluator: Evaluator,
+    family: Vec<BuiltinRuleId>,
+}
+
+impl Pass {
+    pub(super) fn lane(&self) -> Lane {
+        use Evaluator as E;
+        match self.evaluator {
+            E::DocFindings | E::RuleLoading => Lane::Main,
+            E::DeadTails => Lane::DeadTails,
+            E::Parse | E::Duplicates | E::Cycles => Lane::Graph,
+            _ => Lane::Index,
+        }
+    }
+
+    /// Runs the shared pass once and keeps only its members' findings, with their rule settings.
+    pub(super) fn run(&self, cx: &mut Cx<'_>) -> Result<Vec<LintViolation>> {
+        let mut found = Vec::new();
+        self.evaluator.run(cx, &self.family, &mut found)?;
+        let member =
+            |v: &LintViolation| (v.rule_id.parse()).map_or(true, |id| self.family.contains(&id));
+        let found = found.into_iter().filter(member);
+        Ok(found
+            .filter_map(|v| v.with_rule_settings(cx.arch))
+            .collect())
+    }
+}
+
+/// The family passes of the enabled rules among `ids` in evaluation order, each evaluator once: a family pass runs
+/// when any of its requested members is enabled.
+pub(super) fn plan(
+    arch: &ArchitectureConfig,
+    ids: impl IntoIterator<Item = BuiltinRuleId>,
+) -> Vec<Pass> {
+    let enabled: Vec<BuiltinRuleId> = (ids.into_iter())
+        .filter(|&id| arch.settings.rule(id).enabled())
+        .collect();
+    let mut passes: Vec<Pass> = Vec::new();
+    for &id in &enabled {
+        let evaluator = evaluator(id);
+        if passes.iter().any(|p| p.evaluator == evaluator) {
+            continue;
+        }
+        let family = (enabled.iter().copied())
+            .filter(|&other| self::evaluator(other) == evaluator)
+            .collect();
+        passes.push(Pass { evaluator, family });
+    }
+    passes
+}
+
+/// Runs the passes of the enabled rules among `ids` in sequence into `out`.
 pub(super) fn run(
     cx: &mut Cx<'_>,
     ids: impl IntoIterator<Item = BuiltinRuleId>,
     out: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let enabled: Vec<BuiltinRuleId> = ids
-        .into_iter()
-        .filter(|&id| cx.arch.settings.rule(id).enabled())
-        .collect();
-    let mut ran: Vec<Evaluator> = Vec::new();
-    for &id in &enabled {
-        let evaluator = evaluator(id);
-        if ran.contains(&evaluator) {
-            continue;
-        }
-        ran.push(evaluator);
-        let family: Vec<BuiltinRuleId> = (enabled.iter().copied())
-            .filter(|&other| self::evaluator(other) == evaluator)
-            .collect();
-        let start = out.len();
-        evaluator.run(cx, &family, out)?;
-        let found: Vec<LintViolation> = out.drain(start..).collect();
-        let member = |v: &LintViolation| v.rule_id.parse().map_or(true, |id| family.contains(&id));
-        out.extend(
-            (found.into_iter().filter(member)).filter_map(|v| v.with_rule_settings(cx.arch)),
-        );
+    for pass in plan(cx.arch, ids) {
+        out.extend(pass.run(cx)?);
     }
     Ok(())
+}
+
+/// Collects the shared dependency registry with the root its first sequential reader would pass, so parallel lanes
+/// read the value a sequential run reads.
+pub(super) fn preload_dependency_registry(cx: &Cx<'_>, passes: &[Pass]) {
+    let root = cx.sources.root();
+    let first = passes.iter().find_map(|p| match p.evaluator {
+        Evaluator::TypeHomonym | Evaluator::Duplicates => Some(root),
+        Evaluator::PassThrough => Some(None),
+        _ => None,
+    });
+    if let Some(root) = first {
+        cx.index.dependency_registry(cx.conn, root);
+    }
+}
+
+// Parallel rule lanes: independent family passes run on their own read-only connections to the index file, pinned
+// to the generation of the caller's snapshot, and their findings merge in sequential pass order.
+
+const WORKER_LANES: [Lane; 3] = [Lane::Index, Lane::DeadTails, Lane::Graph];
+
+/// The findings of a lane's passes by plan position, and its duplicates reuse hints.
+type LaneOutput = (Vec<(usize, Vec<LintViolation>)>, Vec<String>);
+
+/// Every pass's findings in plan order, and the worker lanes' reuse hints.
+pub(super) type LaneOutputs = (Vec<LintViolation>, Vec<String>);
+
+/// Worker lanes running on scoped threads; `None` output means the lane did not run.
+pub(super) type Workers<'scope> = Vec<ScopedJoinHandle<'scope, Result<Option<LaneOutput>>>>;
+
+/// The read-only inputs every lane shares.
+#[derive(Clone, Copy)]
+pub(super) struct LaneInputs<'a> {
+    pub(super) arch: &'a ArchitectureConfig,
+    pub(super) sources: ArchSourceProvider<'a>,
+    pub(super) diff: Option<&'a LintDiffContext<'a>>,
+    pub(super) baseline: BaselineSource<'a>,
+}
+
+impl<'a> LaneInputs<'a> {
+    pub(super) fn cx<'c>(
+        self,
+        conn: &'c Connection,
+        index: &'c mut LintIndexData,
+        docs: DocInputs<'c>,
+    ) -> Cx<'c>
+    where
+        'a: 'c,
+    {
+        Cx {
+            conn,
+            index,
+            arch: self.arch,
+            sources: self.sources,
+            diff: self.diff,
+            baseline: self.baseline,
+            docs,
+            reuse_hints: Vec::new(),
+        }
+    }
+}
+
+/// Spawns every worker lane that has passes, each on a fork of `index`; none for an in-memory database.
+pub(super) fn spawn<'scope, 'env>(
+    scope: &'scope Scope<'scope, 'env>,
+    conn: &Connection,
+    index: &LintIndexData,
+    inputs: LaneInputs<'env>,
+    passes: &'env [Pass],
+    generation: &'env str,
+) -> Workers<'scope> {
+    let Some(db) = conn.path().filter(|p| !p.is_empty()).map(Path::new) else {
+        return Vec::new();
+    };
+    let lanes = WORKER_LANES.iter().filter_map(|&lane| {
+        let mine: Vec<(usize, &Pass)> = (passes.iter().enumerate())
+            .filter(|(_, p)| p.lane() == lane)
+            .collect();
+        if mine.is_empty() {
+            return None;
+        }
+        let (db, index) = (db.to_path_buf(), index.fork());
+        Some(scope.spawn(move || run_lane(&db, generation, index, inputs, &mine)))
+    });
+    lanes.collect()
+}
+
+/// Joins the worker lanes and runs every pass no lane ran on `cx`, returning all findings in plan order and the
+/// worker lanes' reuse hints (a pass run on `cx` reports its hints there).
+pub(super) fn finish(
+    workers: Workers<'_>,
+    cx: &mut Cx<'_>,
+    passes: &[Pass],
+) -> Result<LaneOutputs> {
+    let mut by_pass: Vec<Option<Vec<LintViolation>>> = passes.iter().map(|_| None).collect();
+    let mut reuse_hints = Vec::new();
+    for worker in workers {
+        let joined = worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        if let Some((found, hints)) = joined? {
+            for (at, violations) in found {
+                by_pass[at] = Some(violations);
+            }
+            reuse_hints.extend(hints);
+        }
+    }
+    for (slot, pass) in by_pass.iter_mut().zip(passes) {
+        if slot.is_none() {
+            *slot = Some(pass.run(cx)?);
+        }
+    }
+    Ok((
+        by_pass.into_iter().flatten().flatten().collect(),
+        reuse_hints,
+    ))
+}
+
+/// Runs `passes` on a connection pinned to `generation`; `None` when it cannot open or reads another generation.
+fn run_lane(
+    db: &Path,
+    generation: &str,
+    mut index: LintIndexData,
+    inputs: LaneInputs<'_>,
+    passes: &[(usize, &Pass)],
+) -> Result<Option<LaneOutput>> {
+    let Some(conn) = open_pinned(db, generation) else {
+        return Ok(None);
+    };
+    let covered = HashSet::new();
+    let docs = DocInputs {
+        findings: &[],
+        covered: &covered,
+        rule_loading: &[],
+    };
+    let mut cx = inputs.cx(&conn, &mut index, docs);
+    let mut found = Vec::with_capacity(passes.len());
+    for &(at, pass) in passes {
+        found.push((at, pass.run(&mut cx)?));
+    }
+    Ok(Some((found, cx.reuse_hints)))
+}
+
+/// A read-only connection holding one read transaction on `db` at `generation`.
+fn open_pinned(db: &Path, generation: &str) -> Option<Connection> {
+    let conn = open_raw_confined_readonly(db).ok()?;
+    conn.execute_batch("PRAGMA mmap_size=268435456; BEGIN DEFERRED")
+        .ok()?;
+    let current = read_metadata(&conn, MetadataKey::OutputRoot).ok()?;
+    (current == generation).then_some(conn)
 }

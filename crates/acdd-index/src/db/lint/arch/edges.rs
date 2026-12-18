@@ -1,19 +1,20 @@
 //! Dependency, single-owner, and external-symbol rule evaluation over indexed edges.
 
-use super::membership::PathMembership;
+use super::membership::RuleSelectors;
 use super::predicates::{
     check_dependency_edge_violation, check_external_rule_violation,
     check_single_owner_edge_violation, external_source_matches_selector,
 };
+use crate::db::lint::catalog::membership::SelectorPaths;
 use crate::db::lint::catalog::rules::{
     edge_kind_and_confidence_match_rule, push_arch_violation, selector_has_internal_criteria,
-    selector_matches_node, LoadedRule,
+    LoadedRule,
 };
 use crate::db::lint::types::{
     ExternalOccurrence, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::models::tags::{EdgeKind, NodeKind};
-use acdd_lint::{ArchRuleSpec, ArchitectureConfig, ZoneSelector};
+use acdd_lint::{ArchRuleSpec, ArchitectureConfig};
 use std::collections::HashMap;
 
 pub(super) fn push_edge_violation(
@@ -170,11 +171,10 @@ fn edge_allowed_for_test_policy(
 
 fn external_matches_from_selector(
     index: &LintIndexData,
-    from_sel: &ZoneSelector,
-    arch: &ArchitectureConfig,
-    path: &str,
-    line: Option<usize>,
+    from: &SelectorPaths<'_>,
+    ext: &ExternalOccurrence,
 ) -> bool {
+    let (path, line) = (ext.path.as_str(), ext.line);
     let lang = index.file_language(path);
     let nodes = index
         .nodes
@@ -186,10 +186,8 @@ fn external_matches_from_selector(
                 .map(|hashes| hashes.iter().filter_map(move |h| nodes.get(h)))
         });
     match nodes {
-        Some(iter) => external_source_matches_selector(from_sel, arch, path, lang, line, iter),
-        None => {
-            external_source_matches_selector(from_sel, arch, path, lang, line, std::iter::empty())
-        }
+        Some(iter) => external_source_matches_selector(from, path, lang, line, iter),
+        None => external_source_matches_selector(from, path, lang, line, std::iter::empty()),
     }
 }
 
@@ -202,12 +200,15 @@ struct GatedEdge<'a> {
     pair: usize,
 }
 
-/// Rule-independent edge facts computed once per run: resolved nodes, archive exclusion, scope, and test policy.
+/// Rule-independent edge and external-occurrence facts computed once per run: resolved nodes, archive exclusion,
+/// scope, and test policy.
 pub(super) struct ArchGraph<'a> {
     pub(super) dispatch: InterfaceDispatchIndex<'a>,
     edges: Vec<GatedEdge<'a>>,
     /// Distinct `(src_path, dst_path)` file pairs; each rule evaluates its path selectors once per pair, not per edge.
     pairs: Vec<(&'a str, &'a str)>,
+    /// In-scope, non-archive external occurrences with whether they lie outside test code.
+    externals: Vec<(&'a ExternalOccurrence, bool)>,
 }
 
 impl<'a> ArchGraph<'a> {
@@ -240,11 +241,34 @@ impl<'a> ArchGraph<'a> {
                 })
             })
             .collect();
+        let externals = (index.external_occurrences.iter().flatten())
+            .filter(|ext| {
+                !index.file_role(&ext.path).is_archive() && index.scope.in_scope(&ext.path)
+            })
+            .map(|ext| {
+                let in_tests = ext.line.map_or_else(
+                    || index.is_file_test(&ext.path),
+                    |l| index.is_test_location(&ext.path, l),
+                );
+                (ext, !in_tests)
+            })
+            .collect();
         Self {
             dispatch: InterfaceDispatchIndex::build(index),
             edges: gated,
             pairs,
+            externals,
         }
+    }
+
+    /// External occurrences admitted by `spec`'s test policy, in index order.
+    fn rule_externals<'s>(
+        &'s self,
+        spec: &'s ArchRuleSpec,
+    ) -> impl Iterator<Item = &'a ExternalOccurrence> + 's {
+        (self.externals.iter())
+            .filter(|(_, test_free)| spec.include_tests || *test_free)
+            .map(|&(ext, _)| ext)
     }
 
     /// Edges admitted by `spec`, in index order, whose file pair passes `admits(src_path, dst_path)` (a necessary path
@@ -266,30 +290,26 @@ impl<'a> ArchGraph<'a> {
     }
 }
 
-fn iter_rule_externals<'a>(
-    index: &'a LintIndexData,
-    arch: &'a ArchitectureConfig,
-    spec: &'a ArchRuleSpec,
-    from_sel: Option<&'a ZoneSelector>,
-) -> impl Iterator<Item = &'a ExternalOccurrence> {
-    let externals = index
-        .external_occurrences
-        .as_deref()
-        .expect("externals loaded");
-    externals.iter().filter(move |ext| {
-        if index.file_role(&ext.path).is_archive() || !index.scope.in_scope(&ext.path) {
-            return false;
-        }
-        if !spec.include_tests
-            && ext.line.map_or_else(
-                || index.is_file_test(&ext.path),
-                |l| index.is_test_location(&ext.path, l),
-            )
+/// Reports `spec`'s external-symbol violations among the occurrences its `from` selector admits.
+fn eval_rule_externals(
+    index: &LintIndexData,
+    graph: &ArchGraph<'_>,
+    loaded: &LoadedRule,
+    sels: &RuleSelectors<'_>,
+    (allow_only, single_owner): (bool, bool),
+    violations: &mut Vec<LintViolation>,
+) {
+    let spec = &loaded.spec;
+    let admitted = graph.rule_externals(spec).filter(|ext| {
+        (sels.from.as_ref()).is_none_or(|from| external_matches_from_selector(index, from, ext))
+    });
+    for ext in admitted {
+        if let Some((msg, display)) =
+            check_external_rule_violation(spec, sels, allow_only, single_owner, ext)
         {
-            return false;
+            push_ext_violation(violations, loaded, ext, msg, display);
         }
-        from_sel.is_none_or(|f| external_matches_from_selector(index, f, arch, &ext.path, ext.line))
-    })
+    }
 }
 
 pub(super) fn is_permitted_interface_dispatch<F>(
@@ -314,20 +334,18 @@ where
 
 fn interface_allowed_for_dependency(
     index: &LintIndexData,
-    arch: &ArchitectureConfig,
     allow_only: bool,
-    from_sel: &ZoneSelector,
-    to_sel: &ZoneSelector,
+    (from, to): (&SelectorPaths<'_>, &SelectorPaths<'_>),
     src_path: &str,
     iface: &IndexedNode,
 ) -> bool {
     let iface_lang = index.file_language(&iface.path);
     if allow_only {
         iface.path == src_path
-            || selector_matches_node(from_sel, iface, &arch.zones, iface_lang)
-            || selector_matches_node(to_sel, iface, &arch.zones, iface_lang)
+            || from.matches_node(iface, iface_lang)
+            || to.matches_node(iface, iface_lang)
     } else {
-        !selector_matches_node(to_sel, iface, &arch.zones, iface_lang)
+        !to.matches_node(iface, iface_lang)
     }
 }
 
@@ -340,28 +358,21 @@ pub(super) fn eval_dependency_rule(
     violations: &mut Vec<LintViolation>,
 ) {
     let spec = &loaded.spec;
-    let (Some(from_sel), Some(to_sel)) = (&spec.from, &spec.to) else {
+    let sels = RuleSelectors::new(spec, &arch.zones);
+    let (Some(from), Some(to)) = (&sels.from, &sels.to) else {
         return;
     };
-    let check_internal = allow_only || selector_has_internal_criteria(to_sel);
-    if check_internal {
-        let (from_m, to_m) = (
-            PathMembership::for_selector(from_sel, &arch.zones),
-            PathMembership::for_selector(to_sel, &arch.zones),
-        );
+    if allow_only || selector_has_internal_criteria(to.selector) {
         // allow-only violations need only a matching source; forbid violations need both ends in their selectors.
-        let admits = |s: &str, d: &str| from_m.admits(s) && (allow_only || to_m.admits(d));
+        let admits = |s: &str, d: &str| from.paths.admits(s) && (allow_only || to.paths.admits(d));
         for (edge, src, dst) in graph.rule_edges(spec, true, admits) {
             if is_permitted_interface_dispatch(&graph.dispatch, spec, edge, dst, |iface| {
-                interface_allowed_for_dependency(
-                    index, arch, allow_only, from_sel, to_sel, &src.path, iface,
-                )
+                interface_allowed_for_dependency(index, allow_only, (from, to), &src.path, iface)
             }) {
                 continue;
             }
             if let Some(msg) = check_dependency_edge_violation(
-                arch,
-                spec,
+                &sels,
                 allow_only,
                 src,
                 index.file_language(&src.path),
@@ -372,14 +383,8 @@ pub(super) fn eval_dependency_rule(
             }
         }
     }
-
-    if to_sel.external_symbols.is_empty() {
-        return;
-    }
-    for ext in iter_rule_externals(index, arch, spec, Some(from_sel)) {
-        if let Some((msg, display)) = check_external_rule_violation(spec, allow_only, false, ext) {
-            push_ext_violation(violations, loaded, ext, msg, display);
-        }
+    if !to.selector.external_symbols.is_empty() {
+        eval_rule_externals(index, graph, loaded, &sels, (allow_only, false), violations);
     }
 }
 
@@ -391,24 +396,19 @@ pub(super) fn eval_single_owner(
     violations: &mut Vec<LintViolation>,
 ) {
     let spec = &loaded.spec;
-    let Some(to_sel) = &spec.to else {
+    let sels = RuleSelectors::new(spec, &arch.zones);
+    let Some(to) = &sels.to else {
         return;
     };
-
-    let owners = PathMembership::for_globs(&spec.owner_paths);
-    if selector_has_internal_criteria(to_sel) {
-        let from_m = spec
-            .from
-            .as_ref()
-            .map(|sel| PathMembership::for_selector(sel, &arch.zones));
-        let to_m = PathMembership::for_selector(to_sel, &arch.zones);
+    if selector_has_internal_criteria(to.selector) {
         let admits = |s: &str, d: &str| {
-            !owners.admits(s) && from_m.as_ref().is_none_or(|m| m.admits(s)) && to_m.admits(d)
+            !sels.owners.admits(s)
+                && sels.from.as_ref().is_none_or(|m| m.paths.admits(s))
+                && to.paths.admits(d)
         };
         for (edge, src, dst) in graph.rule_edges(spec, true, admits) {
             if let Some(msg) = check_single_owner_edge_violation(
-                arch,
-                spec,
+                &sels,
                 src,
                 index.file_language(&src.path),
                 dst,
@@ -418,12 +418,7 @@ pub(super) fn eval_single_owner(
             }
         }
     }
-
-    if !to_sel.external_symbols.is_empty() {
-        for ext in iter_rule_externals(index, arch, spec, spec.from.as_ref()) {
-            if let Some((msg, display)) = check_external_rule_violation(spec, false, true, ext) {
-                push_ext_violation(violations, loaded, ext, msg, display);
-            }
-        }
+    if !to.selector.external_symbols.is_empty() {
+        eval_rule_externals(index, graph, loaded, &sels, (false, true), violations);
     }
 }

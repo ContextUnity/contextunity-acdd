@@ -1,53 +1,27 @@
-//! Per-run compiled path membership: a selector's globs compiled once from the live zone map.
+//! Dependency-family architecture rule selectors compiled once per rule evaluation.
 
-use acdd_core::path_policy::{normalize_rel_path, CompiledGlob};
-use acdd_lint::ZoneSelector;
+use crate::db::lint::catalog::membership::{PathMembership, SelectorPaths};
+use acdd_lint::{ArchRuleSpec, ZoneSelector};
 use std::collections::BTreeMap;
 
-/// Path admission of one selector (or glob list) for one evaluation; never outlives the zones it was built from.
-pub(in crate::db::lint) struct PathMembership {
-    includes: Vec<CompiledGlob>,
-    excludes: Vec<CompiledGlob>,
-    scoped: bool,
+/// A dependency-family rule's `from` / `to` selectors and `owner_paths`, compiled once per rule evaluation.
+pub(in crate::db::lint) struct RuleSelectors<'s> {
+    pub(in crate::db::lint) from: Option<SelectorPaths<'s>>,
+    pub(in crate::db::lint) to: Option<SelectorPaths<'s>>,
+    pub(in crate::db::lint) owners: PathMembership,
 }
 
-fn compile<'a>(globs: impl Iterator<Item = &'a String>) -> Vec<CompiledGlob> {
-    globs.map(|glob| CompiledGlob::new(glob)).collect()
-}
-
-impl PathMembership {
-    /// Mirrors `selector_matches_file`'s path rules: exclusions win, then `paths`/`zones` globs when the selector has a path scope.
-    pub(in crate::db::lint) fn for_selector(
-        selector: &ZoneSelector,
+impl<'s> RuleSelectors<'s> {
+    pub(in crate::db::lint) fn new(
+        spec: &'s ArchRuleSpec,
         zones: &BTreeMap<String, Vec<String>>,
     ) -> Self {
-        let zone_globs = selector
-            .zones
-            .iter()
-            .filter_map(|zone| zones.get(zone))
-            .flatten();
+        let compile =
+            |sel: &'s Option<ZoneSelector>| sel.as_ref().map(|sel| SelectorPaths::new(sel, zones));
         Self {
-            includes: compile(selector.paths.iter().chain(zone_globs)),
-            excludes: compile(selector.exclude_paths.iter()),
-            scoped: selector.has_path_scope(),
+            from: compile(&spec.from),
+            to: compile(&spec.to),
+            owners: PathMembership::for_globs(&spec.owner_paths),
         }
-    }
-
-    /// A glob list that admits only its matches (`owner_paths`, `entrypoints`); empty admits nothing.
-    pub(in crate::db::lint) fn for_globs(globs: &[String]) -> Self {
-        Self {
-            includes: compile(globs.iter()),
-            excludes: Vec::new(),
-            scoped: true,
-        }
-    }
-
-    pub(in crate::db::lint) fn admits(&self, path: &str) -> bool {
-        let Some(norm) = normalize_rel_path(path) else {
-            return false;
-        };
-        let segs: Vec<&str> = norm.split('/').collect();
-        let any = |globs: &[CompiledGlob]| globs.iter().any(|g| g.matches_segments(&segs));
-        !any(&self.excludes) && (!self.scoped || any(&self.includes))
     }
 }

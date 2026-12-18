@@ -10,9 +10,34 @@ use crate::typed_facts::{decode_facts, FlowState, TypedFacts};
 use acdd_core::file_roles::is_test_line;
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
+use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+
+/// The `(path, project(facts))` of the `local_facts` rows `sql` selects as `(path, facts_blob)` whose path `keep`
+/// admits, in row order; rows whose blob does not decode are skipped. Blobs are read sequentially and decoded in
+/// parallel.
+pub(crate) fn decode_local_facts<T: Send>(
+    conn: &Connection,
+    sql: &str,
+    keep: impl Fn(&str) -> bool,
+    project: impl Fn(TypedFacts) -> T + Sync,
+) -> Result<Vec<(String, T)>> {
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt.query([])?;
+    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if keep(&path) {
+            blobs.push((path, row.get(1)?));
+        }
+    }
+    Ok(blobs
+        .into_par_iter()
+        .filter_map(|(path, blob)| Some((path, project(decode_facts(&blob).ok()?))))
+        .collect())
+}
 fn is_under_cfg_test_module(qualname: &str, cfg_test_mods: &HashSet<String>) -> bool {
     if cfg_test_mods.is_empty() {
         return false;
@@ -704,21 +729,14 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
     }
 
     if !paths_needing_facts.is_empty() {
-        let mut stmt = conn.prepare(
+        let decoded = decode_local_facts(
+            conn,
             "SELECT path, facts_blob FROM local_facts WHERE is_test = 0 AND generated = 0",
+            |path| path_cands_by_name.contains_key(path) && paths_needing_facts.contains(path),
+            |typed| typed,
         )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let path: String = row.get(0)?;
-            let Some(by_name) = path_cands_by_name
-                .get(path.as_str())
-                .filter(|_| paths_needing_facts.contains(path.as_str()))
-            else {
-                continue;
-            };
-            let Ok(typed) = decode_facts(&row.get::<_, Vec<u8>>(1)?) else {
-                continue;
-            };
+        for (path, typed) in decoded {
+            let by_name = &path_cands_by_name[path.as_str()];
             let test_spans = path_test_spans
                 .get(path.as_str())
                 .map_or(&[][..], Vec::as_slice);

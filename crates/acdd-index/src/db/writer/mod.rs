@@ -22,6 +22,8 @@ mod dictionary;
 pub(crate) mod entrypoints;
 pub(crate) mod graph_persistence;
 mod ingest;
+#[cfg(feature = "lint")]
+pub(crate) mod lint_reports;
 mod node_domain;
 pub mod pipeline_session;
 mod seal;

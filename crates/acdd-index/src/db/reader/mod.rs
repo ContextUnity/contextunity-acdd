@@ -7,7 +7,7 @@ mod enclosing;
 pub(crate) mod governance;
 pub mod idle;
 pub(crate) mod inspect;
-mod open;
+pub(crate) mod open;
 pub(crate) mod projection;
 mod search;
 pub(crate) mod selectors;

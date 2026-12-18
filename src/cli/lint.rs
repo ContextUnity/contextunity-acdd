@@ -76,6 +76,9 @@ pub struct LintArgs {
     /// List every callable above the complexity limit without Git baseline suppression (full debt listing).
     #[arg(long = "no-baseline", conflicts_with_all = ["staged", "changed", "base", "live_edit", "write_allow", "list_rules"])]
     pub no_baseline: bool,
+    /// Re-evaluate instead of reusing the report persisted beside the index for this generation, then refresh it.
+    #[arg(long = "no-cache", conflicts_with_all = ["live_edit", "list_rules"])]
+    pub no_cache: bool,
 }
 
 #[cfg(feature = "lint")]
@@ -156,7 +159,11 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
             base: args.base.as_deref(),
         },
         allow_file: args.allow_file.as_deref(),
-        one_shot: true,
+        reuse: if args.no_cache {
+            db_lint::ReportReuse::Refresh
+        } else {
+            db_lint::ReportReuse::Persisted
+        },
         page: &page,
     };
     let env = ctx.code_env();

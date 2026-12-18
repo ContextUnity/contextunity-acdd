@@ -12,8 +12,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **Typed `UnresolvedReason` (engine schema `16`, breaking index rebuild)**: Resolution coverage persists one typed `UnresolvedReason` per record (`resolution_coverage.reason_id`) instead of free-form reason strings; the first build after upgrading rebuilds the index. Live edit-pulse external findings are unchanged.
+- **Arch lint hot path and typed report**: Arch rules compile their selector globs once per rule and match each distinct path once (`CompiledGlob`, `PathMembership`, `SelectorPaths`), external occurrences are gated once per run, the AST-pattern pass walks each file tree once for all matchers, dead-tail and public-surface fact blobs decode in parallel, and the typed lint report is cached per generation and request (`LintReportCache`), so repeated MCP pages and `--write-allow` do not re-evaluate. Findings are unchanged.
+- **Parallel lint lanes and persisted lint reports**: Independent rule families (syntax and design depth, dead tails, duplicates/cycles/parse) run in parallel on their own read-only index connections pinned to the caller's generation, while arch rules run on the caller's connection; findings merge in sequential order. `acdd lint` and `code_map_lint` reuse a report an earlier process persisted beside the index (`.acdd/code-map.sqlite.lint-report-<n>.json`) for the same generation, request, Git baseline, live architecture config, and `acdd` build; `acdd lint --no-cache` re-evaluates and refreshes it. Gate checks never read it. Findings are unchanged.
+- **Faster covered-symbol lookup**: `verified_calls_covered_hashes` (`db/symbols/test_discovery.rs`) computes the covered set once and filters candidates by hash probe instead of joining per candidate; hotspot and untested-surface results are unchanged.
 - **Shared budget-exhaustion hint**: A graph query that exceeds the 2-second SQLite budget now reports the same recovery hint on the CLI (non-zero exit) as over MCP.
-- **`ToolId` tool names and single owners**: Built-in MCP tool names come from the `acdd-core` `ToolId` enum; `acdd-state` no longer carries a duplicate `run_git_raw`, and `Server::load_adapter` is replaced by `WorkspaceServices::load_adapter`.
+- **`ToolId` tool names and single owners**: Built-in MCP tool names come from the `acdd-core` `ToolId` enum; `acdd-state` no longer carries a duplicate `run_git_raw`, and `Server::load_adapter` is replaced by `WorkspaceServices::load_adapter`, which `acdd scan --adapter` now also uses (zone-bound, like the default adapter). New rules `ARCH-TRANSPORT-USE-CODE-COMMAND`, `ARCH-TRANSPORT-USE-WORKSPACE-LOAD-ADAPTER`, and `ARCH-NO-RAW-TOOL-NAME-LITERALS` enforce these owners.
 
 ## [0.9.2] - 2026-12-18
 

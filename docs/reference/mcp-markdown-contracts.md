@@ -181,7 +181,7 @@ count that already includes ambiguity with ambiguous counts a second time.
 Add granular counts using the same scoped coverage records and canonical
 `diagnostic_reason` classification as exact-file diagnostics. The four 053
 reasons are `dynamic_callback`, `unresolved_receiver_type`, `framework_magic`,
-and `external_unindexed`; preserve `ambiguous_candidates`, unknown reasons and
+and `external_unindexed`; the persisted per-record reason is the typed `UnresolvedReason` (engine schema `16`, `resolution_coverage.reason_id`, append-only ids, unknown ids read as `unclassified`) in `acdd-core` `contracts/facts.rs`; preserve `ambiguous_candidates`, unknown reasons and
 recorded status separately rather than forcing every record into those four.
 Produce these aggregate reason counts with bounded full-scope aggregation, not
 totals from a visible page.

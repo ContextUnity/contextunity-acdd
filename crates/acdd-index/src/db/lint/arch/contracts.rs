@@ -1,7 +1,7 @@
 //! `boundary_entry` and `must_implement` rule evaluation.
 
 use super::edges::{is_permitted_interface_dispatch, push_edge_violation, ArchGraph};
-use super::membership::PathMembership;
+use crate::db::lint::catalog::membership::{PathMembership, SelectorPaths};
 use crate::db::lint::catalog::rules::{
     edge_kind_and_confidence_match_rule, push_arch_violation, selector_matches_node, LoadedRule,
 };
@@ -23,29 +23,26 @@ pub(super) fn eval_boundary_entry(
     };
     let entries = PathMembership::for_globs(&spec.entrypoints);
     let is_entrypoint = |path: &str| entries.admits(path);
-    let from_m = spec
-        .from
-        .as_ref()
-        .map(|sel| PathMembership::for_selector(sel, &arch.zones));
-    let to_m = PathMembership::for_selector(to_sel, &arch.zones);
-    let admits = |s: &str, d: &str| from_m.as_ref().is_none_or(|m| m.admits(s)) && to_m.admits(d);
+    let from = (spec.from.as_ref()).map(|sel| SelectorPaths::new(sel, &arch.zones));
+    let to = SelectorPaths::new(to_sel, &arch.zones);
+    let admits =
+        |s: &str, d: &str| from.as_ref().is_none_or(|m| m.paths.admits(s)) && to.paths.admits(d);
 
     for (edge, src, dst) in graph.rule_edges(spec, true, admits) {
-        if let Some(from_sel) = &spec.from {
-            if !selector_matches_node(from_sel, src, &arch.zones, index.file_language(&src.path)) {
+        if let Some(from) = &from {
+            if !from.matches_node(src, index.file_language(&src.path)) {
                 continue;
             }
         }
         if is_permitted_interface_dispatch(&graph.dispatch, spec, edge, dst, |iface| {
-            !selector_matches_node(to_sel, iface, &arch.zones, index.file_language(&iface.path))
-                || is_entrypoint(&iface.path)
+            !to.matches_node(iface, index.file_language(&iface.path)) || is_entrypoint(&iface.path)
         }) {
             continue;
         }
         let dst_lang = index.file_language(&dst.path);
         let src_lang = index.file_language(&src.path);
-        if selector_matches_node(to_sel, dst, &arch.zones, dst_lang)
-            && !selector_matches_node(to_sel, src, &arch.zones, src_lang)
+        if to.matches_node(dst, dst_lang)
+            && !to.matches_node(src, src_lang)
             && !is_entrypoint(&dst.path)
         {
             push_edge_violation(

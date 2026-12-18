@@ -20,13 +20,13 @@ pub use acdd_lint::RuleSource;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::{ensure, Context as _, Result};
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 /// Structured diagnostic emitted by [`super::run_lint_with_diff`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LintViolation {
     pub category: LintCategory,
     pub rule_id: String,
@@ -362,7 +362,8 @@ pub(super) struct LintIndexData {
     pub(super) edges: Option<Vec<IndexedEdge>>,
     pub(super) external_occurrences: Option<Vec<ExternalOccurrence>>,
     pub(super) externals_by_path: Option<HashMap<String, Vec<usize>>>,
-    dependency_registry: std::sync::OnceLock<Option<DependencyRegistry>>,
+    /// Shared by every [`Self::fork`] of one lint run, so all rule lanes read one registry.
+    dependency_registry: std::sync::Arc<std::sync::OnceLock<Option<DependencyRegistry>>>,
 }
 
 impl LintIndexData {
@@ -397,8 +398,24 @@ impl LintIndexData {
             edges: None,
             external_occurrences: None,
             externals_by_path: None,
-            dependency_registry: std::sync::OnceLock::new(),
+            dependency_registry: std::sync::Arc::default(),
         })
+    }
+
+    /// The scope, file, and test-span facts with no lazily loaded graph, sharing the dependency registry; a parallel
+    /// rule lane loads its own graph facts on its own connection.
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            scope: self.scope.clone(),
+            files: self.files.clone(),
+            test_line_spans: self.test_line_spans.clone(),
+            nodes: None,
+            nodes_by_path: None,
+            edges: None,
+            external_occurrences: None,
+            externals_by_path: None,
+            dependency_registry: std::sync::Arc::clone(&self.dependency_registry),
+        }
     }
 
     /// The workspace dependency registry, collected once per lint run (from the explicit root or

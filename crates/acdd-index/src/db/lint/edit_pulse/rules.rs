@@ -4,6 +4,7 @@
 //! rules via canonical `crate::linker::link_compact_with_typed_registry` and shared
 //! predicates in `db::lint::arch` without global graph traversals.
 
+use super::super::arch::membership::RuleSelectors;
 use super::super::arch::{
     check_dependency_edge_violation, check_external_rule_violation,
     check_single_owner_edge_violation, external_source_matches_selector,
@@ -373,31 +374,33 @@ fn evaluate_ast_pattern_rules(
     )
 }
 
+/// A dependency-family rule with its selectors compiled once for the live pass.
+type LiveDepRule<'a> = (&'a LoadedRule, RuleSelectors<'a>);
+
 fn check_dep_rule_edge(
-    arch: &ArchitectureConfig,
-    spec: &ArchRuleSpec,
+    (loaded, sels): &LiveDepRule<'_>,
     src: &IndexedNode,
     src_lang: Option<&str>,
     dst: &IndexedNode,
     dst_lang: Option<&str>,
 ) -> Option<String> {
+    let spec = &loaded.spec;
     match spec.kind {
         ArchRuleKind::ForbidDependency | ArchRuleKind::AllowOnlyDependencies => {
             let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
-            check_dependency_edge_violation(arch, spec, allow_only, src, src_lang, dst, dst_lang)
+            check_dependency_edge_violation(sels, allow_only, src, src_lang, dst, dst_lang)
         }
         ArchRuleKind::SingleOwner
             if spec.to.as_ref().is_some_and(selector_has_internal_criteria) =>
         {
-            check_single_owner_edge_violation(arch, spec, src, src_lang, dst, dst_lang)
+            check_single_owner_edge_violation(sels, src, src_lang, dst, dst_lang)
         }
         _ => None,
     }
 }
 
 fn evaluate_live_dependency_edges(
-    arch: &ArchitectureConfig,
-    dep_rules: &[&LoadedRule],
+    dep_rules: &[LiveDepRule<'_>],
     edges: &[crate::models::compact_graph::CompactEdge],
     nodes_by_id: &HashMap<&str, IndexedNode>,
     lang_by_path: &HashMap<&str, &str>,
@@ -427,14 +430,14 @@ fn evaluate_live_dependency_edges(
             || is_test_loc(&dst.path, dst.line)
             || is_test_loc(edge.path.as_ref(), edge.line);
 
-        for loaded in dep_rules {
-            let spec = &loaded.spec;
+        for rule in dep_rules {
+            let spec = &rule.0.spec;
             if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec)
                 || (!spec.include_tests && edge_in_tests)
             {
                 continue;
             }
-            if let Some(detail) = check_dep_rule_edge(arch, spec, src, src_lang, dst, dst_lang) {
+            if let Some(detail) = check_dep_rule_edge(rule, src, src_lang, dst, dst_lang) {
                 out.push(rule_finding(
                     spec,
                     src.path.clone(),
@@ -447,8 +450,7 @@ fn evaluate_live_dependency_edges(
 }
 
 fn evaluate_live_external_coverage(
-    arch: &ArchitectureConfig,
-    dep_rules: &[&LoadedRule],
+    dep_rules: &[LiveDepRule<'_>],
     coverage: &[crate::models::compact_graph::CompactCoverage],
     nodes_by_id: &HashMap<&str, IndexedNode>,
     lang_by_path: &HashMap<&str, &str>,
@@ -476,18 +478,11 @@ fn evaluate_live_external_coverage(
             .get(cov_path)
             .is_some_and(|live| is_test_line(&live.test_spans, live.file_is_test, line));
 
-        for loaded in dep_rules {
+        for (loaded, sels) in dep_rules {
             let spec = &loaded.spec;
-            let source_excluded = spec.from.as_ref().is_some_and(|from_sel| {
+            let source_excluded = sels.from.as_ref().is_some_and(|from| {
                 let path_nodes = nodes_by_id.values().filter(|n| n.path == cov_path);
-                !external_source_matches_selector(
-                    from_sel,
-                    arch,
-                    cov_path,
-                    src_lang,
-                    Some(line),
-                    path_nodes,
-                )
+                !external_source_matches_selector(from, cov_path, src_lang, Some(line), path_nodes)
             });
             if (!spec.include_tests && cov_in_tests) || source_excluded {
                 continue;
@@ -495,7 +490,7 @@ fn evaluate_live_external_coverage(
             let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
             let single_owner = spec.kind == ArchRuleKind::SingleOwner;
             if let Some((detail, _display)) =
-                check_external_rule_violation(spec, allow_only, single_owner, &ext)
+                check_external_rule_violation(spec, sels, allow_only, single_owner, &ext)
             {
                 out.push(rule_finding(spec, cov_path, line, &detail));
             }
@@ -519,7 +514,7 @@ fn evaluate_dependency_and_owner_rules(
     let Some(link) = link_fn else {
         return Ok(());
     };
-    let dep_rules: Vec<&LoadedRule> = loaded_rules
+    let dep_rules: Vec<LiveDepRule<'_>> = loaded_rules
         .iter()
         .filter(|r| {
             matches!(
@@ -529,6 +524,7 @@ fn evaluate_dependency_and_owner_rules(
                     | ArchRuleKind::SingleOwner
             )
         })
+        .map(|r| (r, RuleSelectors::new(&r.spec, &arch.zones)))
         .collect();
     if dep_rules.is_empty() {
         return Ok(());
@@ -555,7 +551,6 @@ fn evaluate_dependency_and_owner_rules(
     }
 
     evaluate_live_dependency_edges(
-        arch,
         &dep_rules,
         &graph.edges,
         &nodes_by_id,
@@ -564,7 +559,6 @@ fn evaluate_dependency_and_owner_rules(
         out,
     );
     evaluate_live_external_coverage(
-        arch,
         &dep_rules,
         &graph.coverage,
         &nodes_by_id,

@@ -3,9 +3,8 @@
 //! Every leaf pattern of every active rule runs in one parse per file; combinators then compose the
 //! exact byte spans through `AstPatternSpec::eval`, and `from` node scope admits matches by line.
 
-use super::catalog::rules::{
-    push_arch_violation, selector_matches_file, selector_matches_node, LoadedRule,
-};
+use super::catalog::membership::SelectorPaths;
+use super::catalog::rules::{push_arch_violation, selector_matches_node, LoadedRule};
 use super::types::{ArchSourceProvider, IndexedNode, LintIndexData, LintViolation};
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher, SearchPage};
 use crate::ast::SEARCH_MATCH_HORIZON;
@@ -65,11 +64,12 @@ fn files_by_group<'a>(
     arch: &ArchitectureConfig,
     candidates: &[AstPatternFileCandidate<'a>],
 ) -> BTreeMap<GroupKey<'a>, Vec<&'a str>> {
+    let from = SelectorPaths::new(from, &arch.zones);
     let mut groups: BTreeMap<GroupKey<'a>, Vec<&'a str>> = BTreeMap::new();
     for cand in candidates {
         if (!loaded.spec.include_tests && cand.file_is_test)
             || crate::languages::by_id(cand.lang).is_none()
-            || !selector_matches_file(from, cand.path, &arch.zones, Some(cand.lang))
+            || !from.matches_file(cand.path, Some(cand.lang))
         {
             continue;
         }
@@ -287,7 +287,8 @@ pub(super) fn eval_ast_patterns_batched(
         .collect();
 
     // Sources are read and digest-verified sequentially (the connection never enters the parallel
-    // section); each worker then compiles its own matchers and evaluates a disjoint file chunk.
+    // section); workers then evaluate small file chunks, each compiling its own matchers. The global
+    // compile already enforced strict errors, so a chunk skips the (rule, grammar) pairs it skipped.
     let (_, files_by_group) = compile_rules(arch, ast_rules, &candidates, true)?;
     let mut preloaded: HashMap<&str, String> = HashMap::new();
     for path in files_by_group.values().flat_map(BTreeMap::keys) {
@@ -296,16 +297,19 @@ pub(super) fn eval_ast_patterns_batched(
             preloaded.insert(path, source.into_owned());
         }
     }
-    let chunk_len = candidates
+    let searched: Vec<AstPatternFileCandidate<'_>> = (candidates.into_iter())
+        .filter(|cand| preloaded.contains_key(cand.path))
+        .collect();
+    let chunk_len = searched
         .len()
-        .div_ceil(rayon::current_num_threads())
+        .div_ceil(rayon::current_num_threads() * 8)
         .max(1);
-    let chunks: Vec<Vec<LintViolation>> = candidates
+    let chunks: Vec<Vec<LintViolation>> = searched
         .par_chunks(chunk_len)
         .map(|chunk| {
             let mut found = Vec::new();
             run_ast_pattern_rules_on_files(
-                compile_rules(arch, ast_rules, chunk, true)?,
+                compile_rules(arch, ast_rules, chunk, false)?,
                 (match_limit, timeout, true),
                 |path| Ok(std::borrow::Cow::Borrowed(preloaded[path].as_str())),
                 |path, line| index.is_test_location(path, line),

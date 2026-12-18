@@ -385,8 +385,8 @@ pub(crate) struct CodeLint<'a> {
     pub(crate) no_baseline: bool,
     pub(crate) diff: LintDiffSelector<'a>,
     pub(crate) allow_file: Option<&'a Path>,
-    /// Bypass the paging report cache for one-shot processes.
-    pub(crate) one_shot: bool,
+    /// Which earlier report the run may reuse (`--no-cache` refreshes it).
+    pub(crate) reuse: db_lint::ReportReuse,
     pub(crate) page: &'a QueryOptions,
 }
 
@@ -457,25 +457,20 @@ impl CodeLint<'_> {
             no_baseline: self.no_baseline,
             ..Default::default()
         };
+        let report = reader.lint_report(&request, Some(&diff), self.reuse)?;
         if self.action != LintAction::WriteAllow {
-            let mut report = if self.one_shot {
-                reader.run_lint_once(&request, Some(&diff))?
-            } else {
-                reader.run_lint_with_diff(&request, Some(&diff))?
-            };
-            gated.annotate(&mut report);
-            return Ok(report);
+            let mut page = report.page(&request, Some(&diff))?;
+            gated.annotate(&mut page);
+            return Ok(page);
         }
         let (rel_path, norm) =
             db_lint::allow::resolve_confined_allow_rel(env.root, self.allow_file)?;
-        let all_violations = reader
-            .lint_report(&request, Some(&diff))?
-            .violations_json()?;
+        let all_violations = report.violations_json()?;
         let previous = db_lint::allow::load_allow_file(env.root, self.allow_file)?;
         let allow_obj =
             db_lint::allow::allow_file_from_violation_values(&all_violations, previous.as_ref());
         write_lint_allow_file(env.root, &rel_path, &allow_obj)?;
-        let mut response = reader.run_lint_with_diff(&request, Some(&diff))?;
+        let mut response = report.page(&request, Some(&diff))?;
         gated.annotate(&mut response);
         response["allow_baseline"] =
             json!({ "path": norm, "entries": allow_obj.entries.len(), "written": true });
