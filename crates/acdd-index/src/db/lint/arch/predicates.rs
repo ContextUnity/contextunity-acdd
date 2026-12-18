@@ -1,53 +1,49 @@
 //! Pure edge and external-symbol rule predicates shared by full-graph evaluation and the live edit pulse.
 
-use super::membership::PathMembership;
-use crate::db::lint::catalog::rules::{
-    selector_has_internal_criteria, selector_matches_file, selector_matches_node,
-};
+use super::membership::RuleSelectors;
+use crate::db::lint::catalog::membership::SelectorPaths;
+use crate::db::lint::catalog::rules::selector_has_internal_criteria;
 use crate::db::lint::types::{ExternalOccurrence, IndexedNode};
-use acdd_lint::{ArchRuleSpec, ArchitectureConfig, ZoneSelector};
+use acdd_lint::ArchRuleSpec;
 
 pub(in crate::db::lint) fn external_source_matches_selector<'a>(
-    from_sel: &ZoneSelector,
-    arch: &ArchitectureConfig,
+    from: &SelectorPaths<'_>,
     path: &str,
     lang: Option<&str>,
     line: Option<usize>,
     nodes: impl IntoIterator<Item = &'a IndexedNode>,
 ) -> bool {
-    if !selector_matches_file(from_sel, path, &arch.zones, lang) {
+    if !from.matches_file(path, lang) {
         return false;
     }
-    if !from_sel.has_node_scope() {
+    if !from.selector.has_node_scope() {
         return true;
     }
     let line_num = line.unwrap_or(1);
     nodes.into_iter().any(|n| {
         (line.is_none() || (line_num >= n.line && line_num <= n.end_line))
-            && selector_matches_node(from_sel, n, &arch.zones, lang)
+            && from.matches_node(n, lang)
     })
 }
 
 pub(in crate::db::lint) fn check_dependency_edge_violation(
-    arch: &ArchitectureConfig,
-    spec: &ArchRuleSpec,
+    sels: &RuleSelectors<'_>,
     allow_only: bool,
     src: &IndexedNode,
     src_lang: Option<&str>,
     dst: &IndexedNode,
     dst_lang: Option<&str>,
 ) -> Option<String> {
-    let (Some(from_sel), Some(to_sel)) = (&spec.from, &spec.to) else {
+    let (Some(from), Some(to)) = (&sels.from, &sels.to) else {
         return None;
     };
-    if !selector_matches_node(from_sel, src, &arch.zones, src_lang) {
+    if !from.matches_node(src, src_lang) {
         return None;
     }
-    let in_to = selector_has_internal_criteria(to_sel)
-        && selector_matches_node(to_sel, dst, &arch.zones, dst_lang);
+    let in_to = selector_has_internal_criteria(to.selector) && to.matches_node(dst, dst_lang);
     let violated = if allow_only {
         let same_file = src.path == dst.path;
-        let in_from = selector_matches_node(from_sel, dst, &arch.zones, dst_lang);
+        let in_from = from.matches_node(dst, dst_lang);
         !same_file && !in_from && !in_to
     } else {
         in_to
@@ -68,23 +64,22 @@ pub(in crate::db::lint) fn check_dependency_edge_violation(
 }
 
 pub(in crate::db::lint) fn check_single_owner_edge_violation(
-    arch: &ArchitectureConfig,
-    spec: &ArchRuleSpec,
+    sels: &RuleSelectors<'_>,
     src: &IndexedNode,
     src_lang: Option<&str>,
     dst: &IndexedNode,
     dst_lang: Option<&str>,
 ) -> Option<String> {
-    let to_sel = spec.to.as_ref()?;
-    if PathMembership::for_globs(&spec.owner_paths).admits(&src.path) {
+    let to = sels.to.as_ref()?;
+    if sels.owners.admits(&src.path) {
         return None;
     }
-    if let Some(from_sel) = &spec.from {
-        if !selector_matches_node(from_sel, src, &arch.zones, src_lang) {
+    if let Some(from) = &sels.from {
+        if !from.matches_node(src, src_lang) {
             return None;
         }
     }
-    selector_matches_node(to_sel, dst, &arch.zones, dst_lang).then(|| {
+    to.matches_node(dst, dst_lang).then(|| {
         format!(
             "single_owner violation: '{}' accesses '{}' outside owner_paths",
             src.path, dst.qualname
@@ -94,6 +89,7 @@ pub(in crate::db::lint) fn check_single_owner_edge_violation(
 
 pub(in crate::db::lint) fn check_external_rule_violation(
     spec: &ArchRuleSpec,
+    sels: &RuleSelectors<'_>,
     allow_only: bool,
     single_owner: bool,
     ext: &ExternalOccurrence,
@@ -102,7 +98,7 @@ pub(in crate::db::lint) fn check_external_rule_violation(
     if to_sel.external_symbols.is_empty() {
         return None;
     }
-    if single_owner && PathMembership::for_globs(&spec.owner_paths).admits(&ext.path) {
+    if single_owner && sels.owners.admits(&ext.path) {
         return None;
     }
     let matched = to_sel

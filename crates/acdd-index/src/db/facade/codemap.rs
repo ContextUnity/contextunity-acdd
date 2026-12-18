@@ -10,7 +10,7 @@ use crate::db::lint::edit_pulse::{self, types::EditPulseReport, EditPulseRequest
 #[cfg(feature = "lint")]
 use crate::db::lint::{
     enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintReport,
-    LintReportCache, LintRequest,
+    LintReportCache, LintRequest, ReportReuse,
 };
 use crate::db::paging;
 use crate::db::reader::{
@@ -232,38 +232,27 @@ impl CodeMapReader {
     }
 
     /// Evaluate lint once per (generation, request, diff, live architecture); repeated pages and
-    /// `--write-allow` scans reuse the cached typed report.
+    /// `--write-allow` scans reuse the cached typed report, and `reuse` admits a persisted one.
     #[cfg(feature = "lint")]
     pub fn lint_report(
         &self,
         req: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
+        reuse: ReportReuse,
     ) -> Result<std::sync::Arc<LintReport>, IndexError> {
         self.lint_cache
-            .report(self.conn(), req, diff)
+            .report(self.conn(), req, diff, reuse)
             .map_err(IndexError::from_anyhow)
     }
 
-    /// Evaluate and page lint once, bypassing the report cache: for one-shot callers that never request a second page.
-    #[cfg(feature = "lint")]
-    pub fn run_lint_once(
-        &self,
-        req: &LintRequest<'_>,
-        diff: Option<&LintDiffContext<'_>>,
-    ) -> Result<Value, IndexError> {
-        run_lint_with_diff(self.conn(), req, diff).map_err(IndexError::from_anyhow)
-    }
-
-    /// Execute unified lint evaluation with optional diff context and return one page.
+    /// Evaluate lint once and return one page, reusing no report: gate checks prove the findings they evaluated.
     #[cfg(feature = "lint")]
     pub fn run_lint_with_diff(
         &self,
         req: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
     ) -> Result<Value, IndexError> {
-        self.lint_report(req, diff)?
-            .page(req, diff)
-            .map_err(IndexError::from_anyhow)
+        run_lint_with_diff(self.conn(), req, diff).map_err(IndexError::from_anyhow)
     }
 
     /// Collect untouched co-change siblings for `changed_paths`.

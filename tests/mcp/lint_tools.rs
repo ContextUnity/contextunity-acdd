@@ -422,7 +422,9 @@ fn lint_report_is_evaluated_once_per_generation_request_and_live_architecture() 
             workspace_root: Some(workspace.root()),
             page,
         };
-        let report = cache.report(&conn, &request, diff).unwrap();
+        let report = cache
+            .report(&conn, &request, diff, lint::ReportReuse::Memory)
+            .unwrap();
         let generation = report.page(&request, diff).unwrap()["generation"]
             .as_str()
             .map(str::to_owned);
@@ -440,6 +442,76 @@ fn lint_report_is_evaluated_once_per_generation_request_and_live_architecture() 
     let (diff_second, _) = report(&page(1, generation), &default, Some(&diff));
     assert!(std::sync::Arc::ptr_eq(&diff_first, &diff_second));
     assert!(!std::sync::Arc::ptr_eq(&first, &diff_first));
+}
+
+#[test]
+fn persisted_lint_report_serves_later_readers_until_refresh_or_edit() {
+    use lint::ReportReuse::{Memory, Persisted, Refresh};
+    let workspace = Workspace::with_files(&[("src/lib.rs", "pub fn a() {}\n")]);
+    crate::harness::build_workspace(&workspace);
+    let page = QueryOptions::resolve(&ResponsePolicy::default(), None, 0, None, None).unwrap();
+    let arch = acdd_lint::ArchitectureConfig::default();
+    let request = lint::LintRequest {
+        target: None,
+        paths: None,
+        categories: Some(&[acdd_lint::LintCategory::Syntax]),
+        rule_ids: None,
+        minimum_severity: None,
+        architecture: Some(&arch),
+        workspace_root: Some(workspace.root()),
+        page: &page,
+    };
+    // Each call is a new reader, like a new process; the summary tells a persisted report from an evaluated one.
+    let rules_evaluated = |reuse| {
+        let report = lint::LintReportCache::default()
+            .report(&workspace.open(), &request, None, reuse)
+            .unwrap();
+        report.page(&request, None).unwrap()["summary"]["rules_evaluated"].clone()
+    };
+    let evaluated = rules_evaluated(Persisted);
+    let sidecars = || -> Vec<std::path::PathBuf> {
+        let dir = workspace.db().parent().unwrap().to_owned();
+        let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+        let is_report = |p: &std::path::PathBuf| p.to_string_lossy().contains(".lint-report-");
+        entries.filter(is_report).collect()
+    };
+    let tamper = || {
+        for path in sidecars() {
+            let mut sidecar: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            sidecar["report"]["rules_evaluated"] = json!(9999);
+            fs::write(&path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
+        }
+    };
+    assert_eq!(sidecars().len(), 1, "one persisted report");
+    tamper();
+    for (step, reuse, expected) in [
+        (
+            "a later reader reuses the persisted report",
+            Persisted,
+            json!(9999),
+        ),
+        (
+            "gate readers never trust the file",
+            Memory,
+            evaluated.clone(),
+        ),
+        ("refresh re-evaluates", Refresh, evaluated.clone()),
+        (
+            "and rewrites the persisted report",
+            Persisted,
+            evaluated.clone(),
+        ),
+    ] {
+        assert_eq!(rules_evaluated(reuse), expected, "{step}");
+    }
+    tamper();
+    workspace.write("src/lib.rs", "pub fn b() {}\n");
+    crate::harness::build_workspace(&workspace);
+    assert_eq!(
+        rules_evaluated(Persisted),
+        evaluated,
+        "an edit changes the key"
+    );
 }
 
 #[test]

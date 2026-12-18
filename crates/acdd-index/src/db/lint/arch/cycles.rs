@@ -1,8 +1,8 @@
 //! `forbid_cycles` rule evaluation over zone, directory, or file buckets.
 
 use super::edges::ArchGraph;
-use super::membership::PathMembership;
-use crate::db::lint::catalog::rules::{push_arch_violation, selector_matches_node, LoadedRule};
+use crate::db::lint::catalog::membership::SelectorPaths;
+use crate::db::lint::catalog::rules::{push_arch_violation, LoadedRule};
 use crate::db::lint::types::{LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use acdd_core::path_policy::{normalize_rel_path, CompiledGlob};
@@ -124,15 +124,12 @@ fn build_cycle_graph(
     let mut graph = DiGraphMap::<usize, ()>::new();
     let mut sample_edges: HashMap<(usize, usize), (String, usize, bool)> = HashMap::new();
 
-    let from_m = spec
-        .from
-        .as_ref()
-        .map(|sel| PathMembership::for_selector(sel, &arch.zones));
-    let admits = |s: &str, _: &str| from_m.as_ref().is_none_or(|m| m.admits(s));
+    let from = (spec.from.as_ref()).map(|sel| SelectorPaths::new(sel, &arch.zones));
+    let admits = |s: &str, _: &str| from.as_ref().is_none_or(|m| m.paths.admits(s));
     for (edge, src, dst) in arch_graph.rule_edges(spec, false, admits) {
-        if spec.from.as_ref().is_some_and(|from_sel| {
-            !selector_matches_node(from_sel, src, &arch.zones, index.file_language(&src.path))
-        }) {
+        if (from.as_ref())
+            .is_some_and(|from| !from.matches_node(src, index.file_language(&src.path)))
+        {
             continue;
         }
         let (Some(src_b), Some(dst_b)) = (resolver.bucket(&src.path), resolver.bucket(&dst.path))

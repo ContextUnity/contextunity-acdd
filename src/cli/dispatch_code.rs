@@ -2,7 +2,9 @@ use super::args::{AstCommand, Command, DocsCommand, QueryCommand, SearchArgs};
 use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
 use super::paths;
 use crate::format::OutputFormat;
-use crate::state_bridge::{AnalyzeDispatchInput, CodeCommand, CodeImpact, CodeQuery};
+use crate::state_bridge::{
+    AnalyzeDispatchInput, CodeCommand, CodeImpact, CodeQuery, WorkspaceServices,
+};
 use acdd_core::response::{
     CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions, MAX_PAGE_SIZE,
 };
@@ -160,7 +162,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             let scan_adapter = if adapter_path.as_deref() == ctx.explicit_config {
                 ctx.adapter.clone()
             } else {
-                acdd_core::config::load_adapter(ctx.root, adapter_path.as_deref())?
+                WorkspaceServices::load_adapter(ctx.root, adapter_path.as_deref())?
             };
             json!(acdd_index::scanner::scan_with_adapter(
                 ctx.root,

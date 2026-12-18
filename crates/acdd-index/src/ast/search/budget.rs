@@ -1,5 +1,8 @@
 use tree_sitter::Parser;
 
+/// Steps between deadline clock reads; a bounded budget starts at a multiple of it, so its first step reads the clock.
+const CLOCK_STRIDE: usize = 64;
+
 pub(super) struct SearchBudget {
     pub(super) deadline: Option<std::time::Instant>,
     remaining: usize,
@@ -28,7 +31,12 @@ impl SearchBudget {
         let Some(deadline) = self.deadline else {
             return true;
         };
-        if self.exhausted || self.remaining == 0 || std::time::Instant::now() >= deadline {
+        // The clock is read on the first step and then every `CLOCK_STRIDE` steps; the step count stays exact.
+        let clock_due = self.remaining.is_multiple_of(CLOCK_STRIDE);
+        if self.exhausted
+            || self.remaining == 0
+            || (clock_due && std::time::Instant::now() >= deadline)
+        {
             self.exhausted = true;
             return false;
         }

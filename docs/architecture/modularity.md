@@ -116,7 +116,7 @@ The shared body traversal replaces recursive declaration-body binding, value-flo
 > - INV-CANONICAL-WALK-OWNER: Directory walks and gitignore-syntax matching (sensitive policies, search globs) are built only by `acdd_index::scanner`; no other module constructs `ignore` walkers, gitignore, or override matchers (`ARCH-WALK-SINGLE-OWNER` in `.acdd/lint/rules.yaml`). Every workspace file walk, including the host `state_bridge` collection and digest walkers, goes through [`workspace_files_ignoring`](../../crates/acdd-index/src/scanner/traverse.rs) and `should_skip_walk_dir` (`ARCH-WALKDIR-SINGLE-OWNER` confines `walkdir` to the scanner; `ARCH-READ-DIR-WALK-SINGLE-OWNER` confines stack-driven `read_dir` walks to the spec and workflow-ref owners). [`workspace_files`](../../crates/acdd-index/src/scanner/traverse.rs) [`PathPatterns`](../../crates/acdd-index/src/scanner/traverse.rs)
 > - INV-CANONICAL-PATH-NORMALIZATION: Workspace-relative path and pattern normalization goes through `acdd_core::path_policy`; production code does not hand-roll `trim_start_matches("./")` prefix trimming (`ARCH-PATH-NORMALIZE-SINGLE-OWNER`). [`normalize_rel_path`](../../crates/acdd-core/src/path_policy.rs) [`normalize_rel_path_or_root`](../../crates/acdd-core/src/path_policy.rs)
 > - INV-NO-FS-TESTS-IN-CRATE-SRC: Filesystem and tempdir tests live in canonical `tests/` binaries; in `src/` and crate sources, inline tests included, only `acdd_core::fs` calls `std::env::temp_dir()`, only the `acdd-state` test-support harness uses `tempfile`, and `ScopedTempDir::create` is confined to its production owners (`acdd_core::{fs,git}`, `acdd_index` `db/reader/open.rs`, `acdd_state` `git_ops/{commit,exec,integrate,snapshot}.rs`, `usecases/queries.rs`, and `harness.rs`) (`ARCH-TEMPDIR-SINGLE-OWNER`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER`, `ARCH-TEMPFILE-SINGLE-OWNER`). [`temp_dir_root`](../../crates/acdd-core/src/fs/temp.rs) [`RunHarness`](../../crates/acdd-state/src/harness.rs)
-> - INV-GIT-SINGLE-OWNER: Raw `std::process::Command::new("git")` invocations are strictly confined to `crates/acdd-core/src/git/` (`acdd_core::git`); all downstream Git workflows in `acdd-state` and host `src/` route through `acdd_core::git`. [`git_command`](../../crates/acdd-core/src/git/exec.rs)
+> - INV-GIT-SINGLE-OWNER: Raw `std::process::Command::new("git")` invocations are strictly confined to `crates/acdd-core/src/git/` (`acdd_core::git`); all downstream Git workflows in `acdd-state` and host `src/` route through `acdd_core::git`. [`git_command`](../../crates/acdd-core/src/git/exec.rs) `run_git_raw` is the single raw-output Git runner (`acdd-state` carries no duplicate).
 > - INV-SURFACE-COMPATIBILITY: Preserve active CLI/MCP wire and DTO contracts and `ErrorCode` semantics without mirror `Mcp*` clone structs or duplicate `ClaimResp` Markdown renderers, while forbidding dead or test-only `pub` / `pub use` compatibility shims across internal workspace crates. [`render_claim_prompt_markdown`](../../crates/acdd-state/src/context/markdown/mod.rs)
 > - INV-NO-DEAD-CODE-SHIMS: Ban `#![allow(dead_code, unused_imports)]`, `#[allow(dead_code)]`, `#[expect(dead_code)]`, legacy re-export shims (`src/core/*`, `src/db/*`), `>= 5`-line clones, `phantom_tested` dead code, `dead_tails`, `dangling_calls`, and opt-in `dead_tails.unused_public_api` violations. [`collect_dead_tails_with_root`](../../crates/acdd-index/src/db/traversal/dead_tails/mod.rs)
 > - INV-BOUNDED-STRUCTURAL-COMPLEXITY: Production callables stay within ValueFlow extraction budgets (`syntax.fact_budget_exceeded`) and maintain unique intra-crate module-scope nominal type names (`syntax.intra_crate_type_homonym`; function-local types are exempt) bounded test files and test callables (`syntax.test_file_lines_exceeded`, `syntax.test_function_lines_exceeded`), with AST `cognitive_complexity` and `max_nesting_depth` recorded as `node.details` telemetry without fragmenting flat lookup tables or cohesive functions into single-use micro-helpers. [`run`](../../crates/acdd-index/src/db/lint/registry.rs)
@@ -162,6 +162,132 @@ examples:
 ```
 
 Host transport and presentation callers (`src/cli`, `src/mcp`, `src/engine`) open the code-map through `WorkspaceServices` (`open_locked_codemap`, `open_or_rebuild_codemap`, `open_strict_readonly_codemap`). `src/mcp/server/admission.rs` is the MCP connection-cache owner and opens it directly. The MCP delta read (`src/mcp/tools/code_tools.rs`) takes its snapshot from the `state_bridge` owner (`open_strict_readonly_code_snapshot`, worktree first, primary checkout fallback), and `src/engine/guide.rs` takes its reader from its caller (`src/engine` cannot import `src/state_bridge` under `ARCH-ENGINE-PURE`); neither opens the code-map itself. `WorkspaceServices::open_or_rebuild_codemap` and `open_locked_codemap` resolve one code-map path. `src/state_bridge/**` is the composition root itself and is outside these rules.
+
+Code, lint, query, and analyze requests from CLI and MCP share one transport-neutral `CodeCommand` layer (`src/state_bridge/code_domain/command.rs`), so index refresh, diff flags, and budget-exhaustion formatting have one owner. Built-in tool names and presentation titles come from the `acdd-core` `ToolId` and `PresentationKey` enums beside `SubsystemId` (`crates/acdd-core/src/subsystems.rs`); only registration tables spell literal names. `WorkspaceServices::load_adapter` is the host adapter loader and `acdd_index::scanner::load_adapter` the zone-bound one; `Server::load_adapter` no longer exists.
+
+```acdd-rule
+id: ARCH-TRANSPORT-USE-CODE-COMMAND
+severity: error
+kind: ast_pattern
+from:
+  paths: ["src/cli/**", "src/mcp/**"]
+  languages: ["rust"]
+ast_pattern:
+  any_of:
+    - "$READER.query_with_path_options($$$ARGS)"
+    - "$READER.analyze_with_path_options($$$ARGS)"
+    - "$READER.impact_with_path_options($$$ARGS)"
+    - "evaluate_lint($$$ARGS)"
+include_tests: false
+message: "CLI and MCP code, query, analyze, impact, and lint requests dispatch through CodeCommand instead of calling the reader directly"
+fix: "Build the matching CodeCommand variant and call CodeCommand::execute, which owns index refresh, diff flags, and budget-exhaustion formatting."
+examples:
+  fail:
+    - name: query
+      path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(reader: &Reader, q: &Query) { let _ = reader.query_with_path_options(q); }
+    - name: impact
+      path: "src/mcp/sample.rs"
+      code: |
+        pub fn bad(reader: &Reader, q: &Query) { let _ = reader.impact_with_path_options(q); }
+    - name: lint
+      path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(conn: &Conn, request: &Request) { let _ = evaluate_lint(conn, request, None); }
+  pass:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn good(env: &Env, reader: &Reader, cmd: CodeCommand) { let _ = cmd.execute(env, reader); }
+  skip:
+    - path: "src/state_bridge/code_domain/command.rs"
+      code: |
+        pub fn owner(reader: &Reader, q: &Query) { let _ = reader.query_with_path_options(q); }
+```
+
+```acdd-rule
+id: ARCH-TRANSPORT-USE-WORKSPACE-LOAD-ADAPTER
+invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
+severity: error
+kind: ast_pattern
+from:
+  paths: ["src/cli/**", "src/mcp/**"]
+  languages: ["rust"]
+ast_pattern:
+  any_of:
+    - "acdd_core::config::load_adapter($$$ARGS)"
+    - "config::load_adapter($$$ARGS)"
+    - "acdd_index::scanner::load_adapter($$$ARGS)"
+    - "scanner::load_adapter($$$ARGS)"
+include_tests: false
+message: "CLI and MCP load the workspace adapter through WorkspaceServices instead of the core or scanner loaders"
+fix: "Call WorkspaceServices::load_adapter (or Server::adapter_for in MCP), the zone-bound host adapter loader."
+examples:
+  fail:
+    - name: core_loader
+      path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(root: &std::path::Path) { let _ = acdd_core::config::load_adapter(root, None); }
+    - name: scanner_loader
+      path: "src/mcp/sample.rs"
+      code: |
+        pub fn bad(root: &std::path::Path) { let _ = scanner::load_adapter(root, None); }
+  pass:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn good(root: &std::path::Path) { let _ = WorkspaceServices::load_adapter(root, None); }
+  skip:
+    - path: "src/state_bridge/services.rs"
+      code: |
+        pub fn owner(root: &std::path::Path) { let _ = acdd_index::scanner::load_adapter(root, None); }
+```
+
+```acdd-rule
+id: ARCH-NO-RAW-TOOL-NAME-LITERALS
+severity: error
+kind: ast_pattern
+from:
+  paths: ["src/cli/**", "src/format/**"]
+  languages: ["rust"]
+ast_pattern:
+  any_of:
+    - '"acdd_search"'
+    - '"acdd_read"'
+    - '"acdd_guide"'
+    - '"acdd_state"'
+    - '"acdd_claim"'
+    - '"acdd_verify"'
+    - '"acdd_submit"'
+    - '"acdd_blackboard"'
+    - '"code_map_overview"'
+    - '"code_map_inspect"'
+    - '"code_map_impact"'
+    - '"code_map_analyze"'
+    - '"code_map_explain"'
+    - '"code_map_query"'
+    - '"code_map_lint"'
+include_tests: false
+message: "CLI and presentation code name built-in tools through ToolId instead of raw tool-name string literals"
+fix: "Use the acdd-core ToolId variant (ToolId::as_str) or PresentationKey from crates/acdd-core/src/subsystems.rs."
+examples:
+  fail:
+    - name: code_map
+      path: "src/format/sample.rs"
+      code: |
+        pub fn bad() -> &'static str { "code_map_lint" }
+    - name: acdd
+      path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(name: &str) -> bool { name == "acdd_claim" }
+  pass:
+    - path: "src/format/sample.rs"
+      code: |
+        pub fn good() -> &'static str { ToolId::CodeMapLint.as_str() }
+  skip:
+    - path: "src/mcp/sample.rs"
+      code: |
+        pub fn registration() -> &'static str { "code_map_lint" }
+```
 
 ```acdd-rule
 id: INV-WORKSPACE-SERVICES-SINGLE-OWNER

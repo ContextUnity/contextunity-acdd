@@ -3,7 +3,7 @@
 mod contracts;
 mod cycles;
 mod edges;
-mod membership;
+pub(in crate::db::lint) mod membership;
 mod predicates;
 
 pub(in crate::db::lint) use predicates::{
