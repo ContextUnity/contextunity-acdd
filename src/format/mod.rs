@@ -33,6 +33,7 @@ pub use roadmap::{render_roadmap_markdown_with_options, RoadmapRenderOptions};
 mod tests {
     use super::presentation::{render, render_presented};
     use super::*;
+    use acdd_core::subsystems::{PresentationKey, ToolId};
     use serde_json::json;
 
     #[test]
@@ -54,7 +55,7 @@ mod tests {
         let ep = || json!({"total":0,"offset":0,"limit":10,"items":[]});
         let heading_cases = vec![
             (
-                "code_map_explain",
+                ToolId::CodeMapExplain.as_str(),
                 json!({"incoming":ep(),"outgoing":ep(),"documents":ep(),"affected_docs":ep(),"analysis_gaps":ep()}),
                 vec![
                     "Inbound relationships",
@@ -65,7 +66,7 @@ mod tests {
                 ],
             ),
             (
-                "code_map_impact",
+                ToolId::CodeMapImpact.as_str(),
                 json!({"nodes":ep(),"changed_symbols":ep(),"tests":ep(),"unmapped_changes":ep(),"affected_docs":ep()}),
                 vec![
                     "Reached nodes",
@@ -76,12 +77,12 @@ mod tests {
                 ],
             ),
             (
-                "code_map_tests",
+                PresentationKey::Tests.as_str(),
                 json!({"nodes":ep()}),
                 vec!["Related tests and dependencies"],
             ),
             (
-                "code_map_analyze",
+                ToolId::CodeMapAnalyze.as_str(),
                 json!({"diagnostics":ep(),"untested_public_surface":ep(),"errors":ep(),"resolution":ep(),"external_imports":ep(),"doc_diagnostics":ep(),"top_files":ep(),"resolution_statuses":ep(),"resolution_causes":ep(),"parse_error_languages":ep()}),
                 vec![
                     "Syntax diagnostics",
@@ -118,7 +119,7 @@ mod tests {
         let stub = render_for_operation(
             &json!({"incoming":{"total":3,"offset":0,"limit":3,"omitted":true}}),
             OutputFormat::Markdown,
-            "code_map_explain",
+            ToolId::CodeMapExplain.as_str(),
             None,
             OperationKind::Navigation,
         );
@@ -128,7 +129,7 @@ mod tests {
         let unres = render_presented(
             &json!({"nodes":{"total":2,"items":[{"name":"missing","path":"src/missing.rs","line":4},{"name":"unsafe","path":"../outside.rs","line":5}]}}),
             OutputFormat::Markdown,
-            "acdd_search",
+            ToolId::AcddSearch.as_str(),
             Some(DiscoveryKind::Search),
         );
         if unres.contains("(link unavailable)")
@@ -140,7 +141,7 @@ mod tests {
         let unres_ins = render_presented(
             &json!({"node":{"qualname":"selected","path":"src/missing.rs","line":7},"governing_invariants":{"direct":[],"omitted_sources":[{"id":"INV-MISSING","source":{"path":"src/missing.rs","line":7}},{"id":"INV-UNSAFE","source":{"path":"../outside.rs"}}]}}),
             OutputFormat::Markdown,
-            "code_map_inspect",
+            ToolId::CodeMapInspect.as_str(),
             Some(DiscoveryKind::Inspect),
         );
         if unres_ins.contains("link unavailable")
@@ -153,7 +154,7 @@ mod tests {
         let rendered_uri = render_presented(
             &json!({"nodes":{"total":1,"items":[{"name":"symbol","path":"src/space dir/#unicode-λ.rs","line":9,"uri":existing_uri}]}}),
             OutputFormat::Markdown,
-            "acdd_search",
+            ToolId::AcddSearch.as_str(),
             Some(DiscoveryKind::Search),
         );
         if !rendered_uri.contains(existing_uri)

@@ -31,7 +31,7 @@ impl Server {
                     let adapter_ref = match root_adapter {
                         Some(adapter) => Some(adapter),
                         None => {
-                            loaded_owned = self.load_adapter(&root).ok();
+                            loaded_owned = self.adapter_for(&root).ok();
                             loaded_owned.as_ref()
                         }
                     };

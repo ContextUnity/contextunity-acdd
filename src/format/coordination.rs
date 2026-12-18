@@ -3,6 +3,7 @@ use super::core::{render_field, render_markdown, render_markdown_fields};
 use super::fields::{page_items, text_field, u64_field};
 use super::text::{append_fenced_block, escape_label, escape_text, inline_code};
 use acdd_core::ports::DomainToolOutput;
+use acdd_core::subsystems::PresentationKey;
 use serde_json::Value;
 
 /// Render a [`DomainToolOutput`] returned by an external `DomainProvider` plugin tool.
@@ -17,7 +18,7 @@ pub fn render_plugin_tool_markdown(tool_name: &str, output: &DomainToolOutput) -
 /// the reader. URI links are attached by the selected workspace adapter before this is called.
 pub(super) fn render_docs(value: &Value, title: &str) -> String {
     let mut output = format!("# {}\n\n", escape_text(title));
-    if title == "search_docs" {
+    if title == PresentationKey::SearchDocs.as_str() {
         output.push_str("## Search results\n\n");
         render_search_section_page(&mut output, &value["sections"]);
     } else {

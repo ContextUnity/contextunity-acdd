@@ -4,7 +4,7 @@ use super::commit::{
     current_branch_name, current_head_commit, ensure_non_empty_git_identity,
     format_message_with_trailer, is_protected_main_branch,
 };
-use super::exec::{create_scoped_temp_dir, run_git_checked, run_git_raw, run_git_stdout};
+use super::exec::{create_scoped_temp_dir, run_git_checked, run_git_output, run_git_stdout};
 use super::snapshot::tree_entry_at;
 
 use crate::workflow::schema::HandoffScopeMode;
@@ -173,7 +173,7 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
         }
     };
 
-    let rebase_out = run_git_raw(
+    let rebase_out = run_git_output(
         rebase_wt,
         &["rebase", target_head_before.as_str()],
         None,
@@ -184,7 +184,7 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
         let conflicts = collect_conflicting_paths(rebase_wt);
         acdd_core::platform::failpoint::hit("git_integrate_before_abort");
         #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
-        let _ = run_git_raw(rebase_wt, &["rebase", "--abort"], None, &[], None);
+        let _ = run_git_output(rebase_wt, &["rebase", "--abort"], None, &[], None);
         drop(temp_wt_guard);
         return Err(integration_conflict_error(
             "rebase-ff",
@@ -203,7 +203,7 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
             ErrorCode::ExternalGitDrift,
         )?;
         let amended_msg = format_message_with_trailer(&existing_msg, &trailer);
-        let amend_out = run_git_raw(
+        let amend_out = run_git_output(
             rebase_wt,
             &["commit", "--amend", "--no-verify", "-F", "-"],
             None,
@@ -221,7 +221,7 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
             ));
         }
         let final_tip = current_head_commit(rebase_wt)?;
-        let ff_out = run_git_raw(
+        let ff_out = run_git_output(
             &req.target_worktree,
             &["merge", "--ff-only", final_tip.as_str()],
             None,
@@ -452,7 +452,7 @@ fn find_commit_with_trailer(
 }
 
 fn collect_conflicting_paths(worktree: &Path) -> Vec<String> {
-    let Ok(out) = run_git_raw(
+    let Ok(out) = run_git_output(
         worktree,
         &["diff", "--name-only", "--diff-filter=U", "-z"],
         None,
@@ -548,14 +548,14 @@ impl Drop for TempRebaseWorktree {
     fn drop(&mut self) {
         let _ = abort_in_progress_git_ops(&self.worktree_dir);
         let wt_str = self.worktree_dir.to_string_lossy().into_owned();
-        let _ = run_git_raw(
+        let _ = run_git_output(
             &self.primary_worktree,
             &["worktree", "remove", "--force", &wt_str],
             None,
             &[],
             None,
         );
-        let _ = run_git_raw(
+        let _ = run_git_output(
             &self.primary_worktree,
             &["worktree", "prune"],
             None,
@@ -580,7 +580,7 @@ pub fn resolve_rebound_target_base(
         ErrorCode::ExternalGitDrift,
     )?;
     let commit = CommitOid::new(String::from_utf8_lossy(&resolved.stdout).trim())?;
-    let ancestor = run_git_raw(
+    let ancestor = run_git_output(
         run_worktree,
         &["merge-base", "--is-ancestor", commit.as_str(), "HEAD"],
         None,

@@ -3,10 +3,11 @@
 use super::fields::{page_items, scalar_text, strings, text_field, u64_field};
 use super::text::{escape_text, inline_code};
 use super::traversal::{format_repo_location, page_has_no_display_entries, write_page_stats};
+use acdd_core::subsystems::ToolId;
 use serde_json::Value;
 
 pub(super) fn render_if_analyze(value: &Value, title: &str) -> Option<String> {
-    if title != "code_map_analyze" && !title.ends_with("analyze") {
+    if title != ToolId::CodeMapAnalyze.as_str() {
         return None;
     }
     let mode = text_field(value, "mode")?;

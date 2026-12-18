@@ -3,33 +3,31 @@
 use super::env::{ActiveNodeContext, ReadEnv};
 
 use crate::db::CodeMapReader;
-use acdd_core::subsystems::SubsystemId;
+use acdd_core::subsystems::{SubsystemId, ToolId};
 use anyhow::Result;
 use serde_json::{json, Value};
 
-fn collect_codemap_hints(path: &str, value: &Value, calls: &mut Vec<(&str, String)>) {
+fn call(tool: ToolId, args: impl std::fmt::Display) -> (ToolId, String) {
+    (tool, format!("{}({args})", tool.as_str()))
+}
+
+fn collect_codemap_hints(path: &str, value: &Value, calls: &mut Vec<(ToolId, String)>) {
     let sel = json!(value["node"]["id"].as_str().unwrap_or(path));
     let signals = &value["graph_pulse"];
     if signals["edges"].as_u64().unwrap_or(0) > 0 {
-        calls.push((
-            "code_map_explain",
-            format!("code_map_explain(selector: {sel})"),
-        ));
-        calls.push((
-            "code_map_impact",
-            format!("code_map_impact(selector: {sel})"),
-        ));
+        calls.push(call(ToolId::CodeMapExplain, format!("selector: {sel}")));
+        calls.push(call(ToolId::CodeMapImpact, format!("selector: {sel}")));
     }
     if signals["covering_tests"].as_u64().unwrap_or(0) > 0 {
-        calls.push((
-            "code_map_query",
-            format!("code_map_query(operation: \"tests\", selector: {sel})"),
+        calls.push(call(
+            ToolId::CodeMapQuery,
+            format!("operation: \"tests\", selector: {sel}"),
         ));
     }
     if value["node"]["id"].is_string() && signals["implementations"].as_u64().unwrap_or(0) > 0 {
-        calls.push((
-            "code_map_query",
-            format!("code_map_query(operation: \"implementations\", selector: {sel})"),
+        calls.push(call(
+            ToolId::CodeMapQuery,
+            format!("operation: \"implementations\", selector: {sel}"),
         ));
     }
 }
@@ -39,7 +37,7 @@ fn collect_doc_hints(
     preloaded: Option<&super::shields::PreloadedReadData>,
     path: &str,
     value: &Value,
-    calls: &mut Vec<(&str, String)>,
+    calls: &mut Vec<(ToolId, String)>,
 ) -> Result<()> {
     let id = value["node"]["id"].as_str().unwrap_or("");
     let section = match preloaded {
@@ -49,10 +47,10 @@ fn collect_doc_hints(
     };
     if let Some((doc_path, section)) = section {
         let (dp, sec) = (json!(doc_path), json!(section));
-        calls.push(("get_doc", format!("get_doc(path: {dp}, section: {sec})")));
-        calls.push((
-            "acdd_search",
-            format!("acdd_search(query: {sec}, path: {dp}, scope: \"docs\")"),
+        calls.push(call(ToolId::GetDoc, format!("path: {dp}, section: {sec}")));
+        calls.push(call(
+            ToolId::AcddSearch,
+            format!("query: {sec}, path: {dp}, scope: \"docs\""),
         ));
     }
     Ok(())
@@ -62,27 +60,27 @@ fn collect_node_context_hints(
     ctx: &ActiveNodeContext,
     path: &str,
     out_of_scope: bool,
-    calls: &mut Vec<(&str, String)>,
+    calls: &mut Vec<(ToolId, String)>,
 ) {
     let (run, node) = (json!(ctx.run_id.as_str()), json!(ctx.node_cursor));
     if out_of_scope {
-        calls.push((
-            "acdd_state",
+        calls.push(call(
+            ToolId::AcddState,
             format!(
-                "acdd_state(action: \"extend_scope\", run: {run}, node: {node}, paths: [{}])",
+                "action: \"extend_scope\", run: {run}, node: {node}, paths: [{}]",
                 json!(path)
             ),
         ));
     }
     if ctx.has_command {
-        calls.push((
-            "acdd_verify",
-            format!("acdd_verify(run: {run}, node: {node})"),
+        calls.push(call(
+            ToolId::AcddVerify,
+            format!("run: {run}, node: {node}"),
         ));
     }
-    calls.push((
-        "acdd_blackboard",
-        format!("acdd_blackboard(action: \"read\", run: {run}, node: {node})"),
+    calls.push(call(
+        ToolId::AcddBlackboard,
+        format!("action: \"read\", run: {run}, node: {node}"),
     ));
 }
 
@@ -93,7 +91,7 @@ pub(super) fn render_read_hints(
     value: &Value,
     out_of_scope: bool,
 ) -> Result<String> {
-    let mut calls: Vec<(&str, String)> = Vec::new();
+    let mut calls: Vec<(ToolId, String)> = Vec::new();
     let resolved = env.adapter.modules.resolve();
     if let Some(conn) = env.conn {
         if resolved.contains(SubsystemId::Code) {
@@ -110,11 +108,11 @@ pub(super) fn render_read_hints(
     let wt = json!(env.root.to_string_lossy());
     for (tool, call) in calls
         .into_iter()
-        .filter(|(tool, _)| resolved.is_tool_enabled(tool))
+        .filter(|(tool, _)| resolved.is_tool_enabled(tool.as_str()))
     {
-        let group = if tool.starts_with("code_map_") {
+        let group = if tool.as_str().starts_with("code_map_") {
             0
-        } else if matches!(tool, "get_doc" | "acdd_search") {
+        } else if matches!(tool, ToolId::GetDoc | ToolId::AcddSearch) {
             1
         } else {
             2

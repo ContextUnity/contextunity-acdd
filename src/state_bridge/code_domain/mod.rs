@@ -1,6 +1,7 @@
 //! Host `CodeDomainProvider` (`domain_id = "code"`) implementation.
 
 mod budget_facts;
+mod command;
 mod common;
 mod context;
 
@@ -10,6 +11,12 @@ mod review_signals_tests;
 mod seam;
 mod signature_scope;
 
+pub(crate) use command::{
+    budget_exhaustion_hint, lint_if_enabled, AnalyzeDispatchInput, CodeCommand, CodeEnv,
+    CodeImpact, CodeQuery, QueryMode,
+};
+#[cfg(feature = "lint")]
+pub(crate) use command::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};
 pub use common::CodeDomainProvider;
 
 use acdd_core::contracts::schema::SchemaDef;

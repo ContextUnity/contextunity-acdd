@@ -4,7 +4,7 @@ use super::commit::{
     current_branch_name, current_head_commit, ensure_non_empty_git_identity,
     format_message_with_trailer, is_protected_main_branch,
 };
-use super::exec::{run_git_checked, run_git_raw, run_git_stdout};
+use super::exec::{run_git_checked, run_git_output, run_git_stdout};
 use super::integrate::{abort_in_progress_git_ops, git_dir_path};
 use crate::workflow::schema::HandoffRepackMode;
 use acdd_core::contracts::ids::CommitOid;
@@ -86,7 +86,7 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
     let (head_after, commit_count) = match req.mode {
         HandoffRepackMode::None => unreachable!(),
         HandoffRepackMode::Linear => {
-            let out = run_git_raw(
+            let out = run_git_output(
                 &req.worktree,
                 &[
                     "rebase",
@@ -101,7 +101,7 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
             )?;
             if !out.status.success() {
                 #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
-                let _ = run_git_raw(&req.worktree, &["rebase", "--abort"], None, &[], None);
+                let _ = run_git_output(&req.worktree, &["rebase", "--abort"], None, &[], None);
                 return Err(AcddError::new(
                     ErrorCode::ExternalGitDrift,
                     format!(
@@ -210,7 +210,7 @@ fn validate_repack_preconditions(req: &RepackWorktreeReq) -> Result<(), AcddErro
             "refusing to repack dirty worktree; commit or clean changes first",
         ));
     }
-    if !run_git_raw(
+    if !run_git_output(
         &req.worktree,
         &[
             "merge-base",
@@ -400,7 +400,7 @@ fn commit_tree_with_parent(
     message: &str,
     identity_env: &[(&str, &str)],
 ) -> Result<CommitOid, AcddError> {
-    let out = run_git_raw(
+    let out = run_git_output(
         worktree,
         &[
             "commit-tree",

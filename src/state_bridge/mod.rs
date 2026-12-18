@@ -14,6 +14,12 @@ mod specs_digest;
 mod worktree_db;
 mod worktree_scope;
 
+pub(crate) use code_domain::{
+    budget_exhaustion_hint, lint_if_enabled, AnalyzeDispatchInput, CodeCommand, CodeEnv,
+    CodeImpact, CodeQuery, QueryMode,
+};
+#[cfg(feature = "lint")]
+pub(crate) use code_domain::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
 pub use common::InvocationSettings;
@@ -21,17 +27,14 @@ pub(crate) use overview::overview;
 #[cfg(not(feature = "lint"))]
 pub(crate) use services::lint_not_compiled;
 pub use services::{
-    active_node_context, build_domain_providers, compiled_subsystems, lint_if_enabled,
-    WorkspaceServices,
+    active_node_context, build_domain_providers, compiled_subsystems, WorkspaceServices,
 };
 pub(crate) use worktree_db::open_strict_readonly_code_snapshot;
 
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::git::primary_worktree_root;
 use acdd_core::platform::telemetry::WorktreeSpanContext;
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::lint_config::LintConfig;
 use acdd_state::types::NodeStatus;
 use std::path::Path;
 
@@ -273,7 +276,7 @@ pub fn resolve_exec_target(input: &ExecResolveInput<'_>) -> Result<ExecTarget, A
     }
     let state_db = resolve_exec_state_db(&primary, &anchor, input.explicit_state_db, &adapter)?;
     let engine_cfg =
-        services::build_state_engine_config(primary.clone(), &primary, &state_db, None, &adapter);
+        common::build_state_engine_config(primary.clone(), &primary, &state_db, None, &adapter);
 
     if let Some(raw_worker) = input.worker {
         return resolve_exec_worker_target(&state_db, &primary, raw_worker);
@@ -320,209 +323,6 @@ pub fn resolve_exec_target(input: &ExecResolveInput<'_>) -> Result<ExecTarget, A
             .with_hint("pass -C <worktree>, --run <run_id|run_name>, or --worker <id>"))
         }
     }
-}
-
-/// Resolve the canonical [`acdd_core::path_policy::WorkspacePathPolicy`] for `root`
-/// in read-only mode (never creating `state.sqlite` when absent; failing closed on unreadable
-/// or corrupt existing state databases).
-fn resolve_workspace_path_policy(
-    root: &Path,
-    adapter: &Adapter,
-    state_db: Option<&Path>,
-    code_db: Option<&Path>,
-) -> anyhow::Result<acdd_core::path_policy::WorkspacePathPolicy> {
-    let primary = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
-    let resolved_state_db =
-        acdd_core::config::resolve_effective_state_db_path(&primary, state_db, adapter);
-    let engine_cfg =
-        services::build_state_engine_config(primary, root, &resolved_state_db, code_db, adapter);
-    acdd_state::usecases::queries::build_path_policy_readonly(
-        &engine_cfg,
-        &[],
-        None,
-        Some(&engine_cfg.worktree),
-    )
-    .map_err(anyhow::Error::from)
-}
-
-/// Resolved `code_map_query` / `code_map_analyze` mode; SQLite's parser decides bare text, never keywords.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QueryMode {
-    /// Read-only SQL over the code map.
-    Sql,
-    /// Named graph operation or analysis.
-    Named,
-}
-
-/// Typed `code_map_query` / `acdd query run` request resolved once for CLI and MCP.
-pub(crate) struct QueryRequest<'a> {
-    pub(crate) mode: QueryMode,
-    /// Effective graph operation (`"sql"` in SQL mode).
-    pub(crate) operation: &'a str,
-    /// Effective selector (the SQL statement in SQL mode).
-    pub(crate) selector: Option<&'a str>,
-}
-
-/// Whether SQLite parses `text` as SQL (read-only or not); the index decides, never keywords.
-fn parses_as_sql(reader: &acdd_index::db::CodeMapReader, text: &str) -> bool {
-    !matches!(
-        reader.classify_sql(text),
-        acdd_index::db::reader::SqlStatementClass::NotSql
-    )
-}
-
-/// Resolve the query mode: explicit `operation="sql"` or `sql` selects SQL; otherwise bare
-/// operation text (or the selector when no operation is named) is SQL only when SQLite parses it.
-///
-/// # Errors
-///
-/// Fails closed on `sql` combined with a selector, a non-`sql` operation combined with `sql`,
-/// and SQL operation text combined with a separate selector.
-pub(crate) fn resolve_query_request<'a>(
-    reader: &acdd_index::db::CodeMapReader,
-    operation: &'a str,
-    sql: Option<&'a str>,
-    selector: Option<&'a str>,
-) -> anyhow::Result<QueryRequest<'a>> {
-    let op = operation.trim();
-    anyhow::ensure!(sql.is_none() || selector.is_none(), "duplicate field `sql`");
-    let sql_request = |statement| QueryRequest {
-        mode: QueryMode::Sql,
-        operation: "sql",
-        selector: statement,
-    };
-    if sql.is_some() || op == "sql" {
-        anyhow::ensure!(
-            op.is_empty() || op == "sql",
-            "operation '{op}' conflicts with sql"
-        );
-        return Ok(sql_request(sql.or(selector)));
-    }
-    if op.is_empty() {
-        return Ok(match selector.filter(|text| parses_as_sql(reader, text)) {
-            Some(statement) => sql_request(Some(statement)),
-            None => QueryRequest {
-                mode: QueryMode::Named,
-                operation,
-                selector,
-            },
-        });
-    }
-    if !parses_as_sql(reader, operation) {
-        return Ok(QueryRequest {
-            mode: QueryMode::Named,
-            operation,
-            selector,
-        });
-    }
-    anyhow::ensure!(
-        selector.is_none(),
-        "SQL operation text conflicts with selector; pass operation='sql' with the statement as the selector"
-    );
-    Ok(sql_request(Some(operation)))
-}
-
-/// Shared MCP/CLI input for canonical `code_map_analyze` / `acdd query analyze` dispatch.
-pub(crate) struct AnalyzeDispatchInput<'a> {
-    /// Relative file/directory target or read-only SQL statement (empty for workspace scope).
-    pub(crate) target: &'a str,
-    /// Optional analysis mode (`summary`, `hotspots`, `boundary`, `path`, `entrypoints`, `diff_impact`, `cochange`).
-    pub(crate) mode: Option<&'a str>,
-    /// Optional destination selector for `mode="path"`.
-    pub(crate) to: Option<&'a str>,
-    /// Optional Git base ref for `mode="diff_impact"` or `mode="cochange"`.
-    pub(crate) base: Option<&'a str>,
-    /// Optional cycle detection flag (`mode="summary"`).
-    pub(crate) include_cycles: Option<bool>,
-    /// Stored syntax diagnostics only (`mode="summary"`).
-    pub(crate) lint: bool,
-    /// Resolved pagination and detail policy.
-    pub(crate) page: &'a acdd_core::response::QueryOptions,
-}
-
-/// Canonical shared owner dispatching `code_map_analyze` and CLI `acdd query analyze`.
-pub(crate) fn dispatch_analyze(
-    reader: &acdd_index::db::CodeMapReader,
-    root: &Path,
-    adapter: &Adapter,
-    lint: &LintConfig,
-    state_db: Option<&Path>,
-    code_db: Option<&Path>,
-    input: &AnalyzeDispatchInput<'_>,
-) -> anyhow::Result<(QueryMode, serde_json::Value)> {
-    use acdd_index::db::analyze::{AnalyzeMode, AnalyzeRequest};
-    use acdd_index::db::traversal::{GraphQueryOptions, ImpactDirection};
-    let mode = input
-        .mode
-        .map(str::parse::<AnalyzeMode>)
-        .transpose()?
-        .unwrap_or_default();
-    #[cfg(not(feature = "lint"))]
-    if input.lint {
-        return Err(lint_not_compiled().into());
-    }
-    #[cfg(feature = "lint")]
-    if input.lint {
-        anyhow::ensure!(
-            mode == AnalyzeMode::Summary,
-            "lint=true cannot be combined with mode='{}'",
-            mode.as_str()
-        );
-        anyhow::ensure!(
-            input.include_cycles != Some(true),
-            "lint=true cannot be combined with include_cycles=true"
-        );
-        anyhow::ensure!(
-            input.to.is_none() && input.base.is_none(),
-            "lint=true cannot be combined with 'to' or 'base'"
-        );
-        return Ok((
-            QueryMode::Named,
-            reader.syntax_paged(input.target, input.page)?,
-        ));
-    }
-    anyhow::ensure!(
-        input.include_cycles != Some(true) || mode == AnalyzeMode::Summary,
-        "include_cycles=true is only supported for mode='summary'"
-    );
-    anyhow::ensure!(
-        input.to.is_none() || mode == AnalyzeMode::Path,
-        "'to' is only supported for mode='path'"
-    );
-    anyhow::ensure!(
-        input.base.is_none() || matches!(mode, AnalyzeMode::DiffImpact | AnalyzeMode::Cochange),
-        "'base' is only supported for mode='diff_impact' or 'cochange'"
-    );
-    if input.mode.is_none() && parses_as_sql(reader, input.target) {
-        let options = GraphQueryOptions {
-            lint: None,
-            depth: 2,
-            direction: ImpactDirection::Inbound,
-            coverage: Default::default(),
-            page: input.page,
-        };
-        let rows = reader.query_with_path_options("sql", Some(input.target), None, &options)?;
-        return Ok((QueryMode::Sql, rows));
-    }
-    let policy = if matches!(mode, AnalyzeMode::DiffImpact | AnalyzeMode::Cochange) {
-        Some(resolve_workspace_path_policy(
-            root, adapter, state_db, code_db,
-        )?)
-    } else {
-        None
-    };
-    let summary = reader.analyze_with_mode(&AnalyzeRequest {
-        mode,
-        target: input.target,
-        to: input.to,
-        include_cycles: input.include_cycles,
-        page: input.page,
-        root: Some(root),
-        base: input.base,
-        policy: policy.as_ref(),
-        lint: lint_if_enabled(adapter, lint),
-    })?;
-    Ok((QueryMode::Named, summary))
 }
 
 /// Resolve the active W3C span context (`trace_id`, `span_id`) for `worktree` in read-only mode,

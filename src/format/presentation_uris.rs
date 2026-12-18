@@ -2,6 +2,7 @@ use super::core::OperationKind;
 use super::discovery::{file_uri_for_path, DiscoveryKind};
 use acdd_core::config::{resolve_file_path, Adapter};
 use acdd_core::fs::workspace_paths::canonical_root;
+use acdd_core::subsystems::{PresentationKey, ToolId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
@@ -91,13 +92,14 @@ fn attach_document_presentation_uris(
     value: &mut Value,
     title: &str,
 ) {
-    match title {
-        "acdd_search" | "search_docs" => {
+    use {PresentationKey as K, ToolId as T};
+    match PresentationKey::parse(title) {
+        Some(K::Tool(T::AcddSearch) | K::SearchDocs) => {
             for k in ["docs", "sections"] {
                 attach_page_uris(root, adapter, value.get_mut(k));
             }
         }
-        "get_doc" => {
+        Some(K::Tool(T::GetDoc)) => {
             for field in ["sections", "referenced_symbols"] {
                 attach_page_uris(root, adapter, value.get_mut(field));
             }
@@ -162,20 +164,23 @@ pub(crate) fn attach_response_presentation_uris(
     operation: OperationKind,
     discovery: Option<DiscoveryKind>,
 ) {
+    use {PresentationKey as K, ToolId as T};
+    let key = PresentationKey::parse(title);
     if let Some(kind) = discovery {
         attach_presentation_uris(root, adapter, value, kind);
-    } else if matches!(title, "search_docs" | "get_doc") {
+    } else if matches!(key, Some(K::SearchDocs | K::Tool(T::GetDoc))) {
         attach_document_presentation_uris(root, adapter, value, title);
-    } else if title == "code_map_lint" {
+    } else if title == T::CodeMapLint.as_str() {
         attach_lint_presentation_uris(root, adapter, value);
     } else if operation == OperationKind::Navigation
         && matches!(
-            title,
-            "code_map_impact"
-                | "code_map_explain"
-                | "code_map_tests"
-                | "code_map_analyze"
-                | "code_map_query"
+            key,
+            Some(
+                K::Tests
+                    | K::Tool(
+                        T::CodeMapImpact | T::CodeMapExplain | T::CodeMapAnalyze | T::CodeMapQuery
+                    )
+            )
         )
     {
         attach_traversal_presentation_uris(root, adapter, value);

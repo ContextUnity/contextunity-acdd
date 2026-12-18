@@ -228,7 +228,7 @@ impl Server {
                 "generation changed during source admission ({}); retry against the current snapshot",
                 identity.describe_diff(&current_identity)
             );
-            let latest_adapter = self.load_adapter(&root)?;
+            let latest_adapter = self.adapter_for(&root)?;
             anyhow::ensure!(
                 same_request_adapter(&latest_adapter, adapter),
                 "adapter changed during source admission; retry against the current snapshot"
@@ -277,7 +277,7 @@ impl Server {
         if attempt == 0 {
             return Ok(None);
         }
-        let latest = self.load_adapter(root)?;
+        let latest = self.adapter_for(root)?;
         anyhow::ensure!(
             same_request_adapter(&latest, request_adapter),
             "adapter changed during source admission; retry against the current snapshot"
@@ -325,7 +325,10 @@ impl Server {
         &self,
         f: impl FnOnce(&CodeMapReader) -> Result<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        let adapter = self.load_adapter(&scanner::canonical_root(&self.root)?)?;
+        let adapter = {
+            let root = scanner::canonical_root(&self.root)?;
+            self.adapter_for(&root)?
+        };
         self.read_with_adapter(&adapter, f)
     }
 

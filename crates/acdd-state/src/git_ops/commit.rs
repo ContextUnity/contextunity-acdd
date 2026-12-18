@@ -4,7 +4,7 @@ use super::archive_links::{prepare_archive_link_rewrites, RewrittenDoc};
 use super::candidates::{
     collect_literal_scope_paths, guard_candidate_path, list_stage_entries, list_untracked_entries,
 };
-use super::exec::{git_z_path_list, run_git_checked, run_git_raw, run_git_stdout};
+use super::exec::{git_z_path_list, run_git_checked, run_git_output, run_git_stdout};
 use super::snapshot::blob_oid_at;
 use super::temp_index::{remove_confined_file, TemporaryGitIndex};
 use acdd_core::contracts::ids::{CommitOid, RunId, TreeOid};
@@ -114,7 +114,7 @@ pub(crate) fn current_branch_name(worktree: &Path) -> Result<Option<String>, Acd
         None,
         ErrorCode::ExternalGitDrift,
     )?;
-    let out = run_git_raw(worktree, &["symbolic-ref", "-q", "HEAD"], None, &[], None)?;
+    let out = run_git_output(worktree, &["symbolic-ref", "-q", "HEAD"], None, &[], None)?;
     if out.status.success() {
         let full = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         let short = full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned();
@@ -362,7 +362,7 @@ fn verify_staged_scoped_tree(
     let (scoped_idx, _scoped_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
     scoped_idx.read_tree("--empty")?;
     if !index_info.is_empty() {
-        let out = run_git_raw(
+        let out = run_git_output(
             &req.worktree,
             &["update-index", "-z", "--index-info"],
             Some(&scoped_idx.index_path),
@@ -649,7 +649,7 @@ fn commit_temp_index(
 ) -> Result<CommitOid, AcddError> {
     let identity_env = ensure_non_empty_git_identity(worktree);
     drop((temp_index, idx_dir));
-    let out = run_git_raw(
+    let out = run_git_output(
         worktree,
         &[
             "commit-tree",
@@ -731,9 +731,9 @@ pub(crate) fn find_claim_commit_in_range(
 ) -> Result<Option<CommitOid>, AcddError> {
     let rev_out = if let Some(base) = run_base_head {
         let range = format!("{base}..HEAD");
-        run_git_raw(worktree, &["rev-list", &range], None, &[], None)?
+        run_git_output(worktree, &["rev-list", &range], None, &[], None)?
     } else {
-        run_git_raw(worktree, &["rev-list", "-n", "16", "HEAD"], None, &[], None)?
+        run_git_output(worktree, &["rev-list", "-n", "16", "HEAD"], None, &[], None)?
     };
     if !rev_out.status.success() {
         return Ok(None);
@@ -812,9 +812,9 @@ pub(super) fn format_message_with_trailer(message: &str, trailer: &str) -> Strin
 }
 
 pub(super) fn ensure_non_empty_git_identity<'a>(worktree: &Path) -> Vec<(&'a str, &'a str)> {
-    let has_name = run_git_raw(worktree, &["config", "user.name"], None, &[], None)
+    let has_name = run_git_output(worktree, &["config", "user.name"], None, &[], None)
         .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
-    let has_email = run_git_raw(worktree, &["config", "user.email"], None, &[], None)
+    let has_email = run_git_output(worktree, &["config", "user.email"], None, &[], None)
         .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
     let mut env = Vec::new();
     if !has_name {

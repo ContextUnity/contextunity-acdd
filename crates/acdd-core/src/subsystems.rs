@@ -57,7 +57,7 @@ pub struct SubsystemDecl {
     /// Subsystems that must be enabled for this one to be active.
     pub requires: &'static [SubsystemId],
     /// Built-in MCP tools owned by this subsystem.
-    pub tools: &'static [&'static str],
+    pub tools: &'static [ToolId],
     /// `DomainProvider` id this subsystem contributes, if any.
     pub provider_domain: Option<&'static str>,
     /// Built-in `<domain>.<name>` gate checks the provider declares.
@@ -74,9 +74,6 @@ pub struct SubsystemDecl {
 
 use SubsystemPreset::{Full, Index, Spec as SpecPreset, State as StatePreset};
 
-/// Always-on core MCP tools that belong to no subsystem.
-const CORE_TOOLS: [&str; 3] = ["acdd_search", "acdd_read", "acdd_guide"];
-
 /// The single subsystem declaration table.
 pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
     SubsystemDecl {
@@ -86,13 +83,13 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
         presets: &[Full, Index],
         requires: &[],
         tools: &[
-            "code_map_overview",
-            "code_map_inspect",
-            "code_map_impact",
-            "code_map_analyze",
-            "code_map_explain",
-            "code_map_query",
-            "ast_grep_search",
+            ToolId::CodeMapOverview,
+            ToolId::CodeMapInspect,
+            ToolId::CodeMapImpact,
+            ToolId::CodeMapAnalyze,
+            ToolId::CodeMapExplain,
+            ToolId::CodeMapQuery,
+            ToolId::AstGrepSearch,
         ],
         provider_domain: Some("code"),
         checks: &[check("seam"), check("signature_scope")],
@@ -107,7 +104,7 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
         aliases: &[],
         presets: &[Full, Index, SpecPreset],
         requires: &[],
-        tools: &["get_doc"],
+        tools: &[ToolId::GetDoc],
         provider_domain: Some("docs"),
         checks: &[check("links"), check("specs")],
         lenses: &["invariants", "workspace_config"],
@@ -135,7 +132,12 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
         aliases: &["acdd"],
         presets: &[Full, StatePreset],
         requires: &[],
-        tools: &["acdd_state", "acdd_claim", "acdd_verify", "acdd_submit"],
+        tools: &[
+            ToolId::AcddState,
+            ToolId::AcddClaim,
+            ToolId::AcddVerify,
+            ToolId::AcddSubmit,
+        ],
         provider_domain: None,
         checks: &[],
         lenses: &[],
@@ -149,7 +151,7 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
         aliases: &[],
         presets: &[Full, StatePreset],
         requires: &[SubsystemId::State],
-        tools: &["acdd_blackboard"],
+        tools: &[ToolId::AcddBlackboard],
         provider_domain: None,
         checks: &[],
         lenses: &[],
@@ -177,7 +179,7 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
         aliases: &[],
         presets: &[Full, Index],
         requires: &[SubsystemId::Code],
-        tools: &["code_map_lint"],
+        tools: &[ToolId::CodeMapLint],
         provider_domain: Some("lint"),
         checks: &[CheckDecl {
             name: "lint",
@@ -190,13 +192,139 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
     },
 ];
 
-/// Iterate every built-in MCP tool name (core tools plus every subsystem-owned tool).
-pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
-    CORE_TOOLS.into_iter().chain(
+/// Declares [`ToolId`] with its stable MCP tool names in one place.
+macro_rules! tool_ids {
+    ($($(#[$doc:meta])* $variant:ident => $name:literal,)+) => {
+        /// Closed identifier of every built-in MCP tool (`SSOT` for tool-name strings).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ToolId {
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl ToolId {
+            /// Every built-in tool in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            /// Stable wire name of the tool.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+    };
+}
+
+tool_ids! {
+    /// Always-on `acdd_search`.
+    AcddSearch => "acdd_search",
+    /// Always-on `acdd_read`.
+    AcddRead => "acdd_read",
+    /// Always-on `acdd_guide`.
+    AcddGuide => "acdd_guide",
+    /// `code_map_overview`.
+    CodeMapOverview => "code_map_overview",
+    /// `code_map_inspect`.
+    CodeMapInspect => "code_map_inspect",
+    /// `code_map_impact`.
+    CodeMapImpact => "code_map_impact",
+    /// `code_map_analyze`.
+    CodeMapAnalyze => "code_map_analyze",
+    /// `code_map_explain`.
+    CodeMapExplain => "code_map_explain",
+    /// `code_map_query`.
+    CodeMapQuery => "code_map_query",
+    /// `ast_grep_search`.
+    AstGrepSearch => "ast_grep_search",
+    /// `get_doc`.
+    GetDoc => "get_doc",
+    /// `acdd_state`.
+    AcddState => "acdd_state",
+    /// `acdd_claim`.
+    AcddClaim => "acdd_claim",
+    /// `acdd_verify`.
+    AcddVerify => "acdd_verify",
+    /// `acdd_submit`.
+    AcddSubmit => "acdd_submit",
+    /// `acdd_blackboard`.
+    AcddBlackboard => "acdd_blackboard",
+    /// `code_map_lint`.
+    CodeMapLint => "code_map_lint",
+}
+
+impl ToolId {
+    /// Subsystem that owns this tool; `None` for always-on core tools.
+    pub fn subsystem(self) -> Option<SubsystemId> {
         SUBSYSTEMS
             .iter()
-            .flat_map(|decl| decl.tools.iter().copied()),
-    )
+            .find(|decl| decl.tools.contains(&self))
+            .map(|decl| decl.id)
+    }
+}
+
+impl FromStr for ToolId {
+    type Err = ();
+
+    /// Fails closed for names that are not built-in tools (plugin tools stay unowned).
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|tool| tool.as_str() == s)
+            .ok_or(())
+    }
+}
+
+/// Closed identity of a rendered response title: a built-in tool or a CLI-only presentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PresentationKey {
+    Tool(ToolId),
+    Search,
+    Tests,
+    SearchDocs,
+    ProveRemoval,
+    Swarm,
+    Init,
+    Exec,
+}
+
+impl PresentationKey {
+    /// Stable title string of this presentation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tool(tool) => tool.as_str(),
+            Self::Search => "code_map_search",
+            Self::Tests => "code_map_tests",
+            Self::SearchDocs => "search_docs",
+            Self::ProveRemoval => "code_map_prove_removal",
+            Self::Swarm => "acdd_swarm",
+            Self::Init => "acdd_init",
+            Self::Exec => "acdd_exec",
+        }
+    }
+
+    /// Resolves a response title; `None` for free-form titles.
+    pub fn parse(title: &str) -> Option<Self> {
+        let cli_only = [
+            Self::Search,
+            Self::Tests,
+            Self::SearchDocs,
+            Self::ProveRemoval,
+            Self::Swarm,
+            Self::Init,
+            Self::Exec,
+        ];
+        title
+            .parse()
+            .ok()
+            .map(Self::Tool)
+            .or_else(|| cli_only.into_iter().find(|key| key.as_str() == title))
+    }
+}
+
+/// Iterate every built-in MCP tool name (core tools plus every subsystem-owned tool).
+pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+    ToolId::ALL.iter().map(|tool| tool.as_str())
 }
 
 impl SubsystemId {
@@ -448,10 +576,7 @@ impl SubsystemRegistry {
 
     /// Return the typed subsystem assigned to an MCP tool, if it is registered here.
     pub fn subsystem_id_for_tool(tool: &str) -> Option<SubsystemId> {
-        SUBSYSTEMS
-            .iter()
-            .find(|decl| decl.tools.contains(&tool))
-            .map(|decl| decl.id)
+        tool.parse::<ToolId>().ok()?.subsystem()
     }
 
     /// Return the subsystem assigned to an MCP tool, if it is registered here.
@@ -639,8 +764,12 @@ mod tests {
         }
         let tools: Vec<&str> = builtin_tool_names().collect();
         let unique: BTreeSet<&str> = tools.iter().copied().collect();
+        for tool in ToolId::ALL {
+            assert_eq!(tool.as_str().parse::<ToolId>(), Ok(*tool));
+        }
+        assert!("custom_plugin".parse::<ToolId>().is_err());
         assert_eq!((tools.len(), unique.len()), (17, 17), "one owner per tool");
-        for tool in CORE_TOOLS {
+        for tool in ["acdd_search", "acdd_read", "acdd_guide"] {
             assert_eq!(SubsystemRegistry::subsystem_id_for_tool(tool), None);
         }
         assert!(

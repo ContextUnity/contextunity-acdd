@@ -1,5 +1,6 @@
 //! Core MCP server handle, connection slot state, adapter loading, and worktree path rebasing.
 
+use crate::state_bridge::WorkspaceServices;
 use acdd_core::{errors::AcddError, fs::path_identity::canonicalize_macos_var};
 use acdd_index::{
     db::{cache::Identity, reader::idle},
@@ -571,18 +572,15 @@ impl Server {
         Ok(scanner::load_lint_config(&self.root, &adapter.lint_dirs)?)
     }
 
-    pub(crate) fn load_adapter(&self, root: &std::path::Path) -> Result<scanner::Adapter> {
-        let root = scanner::canonical_root(root)?;
-        let settings = self
-            .invocation
-            .as_ref()
-            .map(|settings| rebase_invocation_settings(settings, &root));
-        Ok(scanner::load_adapter(
-            &root,
-            settings
-                .as_ref()
-                .and_then(|settings| settings.config.as_deref()),
-        )?)
+    /// Invocation config rebased onto `root` for `WorkspaceServices::load_adapter`.
+    pub(crate) fn invocation_config(&self, root: &std::path::Path) -> Option<PathBuf> {
+        let root = scanner::canonical_root(root).ok()?;
+        rebase_invocation_settings(self.invocation.as_deref()?, &root).config
+    }
+
+    /// Loads the adapter for `root` through the canonical [`WorkspaceServices::load_adapter`].
+    pub(crate) fn adapter_for(&self, root: &std::path::Path) -> Result<scanner::Adapter> {
+        WorkspaceServices::load_adapter(root, self.invocation_config(root).as_deref())
     }
 
     /// Supplies explicit session metadata without exposing it to tool JSON.
@@ -640,7 +638,7 @@ impl Server {
                 Some(code) => Err(AcddError::new(*code, message.clone()).into()),
                 None => anyhow::bail!("{message}"),
             },
-            None => self.load_adapter(&self.root).map(Arc::new),
+            None => self.adapter_for(&self.root).map(Arc::new),
         }
     }
 }
