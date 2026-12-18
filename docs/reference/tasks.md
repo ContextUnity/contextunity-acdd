@@ -151,6 +151,15 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    completed same-container sibling gates emitting `ArtifactKind::Proof`
    (e.g., `recon` $\to$ `analyze` $\to$ `triage` in `audit`) (skipped alongside Tiers 4–5 on pure
    receipt/commit gates).
+   When the full slice exceeds the compact claim cap, `ClaimResp` attaches a
+   projected core slice (`max_net_loc`, `canonical_owners`, `reference_patterns`
+   with compact symbol outlines, `consumers`, `edge_cases`, `negative_boundaries`)
+   instead of dropping the blueprint whole. `*.build` claims and `acdd verify`
+   also surface the live `budget` (`BudgetStatus`: `max_net_loc`, `approved`,
+   `net_loc`, `remaining`), `modified_existing_tests`, caller-ranked reuse symbols,
+   and `foreign_scope_writes` escalate hints; `acdd verify` delivers `edit_pulse`
+   ratchet findings (`file_growth`, `complexity_regression`, `new_public_symbol`,
+   `new_file`) and edit-time co-change sibling hints.
 4. **Tier 4 (`dependency_receipts`)**: Accepted receipts of completed dependency
    tasks, deduplicated to the latest `claim_revision` per dependency with compact
    coordinates (`node_cursor`, `candidate_tree`, `committed_oid?`, `accepted_at`).

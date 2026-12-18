@@ -29,10 +29,12 @@ pub fn write_new_confined(root: &Path, relative: &Path, bytes: &[u8]) -> std::io
         std::process::id(),
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
-    commit_atomic_temp(&target, &temporary, bytes, Some(false), true, false).map_err(|err| {
-        err.downcast::<std::io::Error>()
-            .unwrap_or_else(std::io::Error::other)
-    })
+    commit_atomic_temp(&target, &temporary, bytes, Some(false), false, &|| Ok(true))
+        .map(drop)
+        .map_err(|err| {
+            err.downcast::<std::io::Error>()
+                .unwrap_or_else(std::io::Error::other)
+        })
 }
 
 fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
@@ -60,6 +62,32 @@ fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
 
 /// Atomically writes `bytes` to `path` via a confined temporary sibling file and rename.
 pub fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
+    let (absolute, temporary) = staging_paths(path)?;
+    commit_atomic_temp(
+        &absolute,
+        &temporary,
+        bytes,
+        Some(executable),
+        true,
+        &|| Ok(true),
+    )
+    .map(drop)
+}
+
+/// [`atomic_write`] keeping existing permissions that fully stages `bytes`, then publishes only while
+/// `current()` holds at the publish boundary (`Ok(false)`: nothing published). `create` never replaces a
+/// file that appeared meanwhile (`AlreadyExists`). Writers that skip the guard can still race the rename.
+pub fn atomic_write_if(
+    path: &Path,
+    bytes: &[u8],
+    create: bool,
+    current: &dyn Fn() -> Result<bool>,
+) -> Result<bool> {
+    let (absolute, temporary) = staging_paths(path)?;
+    commit_atomic_temp(&absolute, &temporary, bytes, None, !create, current)
+}
+
+fn staging_paths(path: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
     reject_parent_dir_components(path)?;
     let absolute = if path.is_absolute() {
         normalize_path(path)
@@ -74,7 +102,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
         std::process::id(),
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
-    commit_atomic_temp(&absolute, &temporary, bytes, Some(executable), true, true)
+    Ok((absolute, temporary))
 }
 
 /// Atomically replace a file with the supplied contents.
@@ -90,7 +118,7 @@ pub fn atomic_replace(path: &Path, contents: &[u8]) -> Result<()> {
         std::process::id(),
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
-    commit_atomic_temp(&absolute, &temporary, contents, None, true, true)
+    commit_atomic_temp(&absolute, &temporary, contents, None, true, &|| Ok(true)).map(drop)
 }
 
 fn commit_atomic_temp(
@@ -98,18 +126,18 @@ fn commit_atomic_temp(
     temporary: &Path,
     bytes: &[u8],
     executable: Option<bool>,
-    sync_parent: bool,
     replace_existing: bool,
-) -> Result<()> {
+    current: &dyn Fn() -> Result<bool>,
+) -> Result<bool> {
     let result = commit_atomic_temp_inner(
         path,
         temporary,
         bytes,
         executable,
-        sync_parent,
         replace_existing,
+        current,
     );
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         #[expect(clippy::let_underscore_must_use, reason = "best-effort temp cleanup")]
         let _ = fs::remove_file(temporary);
     }
@@ -121,9 +149,9 @@ fn commit_atomic_temp_inner(
     temporary: &Path,
     bytes: &[u8],
     executable: Option<bool>,
-    sync_parent: bool,
     replace_existing: bool,
-) -> Result<()> {
+    current: &dyn Fn() -> Result<bool>,
+) -> Result<bool> {
     #[cfg(unix)]
     let existing_permissions = read_existing_permissions(path, executable)?;
     let mut options = OpenOptions::new();
@@ -147,10 +175,12 @@ fn commit_atomic_temp_inner(
     }
     file.sync_all()?;
     ensure_target_not_symlink(path)?;
-    let parent_file = sync_parent
-        .then(|| open_parent_dir_for_sync(path))
-        .transpose()?;
-    publish_atomic_temp(path, temporary, parent_file, replace_existing)
+    let parent_file = open_parent_dir_for_sync(path)?;
+    if !current()? {
+        return Ok(false);
+    }
+    publish_atomic_temp(path, temporary, parent_file, replace_existing)?;
+    Ok(true)
 }
 
 #[cfg(unix)]
@@ -184,25 +214,21 @@ fn open_parent_dir_for_sync(path: &Path) -> Result<fs::File> {
 fn publish_atomic_temp(
     path: &Path,
     temporary: &Path,
-    parent_file: Option<fs::File>,
+    parent_file: fs::File,
     replace_existing: bool,
 ) -> Result<()> {
     if replace_existing {
         fs::rename(temporary, path)?;
-        if let Some(pf) = parent_file {
-            pf.sync_all()?;
-        }
+        parent_file.sync_all()?;
         return Ok(());
     }
     fs::hard_link(temporary, path)?;
-    if let Some(pf) = parent_file {
-        if let Err(err) = pf.sync_all() {
-            if same_file_identity(path, temporary, false) {
-                #[expect(clippy::let_underscore_must_use, reason = "rollback; error returned")]
-                let _ = fs::remove_file(path);
-            }
-            return Err(err.into());
+    if let Err(err) = parent_file.sync_all() {
+        if same_file_identity(path, temporary, false) {
+            #[expect(clippy::let_underscore_must_use, reason = "rollback; error returned")]
+            let _ = fs::remove_file(path);
         }
+        return Err(err.into());
     }
     #[expect(clippy::let_underscore_must_use, reason = "linked; temp is redundant")]
     let _ = fs::remove_file(temporary);

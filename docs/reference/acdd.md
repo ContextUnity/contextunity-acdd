@@ -55,6 +55,15 @@ ordered across 6 priority tiers inside a default `<= 24,576`-byte (`24 KiB`) com
    including optional `consumers`, `edge_cases`, and `reference_patterns`)
    emitted by `blueprint_synthesis`, and `predecessor_proofs` from completed
    upstream sibling gates in the same container (e.g., `audit` `recon -> analyze -> triage`).
+   When the full slice exceeds the compact claim cap, `ClaimResp` attaches a
+   projected core slice (`max_net_loc`, `canonical_owners`, `reference_patterns`
+   with compact symbol outlines, `consumers`, `edge_cases`, `negative_boundaries`)
+   instead of dropping the blueprint whole. `*.build` claims and `acdd verify`
+   also surface the live `budget` (`BudgetStatus`: `max_net_loc`, `approved`,
+   `net_loc`, `remaining`), `modified_existing_tests`, caller-ranked reuse symbols,
+   and `foreign_scope_writes` escalate hints; `acdd verify` delivers `edit_pulse`
+   ratchet findings (`file_growth`, `complexity_regression`, `new_public_symbol`,
+   `new_file`) and edit-time co-change sibling hints.
 4. **Tier 4 (`dependency_receipts`)**: Receipts from completed dependency tasks.
 5. **Tier 5 (`blackboard`)**: Up to 8 relevant blackboard `notes`, `blockers`,
    and `decisions` entries capped at 600 characters each (excludes `findings`,

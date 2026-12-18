@@ -2,17 +2,18 @@
 
 use serde_json::{json, Map, Value};
 
-const TOOL_KEYS: &[&str] = &["tool_name", "toolName", "tool"];
-const INPUT_KEYS: &[&str] = &["tool_input", "toolInput", "input", "parameters"];
+const TOOL_KEYS: &[&str] = &["tool_name", "toolName", "tool", "name"];
+const INPUT_KEYS: &[&str] = &["tool_input", "toolInput", "input", "parameters", "args"];
 const PATH_KEYS: &[&str] = &[
     "file_path",
+    "Path",
     "path",
     "absolute_path",
     "dir_path",
     "target_directory",
 ];
 const PATTERN_KEYS: &[&str] = &["pattern", "query"];
-const COMMAND_KEYS: &[&str] = &["command", "cmd"];
+const COMMAND_KEYS: &[&str] = &["command", "cmd", "CommandLine"];
 const EVENT_KEYS: &[&str] = &["hook_event_name", "hookEventName"];
 const PATCH_FILE_MARKERS: &[&str] = &[
     "*** Add File: ",
@@ -27,9 +28,17 @@ pub enum HarnessKind {
     Claude,
     Codex,
     Cursor,
-    /// Gemini CLI; Antigravity speaks the same `BeforeTool`/`AfterTool` protocol.
-    #[value(alias = "antigravity")]
     Gemini,
+    /// Antigravity: `PreToolUse`/`PostToolUse` with a nested `toolCall {name, args}` envelope.
+    Antigravity,
+}
+
+impl HarnessKind {
+    /// Command-line name (`--harness <name>`, `init --hooks <name>`).
+    pub(super) fn name(self) -> String {
+        clap::ValueEnum::to_possible_value(&self)
+            .map_or_else(String::new, |v| v.get_name().to_owned())
+    }
 }
 
 /// Tool-hook phase a decoded envelope's event belongs to.
@@ -39,17 +48,83 @@ pub(super) enum HookPhase {
     Post,
 }
 
-/// Shared harness table: each kind with the `hook_event_name` values of its pre-tool and post-tool phases (the
-/// first of each is the canonical name an installer registers).
-pub(super) const HARNESSES: &[(HarnessKind, &[&str], &[&str])] = &[
-    (HarnessKind::Claude, &["PreToolUse"], &["PostToolUse"]),
-    (HarnessKind::Codex, &["PreToolUse"], &["PostToolUse"]),
-    (
-        HarnessKind::Cursor,
-        &["preToolUse", "beforeShellExecution", "beforeReadFile"],
-        &["postToolUse", "afterShellExecution", "afterFileEdit"],
-    ),
-    (HarnessKind::Gemini, &["BeforeTool"], &["AfterTool"]),
+/// One harness row: the `hook_event_name` values of its pre-tool and post-tool phases (the first of each is the
+/// canonical name an installer registers) plus the installer columns.
+pub(super) struct Harness {
+    pub kind: HarnessKind,
+    pub pre: &'static [&'static str],
+    pub post: &'static [&'static str],
+    /// Project JSON hook file of the harness.
+    pub dest: &'static str,
+    /// `acdd init --hooks` merges into `dest` (else it prints a copyable snippet to paste there).
+    pub native: bool,
+    /// Top-level key holding the event lists (`hooks`; a named hook group for Antigravity).
+    pub container: &'static str,
+    /// Entries nest as `{matcher, hooks: [{type, command}]}` groups (else flat `{matcher, command}`).
+    pub nested: bool,
+    /// Tool matchers of the registered pre-tool and post-tool entries, in the harness's own syntax.
+    pub pre_matcher: &'static str,
+    pub post_matcher: &'static str,
+}
+
+/// Shared harness table (decoder event names and installer columns).
+pub(super) const HARNESSES: &[Harness] = &[
+    Harness {
+        kind: HarnessKind::Claude,
+        pre: &["PreToolUse"],
+        post: &["PostToolUse"],
+        dest: ".claude/settings.json",
+        native: true,
+        container: "hooks",
+        nested: true,
+        pre_matcher: "Read|Grep|Glob|Bash|Edit|Write|MultiEdit",
+        post_matcher: "Edit|Write|MultiEdit",
+    },
+    Harness {
+        kind: HarnessKind::Codex,
+        pre: &["PreToolUse"],
+        post: &["PostToolUse"],
+        dest: ".codex/hooks.json",
+        native: false,
+        container: "hooks",
+        nested: true,
+        pre_matcher: "Bash|apply_patch",
+        post_matcher: "apply_patch",
+    },
+    Harness {
+        kind: HarnessKind::Cursor,
+        pre: &["preToolUse", "beforeShellExecution", "beforeReadFile"],
+        post: &["postToolUse", "afterShellExecution", "afterFileEdit"],
+        dest: ".cursor/hooks.json",
+        native: true,
+        container: "hooks",
+        nested: false,
+        pre_matcher: "Shell|Read|Grep|Write",
+        post_matcher: "Write",
+    },
+    Harness {
+        kind: HarnessKind::Gemini,
+        pre: &["BeforeTool"],
+        post: &["AfterTool"],
+        dest: ".gemini/settings.json",
+        native: true,
+        container: "hooks",
+        nested: true,
+        pre_matcher:
+            "read_file|grep_search|glob|list_directory|run_shell_command|replace|write_file",
+        post_matcher: "replace|write_file",
+    },
+    Harness {
+        kind: HarnessKind::Antigravity,
+        pre: &["PreToolUse"],
+        post: &["PostToolUse"],
+        dest: ".agents/hooks.json",
+        native: false,
+        container: "acdd",
+        nested: true,
+        pre_matcher: "read_file|run_command|edit_file|write_file",
+        post_matcher: "edit_file|write_file",
+    },
 ];
 
 /// Cursor's dedicated events carry the call at the top level: event name and implied tool.
@@ -79,6 +154,8 @@ pub(super) struct ToolCall {
     pub pattern: Option<String>,
     pub command: Option<String>,
     pub limit: Option<u64>,
+    /// Text output of the tool (PostToolUse envelopes that carry one).
+    pub result: Option<String>,
     /// Files named by an `apply_patch` style patch body.
     pub patch_paths: Vec<String>,
 }
@@ -121,8 +198,8 @@ pub(super) fn decode(raw: &str, harness: Option<HarnessKind>) -> Option<ToolCall
         Some(event) => Some(
             HARNESSES
                 .iter()
-                .filter(|(kind, ..)| harness.is_none_or(|selected| selected == *kind))
-                .find_map(|(_, pre, post)| {
+                .filter(|h| harness.is_none_or(|selected| selected == h.kind))
+                .find_map(|Harness { pre, post, .. }| {
                     (pre.contains(&event).then_some(HookPhase::Pre))
                         .or_else(|| post.contains(&event).then_some(HookPhase::Post))
                 })?,
@@ -132,11 +209,13 @@ pub(super) fn decode(raw: &str, harness: Option<HarnessKind>) -> Option<ToolCall
     let top_level = TOP_LEVEL_EVENTS
         .iter()
         .find(|(name, _)| event == Some(*name));
+    // Antigravity nests the call as `toolCall {name, args}`.
+    let nested = envelope.get("toolCall").unwrap_or(&envelope);
     let (tool, input) = match top_level {
         Some((_, tool)) => ((*tool).to_owned(), &envelope),
         None => (
-            text(&envelope, TOOL_KEYS)??,
-            INPUT_KEYS.iter().find_map(|key| envelope.get(*key))?,
+            text(nested, TOOL_KEYS)??,
+            INPUT_KEYS.iter().find_map(|key| nested.get(*key))?,
         ),
     };
     input.is_object().then_some(())?;
@@ -150,6 +229,10 @@ pub(super) fn decode(raw: &str, harness: Option<HarnessKind>) -> Option<ToolCall
         patch_paths: command.as_deref().map(patch_paths).unwrap_or_default(),
         command,
         limit: field(input, &["limit"], Value::as_u64)?,
+        result: envelope
+            .get("result")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -163,7 +246,29 @@ fn native(kind: HarnessKind, deny: bool, message: &str) -> Value {
             "user_message": message, "agent_message": message }),
         HarnessKind::Gemini if deny => json!({ "decision": "deny", "reason": message }),
         HarnessKind::Gemini => json!({ "systemMessage": message }),
+        HarnessKind::Antigravity => {
+            json!({ "decision": if deny { "deny" } else { "allow" }, "reason": message })
+        }
     }
+}
+
+/// Encode a PostToolUse advisory as `kind`'s native additional-context response; Antigravity has no such field, so
+/// the advisory is appended to the tool `result` it replaces.
+pub(in crate::cli) fn encode_post(
+    kind: HarnessKind,
+    message: &str,
+    result: Option<&str>,
+) -> String {
+    let context = |event| json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": message } });
+    match kind {
+        HarnessKind::Claude | HarnessKind::Codex => context("PostToolUse"),
+        HarnessKind::Gemini => context("AfterTool"),
+        HarnessKind::Cursor => json!({ "additional_context": message }),
+        HarnessKind::Antigravity => {
+            json!({ "overwriteResult": format!("{}\n{message}", result.unwrap_or_default()) })
+        }
+    }
+    .to_string()
 }
 
 /// Encode `decision` as one stdout JSON in `harness`'s native verdict shape (every harness's keys when `None`);
@@ -174,10 +279,7 @@ pub(super) fn encode(decision: &HookDecision, harness: Option<HarnessKind>) -> O
         HookDecision::Advisory(message) => (false, message),
         HookDecision::Block(message) => (true, message),
     };
-    let kinds = harness.map_or_else(
-        || HARNESSES.iter().map(|(kind, ..)| *kind).collect(),
-        |k| vec![k],
-    );
+    let kinds = harness.map_or_else(|| HARNESSES.iter().map(|h| h.kind).collect(), |k| vec![k]);
     let mut verdict = Map::new();
     for kind in kinds {
         if let Value::Object(fields) = native(kind, deny, message) {
@@ -190,7 +292,7 @@ pub(super) fn encode(decision: &HookDecision, harness: Option<HarnessKind>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use HarnessKind::{Claude, Codex, Cursor, Gemini};
+    use HarnessKind::{Antigravity, Claude, Codex, Cursor, Gemini};
 
     /// `fields` are `cwd`, `path`, `pattern`, `command` (`""` is absent).
     fn call(tool: &str, fields: [&str; 4]) -> ToolCall {
@@ -241,6 +343,9 @@ mod tests {
             (r#"{"hook_event_name":"afterFileEdit","file_path":"a.rs"}"#.to_owned(), Some(Cursor), at(HookPhase::Post, call("edit", ["", "a.rs", "", ""]))),
             (ev("BeforeTool", "mcp_lean-ctx_ctx_read", r#"{"file_path":"a.rs"}"#), Some(Gemini),
                 at(HookPhase::Pre, call("mcp_lean-ctx_ctx_read", ["", "a.rs", "", ""]))),
+            (r#"{"hookEventName":"PreToolUse","cwd":"/ws","toolCall":{"name":"run_command","args":{"CommandLine":"cat a"}}}"#.to_owned(), Some(Antigravity), at(HookPhase::Pre, call("run_command", ["/ws", "", "", "cat a"]))),
+            (r#"{"hookEventName":"PostToolUse","result":"ok","toolCall":{"name":"edit_file","args":{"Path":"a.rs"}}}"#.to_owned(), Some(Antigravity), at(HookPhase::Post, ToolCall { result: Some("ok".into()), ..call("edit_file", ["", "a.rs", "", ""]) })),
+            (r#"{"hookEventName":"PreToolUse","toolCall":{"name":"read_file"}}"#.to_owned(), Some(Antigravity), None),
             (r#"{"tool_name":"Read"}"#.to_owned(), None, None),
             ("not json".to_owned(), None, None),
         ];
@@ -275,6 +380,8 @@ mod tests {
             (Some(Cursor), &note, "/agent_message", "note"),
             (Some(Gemini), &block, "/decision", "deny"),
             (Some(Gemini), &note, "/systemMessage", "note"),
+            (Some(Antigravity), &block, "/decision", "deny"),
+            (Some(Antigravity), &note, "/reason", "note"),
             (
                 None,
                 &block,
@@ -291,5 +398,16 @@ mod tests {
             );
         }
         assert!(parse(&note, Some(Gemini)).get("decision").is_none());
+        for (kind, key, expected) in [
+            (Claude, "/hookSpecificOutput/hookEventName", "PostToolUse"),
+            (Codex, "/hookSpecificOutput/hookEventName", "PostToolUse"),
+            (Gemini, "/hookSpecificOutput/hookEventName", "AfterTool"),
+            (Cursor, "/additional_context", "advice"),
+            (Antigravity, "/overwriteResult", "was\nadvice"),
+        ] {
+            let post: Value =
+                serde_json::from_str(&encode_post(kind, "advice", Some("was"))).unwrap();
+            assert_eq!(post.pointer(key), Some(&json!(expected)), "{kind:?}");
+        }
     }
 }

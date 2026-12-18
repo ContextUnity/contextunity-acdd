@@ -146,8 +146,18 @@ pub enum Command {
     /// Initialize `acdd.yaml`, `.acdd/workflows/default.yaml`, and canonical `.gitignore` rules.
     Init {
         /// Overwrite existing `acdd.yaml` and `.acdd/workflows/default.yaml`.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "hooks")]
         force: bool,
+        /// Merge `PreToolUse` and `PostToolUse` ACDD hooks into harness hook configs instead of initializing the
+        /// workspace (idempotent; harnesses without a project JSON hook file print a copyable snippet).
+        #[arg(long, value_enum, value_name = "HARNESS")]
+        hooks: Option<super::hooks::HooksTarget>,
+        /// `--mode` of the registered pre-tool hook (`block` or `advisory`; default: `hooks.mode`).
+        #[arg(long, requires = "hooks", value_parser = |raw: &str| serde_json::from_value::<acdd_core::config::hooks::HookMode>(raw.into()).map_err(|err| err.to_string()))]
+        mode: Option<acdd_core::config::hooks::HookMode>,
+        /// Print the planned hook changes without writing files.
+        #[arg(long, requires = "hooks")]
+        dry_run: bool,
     },
     /// Start a new `Run` from 0..N specs or ephemeral `--goal`.
     Start {

@@ -268,7 +268,9 @@ Built-in rules take examples too: declare `examples:` (the same `fail` / `pass` 
 
 ### Live-edit pulse for agent hooks
 
-`acdd lint --live-edit <PATH>...` checks freshly edited files in RAM against a read-only index snapshot, typically from a `PostToolUse` hook. It never writes to SQLite, prints nothing when the edit is clean, and otherwise returns a short prioritized digest: syntax errors and `error` rule hits, local clones, warnings, changed public signatures with their callers and tests, reuse hints, and broken doc links.
+`acdd lint --live-edit [<PATH>...]` checks freshly edited files in RAM against a read-only index snapshot, typically from a `PostToolUse` hook. It never writes to SQLite, prints nothing when the edit is clean, and otherwise returns a short prioritized digest: syntax errors and `error` rule hits, local clones, warnings, changed public signatures with their callers and tests, reuse hints, and broken doc links.
+
+Without paths it reads the harness `PostToolUse` envelope from stdin and checks the edited files it names (silent for non-edit tools, empty input, or `ACDD_HOOKS=off`). `acdd init --hooks <claude|codex|cursor|gemini|antigravity|all> [--mode block|advisory] [--dry-run]` registers this command, together with the `PreToolUse` guard `acdd hook pre-tool` that redirects raw greps and full-file reads to ACDD and blocks out-of-scope writes, in each harness's hook config. The merge is idempotent and keeps your existing hooks; Codex (`.codex/hooks.json`) and Antigravity (`.agents/hooks.json`) print the JSON to paste into that file, and malformed existing configs are reported, never overwritten. Configure the guard with `hooks:` (`enabled`, `mode`, `scope_guard`, `matchers`) in `acdd.yaml`.
 
 ### MCP usage (`code_map_lint`)
 Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, `list_rules`, `no_baseline`, diff-scoped `staged`, `changed`, and `base` (the same mutually exclusive semantics as `acdd lint --staged`/`--changed`/`--base`), and pagination (`limit`, `offset`, `generation`).
