@@ -34,6 +34,7 @@ acceptance_criteria:
   - 'AC-02: GIVEN an indexed workspace, WHEN `acdd hook pre-tool --mode block` receives `PreToolUse` JSON for `Grep`, `Glob`, `Bash` (`rg`/`grep`/`cat`/`sed`/`head`/`tail`), full-file `Read` (> 150 lines without narrow `limit <= 80`), or `lean-ctx` (`ctx_read`, `ctx_tree`, `ctx_shell` wrapping `acdd` or `rg`/`cat`/`sed`) targeting admitted `roots:`/`docs:` paths or indexed symbols, THEN it blocks with a parameterized `acdd_read` / `acdd_search` / `code_map_inspect` / `acdd docs get` command; WHEN the target is unindexed, gitignored, `git grep`, or a narrow `Read` (`limit <= 80`), THEN it exits allow with zero stdout noise.'
   - 'AC-03: GIVEN an active ACDD task worktree with declared `scope:` and `protected_paths`, WHEN `acdd hook pre-tool` receives an `Edit` or `Write` payload outside `scope:` or inside `protected_paths`, THEN it blocks before mutation naming the violating path and `acdd extend-scope` guidance; WHEN the path is inside `scope:`, THEN it allows and optionally attaches `pre_edit_shield` advisory lines.'
   - 'AC-04: GIVEN `hooks:` configuration in `acdd.yaml` (`enabled: bool`, `mode: block | advisory`, `scope_guard: bool`) and `acdd init --hooks <claude|codex|cursor|gemini|antigravity|all> [--mode block|advisory] [--dry-run]`, WHEN `hooks.enabled: false`, `ACDD_HOOKS=off`, or `acdd.yaml` is absent, THEN `acdd hook pre-tool` exits allow immediately with zero output; WHEN `acdd init --hooks` runs repeatedly on a repository, THEN it idempotently merges both `PreToolUse` (`acdd hook pre-tool`) and `PostToolUse` (`acdd lint --live-edit`) hook configurations without clobbering existing user hooks, and prints a copyable snippet for any harness without native `PreToolUse` config files.'
+  - 'AC-05: GIVEN a `*.build` claim or `acdd verify` run, WHEN `pre_task_slice` exceeds the compact claim cap, THEN `ClaimResp` attaches a projected core slice (`max_net_loc`, `canonical_owners`, `reference_patterns`, `consumers`, `edge_cases`, `negative_boundaries`) instead of dropping the blueprint whole, surfaces live `budget {max_net_loc, approved, net_loc, remaining}`, `modified_existing_tests`, caller-ranked RRF reuse symbols, and `foreign_scope_writes` escalate hints; WHEN `acdd read --mode outline` runs, THEN `pre_edit_shield` orders `inv=` and `callers=` ahead of truncation and CLI outline stops duplicating the full `governance.arch_rules` array; and `acdd verify` delivers `edit_pulse` ratchet findings (`file_growth`, `complexity_regression`, `new_public_symbol`, `new_file`) and edit-time co-change sibling hints.'
 required_skills:
   - acdd
   - contract-planning
@@ -50,7 +51,7 @@ Prose rules in `AGENTS.md` / `CLAUDE.md` achieve ~60-70% compliance over long ag
 
 ```yaml
 task_ref: pre-edit-shield-signal-and-canonical-owners
-target: "Filter pre_edit_shield rules strictly to rules whose from: selector governs the read file (excluding rules where the file only matches to:), surface compact structural headroom (prod_lines/limit, dir_entries/limit) and active file lint counts in pre_edit_shield, auto-derive a compact Canonical Owners card from active single_owner rules in code_map_overview and ClaimResp, and inline compact symbol outlines for pre_task_slice.reference_patterns on build claims"
+target: "Filter pre_edit_shield rules strictly to rules whose from: selector governs the read file, fix 512-byte shield ordering so inv= and callers= are never truncated, stop CLI outline from duplicating governance.arch_rules, surface compact structural headroom (prod_lines/limit, dir_entries/limit) and active file lint counts, auto-derive a compact Canonical Owners card from active single_owner rules in code_map_overview and ClaimResp, inline compact symbol outlines for pre_task_slice.reference_patterns, never drop pre_task_slice whole (emit projected core when full slice overflows), expose live budget {max_net_loc, approved, net_loc, remaining}, modified_existing_tests, caller-ranked RRF symbols, foreign_scope_writes escalate hints, and edit_pulse ratchet findings + co-change siblings on verify"
 contract_revision: 1
 depends_on: []
 tags: [default]
@@ -65,7 +66,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `0` | **Budget**: `~220` net prod LOC. Keeps `ClaimResp` within `CLAIM_DEFAULT_MAX_BYTES` (`profile_gates_claim_context_window_budget_matrix` with zero omitted sections).
+- **Wave**: `0` | **Budget**: `~400` net prod LOC. Keeps `ClaimResp` within `CLAIM_DEFAULT_MAX_BYTES` (`profile_gates_claim_context_window_budget_matrix` with zero omitted core slices) and resolves Fable audit G1–G10.
 
 ### task: pre-tool-hook-engine-and-declarative-matchers
 
