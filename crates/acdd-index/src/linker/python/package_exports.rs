@@ -1,6 +1,6 @@
 use crate::interner::LinkerInterner;
 use crate::languages::{
-    python::common::normalize_python_import,
+    programming::python::common::normalize_python_import,
     types::{self as languages, LanguageFamily},
 };
 use crate::linker::model::types::NodeBindingIndex;

@@ -140,11 +140,9 @@ impl<'a> ExpressionRegistry<'a> {
                 import.line < reference.line && import.alias.as_deref() == Some(alias)
             })
         {
-            let Some(target) = import
-                .module
-                .as_deref()
-                .and_then(|target| languages::html::local_template_target(owner, target, context))
-            else {
+            let Some(target) = import.module.as_deref().and_then(|target| {
+                languages::markup::html::local_template_target(owner, target, context)
+            }) else {
                 continue;
             };
             let Some(provider) = self.files.get(target.as_str()) else {

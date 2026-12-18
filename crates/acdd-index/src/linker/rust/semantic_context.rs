@@ -502,8 +502,8 @@ pub(in crate::linker) fn receiver_symbol<'a>(
         let clean = name.replace("::", ".");
         if let Some((first, _)) = clean.split_once('.') {
             if (super::forwarding::is_registered_cargo_crate(first)
-                || crate::languages::rust::visibility::is_rust_stdlib(first))
-                && crate::languages::rust::is_registered_rust_type(name)
+                || crate::languages::programming::rust::visibility::is_rust_stdlib(first))
+                && crate::languages::programming::rust::is_registered_rust_type(name)
                 && matches!(resolve_type(first), Symbol::Unknown)
             {
                 return Some(Symbol::Type(TypeTarget::External {

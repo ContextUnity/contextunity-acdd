@@ -2,8 +2,11 @@ mod navigation;
 mod projection;
 mod query;
 
+#[cfg(feature = "lint")]
+use crate::db::lint::ValidatedArchitectureRules;
 use crate::db::reader::docs::search_docs_with_literal_path;
-use crate::db::reader::inspect::{load_governance, ValidatedArchitectureRules};
+#[cfg(feature = "lint")]
+use crate::db::reader::inspect::load_governance;
 use crate::db::reader::types::DocSearchOptions;
 use crate::db::symbols::types::{FederatedSearch, SearchOptions, SearchScope};
 use crate::models::details::NodeDetailKey;
@@ -97,12 +100,14 @@ pub fn search_federated(
             .unwrap_or_else(|| paginate_bucket(Vec::new(), options.page, &generation));
         out.insert("docs".into(), sections);
     }
+    #[cfg(feature = "lint")]
     let validated = matches!(
         scope,
         SearchScope::Rules | SearchScope::Config | SearchScope::All
     )
     .then(|| load_governance(conn, lint))
     .transpose()?;
+    #[cfg(feature = "lint")]
     let scoped = match (&validated, path_filter) {
         (Some(v), Some(prefix)) => {
             let (z, r) = crate::db::reader::inspect::zones_and_rules_for_scope(conn, v, prefix)?;
@@ -113,12 +118,22 @@ pub fn search_federated(
         }
         _ => None,
     };
+    #[cfg(not(feature = "lint"))]
+    let scoped = {
+        let _ = lint;
+        None::<(
+            std::collections::BTreeSet<String>,
+            std::collections::BTreeSet<String>,
+        )>
+    };
     if matches!(scope, SearchScope::Rules | SearchScope::All) {
+        #[cfg(feature = "lint")]
         let validated = validated.as_ref().expect("loaded for rules");
         out.insert(
             "rules".into(),
             search_rules_bucket(
                 conn,
+                #[cfg(feature = "lint")]
                 validated,
                 &needle,
                 path_filter,
@@ -129,11 +144,13 @@ pub fn search_federated(
         );
     }
     if matches!(scope, SearchScope::Config | SearchScope::All) {
+        #[cfg(feature = "lint")]
         let validated = validated.as_ref().expect("loaded for config");
         out.insert(
             "config".into(),
             search_config_bucket(
                 conn,
+                #[cfg(feature = "lint")]
                 validated,
                 &needle,
                 path_filter,
@@ -173,7 +190,7 @@ fn paginate_bucket(all_hits: Vec<Value>, page: &QueryOptions, generation: &str) 
 
 fn search_rules_bucket(
     conn: &Connection,
-    validated: &ValidatedArchitectureRules,
+    #[cfg(feature = "lint")] validated: &ValidatedArchitectureRules,
     needle: &str,
     path_filter: Option<&str>,
     scoped_rules: Option<&std::collections::BTreeSet<String>>,
@@ -182,7 +199,7 @@ fn search_rules_bucket(
 ) -> Result<Value> {
     let mut hits = Vec::new();
     #[cfg(not(feature = "lint"))]
-    let _ = (validated, scoped_rules);
+    let _ = scoped_rules;
     #[cfg(feature = "lint")]
     for rule in &validated.rules {
         if scoped_rules.is_some_and(|allowed| !allowed.contains(&rule.id)) {
@@ -226,7 +243,7 @@ fn search_rules_bucket(
 
 fn search_config_bucket(
     conn: &Connection,
-    validated: &ValidatedArchitectureRules,
+    #[cfg(feature = "lint")] validated: &ValidatedArchitectureRules,
     needle: &str,
     path_filter: Option<&str>,
     scoped_zones: Option<&std::collections::BTreeSet<String>>,
@@ -235,7 +252,7 @@ fn search_config_bucket(
 ) -> Result<Value> {
     let mut hits = Vec::new();
     #[cfg(not(feature = "lint"))]
-    let _ = (validated, scoped_zones);
+    let _ = scoped_zones;
     #[cfg(feature = "lint")]
     for (zone, globs) in &validated.arch.zones {
         if scoped_zones.is_some_and(|allowed| !allowed.contains(zone)) {

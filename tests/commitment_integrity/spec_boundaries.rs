@@ -196,7 +196,7 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     }
 
     // 4. `crates/acdd-index` may only enter `crates/acdd-spec` through `acdd_spec::frontmatter`
-    //    and `crates/acdd-index/src/docs.rs` must not define a duplicate `fn split_frontmatter`.
+    //    and `crates/acdd-index/src/docs/mod.rs` must not define a duplicate `fn split_frontmatter`.
     let mut index_rs = Vec::new();
     collect_rs_files(&manifest_dir.join("crates/acdd-index/src"), &mut index_rs);
     assert!(
@@ -217,14 +217,14 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         }
     }
     let docs_rs =
-        std::fs::read_to_string(manifest_dir.join("crates/acdd-index/src/docs.rs")).unwrap();
+        std::fs::read_to_string(manifest_dir.join("crates/acdd-index/src/docs/mod.rs")).unwrap();
     assert!(
         docs_rs.contains("acdd_spec::frontmatter::split_frontmatter"),
-        "crates/acdd-index/src/docs.rs must reuse acdd_spec::frontmatter::split_frontmatter"
+        "crates/acdd-index/src/docs/mod.rs must reuse acdd_spec::frontmatter::split_frontmatter"
     );
     assert!(
         !docs_rs.contains("fn split_frontmatter"),
-        "crates/acdd-index/src/docs.rs must not redefine fn split_frontmatter"
+        "crates/acdd-index/src/docs/mod.rs must not redefine fn split_frontmatter"
     );
 
     // 5. `crates/acdd-state` removed `src/spec.rs` and `validate.rs`/`deps/validate.rs`/`roadmap/**`

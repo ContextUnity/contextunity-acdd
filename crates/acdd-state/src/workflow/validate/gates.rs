@@ -1,21 +1,20 @@
 //! Recursive gate container, swarm, transition, selector, and proof validation.
 
-use super::options::WorkflowValidationOptions;
-use super::refs::{
-    ensure_domain_enabled, reject_legacy_lens_or_scope, validate_gate_context_entry,
-    validate_gate_scope, validate_report_path_template, validate_tool_name,
-};
+use super::options::{ensure_domain_enabled, validate_tool_name, WorkflowValidationOptions};
 use crate::types::{RejectionKind, SaveAction};
 use crate::workflow::schema::{
-    CommandDef, FailRouting, GateDef, GateGuidanceRef, ProofDef, ProofKind, ResolvedWorkflow,
-    SavePolicy,
+    CommandDef, ContextEntry, FailRouting, GateDef, GateGuidanceRef, ProofDef, ProofKind,
+    ResolvedWorkflow, SavePolicy,
 };
 use crate::workflow::when::WhenExpr;
+use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{GateId, GateSelector};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ports::CompositeDomainProvider;
+use acdd_core::path_policy::is_valid_scope_glob;
+use acdd_core::ports::{CompositeDomainProvider, ContextRef};
 use acdd_core::{GateMode, SwarmDef, WithSource};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -640,6 +639,261 @@ fn validate_gate_proof(
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// Removed check, lens, and scope names with their migration hint (no aliases are accepted).
+const REMOVED_REFS: &[(&str, &str)] = &[
+    (
+        "docs.instructions",
+        "Replace 'docs.instructions' with 'paths.instructions' and declare 'paths.instructions' (or inherit 'base')",
+    ),
+    (
+        "docs.adrs",
+        "Replace 'docs.adrs' with 'paths.adrs' and declare 'paths.adrs' (or inherit 'base')",
+    ),
+    (
+        "code.lint",
+        "Replace check 'code.lint' with 'lint.lint' (the lint subsystem owns lint checks)",
+    ),
+    (
+        "code.edit_pulse",
+        "Replace lens 'code.edit_pulse' with 'lint.edit_pulse' (the lint subsystem owns the edit-pulse lens)",
+    ),
+];
+
+fn reject_legacy_lens_or_scope(raw: &str, ctx: &str, field: &str) -> Result<(), AcddError> {
+    match REMOVED_REFS.iter().find(|(name, _)| *name == raw) {
+        Some((_, hint)) => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: legacy '{raw}' in {field} is no longer supported"),
+        )
+        .with_hint(*hint)),
+        None => Ok(()),
+    }
+}
+
+fn validate_named_spec_ref<'a>(
+    raw: &str,
+    effective_specs: &'a BTreeMap<String, SpecConfig>,
+    ctx: &str,
+    field: &str,
+) -> Result<Vec<(&'a String, &'a SpecConfig)>, AcddError> {
+    let name = raw.strip_prefix("specs.").unwrap_or("");
+    if name.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{ctx}: {field} entry '{raw}' must name a registered spec (e.g. 'specs.memories')"
+            ),
+        ));
+    }
+    let matched = acdd_spec::matching_spec_collections(effective_specs, name);
+    if matched.is_empty() {
+        let available: Vec<&str> = effective_specs.keys().map(String::as_str).collect();
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: unknown spec reference '{raw}' in {field}"),
+        )
+        .with_hint(format!(
+            "Register 'specs.{name}' in acdd.yaml (registered specs: {available:?})"
+        )));
+    }
+    Ok(matched)
+}
+
+fn validate_named_path_ref<'a>(
+    raw: &str,
+    profile: &'a ResolvedWorkflow,
+    ctx: &str,
+    field: &str,
+) -> Result<&'a [String], AcddError> {
+    let name = raw.strip_prefix("paths.").unwrap_or("");
+    if name.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{ctx}: {field} entry '{raw}' must name a declared path group (e.g. 'paths.docs')"
+            ),
+        ));
+    }
+    profile.paths.get(name).map(Vec::as_slice).ok_or_else(|| {
+        let available: Vec<&str> = profile.paths.keys().map(String::as_str).collect();
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: unknown path reference '{raw}' in {field}"),
+        )
+        .with_hint(format!(
+            "Declare 'paths.{name}: [...]' in the workflow (declared paths: {available:?})"
+        ))
+    })
+}
+
+fn validate_gate_context_entry(
+    entry: &ContextEntry,
+    profile: &ResolvedWorkflow,
+    opts: &WorkflowValidationOptions<'_>,
+    ctx: &str,
+) -> Result<(), AcddError> {
+    let lens = entry.as_str();
+    reject_legacy_lens_or_scope(lens, ctx, "context:")?;
+    let empty_providers = CompositeDomainProvider::default();
+    let providers = opts.domain_providers.unwrap_or(&empty_providers);
+    let empty_specs = BTreeMap::new();
+    let effective_specs =
+        acdd_spec::effective_spec_collections(opts.spec_collections.unwrap_or(&empty_specs));
+
+    let ctx_ref = ContextRef::parse(lens)?;
+    match &ctx_ref {
+        ContextRef::Paths(_) => {
+            validate_named_path_ref(lens, profile, ctx, "context:")?;
+            if let Some(col_domain) = providers.collection_context_domain() {
+                ensure_domain_enabled(col_domain, &profile.modules, opts.acdd_modules, ctx)?;
+            }
+            providers.validate_context_ref(&ctx_ref, &entry.with)
+        }
+        ContextRef::Specs(_) => {
+            validate_named_spec_ref(lens, &effective_specs, ctx, "context:")?;
+            if let Some(col_domain) = providers.collection_context_domain() {
+                ensure_domain_enabled(col_domain, &profile.modules, opts.acdd_modules, ctx)?;
+            }
+            providers.validate_context_ref(&ctx_ref, &entry.with)
+        }
+        ContextRef::Domain { domain, .. } => {
+            ensure_domain_enabled(domain, &profile.modules, opts.acdd_modules, ctx)?;
+            providers.validate_context_ref(&ctx_ref, &entry.with)
+        }
+    }
+}
+
+fn validate_gate_scope(
+    gate: &GateDef,
+    profile: &ResolvedWorkflow,
+    opts: &WorkflowValidationOptions<'_>,
+    ctx: &str,
+) -> Result<(), AcddError> {
+    if gate.scope.is_empty() {
+        return Ok(());
+    }
+    let empty_specs = BTreeMap::new();
+    let effective_specs =
+        acdd_spec::effective_spec_collections(opts.spec_collections.unwrap_or(&empty_specs));
+    for pat in &gate.scope {
+        reject_legacy_lens_or_scope(pat, ctx, "scope:")?;
+        if pat.starts_with("specs.") {
+            let cols = validate_named_spec_ref(pat, &effective_specs, ctx, "scope:")?;
+            let patterns: Vec<&str> = cols
+                .into_iter()
+                .flat_map(|(_, col)| col.patterns())
+                .collect();
+            if patterns.is_empty() || patterns.iter().any(|p| !is_valid_scope_glob(p)) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: spec reference '{pat}' in scope: resolves to empty or invalid globs {patterns:?}"),
+                ));
+            }
+        } else if pat.starts_with("paths.") {
+            let globs = validate_named_path_ref(pat, profile, ctx, "scope:")?;
+            if globs.is_empty() || globs.iter().any(|g| !is_valid_scope_glob(g)) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: path reference '{pat}' in scope: resolves to empty or invalid globs {globs:?}"),
+                ));
+            }
+        } else if !is_valid_scope_glob(pat) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: scope contains invalid or non-normalized scope glob '{pat}'"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn consume_report_placeholder(
+    chars: &mut std::str::Chars<'_>,
+    ctx: &str,
+    raw: &str,
+) -> Result<(), AcddError> {
+    let mut token = String::new();
+    let mut closed = false;
+    for next in chars.by_ref() {
+        if next == '}' {
+            closed = true;
+            break;
+        }
+        if next == '{' {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: malformed placeholder in 'save.report' ('{raw}')"),
+            ));
+        }
+        token.push(next);
+    }
+    if !closed
+        || !matches!(
+            token.as_str(),
+            "run_id" | "run_name" | "gate_id" | "spec_id"
+        )
+    {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{ctx}: unsupported placeholder '{{{token}}}' in 'save.report'; expected {{run_id}}, {{run_name}}, {{gate_id}}, or {{spec_id}}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_report_path_template(
+    ctx: &str,
+    raw: &str,
+    protected_paths: &[String],
+) -> Result<(), AcddError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: 'save.report' must be a non-empty normalized workspace-relative path"),
+        ));
+    }
+    let mut substituted = String::with_capacity(trimmed.len());
+    let mut chars = trimmed.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                consume_report_placeholder(&mut chars, ctx, raw)?;
+                substituted.push('x');
+            }
+            '}' => {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: unmatched '}}' in 'save.report' ('{raw}')"),
+                ));
+            }
+            _ => substituted.push(ch),
+        }
+    }
+    if substituted.contains('\\')
+        || !acdd_core::fs::is_normalized_relative(std::path::Path::new(&substituted))
+    {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{ctx}: 'save.report' must be a normalized workspace-relative path, got '{raw}'"
+            ),
+        ));
+    }
+    let default_policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    if !default_policy.is_valid_report_path(&substituted, protected_paths) {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{ctx}: 'save.report' path '{raw}' must resolve under .acdd/reports/*.{{md,json}} without violating protected_paths"
+            ),
+        ));
     }
     Ok(())
 }

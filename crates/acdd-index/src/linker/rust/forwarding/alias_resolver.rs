@@ -10,7 +10,7 @@ use super::visibility::{
     is_crate_visible, is_descendant_module, is_inline_module_declaration, is_module_scope,
     is_public_export, AliasKey, AliasTargets, ModuleVisibility, RUST_ALIAS_DEPTH,
 };
-use crate::languages::rust::visibility::{
+use crate::languages::programming::rust::visibility::{
     declared_restricted_scope, module_namespace, restricted_exports, within, RestrictedExport,
 };
 

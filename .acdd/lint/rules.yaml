@@ -142,13 +142,13 @@ rules:
       exclude_paths:
         - "crates/acdd-index/src/scanner/**"
         - "crates/acdd-spec/src/discovery.rs"
-        - "crates/acdd-state/src/workflow/validate/refs.rs"
+        - "crates/acdd-state/src/workflow/validate/glob_warnings.rs"
         - "crates/*/build.rs"
       languages: ["rust"]
     ast_pattern:
       any_of: ["std::fs::read_dir($P)", "fs::read_dir($P)"]
       inside: "while let Some($DIR) = $STACK.pop() { $$$ }"
-    message: "Stack-driven recursive read_dir walkers belong to the canonical walk owners (scanner, and the pure should_skip_walk_dir walkers in acdd-spec discovery and acdd-state workflow refs)"
+    message: "Stack-driven recursive read_dir walkers belong to the canonical walk owners (scanner, and the pure should_skip_walk_dir walkers in acdd-spec discovery and acdd-state workflow glob warnings)"
     fix: "Walk through acdd_index::scanner::workspace_files_ignoring, or apply acdd_core::path_policy::should_skip_walk_dir in a pure-crate walker."
     examples:
       fail:
@@ -701,7 +701,7 @@ rules:
       paths:
         - "crates/acdd-index/src/reader/**"
         - "crates/acdd-index/src/ast/**"
-        - "crates/acdd-index/src/docs_check.rs"
+        - "crates/acdd-index/src/docs/links.rs"
         - "src/engine/guide.rs"
         - "src/cli/dispatch_code.rs"
         - "src/cli/lint.rs"
@@ -903,7 +903,7 @@ rules:
       exclude_paths:
         - "crates/acdd-core/src/fs/**"
         - "crates/acdd-core/src/platform/**"
-        - "crates/acdd-index/src/languages/proto.rs"
+        - "crates/acdd-index/src/languages/markup/proto.rs"
         - "crates/acdd-index/src/db/facade/codemap.rs"
         - "crates/acdd-index/src/db/cache.rs"
         - "crates/acdd-state/src/runner/process.rs"

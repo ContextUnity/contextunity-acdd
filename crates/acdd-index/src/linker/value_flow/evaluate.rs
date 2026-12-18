@@ -703,9 +703,11 @@ impl<'a> ValueFlowIndex<'a> {
                     })
                     .unwrap_or(TypeTarget::Unknown)
             }
-            ValueExpr::Alias { name } => {
-                self.explicit_alias_payload(owner, name, at, resolver, trace, depth)
-            }
+            ValueExpr::Alias { name } => self
+                .reaching_payload_binding(owner, name, at, resolver, trace)
+                .map_or(TypeTarget::Unknown, |(declaration, value, position)| {
+                    self.explicit_payload(declaration, &value, position, resolver, trace, depth + 1)
+                }),
             ValueExpr::Project { value, member }
                 if crate::languages::by_id(owner.language.as_str())
                     .is_some_and(|profile| profile.linker().is_value_adapter(member)) =>
@@ -756,15 +758,15 @@ impl<'a> ValueFlowIndex<'a> {
         }
     }
 
-    fn explicit_alias_payload(
+    /// Finds the reaching binding an awaited alias forwards its payload from.
+    fn reaching_payload_binding(
         &self,
         owner: &'a Node,
         name: &str,
         at: SourcePosition,
         resolver: &impl SemanticResolver<'a>,
         trace: Option<&ReadTrace<'a, '_>>,
-        depth: usize,
-    ) -> TypeTarget<'a> {
+    ) -> Option<(&'a Node, ValueExpr, SourcePosition)> {
         // Reaching-value uncertainty still fences projection; a write cannot revive an old annotation.
         let reaching_wrapper = self.lookup(owner, name, at, trace).is_some_and(|target| {
             crate::languages::by_id(owner.language.as_str())
@@ -773,41 +775,28 @@ impl<'a> ValueFlowIndex<'a> {
                 })
         });
         if !reaching_wrapper {
-            return TypeTarget::Unknown;
+            return None;
         }
-        let Some(scope) = self.scopes.get(owner.id.as_str()) else {
-            return TypeTarget::Unknown;
-        };
+        let scope = self.scopes.get(owner.id.as_str())?;
         for id in std::iter::once(owner.id.as_str()).chain(scope.parents.iter().copied()) {
             let Some(TypeTarget::Local(declaration)) = self.local_types.get(id) else {
                 continue;
             };
-            let Some(facts) = self.valid_node_flow(declaration, resolver) else {
-                return TypeTarget::Unknown;
-            };
+            let facts = self.valid_node_flow(declaration, resolver)?;
             if let Some(binding) = facts
                 .bindings
                 .iter()
                 .filter(|binding| binding.name == name && binding.position < at)
                 .max_by_key(|binding| binding.position)
             {
-                if binding.conditional {
-                    return TypeTarget::Unknown;
-                }
-                return self.explicit_payload(
-                    declaration,
-                    &binding.value,
-                    binding.position,
-                    resolver,
-                    trace,
-                    depth + 1,
-                );
+                return (!binding.conditional)
+                    .then(|| (*declaration, binding.value.clone(), binding.position));
             }
             if self.scopes[id].bindings.contains_key(name) {
-                return TypeTarget::Unknown;
+                return None;
             }
         }
-        TypeTarget::Unknown
+        None
     }
 }
 

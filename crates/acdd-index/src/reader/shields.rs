@@ -259,94 +259,97 @@ pub(super) fn resolve_preload_targets(
     };
     match (request.resolved_mode(), db) {
         (ReadMode::Snippet, Some(db)) => {
-            preload_snippets(root, adapter, db, request, page, source, &mut targets)?;
+            targets.preload_snippets(root, adapter, db, request, page, source)?;
         }
-        (ReadMode::Search, _) => preload_search_scope(root, adapter, &mut targets),
+        (ReadMode::Search, _) => targets.preload_search_scope(root, adapter),
         _ => {}
     }
     Ok(targets)
 }
 
-/// Resolves each requested snippet selector up front, recording its node id and file for governance preload.
-fn preload_snippets(
-    root: &Path,
-    adapter: &Adapter,
-    db: &CodeMapReader,
-    request: &super::ReadRequest,
-    page: &super::QueryOptions,
-    source: &super::SourceOptions,
-    targets: &mut PreloadedTargets,
-) -> anyhow::Result<()> {
-    let is_batch = request.paths.as_ref().is_some_and(|p| !p.is_empty());
-    let selector = request.selector.as_deref();
-    let batch_paths = targets.gov_paths.clone();
-    let items: Vec<(String, &str, Option<&str>)> = if is_batch {
-        batch_paths
-            .iter()
-            .map(|p| {
-                (
-                    p.clone(),
-                    selector.unwrap_or(p),
-                    selector.map(|_| p.as_str()),
-                )
-            })
-            .collect()
-    } else if let Some(sel) = selector.or(request.path.as_deref()) {
-        let path_filter = request.path.as_deref().filter(|_| selector.is_some());
-        vec![(String::new(), sel, path_filter)]
-    } else {
-        Vec::new()
-    };
-    for (key, sel, path_filter) in items {
-        let val = match resolve_snippet_entry(root, adapter, db, sel, path_filter, page, source) {
-            Ok(val) => val,
-            Err(e) if is_batch => {
-                targets.snippets.insert(key, Err(e.to_string()));
+impl PreloadedTargets {
+    /// Resolves each requested snippet selector up front, recording its node id and file for governance preload.
+    fn preload_snippets(
+        &mut self,
+        root: &Path,
+        adapter: &Adapter,
+        db: &CodeMapReader,
+        request: &super::ReadRequest,
+        page: &super::QueryOptions,
+        source: &super::SourceOptions,
+    ) -> anyhow::Result<()> {
+        let is_batch = request.paths.as_ref().is_some_and(|p| !p.is_empty());
+        let selector = request.selector.as_deref();
+        let batch_paths = self.gov_paths.clone();
+        let items: Vec<(String, &str, Option<&str>)> = if is_batch {
+            batch_paths
+                .iter()
+                .map(|p| {
+                    (
+                        p.clone(),
+                        selector.unwrap_or(p),
+                        selector.map(|_| p.as_str()),
+                    )
+                })
+                .collect()
+        } else if let Some(sel) = selector.or(request.path.as_deref()) {
+            let path_filter = request.path.as_deref().filter(|_| selector.is_some());
+            vec![(String::new(), sel, path_filter)]
+        } else {
+            Vec::new()
+        };
+        for (key, sel, path_filter) in items {
+            let val = match resolve_snippet_entry(root, adapter, db, sel, path_filter, page, source)
+            {
+                Ok(val) => val,
+                Err(e) if is_batch => {
+                    self.snippets.insert(key, Err(e.to_string()));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let node = &val["node"];
+            if let Some(id) = node["id"]
+                .as_str()
+                .filter(|id| !self.snippet_ids.iter().any(|s| s == id))
+            {
+                self.snippet_ids.push(id.to_owned());
+            }
+            if let Some(path) = node["path"]
+                .as_str()
+                .filter(|p| !self.gov_paths.iter().any(|e| e == p))
+            {
+                self.gov_paths.push(path.to_owned());
+            }
+            self.snippets.insert(key, Ok(val));
+        }
+        Ok(())
+    }
+
+    /// Expands directory and glob search scopes into their admitted files, keeping plain file scopes as given.
+    fn preload_search_scope(&mut self, root: &Path, adapter: &Adapter) {
+        let scope_inputs = if self.gov_paths.is_empty() {
+            vec![String::from(".")]
+        } else {
+            std::mem::take(&mut self.gov_paths)
+        };
+        for raw in scope_inputs {
+            if !is_directory_or_glob_search(root, adapter, &raw) {
+                if !self.gov_paths.contains(&raw) {
+                    self.gov_paths.push(raw);
+                }
                 continue;
             }
-            Err(e) => return Err(e),
-        };
-        let node = &val["node"];
-        if let Some(id) = node["id"]
-            .as_str()
-            .filter(|id| !targets.snippet_ids.iter().any(|s| s == id))
-        {
-            targets.snippet_ids.push(id.to_owned());
-        }
-        if let Some(path) = node["path"]
-            .as_str()
-            .filter(|p| !targets.gov_paths.iter().any(|e| e == p))
-        {
-            targets.gov_paths.push(path.to_owned());
-        }
-        targets.snippets.insert(key, Ok(val));
-    }
-    Ok(())
-}
-
-/// Expands directory and glob search scopes into their admitted files, keeping plain file scopes as given.
-fn preload_search_scope(root: &Path, adapter: &Adapter, targets: &mut PreloadedTargets) {
-    let scope_inputs = if targets.gov_paths.is_empty() {
-        vec![String::from(".")]
-    } else {
-        std::mem::take(&mut targets.gov_paths)
-    };
-    for raw in scope_inputs {
-        if !is_directory_or_glob_search(root, adapter, &raw) {
-            if !targets.gov_paths.contains(&raw) {
-                targets.gov_paths.push(raw);
+            let Ok(files) = walk_search_scope_files(root, adapter, &raw) else {
+                continue;
+            };
+            for file in &files {
+                if !self.gov_paths.contains(&file.display_path) {
+                    self.gov_paths.push(file.display_path.clone());
+                }
             }
-            continue;
+            self.search_files.insert(raw, files);
         }
-        let Ok(files) = walk_search_scope_files(root, adapter, &raw) else {
-            continue;
-        };
-        for file in &files {
-            if !targets.gov_paths.contains(&file.display_path) {
-                targets.gov_paths.push(file.display_path.clone());
-            }
-        }
-        targets.search_files.insert(raw, files);
     }
 }
 

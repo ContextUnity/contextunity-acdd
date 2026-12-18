@@ -384,7 +384,7 @@ fn archive_skips_missing_code_targets_while_active_docs_still_fail() {
     );
     let root = workspace.path("repo");
 
-    let (checked, errors) = acdd_index::docs_check::collect_link_errors(&root, None).unwrap();
+    let (checked, errors) = acdd_index::docs::links::collect_link_errors(&root, None).unwrap();
     assert!(checked >= 3);
     assert!(errors.is_empty(), "expected no errors, got {errors:?}");
 
@@ -418,7 +418,7 @@ fn archive_skips_missing_code_targets_while_active_docs_still_fail() {
     for (rel, content, label) in cases {
         let prev = std::fs::read_to_string(root.join(rel)).unwrap();
         std::fs::write(root.join(rel), content).unwrap();
-        let (_, errs) = acdd_index::docs_check::collect_link_errors(&root, None).unwrap();
+        let (_, errs) = acdd_index::docs::links::collect_link_errors(&root, None).unwrap();
         assert!(!errs.is_empty(), "expected error for {label}");
         std::fs::write(root.join(rel), prev).unwrap();
     }
@@ -432,7 +432,7 @@ fn archive_exemption_follows_configured_documentation_roots() {
     workspace.write("src/archive/guide.md", "[code](missing.rs)\n");
     workspace.write("handbook/archive/old.md", "[code](missing.rs)\n");
     let (_, errors) =
-        acdd_index::docs_check::collect_link_errors(&workspace.path(""), None).unwrap();
+        acdd_index::docs::links::collect_link_errors(&workspace.path(""), None).unwrap();
     assert_eq!(
         errors.len(),
         1,

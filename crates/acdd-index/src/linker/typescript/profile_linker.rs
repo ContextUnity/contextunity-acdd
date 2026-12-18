@@ -3,8 +3,10 @@ use crate::interner::LinkerInterner;
 use crate::languages::{
     dependency_registry, manifests,
     profile::LanguageProfile,
+    programming::typescript::{
+        commonjs::normalize_ts_import, dom::receivers::typed_dom_receiver, TYPESCRIPT,
+    },
     types::{self as languages, ImportPath, LanguageFamily},
-    typescript::{commonjs::normalize_ts_import, dom::receivers::typed_dom_receiver, TYPESCRIPT},
 };
 use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
@@ -769,7 +771,8 @@ impl LanguageLinker for TypeScriptLinker {
     fn normalize_dom_receiver<'a>(&self, receiver: &'a str) -> &'a str {
         #[cfg(feature = "lang-typescript")]
         {
-            crate::languages::typescript::typed_dom_receiver(receiver).unwrap_or(receiver)
+            crate::languages::programming::typescript::typed_dom_receiver(receiver)
+                .unwrap_or(receiver)
         }
         #[cfg(not(feature = "lang-typescript"))]
         {
@@ -779,7 +782,7 @@ impl LanguageLinker for TypeScriptLinker {
     fn dom_property_type(&self, receiver: &str, member: &str) -> Option<&'static str> {
         #[cfg(feature = "lang-typescript")]
         {
-            crate::languages::typescript::typed_dom_property(receiver, member)
+            crate::languages::programming::typescript::typed_dom_property(receiver, member)
         }
         #[cfg(not(feature = "lang-typescript"))]
         {

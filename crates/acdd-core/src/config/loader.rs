@@ -4,46 +4,23 @@ use super::constants::{
     ACDD_CONFIG_FILE, DEFAULT_IGNORED_NAMES, DEFAULT_RETAIN_TRACES, DEFAULT_SPEC_DIGITS,
     DEFAULT_STATE_DB,
 };
+use super::external_spec::ExternalSpecFile;
 use super::linked::resolve_linked_workspaces;
 use super::refs::resolve_and_read_confined_ref;
 use super::schema::{
     default_lint_dirs, default_specs, default_specs_dirs, default_workflows_dirs,
-    deserialize_optional_spec_fields, validate_and_normalize_specs, Adapter, AdapterFile,
-    LinkedWorkspace, RoadmapDisplayConfig, ScannerLimits, SpecConfig, SpecItemConfig,
-    StrictAdapterReport,
+    validate_and_normalize_specs, Adapter, AdapterFile, LinkedWorkspace, RoadmapDisplayConfig,
+    ScannerLimits, SpecConfig, StrictAdapterReport,
 };
-use crate::contracts::schema::SchemaDef;
 use crate::errors::{AcddError, ErrorCode};
 use crate::fs::{checked_child, safe_relative};
 use crate::response::ResponsePolicy;
 use crate::subsystems::{SubsystemId, SubsystemRegistry};
 use anyhow::{Context, Result};
-use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExternalSpecFile {
-    #[serde(default)]
-    base: Option<String>,
-    #[serde(default, rename = "ref")]
-    spec_ref: Option<String>,
-    #[serde(default)]
-    workflow: Option<String>,
-    #[serde(default)]
-    roadmap: Option<bool>,
-    #[serde(default)]
-    prefixes: Option<Vec<String>>,
-    #[serde(default)]
-    digits: Option<usize>,
-    #[serde(default, deserialize_with = "deserialize_optional_spec_fields")]
-    fields: Option<SchemaDef>,
-    #[serde(default)]
-    items: BTreeMap<String, SpecItemConfig>,
-}
 
 fn parse_external_spec_yaml(
     rel_path: &str,
@@ -86,21 +63,6 @@ pub fn validate_external_spec_yaml(
         },
     )]);
     validate_and_normalize_specs(&mut synthetic)
-}
-
-fn merge_fields_schema(
-    base: Option<SchemaDef>,
-    overlay: Option<SchemaDef>,
-    ctx: &str,
-) -> std::result::Result<Option<SchemaDef>, AcddError> {
-    match (base, overlay) {
-        (None, None) => Ok(None),
-        (Some(s), None) | (None, Some(s)) => Ok(Some(s)),
-        (Some(mut base_s), Some(overlay_s)) => {
-            base_s.merge_object_overlay(&overlay_s, ctx)?;
-            Ok(Some(base_s))
-        }
-    }
 }
 
 fn resolve_specs_refs(
@@ -165,35 +127,7 @@ fn merge_external_spec_ref(
         )
     })?;
     let ext = parse_external_spec_yaml(&resolved.rel_path, yaml)?;
-    cfg.workflow = cfg.workflow.take().or(ext.workflow);
-    cfg.roadmap = cfg.roadmap.or(ext.roadmap);
-    if !explicit_prefixes && cfg.prefixes.is_empty() {
-        if let Some(prefixes) = ext.prefixes {
-            cfg.prefixes = prefixes;
-        }
-    }
-    if !explicit_digits && cfg.digits == DEFAULT_SPEC_DIGITS {
-        if let Some(digits) = ext.digits {
-            cfg.digits = digits;
-        }
-    }
-    cfg.fields = merge_fields_schema(
-        ext.fields,
-        cfg.fields.take(),
-        &format!("specs.{name}.fields"),
-    )?;
-    for (col_key, ext_item) in ext.items {
-        if let Some(local_item) = cfg.items.get_mut(&col_key) {
-            local_item.item = local_item.item.take().or(ext_item.item);
-            local_item.fields = merge_fields_schema(
-                ext_item.fields,
-                local_item.fields.take(),
-                &format!("specs.{name}.items.{col_key}.fields"),
-            )?;
-        } else {
-            cfg.items.insert(col_key, ext_item);
-        }
-    }
+    cfg.absorb_external(name, ext, explicit_prefixes, explicit_digits)?;
     Ok(())
 }
 

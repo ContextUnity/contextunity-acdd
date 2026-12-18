@@ -136,45 +136,46 @@ pub(super) struct RustLocalFactsData {
     pub(super) mixed_prod_refs: HashMap<String, HashSet<String>>,
 }
 
-fn record_rust_file_references(
-    path: &str,
-    references: Vec<crate::models::Reference>,
-    need_lines: bool,
-    is_mixed: bool,
-    nodes_by_id: &HashMap<&str, &DeadTailsNode>,
-    ref_lines: &mut HashMap<(String, String, Option<String>), usize>,
-    data: &mut RustLocalFactsData,
-) {
-    for r in references {
-        let is_prod_source = nodes_by_id
-            .get(r.source.as_str())
-            .is_none_or(|n| !n.is_test_ctx);
-        let import_module = r
-            .module
-            .as_ref()
-            .filter(|_| r.kind == EdgeKind::Imports.as_str());
-        if let Some(module) = import_module {
-            let renamed = r
-                .alias
+impl RustLocalFactsData {
+    fn record_file_references(
+        &mut self,
+        path: &str,
+        references: Vec<crate::models::Reference>,
+        need_lines: bool,
+        is_mixed: bool,
+        nodes_by_id: &HashMap<&str, &DeadTailsNode>,
+        ref_lines: &mut HashMap<(String, String, Option<String>), usize>,
+    ) {
+        for r in references {
+            let is_prod_source = nodes_by_id
+                .get(r.source.as_str())
+                .is_none_or(|n| !n.is_test_ctx);
+            let import_module = r
+                .module
                 .as_ref()
-                .filter(|alias| is_prod_source && *alias != "*" && *alias != evidence_tail(module));
-            if let Some(alias) = renamed {
-                data.module_import_aliases
-                    .entry((path.to_owned(), module.clone()))
-                    .or_default()
-                    .push(alias.clone());
+                .filter(|_| r.kind == EdgeKind::Imports.as_str());
+            if let Some(module) = import_module {
+                let renamed = r.alias.as_ref().filter(|alias| {
+                    is_prod_source && *alias != "*" && *alias != evidence_tail(module)
+                });
+                if let Some(alias) = renamed {
+                    self.module_import_aliases
+                        .entry((path.to_owned(), module.clone()))
+                        .or_default()
+                        .push(alias.clone());
+                }
+                if need_lines {
+                    ref_lines
+                        .entry((path.to_owned(), module.clone(), r.alias.clone()))
+                        .or_insert(r.line);
+                }
             }
-            if need_lines {
-                ref_lines
-                    .entry((path.to_owned(), module.clone(), r.alias.clone()))
-                    .or_insert(r.line);
-            }
-        }
-        if is_mixed && is_prod_source {
-            let entry = data.mixed_prod_refs.entry(path.to_owned()).or_default();
-            entry.insert(r.expression);
-            if let Some(m) = r.module {
-                entry.insert(m);
+            if is_mixed && is_prod_source {
+                let entry = self.mixed_prod_refs.entry(path.to_owned()).or_default();
+                entry.insert(r.expression);
+                if let Some(m) = r.module {
+                    entry.insert(m);
+                }
             }
         }
     }
@@ -206,14 +207,13 @@ pub(super) fn load_rust_local_facts(
         let Ok(typed) = decode_facts(&blob) else {
             continue;
         };
-        record_rust_file_references(
+        data.record_file_references(
             &path,
             typed.facts.references,
             need_lines,
             is_mixed,
             nodes_by_id,
             &mut ref_lines,
-            &mut data,
         );
     }
     for exp in exports {
@@ -325,69 +325,71 @@ struct EdgeEvidenceLookup<'a> {
     module_import_aliases: &'a HashMap<(String, String), Vec<String>>,
 }
 
-fn record_import_edge(
-    lookup: &EdgeEvidenceLookup<'_>,
-    src: &DeadTailsNode,
-    dst: &DeadTailsNode,
-    evidence: &str,
-    ev: &mut EdgeEvidence,
-) -> bool {
-    let dst_is_module = dst.kind == NodeKind::Module.as_str();
-    let tail = evidence_tail(evidence);
-    if dst_is_module {
-        ev.consumer_imported_names
-            .entry((src.path.clone(), dst.hash))
-            .or_default()
-            .insert(tail.to_owned());
-    }
-    let direct_targets: Vec<(i64, &DeadTailsNode)> = if dst_is_module && tail != "*" {
-        module_members(lookup.nodes, lookup.qual_to_hashes, dst.hash, tail)
-            .iter()
-            .filter_map(|&th| Some((th, lookup.nodes.get(&th)?)))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if let Some(exp_idxs) = lookup.export_lookup.get(&(src.hash, evidence)) {
-        for &export_idx in exp_idxs {
-            ev.reexport_edges.push(ReexportEdge {
-                export_idx,
-                dst_hash: dst.hash,
-                dst_path: dst.path.clone(),
-                dst_is_module,
-            });
-            ev.reexport_edges
-                .extend(direct_targets.iter().map(|(th, tn)| ReexportEdge {
-                    export_idx,
-                    dst_hash: *th,
-                    dst_path: tn.path.clone(),
-                    dst_is_module: false,
-                }));
+impl EdgeEvidence {
+    fn record_import_edge(
+        &mut self,
+        lookup: &EdgeEvidenceLookup<'_>,
+        src: &DeadTailsNode,
+        dst: &DeadTailsNode,
+        evidence: &str,
+    ) -> bool {
+        let dst_is_module = dst.kind == NodeKind::Module.as_str();
+        let tail = evidence_tail(evidence);
+        if dst_is_module {
+            self.consumer_imported_names
+                .entry((src.path.clone(), dst.hash))
+                .or_default()
+                .insert(tail.to_owned());
         }
-        return true;
+        let direct_targets: Vec<(i64, &DeadTailsNode)> = if dst_is_module && tail != "*" {
+            module_members(lookup.nodes, lookup.qual_to_hashes, dst.hash, tail)
+                .iter()
+                .filter_map(|&th| Some((th, lookup.nodes.get(&th)?)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(exp_idxs) = lookup.export_lookup.get(&(src.hash, evidence)) {
+            for &export_idx in exp_idxs {
+                self.reexport_edges.push(ReexportEdge {
+                    export_idx,
+                    dst_hash: dst.hash,
+                    dst_path: dst.path.clone(),
+                    dst_is_module,
+                });
+                self.reexport_edges
+                    .extend(direct_targets.iter().map(|(th, tn)| ReexportEdge {
+                        export_idx,
+                        dst_hash: *th,
+                        dst_path: tn.path.clone(),
+                        dst_is_module: false,
+                    }));
+            }
+            return true;
+        }
+        if !dst_is_module {
+            return false;
+        }
+        if let Some(aliases) = lookup
+            .module_import_aliases
+            .get(&(src.path.clone(), evidence.to_owned()))
+        {
+            self.consumer_module_aliases
+                .entry((src.path.clone(), dst.hash))
+                .or_default()
+                .extend(aliases.iter().cloned());
+        }
+        for (th, tn) in direct_targets.iter().filter(|(_, tn)| tn.path != src.path) {
+            self.live_nodes.insert(*th);
+            self.consumer_imported_paths
+                .entry((src.path.clone(), evidence.to_owned()))
+                .or_default()
+                .insert(tn.path.clone());
+        }
+        self.consumer_module_imports
+            .push((dst.hash, src.path.clone(), evidence.to_owned()));
+        true
     }
-    if !dst_is_module {
-        return false;
-    }
-    if let Some(aliases) = lookup
-        .module_import_aliases
-        .get(&(src.path.clone(), evidence.to_owned()))
-    {
-        ev.consumer_module_aliases
-            .entry((src.path.clone(), dst.hash))
-            .or_default()
-            .extend(aliases.iter().cloned());
-    }
-    for (th, tn) in direct_targets.iter().filter(|(_, tn)| tn.path != src.path) {
-        ev.live_nodes.insert(*th);
-        ev.consumer_imported_paths
-            .entry((src.path.clone(), evidence.to_owned()))
-            .or_default()
-            .insert(tn.path.clone());
-    }
-    ev.consumer_module_imports
-        .push((dst.hash, src.path.clone(), evidence.to_owned()));
-    true
 }
 
 pub(super) fn collect_edge_evidence(
@@ -435,7 +437,7 @@ pub(super) fn collect_edge_evidence(
             continue;
         }
         if kind_str == EdgeKind::Imports.as_str()
-            && record_import_edge(&lookup, src, dst, &evidence, &mut ev)
+            && ev.record_import_edge(&lookup, src, dst, &evidence)
         {
             continue;
         }

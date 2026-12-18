@@ -2,7 +2,7 @@
 
 use super::visibility::{canonical_namespace, is_inline_module_declaration};
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::languages::rust::visibility::crate_namespace;
+use crate::languages::programming::rust::visibility::crate_namespace;
 use crate::languages::types::{self, ImportPath, LanguageFamily};
 use crate::linker::model::types::ModulesByNamespace;
 use crate::models::{tags::LanguageId, Node};

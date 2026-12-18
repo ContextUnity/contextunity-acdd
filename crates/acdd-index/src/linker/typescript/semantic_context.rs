@@ -65,7 +65,7 @@ pub(in crate::linker) fn prototype_visible_at(
 }
 
 #[cfg(feature = "lang-typescript")]
-pub(in crate::linker) use crate::languages::typescript::typed_dom_receiver;
+pub(in crate::linker) use crate::languages::programming::typescript::typed_dom_receiver;
 
 #[cfg(not(feature = "lang-typescript"))]
 pub(in crate::linker) fn typed_dom_receiver(_name: &str) -> Option<&'static str> {

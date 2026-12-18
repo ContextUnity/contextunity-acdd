@@ -267,10 +267,10 @@ fn language_profile_edge_cases_contract_matrix() {
                 "expected stdlib type `{std_type}`"
             );
         }
-        assert!(languages::rust::is_registered_rust_type(
+        assert!(languages::programming::rust::is_registered_rust_type(
             "rusqlite::Connection"
         ));
-        assert!(!languages::rust::is_registered_rust_type(
+        assert!(!languages::programming::rust::is_registered_rust_type(
             "rusqlite::Parser"
         ));
     }

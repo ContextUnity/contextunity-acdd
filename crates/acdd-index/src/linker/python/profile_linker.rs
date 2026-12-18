@@ -806,7 +806,8 @@ fn stored_python_type_argument(annotation: &str) -> crate::semantic::TypeExpr {
 fn stored_python_type_expr(annotation: &str) -> Option<crate::semantic::TypeExpr> {
     let annotation = crate::ast::syntax::strip_outer_parentheses(annotation.trim());
     #[cfg(feature = "lang-python")]
-    let pipe_parts = crate::languages::python::common::split_python_pipe_types(annotation);
+    let pipe_parts =
+        crate::languages::programming::python::common::split_python_pipe_types(annotation);
     #[cfg(not(feature = "lang-python"))]
     let pipe_parts: Option<Vec<&str>> = None;
     if let Some(parts) = pipe_parts {

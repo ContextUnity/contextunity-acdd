@@ -1,6 +1,7 @@
 //! Workspace adapter configuration, scanner limits, and path resolution.
 
 pub mod constants;
+mod external_spec;
 pub mod linked;
 pub mod loader;
 pub mod paths;

@@ -98,7 +98,7 @@ evidence:
 scope:
   - crates/acdd-index/src/db/facade/codemap.rs
   - crates/acdd-index/src/db/facade/codemap_handle.rs
-  - crates/acdd-index/src/docs_check.rs
+  - crates/acdd-index/src/docs/links.rs
   - crates/acdd-core/src/fs.rs
 symbols:
   - CodeMapReader
@@ -110,7 +110,7 @@ status: active
 evidence:
   - AR-007-host-sqlite-engine-isolation-and-workspace-facade
   - crates/acdd-index/src/db/facade/codemap.rs
-  - crates/acdd-index/src/docs_check.rs
+  - crates/acdd-index/src/docs/links.rs
 ```
 
 ### rule: upstream-language-facts-and-per-tree-value-flow

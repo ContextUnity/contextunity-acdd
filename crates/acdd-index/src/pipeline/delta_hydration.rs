@@ -128,10 +128,10 @@ pub(super) fn hydrate_and_link_delta(
     replace_files.extend(composed_routes);
     #[cfg(feature = "lang-rust")]
     {
-        let projected =
-            crate::languages::rust::macros::project_cross_module_macros(&mut facts, &|path| {
-                macro_workspaces.contains(crate::languages::workspace_path(path).0)
-            });
+        let projected = crate::languages::programming::rust::macros::project_cross_module_macros(
+            &mut facts,
+            &|path| macro_workspaces.contains(crate::languages::workspace_path(path).0),
+        );
         let workspaces: BTreeSet<&str> = projected
             .iter()
             .map(|path| crate::languages::workspace_path(path).0)

@@ -667,6 +667,17 @@ pub struct Edge {
     pub confidence: String,
 }
 
+impl Edge {
+    /// Rewrites both endpoints through an old-to-new node id map.
+    pub(crate) fn remap_endpoints(&mut self, ids: &std::collections::HashMap<String, String>) {
+        for endpoint in [&mut self.src, &mut self.dst] {
+            if let Some(id) = ids.get(endpoint.as_str()) {
+                endpoint.clone_from(id);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 /// Syntax evidence that helps resolve a reference or its receiver.

@@ -40,7 +40,7 @@ pub(super) fn check(
 }
 
 fn check_links(root: &Path) -> Result<usize> {
-    let (files_checked, mut errors) = acdd_index::docs_check::collect_link_errors(root, None)?;
+    let (files_checked, mut errors) = acdd_index::docs::links::collect_link_errors(root, None)?;
     errors.extend(doc_catalog_errors(root)?);
     if !errors.is_empty() {
         bail!("{}", errors.join("\n"));

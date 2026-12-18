@@ -109,8 +109,7 @@ fn append_initial_swarm_container(
         return Ok(());
     };
     let block_node_id = NodeCursor::tasks_block_node_id(block_idx);
-    let block_seq = *state.seq_counter;
-    *state.seq_counter += 1;
+    let block_seq = state.next_seq();
 
     let has_pending_or_active_pre = state
         .nodes
@@ -150,7 +149,7 @@ fn append_initial_swarm_container(
     );
 
     if !(container_ready || prematerialize_static) {
-        state.nodes.push(container_node);
+        state.push_node(container_node, None);
         return Ok(());
     }
 
@@ -182,11 +181,8 @@ fn append_initial_swarm_container(
         container_node.status = NodeStatus::Completed;
     }
     *acc.activated_entry |= container_ready && !mat.empty_container;
-    state.nodes.push(container_node);
-    state.nodes.extend(mat.added_nodes);
-    state.dependencies.extend(mat.added_dependencies);
-    state.subtasks.extend(mat.added_subtasks);
-    state.shard_inputs.extend(mat.shard_inputs);
+    state.push_node(container_node, None);
+    state.extend_swarm(mat);
     Ok(())
 }
 

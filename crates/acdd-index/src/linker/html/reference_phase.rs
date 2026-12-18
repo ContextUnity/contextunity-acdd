@@ -114,7 +114,11 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
             let html_target = profile
                 .filter(|profile| profile.id() == "html")
                 .and_then(|_| {
-                    languages::html::local_template_target(path, target_path, language_context)
+                    languages::markup::html::local_template_target(
+                        path,
+                        target_path,
+                        language_context,
+                    )
                 });
             let candidate = if let Some(target) = html_target.as_deref() {
                 by_module.get(target).and_then(|modules| {

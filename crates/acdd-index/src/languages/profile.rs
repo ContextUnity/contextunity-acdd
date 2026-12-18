@@ -1583,7 +1583,7 @@ impl<T: LanguageProfile + ?Sized> ProfileLinker for T {
     fn linker(&self) -> &'static dyn LanguageLinker {
         match self.id() {
             #[cfg(feature = "lang-html")]
-            "html" => &crate::languages::html::HTML_LINKER,
+            "html" => &crate::languages::markup::html::HTML_LINKER,
             #[cfg(feature = "lang-python")]
             "python" => &crate::linker::python::profile_linker::PYTHON_LINKER,
             #[cfg(feature = "lang-rust")]
@@ -2202,11 +2202,11 @@ pub(crate) fn mutation_shape(
 ) -> Option<&'static crate::ast::relations::MutationShape> {
     match profile.id() {
         #[cfg(feature = "lang-python")]
-        "python" => Some(&super::python::mutations::SHAPE),
+        "python" => Some(&super::programming::python::mutations::SHAPE),
         #[cfg(feature = "lang-rust")]
-        "rust" => Some(&super::rust::mutations::SHAPE),
+        "rust" => Some(&super::programming::rust::mutations::SHAPE),
         #[cfg(feature = "lang-typescript")]
-        "typescript" | "javascript" => Some(&super::typescript::mutations::SHAPE),
+        "typescript" | "javascript" => Some(&super::programming::typescript::mutations::SHAPE),
         _ => None,
     }
 }

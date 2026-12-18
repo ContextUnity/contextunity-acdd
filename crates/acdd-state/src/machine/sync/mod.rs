@@ -4,7 +4,7 @@ mod patch;
 mod readiness;
 mod tasks;
 
-use patch::{is_deferred_swarm_def, is_target_precompleted_skip, rebind_active_subtree_err};
+use patch::{is_deferred_swarm_def, rebind_active_subtree_err};
 use readiness::{compute_reconciled_seq_order, reconcile_root_readiness};
 use tasks::{ensure_rebind_target_compatible, SyncPlanBuilder};
 
@@ -50,22 +50,23 @@ fn rebind_root_nodes_in_sync<'a>(
         }
     }
     let mut pre_task_added = false;
-    for t_node in target.nodes.iter().filter(|t| {
-        t.task_ref.is_none()
-            && !sync.existing_by_id.contains_key(t.node_id.as_str())
-            && !sync.acc.has_completed_or_cancelled_ancestor(
-                snapshot,
-                &sync.target_by_id,
-                t.parent_id.as_deref(),
-            )
-    }) {
+    let missing: Vec<_> = target
+        .nodes
+        .iter()
+        .filter(|t| {
+            t.task_ref.is_none()
+                && !sync.existing_by_id.contains_key(t.node_id.as_str())
+                && !sync.acc.has_completed_or_cancelled_ancestor(
+                    snapshot,
+                    &sync.target_by_id,
+                    t.parent_id.as_deref(),
+                )
+        })
+        .collect();
+    for t_node in missing {
         pre_task_added |= target_first_tasks_seq.is_some_and(|ts| t_node.seq_order < ts)
             && !is_swarm_container_node(target, t_node);
-        let mut inserted = t_node.clone();
-        if !is_target_precompleted_skip(t_node) {
-            inserted.status = NodeStatus::Pending;
-        }
-        sync.added_nodes.push(inserted);
+        sync.insert_target_node(t_node);
     }
     Ok(pre_task_added)
 }
@@ -323,9 +324,7 @@ fn rebind_root_node<'a>(
             sync.acc.effective_status(node),
             NodeStatus::Completed | NodeStatus::Cancelled
         ) => {}
-        None => sync
-            .acc
-            .cancel_subtree(snapshot, node, now_utc, &mut sync.claim_patches),
+        None => sync.cancel_subtree(snapshot, node, now_utc),
     }
     Ok(())
 }

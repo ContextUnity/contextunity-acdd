@@ -959,6 +959,20 @@ impl ValueFlowFacts {
         self.fields.push(field);
     }
 
+    /// Replaces the bindings receiving a component macro's result with its declared annotation.
+    pub fn annotate_macro_bindings(&mut self, fact: &ComponentMacroFact) {
+        let (Some(binding), Some(annotation)) = (&fact.binding, &fact.annotation) else {
+            return;
+        };
+        for value in &mut self.bindings {
+            if value.name == *binding
+                && matches!(&value.value, ValueExpr::Call { callee, .. } if *callee == fact.callee)
+            {
+                value.annotate(annotation.clone());
+            }
+        }
+    }
+
     /// Records the declared return type unless one is already recorded.
     pub fn set_return_type_if_none(&mut self, return_type: Option<TypeExpr>) {
         if self.return_type.is_none() {

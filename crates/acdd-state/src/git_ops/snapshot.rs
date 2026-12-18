@@ -710,9 +710,12 @@ pub(crate) fn restore_task_snapshot(
             .iter()
             .try_for_each(|rel| remove_confined_file(worktree, rel))
     });
-    if let Err(mut error) = result {
-        rollback_snapshot_restore(worktree, plan.originals, &plan.absent_dirs, &mut error);
-        return Err(error);
+    if let Err(error) = result {
+        let failures = rollback_snapshot_restore(worktree, plan.originals, &plan.absent_dirs);
+        return Err(AcddError {
+            message: format!("{}{failures}", error.message),
+            ..error
+        });
     }
     Ok(reference)
 }
@@ -796,22 +799,19 @@ fn rollback_snapshot_restore(
     worktree: &Path,
     originals: Vec<(&str, Option<PathBuf>)>,
     absent_dirs: &BTreeSet<PathBuf>,
-    error: &mut AcddError,
-) {
+) -> String {
+    let mut failures = String::new();
     for (raw, backup) in originals {
         if let Err(err) = rollback_snapshot_path(worktree, raw, backup.as_deref()) {
-            error
-                .message
-                .push_str(&format!(". Rollback of '{raw}' failed: {err}"));
+            failures.push_str(&format!(". Rollback of '{raw}' failed: {err}"));
         }
     }
     for dir in absent_dirs.iter().rev().filter(|dir| dir.exists()) {
         if let Err(err) = fs::remove_dir(dir) {
-            error
-                .message
-                .push_str(&format!(". Rollback of '{}' failed: {err}", dir.display()));
+            failures.push_str(&format!(". Rollback of '{}' failed: {err}", dir.display()));
         }
     }
+    failures
 }
 
 fn rollback_snapshot_path(worktree: &Path, raw: &str, backup: Option<&Path>) -> anyhow::Result<()> {

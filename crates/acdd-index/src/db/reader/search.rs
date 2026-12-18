@@ -208,9 +208,16 @@ pub fn overview_for_path(
     )?.remove(0);
     let languages = paging::query(conn, "SELECT language,count(*) files FROM files WHERE path=?1 OR (path>=?2 AND path<?3) GROUP BY language ORDER BY files DESC,language", &[&norm, &start, &end], options)?;
     let files = paging::query(conn, "SELECT f.path,f.language,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=f.path) symbols FROM files f WHERE f.path=?1 OR (f.path>=?2 AND f.path<?3) ORDER BY f.path", &[&norm, &start, &end], options)?;
+    #[cfg(feature = "lint")]
     let validated = super::inspect::load_governance(conn, lint)?;
-    let (lint_zones, active_rules) =
-        super::inspect::zones_and_rules_for_scope(conn, &validated, &norm)?;
+    #[cfg(not(feature = "lint"))]
+    let _ = lint;
+    let (lint_zones, active_rules) = super::inspect::zones_and_rules_for_scope(
+        conn,
+        #[cfg(feature = "lint")]
+        &validated,
+        &norm,
+    )?;
     Ok(
         json!({"path": norm, "counts": counts, "languages": languages, "files": files, "lint_zones": lint_zones, "active_rules": active_rules, "generation": generation}),
     )

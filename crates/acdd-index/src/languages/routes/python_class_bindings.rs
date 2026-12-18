@@ -7,12 +7,18 @@ use tree_sitter::Node as Syntax;
 pub(crate) struct PythonClassBindings<'source, 'tree> {
     root: Syntax<'tree>,
     source: &'source str,
-    module: crate::languages::python::lexical::BindingWriteCollector<'source, 'tree>,
+    module: crate::languages::programming::python::lexical::BindingWriteCollector<'source, 'tree>,
     class: Option<(
         Syntax<'tree>,
-        crate::languages::python::lexical::BindingWriteCollector<'source, 'tree>,
+        crate::languages::programming::python::lexical::BindingWriteCollector<'source, 'tree>,
     )>,
-    classes: HashMap<usize, (usize, crate::languages::python::lexical::BindingWrites)>,
+    classes: HashMap<
+        usize,
+        (
+            usize,
+            crate::languages::programming::python::lexical::BindingWrites,
+        ),
+    >,
     collect_classes: bool,
 }
 
@@ -22,7 +28,9 @@ impl<'source, 'tree> PythonClassBindings<'source, 'tree> {
         Self {
             root,
             source,
-            module: crate::languages::python::lexical::BindingWriteCollector::new(root, source),
+            module: crate::languages::programming::python::lexical::BindingWriteCollector::new(
+                root, source,
+            ),
             class: None,
             classes: HashMap::new(),
             collect_classes,
@@ -52,10 +60,11 @@ impl<'source, 'tree> PythonClassBindings<'source, 'tree> {
                                 == Some(self.root))
                 })
             {
-                let mut collector = crate::languages::python::lexical::BindingWriteCollector::new(
-                    node,
-                    self.source,
-                );
+                let mut collector =
+                    crate::languages::programming::python::lexical::BindingWriteCollector::new(
+                        node,
+                        self.source,
+                    );
                 collector.enter(node, node_kind);
                 self.class = Some((node, collector));
             }

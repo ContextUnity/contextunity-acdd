@@ -465,7 +465,7 @@ fn seed_initial_affected_owners(
             for (owner, symbol, hash) in
                 delta_queries::load_html_render_owners(admitted, html_targets.keys().copied())?
             {
-                let Some(target) = languages::html::local_template_target(
+                let Some(target) = languages::markup::html::local_template_target(
                     &owner,
                     &symbol,
                     &admission.dependencies.language_context_for_path(&owner),
@@ -694,7 +694,7 @@ fn collect_local_html_includes(
         .filter(|reference| reference.kind == "includes")
     {
         if let Some(target) =
-            languages::html::local_template_target(owner, &reference.expression, &context)
+            languages::markup::html::local_template_target(owner, &reference.expression, &context)
         {
             record_target(owner, target);
         }
