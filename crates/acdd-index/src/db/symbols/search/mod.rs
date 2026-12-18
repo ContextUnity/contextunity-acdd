@@ -299,6 +299,17 @@ pub fn search_signature_hits(
     }
     let ids: Vec<&str> = page.items.iter().map(|hit| hit.id.as_str()).collect();
     let metadata = projection::indexed_node_metadata(conn, &ids)?;
+    // Distinct `calls` callers per hit in one batched query, so reuse candidates rank by inbound usage.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT n.id, (SELECT count(DISTINCT e.src_hash) FROM edges e WHERE e.dst_hash = n.node_hash AND e.kind = '{}') \
+         FROM nodes n JOIN json_each(?1) j ON j.value = n.id",
+        crate::models::tags::EdgeKind::Calls.as_str()
+    ))?;
+    let callers = stmt
+        .query_map([serde_json::to_string(&ids)?], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?))
+        })?
+        .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
     Ok(page
         .items
         .into_iter()
@@ -310,6 +321,7 @@ pub fn search_signature_hits(
                 .map(|sig| projection::bounded_signature(sig, signature_char_limit))
                 .unwrap_or_default();
             SearchSignatureHit {
+                callers: callers.get(&hit.id).copied().unwrap_or(0),
                 qualname: hit.qualname,
                 path: hit.path,
                 line: hit.line,

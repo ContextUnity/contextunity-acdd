@@ -55,12 +55,21 @@ impl DomainProvider for CodeDomainProvider {
                 .lenses
                 .iter()
                 .map(|&name| match name {
-                    "symbols" | "tests" => ContextCapability {
-                        name: name.to_owned(),
-                        scope_mode: ContextScopeMode::NodeOnly,
-                        default_paths_key: None,
-                        input_schema: SchemaDef::object(),
-                    },
+                    "symbols" | "tests" => {
+                        let mut input_schema = SchemaDef::object();
+                        if name == "symbols" {
+                            input_schema.properties.insert(
+                                acdd_state::context::REFERENCE_PATTERNS_PARAM.to_owned(),
+                                SchemaDef::array(SchemaDef::string()),
+                            );
+                        }
+                        ContextCapability {
+                            name: name.to_owned(),
+                            scope_mode: ContextScopeMode::NodeOnly,
+                            default_paths_key: None,
+                            input_schema,
+                        }
+                    }
                     "external_callers" | "review_signals" => ContextCapability::simple(name),
                     other => unreachable!("code lens '{other}' has no scope binding"),
                 })

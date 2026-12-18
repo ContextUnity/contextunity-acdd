@@ -146,3 +146,11 @@ mod tests {
         }
     }
 }
+
+// Closed finding kinds of the edit-pulse baseline ratchets.
+wire_tags!(RatchetKind {
+    FileGrowth => "file_growth",
+    ComplexityRegression => "complexity_regression",
+    NewPublicSymbol => "new_public_symbol",
+    NewFile => "new_file",
+});

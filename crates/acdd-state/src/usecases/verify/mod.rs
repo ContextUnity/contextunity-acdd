@@ -274,6 +274,7 @@ impl VerifyEnv<'_> {
             check_results: eval.trace_finish.check_results,
             log_relpath: eval.trace_start.log_relpath,
             passed,
+            budget: None,
         })
     }
 
@@ -873,7 +874,22 @@ pub(crate) fn handle_verify_with_failure_return(
     );
     drop(post_lock);
     backend.after_commit_maintenance()?;
-    res
+    let mut resp = res?;
+    if let Some(tree) = post_obs.current_tree.as_ref() {
+        resp.budget = crate::usecases::submit::live_budget_status(
+            (config, backend),
+            provider,
+            &loaded.machine_profile,
+            &crate::usecases::submit::BudgetTarget {
+                snapshot: &latest_snapshot,
+                node: latest_node,
+                worktree: &scope.target_worktree,
+                tree,
+                policy: &scope.policy,
+            },
+        );
+    }
+    Ok(resp)
 }
 
 /// Resolve deterministic rendered command lines for a gate's `command:`.

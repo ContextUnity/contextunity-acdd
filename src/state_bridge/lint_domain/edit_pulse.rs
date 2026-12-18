@@ -7,11 +7,13 @@ use super::super::worktree_db::{
 };
 use super::super::worktree_scope::collect_scoped_worktree_files;
 use super::common::LintDomainProvider;
+use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 impl LintDomainProvider {
     pub(super) fn provide_edit_pulse(&self, req: &DomainContextReq) -> Result<Value> {
@@ -38,15 +40,12 @@ impl LintDomainProvider {
             open_strict_readonly_code_snapshot(&self.root, &req.worktree, self.code_db.as_deref());
         let report = acdd_index::db::evaluate_edit_pulse(
             snapshot.as_ref().map(|s| s.reader()),
-            &acdd_index::db::lint::EditPulseRequest {
-                workspace_root: &req.worktree,
-                paths: &target_paths,
-                architecture: Some(&lint),
-                policy: &req.path_policy,
-                git_baseline: Some(effective_baseline_ref(req.baseline_ref.as_deref())),
-                adapter: Some(&worktree_adapter),
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-            },
+            &live_edit_request(
+                (&req.worktree, &req.path_policy, req.baseline_ref.as_deref()),
+                &target_paths,
+                &lint,
+                &worktree_adapter,
+            ),
         )?;
         let memory_overlaps = collect_memory_owner_overlaps(
             &req.workspace_root,
@@ -93,5 +92,23 @@ impl LintDomainProvider {
             req.max_bytes,
         )
         .0)
+    }
+}
+
+/// The live-edit pulse request over `paths` of a gate worktree against its effective baseline.
+pub(super) fn live_edit_request<'a>(
+    (worktree, policy, baseline_ref): (&'a Path, &'a WorkspacePathPolicy, Option<&'a str>),
+    paths: &'a [String],
+    lint: &'a acdd_lint::ArchitectureConfig,
+    adapter: &'a acdd_core::config::Adapter,
+) -> acdd_index::db::lint::EditPulseRequest<'a> {
+    acdd_index::db::lint::EditPulseRequest {
+        workspace_root: worktree,
+        paths,
+        architecture: Some(lint),
+        policy,
+        git_baseline: Some(effective_baseline_ref(baseline_ref)),
+        adapter: Some(adapter),
+        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
     }
 }

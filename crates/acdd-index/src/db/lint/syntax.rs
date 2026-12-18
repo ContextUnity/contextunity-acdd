@@ -9,7 +9,7 @@ use crate::db::reader::{selectors::path_bounds, sql::rows};
 use crate::db::source::VerifiedSourceCache;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
-    details::NodeDetailKey,
+    details::{NodeDetailFlags, NodeDetailKey},
     tags::{EdgeKind, NodeKind},
 };
 use acdd_core::contracts::facts::FileRole;
@@ -364,6 +364,82 @@ pub(super) fn collect_type_homonym_violations(
     Ok(())
 }
 
+/// A declaration that extends a file's production lines unless it starts inside an inline test span.
+fn is_prod_extent_node(is_test: bool, generated: bool, kind: &str) -> bool {
+    !is_test && !generated && !matches!(kind, "module" | "file")
+}
+
+/// Production line count of extracted facts: the last line of a production declaration outside inline test spans.
+pub(super) fn typed_prod_max_end(facts: &crate::models::Facts) -> Option<usize> {
+    let spans = crate::db::test_scope::node_test_spans(&facts.nodes);
+    (facts.nodes.iter())
+        .filter(|n| is_prod_extent_node(n.is_test, n.generated, n.kind.as_str()))
+        .filter(|n| !acdd_core::file_roles::is_test_line(&spans, false, n.line))
+        .map(|n| n.end_line)
+        .max()
+}
+
+/// The `syntax.file_prod_lines_exceeded` metric of the indexed files at or under each of `prefixes` (`""` = the
+/// workspace), shared by lint and pre-edit headroom: the last line of a production declaration outside inline test
+/// spans; test, documentation, and archive files have none.
+pub(crate) fn prod_max_end_by_path(
+    conn: &Connection,
+    prefixes: &[&str],
+) -> Result<BTreeMap<String, usize>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.path, f.file_role, n.line, n.end_line, n.is_test, n.generated, n.kind,
+                CASE WHEN n.is_test != 0 OR n.details LIKE '%cfg(%test%' THEN n.details END
+         FROM json_each(?1) j
+         JOIN path_dictionary p ON j.value = '' OR p.path = j.value
+           OR (p.path >= j.value || '/' AND p.path < j.value || '0')
+         JOIN files f ON f.path = p.path
+         JOIN nodes n ON n.path_id = p.path_id",
+    )?;
+    let mut rows = stmt.query([serde_json::to_string(prefixes)?])?;
+    // Per file: its role, inline test spans, and production declaration `(line, end_line)` ranges.
+    type LineRanges = Vec<(usize, usize)>;
+    let mut files: BTreeMap<String, (String, LineRanges, LineRanges)> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let (role, line, end_line) = (row.get(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?);
+        let (line, end_line) = (
+            crate::models::sql_usize(line, 1),
+            crate::models::sql_usize(end_line, 1),
+        );
+        let (is_test, details) = (row.get::<_, bool>(4)?, row.get::<_, Option<String>>(7)?);
+        let (_, spans, nodes) = files
+            .entry(row.get(0)?)
+            .or_insert_with(|| (role, Vec::new(), Vec::new()));
+        let flags = details.map(|d| NodeDetailFlags::from_json(&d));
+        spans.extend(
+            flags.and_then(|f| crate::db::test_scope::test_span(is_test, &f, line, end_line)),
+        );
+        if is_prod_extent_node(is_test, row.get(5)?, &row.get::<_, String>(6)?) {
+            nodes.push((line, end_line));
+        }
+    }
+    Ok(files
+        .into_iter()
+        .filter(|(_, (role, ..))| {
+            let role = FileRole::parse(role).unwrap_or_default();
+            !(role.is_test() || role.is_doc() || role.is_archive())
+        })
+        .filter_map(|(path, (_, spans, nodes))| {
+            let prod = nodes
+                .into_iter()
+                .filter(|(line, _)| !acdd_core::file_roles::is_test_line(&spans, false, *line));
+            Some((path, prod.map(|(_, end)| end).max()?))
+        })
+        .collect())
+}
+
+/// Indexed cognitive complexity score of a callable's details.
+pub(super) fn cognitive_score(details: &Value) -> Option<usize> {
+    details
+        .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
+        .and_then(Value::as_u64)
+        .map(crate::models::json_usize)
+}
+
 pub(super) fn collect_file_prod_lines_violations(
     conn: &Connection,
     index: &LintIndexData,
@@ -379,30 +455,8 @@ pub(super) fn collect_file_prod_lines_violations(
         return Ok(());
     }
     let prefix_target = index.scope.exact_prefix().unwrap_or("");
-    let (lower, upper) = path_bounds(prefix_target);
-    let mut stmt = conn.prepare(
-        "SELECT p.path, n.line, n.end_line
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.is_test = 0 AND n.generated = 0
-           AND n.kind NOT IN ('module', 'file')
-           AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))
-         ORDER BY p.path, n.end_line DESC",
-    )?;
-    let mut rows = stmt.query(rusqlite::params![prefix_target, lower, upper])?;
-    let mut max_end_by_path: BTreeMap<String, usize> = BTreeMap::new();
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let line = crate::models::sql_usize(row.get::<_, i64>(1)?, 1);
-        let end_line = crate::models::sql_usize(row.get::<_, i64>(2)?, 1);
-        if !is_production_node_in_scope(index, &path, line) {
-            continue;
-        }
-        max_end_by_path
-            .entry(path)
-            .and_modify(|cur| *cur = (*cur).max(end_line))
-            .or_insert(end_line);
-    }
+    let mut max_end_by_path = prod_max_end_by_path(conn, &[prefix_target])?;
+    max_end_by_path.retain(|path, _| index.scope.in_scope(path));
 
     // Lazy Git-baseline ratchet: only inspect Git blobs for files exceeding `max_file_prod_lines_error`.
     let mut baseline_max_end: BTreeMap<String, Option<usize>> = BTreeMap::new();
@@ -415,15 +469,7 @@ pub(super) fn collect_file_prod_lines_violations(
             let base_end = src.and_then(|source| {
                 let lang = crate::languages::for_path(Path::new(path))?;
                 let typed = crate::ast::extract_typed(path, lang.id(), source).ok()?;
-                typed
-                    .facts
-                    .nodes
-                    .iter()
-                    .filter(|n| {
-                        !n.is_test && !n.generated && !matches!(n.kind.as_str(), "module" | "file")
-                    })
-                    .map(|n| n.end_line)
-                    .max()
+                typed_prod_max_end(&typed.facts)
             });
             baseline_max_end.insert(path.to_owned(), base_end);
         });
@@ -602,12 +648,7 @@ fn for_each_baseline_callable(
             return;
         };
         for node in &typed.facts.nodes {
-            let score = node
-                .details
-                .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
-                .and_then(Value::as_u64)
-                .map(crate::models::json_usize);
-            on_callable(path, node, score);
+            on_callable(path, node, cognitive_score(&node.details));
         }
     })
 }
@@ -643,11 +684,7 @@ fn over_limit_callables(
         index,
         NodeDetailKey::COGNITIVE_COMPLEXITY,
         |qualname, path, line, details| {
-            let score = details
-                .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
-                .and_then(Value::as_u64)
-                .map(crate::models::json_usize)
-                .unwrap_or(0);
+            let score = cognitive_score(details).unwrap_or(0);
             if score > limit {
                 over_limit.push((qualname.to_owned(), path.to_owned(), line, score));
             }
@@ -717,15 +754,18 @@ fn ratchet_baseline_scores(
 }
 
 /// Language and file-relative qualified name of a moved callable.
-type MovedKey = (&'static str, String);
+pub(super) type MovedKey = (&'static str, String);
 /// Callable `(path, qualname)`.
-type Identity = (String, String);
-/// Production callable of a changed baseline file (scored or not): a moved origin once it is absent from the current index.
-struct MovedOrigin {
-    identity: Identity,
-    name: String,
-    key: MovedKey,
-    score: Option<usize>,
+pub(super) type Identity = (String, String);
+/// Production callable of a changed baseline file (scored or not, `public` per the baseline visibility flags): a moved
+/// origin once it is absent from the current index.
+#[derive(Clone)]
+pub(super) struct MovedOrigin {
+    pub(super) identity: Identity,
+    pub(super) name: String,
+    pub(super) key: MovedKey,
+    pub(super) score: Option<usize>,
+    pub(super) public: bool,
 }
 
 /// Baseline scores credited to moved callables, keyed by their current `(path, qualname)`.
@@ -736,7 +776,9 @@ fn moved_credits(
     index: &LintIndexData,
     baseline_source: &BaselineSource<'_>,
 ) -> Result<CognitiveScores> {
-    let (renamed_from, mut origins) = changed_baseline_callables(index, baseline_source);
+    let changed = baseline_source.changed_origins();
+    let (renamed_from, mut origins) =
+        changed_baseline_callables(baseline_source, changed, |path| index.file_role(path));
     let names: BTreeSet<&str> = origins.iter().map(|o| o.name.as_str()).collect();
     let mut current = BTreeSet::new();
     let mut destinations = indexed_namesakes(conn, index, &names, &mut current)?;
@@ -750,6 +792,17 @@ fn moved_credits(
         }
     });
     destinations.retain(|(identity, _)| !at_baseline.contains(identity));
+    Ok(credit_moves(origins, destinations, &renamed_from))
+}
+
+/// Credits destinations (callables at no baseline `(path, qualname)`) with the scores of their moved origins: a Git
+/// rename edge (`renamed_from`: current path -> baseline path) credits and consumes its origin; otherwise a key
+/// credits only when exactly one origin and exactly one destination remain, so any ambiguity reports as new.
+pub(super) fn credit_moves(
+    mut origins: Vec<MovedOrigin>,
+    mut destinations: Vec<(Identity, MovedKey)>,
+    renamed_from: &BTreeMap<String, String>,
+) -> CognitiveScores {
     let mut credits = CognitiveScores::new();
     destinations.retain(|(identity, key)| {
         let renamed = renamed_from.get(&identity.0);
@@ -772,18 +825,20 @@ fn moved_credits(
             credits.extend(origin.score.map(|score| (identity.clone(), score)));
         }
     }
-    Ok(credits)
+    credits
 }
 
-/// Production callables of changed production baseline files, and the Git rename map (current path -> baseline path).
-fn changed_baseline_callables(
-    index: &LintIndexData,
+/// Production callables (by `role_of`) of the `changed` baseline files (`(path, renamed_to)`), and the Git rename map
+/// (current path -> baseline path).
+pub(super) fn changed_baseline_callables(
     baseline_source: &BaselineSource<'_>,
+    changed: impl IntoIterator<Item = (String, Option<String>)>,
+    role_of: impl Fn(&str) -> FileRole,
 ) -> (BTreeMap<String, String>, Vec<MovedOrigin>) {
     let mut renamed_from = BTreeMap::new();
     let mut paths = Vec::new();
-    for (path, renamed_to) in baseline_source.changed_origins() {
-        let production = matches!(index.file_role(&path), FileRole::Production);
+    for (path, renamed_to) in changed {
+        let production = matches!(role_of(&path), FileRole::Production);
         if production && crate::languages::for_path(Path::new(&path)).is_some() {
             if let Some(to) = renamed_to {
                 renamed_from.insert(to, path.clone());
@@ -800,6 +855,7 @@ fn changed_baseline_callables(
                 name: node.name.clone(),
                 key: moved_key(path, &node.qualname),
                 score,
+                public: NodeDetailFlags::from_value(&node.details).is_public,
             });
         }
     });
@@ -834,12 +890,12 @@ fn indexed_namesakes(
 }
 
 /// Moves only follow functions and methods; other declarations never count as origins or destinations.
-fn is_callable(kind: NodeKind) -> bool {
+pub(super) fn is_callable(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Function | NodeKind::Method)
 }
 
 /// Language and file-relative qualified name: identical before and after a file rename, split, or move.
-fn moved_key(path: &str, qualname: &str) -> MovedKey {
+pub(super) fn moved_key(path: &str, qualname: &str) -> MovedKey {
     let lang = crate::languages::for_path(Path::new(path)).map_or("", |l| l.id());
     let local = qualname
         .strip_prefix(crate::languages::module_name(path).as_str())

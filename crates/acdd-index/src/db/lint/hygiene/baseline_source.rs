@@ -46,7 +46,7 @@ impl BaselineSource<'_> {
         }
     }
 
-    /// Calls `on_source` with each path's baseline source (`None`: absent at the baseline revision).
+    /// Calls `on_source` with each readable path's baseline source (`None`: absent at the baseline revision).
     /// Returns `false` when the baseline revision is known to be unavailable (no baseline, no Git repository, unborn `HEAD`, or an unreadable revision).
     pub(in crate::db::lint) fn read(
         &self,
@@ -82,9 +82,11 @@ fn load_git_blobs(
         return false;
     }
     let bref = git_ref.unwrap_or("HEAD");
-    let unborn_head = bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
-    if unborn_head {
-        for &path in paths {
+    // `cat-file` reports every path of an unresolvable revision missing, so resolve it first.
+    if acdd_core::git::resolve_git_commit(root, bref).is_err() {
+        let unborn_head =
+            bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
+        for &path in paths.iter().filter(|_| unborn_head) {
             on_source(path, None);
         }
         return false;
@@ -93,8 +95,11 @@ fn load_git_blobs(
     let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) else {
         return false;
     };
+    // A path Git cannot read (for example, non-UTF-8 content) is unknown, never absent.
     for (&path, blob_res) in paths.iter().zip(blobs) {
-        on_source(path, blob_res.ok().flatten().as_deref());
+        if let Ok(source) = blob_res {
+            on_source(path, source.as_deref());
+        }
     }
     true
 }

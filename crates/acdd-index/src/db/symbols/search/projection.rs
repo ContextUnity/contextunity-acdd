@@ -66,6 +66,8 @@ pub struct SearchSignatureHit {
     pub line: u64,
     pub end_line: u64,
     pub signature: String,
+    /// Distinct indexed `calls` callers.
+    pub callers: u64,
 }
 
 pub(super) fn parse_details_json(raw: &str) -> Value {

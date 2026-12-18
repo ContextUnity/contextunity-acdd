@@ -12,7 +12,7 @@ pub use markdown::render_claim_prompt_markdown;
 mod tests;
 pub(crate) use tiers::is_context_reset_required;
 pub(crate) use types::{baseline_ref_for_node, SnapshotContextInput};
-pub use types::{ClaimContextRequest, ClaimResp};
+pub use types::{BudgetStatus, ClaimContextRequest, ClaimResp, REFERENCE_PATTERNS_PARAM};
 
 use self::slices::{
     collect_dependency_receipts, extract_slice_and_proof_pointers, read_spec_readonly,
@@ -182,6 +182,7 @@ impl GateContextAssembler {
             }),
             full_detail: matches!(detail, acdd_core::response::Detail::Full),
             proof_pointers,
+            budget: None,
         })
     }
 

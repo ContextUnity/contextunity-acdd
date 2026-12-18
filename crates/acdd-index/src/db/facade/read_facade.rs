@@ -141,7 +141,7 @@ impl PreloadedReadData {
                    JOIN target_paths tp ON tp.path = p.path \
                  ) \
                  SELECT s.path, \
-                   count(DISTINCT e.rowid), \
+                   count(DISTINCT e.src_hash || ' ' || e.kind || ' ' || e.dst_hash), \
                    count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash=s.hash THEN e.src_hash END), \
                    coalesce(sum(CASE WHEN e.kind IN ('implements','inherits') AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0), \
                    coalesce(sum(CASE WHEN e.kind='governs' AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0) \

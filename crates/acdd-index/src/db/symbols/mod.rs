@@ -16,7 +16,7 @@ pub use search::{
     search_federated, search_results_with_navigation, search_signature_hits, search_with_options,
     SearchSignatureHit,
 };
-pub use signatures::{changed_public_signatures, normalize_sig, public_callable_nodes};
+pub use signatures::{changed_public_signatures, normalize_sig};
 pub(crate) use test_discovery::{
     batch_verified_covering_tests_for_paths, verified_calls_covered_cte,
 };

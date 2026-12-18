@@ -89,6 +89,7 @@ pub(super) fn preflight_mandatory(
         inspect_cmd,
         context_reset_required: req.context_reset_required,
         review_cycles: req.review_cycles,
+        budget: req.budget,
         session_action: reuse_decision.as_ref().map(|d| d.action),
         session_reason: reuse_decision.map(|d| d.reason),
         contract,

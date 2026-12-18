@@ -151,13 +151,17 @@ impl CodeDomainProvider {
     }
 }
 
+/// Remediation for writes inside another open task's reserved scope (extend-scope never admits them).
+const FOREIGN_SCOPE_HINT: &str = "revert these writes or escalate the task boundary on acdd_blackboard (topic: blockers); extend-scope cannot admit another open task's scope";
+
 fn pack_review_signals_bounded(
     (mut deltas, mut deltas_om): (Vec<Value>, usize),
     (mut tests, mut tests_om): (Vec<Value>, usize),
     (mut foreign, mut foreign_om): (Vec<Value>, usize),
     max_bytes: usize,
 ) -> Value {
-    loop {
+    let foreign_writes = !foreign.is_empty() || foreign_om > 0;
+    let mut val = loop {
         let mut map = Map::new();
         for (k, v, o) in [
             ("round_deltas", &deltas, deltas_om),
@@ -173,7 +177,7 @@ fn pack_review_signals_bounded(
         }
         let val = Value::Object(map);
         if estimate_json_bytes(&val) <= max_bytes {
-            return val;
+            break val;
         }
         if tests.pop().is_some() {
             tests_om += 1;
@@ -185,5 +189,14 @@ fn pack_review_signals_bounded(
         } else {
             return json!({ "kind": "review_signals", "items": [], "total": 1, "truncated": true });
         }
+    };
+    // The advisory hint rides along only when it still fits, so it never evicts a signal.
+    if foreign_writes {
+        val["foreign_scope_writes_hint"] = json!(FOREIGN_SCOPE_HINT);
+        if estimate_json_bytes(&val) > max_bytes {
+            val.as_object_mut()
+                .map(|m| m.remove("foreign_scope_writes_hint"));
+        }
     }
+    val
 }

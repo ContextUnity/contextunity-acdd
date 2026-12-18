@@ -57,6 +57,17 @@ closed_lint_enum! {
 impl LintCategory {
     /// Default verification categories enabled when callers omit an explicit category filter.
     pub const DEFAULT_VERIFY: [Self; 3] = [Self::Arch, Self::Syntax, Self::Docs];
+
+    /// Categories a lint request evaluates under the docs-subsystem gate: `requested` (`None` = engine default) when
+    /// docs are enabled or not requested, else the effective set without `Docs` and `true` (docs skipped).
+    pub fn gate_docs(requested: Option<&[Self]>, docs_enabled: bool) -> (Option<Vec<Self>>, bool) {
+        let effective = requested.unwrap_or(&Self::DEFAULT_VERIFY);
+        if docs_enabled || !effective.contains(&Self::Docs) {
+            return (requested.map(<[_]>::to_vec), false);
+        }
+        let kept = effective.iter().copied().filter(|c| *c != Self::Docs);
+        (Some(kept.collect()), true)
+    }
 }
 
 closed_lint_enum! {

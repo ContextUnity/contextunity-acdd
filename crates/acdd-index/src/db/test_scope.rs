@@ -1,10 +1,10 @@
 //! Test-code scope facts shared by duplicate detection, signature diffs, and lint: inline test spans and file roles.
 
 use crate::db::reader::selectors::path_bounds;
-use crate::models::{details::NodeDetailFlags, tags::NodeKind};
+use crate::models::{details::NodeDetailFlags, tags::NodeKind, Facts, Node};
 use crate::typed_facts::TypedFacts;
 use acdd_core::contracts::facts::FileRole;
-use acdd_core::file_roles::{classify_path, TestLineSpans};
+use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -144,4 +144,17 @@ pub(crate) fn compute_test_scope(typed: &TypedFacts) -> (bool, Vec<(usize, usize
         non_module_total > 0 && non_module_total == non_module_test,
         test_spans,
     )
+}
+/// Canonical public non-test callables of a file: the surface the public-signature diff compares.
+pub fn public_callable_nodes<'a, 'b>(
+    facts: &'a Facts,
+    file_is_test: bool,
+    test_spans: &'b [(usize, usize)],
+) -> impl Iterator<Item = &'a Node> + use<'a, 'b> {
+    facts.nodes.iter().filter(move |node| {
+        matches!(node.kind, NodeKind::Function | NodeKind::Method)
+            && !node.is_test
+            && !is_test_line(test_spans, file_is_test, node.line)
+            && NodeDetailFlags::from_value(&node.details).is_public
+    })
 }

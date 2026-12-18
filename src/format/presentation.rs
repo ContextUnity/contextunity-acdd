@@ -275,6 +275,58 @@ fn render_acdd_read(value: &Value) -> String {
     } else {
         String::from("# acdd_read\n")
     };
+    let meta = read_meta(value, obj);
+    if !meta.is_empty() {
+        out.push_str(&format!("{}\n", meta.join(" | ")));
+    }
+    const CONSUMED: &[&str] = &[
+        "mode",
+        "path",
+        "header",
+        "in_write_scope",
+        "content_digest",
+        "graph_pulse",
+        "truncated",
+        "next_start_line",
+        "next_path_index",
+        "source_preview",
+        "node",
+        "generation",
+        "content",
+        "source",
+        "footer",
+    ];
+    for (k, child) in ordered_fields(obj) {
+        if CONSUMED.contains(&k) {
+            continue;
+        }
+        // `pre_edit_shield` already lists the source-scoped rules; keep the remaining governance facts.
+        let filtered;
+        let child = match child {
+            Value::Object(gov) if k == "governance" => {
+                let mut gov = gov.clone();
+                gov.remove("arch_rules");
+                filtered = Value::Object(gov);
+                &filtered
+            }
+            _ => child,
+        };
+        render_field(&mut out, k, child, 0);
+    }
+    let lang = infer_read_language(obj);
+    for k in ["content", "source"] {
+        if let Some(code) = obj.get(k).and_then(Value::as_str) {
+            append_fenced_block(&mut out, lang, code, 0);
+        }
+    }
+    if let Some(footer) = text_field(value, "footer") {
+        out.push_str(&format!("{footer}\n"));
+    }
+    out
+}
+
+/// One-line read metadata: write scope, digest, graph pulse counts, paging cursors, and source preview facts.
+fn read_meta(value: &Value, obj: &serde_json::Map<String, Value>) -> Vec<String> {
     let mut meta = Vec::new();
     if let Some(scope) = text_field(value, "in_write_scope") {
         meta.push(format!("scope=`{scope}`"));
@@ -309,41 +361,7 @@ fn render_acdd_read(value: &Value) -> String {
     if let Some(p) = obj.get("source_preview").and_then(Value::as_object) {
         push_source_preview_meta(value, p, &mut meta);
     }
-    if !meta.is_empty() {
-        out.push_str(&format!("{}\n", meta.join(" | ")));
-    }
-    const CONSUMED: &[&str] = &[
-        "mode",
-        "path",
-        "header",
-        "in_write_scope",
-        "content_digest",
-        "graph_pulse",
-        "truncated",
-        "next_start_line",
-        "next_path_index",
-        "source_preview",
-        "node",
-        "generation",
-        "content",
-        "source",
-        "footer",
-    ];
-    for (k, child) in ordered_fields(obj) {
-        if !CONSUMED.contains(&k) {
-            render_field(&mut out, k, child, 0);
-        }
-    }
-    let lang = infer_read_language(obj);
-    for k in ["content", "source"] {
-        if let Some(code) = obj.get(k).and_then(Value::as_str) {
-            append_fenced_block(&mut out, lang, code, 0);
-        }
-    }
-    if let Some(footer) = text_field(value, "footer") {
-        out.push_str(&format!("{footer}\n"));
-    }
-    out
+    meta
 }
 
 fn push_source_preview_meta(

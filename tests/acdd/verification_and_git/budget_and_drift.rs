@@ -6,11 +6,12 @@ use acdd_core::config::Adapter;
 use acdd_core::errors::ErrorCode;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::BudgetFactsReq;
+use acdd_state::context::BudgetStatus;
 use acdd_state::git_ops::snapshot::current_scope_tree;
 use acdd_state::types::{
     BlackboardTopic, FindingSeverity, NodeStatus, RejectionKind, SubmitAction,
 };
-use acdd_state::usecases::dto::{BlackboardPostReq, RunReq, StartReq, SubmitReq};
+use acdd_state::usecases::dto::{BlackboardPostReq, RunReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
 use contextunity_acdd::state_bridge::services::build_domain_providers;
 use serde_json::{json, Value};
@@ -82,6 +83,7 @@ struct Drift {
     engine: StateEngine,
     rid: String,
     build_rev: u32,
+    build_budget: Option<BudgetStatus>,
     review_slice: Option<Value>,
 }
 
@@ -90,6 +92,7 @@ fn drift_fixture() -> Drift {
     init_git_repo_on_branch(ws.root(), "dev");
     ws.write(".gitignore", ".acdd/\n");
     ws.write("tests/t1_seam.rs", "#[test] fn seam_ok() {}\n");
+    ws.write("src/lib.rs", "pub fn base() -> i32 { 1 }\n");
     ws.write(
         "docs/milestones/AC-DRIFT.md",
         "---\nid: AC-DRIFT\ntitle: Drift Seam\nstatus: planned\n---\n# Drift\n\n### task: t1\n```yaml\ntask_ref: t1\ntarget: Exercise max_net_loc and architectural_drift seams\nscope: [src/lib.rs, tests/t1_seam.rs]\n```\n",
@@ -180,6 +183,7 @@ fn drift_fixture() -> Drift {
         engine,
         rid,
         build_rev: c_b1.claim_revision,
+        build_budget: c_b1.budget,
         review_slice: c_syn_rev.pre_task_slice.clone(),
     }
 }
@@ -207,6 +211,25 @@ impl Drift {
             .unwrap();
     }
 
+    /// Live budget on the `VerifyResp` of the current build claim.
+    fn verify_budget(&self) -> Option<BudgetStatus> {
+        let StateCommandOutput::Verify(resp) = self
+            .engine
+            .execute(StateCommand::Verify(VerifyReq {
+                run: Some(self.rid.clone()),
+                node: "t1.build".to_owned(),
+                worker_id: Some("w-build".parse().unwrap()),
+                test_target: None,
+                claim_revision: Some(self.build_rev),
+                worktree: None,
+            }))
+            .unwrap()
+        else {
+            panic!("expected VerifyResp");
+        };
+        resp.budget
+    }
+
     fn approve_budget_as_architect(&self) {
         self.post_decision(
             "architect",
@@ -217,7 +240,7 @@ impl Drift {
 
 #[test]
 fn blueprint_max_net_loc_overrun_fails_closed_unless_architect_escalates() {
-    let d = drift_fixture();
+    let mut d = drift_fixture();
     assert!(
         d.review_slice
             .as_ref()
@@ -232,6 +255,17 @@ fn blueprint_max_net_loc_overrun_fails_closed_unless_architect_escalates() {
         budget_err.message.contains("max_net_loc"),
         "unexpected budget error: {budget_err}"
     );
+    // Claim, verify, and submit share one budget derivation; the latest numeric approval governs `remaining`.
+    let budget = |max_net_loc, approved, net_loc, remaining| {
+        Some(BudgetStatus {
+            max_net_loc,
+            approved,
+            net_loc,
+            remaining,
+        })
+    };
+    // Verify reports the live overrun: +4 production lines against max_net_loc 2.
+    assert_eq!(d.verify_budget(), budget(Some(2), None, 4, Some(-2)));
 
     d.post_decision("w-build", "Budget exception denied.");
     assert_eq!(
@@ -252,6 +286,28 @@ fn blueprint_max_net_loc_overrun_fails_closed_unless_architect_escalates() {
     );
 
     d.approve_budget_as_architect();
+    assert_eq!(d.build_budget, budget(Some(2), None, 0, Some(2)));
+    let reclaimed = claim(&d.engine, &d.rid, "t1.build", "w-build");
+    assert_eq!(reclaimed.budget, budget(Some(2), Some(4), 0, Some(4)));
+    let md = acdd_state::context::render_claim_prompt_markdown(&reclaimed, None);
+    assert!(
+        md.contains("- Budget: net_loc `0` | max_net_loc `2` | approved `4` | remaining `4`"),
+        "{md}"
+    );
+    d.build_rev = reclaimed.claim_revision;
+    assert_eq!(d.verify_budget(), budget(Some(2), Some(4), 4, Some(0)));
+    // An `i64::MAX` approval never overflows `remaining`, for growing and shrinking production deltas alike.
+    d.post_decision(
+        "architect",
+        &format!("{{\"approved_max_net_loc\": {}}}", i64::MAX),
+    );
+    let max = Some(i64::MAX);
+    assert_eq!(
+        d.verify_budget(),
+        budget(Some(2), max, 4, Some(i64::MAX - 4))
+    );
+    d._ws.write("src/lib.rs", "");
+    assert_eq!(d.verify_budget(), budget(Some(2), max, -1, max));
     submit(&d.engine, d.build_pass()).unwrap();
 }
 

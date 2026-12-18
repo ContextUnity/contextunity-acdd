@@ -14,6 +14,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+/// `pre_task_slice` key and lens `params` property carrying reference-pattern selectors to lenses that declare it.
+pub const REFERENCE_PATTERNS_PARAM: &str = "reference_patterns";
+
+/// Live production net-LOC budget of a budget-enforced task gate; `remaining` is measured against the latest
+/// numeric approval when one exists, else against the blueprint `max_net_loc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct BudgetStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Blueprint `max_net_loc` of the task, when the blueprint declares one.
+    pub max_net_loc: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Latest numeric `approved_max_net_loc` decision covering the gate.
+    pub approved: Option<i64>,
+    /// Scoped production net LOC of the candidate tree against the claim baseline.
+    pub net_loc: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `approved` (else `max_net_loc`) minus `net_loc`, saturating at the `i64` bounds; negative when over budget.
+    pub remaining: Option<i64>,
+}
+
 /// Input parameters for assembling a budgeted `ClaimResp`.
 #[derive(Debug, Clone)]
 pub struct ClaimContextRequest {
@@ -69,6 +89,8 @@ pub struct ClaimContextRequest {
     pub full_detail: bool,
     /// Compact inspection commands for pre-task/predecessor proof artifacts when omitted from `pre_task_slice`.
     pub proof_pointers: Vec<String>,
+    /// Precomputed live budget of a budget-enforced task gate.
+    pub budget: Option<BudgetStatus>,
 }
 
 impl ClaimContextRequest {
@@ -133,6 +155,9 @@ pub struct ClaimResp {
     /// Cumulative rejected build/review cycles of the owning task against `limits.max_review_cycles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_cycles: Option<ReviewCycles>,
+    /// Live production net-LOC budget of a budget-enforced task gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetStatus>,
     /// Agent session reuse decision (`fresh` or `reuse`) evaluated from `AgentReusePolicy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_action: Option<crate::runner::waves::SessionAction>,
@@ -195,8 +220,21 @@ impl ClaimResp {
         self.blackboard.push(entry);
     }
 
-    pub(super) fn insert_context_lens(&mut self, key: String, lens: Value) {
+    /// Inserts a packed lens with each `section`-tagged item moved into that lens-level array; returns its bytes.
+    pub(super) fn insert_context_lens(&mut self, key: String, mut lens: Value) -> usize {
+        let items = (lens.get_mut("items").and_then(Value::as_array_mut)).map(std::mem::take);
+        let mut sections = std::collections::BTreeMap::<String, Vec<Value>>::new();
+        for mut item in items.unwrap_or_default() {
+            let section = item.as_object_mut().and_then(|o| o.remove("section"));
+            let name = section.as_ref().and_then(Value::as_str).unwrap_or("items");
+            sections.entry(name.to_owned()).or_default().push(item);
+        }
+        for (name, entries) in sections {
+            lens[name] = Value::Array(entries);
+        }
+        let bytes = acdd_core::format::json::estimate_json_bytes(&lens);
         self.context_lenses.insert(key, lens);
+        bytes
     }
 }
 

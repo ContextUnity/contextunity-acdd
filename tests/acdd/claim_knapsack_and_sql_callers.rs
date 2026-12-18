@@ -227,6 +227,7 @@ fn sample_claim_request(
         hard_max_bytes: None,
         full_detail: response_max_bytes > 24_576,
         proof_pointers: Vec::new(),
+        budget: None,
     }
 }
 
@@ -690,96 +691,8 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     const COMPACT_CLAIM_MAX_BYTES: usize = 24_576;
     const FULL_CLAIM_MAX_BYTES: usize = 49_152;
 
-    let ws = crate::common::Workspace::new();
+    let (ws, provider) = compact_claim_fixture();
     let root = ws.root();
-    let run_git = init_identity_git_repo(root);
-
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::create_dir_all(root.join("tests")).unwrap();
-    std::fs::create_dir_all(root.join("docs/milestones")).unwrap();
-    std::fs::write(
-        root.join("Cargo.toml"),
-        "[package]\nname = \"compact_demo\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("AGENTS.md"),
-        "# Workspace Rules\n## Authority\n## Routes\n## Workflows\n",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("src/AGENTS.md"),
-        "# Source Rules\n## Modules\n## Tests\n",
-    )
-    .unwrap();
-
-    // Rust derive struct + 7 public functions called from 7 external callers.
-    let mut api_src = String::from(
-        "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct DerivedModel {\n    pub id: u64,\n}\n\npub fn hot_api() -> u64 { 1 }\n",
-    );
-    for i in 0..6 {
-        api_src.push_str(&format!("pub fn ext_api_{i}() -> u64 {{ {i} }}\n"));
-    }
-    std::fs::write(root.join("src/api.rs"), &api_src).unwrap();
-    let mut lib_src = String::from("pub mod api;\n");
-    for i in 0..7 {
-        lib_src.push_str(&format!("pub mod caller_{i};\n"));
-    }
-    std::fs::write(root.join("src/lib.rs"), &lib_src).unwrap();
-
-    for i in 0..7 {
-        let mut caller_src = String::from("use crate::api::hot_api;\n");
-        if i < 6 {
-            caller_src.push_str(&format!("use crate::api::ext_api_{i};\n"));
-        }
-        caller_src.push_str(&format!("pub fn caller_{i}() -> u64 {{ hot_api()"));
-        if i < 6 {
-            caller_src.push_str(&format!(" + ext_api_{i}()"));
-        }
-        caller_src.push_str(" }\n");
-        std::fs::write(root.join(format!("src/caller_{i}.rs")), caller_src).unwrap();
-    }
-
-    // 10 test files, with multiple tests in test_00.rs to verify path deduplication + top-8 cap.
-    std::fs::write(
-        root.join("tests/test_00.rs"),
-        "use compact_demo::api::hot_api;\n#[test]\nfn t_a() { assert_eq!(hot_api(), 1); }\n#[test]\nfn t_b() { assert_eq!(hot_api(), 1); }\n#[test]\nfn t_c() { assert_eq!(hot_api(), 1); }\n",
-    )
-    .unwrap();
-    for i in 1..10 {
-        std::fs::write(
-            root.join(format!("tests/test_{i:02}.rs")),
-            format!(
-                "use compact_demo::api::hot_api;\n#[test]\nfn t_{i}() {{ assert_eq!(hot_api(), 1); }}\n"
-            ),
-        )
-        .unwrap();
-    }
-
-    std::fs::write(
-        root.join("docs/milestones/AC-900.md"),
-        "---\nid: AC-900\ntitle: Compact Claim\ndoc_type: contract\nstatus: planned\n---\n\n### task: t1\n\n```yaml\ntask_ref: t1\ntarget: \"Verify compact claim\"\nscope:\n  - src/api.rs\nstatus: planned\n```\n",
-    )
-    .unwrap();
-    run_git(&["add", "."]);
-    run_git(&["commit", "-m", "init"]);
-
-    acdd_index::pipeline::build_with_cache_dir(
-        root,
-        &root.join(".acdd/code-map.sqlite"),
-        None,
-        &root.join(".acdd/extraction-cache"),
-    )
-    .unwrap();
-    let adapter = Adapter::default();
-    let provider = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
 
     // 1. Direct context lenses: no derive noise, no headings TOC, deduped top-8 tests, top-5 external callers + overflow.
     let mut direct_req = sample_claim_request(
@@ -862,48 +775,6 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         assert!(
             !symbol_qns.iter().any(|q| q.ends_with(noise)),
             "generated derive noise '{noise}' leaked into code.symbols: {symbol_qns:?}"
-        );
-    }
-
-    // Cold-worktree ClaimResp repo_rrf orientation: empty worktree (no local code-map.sqlite)
-    // falls back to root index and returns external symbols with non-empty indexed signatures
-    // on both synthesize (empty scope) and build (with blueprint cited_symbols).
-    let cold_wt = root.join(".worktrees/cold-orientation-wt");
-    std::fs::create_dir_all(&cold_wt).unwrap();
-    for (gate_scope, label) in [
-        (Vec::new(), "synthesize"),
-        (vec!["src/nonexistent.rs".to_owned()], "build"),
-    ] {
-        let mut cold_req = sample_claim_request(
-            cold_wt.clone(),
-            vec!["code.symbols".to_owned()],
-            gate_scope,
-            "Investigate unrelated target description",
-            COMPACT_CLAIM_MAX_BYTES,
-        );
-        cold_req.pre_task_slice = Some(json!({
-            "cited_symbols": ["hot_api"],
-            "canonical_owners": ["src/api.rs"],
-        }));
-        let cold_assembled = GateContextAssembler::assemble(&cold_req, &provider, None).unwrap();
-        let cold_items = cold_assembled.context_lenses["code.symbols"]["items"]
-            .as_array()
-            .expect("cold-worktree code.symbols items");
-        let rrf_hit = cold_items
-            .iter()
-            .find(|v| {
-                v["qualname"]
-                    .as_str()
-                    .is_some_and(|q| q.ends_with("hot_api"))
-                    && v["discovery"].as_str() == Some("repo_rrf")
-            })
-            .unwrap_or_else(|| {
-                panic!("{label}: expected repo_rrf hit for hot_api: {cold_items:?}")
-            });
-        let sig = rrf_hit["signature"].as_str().unwrap_or("");
-        assert!(
-            !sig.is_empty() && sig.contains("hot_api"),
-            "{label}: expected non-empty indexed signature on cold-worktree repo_rrf hit: {rrf_hit:?}"
         );
     }
 
@@ -1071,6 +942,38 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     assert!(degraded
         .omitted_sections
         .contains(&"unresolved_findings".to_owned()));
+    // An overflowing pre_task_slice degrades to its implementation-critical core instead of vanishing.
+    let mut sliced_req = direct_req.clone();
+    sliced_req.response_max_bytes = COMPACT_CLAIM_MAX_BYTES;
+    sliced_req.full_detail = false;
+    sliced_req.pre_task_slice = Some(json!({
+        "max_net_loc": 120,
+        "consumers": ["src/api.rs::hot_api"],
+        "edge_cases": ["empty scope"],
+        "predecessor_proofs": {"synthesize": "p".repeat(COMPACT_CLAIM_MAX_BYTES)},
+    }));
+    let sliced = GateContextAssembler::assemble(&sliced_req, &provider, None).unwrap();
+    assert_eq!(
+        sliced.pre_task_slice,
+        Some(
+            json!({"max_net_loc": 120, "consumers": ["src/api.rs::hot_api"], "edge_cases": ["empty scope"]})
+        )
+    );
+    assert!(sliced
+        .omitted_sections
+        .iter()
+        .any(|s| s.starts_with("pre_task_slice (projected core)")));
+    // A core that still overflows falls back to the proof pointers alone.
+    sliced_req.pre_task_slice = Some(json!({"edge_cases": ["e".repeat(COMPACT_CLAIM_MAX_BYTES)]}));
+    sliced_req.proof_pointers =
+        vec!["acdd show blueprint_synthesis.synthesize --artifact proof".to_owned()];
+    let fallback = GateContextAssembler::assemble(&sliced_req, &provider, None).unwrap();
+    assert_eq!(fallback.pre_task_slice, None);
+    assert!(fallback
+        .omitted_sections
+        .iter()
+        .any(|s| s.starts_with("pre_task_slice") && !s.contains("projected core")));
+    assert_eq!(fallback.omitted_proof_pointers, sliced_req.proof_pointers);
     let degraded_md = render_claim_prompt_markdown(&degraded, None);
     assert!(
         degraded_md.contains("acdd show t1.build")
@@ -1181,4 +1084,280 @@ fn init_identity_git_repo(root: &std::path::Path) -> impl Fn(&[&str]) + '_ {
     run_git(&["config", "user.email", "test@example.com"]);
     run_git(&["config", "user.name", "Test"]);
     run_git
+}
+
+/// Indexed Rust workspace (one hot API with 7 callers, 10 test files, unscoped and `from:`-scoped single owners)
+/// and its composite domain providers, shared by the compact-claim and code.symbols orientation tests.
+fn compact_claim_fixture() -> (
+    crate::common::Workspace,
+    Arc<acdd_core::ports::CompositeDomainProvider>,
+) {
+    let ws = crate::common::Workspace::new();
+    let root = ws.root();
+    let run_git = init_identity_git_repo(root);
+
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::create_dir_all(root.join("docs/milestones")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"compact_demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("AGENTS.md"),
+        "# Workspace Rules\n## Authority\n## Routes\n## Workflows\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/AGENTS.md"),
+        "# Source Rules\n## Modules\n## Tests\n",
+    )
+    .unwrap();
+
+    // Rust derive struct + 7 public functions called from 7 external callers.
+    let mut api_src = String::from(
+        "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct DerivedModel {\n    pub id: u64,\n}\n\npub fn hot_api() -> u64 { 1 }\n",
+    );
+    for i in 0..6 {
+        api_src.push_str(&format!("pub fn ext_api_{i}() -> u64 {{ {i} }}\n"));
+    }
+    std::fs::write(root.join("src/api.rs"), &api_src).unwrap();
+    let mut lib_src = String::from("pub mod api;\n");
+    for i in 0..7 {
+        lib_src.push_str(&format!("pub mod caller_{i};\n"));
+    }
+    std::fs::write(root.join("src/lib.rs"), &lib_src).unwrap();
+
+    for i in 0..7 {
+        let mut caller_src = String::from("use crate::api::hot_api;\n");
+        if i < 6 {
+            caller_src.push_str(&format!("use crate::api::ext_api_{i};\n"));
+        }
+        caller_src.push_str(&format!("pub fn caller_{i}() -> u64 {{ hot_api()"));
+        if i < 6 {
+            caller_src.push_str(&format!(" + ext_api_{i}()"));
+        }
+        caller_src.push_str(" }\n");
+        // `shared` is declared twice, so its bare selector is ambiguous.
+        if i < 2 {
+            caller_src.push_str("pub fn shared() -> u64 { 0 }\n");
+        }
+        std::fs::write(root.join(format!("src/caller_{i}.rs")), caller_src).unwrap();
+    }
+
+    // 10 test files, with multiple tests in test_00.rs to verify path deduplication + top-8 cap.
+    std::fs::write(
+        root.join("tests/test_00.rs"),
+        "use compact_demo::api::hot_api;\n#[test]\nfn t_a() { assert_eq!(hot_api(), 1); }\n#[test]\nfn t_b() { assert_eq!(hot_api(), 1); }\n#[test]\nfn t_c() { assert_eq!(hot_api(), 1); }\n",
+    )
+    .unwrap();
+    for i in 1..10 {
+        std::fs::write(
+            root.join(format!("tests/test_{i:02}.rs")),
+            format!(
+                "use compact_demo::api::hot_api;\n#[test]\nfn t_{i}() {{ assert_eq!(hot_api(), 1); }}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    std::fs::write(
+        root.join("docs/milestones/AC-900.md"),
+        "---\nid: AC-900\ntitle: Compact Claim\ndoc_type: contract\nstatus: planned\n---\n\n### task: t1\n\n```yaml\ntask_ref: t1\ntarget: \"Verify compact claim\"\nscope:\n  - src/api.rs\nstatus: planned\n```\n",
+    )
+    .unwrap();
+    // Unscoped and `from:`-scoped single owners: claim lenses list only the owners a gate scope can touch.
+    std::fs::create_dir_all(root.join("tools")).unwrap();
+    std::fs::write(
+        root.join("tools/walk.rs"),
+        "pub fn walk_tree() -> u64 { 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("tools/gen.py"), "def gen():\n    return 3\n").unwrap();
+    std::fs::create_dir_all(root.join(".acdd/lint")).unwrap();
+    // OWN-TOOLS governs only Rust under tools/; OWN-SRC reaches tools/ only through its `to:` side.
+    std::fs::write(
+        root.join(".acdd/lint/rules.yaml"),
+        "rules:\n  - id: OWN-API\n    kind: single_owner\n    to:\n      external_symbols: [\"walkdir\"]\n    owner_paths: [\"src/api.rs\"]\n    message: \"api walks stay in src/api.rs\"\n  - id: OWN-TOOLS\n    kind: single_owner\n    from:\n      paths: [\"tools/**\"]\n      languages: [\"rust\"]\n    to:\n      external_symbols: [\"ignore\"]\n    owner_paths: [\"tools/walk.rs\"]\n  - id: OWN-SRC\n    kind: single_owner\n    from:\n      paths: [\"src/**\"]\n    to:\n      paths: [\"tools/**\"]\n    owner_paths: [\"src/lib.rs\"]\n",
+    )
+    .unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "init"]);
+
+    acdd_index::pipeline::build_with_cache_dir(
+        root,
+        &root.join(".acdd/code-map.sqlite"),
+        None,
+        &root.join(".acdd/extraction-cache"),
+    )
+    .unwrap();
+    let adapter = Adapter::default();
+    let provider = build_domain_providers(
+        root,
+        &adapter,
+        &crate::common::lint_of(root, &adapter),
+        None,
+        Vec::new(),
+    )
+    .unwrap();
+    drop(run_git);
+    (ws, provider)
+}
+
+#[test]
+fn code_symbols_cold_orientation_owners_reference_outlines_and_caller_ranked_reuse() {
+    use acdd_state::context::render_claim_prompt_markdown;
+    const COMPACT_CLAIM_MAX_BYTES: usize = 24_576;
+    let (ws, provider) = compact_claim_fixture();
+    let root = ws.root();
+    // Cold-worktree ClaimResp orientation: an empty worktree (no local code-map.sqlite) falls back to the root
+    // index. Reuse guidance (reference outlines, then scope-relevant canonical owners) leads the lens items even
+    // when the target text has no orientation hits; directory and glob scopes resolve owners from indexed files.
+    let cold_wt = root.join(".worktrees/cold-orientation-wt");
+    std::fs::create_dir_all(&cold_wt).unwrap();
+    let hit_target = "Investigate unrelated target description";
+    // Owner cards follow scope admission of indexed files and each rule's `from:` selector with the file language.
+    let (all, api_tools) = (
+        json!(["OWN-API", "OWN-TOOLS", "OWN-SRC"]),
+        json!(["OWN-API", "OWN-TOOLS"]),
+    );
+    // A tight claim budget truncates the lens; guidance keeps its declared order (outlines, then owners).
+    const TIGHT: usize = 1_500;
+    for (gate_scope, target, owners, max_bytes) in [
+        (vec![], hit_target, all.clone(), COMPACT_CLAIM_MAX_BYTES),
+        (vec![], hit_target, json!([]), TIGHT),
+        (
+            vec!["src/nonexistent.rs"],
+            hit_target,
+            json!(["OWN-API"]),
+            COMPACT_CLAIM_MAX_BYTES,
+        ),
+        (
+            vec!["tools/"],
+            "zzqx",
+            api_tools.clone(),
+            COMPACT_CLAIM_MAX_BYTES,
+        ),
+        (
+            vec!["tools/**/*.rs"],
+            "zzqx",
+            api_tools,
+            COMPACT_CLAIM_MAX_BYTES,
+        ),
+        (
+            vec!["tools/*.py"],
+            "zzqx",
+            json!(["OWN-API"]),
+            COMPACT_CLAIM_MAX_BYTES,
+        ),
+        (vec!["**/*.rs"], "zzqx", all, COMPACT_CLAIM_MAX_BYTES),
+    ] {
+        let label = format!("{gate_scope:?} {max_bytes}");
+        let scope = gate_scope.iter().map(|s| (*s).to_owned()).collect();
+        let mut cold_req = sample_claim_request(
+            cold_wt.clone(),
+            vec!["code.symbols".to_owned()],
+            scope,
+            target,
+            max_bytes,
+        );
+        cold_req.pre_task_slice = Some(json!({
+            // Cited symbols feed orientation search; the zero-hit rows cite none.
+            "cited_symbols": if target == hit_target { json!(["hot_api"]) } else { json!([]) },
+            "canonical_owners": ["src/api.rs"],
+            "reference_patterns": [
+                "src/api.rs::hot_api", "src/api.rs::absent_fn", "shared", "src/api.rs::fn:hot_api", "src/api.rs::hot_api"
+            ],
+        }));
+        let cold_assembled = GateContextAssembler::assemble(&cold_req, &provider, None).unwrap();
+        let lens = &cold_assembled.context_lenses["code.symbols"];
+        let section = |key: &str| -> &Vec<Value> {
+            lens[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{label}: code.symbols {key}: {cold_assembled:?}"))
+        };
+        // Guidance lives in its own sections; `items` keeps only symbol entries.
+        let items = section("items");
+        assert!(
+            items.iter().all(|v| v.get("qualname").is_some()),
+            "{label}: {items:?}"
+        );
+        let of = |discovery: &str| -> Vec<&Value> {
+            items
+                .iter()
+                .filter(|v| v["discovery"] == discovery)
+                .collect()
+        };
+        // Exact and kind-prefixed selectors resolve like `acdd read --selector`, in request order with repeats;
+        // missing and ambiguous ones stay unresolved.
+        let resolved = |selector: &str| {
+            json!({"selector": selector, "qualname": "src.api.hot_api", "line": 6, "end_line": 6,
+                "signature": "pub fn hot_api() -> u64"})
+        };
+        let unresolved = |selector: &str| json!({"selector": selector, "unresolved": true});
+        let expected = [
+            resolved("src/api.rs::hot_api"),
+            unresolved("src/api.rs::absent_fn"),
+            unresolved("shared"),
+            resolved("src/api.rs::fn:hot_api"),
+            resolved("src/api.rs::hot_api"),
+        ];
+        // Truncation keeps a declared-order prefix of the outlines ahead of every (smaller) owner card.
+        let (outlines, full) = (section("reference_outlines"), max_bytes != TIGHT);
+        let kept = if full { expected.len() } else { 4 };
+        assert_eq!(outlines[..], expected[..kept], "{label}: {lens}");
+        let cards = lens["canonical_owners"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let rules: Vec<&Value> = cards.iter().map(|card| &card["rule"]).collect();
+        assert_eq!(json!(rules), owners, "{label}");
+        // Default claim Markdown renders both guidance sections, outlines first.
+        let md = render_claim_prompt_markdown(&cold_assembled, None);
+        let position = |line: &str| {
+            md.find(line)
+                .unwrap_or_else(|| panic!("{label}: {line}\n{md}"))
+        };
+        let shared = position("- Reference `shared`: unresolved");
+        assert!(position("- Reference `src/api.rs::hot_api` → `src.api.hot_api` : 6:6 : `pub fn hot_api() -> u64`") < shared);
+        if !full {
+            assert!(!md.contains("- Canonical owner"), "{label}\n{md}");
+            continue;
+        }
+        assert_eq!(
+            cards[0],
+            json!({"rule": "OWN-API", "owners": ["src/api.rs"], "concern": "api walks stay in src/api.rs"})
+        );
+        assert!(
+            shared
+                < position(
+                    "- Canonical owner `OWN-API`: `src/api.rs` — api walks stay in src/api.rs"
+                )
+        );
+        let rrf: Vec<&Value> = of("repo_rrf");
+        if target != hit_target {
+            assert!(rrf.is_empty(), "{label}: {rrf:?}");
+            continue;
+        }
+        let rrf_hit = rrf
+            .iter()
+            .find(|v| {
+                v["qualname"]
+                    .as_str()
+                    .is_some_and(|q| q.ends_with("hot_api"))
+            })
+            .unwrap_or_else(|| panic!("{label}: expected repo_rrf hit for hot_api: {items:?}"));
+        // Caller-ranked reuse: the 7-caller hot_api outranks every other repo_rrf hit.
+        let rrf_callers: Vec<u64> = rrf.iter().filter_map(|v| v["callers"].as_u64()).collect();
+        assert!(rrf_hit["callers"].as_u64() >= Some(7), "{rrf_hit}");
+        assert!(
+            rrf_callers.iter().all(|c| *c <= rrf_callers[0]),
+            "{rrf_callers:?}"
+        );
+        let sig = rrf_hit["signature"].as_str().unwrap_or("");
+        assert!(
+            !sig.is_empty() && sig.contains("hot_api"),
+            "{label}: expected non-empty indexed signature on cold-worktree repo_rrf hit: {rrf_hit:?}"
+        );
+    }
 }

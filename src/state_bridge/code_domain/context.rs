@@ -16,8 +16,9 @@ use acdd_core::git::read_git_blob_utf8;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
+use acdd_index::db::symbols::normalize_sig;
 use acdd_index::db::symbols::{self, SearchSignatureHit};
-use acdd_index::db::symbols::{normalize_sig, public_callable_nodes};
+use acdd_index::db::test_scope::public_callable_nodes;
 use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
@@ -257,7 +258,9 @@ impl CodeDomainProvider {
                     .map(str::to_owned)
             })
             .collect();
-        let rrf_items = self.collect_rrf_orientation_symbols(req, &mut seen_qualnames)?;
+        let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let rrf_items =
+            Self::collect_rrf_orientation_symbols(req, reader.as_ref(), &mut seen_qualnames)?;
 
         all_candidates.sort_by_key(|a| (a.0, a.1, a.2, a.3));
         all_candidates.truncate(CODE_SYMBOLS_MAX_ITEMS);
@@ -275,26 +278,59 @@ impl CodeDomainProvider {
         items.extend(rrf_items);
         items.sort_by_key(|a| std::cmp::Reverse(a.0));
         items.truncate(CODE_SYMBOLS_MAX_ITEMS);
+        let mut lens_items = reader
+            .as_ref()
+            .map_or(Ok(Vec::new()), |r| self.index_guidance(req, r))?;
+        lens_items.extend(items);
         Ok(pack_json_lens(
             [("kind", json!("symbols"))],
-            items.into_iter(),
+            lens_items.into_iter(),
             req.max_bytes,
         )
         .0)
     }
 
-    fn collect_rrf_orientation_symbols(
+    /// Index-derived reuse guidance as top-ranked lens items, each packed on its own before orientation symbols:
+    /// `reference_outlines` of the slice's `reference_patterns`, then `canonical_owners` relevant to the scope.
+    fn index_guidance(
         &self,
         req: &DomainContextReq,
+        reader: &CodeMapReader,
+    ) -> Result<Vec<(u64, Value)>> {
+        let patterns: Vec<String> = req
+            .params
+            .get(acdd_state::context::REFERENCE_PATTERNS_PARAM)
+            .and_then(|p| serde_json::from_value(p.clone()).ok())
+            .unwrap_or_default();
+        let outlines = reader.reference_outlines(&patterns, CODE_SYMBOLS_MAX_SIG_CHARS)?;
+        let owners = reader.canonical_owners(Some(&self.lint), &req.admitted_scope)?;
+        let tagged = |section: &str, mut item: Value| {
+            item["section"] = json!(section);
+            item
+        };
+        let outlines = outlines
+            .into_iter()
+            .map(|o| tagged("reference_outlines", o));
+        let guidance = outlines.chain(
+            owners
+                .into_iter()
+                .map(|c| tagged("canonical_owners", json!(c))),
+        );
+        // Halving scores outrank every later item combined, so the knapsack admits guidance greedily in declared order.
+        Ok(guidance
+            .enumerate()
+            .map(|(idx, item)| (u64::MAX >> idx.min(63), item))
+            .collect())
+    }
+
+    /// Repository-wide RRF hits for the target text, ranked by indexed caller count (reuse candidates first).
+    fn collect_rrf_orientation_symbols(
+        req: &DomainContextReq,
+        reader: Option<&CodeMapReader>,
         seen_qualnames: &mut BTreeSet<String>,
     ) -> Result<Vec<(u64, Value)>> {
         let orientation_query = build_orientation_query(req);
-        if orientation_query.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Some(reader) =
-            open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
-        else {
+        let Some(reader) = reader.filter(|_| !orientation_query.is_empty()) else {
             return Ok(Vec::new());
         };
         let page = QueryOptions::resolve(
@@ -312,9 +348,10 @@ impl CodeDomainProvider {
             exact: false,
             page: &page,
         };
-        let hits: Vec<SearchSignatureHit> = reader
+        let mut hits: Vec<SearchSignatureHit> = reader
             .search_signature_hits(&orientation_query, &search_opts, CODE_SYMBOLS_MAX_SIG_CHARS)
             .unwrap_or_default();
+        hits.sort_by_key(|hit| std::cmp::Reverse(hit.callers));
         let mut rrf_items = Vec::new();
         for (idx, hit) in hits.into_iter().enumerate() {
             if !seen_qualnames.insert(hit.qualname.clone()) {
@@ -329,6 +366,7 @@ impl CodeDomainProvider {
                     "line": hit.line,
                     "end_line": hit.end_line,
                     "signature": truncate_single_line(&hit.signature, CODE_SYMBOLS_MAX_SIG_CHARS),
+                    "callers": hit.callers,
                     "discovery": "repo_rrf",
                 }),
             ));

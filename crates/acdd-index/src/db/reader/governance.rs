@@ -179,7 +179,23 @@ pub struct GovernanceInvariant {
     pub rule: Option<String>,
 }
 
+/// Current usage against a configured structural lint limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Headroom {
+    pub used: usize,
+    pub limit: usize,
+}
+
+/// Persisted full-workspace lint findings of one file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LintCounts {
+    pub errors: usize,
+    pub warnings: usize,
+}
+
 /// Compact pre-edit governance summary for a workspace-relative file path.
+///
+/// `arch_rules` lists only rules whose source side (`from:`, `owner_paths`, `zones`) governs the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FileGovernanceSummary {
     pub zones: Vec<String>,
@@ -187,6 +203,24 @@ pub struct FileGovernanceSummary {
     pub invariants: Vec<GovernanceInvariant>,
     pub protected: bool,
     pub covering_tests: Vec<String>,
+    /// Production lines against `syntax.file_prod_lines_exceeded` `max_file_prod_lines`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prod_lines: Option<Headroom>,
+    /// Parent-directory source entries against `arch.design_depth.wide_directory` `max_entries`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir_entries: Option<Headroom>,
+    /// Counts from the persisted default lint report; `None` when no matching report exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lint: Option<LintCounts>,
+}
+
+/// A canonical owner declared by an active `single_owner` rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CanonicalOwnerCard {
+    pub rule: String,
+    pub owners: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concern: Option<String>,
 }
 
 /// Preloaded architecture rules and optional per-path governance cache for zero-N+1 lookups.
@@ -247,6 +281,8 @@ pub fn preload_governance(
             )?;
             let mut tests_by_path =
                 crate::db::symbols::batch_verified_covering_tests_for_paths(conn, &norm_paths, 5)?;
+            #[cfg(feature = "lint")]
+            let mut headroom = structural_headroom(conn, &arch_rules, &norm_paths)?;
             let policy = WorkspacePathPolicy::default();
             for p in &norm_paths {
                 let (zones, arch_rules_for_file) = zones_and_rules_for_file_inner(
@@ -254,7 +290,12 @@ pub fn preload_governance(
                     &arch_rules,
                     p,
                     file_langs.get(p).map(String::as_str),
+                    RuleSide::Source,
                 );
+                #[cfg(feature = "lint")]
+                let (prod_lines, dir_entries) = headroom.remove(p).unwrap_or_default();
+                #[cfg(not(feature = "lint"))]
+                let (prod_lines, dir_entries) = (None, None);
                 let protected = policy.is_protected_path(p, protected_paths);
                 let invariants = invariants_by_path
                     .remove(p)
@@ -273,6 +314,9 @@ pub fn preload_governance(
                         invariants,
                         protected,
                         covering_tests: tests_by_path.remove(p).unwrap_or_default(),
+                        prod_lines,
+                        dir_entries,
+                        lint: None,
                     },
                 );
             }
@@ -287,7 +331,7 @@ pub fn preload_governance(
 }
 
 impl PreloadedGovernance {
-    /// Resolves matching lint zone names and applicable `ARCH-*` rule IDs for one real file path.
+    /// Resolves matching lint zone names and the source-scoped `ARCH-*` rule IDs governing one real file path.
     pub fn zones_and_rules_for_file(
         &self,
         rel_path: &str,
@@ -302,7 +346,15 @@ impl PreloadedGovernance {
             &self.arch_rules,
             &norm,
             lang,
+            RuleSide::Source,
         )
+    }
+
+    /// Attaches persisted lint counts to the precomputed summaries (paths without counts keep `None`).
+    pub(crate) fn attach_lint_counts(&mut self, mut counts: BTreeMap<String, LintCounts>) {
+        for (path, summary) in &mut self.summaries {
+            summary.lint = counts.remove(path);
+        }
     }
 
     /// Returns a preloaded governance summary if precomputed for `rel_path`.
@@ -321,11 +373,21 @@ pub(crate) fn load_governance(
     super::super::lint::load_validated_architecture_and_rules(conn, lint)
 }
 
+/// Which rule sides make a rule apply to a file: pre-edit surfaces keep only rules whose source side governs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RuleSide {
+    /// `from:`, `owner_paths`, or `zones` membership.
+    Source,
+    /// Source side or a `to:` target match (scope rule lists).
+    Any,
+}
+
 /// Binaries without the `lint` feature have no zones or rules.
 #[cfg(not(feature = "lint"))]
 pub(crate) fn zones_and_rules_for_file_inner(
     _: &str,
     _: Option<&str>,
+    _: RuleSide,
 ) -> (Vec<String>, Vec<String>) {
     (Vec::new(), Vec::new())
 }
@@ -335,6 +397,7 @@ pub(crate) fn zones_and_rules_for_file_inner(
     validated: &ValidatedArchitectureRules,
     rel_path: &str,
     file_lang: Option<&str>,
+    side: RuleSide,
 ) -> (Vec<String>, Vec<String>) {
     let norm = rel_path.trim().trim_matches('/');
     if norm.is_empty() {
@@ -347,23 +410,114 @@ pub(crate) fn zones_and_rules_for_file_inner(
         .filter(|(_, globs)| globs.iter().any(|pat| glob_matches(pat, norm)))
         .map(|(name, _)| name.clone())
         .collect();
+    let matches = |s: &Option<acdd_lint::ZoneSelector>| {
+        s.as_ref()
+            .is_some_and(|s| selector_matches_file(s, norm, &arch.zones, file_lang))
+    };
     let rules: BTreeSet<String> = validated
         .rules
         .iter()
         .filter(|rule| {
-            rule.from
-                .as_ref()
-                .is_some_and(|s| selector_matches_file(s, norm, &arch.zones, file_lang))
-                || rule
-                    .to
-                    .as_ref()
-                    .is_some_and(|s| selector_matches_file(s, norm, &arch.zones, file_lang))
+            matches(&rule.from)
+                || (side == RuleSide::Any && matches(&rule.to))
                 || rule.owner_paths.iter().any(|p| glob_matches(p, norm))
                 || rule.zones.iter().any(|z| zones.contains(z))
         })
         .map(|r| r.id.clone())
         .collect();
     (zones.into_iter().collect(), rules.into_iter().collect())
+}
+
+/// Production-line and parent-directory headroom of one file.
+#[cfg(feature = "lint")]
+type FileHeadroom = (Option<Headroom>, Option<Headroom>);
+
+/// Production-line and parent-directory headroom of `paths`, measured by the lint rules' own metric owners; a file
+/// without production lines (tests, docs, declarations only) has neither.
+#[cfg(feature = "lint")]
+fn structural_headroom(
+    conn: &Connection,
+    validated: &ValidatedArchitectureRules,
+    paths: &[String],
+) -> Result<BTreeMap<String, FileHeadroom>> {
+    use acdd_lint::{BuiltinRuleId, RuleOption};
+    let rule = |id| validated.arch.settings.rule(id);
+    let (lines, dirs) = (
+        rule(BuiltinRuleId::SyntaxFileProdLinesExceeded),
+        rule(BuiltinRuleId::DesignDepthWideDirectory),
+    );
+    let line_limit = lines
+        .enabled()
+        .then(|| lines.count(RuleOption::MaxFileProdLines));
+    let dir_limit = dirs.enabled().then(|| dirs.limit(RuleOption::MaxEntries));
+    let prod = crate::db::lint::prod_max_end_by_path(
+        conn,
+        &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    let parent = |path: &str| path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+    let parents: Vec<String> = prod.keys().map(|path| parent(path)).collect();
+    let entries = match dir_limit {
+        Some(_) => crate::db::lint::directory_entry_counts(
+            conn,
+            &parents.iter().map(String::as_str).collect::<Vec<_>>(),
+        )?,
+        None => BTreeMap::new(),
+    };
+    let at = |limit: Option<usize>, used: Option<usize>| {
+        Some(Headroom {
+            used: used?,
+            limit: limit?,
+        })
+    };
+    Ok((prod.iter())
+        .map(|(path, &used)| {
+            let dir = entries.get(&parent(path)).copied();
+            (
+                path.clone(),
+                (at(line_limit.flatten(), Some(used)), at(dir_limit, dir)),
+            )
+        })
+        .collect())
+}
+
+/// Cards for every active `single_owner` rule; with a non-empty `scope`, a rule with a `from:` selector is kept only
+/// when that selector governs an indexed file (with its indexed language) that the scope admits.
+#[cfg(feature = "lint")]
+pub(crate) fn canonical_owners(
+    conn: &Connection,
+    validated: &ValidatedArchitectureRules,
+    scope: &[String],
+) -> Result<Vec<CanonicalOwnerCard>> {
+    const CONCERN_CHARS: usize = 96;
+    let policy = WorkspacePathPolicy::default();
+    let mut files: Vec<(String, String)> = Vec::new();
+    if !scope.is_empty() {
+        let mut stmt = conn.prepare("SELECT path, language FROM files")?;
+        files = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        files.retain(|(path, _)| policy.is_scope_admitted(path, scope));
+    }
+    let governs = |sel: &acdd_lint::ZoneSelector| {
+        (files.iter()).any(|(p, l)| {
+            let lang = (!l.is_empty()).then_some(l.as_str());
+            selector_matches_file(sel, p, &validated.arch.zones, lang)
+        })
+    };
+    Ok(validated
+        .rules
+        .iter()
+        .filter(|rule| rule.kind == acdd_lint::ArchRuleKind::SingleOwner && rule.enabled())
+        .filter(|rule| scope.is_empty() || rule.from.as_ref().is_none_or(governs))
+        .map(|rule| CanonicalOwnerCard {
+            rule: rule.id.clone(),
+            owners: rule.owner_paths.clone(),
+            concern: rule
+                .message
+                .as_deref()
+                .map(|m| m.chars().take(CONCERN_CHARS).collect()),
+        })
+        .collect())
 }
 
 /// Resolves applicable lint zones and active `ARCH-*` rules across all indexed files in a directory or file scope.
@@ -391,6 +545,7 @@ pub(crate) fn zones_and_rules_for_scope(
             validated,
             &path,
             (!lang.is_empty()).then_some(&lang),
+            RuleSide::Any,
         );
         zones.extend(fz);
         rules.extend(fr);

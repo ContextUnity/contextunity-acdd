@@ -161,5 +161,7 @@ fn assert_pulse_priority_and_omissions(findings: &[EditPulseFinding], lines: &[S
 
 #[path = "live_edit_pulse/arch_rules_and_signatures.rs"]
 mod arch_rules_and_signatures;
+#[path = "live_edit_pulse/ratchets.rs"]
+mod ratchets;
 #[path = "live_edit_pulse/snapshot_and_fast_path.rs"]
 mod snapshot_and_fast_path;

@@ -133,6 +133,11 @@ gates_patch:
         .find(|g| g.id == "build")
         .expect("build gate present");
     let build_tools = resolved_child.effective_tools(build_gate);
+    // Embedded `code` builders see their own review signals (foreign_scope_writes, round deltas) while building.
+    assert!(build_gate
+        .context
+        .iter()
+        .any(|c| c.as_str() == "code.review_signals"));
     assert!(build_tools.contains(&"http_ping".to_owned()));
     assert!(!build_tools.contains(&"ast_grep_search".to_owned()));
 

@@ -314,7 +314,33 @@ pub(super) fn render_overview(out: &mut String, value: &Value) {
         render_json_section(out, "Module topology", t);
     }
     render_overview_lint_zones(out, value);
+    render_canonical_owners(out, value);
     render_overview_metadata(out, value);
+}
+
+/// Compact `single_owner` owner cards (`rule`: owners — concern), omitted when none are configured.
+fn render_canonical_owners(out: &mut String, value: &Value) {
+    let Some(cards) = value.get("canonical_owners").and_then(Value::as_array) else {
+        return;
+    };
+    if cards.is_empty() {
+        return;
+    }
+    out.push_str("\n## Canonical Owners\n\n");
+    for card in cards {
+        let owners: Vec<String> = strings(&card["owners"])
+            .iter()
+            .map(|o| format!("`{}`", escape_text(o)))
+            .collect();
+        let concern = text_field(card, "concern")
+            .map(|c| format!(" — {}", escape_text(c)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "- `{}`: {}{concern}\n",
+            escape_text(text_field(card, "rule").unwrap_or_default()),
+            owners.join(", ")
+        ));
+    }
 }
 
 fn render_overview_metadata(out: &mut String, value: &Value) {
