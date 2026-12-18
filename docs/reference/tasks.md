@@ -164,7 +164,7 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    tasks, deduplicated to the latest `claim_revision` per dependency with compact
    coordinates (`node_cursor`, `candidate_tree`, `committed_oid?`, `accepted_at`).
 5. **Tier 5 (`blackboard`)**: Up to 8 open messages (`Open` only, excluding
-   `Findings` and `Deferred`; 600 characters per payload), prioritizing
+   `Findings` and `Deferred`; 1200 characters per payload), prioritizing
    `Decisions` and `Blockers` before filling remaining slots with newest `Notes`;
    records omitted counts in `omitted_sections` whenever `shown < relevant_total`.
 6. **Tier 6 (`context_lenses`)**: `DomainProvider` lenses declared in `gate.context`

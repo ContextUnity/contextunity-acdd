@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 /// Maximum blackboard messages included in Tier 5 (`ADR-0006`).
 pub const MAX_BLACKBOARD_ITEMS: usize = 8;
 /// Maximum character length per blackboard payload in Tier 5 (`ADR-0006`).
-pub const MAX_BLACKBOARD_CHARS: usize = 600;
+pub const MAX_BLACKBOARD_CHARS: usize = 1200;
 /// Minimum byte budget floor offered to each Tier 6 context lens when remaining response space permits.
 pub(crate) const MIN_LENS_BUDGET_BYTES: usize = 4_096;
 /// Maximum byte slice of Tier 1 remaining budget allocated to live subtask checklist rows.

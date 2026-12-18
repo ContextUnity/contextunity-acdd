@@ -77,7 +77,7 @@ pub(super) const HARNESSES: &[Harness] = &[
         native: true,
         container: "hooks",
         nested: true,
-        pre_matcher: "Read|Grep|Glob|Bash|Edit|Write|MultiEdit",
+        pre_matcher: "Read|Grep|Glob|Bash|Edit|Write|MultiEdit|mcp__.*__ctx_(read|tree|shell)",
         post_matcher: "Edit|Write|MultiEdit",
     },
     Harness {
@@ -88,7 +88,7 @@ pub(super) const HARNESSES: &[Harness] = &[
         native: false,
         container: "hooks",
         nested: true,
-        pre_matcher: "Bash|apply_patch",
+        pre_matcher: "Bash|apply_patch|mcp__.*__ctx_(read|tree|shell)",
         post_matcher: "apply_patch",
     },
     Harness {
@@ -99,7 +99,7 @@ pub(super) const HARNESSES: &[Harness] = &[
         native: true,
         container: "hooks",
         nested: false,
-        pre_matcher: "Shell|Read|Grep|Write",
+        pre_matcher: "Shell|Read|Grep|Write|ctx_read|ctx_tree|ctx_shell",
         post_matcher: "Write",
     },
     Harness {
@@ -111,7 +111,7 @@ pub(super) const HARNESSES: &[Harness] = &[
         container: "hooks",
         nested: true,
         pre_matcher:
-            "read_file|grep_search|glob|list_directory|run_shell_command|replace|write_file",
+            "read_file|grep_search|search_file_content|glob|list_directory|run_shell_command|replace|write_file|mcp_.*_ctx_(read|tree|shell)",
         post_matcher: "replace|write_file",
     },
     Harness {
@@ -122,7 +122,7 @@ pub(super) const HARNESSES: &[Harness] = &[
         native: false,
         container: "acdd",
         nested: true,
-        pre_matcher: "read_file|run_command|edit_file|write_file",
+        pre_matcher: "read_file|run_command|edit_file|write_file|ctx_read|ctx_tree|ctx_shell",
         post_matcher: "edit_file|write_file",
     },
 ];

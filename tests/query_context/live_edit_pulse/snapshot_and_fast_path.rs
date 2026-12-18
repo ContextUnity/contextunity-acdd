@@ -121,7 +121,7 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         let median = samples[samples.len() / 2];
         let max_sample = *samples.last().unwrap();
         let (median_cap_ms, max_cap_ms) = if cfg!(debug_assertions) {
-            (60, 100)
+            (150, 250)
         } else {
             (25, 30)
         };

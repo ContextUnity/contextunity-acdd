@@ -69,7 +69,7 @@ pub struct ClaimContextRequest {
     pub pre_task_slice: Option<Value>,
     /// Receipts of completed dependency tasks.
     pub dependency_receipts: Vec<Receipt>,
-    /// Relevant blackboard messages (capped to 8 x 600 chars per `ADR-0006`).
+    /// Relevant blackboard messages (capped to 8 x 1200 chars per `ADR-0006`).
     pub blackboard_items: Vec<BlackboardRecord>,
     /// True when a prior rejection route with `reset_context: true` requires discarding cached worker context.
     pub context_reset_required: bool,
@@ -180,7 +180,7 @@ pub struct ClaimResp {
     /// Tier 4: Completed dependency task receipts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependency_receipts: Vec<Value>,
-    /// Tier 5: Blackboard notes/blockers/decisions (up to 8 x 600 chars).
+    /// Tier 5: Blackboard notes/blockers/decisions (up to 8 x 1200 chars).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blackboard: Vec<Value>,
     /// Tier 6: Dynamic `DomainProvider` context lenses in YAML declaration order.

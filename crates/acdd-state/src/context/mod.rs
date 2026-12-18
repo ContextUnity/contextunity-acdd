@@ -255,7 +255,7 @@ impl GateContextAssembler {
             response_hard_cap,
         )?;
 
-        // Tier 5: Blackboard items (up to 8 x 600 chars).
+        // Tier 5: Blackboard items (up to 8 x 1200 chars).
         let bb_relevant_total = tiers::apply_tier5_blackboard(
             &mut resp,
             &mut running_bytes,

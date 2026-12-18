@@ -70,16 +70,21 @@ impl CodeMapReader {
              FROM json_each(?1) j LEFT JOIN files f ON f.path = j.value AND f.status = 'indexed'",
         )?;
         let mut rows = stmt.query(params![path_set])?;
+        #[cfg(feature = "lint")]
         let mut code_files = Vec::new();
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
             let is_doc = row.get::<_, Option<String>>(1)?.as_deref() == Some("markdown");
             let is_file: bool = row.get(4)?;
+            #[cfg(feature = "lint")]
             if is_file && !is_doc {
                 code_files.push(path.clone());
             }
-            let doc_lines = row.get::<_, Option<u32>>(3)?.filter(|_| is_doc);
-            let lines = doc_lines.unwrap_or(0);
+            let max_end = row.get::<_, Option<u32>>(3)?;
+            #[cfg(feature = "lint")]
+            let lines = max_end.filter(|_| is_doc).unwrap_or(0);
+            #[cfg(not(feature = "lint"))]
+            let lines = max_end.unwrap_or(0);
             let is_dir = row.get(2)?;
             let fact = HookPathFact {
                 is_file,
@@ -89,10 +94,13 @@ impl CodeMapReader {
             };
             facts.paths.insert(path, fact);
         }
-        let prefixes: Vec<&str> = code_files.iter().map(String::as_str).collect();
-        for (path, end) in crate::db::lint::prod_max_end_by_path(conn, &prefixes)? {
-            if let Some(fact) = facts.paths.get_mut(&path) {
-                fact.lines = u32::try_from(end).unwrap_or(u32::MAX);
+        #[cfg(feature = "lint")]
+        {
+            let prefixes: Vec<&str> = code_files.iter().map(String::as_str).collect();
+            for (path, end) in crate::db::lint::prod_max_end_by_path(conn, &prefixes)? {
+                if let Some(fact) = facts.paths.get_mut(&path) {
+                    fact.lines = u32::try_from(end).unwrap_or(u32::MAX);
+                }
             }
         }
         let mut stmt = conn.prepare_cached(

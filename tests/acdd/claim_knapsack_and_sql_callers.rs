@@ -811,7 +811,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     assert!(md.contains("(+2 more)"), "{md}");
     assert!(md.contains("... (+2 more)"), "{md}");
 
-    // Blackboard bounded at 8 x 600 chars while keeping Tier 2 findings intact,
+    // Blackboard bounded at 8 x 1200 chars while keeping Tier 2 findings intact,
     // and omission count recorded when shown < relevant_total.
     assert_eq!(assembled.blackboard.len(), MAX_BLACKBOARD_ITEMS);
     for item in &assembled.blackboard {

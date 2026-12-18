@@ -1,4 +1,4 @@
-//! Mode-aware `acdd_read` pre-edit shields (`<= 512 B` UTF-8-safe), search annotations, `Delta` pulse, and the
+//! Mode-aware `acdd_read` pre-edit shields (`<= 1024 B` UTF-8-safe), search annotations, `Delta` pulse, and the
 //! batched outline shield seam for pre-tool hooks.
 
 pub(super) use crate::db::facade::read_facade::PreloadedReadData;
@@ -17,7 +17,7 @@ use super::search::{
     is_directory_or_glob_search, walk_search_scope_files, ScopedSearchFile, SearchHit,
 };
 
-const PRE_EDIT_SHIELD_MAX_BYTES: usize = 512;
+const PRE_EDIT_SHIELD_MAX_BYTES: usize = 1024;
 
 fn resolve_graph_counts(
     db: &CodeMapReader,

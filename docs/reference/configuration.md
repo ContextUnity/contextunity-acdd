@@ -183,7 +183,7 @@ hooks:
     - { tool: my_cat_tool, kind: read }
 ```
 
-`hooks.matchers[].kind` is one of `read`, `read_wrapper`, `search`, `tree`, `shell`, `shell_wrapper`, `write`; tool names are case-insensitive and MCP prefixes (`mcp__<server>__`, `mcp_<server>_`) are ignored. Custom rows win over the built-in table (`Read`, `Grep`, `Glob`, `Bash`, `Edit`/`Write`/`MultiEdit`/`apply_patch`, Gemini and Cursor equivalents, `ctx_read`, `ctx_tree`, `ctx_shell`). Unknown keys are rejected. `acdd init --hooks` ([CLI](cli.md#workspace-initialization-and-specification-drafting)) registers the hooks in each harness.
+`hooks.matchers[].kind` is one of `read`, `read_wrapper`, `search`, `tree`, `shell`, `shell_wrapper`, `write`; tool names are case-insensitive and MCP prefixes (`mcp__<server>__`, `mcp_<server>_`) are ignored. Custom rows win over the built-in table (`Read`, `Grep`, `Glob`, `Bash`, `Edit`/`Write`/`MultiEdit`/`apply_patch`, Gemini and Cursor equivalents, `ctx_read`, `ctx_tree`, `ctx_shell`). Unknown keys are rejected. `acdd init --hooks` ([CLI](cli.md#workspace-initialization-and-specification-drafting)) registers the hooks in each harness. Custom `hooks.matchers` tool names also require adding a matching tool pattern to the harness's hook config so the harness dispatches those calls to `acdd hook pre-tool`.
 
 Escape hatches (the hook then allows with zero output, and `acdd lint --live-edit` on stdin stays silent): `hooks.enabled: false`, the `ACDD_HOOKS=off` environment variable, and a workspace without `acdd.yaml`. `hooks.mode: advisory` (or `--mode advisory`) is not an opt-out: it still prints the ACDD alternative as non-blocking context instead of denying. Reads of unindexed or gitignored paths and narrow reads (`limit <= 80`) are always allowed.
 
