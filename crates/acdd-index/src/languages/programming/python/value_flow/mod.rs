@@ -1,7 +1,9 @@
 mod annotations;
+mod branches;
 mod expr;
 mod type_imports;
 
+use branches::{branch_blocks, direct_assignment, direct_branch_end};
 use annotations::{
     annotation, annotation_reference_positions, extract_python_callback_params,
     record_python_lambda_callback_params,
@@ -14,87 +16,9 @@ pub(crate) use type_imports::AliasWrites;
 use crate::ast::syntax::{collect, field, text, ScopeBindings, ScopeVisitor, SyntaxCollector};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
 use crate::languages::types::source_end;
-use crate::semantic::{CollectionElementFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
+use crate::semantic::types::{model::{CollectionElementFact, ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, TypeExpr}};
 use std::collections::HashSet;
 use tree_sitter::Node;
-
-fn direct_branch_end(node: Node<'_>) -> Option<SourcePosition> {
-    let statement = node.parent()?;
-    let body = if statement.kind() == "expression_statement" {
-        statement.parent()?
-    } else {
-        statement
-    };
-    let body = (body.kind() == "block").then_some(body)?;
-    let branch = body.parent()?;
-    let conditional = match branch.kind() {
-        "if_statement" => branch,
-        "elif_clause" | "else_clause" => branch
-            .parent()
-            .filter(|parent| parent.kind() == "if_statement")?,
-        _ => return None,
-    };
-    let parent = conditional.parent()?;
-    let enclosing = if parent.kind() == "block" {
-        parent.parent()?
-    } else {
-        parent
-    };
-    matches!(enclosing.kind(), "function_definition" | "module").then(|| source_end(body))
-}
-
-fn direct_assignment<'tree>(
-    block: Node<'tree>,
-    source: &str,
-) -> Result<Option<(String, Node<'tree>)>, ()> {
-    let mut assignment = None;
-    let mut cursor = block.walk();
-    for statement in block.named_children(&mut cursor) {
-        let statement = if statement.kind() == "expression_statement" {
-            let Some(expression) = statement.named_child(0) else {
-                return Err(());
-            };
-            expression
-        } else {
-            statement
-        };
-        match statement.kind() {
-            "comment" | "pass_statement" => {}
-            "assignment" => {
-                let Some(left) = statement
-                    .child_by_field_name("left")
-                    .filter(|left| left.kind() == "identifier")
-                else {
-                    return Err(());
-                };
-                if assignment.is_some() {
-                    return Err(());
-                }
-                assignment = Some((text(left, source).to_owned(), statement));
-            }
-            _ => return Err(()),
-        }
-    }
-    Ok(assignment)
-}
-
-fn branch_blocks<'tree>(node: Node<'tree>) -> Option<(Vec<Node<'tree>>, bool)> {
-    let consequence = node.child_by_field_name("consequence")?;
-    let mut branches = vec![consequence];
-    let mut has_else = false;
-    let mut cursor = node.walk();
-    for alternative in node.children_by_field_name("alternative", &mut cursor) {
-        match alternative.kind() {
-            "elif_clause" => branches.push(alternative.child_by_field_name("consequence")?),
-            "else_clause" => {
-                branches.push(alternative.child_by_field_name("body")?);
-                has_else = true;
-            }
-            _ => return None,
-        }
-    }
-    Some((branches, has_else))
-}
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -166,7 +90,7 @@ fn type_alias_facts(node: Node<'_>, source: &str) -> ValueFlowFacts {
             .map_or(TypeExpr::Unknown, |value| annotation(value, source))
     });
     ValueFlowFacts {
-        framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
+        framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
             alias_type: Some(alias_type),
             ..Default::default()
         })),
@@ -357,7 +281,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         self.core
             .facts_mut()
             .branch_joins
-            .push(crate::semantic::BranchJoinFact {
+            .push(crate::semantic::types::model::BranchJoinFact {
                 name,
                 value: joined,
                 position: at,
@@ -792,7 +716,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         parameter: Node<'_>,
         source: &'a str,
         core: &mut ValueFlowCollectorCore,
-    ) -> crate::semantic::CallableParameter {
+    ) -> crate::semantic::types::model::CallableParameter {
         let param_name = parameter_name(parameter, source);
         let (type_expr, callback_params) =
             parameter
@@ -810,7 +734,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     }
                     (parsed, extract_python_callback_params(ty, source))
                 });
-        crate::semantic::CallableParameter {
+        crate::semantic::types::model::CallableParameter {
             name: param_name.map(str::to_owned),
             type_expr,
             callback_params,
@@ -842,7 +766,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         if !sig_params.iter().any(|p| !p.callback_params.is_empty()) {
             return;
         }
-        let sig = crate::semantic::CallableSignature {
+        let sig = crate::semantic::types::model::CallableSignature {
             has_receiver: receiver.is_some(),
             params: sig_params,
             return_type: node
@@ -867,7 +791,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         &self,
         bindings: &ScopeBindings,
     ) -> Option<(
-        Vec<crate::semantic::ExportBinding>,
+        Vec<crate::semantic::types::model::ExportBinding>,
         Vec<crate::languages::types::LazyExport>,
     )> {
         self.module_export_facts
@@ -986,7 +910,7 @@ impl<'source, 'tree> ScopeVisitor<'source, 'tree> for PythonValueFlowCollector<'
     fn module_exports(
         &self,
         bindings: &ScopeBindings,
-    ) -> Option<(Vec<crate::semantic::ExportBinding>, serde_json::Value)> {
+    ) -> Option<(Vec<crate::semantic::types::model::ExportBinding>, serde_json::Value)> {
         PythonValueFlowCollector::module_exports(self, bindings)
             .map(|(exports, lazy)| (exports, serde_json::json!(lazy)))
     }

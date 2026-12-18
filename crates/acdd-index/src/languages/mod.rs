@@ -26,8 +26,8 @@ pub mod types;
 pub(crate) use context::file_providers;
 pub(crate) use context::RuleIRHandle;
 pub use context::{LanguageContext, RuleExtraction};
-pub(crate) use profile::mutation_shape;
-pub use profile::LanguageProfile;
+pub(crate) use profile::language_profile::mutation_shape;
+pub use profile::language_profile::LanguageProfile;
 pub use types::*;
 
 use anyhow::Result;

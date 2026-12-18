@@ -1,5 +1,5 @@
 use crate::ast::syntax::{text, Syntax};
-use crate::semantic::{ObjectMember, ObjectMemberTarget, SourcePosition};
+use crate::semantic::types::primitives::{ObjectMember, ObjectMemberTarget, SourcePosition};
 use std::collections::{HashMap, HashSet};
 
 thread_local! {

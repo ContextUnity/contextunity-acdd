@@ -2,16 +2,13 @@ use super::common::{source_position, Position};
 use crate::ast::syntax::{text, walk_in_order, Syntax};
 use crate::languages::{context::LanguageContext, manifests, programming::typescript};
 use crate::models::ReceiverHint;
-use crate::semantic::{
-    ComponentMacroFact, ComponentMacroRole, ExtractionRuleOrigin, SourcePosition, TypeExpr,
-    VueSlotFact,
-};
+use crate::semantic::types::{framework_facts::{ComponentMacroFact, ComponentMacroRole, ExtractionRuleOrigin, VueSlotFact}, primitives::{SourcePosition, TypeExpr}};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct RegisteredComponent {
     pub alias: String,
     pub wrapper: Option<String>,
-    pub origin: crate::semantic::ExtractionRuleOrigin,
+    pub origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin,
 }
 
 pub(super) struct SetupFactOutputs<'a> {
@@ -670,7 +667,7 @@ fn collect_configured_component(
                 RegisteredComponent {
                     alias: text(value, source).to_owned(),
                     wrapper: wrapped.then(|| rule.key()),
-                    origin: crate::semantic::ExtractionRuleOrigin {
+                    origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                         pack: rule.pack.clone(),
                         rule: rule.id.clone(),
                     },

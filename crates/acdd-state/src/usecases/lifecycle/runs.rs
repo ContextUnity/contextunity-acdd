@@ -1,7 +1,7 @@
 //! Active run loading/resolution, tombstone cleanup manifests, run ID generation, and integration checks.
 
 use super::cleanup::{build_tombstone_cleanup_manifest_with_policy, CleanupManifestInput};
-use super::io::{list_all_runs, prune_old_run_trace_dirs};
+use super::io::{list_all_runs, list_all_tombstones, prune_old_run_trace_dirs};
 use super::specs::{parse_profile_from_run, to_machine_profile};
 use super::workspace::{build_path_policy, primary_workspace_root, resolve_repo_layout_optional};
 use crate::git_ops::integrate::{verify_tasks_integrated, TaskIntegrationCheckInput};
@@ -12,8 +12,8 @@ use crate::git_ops::worktree::{
 use crate::machine::{container_scope, MachineProfileInput};
 use crate::store::traits::{exec_tx_with, StateBackend, StateReader};
 use crate::types::{
-    ArchiveCleanupEntry, GateNodeRecord, IsolationMode, ListRunsReq, NodeStatus, RunGraphSnapshot,
-    RunRecord, RunStatus, RunTombstoneRecord, TerminalStatus, WorktreeLifecycle,
+    ArchiveCleanupEntry, GateNodeRecord, IsolationMode, NodeStatus, RunGraphSnapshot, RunRecord,
+    RunStatus, RunTombstoneRecord, TerminalStatus, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::ResolvedWorkflow;
@@ -188,29 +188,6 @@ pub fn resolve_run_optional(
         )
         .with_hint("specify --run <run_id|run_name> or --worktree <path>")),
     }
-}
-
-/// Paginate all tombstones from `reader`.
-pub fn list_all_tombstones(reader: &dyn StateReader) -> Result<Vec<RunTombstoneRecord>, AcddError> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    loop {
-        let page = reader.list_runs(&ListRunsReq {
-            workspace: None,
-            status: None,
-            include_tombstones: true,
-            limit: 100,
-            offset,
-            generation: None,
-        })?;
-        let is_empty = page.tombstones.is_empty();
-        out.extend(page.tombstones);
-        if out.len() >= page.total_tombstones || is_empty {
-            break;
-        }
-        offset = out.len();
-    }
-    Ok(out)
 }
 
 /// Return `true` only when `branch` is an ACDD-managed `run/<run_name>` branch for a `worktrees: managed` run.

@@ -5,8 +5,8 @@ use super::super::paths::callee_name;
 use super::super::types::type_expr;
 use super::closures::{closure_projection_args, closure_projection_expr};
 use crate::ast::syntax::text;
-use crate::semantic::types::RustProjection;
-use crate::semantic::{CallSiteEvidence, SourcePosition, TypeExpr, ValueExpr};
+use crate::semantic::types::model::RustProjection;
+use crate::semantic::types::{model::{CallSiteEvidence, ValueExpr}, primitives::{SourcePosition, TypeExpr}};
 use tree_sitter::Node;
 
 fn has_string_literal_first_arg(node: Node<'_>, expected_argc: usize) -> bool {

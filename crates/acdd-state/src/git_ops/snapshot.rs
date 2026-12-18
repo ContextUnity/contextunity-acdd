@@ -1,8 +1,8 @@
 //! Temporary `GIT_INDEX_FILE` scoped trees, candidate hashing, and diffing.
 
 use super::exec::{
-    collect_included_z_paths, create_scoped_temp_dir, run_git_checked, run_git_checked_with_env,
-    run_git_stdout,
+    collect_included_z_paths, create_scoped_temp_dir, git_z_path_list, run_git_checked,
+    run_git_checked_with_env, run_git_stdout,
 };
 use crate::types::IsolationMode;
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid};
@@ -153,19 +153,10 @@ pub(super) fn list_stage_entries(
 }
 
 pub(super) fn list_untracked_entries(worktree: &Path) -> Result<Vec<String>, AcddError> {
-    let out = run_git_checked(
+    git_z_path_list(
         worktree,
         &["ls-files", "--others", "--exclude-standard", "-z"],
-        None,
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?;
-    let mut paths = Vec::new();
-    for record in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let raw = String::from_utf8_lossy(record);
-        paths.push(raw.into_owned());
-    }
-    Ok(paths)
+    )
 }
 
 fn candidate_drift(path: &str, reason: &str) -> AcddError {

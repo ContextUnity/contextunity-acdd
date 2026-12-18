@@ -3,6 +3,7 @@ pub(crate) mod collector;
 mod expr;
 mod macros;
 mod paths;
+mod pattern_bindings;
 mod types;
 
 pub(crate) use macros::clear_file_macro_facts;

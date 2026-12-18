@@ -2,9 +2,9 @@ use super::provenance::{
     is_trivial_trait_mapper, load_shadowed_paths, load_standard_mapper_method_ids,
 };
 use super::types::{
-    effective_stmt_hash, path_matches_probe, DuplicateCandidate, DuplicateGroup, DuplicateLocation,
-    DuplicateScanRequest, DuplicateThresholds, LiveDuplicateFile, MatchType, ReuseHint,
-    SymbolDuplicateReport,
+    effective_restriction, effective_stmt_hash, owner_reachable, path_matches_probe,
+    DuplicateCandidate, DuplicateGroup, DuplicateLocation, DuplicateScanRequest, LiveDuplicateFile,
+    MatchType, ReuseHint, SymbolDuplicateReport,
 };
 use crate::db::test_scope::{load_test_line_spans, node_test_spans, FileRoles};
 use crate::models::{
@@ -514,11 +514,12 @@ fn cluster_similar_candidates(
     raw_candidates: &[DuplicateCandidate],
     prepared: &[PreparedDupCandidate],
     is_probe: &[bool],
-    thresholds: DuplicateThresholds,
+    req: &DuplicateScanRequest<'_>,
     counted_duplicate_locations: &mut HashSet<(String, usize)>,
     whole_symbol_duplicate_members: &mut HashSet<usize>,
     result_groups: &mut Vec<DuplicateGroup>,
 ) -> Vec<ReuseHint> {
+    let (thresholds, registry) = (req.thresholds, req.registry);
     let similar_ratio = thresholds.similar_percent as f64 / 100.0;
     let hint_ratio = thresholds.hint_percent as f64 / 100.0;
     // Similarity never exceeds the shared-statement or length ratio, so the lower configured
@@ -551,6 +552,7 @@ fn cluster_similar_candidates(
             .filter(|&(idx, sim)| {
                 (hint_ratio..similar_ratio).contains(&sim)
                     && raw_candidates[idx].path != raw_candidates[rep_idx].path
+                    && owner_reachable(registry, &raw_candidates[rep_idx], &raw_candidates[idx])
             })
             .reduce(|best, next| {
                 if hint_rank(next) > hint_rank(best) {
@@ -587,6 +589,26 @@ fn cluster_similar_candidates(
         }
     }
     reuse_hints
+}
+
+/// A mutual overlap is one finding: keep the direction whose owner is the better canonical owner
+/// (more callers, then the earlier location).
+fn drop_mirrored_hints(hints: &mut Vec<ReuseHint>) {
+    let owner_rank = |h: &ReuseHint| {
+        (
+            h.inbound_callers,
+            std::cmp::Reverse((h.owner_path.clone(), h.owner_line)),
+        )
+    };
+    let all = hints.clone();
+    hints.retain(|h| {
+        all.iter()
+            .filter(|m| {
+                (&m.owner_path, m.owner_line) == (&h.probe_path, h.probe_line)
+                    && (&m.probe_path, m.probe_line) == (&h.owner_path, h.owner_line)
+            })
+            .all(|m| owner_rank(h) > owner_rank(m))
+    });
 }
 
 pub(crate) fn collect_symbol_duplicates(
@@ -630,7 +652,9 @@ fn load_db_duplicate_candidates(
                        AND e_own.kind = '{contains}'
                        AND owner.kind = '{impl_kind}'
                      LIMIT 1)
-                ) AS resolved_impl_trait
+                ) AS resolved_impl_trait,
+                json_extract(n.details, '$.{is_public}'),
+                json_extract(n.details, '$.{restricted}')
          FROM nodes n
          JOIN path_dictionary p ON p.path_id = n.path_id
          LEFT JOIN files f ON f.path = p.path
@@ -638,6 +662,8 @@ fn load_db_duplicate_candidates(
            AND (?1 = 1 OR (n.is_test = 0 AND n.generated = 0 AND COALESCE(f.is_test, 0) = 0))
          ORDER BY p.path, n.line",
         impl_trait = NodeDetailKey::IMPL_TRAIT,
+        is_public = NodeDetailKey::IS_PUBLIC,
+        restricted = NodeDetailKey::RESTRICTED_VISIBILITY,
         calls = EdgeKind::Calls.as_str(),
         contains = EdgeKind::Contains.as_str(),
         impl_kind = NodeKind::Impl.as_str(),
@@ -660,6 +686,10 @@ fn load_db_duplicate_candidates(
                 signature: row.get(7)?,
                 inbound_callers: row.get(8)?,
                 impl_trait: row.get(9)?,
+                restriction: effective_restriction(
+                    row.get::<_, Option<bool>>(10)?.unwrap_or(false),
+                    row.get::<_, Option<String>>(11)?.as_deref(),
+                ),
                 is_standard_mapper_impl,
             },
         ))
@@ -747,10 +777,35 @@ fn collect_live_duplicate_candidates(
                     .to_owned(),
                 inbound_callers: 0,
                 impl_trait: resolved_trait,
+                restriction: effective_restriction(
+                    node.detail_bool(NodeDetailKey::IS_PUBLIC).unwrap_or(false),
+                    node.detail_str(NodeDetailKey::RESTRICTED_VISIBILITY),
+                ),
                 is_standard_mapper_impl: false,
             });
         }
     }
+}
+
+/// Test line spans (DB plus live overlay) used to include or exclude test code; empty when tests are fully in scope.
+fn scan_test_spans(
+    conn: Option<&Connection>,
+    needed: bool,
+    live_files: &[LiveDuplicateFile<'_>],
+) -> Result<TestLineSpans> {
+    let mut spans = match conn {
+        Some(c) if needed => load_test_line_spans(c)?,
+        _ => TestLineSpans::new(),
+    };
+    if needed {
+        for live in live_files {
+            spans.insert(
+                live.path.to_owned(),
+                node_test_spans(&live.typed.facts.nodes),
+            );
+        }
+    }
+    Ok(spans)
 }
 
 pub(crate) fn collect_symbol_duplicates_with_live(
@@ -762,26 +817,22 @@ pub(crate) fn collect_symbol_duplicates_with_live(
     let min_stmts = req.thresholds.min_lines.max(1);
     let live_paths: HashSet<&str> = live_files.iter().map(|f| f.path).collect();
     let roles = conn.map(FileRoles::load).transpose()?.unwrap_or_default();
-    let include_tests = roles.scope_is_test(req.scope)
+    let include_tests = req.tests_only
+        || roles.scope_is_test(req.scope)
         || req.probe_paths.is_some_and(|paths| {
             !paths.is_empty() && paths.iter().all(|p| roles.role(p).is_test())
         });
-    let mut test_spans = match (conn, include_tests) {
-        (Some(c), false) => load_test_line_spans(c)?,
-        _ => TestLineSpans::new(),
-    };
-    if !include_tests {
-        for live in live_files {
-            test_spans.insert(
-                live.path.to_owned(),
-                node_test_spans(&live.typed.facts.nodes),
-            );
-        }
-    }
+    let test_spans = scan_test_spans(conn, req.tests_only || !include_tests, live_files)?;
     let skip_candidate = |path: &str, line: usize| {
         let role = roles.role(path);
         let spans = test_spans.get(path).map_or(&[][..], Vec::as_slice);
-        role.is_archive() || (!include_tests && is_test_line(spans, role.is_test(), line))
+        let is_test = is_test_line(spans, role.is_test(), line);
+        role.is_archive()
+            || if req.tests_only {
+                !is_test
+            } else {
+                !include_tests && is_test
+            }
     };
 
     let mut pool = DuplicateCandidatePool::default();
@@ -848,7 +899,7 @@ pub(crate) fn collect_symbol_duplicates_with_live(
         &raw_candidates,
         &prepared,
         &is_probe,
-        req.thresholds,
+        req,
         &mut counted_duplicate_locations,
         &mut whole_symbol_duplicate_members,
         &mut result_groups,
@@ -864,6 +915,7 @@ pub(crate) fn collect_symbol_duplicates_with_live(
     );
     result_groups.retain(|g| g.locations.iter().any(|l| is_probe[l.candidate_idx]));
 
+    drop_mirrored_hints(&mut reuse_hints);
     reuse_hints.sort_by(|a, b| {
         b.inbound_callers
             .cmp(&a.inbound_callers)

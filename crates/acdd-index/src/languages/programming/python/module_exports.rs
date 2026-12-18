@@ -195,7 +195,7 @@ impl<'tree> ModuleExportCollector<'tree> {
         &self,
         source: &str,
         bindings: &ScopeBindings,
-    ) -> Vec<crate::semantic::ExportBinding> {
+    ) -> Vec<crate::semantic::types::model::ExportBinding> {
         let mut imports = HashMap::new();
         let mut import_positions = HashMap::new();
         let mut assignments = HashMap::<String, usize>::new();
@@ -287,7 +287,7 @@ impl<'tree> ModuleExportCollector<'tree> {
                             .is_some_and(|position| *position < assignment_position)
                     })
                     .filter(|_| !rebound.contains(receiver.as_str()));
-                crate::semantic::ExportBinding {
+                crate::semantic::types::model::ExportBinding {
                     name,
                     local: provider.map(|_| member),
                     module: provider.map(|(module, _)| module.clone()),
@@ -314,7 +314,7 @@ impl<'tree> ModuleExportCollector<'tree> {
                         && !self.conditional_imports.contains(&target)
                         && !self.conditional_writes.contains(&name)
                         && !self.conditional_writes.contains(&target))
-                    .then_some(crate::semantic::ExportBinding {
+                    .then_some(crate::semantic::types::model::ExportBinding {
                         name,
                         local: Some(target),
                         module: None,
@@ -330,7 +330,7 @@ impl<'tree> ModuleExportCollector<'tree> {
         &self,
         source: &str,
         bindings: &ScopeBindings,
-    ) -> (Vec<crate::semantic::ExportBinding>, Vec<LazyExport>) {
+    ) -> (Vec<crate::semantic::types::model::ExportBinding>, Vec<LazyExport>) {
         (
             self.collect(source, bindings),
             lazy_exports::extract(

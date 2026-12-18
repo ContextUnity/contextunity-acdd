@@ -6,7 +6,7 @@ fn run_file_route(renamed: bool) {
         "file_route",
         renamed,
         |fixture, label| {
-            let mut observe_specific = |observed: &operations::OperationPhase<'_>, _active| {
+            let observe_specific = |observed: &operations::OperationPhase<'_>, _active| {
                 for path in [
                     "screens/[id].vue",
                     "screens/dot.segment.vue",
@@ -29,21 +29,7 @@ fn run_file_route(renamed: bool) {
                     );
                 }
             };
-            let mut verify =
-                |phase: &str, active: bool, changed_target: operations::ChangedTarget| {
-                    let phase = format!("{label}: {phase}");
-                    operations::verify(
-                        fixture,
-                        &phase,
-                        active,
-                        changed_target,
-                        &mut observe_specific,
-                    );
-                };
-
-            fixture.install_manifest(&fixture.case.pack);
-            fixture.build();
-            verify("initial", true, None);
+            let mut verify = operations::install_build_and_verify(fixture, label, observe_specific);
 
             fixture.append_noop_comment(fixture.case.consumer);
             verify("consumer-only edit", true, None);

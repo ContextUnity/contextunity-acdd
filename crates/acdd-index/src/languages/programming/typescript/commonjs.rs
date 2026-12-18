@@ -1,7 +1,7 @@
 use super::scope_facts::nearest_binding_scope;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::types::SyntaxContext;
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;

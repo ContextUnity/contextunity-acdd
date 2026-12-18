@@ -1,6 +1,6 @@
 //! Glob (`*`) import expansion for Rust parent, scope, and module re-export bindings.
 
-use crate::languages::{profile::LanguageProfile, types as languages};
+use crate::languages::{profile::language_profile::LanguageProfile, types as languages};
 use crate::models::{tags::LanguageId, Node};
 
 #[cfg(feature = "lang-rust")]

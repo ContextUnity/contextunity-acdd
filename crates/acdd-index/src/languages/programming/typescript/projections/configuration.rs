@@ -3,7 +3,7 @@ use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
-use crate::semantic::ValueFlowFacts;
+use crate::semantic::types::model::ValueFlowFacts;
 use std::collections::HashMap;
 
 fn is_export_default_config_call(node: Syntax<'_>, source: &str, config_callee: &str) -> bool {
@@ -138,7 +138,7 @@ fn configuration_callable_imports(
     source: &str,
     config_callee: &str,
     descriptor: &manifests::syntax::CallableImports,
-) -> Option<crate::semantic::CallableImportConfiguration> {
+) -> Option<crate::semantic::types::framework_facts::CallableImportConfiguration> {
     fn property<'tree>(
         object: Syntax<'tree>,
         source: &str,
@@ -234,7 +234,7 @@ fn configuration_callable_imports(
             flag(options, source, &descriptor.scan_key)?,
         ),
     };
-    Some(crate::semantic::CallableImportConfiguration { enabled, scan })
+    Some(crate::semantic::types::framework_facts::CallableImportConfiguration { enabled, scan })
 }
 
 pub(in super::super) fn extract_configuration(

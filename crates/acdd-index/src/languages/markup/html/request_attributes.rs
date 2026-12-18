@@ -32,7 +32,7 @@ pub(super) fn extract_request_attributes(
     else {
         return;
     };
-    let origin = crate::semantic::ExtractionRuleOrigin {
+    let origin = crate::semantic::types::framework_facts::ExtractionRuleOrigin {
         pack: rule.pack.clone(),
         rule: rule.id.clone(),
     };
@@ -91,9 +91,9 @@ pub(super) fn extract_request_attributes(
     let mut context = Map::new();
     context.insert(
         "value_flow".into(),
-        json!(crate::semantic::ValueFlowFacts {
-            framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                facts: vec![crate::semantic::FrameworkFact::RuleOrigin(origin)],
+        json!(crate::semantic::types::model::ValueFlowFacts {
+            framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
+                facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(origin)],
                 ..Default::default()
             })),
             ..Default::default()

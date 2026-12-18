@@ -181,3 +181,14 @@ pub(super) fn collect_included_z_paths(
         }
     }
 }
+
+/// Run a git command emitting NUL-separated paths (`-z`) and return them as lossy UTF-8 strings.
+pub(super) fn git_z_path_list(worktree: &Path, args: &[&str]) -> Result<Vec<String>, AcddError> {
+    let out = run_git_checked(worktree, args, None, None, ErrorCode::ExternalGitDrift)?;
+    Ok(out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .collect())
+}

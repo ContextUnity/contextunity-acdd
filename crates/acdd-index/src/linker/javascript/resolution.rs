@@ -289,7 +289,7 @@ pub(in crate::linker) fn object_factory_this_member<'a>(
 #[cfg(feature = "lang-typescript")]
 fn strip_this_member_tail<'a>(
     expression: &'a str,
-    profile: Option<&dyn crate::languages::profile::LanguageProfile>,
+    profile: Option<&dyn crate::languages::profile::language_profile::LanguageProfile>,
 ) -> Option<&'a str> {
     let tail = if expression.contains("::") {
         expression

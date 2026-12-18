@@ -1,6 +1,6 @@
 use super::types::parse_rust_type_text;
 use crate::ast::syntax::text;
-use crate::semantic::{SourcePosition, TypeExpr};
+use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 

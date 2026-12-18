@@ -416,14 +416,7 @@ impl RouteContext {
             return self.lexical.python_scope(node, name);
         }
         let owner = self.lexical.owner(node, name)?;
-        let mut ancestor = node.parent();
-        while let Some(scope) = ancestor {
-            if scope.id() == owner {
-                return Some(scope);
-            }
-            ancestor = scope.parent();
-        }
-        None
+        crate::ast::syntax::ancestors(node).find(|scope| scope.id() == owner)
     }
 
     /// Moves raw Python summaries into the consuming traversal without retaining a copy.

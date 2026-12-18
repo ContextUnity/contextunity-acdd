@@ -2,7 +2,7 @@ use super::common::{for_each_tag_attribute, is_html_entity, source_node, NodeFie
 use crate::ast::syntax::{parse_island, text, Syntax};
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
-use crate::languages::profile::{LanguageProfile, TreeExtractArgs, TreeExtractor};
+use crate::languages::profile::language_profile::{LanguageProfile, TreeExtractArgs, TreeExtractor};
 use crate::languages::template::TemplateMasker;
 use crate::models::{json_usize, Diagnostic, Edge, Facts};
 use anyhow::{Context, Result};
@@ -402,7 +402,7 @@ fn classify_handler_attribute(
     attribute: Syntax<'_>,
     name: &str,
     named_rule_index: Option<usize>,
-) -> Option<(String, bool, Option<crate::semantic::ExtractionRuleOrigin>)> {
+) -> Option<(String, bool, Option<crate::semantic::types::framework_facts::ExtractionRuleOrigin>)> {
     if name.len() > 2 && name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("on")) {
         return Some(("handler".to_owned(), false, None));
     }
@@ -439,7 +439,7 @@ fn classify_handler_attribute(
                 (
                     kind,
                     is_object_scope,
-                    crate::semantic::ExtractionRuleOrigin {
+                    crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                         pack: rule.pack.clone(),
                         rule: rule.id.clone(),
                     },
@@ -468,22 +468,19 @@ fn enrich_handler_named_bindings(
     owner: &str,
     node_index: usize,
     named_static: bool,
-    origin: Option<&crate::semantic::ExtractionRuleOrigin>,
+    origin: Option<&crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
 ) {
     let rules = context.rules;
     let (facts, flows) = context.facts_and_flows_mut();
     let Some(node) = facts.nodes_mut().get_mut(node_index) else {
         return;
     };
-    let enrich = |flow: &mut crate::semantic::ValueFlowFacts| {
+    let enrich = |flow: &mut crate::semantic::types::model::ValueFlowFacts| {
         if let Some(origin) = origin {
             flow.push(origin.clone());
         }
         for (_, rule, domain, _, key) in named_attribute_bindings(rules, name) {
-            use crate::semantic::{
-                ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedTargetKind,
-                SourcePosition, StaticString, SymbolOperand,
-            };
+            use crate::semantic::types::{framework_facts::{ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedTargetKind, SymbolOperand}, primitives::{SourcePosition, StaticString}};
             if !named_static
                 || key.is_empty()
                 || key.len() > 256
@@ -525,7 +522,7 @@ fn enrich_handler_named_bindings(
                 crate::models::details::NodeDetailKey::VALUE_FLOW,
                 Value::Null,
             );
-            let mut flow = crate::semantic::ValueFlowFacts::default();
+            let mut flow = crate::semantic::types::model::ValueFlowFacts::default();
             enrich(&mut flow);
             flows.insert(owner.to_owned(), flow);
         }
@@ -534,7 +531,7 @@ fn enrich_handler_named_bindings(
             .detail_get(crate::models::details::NodeDetailKey::VALUE_FLOW)
             .filter(|value| !value.is_null())
             .map(|value| {
-                serde_json::from_value::<crate::semantic::ValueFlowFacts>(value.clone())
+                serde_json::from_value::<crate::semantic::types::model::ValueFlowFacts>(value.clone())
                     .expect("parser-owned script flow")
             })
             .unwrap_or_default();

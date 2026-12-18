@@ -1,6 +1,6 @@
 use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::programming::typescript::commonjs::required_module;
-use crate::semantic::ExportBinding;
+use crate::semantic::types::model::ExportBinding;
 use std::collections::HashSet;
 
 fn binding(

@@ -1,7 +1,7 @@
 use super::super::context::{chained_member_receiver, emit_inferred};
 use super::context::PhaseContext;
 use super::members;
-use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
+use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::languages::LanguageProfile;
 use crate::linker::{
     model::types::{qualified, ReceiverType},

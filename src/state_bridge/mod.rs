@@ -7,6 +7,7 @@ pub(crate) mod docs_domain;
 pub(crate) mod lint_domain;
 mod overview;
 pub mod services;
+pub(crate) mod spec_collection;
 pub(crate) mod spec_domain;
 mod worktree_scope;
 

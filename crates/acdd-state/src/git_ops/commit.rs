@@ -2,7 +2,7 @@
 
 use super::exec::{
     commit_has_exact_trailer, ensure_non_empty_git_identity, first_commit_with_exact_trailer,
-    format_message_with_trailer, run_git_checked, run_git_raw, run_git_stdout,
+    format_message_with_trailer, git_z_path_list, run_git_checked, run_git_raw, run_git_stdout,
     sync_default_index_paths,
 };
 use super::snapshot::{
@@ -709,7 +709,7 @@ fn commit_tree_and_single_parent(
 }
 
 fn diff_tree_paths(worktree: &Path, base: &str, new: &str) -> Result<Vec<String>, AcddError> {
-    let out = run_git_checked(
+    let raw = git_z_path_list(
         worktree,
         &[
             "diff-tree",
@@ -721,18 +721,8 @@ fn diff_tree_paths(worktree: &Path, base: &str, new: &str) -> Result<Vec<String>
             base,
             new,
         ],
-        None,
-        None,
-        ErrorCode::ExternalGitDrift,
     )?;
-    let mut paths = Vec::new();
-    for raw in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let s = String::from_utf8_lossy(raw);
-        if let Some(norm) = normalize_rel_path(&s) {
-            paths.push(norm);
-        }
-    }
-    Ok(paths)
+    Ok(raw.iter().filter_map(|s| normalize_rel_path(s)).collect())
 }
 
 pub(crate) fn find_claim_commit_in_range(

@@ -477,18 +477,7 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
 fn sql_table_external_callers_and_signature_scope_seam_matrix() {
     let ws = crate::common::Workspace::new();
     let root = ws.root();
-    let run_git = |args: &[&str]| {
-        let out = acdd_core::git::git_command(root, args).unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run_git(&["init"]);
-    run_git(&["config", "commit.gpgsign", "false"]);
-    run_git(&["config", "user.email", "test@example.com"]);
-    run_git(&["config", "user.name", "Test"]);
+    let run_git = init_identity_git_repo(root);
 
     std::fs::create_dir_all(root.join("migrations")).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
@@ -703,18 +692,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
 
     let ws = crate::common::Workspace::new();
     let root = ws.root();
-    let run_git = |args: &[&str]| {
-        let out = acdd_core::git::git_command(root, args).unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run_git(&["init"]);
-    run_git(&["config", "commit.gpgsign", "false"]);
-    run_git(&["config", "user.email", "test@example.com"]);
-    run_git(&["config", "user.name", "Test"]);
+    let run_git = init_identity_git_repo(root);
 
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("tests")).unwrap();
@@ -1186,4 +1164,21 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         ],
     );
     assert!(!cli_bad_detail.status.success());
+}
+
+/// Initializes a Git repository with a fixed test identity and returns a checked `git` runner.
+fn init_identity_git_repo(root: &std::path::Path) -> impl Fn(&[&str]) + '_ {
+    let run_git = move |args: &[&str]| {
+        let out = acdd_core::git::git_command(root, args).unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "commit.gpgsign", "false"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test"]);
+    run_git
 }

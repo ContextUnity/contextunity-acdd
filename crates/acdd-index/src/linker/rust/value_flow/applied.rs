@@ -8,7 +8,7 @@ use crate::linker::value_flow::types::{
 };
 use crate::{
     models::Node,
-    semantic::{SourcePosition, TypeExpr},
+    semantic::types::primitives::{SourcePosition, TypeExpr},
 };
 
 fn resolve_applied_result_alias<'a>(

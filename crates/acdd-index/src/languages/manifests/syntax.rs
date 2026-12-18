@@ -531,7 +531,9 @@ pub(crate) struct RuleProvenance<'a> {
 }
 
 impl<'a> RuleProvenance<'a> {
-    pub(crate) fn of(origin: &'a crate::semantic::ExtractionRuleOrigin) -> Self {
+    pub(crate) fn of(
+        origin: &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+    ) -> Self {
         Self::new(&origin.pack, &origin.rule)
     }
 

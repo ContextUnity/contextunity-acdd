@@ -239,12 +239,12 @@ fn assert_lib_coverage_statuses(conn: &rusqlite::Connection, expected: &[(&str, 
 
 #[test]
 fn rust_zero_heuristic_resolution_extensions_matrix() {
-    let workspace = Workspace::new();
-    workspace.write(
+    let workspace = Workspace::with_files(&[
+    (
         "Cargo.toml",
         "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nrusqlite = \"0.32\"\ntree-sitter = \"0.24\"\n",
-    );
-    workspace.write(
+    ),
+    (
         "src/enums.rs",
         r#"
 macro_rules! closed_enum {
@@ -256,8 +256,8 @@ macro_rules! closed_enum {
 closed_enum! { pub enum PublicKind { Alpha, Beta } }
 closed_enum! { enum HiddenKind { Gamma } }
 "#,
-    );
-    workspace.write(
+    ),
+    (
         "src/codec.rs",
         r#"
 pub trait WireEncode { fn encode(&self, out: &mut Vec<u8>); }
@@ -270,8 +270,8 @@ pub fn visit_tree<'a>(root: tree_sitter::Node<'a>, mut cb: impl FnMut(tree_sitte
     cb(root, true);
 }
 "#,
-    );
-    workspace.write(
+    ),
+    (
         "src/lib.rs",
         r#"
 mod codec;
@@ -305,7 +305,8 @@ fn check(
     Ok(())
 }
 "#,
-    );
+    ),
+    ]);
     workspace.build();
     let conn = workspace.open();
 
@@ -330,12 +331,12 @@ fn check(
 
 #[test]
 fn rust_precision_destructuring_macro_reexport_and_homonym_matrix() {
-    let workspace = Workspace::new();
-    workspace.write(
+    let workspace = Workspace::with_files(&[
+    (
         "Cargo.toml",
         "[package]\nname = \"precision_probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nclap = { version = \"4\", features = [\"derive\"] }\n",
-    );
-    workspace.write(
+    ),
+    (
         "src/models.rs",
         r#"
 pub struct Store;
@@ -367,8 +368,8 @@ macro_rules! enum_codec {
     };
 }
 "#,
-    );
-    workspace.write(
+    ),
+    (
         "src/facade.rs",
         r#"
 pub(crate) mod inner {
@@ -380,8 +381,8 @@ pub(crate) mod inner {
 
 pub(crate) use self::inner::AliasTarget as PublicAliasTarget;
 "#,
-    );
-    workspace.write(
+    ),
+    (
         "src/lib.rs",
         r#"
 mod models;
@@ -450,7 +451,8 @@ fn exercise(
     ok
 }
 "#,
-    );
+    ),
+    ]);
     workspace.build();
     let conn = workspace.open();
 
@@ -661,14 +663,14 @@ pub fn tuple_option_join_and_monotonic_loop(
         language: acdd_index::models::tags::LanguageId::Python,
         generated: false,
         details: serde_json::json!({
-            "value_flow": acdd_index::semantic::ValueFlowFacts {
-                bindings: vec![acdd_index::semantic::BindingFact {
+            "value_flow": acdd_index::semantic::types::model::ValueFlowFacts {
+                bindings: vec![acdd_index::semantic::types::model::BindingFact {
                     name: "pair".into(),
-                    position: acdd_index::semantic::SourcePosition { line: 2, column: 4 },
-                    value: acdd_index::semantic::ValueExpr::BranchJoin {
+                    position: acdd_index::semantic::types::primitives::SourcePosition { line: 2, column: 4 },
+                    value: acdd_index::semantic::types::model::ValueExpr::BranchJoin {
                         alternatives: vec![
-                            acdd_index::semantic::ValueExpr::Alias { name: "a".into() },
-                            acdd_index::semantic::ValueExpr::Alias { name: "b".into() },
+                            acdd_index::semantic::types::model::ValueExpr::Alias { name: "a".into() },
+                            acdd_index::semantic::types::model::ValueExpr::Alias { name: "b".into() },
                         ],
                     },
                     conditional: false,
@@ -683,7 +685,7 @@ pub fn tuple_option_join_and_monotonic_loop(
             &self,
             _scope: &'a acdd_index::models::Node,
             name: &str,
-            _at: acdd_index::semantic::SourcePosition,
+            _at: acdd_index::semantic::types::primitives::SourcePosition,
             _role: acdd_index::linker::value_flow::SymbolRole,
         ) -> acdd_index::linker::value_flow::Symbol<'a> {
             use acdd_index::linker::value_flow::{Symbol, TypeTarget};
@@ -714,17 +716,21 @@ pub fn tuple_option_join_and_monotonic_loop(
     );
     let joined = vf_index.resolve_value(
         owner_ref,
-        &acdd_index::semantic::ValueExpr::BranchJoin {
+        &acdd_index::semantic::types::model::ValueExpr::BranchJoin {
             alternatives: vec![
-                acdd_index::semantic::ValueExpr::Annotated {
-                    type_expr: acdd_index::semantic::TypeExpr::Named { name: "a".into() },
+                acdd_index::semantic::types::model::ValueExpr::Annotated {
+                    type_expr: acdd_index::semantic::types::primitives::TypeExpr::Named {
+                        name: "a".into(),
+                    },
                 },
-                acdd_index::semantic::ValueExpr::Annotated {
-                    type_expr: acdd_index::semantic::TypeExpr::Named { name: "b".into() },
+                acdd_index::semantic::types::model::ValueExpr::Annotated {
+                    type_expr: acdd_index::semantic::types::primitives::TypeExpr::Named {
+                        name: "b".into(),
+                    },
                 },
             ],
         },
-        acdd_index::semantic::SourcePosition { line: 3, column: 0 },
+        acdd_index::semantic::types::primitives::SourcePosition { line: 3, column: 0 },
         &TupleResolver(owner_ref),
     );
     assert!(

@@ -1127,55 +1127,58 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
         let mut impact_page = options(1);
         impact_page.detail = detail;
         let mut reached = Vec::new();
-        loop {
-            let impact = traversal::impact::traverse_with_path_options(
-                &conn,
-                "run",
-                None,
-                &traversal::TraversalOptions {
-                    depth: 1,
-                    direction: traversal::ImpactDirection::Outbound,
-                    mode: traversal::TraversalMode::Calls,
-                    edge_types: None,
-                    page: &impact_page,
-                },
-            )
-            .unwrap();
-            for node in impact["nodes"]["items"].as_array().unwrap() {
-                if node["is_seed"] == true {
-                    assert!(node.get("via").is_none());
-                    assert!(node.get("edge").is_none());
-                    continue;
+        drain_pages(
+            &mut impact_page,
+            |page| {
+                traversal::impact::traverse_with_path_options(
+                    &conn,
+                    "run",
+                    None,
+                    &traversal::TraversalOptions {
+                        depth: 1,
+                        direction: traversal::ImpactDirection::Outbound,
+                        mode: traversal::TraversalMode::Calls,
+                        edge_types: None,
+                        page,
+                    },
+                )
+                .unwrap()["nodes"]
+                    .clone()
+            },
+            |impact, _| {
+                for node in impact["items"].as_array().unwrap() {
+                    if node["is_seed"] == true {
+                        assert!(node.get("via").is_none());
+                        assert!(node.get("edge").is_none());
+                        continue;
+                    }
+                    let edge = &node["edge"];
+                    let expected = pages
+                        .iter()
+                        .find(|edge| edge["dst_public_id"] == node["id"])
+                        .unwrap();
+                    for field in [
+                        "kind",
+                        "path",
+                        "line",
+                        "confidence",
+                        "src_public_id",
+                        "dst_public_id",
+                    ] {
+                        assert_eq!(edge[field], expected[field], "{field}: {node}");
+                    }
+                    assert_eq!(edge["direction"], "outbound");
+                    if edge["kind"] == "possible_calls" {
+                        assert_eq!(edge["line"], 10);
+                        assert_eq!(edge["confidence"], "possible");
+                    }
+                    if detail == Detail::Full {
+                        assert!(edge["evidence"].is_string());
+                    }
+                    reached.push(node["id"].as_str().unwrap().to_owned());
                 }
-                let edge = &node["edge"];
-                let expected = pages
-                    .iter()
-                    .find(|edge| edge["dst_public_id"] == node["id"])
-                    .unwrap();
-                for field in [
-                    "kind",
-                    "path",
-                    "line",
-                    "confidence",
-                    "src_public_id",
-                    "dst_public_id",
-                ] {
-                    assert_eq!(edge[field], expected[field], "{field}: {node}");
-                }
-                assert_eq!(edge["direction"], "outbound");
-                if edge["kind"] == "possible_calls" {
-                    assert_eq!(edge["line"], 10);
-                    assert_eq!(edge["confidence"], "possible");
-                }
-                if detail == Detail::Full {
-                    assert!(edge["evidence"].is_string());
-                }
-                reached.push(node["id"].as_str().unwrap().to_owned());
-            }
-            if !continue_page(&mut impact_page, &impact["nodes"]) {
-                break;
-            }
-        }
+            },
+        );
         assert_eq!(reached.len(), 4);
         assert_eq!(reached.iter().collect::<BTreeSet<_>>().len(), 4);
         for edge in &possible {

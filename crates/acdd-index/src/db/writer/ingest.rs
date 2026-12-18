@@ -927,8 +927,8 @@ fn declared_return_type<'a>(node: &'a Node, facts: &TypedFacts) -> Option<Cow<'a
     (!output.is_empty()).then_some(Cow::Owned(output))
 }
 
-fn write_return_type(output: &mut String, ty: &crate::semantic::TypeExpr) {
-    use crate::semantic::TypeExpr;
+fn write_return_type(output: &mut String, ty: &crate::semantic::types::primitives::TypeExpr) {
+    use crate::semantic::types::primitives::TypeExpr;
     match ty {
         TypeExpr::Named { name } | TypeExpr::Applied { base: name, .. } => {
             output.push_str(name);

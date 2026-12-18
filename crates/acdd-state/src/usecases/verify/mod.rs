@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 mod action;
-mod checks;
+pub(crate) mod checks;
 mod memory_evidence;
 
 use action::{mark_trace_failed_if_contract_error, recover_running_mutating_trace};

@@ -13,7 +13,7 @@ pub(super) use crate::linker::model::types::import_provider_modules;
 pub(super) use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 pub(super) use crate::{
     models::{Facts, Node, ReceiverHint, Reference},
-    semantic::SourcePosition,
+    semantic::types::primitives::SourcePosition,
 };
 pub(super) use hashbrown::{HashMap, HashSet};
 
@@ -105,8 +105,8 @@ pub(super) type FactoryImport<'a> = Option<(&'a Node, SymbolId, SourcePosition)>
 
 #[derive(Clone, Copy)]
 pub(super) enum FactoryBinding<'a> {
-    Declaration(&'a crate::semantic::BindingFact),
-    Initializer(&'a crate::semantic::BindingFact),
+    Declaration(&'a crate::semantic::types::model::BindingFact),
+    Initializer(&'a crate::semantic::types::model::BindingFact),
     Invalid,
 }
 
@@ -147,9 +147,9 @@ pub(crate) struct Context<'a> {
     pub(super) members: HashMap<(SymbolId, SymbolId, bool), Vec<&'a Node>>,
     pub(super) member_bases: HashMap<SymbolId, Vec<SymbolId>>,
     pub(super) member_states:
-        HashMap<&'static str, &'a (dyn languages::profile::LanguageMemberIndex + 'a)>,
+        HashMap<&'static str, &'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a)>,
     pub(super) import_states:
-        HashMap<&'static str, &'a (dyn languages::profile::LanguageImportState + 'a)>,
+        HashMap<&'static str, &'a (dyn languages::import_context::LanguageImportState + 'a)>,
     pub(in crate::linker) shadowed_root_bindings: HashSet<(PathId, SymbolId)>,
 }
 
@@ -195,7 +195,7 @@ impl<'ctx, 'a> LanguageMemberLookup<'ctx, 'a> {
     fn member_state(
         &self,
         language_id: &str,
-    ) -> Option<&'a (dyn languages::profile::LanguageMemberIndex + 'a)> {
+    ) -> Option<&'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a)> {
         self.context.member_state(language_id)
     }
 
@@ -206,7 +206,7 @@ impl<'ctx, 'a> LanguageMemberLookup<'ctx, 'a> {
         member: &str,
         associated: bool,
         caller: &Node,
-    ) -> languages::profile::LanguageMemberResult<'a> {
+    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
         self.context
             .lookup_language_member(language_id, receiver, member, associated, caller)
     }
@@ -232,14 +232,14 @@ impl<'a> Context<'a> {
     pub(in crate::linker) fn import_state(
         &self,
         language_id: &str,
-    ) -> Option<&'a (dyn languages::profile::LanguageImportState + 'a)> {
+    ) -> Option<&'a (dyn languages::import_context::LanguageImportState + 'a)> {
         self.import_states.get(language_id).copied()
     }
 
     pub(in crate::linker) fn member_state(
         &self,
         language_id: &str,
-    ) -> Option<&'a (dyn languages::profile::LanguageMemberIndex + 'a)> {
+    ) -> Option<&'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a)> {
         self.member_states.get(language_id).copied()
     }
 
@@ -250,9 +250,9 @@ impl<'a> Context<'a> {
         member: &str,
         associated: bool,
         caller: &Node,
-    ) -> languages::profile::LanguageMemberResult<'a> {
+    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
         languages::by_id(language_id).map_or(
-            languages::profile::LanguageMemberResult::Unknown,
+            languages::profile::member_index::LanguageMemberResult::Unknown,
             |profile| {
                 profile.linker().lookup_member(
                     &self.member_states,
@@ -271,11 +271,11 @@ impl<'a> Context<'a> {
         language_id: &str,
         receiver: &Node,
         member: &str,
-    ) -> languages::profile::LanguageMemberResult<'a> {
-        self.member_state(language_id)
-            .map_or(languages::profile::LanguageMemberResult::Unknown, |state| {
-                state.lookup_property(receiver, member)
-            })
+    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
+        self.member_state(language_id).map_or(
+            languages::profile::member_index::LanguageMemberResult::Unknown,
+            |state| state.lookup_property(receiver, member),
+        )
     }
 
     pub(in crate::linker) fn lookup_language_builtin(
@@ -285,9 +285,9 @@ impl<'a> Context<'a> {
         member: &str,
         associated: bool,
         caller: &Node,
-    ) -> languages::profile::LanguageMemberResult<'a> {
+    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
         languages::by_id(language_id).map_or(
-            languages::profile::LanguageMemberResult::Unknown,
+            languages::profile::member_index::LanguageMemberResult::Unknown,
             |profile| {
                 profile.linker().lookup_builtin(
                     &self.member_states,
@@ -512,7 +512,7 @@ impl<'a> Context<'a> {
                     false,
                     contract_decl,
                 ) {
-                    languages::profile::LanguageMemberResult::Local(node)
+                    languages::profile::member_index::LanguageMemberResult::Local(node)
                         if node.id != contract_decl.id =>
                     {
                         Some(node)
@@ -598,177 +598,6 @@ impl<'a> Context<'a> {
                             && reference.alias.as_deref() == Some(alias)
                 )
             })
-    }
-
-    pub(in crate::linker) fn component_builtin(&self, path: &str, tag: &str) -> Option<&str> {
-        let tag = self.lookup_symbol(tag)?;
-        self.component_builtins
-            .get(&self.lookup_path(path)?)?
-            .get(&tag)
-            .map(String::as_str)
-    }
-
-    pub(in crate::linker) fn component_candidates(&self, path: &str, tag: &str) -> Vec<&'a Node> {
-        let (Some(path), Some(tag)) = (self.lookup_path(path), self.lookup_symbol(tag)) else {
-            return Vec::new();
-        };
-        let mut candidates: Vec<_> = self
-            .component_consumers
-            .get(&path)
-            .into_iter()
-            .flatten()
-            .filter_map(|&index| self.component_candidates.get(index)?.get(&tag))
-            .flatten()
-            .copied()
-            .collect();
-        candidates.sort_unstable_by(|left, right| left.id.cmp(&right.id));
-        candidates.dedup_by(|left, right| left.id == right.id);
-        candidates
-    }
-
-    pub(in crate::linker) fn autoimport(&self, path: &str, name: &str) -> bool {
-        let Some(path) = self.lookup_path(path) else {
-            return false;
-        };
-        let Some(name) = self.lookup_symbol(name) else {
-            return false;
-        };
-        self.autoimports
-            .get(&path)
-            .is_some_and(|names| names.contains_key(&name))
-            || self
-                .implicit_builtins
-                .get(&path)
-                .is_some_and(|names| names.contains_key(&name))
-    }
-
-    /// Only configured, complete exported callables supplement ordinary lexical calls.
-    pub(in crate::linker) fn implicit_callables(&self, owner: &Node, name: &str) -> Vec<&'a Node> {
-        let mut candidates = Vec::new();
-        let Some(name_id) = self.lookup_symbol(name) else {
-            return candidates;
-        };
-        let Some(path) = self.lookup_path(&owner.path) else {
-            return candidates;
-        };
-        for scope in self
-            .callable_scopes
-            .get(&path)
-            .into_iter()
-            .flatten()
-            .filter(|scope| scope.implicit)
-        {
-            if scope.incomplete {
-                return Vec::new();
-            }
-            let Some(found) = scope.names.get(&name_id) else {
-                continue;
-            };
-            if found.incomplete {
-                return Vec::new();
-            }
-            for node in &found.nodes {
-                if candidates
-                    .iter()
-                    .any(|previous: &&Node| previous.id == node.id)
-                {
-                    continue;
-                }
-                if candidates.len() == 8 {
-                    return Vec::new();
-                }
-                candidates.push(*node);
-            }
-        }
-        if !candidates.is_empty() && !self.configured_unshadowed(owner, name) {
-            candidates.clear();
-        }
-        candidates
-    }
-
-    /// Confined aliases normalize into the existing canonical import path.
-    pub(in crate::linker) fn callable_import_path(
-        &self,
-        path: &str,
-        reference: &Reference,
-    ) -> Option<ImportPath> {
-        let (module, _) = self.callable_import_module(path, reference)?;
-        Some(ImportPath {
-            namespace: module.qualname.clone(),
-            relative: true,
-            symbol_path: false,
-        })
-    }
-
-    pub(super) fn callable_import_module(
-        &self,
-        path: &str,
-        reference: &Reference,
-    ) -> Option<(&'a Node, &CallableCandidates<'a>)> {
-        let source = reference.module.as_deref()?;
-        let path = self.lookup_path(path)?;
-        let mut selected: Option<(&Node, &CallableCandidates<'a>)> = None;
-        for scope in self.callable_scopes.get(&path).into_iter().flatten() {
-            if scope.incomplete {
-                return None;
-            }
-            for alias in &scope.aliases {
-                let alias = self.interner.resolve_symbol(*alias);
-                let Some(tail) = source.strip_prefix(alias) else {
-                    continue;
-                };
-                if tail
-                    .split('/')
-                    .any(|part| part.is_empty() || matches!(part, "." | ".."))
-                    || tail.contains('\\')
-                {
-                    return None;
-                }
-                let module = scope.modules.get(&self.lookup_path(tail)?)?;
-                let target = module
-                    .exports
-                    .get(&self.lookup_symbol(reference.expression.as_str())?)?;
-                if target.incomplete || target.nodes.is_empty() {
-                    return None;
-                }
-                if selected.is_some_and(|(previous, _)| previous.id != module.owner.id) {
-                    return None;
-                }
-                selected = Some((module.owner, target));
-            }
-        }
-        let selected = selected?;
-        let alias = reference.alias.as_deref()?;
-        let owner = reference.source.as_str();
-        let owner_id = self.lookup_symbol(owner)?;
-        let alias_id = self.lookup_symbol(alias)?;
-        let rebound = match self.factory_declarations.get(&owner_id) {
-            Some(FactoryDeclarations::Indexed { rebindings, .. }) => {
-                rebindings.is_some_and(|names| names.binary_search(&alias_id).is_ok())
-            }
-            Some(FactoryDeclarations::Raw(node)) => {
-                node.rebinding_names().any(|name| name == alias)
-            }
-            None => false,
-        };
-        if rebound || self.factory_bindings.contains_key(&(owner_id, alias_id)) {
-            return None;
-        }
-        Some(selected)
-    }
-
-    pub(in crate::linker) fn autoimport_evidence(&self, path: &str, name: &str) -> Option<&str> {
-        let path = self.lookup_path(path)?;
-        let name = self.lookup_symbol(name)?;
-        self.autoimports
-            .get(&path)
-            .and_then(|names| names.get(&name))
-            .or_else(|| {
-                self.implicit_builtins
-                    .get(&path)
-                    .and_then(|names| names.get(&name))
-            })
-            .map(String::as_str)
     }
 
     pub(in crate::linker) fn unshadowed_global(
@@ -886,7 +715,7 @@ impl<'a> Context<'a> {
         key: &str,
         kind: &str,
     ) -> Option<Symbol<'a>> {
-        use crate::semantic::StaticString;
+        use crate::semantic::types::primitives::StaticString;
         if kind != "filter" {
             return None;
         }
@@ -942,7 +771,7 @@ impl<'a> Context<'a> {
 
     pub(in crate::linker) fn with_member_state(
         mut self,
-        state: &'a (dyn languages::profile::LanguageMemberIndex + 'a),
+        state: &'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a),
     ) -> Self {
         for &language_id in state.language_ids() {
             self.member_states.insert(language_id, state);
@@ -1036,7 +865,9 @@ impl<'a> Context<'a> {
             .filter(|state| state.handles_receiver(receiver))
         {
             return match state.lookup_member(receiver, member, associated, caller) {
-                languages::profile::LanguageMemberResult::Ambiguous => Symbol::Ambiguous,
+                languages::profile::member_index::LanguageMemberResult::Ambiguous => {
+                    Symbol::Ambiguous
+                }
                 result => Self::classify(result.into_nodes().into_iter(), SymbolRole::Callable),
             };
         }
@@ -1089,8 +920,12 @@ impl<'a> Context<'a> {
             return Member::Unknown;
         }
         match self.lookup_language_property(receiver.language.as_str(), receiver, member) {
-            languages::profile::LanguageMemberResult::Local(field) => Member::Local(field),
-            languages::profile::LanguageMemberResult::Candidates(fields) if fields.len() > 1 => {
+            languages::profile::member_index::LanguageMemberResult::Local(field) => {
+                Member::Local(field)
+            }
+            languages::profile::member_index::LanguageMemberResult::Candidates(fields)
+                if fields.len() > 1 =>
+            {
                 Member::Ambiguous
             }
             _ => Member::Unknown,

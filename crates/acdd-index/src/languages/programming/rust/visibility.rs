@@ -103,6 +103,18 @@ pub(crate) fn declared_restricted_scope(node: &Node, module: &str) -> Option<Str
     restricted_scope(restriction, module, &node.path)
 }
 
+/// Whether an owner declared in `owner_module` (file `owner_path`) with the persisted `restriction` is visible
+/// from `requester`; a private declaration is the `self` restriction.
+pub(crate) fn restriction_admits(
+    restriction: &str,
+    owner_module: &str,
+    owner_path: &str,
+    requester: &str,
+) -> bool {
+    restricted_scope(restriction, owner_module, owner_path)
+        .is_some_and(|scope| within(requester, &scope))
+}
+
 pub(crate) fn module_namespace(name: &str) -> &str {
     name.strip_suffix(".lib")
         .or_else(|| name.strip_suffix(".main"))

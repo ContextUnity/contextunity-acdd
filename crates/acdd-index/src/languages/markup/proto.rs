@@ -1,4 +1,4 @@
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{relative_namespace, ImportPath, LanguageFamily, SyntaxContext};
 use crate::ast::syntax::{field, text};
 use crate::models::{Facts, Reference};

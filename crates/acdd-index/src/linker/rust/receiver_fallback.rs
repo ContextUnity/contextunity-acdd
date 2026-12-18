@@ -106,8 +106,8 @@ fn strip_unary_ops<'a>(mut segment: &'a str, unary_ops: &mut [u8; 4]) -> (&'a st
 
 fn fallback_receiver_value(
     expression: &str,
-    at: crate::semantic::SourcePosition,
-) -> Option<crate::semantic::ValueExpr> {
+    at: crate::semantic::types::primitives::SourcePosition,
+) -> Option<crate::semantic::types::model::ValueExpr> {
     if expression.len() > 512
         || (!expression.contains('.') && !expression.contains("::") && expression.ends_with("()"))
     {
@@ -126,10 +126,13 @@ fn fallback_receiver_value(
 fn parse_fallback_segment(
     index: usize,
     raw_segment: &str,
-    value: Option<crate::semantic::ValueExpr>,
-    at: crate::semantic::SourcePosition,
-) -> Option<crate::semantic::ValueExpr> {
-    use crate::semantic::{CallSiteEvidence, TypeExpr, ValueExpr};
+    value: Option<crate::semantic::types::model::ValueExpr>,
+    at: crate::semantic::types::primitives::SourcePosition,
+) -> Option<crate::semantic::types::model::ValueExpr> {
+    use crate::semantic::types::{
+        model::{CallSiteEvidence, ValueExpr},
+        primitives::TypeExpr,
+    };
     let mut unary_ops = [0u8; 4];
     let (segment, unary_len) = if index == 0 {
         strip_unary_ops(raw_segment, &mut unary_ops)
@@ -185,9 +188,9 @@ fn parse_fallback_segment(
         next = ValueExpr::RustProject {
             value: Box::new(next),
             operation: if op == b'*' {
-                crate::semantic::types::RustProjection::Dereference
+                crate::semantic::types::model::RustProjection::Dereference
             } else {
-                crate::semantic::types::RustProjection::Reference {
+                crate::semantic::types::model::RustProjection::Reference {
                     mutable: op == b'm',
                 }
             },

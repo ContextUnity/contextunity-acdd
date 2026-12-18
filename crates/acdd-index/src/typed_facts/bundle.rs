@@ -2,7 +2,9 @@ use super::flow_store::FlowStore;
 use crate::models::facts::{Facts, PublicNodesView};
 use crate::models::types::{Node, ReceiverHint, Reference};
 use crate::semantic::types::{
-    NamedBindingRole, SourcePosition, StaticString, ValueExpr, ValueFlowFacts,
+    framework_facts::NamedBindingRole,
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, StaticString},
 };
 use rayon::prelude::*;
 use serde_json::Value;

@@ -10,6 +10,14 @@ pub mod traits;
 
 /// Delegate all [`StateReader`] methods on `$ty` to an inner reader or `with_reader` store.
 macro_rules! impl_state_reader_delegate {
+    (@call $self_val:expr, $self_ident:ident, direct, $target:expr, reporting :: $method:ident($($arg:expr),*)) => {{
+        let $self_ident = $self_val;
+        $target.$method($($arg),*)
+    }};
+    (@call $self_val:expr, $self_ident:ident, with_reader, $target:expr, reporting :: $method:ident($($arg:expr),*)) => {{
+        let $self_ident = $self_val;
+        $target.with_reader(|conn| $crate::store::sqlite::reader::reporting::$method(conn $(, $arg)*))
+    }};
     (@call $self_val:expr, $self_ident:ident, direct, $target:expr, $method:ident($($arg:expr),*)) => {{
         let $self_ident = $self_val;
         $target.$method($($arg),*)
@@ -115,14 +123,14 @@ macro_rules! impl_state_reader_delegate {
                 run_id: &acdd_core::contracts::ids::RunId,
                 req: &$crate::types::BlackboardListReq,
             ) -> Result<$crate::types::BlackboardPage, acdd_core::errors::AcddError> {
-                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, list_blackboard(run_id, req))
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, reporting::list_blackboard(run_id, req))
             }
 
             fn load_tombstone(
                 &self,
                 run_id: &acdd_core::contracts::ids::RunId,
             ) -> Result<Option<$crate::types::RunTombstoneRecord>, acdd_core::errors::AcddError> {
-                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_tombstone(run_id))
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, reporting::load_tombstone(run_id))
             }
 
             fn max_spec_number(
@@ -130,13 +138,13 @@ macro_rules! impl_state_reader_delegate {
                 collection: &str,
                 prefix: &str,
             ) -> Result<Option<u32>, acdd_core::errors::AcddError> {
-                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, max_spec_number(collection, prefix))
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, reporting::max_spec_number(collection, prefix))
             }
 
             fn observability_snapshot(
                 &self,
             ) -> Result<$crate::types::ObservabilitySnapshot, acdd_core::errors::AcddError> {
-                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, observability_snapshot())
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, reporting::observability_snapshot())
             }
 
             fn subscribe_wait(

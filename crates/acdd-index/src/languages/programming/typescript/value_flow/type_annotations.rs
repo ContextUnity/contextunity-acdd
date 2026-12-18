@@ -1,5 +1,5 @@
 use crate::ast::syntax::{text, Syntax};
-use crate::semantic::TypeExpr;
+use crate::semantic::types::primitives::TypeExpr;
 use std::collections::{BTreeMap, HashSet};
 
 pub(in super::super) fn single_non_null_union_member<'t>(
@@ -195,7 +195,7 @@ pub(super) fn extract_ts_callable_signature(
     root: Syntax<'_>,
     source: &str,
     return_type: Option<TypeExpr>,
-) -> Option<crate::semantic::CallableSignature> {
+) -> Option<crate::semantic::types::model::CallableSignature> {
     if !matches!(
         root.kind(),
         "function_declaration"
@@ -233,7 +233,7 @@ pub(super) fn extract_ts_callable_signature(
                     named_type(annotation, source)
                 })
                 .unwrap_or(TypeExpr::Unknown);
-            params.push(crate::semantic::CallableParameter {
+            params.push(crate::semantic::types::model::CallableParameter {
                 name,
                 type_expr: param_ty,
                 callback_params,
@@ -243,7 +243,7 @@ pub(super) fn extract_ts_callable_signature(
     if !has_callback_param {
         return None;
     }
-    let sig = crate::semantic::CallableSignature {
+    let sig = crate::semantic::types::model::CallableSignature {
         has_receiver,
         params,
         return_type,

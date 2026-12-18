@@ -2,7 +2,9 @@ use crate::ast::syntax::{text, Syntax};
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
 use crate::languages::profile::{
-    LanguageLinker, LanguageProfile, TreeExtractArgs, TreeExtractor, GENERIC_LINKER,
+    imports::ImportLinker, language_profile::{LanguageProfile, TreeExtractArgs, TreeExtractor},
+    references::ReferenceLinker, type_resolution::TypeLinker, value_flow::ValueFlowLinker,
+    LanguageLinker, GENERIC_LINKER,
 };
 use crate::languages::template::{TemplateMasker, TemplateTagKind};
 use crate::languages::types::{
@@ -35,7 +37,7 @@ static HTML: Html = Html;
 pub(crate) struct HtmlLinker;
 pub(crate) static HTML_LINKER: HtmlLinker = HtmlLinker;
 
-impl LanguageLinker for HtmlLinker {
+impl ImportLinker for HtmlLinker {
     fn reference_extension_factory<'a>(
         &self,
         input: &crate::linker::traits::ReferenceWorkspace<'a>,
@@ -44,6 +46,64 @@ impl LanguageLinker for HtmlLinker {
             crate::linker::html::reference_phase::WorkspaceReferences::new(input),
         ))
     }
+    fn allows_multi_file_modules(&self) -> bool {
+        true
+    }
+    fn module_namespaces(
+        &self,
+        profile: &dyn LanguageProfile,
+        node: &crate::models::Node,
+        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
+        out: &mut Vec<String>,
+    ) {
+        GENERIC_LINKER.module_namespaces(profile, node, dependencies, out);
+    }
+    fn resolve_import<'ctx, 'a, 'input>(
+        &self,
+        context: &mut crate::languages::import_context::ImportContext<'ctx, 'a, 'input>,
+    ) -> crate::languages::profile::imports::ImportResolution<'a> {
+        GENERIC_LINKER.resolve_import(context)
+    }
+
+    fn import_edge_owner<'a>(
+        &self,
+        owner: &'a crate::models::Node,
+        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::models::Node>,
+        interner: &crate::interner::LinkerInterner<'a>,
+        path: &str,
+    ) -> Option<&'a str> {
+        use crate::models::{
+            details::NodeDetailKey,
+            tags::{LanguageId, NodeKind},
+        };
+        let delegates = owner.language == LanguageId::Html
+            || (owner.kind == NodeKind::TemplateScope
+                && owner.detail_entry(NodeDetailKey::EMBEDDED_LANGUAGE)
+                    == LanguageId::Javascript.as_str());
+        delegates
+            .then(|| {
+                owner
+                    .detail_entry(NodeDetailKey::HTML_IMPORT_OWNER)
+                    .as_str()
+            })
+            .flatten()
+            .filter(|id| {
+                interner.lookup_node(by_id, id).is_some_and(|n| {
+                    n.kind == NodeKind::Module && n.language == LanguageId::Html && n.path == path
+                })
+            })
+    }
+    fn required_configuration_facts(
+        &self,
+        facts: &std::collections::BTreeMap<String, crate::typed_facts::TypedFacts>,
+        catalog: &[(&str, &str)],
+        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
+    ) -> std::collections::BTreeSet<String> {
+        crate::linker::html::templates::required_full_facts(facts, catalog, dependencies)
+    }
+}
+
+impl ReferenceLinker for HtmlLinker {
     #[cfg(feature = "lang-typescript")]
     fn object_ownership<'a>(
         &self,
@@ -53,7 +113,7 @@ impl LanguageLinker for HtmlLinker {
         >,
         interner: &crate::interner::LinkerInterner<'_>,
         rules: &[crate::languages::manifests::syntax::SyntaxRule],
-    ) -> Option<&'a crate::semantic::ObjectOwnershipFact> {
+    ) -> Option<&'a crate::semantic::types::framework_facts::ObjectOwnershipFact> {
         crate::linker::typescript::profile_linker::TYPESCRIPT_LINKER
             .object_ownership(node, flows, interner, rules)
     }
@@ -133,53 +193,18 @@ impl LanguageLinker for HtmlLinker {
     fn builtin_origin(&self) -> Option<&'static str> {
         Some("JavaScript/Web platform")
     }
-    fn allows_multi_file_modules(&self) -> bool {
-        true
-    }
-    fn module_namespaces(
+    fn is_local_unverified_request(
         &self,
-        profile: &dyn LanguageProfile,
         node: &crate::models::Node,
-        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
-        out: &mut Vec<String>,
-    ) {
-        GENERIC_LINKER.module_namespaces(profile, node, dependencies, out);
-    }
-    fn resolve_import<'ctx, 'a, 'input>(
-        &self,
-        context: &mut crate::languages::profile::ImportContext<'ctx, 'a, 'input>,
-    ) -> crate::languages::profile::ImportResolution<'a> {
-        GENERIC_LINKER.resolve_import(context)
-    }
-
-    fn import_edge_owner<'a>(
-        &self,
-        owner: &'a crate::models::Node,
-        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::models::Node>,
-        interner: &crate::interner::LinkerInterner<'a>,
+        flow: &crate::semantic::types::model::ValueFlowFacts,
         path: &str,
-    ) -> Option<&'a str> {
-        use crate::models::{
-            details::NodeDetailKey,
-            tags::{LanguageId, NodeKind},
-        };
-        let delegates = owner.language == LanguageId::Html
-            || (owner.kind == NodeKind::TemplateScope
-                && owner.detail_entry(NodeDetailKey::EMBEDDED_LANGUAGE)
-                    == LanguageId::Javascript.as_str());
-        delegates
-            .then(|| {
-                owner
-                    .detail_entry(NodeDetailKey::HTML_IMPORT_OWNER)
-                    .as_str()
-            })
-            .flatten()
-            .filter(|id| {
-                interner.lookup_node(by_id, id).is_some_and(|n| {
-                    n.kind == NodeKind::Module && n.language == LanguageId::Html && n.path == path
-                })
-            })
+        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
+    ) -> bool {
+        crate::linker::html::relations::is_request(node, flow, path, dependencies)
     }
+}
+
+impl TypeLinker for HtmlLinker {
     fn normalize_dom_receiver<'a>(&self, receiver: &'a str) -> &'a str {
         #[cfg(feature = "lang-typescript")]
         {
@@ -201,24 +226,11 @@ impl LanguageLinker for HtmlLinker {
             None
         }
     }
-    fn is_local_unverified_request(
-        &self,
-        node: &crate::models::Node,
-        flow: &crate::semantic::ValueFlowFacts,
-        path: &str,
-        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
-    ) -> bool {
-        crate::linker::html::relations::is_request(node, flow, path, dependencies)
-    }
-    fn required_configuration_facts(
-        &self,
-        facts: &std::collections::BTreeMap<String, crate::typed_facts::TypedFacts>,
-        catalog: &[(&str, &str)],
-        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
-    ) -> std::collections::BTreeSet<String> {
-        crate::linker::html::templates::required_full_facts(facts, catalog, dependencies)
-    }
 }
+
+impl ValueFlowLinker for HtmlLinker {}
+
+impl LanguageLinker for HtmlLinker {}
 /// Language profiles provided by this module.
 pub(crate) static PROFILES: &[&dyn LanguageProfile] = &[&HTML];
 
@@ -377,7 +389,7 @@ fn stamp_dialect_rule_origin(
     first_node: usize,
     facts: &mut Facts,
 ) {
-    let origin = crate::semantic::ExtractionRuleOrigin {
+    let origin = crate::semantic::types::framework_facts::ExtractionRuleOrigin {
         pack: rule.pack.clone(),
         rule: rule.id.clone(),
     };
@@ -391,9 +403,9 @@ fn stamp_dialect_rule_origin(
     facts.defer_flows_from(first_node);
     for node in &mut facts.nodes_mut()[first_node..] {
         *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
-            json!(crate::semantic::ValueFlowFacts {
-                framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                    facts: vec![crate::semantic::FrameworkFact::RuleOrigin(origin.clone())],
+            json!(crate::semantic::types::model::ValueFlowFacts {
+                framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts {
+                    facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(origin.clone())],
                     ..Default::default()
                 })),
                 ..Default::default()

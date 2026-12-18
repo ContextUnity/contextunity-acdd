@@ -405,8 +405,10 @@ pub(super) fn observe_existing_trace_freshness(
             FreshnessObservation::Failed { .. } => return Ok(None),
         }
     }
-    let index_generation = crate::usecases::lifecycle::combine_check_observations(&live_index_gens);
-    let live_files_digest = crate::usecases::lifecycle::combine_check_observations(&live_salts);
+    let index_generation =
+        crate::usecases::verify::checks::combine_check_observations(&live_index_gens);
+    let live_files_digest =
+        crate::usecases::verify::checks::combine_check_observations(&live_salts);
     let digest_input = ExecutionDigestInput {
         contract_revision: node.contract_revision,
         gate_def_digest: machine_gate.definition_digest.clone(),

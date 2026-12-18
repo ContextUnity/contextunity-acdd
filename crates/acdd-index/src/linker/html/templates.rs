@@ -1,6 +1,6 @@
 use crate::languages::{self, LanguageFamily};
 use crate::models::{Facts, Node, Reference};
-use crate::semantic::{ValueExpr, ValueFlowFacts};
+use crate::semantic::types::model::{ValueExpr, ValueFlowFacts};
 use crate::typed_facts::FlowState;
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
@@ -107,7 +107,7 @@ fn index_python_catalog_by_scope<'a>(
 }
 
 struct Library<'a> {
-    origin: crate::semantic::ExtractionRuleOrigin,
+    origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin,
     module: &'a Node,
     symbols: HashMap<String, HashMap<&'a str, Vec<&'a Node>>>,
 }
@@ -118,7 +118,7 @@ pub(in crate::linker) enum Match<'a> {
     Unique {
         module: &'a Node,
         symbol: &'a Node,
-        origin: Option<crate::semantic::ExtractionRuleOrigin>,
+        origin: Option<crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
     },
 }
 
@@ -238,7 +238,7 @@ impl<'a> TemplateRegistry<'a> {
                     .push(Library {
                         module,
                         symbols,
-                        origin: crate::semantic::ExtractionRuleOrigin {
+                        origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                             pack: rule.pack.clone(),
                             rule: rule.id.clone(),
                         },

@@ -1,7 +1,11 @@
 use crate::languages::manifests::projections::{Api, Slot};
-use crate::semantic::{
-    ExtractionRuleOrigin, FactoryResultFact, NamedBindingFact, NamedBindingRole, NamedTargetKind,
-    ObjectMember, SourcePosition, StaticString, SymbolOperand, TemplateContextFact, ValueFlowFacts,
+use crate::semantic::types::{
+    framework_facts::{
+        ExtractionRuleOrigin, FactoryResultFact, NamedBindingFact, NamedBindingRole,
+        NamedTargetKind, SymbolOperand, TemplateContextFact,
+    },
+    model::ValueFlowFacts,
+    primitives::{ObjectMember, SourcePosition, StaticString},
 };
 use anyhow::Result;
 pub(crate) enum ProjectionPayload {

@@ -6,7 +6,7 @@ use crate::languages::profile::ProfileLinker;
 
 impl<'a> Context<'a> {
     pub(super) fn prepare_factory_bindings(&mut self, all: &'a dyn crate::FactsLookup) {
-        use crate::semantic::ValueExpr;
+        use crate::semantic::types::model::ValueExpr;
         for owner in all
             .values_facts()
             .flat_map(|facts| &facts.nodes)
@@ -120,10 +120,10 @@ impl<'a> Context<'a> {
                         return false;
                     }
                     return match &binding.value {
-                        crate::semantic::ValueExpr::Call { callee, .. } => {
+                        crate::semantic::types::model::ValueExpr::Call { callee, .. } => {
                             self.factory_callee(lexical, callee, binding.position)
                         }
-                        crate::semantic::ValueExpr::Alias { name } => {
+                        crate::semantic::types::model::ValueExpr::Alias { name } => {
                             self.factory_receiver(lexical, name, binding.position, depth + 1)
                         }
                         _ => false,

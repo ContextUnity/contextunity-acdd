@@ -1,9 +1,7 @@
 //! Candidate ranking, citation matching, and frontmatter metadata parsing for `paths.*` / `specs.*` lenses.
 
-use super::super::common::{
-    candidate_matches_diff_symbols, collect_active_diff_paths, is_global_wildcard,
-    open_code_db_readonly,
-};
+use super::super::common::{collect_active_diff_paths, open_code_db_readonly};
+use super::super::spec_collection::{candidate_matches_diff_symbols, is_global_wildcard};
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, scopes_overlap, WorkspacePathPolicy,

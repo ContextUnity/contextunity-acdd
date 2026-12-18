@@ -81,7 +81,7 @@ fn route_path_is_allowed(path: &str, allow_relative_path: bool) -> bool {
 }
 
 struct Route<'a> {
-    origins: Vec<crate::semantic::ExtractionRuleOrigin>,
+    origins: Vec<crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
     syntax: Syntax<'a>,
     path: &'a str,
     method: String,
@@ -93,14 +93,14 @@ struct Route<'a> {
 }
 
 fn route_origins(
-    origin: Option<crate::semantic::ExtractionRuleOrigin>,
+    origin: Option<crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
     guard: Option<&str>,
-) -> Vec<crate::semantic::ExtractionRuleOrigin> {
+) -> Vec<crate::semantic::types::framework_facts::ExtractionRuleOrigin> {
     let mut origins: Vec<_> = origin.into_iter().collect();
     if let Some((pack, rule)) =
         guard.and_then(|key| serde_json::from_str::<(String, String)>(key).ok())
     {
-        origins.push(crate::semantic::ExtractionRuleOrigin { pack, rule });
+        origins.push(crate::semantic::types::framework_facts::ExtractionRuleOrigin { pack, rule });
     }
     origins
 }
@@ -139,7 +139,7 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
         is_test: parent.is_test,
         language: parent.language,
         generated: false,
-        details: json!({"method":route.method,"route_path":route.path,"handler":route.handler,"handlers":route.handler.into_iter().collect::<Vec<_>>(),"route_name":route.route_name,"include_module":route.include_module,"include_namespace":route.include_namespace,"value_flow":crate::semantic::ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: route.origins.into_iter().map(crate::semantic::FrameworkFact::RuleOrigin).collect(), ..Default::default() })), ..Default::default() }}),
+        details: json!({"method":route.method,"route_path":route.path,"handler":route.handler,"handlers":route.handler.into_iter().collect::<Vec<_>>(),"route_name":route.route_name,"include_module":route.include_module,"include_namespace":route.include_namespace,"value_flow":crate::semantic::types::model::ValueFlowFacts { framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts { facts: route.origins.into_iter().map(crate::semantic::types::model::FrameworkFact::RuleOrigin).collect(), ..Default::default() })), ..Default::default() }}),
     });
         facts.push_edge(Edge {
             src: format!("module:{}", parent.path),
@@ -424,10 +424,12 @@ pub(crate) fn object_registration(
         add(
             Route {
                 syntax: node,
-                origins: vec![crate::semantic::ExtractionRuleOrigin {
-                    pack: rule.pack.clone(),
-                    rule: rule.id.clone(),
-                }],
+                origins: vec![
+                    crate::semantic::types::framework_facts::ExtractionRuleOrigin {
+                        pack: rule.pack.clone(),
+                        rule: rule.id.clone(),
+                    },
+                ],
                 path,
                 method: method.clone(),
                 handler: Some(

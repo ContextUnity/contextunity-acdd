@@ -224,35 +224,37 @@ fn exact_symbol_match_filters_text_only_candidates_by_default() {
             let mut query = options(1);
             query.detail = detail;
             let mut actual = Vec::new();
-            loop {
-                let found = symbols::search_with_options(
-                    &conn,
-                    pattern,
-                    &symbols::SearchOptions {
-                        kind,
-                        path,
-                        include_docs,
-                        exact: false,
-                        classification: None,
-                        page: &query,
-                    },
-                )
-                .unwrap();
-                let page = &found["nodes"];
-                if query.offset == 0 && page["total"] != expected.len() {
-                    failures.push(format!("{pattern}, {kind:?}, {path:?}, docs={include_docs}, expected total {}, actual={}", expected.len(), page["total"]));
-                }
-                actual.extend(page["items"].as_array().unwrap().iter().map(|item| {
-                    format!(
-                        "{}:{}",
-                        item["path"].as_str().unwrap(),
-                        item["name"].as_str().unwrap()
+            drain_pages(
+                &mut query,
+                |query| {
+                    symbols::search_with_options(
+                        &conn,
+                        pattern,
+                        &symbols::SearchOptions {
+                            kind,
+                            path,
+                            include_docs,
+                            exact: false,
+                            classification: None,
+                            page: query,
+                        },
                     )
-                }));
-                if !continue_page(&mut query, page) {
-                    break;
-                }
-            }
+                    .unwrap()["nodes"]
+                        .clone()
+                },
+                |page, query| {
+                    if query.offset == 0 && page["total"] != expected.len() {
+                        failures.push(format!("{pattern}, {kind:?}, {path:?}, docs={include_docs}, expected total {}, actual={}", expected.len(), page["total"]));
+                    }
+                    actual.extend(page["items"].as_array().unwrap().iter().map(|item| {
+                        format!(
+                            "{}:{}",
+                            item["path"].as_str().unwrap(),
+                            item["name"].as_str().unwrap()
+                        )
+                    }));
+                },
+            );
             actual.sort();
             let mut expected = expected.clone();
             expected.sort();

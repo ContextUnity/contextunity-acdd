@@ -86,7 +86,7 @@ pub(crate) fn client_call(
             module: None,
             dynamic: false,
             receiver_hint: Some(crate::models::ReceiverHint::ConfiguredReference {
-                origin: crate::semantic::ExtractionRuleOrigin {
+                origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                     pack: rule.pack.clone(),
                     rule: rule.id.clone(),
                 },

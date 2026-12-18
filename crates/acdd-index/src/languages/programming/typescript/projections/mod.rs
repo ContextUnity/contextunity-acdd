@@ -12,7 +12,7 @@ use crate::languages::manifests::semantic::{
 };
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
-use crate::semantic::{SourcePosition, StaticString, ValueExpr, ValueFlowFacts};
+use crate::semantic::types::{model::{ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, StaticString}};
 use crate::typed_facts::FlowStore;
 use std::collections::HashMap;
 
@@ -126,8 +126,8 @@ fn factory_members<'tree>(
     arguments: &std::cell::OnceCell<Option<Vec<Syntax<'tree>>>>,
 ) -> Option<(
     String,
-    Vec<crate::semantic::ObjectMember>,
-    Vec<crate::semantic::ObjectMember>,
+    Vec<crate::semantic::types::primitives::ObjectMember>,
+    Vec<crate::semantic::types::primitives::ObjectMember>,
 )> {
     let declaration = call.parent().filter(|n| {
         n.kind() == "variable_declarator" && n.child_by_field_name("value") == Some(call)
@@ -165,12 +165,12 @@ fn factory_members<'tree>(
     }) {
         return None;
     }
-    let ValueExpr::Object { members, .. } = value_flow::object_value(returned, source, None) else {
+    let ValueExpr::Object { members, .. } = value_flow::expressions::object_value(returned, source, None) else {
         return None;
     };
     let ValueExpr::Object {
         members: methods, ..
-    } = value_flow::object_value(actions, source, None)
+    } = value_flow::expressions::object_value(actions, source, None)
     else {
         return None;
     };
@@ -520,8 +520,8 @@ fn merge_projection_framework_facts(
             extra.facts.retain(|fact| {
                 matches!(
                     fact,
-                    crate::semantic::FrameworkFact::FactoryResult(_)
-                        | crate::semantic::FrameworkFact::NamedBinding(_)
+                    crate::semantic::types::model::FrameworkFact::FactoryResult(_)
+                        | crate::semantic::types::model::FrameworkFact::NamedBinding(_)
                 )
             });
             if !extra.facts.is_empty() {
@@ -825,7 +825,7 @@ pub(super) fn factory_ownership(
     object: Syntax<'_>,
     source: &str,
     rules: &[manifests::syntax::SyntaxRule],
-) -> Option<crate::semantic::ObjectOwnershipFact> {
+) -> Option<crate::semantic::types::framework_facts::ObjectOwnershipFact> {
     configured_factory_object(object, source, rules)?;
     let callee = factory_call_callee(object, source)?;
     rules.iter().find_map(|rule| {

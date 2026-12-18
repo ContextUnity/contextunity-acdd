@@ -41,6 +41,7 @@ pub(super) enum Evaluator {
     FactBudget,
     TypeHomonym,
     FileProdLines,
+    TestLines,
     CognitiveComplexity,
     WeakenedAssertions,
     Tangle,
@@ -65,6 +66,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::SyntaxFactBudgetExceeded => E::FactBudget,
         R::SyntaxIntraCrateTypeHomonym => E::TypeHomonym,
         R::SyntaxFileProdLinesExceeded => E::FileProdLines,
+        R::SyntaxTestFileLinesExceeded | R::SyntaxTestFunctionLinesExceeded => E::TestLines,
         R::SyntaxCognitiveComplexityExceeded => E::CognitiveComplexity,
         R::SyntaxWeakenedAssertion => E::WeakenedAssertions,
         R::DesignDepthTangle => E::Tangle,
@@ -103,8 +105,15 @@ impl Cx<'_> {
         let scope = &self.index.scope;
         let root = self.sources.root();
         let thresholds = duplicates::duplicate_thresholds(self.arch);
+        let registry = self.index.dependency_registry(self.conn, root);
         let reuse_hints = duplicates::collect_duplicate_violations(
-            self.conn, scope, self.diff, root, hints_only, thresholds, out,
+            self.conn,
+            scope,
+            self.diff,
+            root,
+            hints_only,
+            (thresholds, registry),
+            out,
         )?;
         self.reuse_hints
             .extend(reuse_hints.into_iter().filter(|_| enabled.contains(&hint)));
@@ -131,6 +140,9 @@ impl Evaluator {
             Self::FileProdLines => {
                 syntax::collect_file_prod_lines_violations(conn, cx.index, arch, &cx.baseline, out)
             }
+            Self::TestLines => syntax::collect_test_lines_violations(
+                conn, cx.index, arch, cx.sources, enabled, out,
+            ),
             Self::CognitiveComplexity => {
                 let ratchet = if cx.diff.is_some_and(|d| d.no_baseline) {
                     BaselineSource::None

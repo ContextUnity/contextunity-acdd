@@ -2,7 +2,7 @@ use crate::ast::relations;
 use crate::ast::scope_analysis::ScopeAnalysis;
 use crate::ast::syntax::{symbol_name, text, ScopeBindings, Syntax};
 use crate::languages::context::{FileContext, LanguageContext};
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
     call, workspace_path, AstSearchCapabilities, AstSearchProbe, ImportPath, LanguageFamily,
     LanguageFileState, RustFileState, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
@@ -133,26 +133,26 @@ fn call_result_hint(node: Syntax<'_>, source: &str) -> Option<(ReceiverHint, boo
     let value = value_flow::value(receiver, source);
     let clear_dynamic = matches!(
         value,
-        crate::semantic::ValueExpr::Annotated { .. }
-            | crate::semantic::ValueExpr::Construct { .. }
-            | crate::semantic::ValueExpr::Call { site: Some(_), .. }
-    ) || matches!(&value, crate::semantic::ValueExpr::Alias { name } if name.contains("::"))
-        || matches!(&value, crate::semantic::ValueExpr::Call { callee, site: None } if callee.contains("::"))
+        crate::semantic::types::model::ValueExpr::Annotated { .. }
+            | crate::semantic::types::model::ValueExpr::Construct { .. }
+            | crate::semantic::types::model::ValueExpr::Call { site: Some(_), .. }
+    ) || matches!(&value, crate::semantic::types::model::ValueExpr::Alias { name } if name.contains("::"))
+        || matches!(&value, crate::semantic::types::model::ValueExpr::Call { callee, site: None } if callee.contains("::"))
         || matches!(
             &value,
-            crate::semantic::ValueExpr::RustProject {
-                operation: crate::semantic::types::RustProjection::RangeSlice
-                    | crate::semantic::types::RustProjection::ElementIndex
-                    | crate::semantic::types::RustProjection::Index,
+            crate::semantic::types::model::ValueExpr::RustProject {
+                operation: crate::semantic::types::model::RustProjection::RangeSlice
+                    | crate::semantic::types::model::RustProjection::ElementIndex
+                    | crate::semantic::types::model::RustProjection::Index,
                 ..
             }
         );
     let non_opaque = clear_dynamic
         || matches!(
             value,
-            crate::semantic::ValueExpr::Project { .. }
-                | crate::semantic::ValueExpr::RustField { .. }
-                | crate::semantic::ValueExpr::RustProject { .. }
+            crate::semantic::types::model::ValueExpr::Project { .. }
+                | crate::semantic::types::model::ValueExpr::RustField { .. }
+                | crate::semantic::types::model::ValueExpr::RustProject { .. }
         );
     if non_opaque {
         if let Ok(serialized) = serde_json::to_string(&value) {
@@ -325,7 +325,7 @@ impl LanguageProfile for Rust {
         root: Syntax<'_>,
         source: &str,
         _bindings: &ScopeBindings,
-    ) -> Option<Vec<crate::semantic::ExportBinding>> {
+    ) -> Option<Vec<crate::semantic::types::model::ExportBinding>> {
         let container = if root.kind() == "mod_item" {
             if has_cfg_test(root, source) {
                 return Some(Vec::new());
@@ -354,7 +354,7 @@ impl LanguageProfile for Rust {
                 {
                     if let Some(name) = declaration.child_by_field_name("name") {
                         let name = text(name, source).to_owned();
-                        exports.push(crate::semantic::ExportBinding {
+                        exports.push(crate::semantic::types::model::ExportBinding {
                             local: Some(name.clone()),
                             name,
                             module: None,
@@ -376,7 +376,7 @@ impl LanguageProfile for Rust {
             exports.extend(imports.into_iter().map(|(target, name)| {
                 let star = name == "*";
                 let local = (!star).then(|| name.clone());
-                crate::semantic::ExportBinding {
+                crate::semantic::types::model::ExportBinding {
                     name,
                     local,
                     module: Some(target),
@@ -387,7 +387,7 @@ impl LanguageProfile for Rust {
         }
         Some(exports)
     }
-    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::ValueFlowFacts {
+    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::types::model::ValueFlowFacts {
         value_flow::extract(node, source)
     }
     fn scope_analysis<'source, 'tree>(

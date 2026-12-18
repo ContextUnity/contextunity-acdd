@@ -1,7 +1,7 @@
 use super::context::PhaseContext;
 use super::inferred::{RefQuery, ReferenceState};
 use super::relation_edges;
-use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
+use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::linker::model::types::ReceiverType;
 use crate::models::{
     compact_graph::CompactGraph as Graph,

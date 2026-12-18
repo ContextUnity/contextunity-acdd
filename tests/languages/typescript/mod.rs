@@ -22,6 +22,20 @@ fn persisted_coverage(
     ).unwrap()
 }
 
+fn persisted_coverage_rows(
+    conn: &rusqlite::Connection,
+    path: &str,
+    expression: &str,
+) -> Vec<(String, String)> {
+    let mut stmt = conn.prepare("SELECT status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2").unwrap();
+    let rows = stmt
+        .query_map(rusqlite::params![path, expression], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
 fn persisted_call_paths(conn: &rusqlite::Connection, path: &str) -> Vec<String> {
     conn.prepare("SELECT DISTINCT (SELECT path FROM path_dictionary WHERE path_id=dst.path_id) FROM edge_occurrences e JOIN nodes dst ON dst.node_hash=e.dst_hash WHERE (SELECT path FROM path_dictionary WHERE path_id=e.owner_id)=?1 AND e.kind='calls' ORDER BY (SELECT path FROM path_dictionary WHERE path_id=dst.path_id)")
         .unwrap().query_map([path], |row| row.get(0)).unwrap()

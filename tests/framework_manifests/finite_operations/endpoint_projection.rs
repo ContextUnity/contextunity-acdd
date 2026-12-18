@@ -1,7 +1,7 @@
 use super::*;
 
 fn run_endpoint_projection(renamed: bool) {
-    let mut observe_specific = |observed: &operations::OperationPhase<'_>, active| {
+    let observe_specific = |observed: &operations::OperationPhase<'_>, active| {
         if active {
             if let Some(vector) = observed.case.vector {
                 let payloads = operations::durable_payloads(&observed.durable_facts, vector);
@@ -21,21 +21,7 @@ fn run_endpoint_projection(renamed: bool) {
         "endpoint_projection",
         renamed,
         |fixture, label| {
-            let mut verify =
-                |phase: &str, active: bool, changed_target: operations::ChangedTarget| {
-                    let phase = format!("{label}: {phase}");
-                    operations::verify(
-                        fixture,
-                        &phase,
-                        active,
-                        changed_target,
-                        &mut observe_specific,
-                    );
-                };
-
-            fixture.install_manifest(&fixture.case.pack);
-            fixture.build();
-            verify("initial", true, None);
+            let mut verify = operations::install_build_and_verify(fixture, label, observe_specific);
 
             let original = fixture.read_source("requests.html");
             fixture.apply_physical_source_edit(

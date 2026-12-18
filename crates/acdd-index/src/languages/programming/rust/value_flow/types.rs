@@ -1,6 +1,6 @@
 use crate::ast::{relations, syntax::text};
 use crate::models::Facts;
-use crate::semantic::{CallableParameter, CallableSignature, TypeExpr};
+use crate::semantic::types::{model::{CallableParameter, CallableSignature}, primitives::TypeExpr};
 use std::collections::HashSet;
 use tree_sitter::Node;
 

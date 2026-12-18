@@ -2,7 +2,7 @@ use crate::ast::relations;
 use crate::ast::scope_analysis::ScopeAnalysis;
 use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, ScopeBindings, Syntax};
 use crate::languages::context::{FileContext, LanguageContext};
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::routes;
 use crate::languages::sql;
 use crate::languages::types::{
@@ -398,7 +398,7 @@ impl LanguageProfile for TypeScript {
         root: Syntax<'_>,
         source: &str,
         bindings: &ScopeBindings,
-    ) -> Option<Vec<crate::semantic::ExportBinding>> {
+    ) -> Option<Vec<crate::semantic::types::model::ExportBinding>> {
         Some(value_flow::module_exports::exports(root, source, bindings))
     }
 
@@ -422,12 +422,12 @@ impl LanguageProfile for TypeScript {
         root: Syntax<'_>,
         source: &str,
         facts: &mut Facts,
-        exports: &[crate::semantic::ExportBinding],
+        exports: &[crate::semantic::types::model::ExportBinding],
     ) {
         visibility::finalize_file_visibility(root, source, facts, exports);
     }
 
-    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::ValueFlowFacts {
+    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::types::model::ValueFlowFacts {
         value_flow::extract(node, source)
     }
 
@@ -454,7 +454,7 @@ impl LanguageProfile for TypeScript {
         source: &str,
         name: &str,
         file: &FileContext,
-    ) -> (SymbolMetadata, crate::semantic::ValueFlowFacts) {
+    ) -> (SymbolMetadata, crate::semantic::types::model::ValueFlowFacts) {
         let (parameters, _, _) = value_flow::type_annotations::jsdoc(node, source);
         let metadata = metadata::metadata_with_documented(
             self.javascript,
@@ -508,7 +508,7 @@ impl LanguageProfile for TypeScript {
         facts: &mut Facts,
         symbols: &HashMap<usize, String>,
         extraction: &crate::languages::RuleExtraction<'_>,
-        projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
+        projections: &mut HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
     ) {
         let crate::languages::RuleExtraction {
             rules,
@@ -714,7 +714,7 @@ fn normalize_dynamic_call_reference(
         .filter(|function| function.kind() == "member_expression")
     {
         if let Some(reference) = facts.references.last_mut() {
-            reference.set_receiver_hint(value_flow::computed_member_hint(
+            reference.set_receiver_hint(value_flow::expressions::computed_member_hint(
                 function, ctx.source, ctx.offset, false,
             ));
         }

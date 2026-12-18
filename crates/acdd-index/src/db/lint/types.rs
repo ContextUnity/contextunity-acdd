@@ -4,6 +4,7 @@ use crate::db::reader::{
     selectors::{path_bounds, strip_selector_uri_prefix},
     sql::QueryBudget,
 };
+use crate::db::traversal::duplicates::workspace_dependency_registry;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::persisted_detail_keys,
@@ -20,7 +21,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Structured diagnostic emitted by [`super::run_lint_with_diff`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -414,18 +415,7 @@ impl LintIndexData {
         workspace_root: Option<&Path>,
     ) -> Option<&DependencyRegistry> {
         self.dependency_registry
-            .get_or_init(|| {
-                workspace_root
-                    .map(Path::to_path_buf)
-                    .or_else(|| {
-                        read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
-                            .ok()
-                            .flatten()
-                            .map(PathBuf::from)
-                    })
-                    .filter(|root| root.is_dir())
-                    .map(|root| DependencyRegistry::collect(Some(&root)))
-            })
+            .get_or_init(|| workspace_dependency_registry(conn, workspace_root))
             .as_ref()
     }
 

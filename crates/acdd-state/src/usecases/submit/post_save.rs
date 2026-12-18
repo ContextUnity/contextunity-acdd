@@ -7,7 +7,7 @@ use crate::git_ops::commit::{
     current_head_commit, head_parent_if_exact_claim_commit, is_protected_main_branch,
     ArchiveCommitReq, ScopedCommitReq,
 };
-use crate::git_ops::integrate::{repack_run_worktree, RepackWorktreeReq};
+use crate::git_ops::repack::{repack_run_worktree, RepackWorktreeReq};
 use crate::git_ops::snapshot::{save_task_snapshot, snapshot_prefix};
 use crate::git_ops::worktree::{
     cleanup_locked_refs, lock_cleanup_repos, try_lock_secondary_repo, RepoWorktreeLayout,

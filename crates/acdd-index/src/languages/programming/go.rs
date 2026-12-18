@@ -1,5 +1,5 @@
 use crate::languages::context::FileContext;
-use crate::languages::profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
     call, module_stem, parse_package_declaration, CallForm, DeclarationRole, ImportPath,
     LanguageFamily, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,

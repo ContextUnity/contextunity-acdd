@@ -250,17 +250,17 @@ pub fn with_warm_parser<R>(
     Ok(f(guard.parser.as_mut().expect("parser present")))
 }
 
-pub(crate) fn source_start(node: Syntax<'_>) -> crate::semantic::SourcePosition {
+pub(crate) fn source_start(node: Syntax<'_>) -> crate::semantic::types::primitives::SourcePosition {
     let position = node.start_position();
-    crate::semantic::SourcePosition {
+    crate::semantic::types::primitives::SourcePosition {
         line: position.row + 1,
         column: position.column,
     }
 }
 
-pub(crate) fn source_end(node: Syntax<'_>) -> crate::semantic::SourcePosition {
+pub(crate) fn source_end(node: Syntax<'_>) -> crate::semantic::types::primitives::SourcePosition {
     let position = node.end_position();
-    crate::semantic::SourcePosition {
+    crate::semantic::types::primitives::SourcePosition {
         line: position.row + 1,
         column: position.column,
     }
@@ -460,7 +460,7 @@ pub struct LazyExport {
 )]
 pub struct SymbolMetadata {
     /// Extracted return type expression, when annotated or inferred by syntax rules.
-    pub return_type: Option<crate::semantic::TypeExpr>,
+    pub return_type: Option<crate::semantic::types::primitives::TypeExpr>,
     /// Parameter annotations keyed by parameter identifier.
     pub param_types: BTreeMap<String, String>,
     /// Ordered parameter identifiers excluding the receiver; empty when the language has none.
@@ -474,7 +474,7 @@ pub struct SymbolMetadata {
     /// Target type name for external or out-of-line receiver methods.
     pub receiver: Option<String>,
     /// Optional manifest provenance for rule-caused object ownership.
-    pub object_ownership: Option<crate::semantic::ObjectOwnershipFact>,
+    pub object_ownership: Option<crate::semantic::types::framework_facts::ObjectOwnershipFact>,
     /// Normalized type annotation carried by a receiver or `impl` target.
     pub receiver_type: Option<String>,
     /// Marks callable items extracted as receiver-bound methods.

@@ -1,0 +1,311 @@
+//! Declaration, reference, and classification steps of the single-pass visit.
+
+use super::model::{syntax_doc, ScopeFrame, ScopeTraversal, VisitedNode};
+use super::publication::{VisitContext, VisitState};
+use crate::ast::declarations::{declaration_signature_if_informative, symbol_metadata_details};
+use crate::ast::places::PlaceScopes;
+use crate::ast::{
+    relations,
+    syntax::{qualified, text},
+};
+use crate::languages::{
+    routes,
+    types::{CompiledSyntaxKind, SyntaxContext},
+};
+use crate::models::{details::NodeDetailKey, Edge, Facts, Node};
+use acdd_core::contracts::facts::{EntrypointCategory, TestRole};
+use serde_json::json;
+use tree_sitter::Node as Syntax;
+
+pub(super) fn build_declaration_details(
+    context: &VisitContext<'_>,
+    node: Syntax<'_>,
+    (kind, name): (&str, &str),
+    metadata: &mut crate::languages::types::SymbolMetadata,
+    test_role: Option<TestRole>,
+    (has_prototype_owner, has_flows): (bool, bool),
+) -> (
+    serde_json::Value,
+    Option<Box<crate::typed_facts::NodeSemanticEntry>>,
+) {
+    let source = context.source;
+    let mut details = serde_json::Map::new();
+    symbol_metadata_details(metadata, kind, &mut details);
+    let doc = syntax_doc(context, node);
+    if !doc.is_empty() {
+        details.insert("doc".into(), json!(doc));
+    }
+    if let Some(signature) = declaration_signature_if_informative(node, source) {
+        details.insert("signature".into(), json!(signature));
+    }
+    if let Some(test_role) = test_role {
+        details.insert(NodeDetailKey::TEST_ROLE.into(), json!(test_role));
+    }
+    let entrypoint = if test_role == Some(TestRole::TestCase) {
+        Some(EntrypointCategory::Test.into())
+    } else {
+        context
+            .profile
+            .entrypoint_role(node, source, name, context.file)
+    };
+    if let Some(entrypoint) = entrypoint {
+        details.insert("entrypoint_base".into(), json!(entrypoint.as_str()));
+    }
+    if has_prototype_owner {
+        details.insert("prototype".into(), json!(true));
+    }
+    #[cfg(feature = "lang-typescript")]
+    if context.language == "javascript"
+        && crate::languages::programming::typescript::commonjs_default_callable(node, source)
+    {
+        details.insert("commonjs_default_callable".into(), json!(true));
+    }
+    let native_semantic = if metadata.param_types.is_empty() {
+        None
+    } else if has_flows {
+        details.insert("param_types".into(), serde_json::Value::Null);
+        Some(Box::new(
+            crate::typed_facts::NodeSemanticEntry::with_parameters(std::mem::take(
+                &mut metadata.param_types,
+            )),
+        ))
+    } else {
+        details.insert("param_types".into(), json!(metadata.param_types));
+        None
+    };
+    details.insert("column".into(), json!(node.start_position().column));
+    (serde_json::Value::Object(details), native_semantic)
+}
+
+impl<'a> ScopeTraversal<'_, 'a> {
+    pub(super) fn enter_declaration_node(
+        &mut self,
+        context: &VisitContext<'a>,
+        state: &mut VisitState<'_, '_>,
+        event: VisitedNode<'a, '_>,
+        facts: &mut Facts,
+        kind: &str,
+        (owner, is_boundary): (&str, bool),
+    ) {
+        let (node, node_kind, ancestors) = (event.node, event.kind, event.ancestors);
+        let (source, path, language, module, offset) = (
+            context.source,
+            context.path,
+            context.language,
+            context.module,
+            context.offset,
+        );
+        let kind = crate::models::compact_graph::CompactTag::known(kind).unwrap_or(kind);
+        let language =
+            crate::models::compact_graph::CompactTag::known(language).unwrap_or(language);
+        let line = node.start_position().row + offset + 1;
+        let name = context
+            .profile
+            .declared_name(node, source, (path, module, self.scopes))
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("anonymous@{}:{}", line, node.start_position().column + 1));
+        let prefix = context.profile.node_prefix(kind);
+        let node_id = crate::models::NodeId::new(prefix, path, line, &name);
+        let id = state.register_declaration(node_id, node.id(), node.start_position().column);
+        let shared_id: std::sync::Arc<str> = std::sync::Arc::from(id.as_str());
+        let shared_name: std::sync::Arc<str> = std::sync::Arc::from(name.as_str());
+        let prepared_bindings = state.claim_scope_bindings(node.id(), false);
+        let is_callable = matches!(kind, "function" | "method" | "constructor");
+        let mut frame = ScopeFrame::new(
+            node,
+            std::sync::Arc::clone(&shared_id),
+            Some(shared_name),
+            Some(node_kind),
+            is_callable,
+            context,
+            prepared_bindings,
+        );
+        let mut metadata = if frame.analysis.is_some() {
+            context.profile.metadata_with_ancestors(
+                node,
+                node_kind,
+                ancestors,
+                source,
+                &name,
+                context.file,
+            )
+        } else {
+            let (metadata, flow) = context
+                .profile
+                .declaration(node, source, &name, context.file);
+            frame.legacy_flow = Some(flow);
+            metadata
+        };
+        let test_role = context.profile.test_role(node, source, context.file);
+        let prototype_owner = (language == "javascript"
+            && matches!(node_kind, "function_expression" | "arrow_function")
+            && metadata.is_method == Some(true))
+        .then(|| metadata.receiver_type.clone())
+        .flatten();
+        let out_of_line_owner = (matches!(
+            (language, node_kind),
+            ("cpp", "function_definition") | ("go", "method_declaration")
+        ) && metadata.is_method == Some(true))
+        .then(|| {
+            metadata
+                .receiver_type
+                .as_deref()
+                .filter(|owner| self.scopes.last().map(String::as_str) != Some(*owner))
+        })
+        .flatten();
+        let qualname = match prototype_owner.as_deref().or(out_of_line_owner) {
+            Some(receiver) => qualified(module, self.scopes, &format!("{receiver}.{name}")),
+            None => qualified(module, self.scopes, &name),
+        };
+        let (details, native_semantic) = build_declaration_details(
+            context,
+            node,
+            (kind, &name),
+            &mut metadata,
+            test_role,
+            (prototype_owner.is_some(), state.flows.is_some()),
+        );
+        let node_index = facts.nodes.len();
+        facts.push_node(Node {
+            native_semantic,
+            id: id.clone(),
+            kind: crate::models::tags::NodeKind::parse(kind).expect("recognized declaration kind"),
+            name: name.clone(),
+            qualname,
+            path: path.into(),
+            line,
+            end_line: node.end_position().row + offset + 1,
+            is_test: test_role.is_some() || context.profile.test_attribute(node, source),
+            language: crate::models::tags::LanguageId::parse(language)
+                .expect("recognized language profile"),
+            generated: false,
+            details,
+        });
+        let parent_owner = self
+            .frames
+            .last()
+            .map_or(owner, |frame| frame.owner.as_ref());
+        frame.node_index = Some(node_index);
+        facts.push_edge(Edge {
+            src: parent_owner.into(),
+            dst: id.clone(),
+            kind: "contains".into(),
+            path: path.into(),
+            line,
+            evidence: node_kind.into(),
+            confidence: "exact".into(),
+        });
+        context.profile.extract_relations(
+            &SyntaxContext::with_traversal(
+                node,
+                source,
+                &id,
+                offset,
+                &context.file.state,
+                node_kind,
+                ancestors,
+            ),
+            facts,
+        );
+        frame.reserved_flow_slot = true;
+        frame.metadata_return = metadata.return_type;
+        frame.metadata_ownership = metadata.object_ownership;
+        frame.enter(node, node_kind, is_boundary);
+        self.frames.push(frame);
+        self.scopes.push(name);
+    }
+}
+
+pub(super) fn emit_node_references<'a>(
+    context: &VisitContext<'a>,
+    event: VisitedNode<'a, '_>,
+    syntax_kind: Option<CompiledSyntaxKind>,
+    node_owner: &str,
+    places: PlaceScopes<'_, ScopeFrame<'a>>,
+    facts: &mut Facts,
+) {
+    let (node, node_kind) = (event.node, event.kind);
+    let ctx = SyntaxContext::with_traversal(
+        node,
+        context.source,
+        node_owner,
+        context.offset,
+        &context.file.state,
+        node_kind,
+        event.ancestors,
+    );
+    if context
+        .syntax
+        .as_ref()
+        .is_none_or(|_| syntax_kind.is_some_and(|kind| kind.is_import()))
+    {
+        context.profile.extract_imports(&ctx, facts);
+    }
+    if context
+        .syntax
+        .as_ref()
+        .is_none_or(|_| syntax_kind.is_some_and(|kind| kind.is_reference()))
+    {
+        context.profile.extract_calls(&ctx, facts);
+    }
+    if context
+        .syntax
+        .as_ref()
+        .is_some_and(|_| syntax_kind.is_some_and(|kind| kind.is_member_access()))
+    {
+        facts.push_reference(crate::models::Reference {
+            source: node_owner.to_owned(),
+            expression: text(node, context.source).into(),
+            kind: "reads".into(),
+            line: ctx.line(),
+            column: node.start_position().column,
+            alias: None,
+            module: None,
+            dynamic: false,
+            receiver_hint: None,
+        });
+    }
+    if matches!(node_kind, "call" | "call_expression") {
+        routes::dependency_injection(&ctx, context.rule_ir, facts);
+    }
+    if context
+        .syntax
+        .as_ref()
+        .is_none_or(|_| syntax_kind.is_some_and(CompiledSyntaxKind::is_mutation))
+    {
+        if let Some(shape) = crate::languages::mutation_shape(context.profile) {
+            let span = relations::RelationSpan::from_ctx(&ctx);
+            relations::mutation(span, facts, shape, (places, event.ancestors));
+        }
+        context.profile.extract_mutations(&ctx, facts);
+    }
+}
+
+pub(super) fn classify_declaration_kind(
+    context: &VisitContext<'_>,
+    event: VisitedNode<'_, '_>,
+    syntax_kind: Option<CompiledSyntaxKind>,
+) -> Option<&'static str> {
+    let (node, node_kind) = (event.node, event.kind);
+    if context.syntax.is_none() {
+        return context.profile.symbol_with_ancestors(
+            node,
+            node_kind,
+            event.ancestors,
+            context.source,
+            context.file,
+        );
+    }
+    let decl = syntax_kind.and_then(CompiledSyntaxKind::declaration)?;
+    if context.profile.symbol_kind(node_kind).is_some() {
+        context.profile.symbol_with_ancestors(
+            node,
+            node_kind,
+            event.ancestors,
+            context.source,
+            context.file,
+        )
+    } else {
+        Some(decl)
+    }
+}

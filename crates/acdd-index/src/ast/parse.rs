@@ -5,7 +5,7 @@ use super::visitor;
 use crate::languages::{
     context::{FileContext, LanguageContext},
     dependency_registry::DependencyRegistry,
-    profile::{LanguageProfile, TreeExtractor},
+    profile::language_profile::{LanguageProfile, TreeExtractor},
     routes, types,
 };
 use crate::models::{tags::NodeKind, Facts};
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tree_sitter::{Node as Syntax, Tree};
 
-pub(crate) use crate::languages::profile::TreeExtractArgs as TreeExtractContext;
+pub(crate) use crate::languages::profile::language_profile::TreeExtractArgs as TreeExtractContext;
 
 pub(crate) fn compact_node_details(facts: &mut Facts, path: &str) {
     let mut declarations_per_line = HashMap::new();
@@ -86,7 +86,7 @@ pub(crate) fn extract_tree_with_language_context(
     } else {
         routes::RouteContext::default()
     };
-    visitor::SinglePassExtractor {
+    visitor::model::SinglePassExtractor {
         source: ctx.source,
         path: ctx.path,
         profile: ctx.profile,

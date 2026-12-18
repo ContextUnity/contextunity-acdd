@@ -19,11 +19,11 @@ use self::specs_check::{
 };
 use self::walk::{collect_scoped_agents_md, compute_docs_digest};
 use super::common::{
-    collect_profile_dir_files, collect_spec_collection_entries, combine_file_hashes,
-    compute_specs_digest, open_code_db_readonly, parse_frontmatter_metadata,
+    collect_profile_dir_files, combine_file_hashes, compute_specs_digest, open_code_db_readonly,
     resolve_worktree_config, unsupported_domain_action, WorktreeConfig,
     DOCS_INSTRUCTIONS_DIRECTIVE,
 };
+use super::spec_collection::{collect_spec_collection_entries, parse_frontmatter_metadata};
 use acdd_core::config::Adapter;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};

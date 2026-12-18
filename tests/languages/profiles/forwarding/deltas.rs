@@ -244,44 +244,19 @@ fn incomplete_alternative_change_restore() {
         ];
 
         let conn = w.open();
-        commitments::verify(&conn).unwrap();
-        assert_eq!(errors(&conn), 0, "{phase}");
-        for probe in probes {
-            let actual = observe(&conn, &probe);
-            assert!(!actual.statuses.is_empty(), "{phase}: {probe:?}");
-            let allowed =
-                if phase == "missing becomes a distinct target" && probe.1 == "api::partial" {
-                    vec!["unresolved", "ambiguous"]
-                } else {
-                    vec![probe.3]
-                };
-            assert!(
-                actual
-                    .statuses
-                    .iter()
-                    .all(|status| allowed.contains(&status.as_str())),
-                "{phase}: {probe:?}: {:?}",
-                actual.statuses
-            );
-            assert_eq!(actual.canonical.len(), usize::from(probe.2.is_some()));
-            assert_eq!(actual.targets, actual.canonical);
-            assert_eq!(actual.dependencies, actual.expected_dependencies);
-        }
+        assert_probes_allowing(&conn, phase, &probes, |probe| {
+            if phase == "missing becomes a distinct target" && probe.1 == "api::partial" {
+                vec!["unresolved", "ambiguous"]
+            } else {
+                vec![probe.3]
+            }
+        });
         cold_cache.verify_parity(&w, &conn, phase);
         assert_eq!(fs::read(w.path("src/consumer.rs")).unwrap(), frozen);
         w.write("src/facade.rs", FACADE);
         w.delta(&["src/facade.rs"]);
         let conn = w.open();
-        commitments::verify(&conn).unwrap();
-        assert_eq!(errors(&conn), 0, "{phase}");
-        for probe in initial_probes() {
-            let actual = observe(&conn, &probe);
-            assert!(!actual.statuses.is_empty(), "{phase}: {probe:?}");
-            assert!(actual.statuses.iter().all(|status| status == probe.3));
-            assert_eq!(actual.canonical.len(), usize::from(probe.2.is_some()));
-            assert_eq!(actual.targets, actual.canonical);
-            assert_eq!(actual.dependencies, actual.expected_dependencies);
-        }
+        assert_probes(&conn, phase, &initial_probes());
         cold_cache.verify_parity(&w, &conn, "restore incomplete alternatives");
     }
 }

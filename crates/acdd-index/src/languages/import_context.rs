@@ -60,7 +60,7 @@ pub trait LanguageImportState: Send + Sync {
         _scope: &Node,
         _alias: &str,
         _owner: &Node,
-        _at: crate::semantic::SourcePosition,
+        _at: crate::semantic::types::primitives::SourcePosition,
     ) -> bool {
         true
     }

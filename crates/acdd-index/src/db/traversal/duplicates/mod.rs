@@ -6,15 +6,18 @@ mod similarity;
 mod types;
 
 use super::types::{normalize_scope, page_bounds};
+use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::paging;
 use crate::db::reader::selectors as reader;
 use crate::db::test_scope::FileRoles;
+use crate::languages::dependency_registry::DependencyRegistry;
 use acdd_core::contracts::facts::FileRole;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "lint")]
 pub(crate) use baseline::{
@@ -28,7 +31,7 @@ pub(crate) use types::{
     FileDuplicateGroup, DUPLICATE_MIN_LINES,
 };
 #[cfg(feature = "lint")]
-pub(crate) use types::{LiveDuplicateFile, MatchType, ReuseHint};
+pub(crate) use types::{LiveDuplicateFile, MatchType, ReuseHint, SymbolDuplicateReport};
 
 pub(crate) fn format_duplicate_suggestion(
     name: &str,
@@ -163,6 +166,24 @@ fn file_duplicates_paged(
     }))
 }
 
+/// Manifest facts of the workspace (the explicit root, else the indexed root metadata) that gate reuse hints to
+/// owners the probe package can depend on; shared by lint and the duplicates query so both emit the same hints.
+pub(crate) fn workspace_dependency_registry(
+    conn: &Connection,
+    explicit_root: Option<&Path>,
+) -> Option<DependencyRegistry> {
+    explicit_root
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
+                .ok()
+                .flatten()
+                .map(PathBuf::from)
+        })
+        .filter(|root| root.is_dir())
+        .map(|root| DependencyRegistry::collect(Some(&root)))
+}
+
 /// Identifies duplicate files, functions, methods, and intra-function blocks with bounded paging.
 pub fn duplicates_paged(
     conn: &Connection,
@@ -187,6 +208,7 @@ pub fn duplicates_paged(
         return file_duplicates_paged(conn, scope, options, &generation);
     }
 
+    let registry = workspace_dependency_registry(conn, None);
     let report = collect_symbol_duplicates(
         conn,
         &DuplicateScanRequest {
@@ -196,6 +218,8 @@ pub fn duplicates_paged(
                 min_lines,
                 ..Default::default()
             },
+            tests_only: false,
+            registry: registry.as_ref(),
         },
     )?;
     let (total, slice) = page_bounds(&report.groups, options);

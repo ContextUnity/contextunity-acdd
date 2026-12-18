@@ -8,7 +8,7 @@ use crate::linker::{
     value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget},
 };
 use crate::models::{compact_graph::CompactGraph, Facts, Node, ReceiverHint, Reference};
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use hashbrown::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -222,7 +222,10 @@ struct ExternalImportCall<'a> {
 struct SymbolRelationRules<'a> {
     semantic: &'a [languages::semantic::EffectiveSemanticRule],
     di_calls: &'a [languages::manifests::DiCallRule],
-    di_rule_origins: &'a std::collections::HashMap<usize, crate::semantic::ExtractionRuleOrigin>,
+    di_rule_origins: &'a std::collections::HashMap<
+        usize,
+        crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+    >,
 }
 
 fn import_scope_distance(caller: &Node, importer: &Node) -> Option<usize> {

@@ -6,7 +6,7 @@ use super::super::forwarding::{
 };
 use crate::interner::LinkerInterner;
 use crate::languages::{
-    profile::LanguageProfile,
+    profile::language_profile::LanguageProfile,
     programming::rust::{visibility::normalize_root_crate_import, RUST},
     types::{self as languages, ImportPath, LanguageFamily},
 };
@@ -116,7 +116,7 @@ fn normalize_declared_child_module(
     None
 }
 
-pub(super) fn normalize_single_rust_import(
+fn normalize_single_rust_import(
     profile: &dyn LanguageProfile,
     path: &str,
     module: &str,
@@ -201,7 +201,7 @@ fn resolve_same_file_import_fallback<'a>(context: &mut ImportContext<'_, 'a, '_>
 
 fn resolve_forwarding_import_fallback<'a>(
     context: &mut ImportContext<'_, 'a, '_>,
-    forwarding: &'a dyn crate::languages::profile::LanguageImportState,
+    forwarding: &'a dyn crate::languages::import_context::LanguageImportState,
     requester: &str,
     resolution: ImportResolution<'a>,
 ) -> ImportResolution<'a> {
@@ -400,4 +400,84 @@ pub(super) fn resolve_imported_member<'a>(
         .into_iter()
         .filter(|node| node.name == member)
         .collect()
+}
+
+pub(super) fn normalize_file_imports<'a>(
+    profile: &dyn LanguageProfile,
+    path: &'a str,
+    facts: &'a Facts,
+    ctx: &ImportNormalizationContext<'_, 'a>,
+    out: &mut hashbrown::HashMap<(&'a str, &'a str), Option<ImportPath>>,
+) {
+    let root_rust_crate = ctx.dependencies.root_rust_crate_for_path(path).filter(|_| {
+        let workspace = languages::workspace_path(path).0;
+        if workspace.is_empty() {
+            ctx.profiles.contains_key("src/lib.rs")
+        } else {
+            ctx.profiles
+                .contains_key(format!("{workspace}/src/lib.rs").as_str())
+        }
+    });
+    for reference in facts
+        .references
+        .iter()
+        .filter(|reference| reference.kind == EdgeKind::Imports.as_str())
+    {
+        let module = reference.module.as_deref().unwrap_or(&reference.expression);
+        out.entry((path, module)).or_insert_with(|| {
+            normalize_single_rust_import(profile, path, module, facts, ctx, root_rust_crate)
+        });
+    }
+}
+
+pub(super) fn module_namespaces(
+    profile: &dyn LanguageProfile,
+    node: &Node,
+    dependency_registry: &crate::languages::dependency_registry::DependencyRegistry,
+    out: &mut Vec<String>,
+) {
+    if node.kind == crate::models::tags::NodeKind::ModuleDeclaration {
+        push_inline_module_namespaces(profile, node, out);
+        return;
+    }
+    let (_, local_path) = languages::workspace_path(&node.path);
+    if local_path == "src/lib.rs" {
+        let is_workspace_lib = dependency_registry
+            .rust_library_for_path(&node.path)
+            .is_some();
+        if is_workspace_lib || !out.iter().any(|existing| existing == "src") {
+            out.push("src".to_owned());
+        }
+    }
+    if let Some(prefix) = node.path.strip_suffix("/src/lib.rs") {
+        out.push(format!("{}.src", prefix.replace('/', ".")));
+    }
+}
+
+fn push_inline_module_namespaces(
+    profile: &dyn LanguageProfile,
+    node: &Node,
+    out: &mut Vec<String>,
+) {
+    let file_module = profile.module_name(&node.path);
+    let file_stem = crate::languages::module_stem(&node.path).replace('/', ".");
+    let Some(canonical) = node.qualname.strip_prefix(&file_stem).and_then(|rest| {
+        rest.starts_with('.')
+            .then(|| format!("{file_module}{rest}"))
+    }) else {
+        return;
+    };
+    if !out.iter().any(|existing| existing == &canonical) {
+        out.push(canonical.clone());
+    }
+    let (workspace, _) = languages::workspace_path(&node.path);
+    if workspace.is_empty() {
+        return;
+    }
+    let prefix = format!("{}.", workspace.replace('/', "."));
+    if let Some(local) = canonical.strip_prefix(&prefix) {
+        if !out.iter().any(|existing| existing == local) {
+            out.push(local.to_owned());
+        }
+    }
 }

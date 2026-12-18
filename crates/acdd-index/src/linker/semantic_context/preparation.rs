@@ -575,7 +575,7 @@ impl<'a> Context<'a> {
         index: LinkerIndex<'a>,
         import_states: HashMap<
             &'static str,
-            &'a (dyn languages::profile::LanguageImportState + 'a),
+            &'a (dyn languages::import_context::LanguageImportState + 'a),
         >,
         dependencies: &'a languages::dependency_registry::DependencyRegistry,
     ) -> Self {
@@ -630,7 +630,10 @@ impl<'a> Context<'a> {
     }
 
     pub(super) fn prepare_registry_bindings(&mut self) {
-        use crate::semantic::{NamedBindingRole, SymbolOperand, TypeExpr};
+        use crate::semantic::types::{
+            framework_facts::{NamedBindingRole, SymbolOperand},
+            primitives::TypeExpr,
+        };
         let prepared: Vec<_> = self
             .named
             .registries

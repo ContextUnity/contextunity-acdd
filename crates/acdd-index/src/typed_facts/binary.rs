@@ -413,37 +413,37 @@ enum_codec!(ReceiverHint {
 } => validate_receiver_hint);
 
 struct_codecs! {
-    crate::semantic::types::CallableParameter { name, type_expr, callback_params };
-    crate::semantic::types::SourcePosition { line, column }; crate::semantic::types::CallSiteEvidence { position, receiver, arguments };
-    crate::semantic::types::ObjectMember { name, position, target }; crate::semantic::types::BindingFact { name, position, value, conditional };
-    crate::semantic::types::BranchJoinFact { name, position, value, conditional }; crate::semantic::types::FieldFact { name, position, value, conditional };
-    crate::semantic::types::CollectionElementFact { name, position, element_type }; crate::semantic::types::ExtractionRuleOrigin { pack, rule };
-    crate::semantic::types::ObjectOwnershipFact { origin, guard };
-    crate::semantic::types::ComponentMacroFact { origin, role, callee, binding, position, annotation };
-    crate::semantic::types::TemplateContextFact { origin, import_alias, target, target_path, keys, position };
-    crate::semantic::types::ComponentConfigurationFact { origin, enabled, modules, callable_imports };
-    crate::semantic::types::CallableImportConfiguration { enabled, scan }; crate::semantic::types::TypeOnlyImportFact { alias, position, guard_import };
-    crate::semantic::types::GuardImportFact { alias, position }; crate::semantic::types::AnnotationReferenceFact { expression, position, value_query };
-    crate::semantic::types::VueSlotFact { slot, binding, position, type_expr };
-    crate::semantic::types::SymbolAttachmentFact { origin, position, source, target, relation };
-    crate::semantic::types::FactoryResultFact { origin, position, binding, configured_module, members };
-    crate::semantic::types::NamedBindingFact { origin, position, domain, key, role };
-    crate::semantic::types::EndpointRequestFact { origin, position, url, method }; crate::semantic::relations::SemanticIdentity { scope, namespace, target, path };
+    crate::semantic::types::model::CallableParameter { name, type_expr, callback_params };
+    crate::semantic::types::primitives::SourcePosition { line, column }; crate::semantic::types::model::CallSiteEvidence { position, receiver, arguments };
+    crate::semantic::types::primitives::ObjectMember { name, position, target }; crate::semantic::types::model::BindingFact { name, position, value, conditional };
+    crate::semantic::types::model::BranchJoinFact { name, position, value, conditional }; crate::semantic::types::model::FieldFact { name, position, value, conditional };
+    crate::semantic::types::model::CollectionElementFact { name, position, element_type }; crate::semantic::types::framework_facts::ExtractionRuleOrigin { pack, rule };
+    crate::semantic::types::framework_facts::ObjectOwnershipFact { origin, guard };
+    crate::semantic::types::framework_facts::ComponentMacroFact { origin, role, callee, binding, position, annotation };
+    crate::semantic::types::framework_facts::TemplateContextFact { origin, import_alias, target, target_path, keys, position };
+    crate::semantic::types::framework_facts::ComponentConfigurationFact { origin, enabled, modules, callable_imports };
+    crate::semantic::types::framework_facts::CallableImportConfiguration { enabled, scan }; crate::semantic::types::framework_facts::TypeOnlyImportFact { alias, position, guard_import };
+    crate::semantic::types::framework_facts::GuardImportFact { alias, position }; crate::semantic::types::framework_facts::AnnotationReferenceFact { expression, position, value_query };
+    crate::semantic::types::framework_facts::VueSlotFact { slot, binding, position, type_expr };
+    crate::semantic::types::framework_facts::SymbolAttachmentFact { origin, position, source, target, relation };
+    crate::semantic::types::framework_facts::FactoryResultFact { origin, position, binding, configured_module, members };
+    crate::semantic::types::framework_facts::NamedBindingFact { origin, position, domain, key, role };
+    crate::semantic::types::framework_facts::EndpointRequestFact { origin, position, url, method }; crate::semantic::relations::SemanticIdentity { scope, namespace, target, path };
     crate::semantic::relations::SemanticOccurrence { owner_id, line, column }; crate::semantic::relations::SemanticFact { pack, rule, identity, occurrence, expression, role };
     SemanticEntry { owner, line, qualname, state };
 }
 
-tuple_enum_codec!(crate::semantic::types::FrameworkFact {
-    0 => SymbolAttachment(crate::semantic::types::SymbolAttachmentFact), 1 => FactoryResult(crate::semantic::types::FactoryResultFact),
-    2 => NamedBinding(crate::semantic::types::NamedBindingFact), 3 => EndpointRequest(crate::semantic::types::EndpointRequestFact),
-    4 => ComponentConfiguration(crate::semantic::types::ComponentConfigurationFact), 5 => RuleOrigin(crate::semantic::types::ExtractionRuleOrigin),
-    6 => ComponentMacro(crate::semantic::types::ComponentMacroFact), 7 => CollectionElement(crate::semantic::types::CollectionElementFact),
-    8 => VueSlot(crate::semantic::types::VueSlotFact), 9 => TemplateContext(crate::semantic::types::TemplateContextFact),
-    10 => TypeOnlyImport(crate::semantic::types::TypeOnlyImportFact), 11 => AnnotationReference(crate::semantic::types::AnnotationReferenceFact),
+tuple_enum_codec!(crate::semantic::types::model::FrameworkFact {
+    0 => SymbolAttachment(crate::semantic::types::framework_facts::SymbolAttachmentFact), 1 => FactoryResult(crate::semantic::types::framework_facts::FactoryResultFact),
+    2 => NamedBinding(crate::semantic::types::framework_facts::NamedBindingFact), 3 => EndpointRequest(crate::semantic::types::framework_facts::EndpointRequestFact),
+    4 => ComponentConfiguration(crate::semantic::types::framework_facts::ComponentConfigurationFact), 5 => RuleOrigin(crate::semantic::types::framework_facts::ExtractionRuleOrigin),
+    6 => ComponentMacro(crate::semantic::types::framework_facts::ComponentMacroFact), 7 => CollectionElement(crate::semantic::types::model::CollectionElementFact),
+    8 => VueSlot(crate::semantic::types::framework_facts::VueSlotFact), 9 => TemplateContext(crate::semantic::types::framework_facts::TemplateContextFact),
+    10 => TypeOnlyImport(crate::semantic::types::framework_facts::TypeOnlyImportFact), 11 => AnnotationReference(crate::semantic::types::framework_facts::AnnotationReferenceFact),
 });
 
 struct_codecs! {
-    crate::semantic::types::FrameworkScopeFacts {
+    crate::semantic::types::model::FrameworkScopeFacts {
         object_ownership,
         fact_limit_exceeded,
         async_return_type,
@@ -477,14 +477,14 @@ impl BinaryDecode for crate::models::StatementFingerprint {
         validate_statement_fingerprint(value)
     }
 }
-validated_struct_codec!(crate::semantic::types::CallableSignature {
+validated_struct_codec!(crate::semantic::types::model::CallableSignature {
     has_receiver, params, return_type
 } => |value| value.valid().then_some(value));
 
-enum_codec!(crate::semantic::types::TypeExpr { 0 => Named { name }, 1 => Applied { base, args }, 2 => Unknown, 3 => RustRange { item }, 4 => RustArray { item }, 5 => RustCallArguments { args } });
-enum_codec!(crate::semantic::types::StaticArgument { 0 => String { value }, 1 => Unknown });
-enum_codec!(crate::semantic::types::RustProjection { 0 => GenericCall, 1 => Array, 2 => Tuple, 3 => BranchJoin, 4 => Reference { mutable }, 5 => Dereference, 6 => Vector, 7 => Some, 8 => Ok, 9 => ClosureMap, 10 => ClosureAndThen, 11 => ClosureFilterMap, 12 => ClosureFlatMap, 13 => FlatMapItem, 14 => ClosureMapOr, 15 => ClosureRow, 16 => FilterEntryItem, 17 => IteratorItem, 18 => LocalKey, 19 => ErrorPayload, 20 => Index, 21 => ElementIndex, 22 => RangeSlice, 23 => GetRange, 24 => MapTrim, 25 => MapString, 26 => UnwrapOrStr, 27 => MapOrStr, 28 => MapAsStr, 29 => MapU64, 30 => MapI64, 31 => MapBool, 32 => MapPathStr, 33 => MapPathBuf, 34 => MapCloned, 35 => FilterMapOk, 36 => MapArray, 37 => MapObject, 38 => MapTomlTable, 39 => IdentitySome });
-enum_codec!(crate::semantic::types::ValueExpr {
+enum_codec!(crate::semantic::types::primitives::TypeExpr { 0 => Named { name }, 1 => Applied { base, args }, 2 => Unknown, 3 => RustRange { item }, 4 => RustArray { item }, 5 => RustCallArguments { args } });
+enum_codec!(crate::semantic::types::model::StaticArgument { 0 => String { value }, 1 => Unknown });
+enum_codec!(crate::semantic::types::model::RustProjection { 0 => GenericCall, 1 => Array, 2 => Tuple, 3 => BranchJoin, 4 => Reference { mutable }, 5 => Dereference, 6 => Vector, 7 => Some, 8 => Ok, 9 => ClosureMap, 10 => ClosureAndThen, 11 => ClosureFilterMap, 12 => ClosureFlatMap, 13 => FlatMapItem, 14 => ClosureMapOr, 15 => ClosureRow, 16 => FilterEntryItem, 17 => IteratorItem, 18 => LocalKey, 19 => ErrorPayload, 20 => Index, 21 => ElementIndex, 22 => RangeSlice, 23 => GetRange, 24 => MapTrim, 25 => MapString, 26 => UnwrapOrStr, 27 => MapOrStr, 28 => MapAsStr, 29 => MapU64, 30 => MapI64, 31 => MapBool, 32 => MapPathStr, 33 => MapPathBuf, 34 => MapCloned, 35 => FilterMapOk, 36 => MapArray, 37 => MapObject, 38 => MapTomlTable, 39 => IdentitySome });
+enum_codec!(crate::semantic::types::model::ValueExpr {
     0 => Annotated { type_expr }, 1 => Construct { callee }, 2 => Alias { name }, 3 => Call { callee, site },
     4 => Await { value }, 5 => LoopElement { iterable, body_end }, 6 => Scoped { value, body_end },
     7 => BranchJoin { alternatives }, 8 => Field { receiver, member }, 9 => Project { value, member },
@@ -494,13 +494,13 @@ enum_codec!(crate::semantic::types::ValueExpr {
     14 => RustProject { value, operation },
     15 => RustClosure,
 } => |value| value.valid_call_sites(0).then_some(value));
-enum_codec!(crate::semantic::types::ObjectMemberTarget { 0 => SameName, 1 => Alias { name } });
-enum_codec!(crate::semantic::types::ComponentMacroRole { 0 => Props, 1 => Emits, 2 => Slots, 3 => Marker });
-enum_codec!(crate::semantic::types::StaticString { 0 => Literal { value }, 1 => Unknown } => validate_static_string);
-enum_codec!(crate::semantic::types::SymbolOperand { 0 => Node { id }, 1 => Name { expression }, 2 => Unknown });
-enum_codec!(crate::semantic::types::AttachmentRelation { 0 => UsesModel, 1 => References });
-enum_codec!(crate::semantic::types::NamedTargetKind { 0 => Object, 1 => Callable, 2 => ListenerScope });
-enum_codec!(crate::semantic::types::NamedBindingRole {
+enum_codec!(crate::semantic::types::primitives::ObjectMemberTarget { 0 => SameName, 1 => Alias { name } });
+enum_codec!(crate::semantic::types::framework_facts::ComponentMacroRole { 0 => Props, 1 => Emits, 2 => Slots, 3 => Marker });
+enum_codec!(crate::semantic::types::primitives::StaticString { 0 => Literal { value }, 1 => Unknown } => validate_static_string);
+enum_codec!(crate::semantic::types::framework_facts::SymbolOperand { 0 => Node { id }, 1 => Name { expression }, 2 => Unknown });
+enum_codec!(crate::semantic::types::framework_facts::AttachmentRelation { 0 => UsesModel, 1 => References });
+enum_codec!(crate::semantic::types::framework_facts::NamedTargetKind { 0 => Object, 1 => Callable, 2 => ListenerScope });
+enum_codec!(crate::semantic::types::framework_facts::NamedBindingRole {
     0 => Definition { target, target_kind }, 1 => RegistryDefinition { receiver, target }, 2 => Reference,
 });
 enum_codec!(crate::semantic::relations::SemanticTarget {
@@ -511,7 +511,7 @@ enum_codec!(crate::semantic::relations::SemanticFactRole {
     0 => FileProvider { target }, 1 => CallToFile { import_owner, alias, module, export, relation },
     2 => ClassAttributeToFile { attribute, relation }, 3 => ClassAttributeToSymbol { attribute, relation },
 });
-validated_struct_codec!(crate::semantic::types::NamedDefinitionUncertainty {
+validated_struct_codec!(crate::semantic::types::framework_facts::NamedDefinitionUncertainty {
     domain, key, origin
 } => |value| value.valid().then_some(value));
 
@@ -522,10 +522,10 @@ fn validate_statement_fingerprint(
 }
 
 fn validate_static_string(
-    value: crate::semantic::types::StaticString,
-) -> Option<crate::semantic::types::StaticString> {
+    value: crate::semantic::types::primitives::StaticString,
+) -> Option<crate::semantic::types::primitives::StaticString> {
     match &value {
-        crate::semantic::types::StaticString::Literal { value }
+        crate::semantic::types::primitives::StaticString::Literal { value }
             if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) =>
         {
             None
@@ -533,7 +533,7 @@ fn validate_static_string(
         _ => Some(value),
     }
 }
-validated_struct_codec!(crate::semantic::types::ValueFlowFacts {
+validated_struct_codec!(crate::semantic::types::model::ValueFlowFacts {
     bindings, branch_joins, immutable_initializers, return_type, fields, framework
 } => |value| value.valid_for_cache().then_some(value));
 
@@ -571,7 +571,7 @@ tagged_state_codec!(SemanticState, buf, bytes, cursor {
 
 fn validate_receiver_hint(hint: ReceiverHint) -> Option<ReceiverHint> {
     if let ReceiverHint::TypedCallResult { value, member } = &hint {
-        if !matches!(value, crate::semantic::types::ValueExpr::Call { .. })
+        if !matches!(value, crate::semantic::types::model::ValueExpr::Call { .. })
             || !value.valid_call_sites(0)
             || member.is_empty()
             || member.len() > 4096
@@ -619,7 +619,7 @@ impl BinaryDecode for TypedFacts {
         }
         for (owner, uncertainties) in Vec::<(
             String,
-            Vec<crate::semantic::types::NamedDefinitionUncertainty>,
+            Vec<crate::semantic::types::framework_facts::NamedDefinitionUncertainty>,
         )>::decode(bytes, cursor)?
         {
             flows.restore_cache_entry(owner, None, uncertainties, false);
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn rust_type_variants_roundtrip_through_binary_and_json() {
-        use crate::semantic::TypeExpr;
+        use crate::semantic::types::primitives::TypeExpr;
         let item = TypeExpr::Named {
             name: "Item".into(),
         };
@@ -667,32 +667,34 @@ mod tests {
             let json = serde_json::to_value(&expected).unwrap();
             assert_eq!(serde_json::from_value::<TypeExpr>(json).unwrap(), expected);
         }
-        let source = crate::semantic::ValueExpr::Alias {
+        let source = crate::semantic::types::model::ValueExpr::Alias {
             name: "receiver".into(),
         };
         for value in [
-            crate::semantic::ValueExpr::RustField {
+            crate::semantic::types::model::ValueExpr::RustField {
                 value: Box::new(source.clone()),
                 member: "field".into(),
             },
-            crate::semantic::ValueExpr::RustProject {
+            crate::semantic::types::model::ValueExpr::RustProject {
                 value: Box::new(source),
-                operation: crate::semantic::types::RustProjection::Reference { mutable: true },
+                operation: crate::semantic::types::model::RustProjection::Reference {
+                    mutable: true,
+                },
             },
         ] {
             let mut encoded = Vec::new();
             value.encode(&mut encoded);
             assert_eq!(
-                crate::semantic::ValueExpr::decode(&encoded, &mut 0),
+                crate::semantic::types::model::ValueExpr::decode(&encoded, &mut 0),
                 Some(value.clone())
             );
             let json = serde_json::to_value(&value).unwrap();
             assert_eq!(
-                serde_json::from_value::<crate::semantic::ValueExpr>(json).unwrap(),
+                serde_json::from_value::<crate::semantic::types::model::ValueExpr>(json).unwrap(),
                 value
             );
         }
-        use crate::semantic::types::RustProjection;
+        use crate::semantic::types::model::RustProjection;
         for operation in [
             RustProjection::ClosureMap,
             RustProjection::ClosureAndThen,

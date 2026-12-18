@@ -1,8 +1,17 @@
 //! Layered reader shared by the CLI and MCP transports.
 
+pub mod env;
+mod hints;
+mod inline_budget;
 mod search;
 mod shields;
 
+use env::{ActiveNodeContext, LineTooLong, ReadEnv};
+use hints::render_read_hints;
+use inline_budget::{
+    build_batch_response, inline_budget_cap, json_escaped_len, serialized_pretty_json_len,
+    trim_lines_to_inline_cap, READ_INLINE_FRAMING_RESERVE,
+};
 pub use search::strip_root_path;
 use search::{
     check_scope_sensitive, is_directory_or_glob_search, scan_matching_lines,
@@ -10,10 +19,10 @@ use search::{
     SearchSink,
 };
 
-use crate::db::facade::read_facade::{batch_enclosing_ranges_for_read, doc_hint_for_path_or_id};
+use crate::db::facade::read_facade::batch_enclosing_ranges_for_read;
 use crate::db::CodeMapReader;
 use crate::lint_config::LintConfig;
-use acdd_core::response::{Detail, QueryOptions, SourceOptions};
+use acdd_core::response::{QueryOptions, SourceOptions};
 use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{resolve_file_path, Adapter},
@@ -28,22 +37,6 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::Path,
 };
-
-/// Typed signal for a single line exceeding the inline read cap (`LINE_TOO_LONG` on the wire).
-#[derive(Debug)]
-struct LineTooLong(String);
-
-impl std::fmt::Display for LineTooLong {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "LINE_TOO_LONG: {}; use detail=\"full\" (48 KiB) or mode=\"search\" with a pattern",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for LineTooLong {}
 
 /// Input shared by both reader transports.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
@@ -168,129 +161,6 @@ pub(super) fn admitted_file(
     Ok(file)
 }
 
-/// Active `in_progress` node context resolved read-only from `state.sqlite` for `acdd_read`.
-pub struct ActiveNodeContext {
-    /// Active run identifier.
-    pub run_id: acdd_core::contracts::ids::RunId,
-    /// Active node cursor (`<gate>` or `<task_ref>.<gate>`).
-    pub node_cursor: String,
-    /// Whether the active node is a root gate (unscoped root gates default to `**`).
-    pub is_root_gate: bool,
-    /// Whether the active node uses in-place isolation (`claim_tree` precedes `baseline_commit`).
-    pub is_in_place: bool,
-    /// Baseline commit OID, if present on the active node.
-    pub baseline_commit: Option<String>,
-    /// Claim tree OID, if present on the active node.
-    pub claim_tree: Option<String>,
-    /// Effective admitted write scope for the node's container.
-    pub admitted_scope: Vec<String>,
-    /// Declarative protected path globs from the resolved gate profile.
-    pub protected_paths: Vec<String>,
-    /// Canonical workspace path policy incorporating engine-managed specs and DB paths.
-    pub path_policy: acdd_core::path_policy::WorkspacePathPolicy,
-    /// Whether the active gate configures a registered command.
-    pub has_command: bool,
-}
-
-const MAX_SLICE_BYTES: usize = 48 * 1024;
-const READ_DEFAULT_MAX_INLINE_BYTES: usize = 20_480;
-const READ_INLINE_FRAMING_RESERVE: usize = 512;
-const MCP_JSONRPC_TEXT_ENVELOPE_BYTES: usize = 104;
-
-fn json_escaped_len(s: &str) -> usize {
-    s.bytes()
-        .map(|b| match b {
-            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
-            0x00..=0x1f => 6,
-            _ => 1,
-        })
-        .sum()
-}
-
-fn inline_budget_cap(adapter: &Adapter, detail: Detail) -> usize {
-    let limit = if detail == Detail::Full {
-        MAX_SLICE_BYTES
-    } else {
-        READ_DEFAULT_MAX_INLINE_BYTES
-    };
-    adapter.response.max_output_bytes.min(limit)
-}
-
-fn build_batch_response(
-    paths: &[String],
-    results: &[Value],
-    markdown_sections: &[String],
-    truncated: bool,
-    next_path_index: Option<usize>,
-    inline_cap: usize,
-) -> Value {
-    let mut response = json!({
-        "mode": "batch",
-        "total_paths": paths.len(),
-        "batch": results,
-        "content": markdown_sections.join("\n\n---\n\n"),
-    });
-    if truncated {
-        response["truncated"] = json!(true);
-    }
-    let next_idx = next_path_index.filter(|&i| i < paths.len());
-    if let Some(idx) = next_idx {
-        response["next_path_index"] = json!(idx);
-        response["remaining_count"] = json!(paths.len() - idx);
-    }
-    for (key, val) in [
-        ("remaining_paths", next_idx.map(|idx| json!(&paths[idx..]))),
-        ("paths", Some(json!(paths))),
-    ] {
-        if let Some(v) = val {
-            let md_list_overhead = v.as_array().map_or(0, |items| items.len() * 16);
-            response[key] = v;
-            let len = serialized_pretty_json_len(&response);
-            if !(len.saturating_add(md_list_overhead) <= inline_cap
-                && (len <= inline_cap / 4 || !results.is_empty()))
-            {
-                response.as_object_mut().and_then(|o| o.remove(key));
-            }
-        }
-    }
-    response["_sections"] = json!(markdown_sections);
-    response
-}
-
-fn serialized_pretty_json_len(value: &Value) -> usize {
-    shields::serialized_pretty_json_len(value, MCP_JSONRPC_TEXT_ENVELOPE_BYTES)
-}
-
-fn trim_lines_to_inline_cap(value: &mut Value, start_line: usize, cap: usize) -> Result<()> {
-    let Some(mut content) = value
-        .get("content")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return Ok(());
-    };
-    while serialized_pretty_json_len(value) > cap {
-        let kept = content
-            .trim_end_matches(['\n', '\r'])
-            .rfind('\n')
-            .map(|pos| {
-                content.truncate(pos + 1);
-                content.lines().count()
-            })
-            .unwrap_or(0);
-        if kept == 0 {
-            return Err(LineTooLong(format!(
-                "line {start_line} exceeds inline serialized byte limit ({cap} bytes)"
-            ))
-            .into());
-        }
-        value["content"] = json!(content);
-        value["truncated"] = json!(true);
-        value["next_start_line"] = json!(start_line + kept);
-    }
-    Ok(())
-}
-
 fn search_query(request: &ReadRequest) -> SearchQuery<'_> {
     SearchQuery {
         pattern: request.pattern.as_deref(),
@@ -304,18 +174,6 @@ fn search_query(request: &ReadRequest) -> SearchQuery<'_> {
 pub struct ReadConfig<'a> {
     pub adapter: &'a Adapter,
     pub lint: &'a LintConfig,
-}
-
-/// Borrowed graph, scope, and preload state one read evaluates against.
-#[derive(Clone, Copy)]
-struct ReadEnv<'e> {
-    root: &'e Path,
-    adapter: &'e Adapter,
-    lint: &'e LintConfig,
-    conn: Option<&'e CodeMapReader>,
-    node_ctx: Option<&'e ActiveNodeContext>,
-    preloaded: Option<&'e shields::PreloadedReadData>,
-    targets: Option<&'e shields::PreloadedTargets>,
 }
 
 /// Read a file or symbol using already admitted graph state and optional pre-resolved active-node scope context.
@@ -996,128 +854,6 @@ fn compute_file_delta(
     Ok(diff)
 }
 
-fn collect_codemap_hints(path: &str, value: &Value, calls: &mut Vec<(&str, String)>) {
-    let sel = json!(value["node"]["id"].as_str().unwrap_or(path));
-    let signals = &value["graph_pulse"];
-    if signals["edges"].as_u64().unwrap_or(0) > 0 {
-        calls.push((
-            "code_map_explain",
-            format!("code_map_explain(selector: {sel})"),
-        ));
-        calls.push((
-            "code_map_impact",
-            format!("code_map_impact(selector: {sel})"),
-        ));
-    }
-    if signals["covering_tests"].as_u64().unwrap_or(0) > 0 {
-        calls.push((
-            "code_map_query",
-            format!("code_map_query(operation: \"tests\", selector: {sel})"),
-        ));
-    }
-    if value["node"]["id"].is_string() && signals["implementations"].as_u64().unwrap_or(0) > 0 {
-        calls.push((
-            "code_map_query",
-            format!("code_map_query(operation: \"implementations\", selector: {sel})"),
-        ));
-    }
-}
-
-fn collect_doc_hints(
-    conn: &CodeMapReader,
-    preloaded: Option<&shields::PreloadedReadData>,
-    path: &str,
-    value: &Value,
-    calls: &mut Vec<(&str, String)>,
-) -> Result<()> {
-    let id = value["node"]["id"].as_str().unwrap_or("");
-    let section = match preloaded {
-        Some(pre) if !id.is_empty() => pre.id_doc_hints.get(id).cloned().flatten(),
-        Some(pre) => pre.doc_hints.get(path).cloned().flatten(),
-        None => doc_hint_for_path_or_id(conn, path, id)?,
-    };
-    if let Some((doc_path, section)) = section {
-        let (dp, sec) = (json!(doc_path), json!(section));
-        calls.push(("get_doc", format!("get_doc(path: {dp}, section: {sec})")));
-        calls.push((
-            "acdd_search",
-            format!("acdd_search(query: {sec}, path: {dp}, scope: \"docs\")"),
-        ));
-    }
-    Ok(())
-}
-
-fn collect_node_context_hints(
-    ctx: &ActiveNodeContext,
-    path: &str,
-    out_of_scope: bool,
-    calls: &mut Vec<(&str, String)>,
-) {
-    let (run, node) = (json!(ctx.run_id.as_str()), json!(ctx.node_cursor));
-    if out_of_scope {
-        calls.push((
-            "acdd_state",
-            format!(
-                "acdd_state(action: \"extend_scope\", run: {run}, node: {node}, paths: [{}])",
-                json!(path)
-            ),
-        ));
-    }
-    if ctx.has_command {
-        calls.push((
-            "acdd_verify",
-            format!("acdd_verify(run: {run}, node: {node})"),
-        ));
-    }
-    calls.push((
-        "acdd_blackboard",
-        format!("acdd_blackboard(action: \"read\", run: {run}, node: {node})"),
-    ));
-}
-
-/// Produce at most three lines of copy-ready calls, only for confirmed signals.
-fn render_read_hints(
-    env: &ReadEnv<'_>,
-    path: &str,
-    value: &Value,
-    out_of_scope: bool,
-) -> Result<String> {
-    let mut calls: Vec<(&str, String)> = Vec::new();
-    let resolved = env.adapter.modules.resolve();
-    if let Some(conn) = env.conn {
-        if resolved.contains(SubsystemId::Code) {
-            collect_codemap_hints(path, value, &mut calls);
-        }
-        if resolved.contains(SubsystemId::Docs) {
-            collect_doc_hints(conn, env.preloaded, path, value, &mut calls)?;
-        }
-    }
-    if let Some(ctx) = env.node_ctx {
-        collect_node_context_hints(ctx, path, out_of_scope, &mut calls);
-    }
-    let mut groups = [Vec::new(), Vec::new(), Vec::new()];
-    let wt = json!(env.root.to_string_lossy());
-    for (tool, call) in calls
-        .into_iter()
-        .filter(|(tool, _)| resolved.is_tool_enabled(tool))
-    {
-        let group = if tool.starts_with("code_map_") {
-            0
-        } else if matches!(tool, "get_doc" | "acdd_search") {
-            1
-        } else {
-            2
-        };
-        groups[group].push(format!("{}, worktree: {wt})", call.trim_end_matches(')')));
-    }
-    Ok(groups
-        .into_iter()
-        .filter(|group| !group.is_empty())
-        .map(|group| group.join("; "))
-        .collect::<Vec<_>>()
-        .join("\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::db::source::check_sensitive_path_with_case as sensitive_with_case;
@@ -1127,8 +863,8 @@ mod tests {
     fn long_line_overrun_is_a_typed_signal_not_message_text() {
         let mut value = serde_json::json!({"content": "x".repeat(4096)});
         let err = super::trim_lines_to_inline_cap(&mut value, 7, 64).unwrap_err();
-        assert!(err.is::<super::LineTooLong>(), "{err}");
-        assert!(!anyhow::anyhow!("LINE_TOO_LONG: reworded").is::<super::LineTooLong>());
+        assert!(err.is::<super::env::LineTooLong>(), "{err}");
+        assert!(!anyhow::anyhow!("LINE_TOO_LONG: reworded").is::<super::env::LineTooLong>());
     }
 
     #[test]

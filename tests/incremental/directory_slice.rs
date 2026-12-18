@@ -10,6 +10,57 @@ fn options(limit: usize) -> QueryOptions {
     QueryOptions::resolve(&ResponsePolicy::default(), Some(limit), 0, None, None).unwrap()
 }
 
+fn page_at(offset: usize, generation: Option<String>) -> QueryOptions {
+    QueryOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(1),
+        offset,
+        None,
+        generation,
+    )
+    .unwrap()
+}
+
+/// Re-reads the ingestion slice one item per page and concatenates the section's items.
+fn collect_pages(
+    conn: &rusqlite::Connection,
+    total: usize,
+    section: impl Fn(&serde_json::Value) -> &serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let mut actual = Vec::new();
+    let mut generation = None;
+    for offset in 0..total {
+        let page = page_at(offset, generation.clone());
+        let part = slice(conn, "contextunity/commerce/ingestion", &page).unwrap();
+        let section = section(&part);
+        if generation.is_none() {
+            generation = section["generation"].as_str().map(str::to_owned);
+        }
+        actual.extend(section["items"].as_array().unwrap().iter().cloned());
+    }
+    actual
+}
+
+fn slice(
+    conn: &rusqlite::Connection,
+    selector: &str,
+    page: &QueryOptions,
+) -> anyhow::Result<serde_json::Value> {
+    traversal::query_with_path_options(
+        conn,
+        "slice",
+        Some(selector),
+        None,
+        &traversal::GraphQueryOptions {
+            lint: None,
+            depth: 1,
+            direction: traversal::ImpactDirection::Inbound,
+            coverage: CoverageOptions::default(),
+            page,
+        },
+    )
+}
+
 #[test]
 fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
     let ws = Workspace::new();
@@ -107,20 +158,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
             "{plan:?}"
         );
     }
-    let result = traversal::query_with_path_options(
-        &conn,
-        "slice",
-        Some("contextunity/commerce/ingestion"),
-        None,
-        &traversal::GraphQueryOptions {
-            lint: None,
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: CoverageOptions::default(),
-            page: &options(20),
-        },
-    )
-    .unwrap();
+    let result = slice(&conn, "contextunity/commerce/ingestion", &options(20)).unwrap();
     assert_eq!(result["scope"], "directory_members");
     assert_eq!(
         result["selector"]["path"],
@@ -199,77 +237,13 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         .any(|pair| pair["kind"] == "calls" && pair["name"] == "fetch"));
     for field in ["exported_symbols", "inbound_modules", "outbound_modules"] {
         let expected = boundary[field]["items"].as_array().unwrap();
-        let mut actual = Vec::new();
-        let mut generation = None;
-        for offset in 0..expected.len() {
-            let page = QueryOptions::resolve(
-                &ResponsePolicy::default(),
-                Some(1),
-                offset,
-                None,
-                generation.clone(),
-            )
-            .unwrap();
-            let part = traversal::query_with_path_options(
-                &conn,
-                "slice",
-                Some("contextunity/commerce/ingestion"),
-                None,
-                &traversal::GraphQueryOptions {
-                    lint: None,
-                    depth: 1,
-                    direction: traversal::ImpactDirection::Inbound,
-                    coverage: CoverageOptions::default(),
-                    page: &page,
-                },
-            )
-            .unwrap();
-            if generation.is_none() {
-                generation = part["boundary_contract"][field]["generation"]
-                    .as_str()
-                    .map(str::to_owned);
-            }
-            actual.extend(
-                part["boundary_contract"][field]["items"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .cloned(),
-            );
-        }
+        let actual = collect_pages(&conn, expected.len(), |part| {
+            &part["boundary_contract"][field]
+        });
         assert_eq!(&actual, expected, "{field}");
     }
     let expected_edges = result["edges"]["items"].as_array().unwrap();
-    let mut actual_edges = Vec::new();
-    let mut generation = None;
-    for offset in 0..expected_edges.len() {
-        let page = QueryOptions::resolve(
-            &ResponsePolicy::default(),
-            Some(1),
-            offset,
-            None,
-            generation.clone(),
-        )
-        .unwrap();
-        let part = traversal::query_with_path_options(
-            &conn,
-            "slice",
-            Some("contextunity/commerce/ingestion"),
-            None,
-            &traversal::GraphQueryOptions {
-                lint: None,
-                depth: 1,
-                direction: traversal::ImpactDirection::Inbound,
-                coverage: CoverageOptions::default(),
-                page: &page,
-            },
-        )
-        .unwrap();
-        if generation.is_none() {
-            generation = part["edges"]["generation"].as_str().map(str::to_owned);
-        }
-        actual_edges.extend(part["edges"]["items"].as_array().unwrap().iter().cloned());
-    }
+    let actual_edges = collect_pages(&conn, expected_edges.len(), |part| &part["edges"]);
     assert_eq!(&actual_edges, expected_edges);
     assert!(!boundary["exported_symbols"]
         .to_string()
@@ -417,20 +391,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
         }
     )
     .is_err());
-    assert!(traversal::query_with_path_options(
-        &conn,
-        "slice",
-        Some("contextunity/commerce/ingestion"),
-        None,
-        &traversal::GraphQueryOptions {
-            lint: None,
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: CoverageOptions::default(),
-            page: &stale
-        }
-    )
-    .is_err());
+    assert!(slice(&conn, "contextunity/commerce/ingestion", &stale).is_err());
     assert!(result["nodes"]["items"]
         .as_array()
         .unwrap()
@@ -446,37 +407,11 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
             "extensions/commerce/src/contextunity/commerce/pim/views/products/editor",
         ),
     ] {
-        let scoped = traversal::query_with_path_options(
-            &conn,
-            "slice",
-            Some(selector),
-            None,
-            &traversal::GraphQueryOptions {
-                lint: None,
-                depth: 1,
-                direction: traversal::ImpactDirection::Inbound,
-                coverage: CoverageOptions::default(),
-                page: &options(20),
-            },
-        )
-        .unwrap();
+        let scoped = slice(&conn, selector, &options(20)).unwrap();
         assert_eq!(scoped["selector"]["path"], expected);
         assert_eq!(scoped["nodes"]["total"], 2);
     }
-    let exact = traversal::query_with_path_options(
-        &conn,
-        "slice",
-        Some(file),
-        None,
-        &traversal::GraphQueryOptions {
-            lint: None,
-            depth: 1,
-            direction: traversal::ImpactDirection::Inbound,
-            coverage: CoverageOptions::default(),
-            page: &options(20),
-        },
-    )
-    .unwrap();
+    let exact = slice(&conn, file, &options(20)).unwrap();
     assert_eq!(exact["depth"], 1);
     assert!(exact.get("scope").is_none());
     drop(conn);

@@ -3,7 +3,7 @@
 use crate::ast::syntax::ScopeBindings;
 use crate::languages::{
     context::{FileContext, LanguageContext, RuleIRHandle},
-    profile::LanguageProfile,
+    profile::language_profile::LanguageProfile,
     routes,
     types::CompiledSyntaxGrammar,
 };
@@ -38,7 +38,7 @@ pub(super) struct VisitState<'a, 'flow> {
     pub(super) root_summary: Option<ScopeBindings>,
     pub(super) prepared_root_bindings: Option<ScopeBindings>,
     pub(super) prepared_scope_bindings: HashMap<usize, ScopeBindings>,
-    pub(super) projections: HashMap<String, crate::semantic::ValueFlowFacts>,
+    pub(super) projections: HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
 }
 
 impl VisitState<'_, '_> {
@@ -89,13 +89,17 @@ impl VisitState<'_, '_> {
         &mut self,
         step: impl FnOnce(
             &HashMap<usize, String>,
-            &mut HashMap<String, crate::semantic::ValueFlowFacts>,
+            &mut HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
         ) -> R,
     ) -> R {
         step(self.symbols, &mut self.projections)
     }
 
-    fn drain_scope_projections(&mut self, owner: &str, flow: &mut crate::semantic::ValueFlowFacts) {
+    fn drain_scope_projections(
+        &mut self,
+        owner: &str,
+        flow: &mut crate::semantic::types::model::ValueFlowFacts,
+    ) {
         let Some(projections) = self.projections.remove(owner) else {
             return;
         };
@@ -124,7 +128,7 @@ impl VisitState<'_, '_> {
         &mut self,
         node: &Node,
         preserve_invalid: &mut bool,
-    ) -> Option<crate::semantic::ValueFlowFacts> {
+    ) -> Option<crate::semantic::types::model::ValueFlowFacts> {
         if let Some(flows) = self.flows.as_mut() {
             if matches!(
                 flows.state(node),
@@ -146,7 +150,7 @@ impl VisitState<'_, '_> {
             *preserve_invalid = true;
             return None;
         }
-        match crate::semantic::ValueFlowFacts::deserialize(raw) {
+        match crate::semantic::types::model::ValueFlowFacts::deserialize(raw) {
             Ok(previous) => Some(previous),
             Err(_) => {
                 *preserve_invalid = true;
@@ -159,7 +163,7 @@ impl VisitState<'_, '_> {
         &mut self,
         node: &mut Node,
         context: &VisitContext<'_>,
-        boxed: Box<crate::semantic::ValueFlowFacts>,
+        boxed: Box<crate::semantic::types::model::ValueFlowFacts>,
     ) -> bool {
         let is_overflow = |flow_state: Option<&crate::typed_facts::FlowState>| {
             matches!(
@@ -193,32 +197,35 @@ pub(super) struct ScopePublication<'tree> {
     pub(super) node_index: Option<usize>,
     pub(super) name: Option<std::sync::Arc<str>>,
     pub(super) reserved_flow_slot: bool,
-    pub(super) flow: Option<Box<crate::semantic::ValueFlowFacts>>,
+    pub(super) flow: Option<Box<crate::semantic::types::model::ValueFlowFacts>>,
     pub(super) bindings: ScopeBindings,
     pub(super) metrics: Option<crate::ast::fingerprints::CallableMetrics>,
-    pub(super) module_outputs: Option<(Vec<crate::semantic::ExportBinding>, serde_json::Value)>,
+    pub(super) module_outputs: Option<(
+        Vec<crate::semantic::types::model::ExportBinding>,
+        serde_json::Value,
+    )>,
 }
 
-fn retain_scope_framework_facts(facts: &mut Vec<crate::semantic::FrameworkFact>) {
+fn retain_scope_framework_facts(facts: &mut Vec<crate::semantic::types::model::FrameworkFact>) {
     facts.retain(|fact| {
         matches!(
             fact,
-            crate::semantic::FrameworkFact::ComponentConfiguration(_)
-                | crate::semantic::FrameworkFact::SymbolAttachment(_)
-                | crate::semantic::FrameworkFact::NamedBinding(_)
-                | crate::semantic::FrameworkFact::EndpointRequest(_)
+            crate::semantic::types::model::FrameworkFact::ComponentConfiguration(_)
+                | crate::semantic::types::model::FrameworkFact::SymbolAttachment(_)
+                | crate::semantic::types::model::FrameworkFact::NamedBinding(_)
+                | crate::semantic::types::model::FrameworkFact::EndpointRequest(_)
         )
     });
 }
 
 fn merge_legacy_framework_array<
-    T: serde::de::DeserializeOwned + Into<crate::semantic::FrameworkFact>,
+    T: serde::de::DeserializeOwned + Into<crate::semantic::types::model::FrameworkFact>,
 >(
-    flow: &mut crate::semantic::ValueFlowFacts,
+    flow: &mut crate::semantic::types::model::ValueFlowFacts,
     raw_flow: &serde_json::Value,
     key: &str,
     label: &str,
-    is_kind: impl Fn(&crate::semantic::FrameworkFact) -> bool,
+    is_kind: impl Fn(&crate::semantic::types::model::FrameworkFact) -> bool,
 ) {
     let Some(value) = raw_flow.get(key) else {
         return;
@@ -239,40 +246,62 @@ fn merge_scope_projections(
     context: &VisitContext<'_>,
     state: &mut VisitState<'_, '_>,
     node: &Node,
-    flow: &mut crate::semantic::ValueFlowFacts,
+    flow: &mut crate::semantic::types::model::ValueFlowFacts,
 ) {
     state.drain_scope_projections(owner, flow);
     if context.profile.typed_scope_projections() {
         return;
     }
     let raw_flow = node.detail_entry(NodeDetailKey::VALUE_FLOW);
-    merge_legacy_framework_array::<crate::semantic::ComponentConfigurationFact>(
+    merge_legacy_framework_array::<
+        crate::semantic::types::framework_facts::ComponentConfigurationFact,
+    >(
         flow,
         raw_flow,
         "component_configurations",
         "typed component configurations",
-        |f| matches!(f, crate::semantic::FrameworkFact::ComponentConfiguration(_)),
+        |f| {
+            matches!(
+                f,
+                crate::semantic::types::model::FrameworkFact::ComponentConfiguration(_)
+            )
+        },
     );
-    merge_legacy_framework_array::<crate::semantic::SymbolAttachmentFact>(
+    merge_legacy_framework_array::<crate::semantic::types::framework_facts::SymbolAttachmentFact>(
         flow,
         raw_flow,
         "symbol_attachments",
         "symbol attachments",
-        |f| matches!(f, crate::semantic::FrameworkFact::SymbolAttachment(_)),
+        |f| {
+            matches!(
+                f,
+                crate::semantic::types::model::FrameworkFact::SymbolAttachment(_)
+            )
+        },
     );
-    merge_legacy_framework_array::<crate::semantic::NamedBindingFact>(
+    merge_legacy_framework_array::<crate::semantic::types::framework_facts::NamedBindingFact>(
         flow,
         raw_flow,
         "named_bindings",
         "named bindings",
-        |f| matches!(f, crate::semantic::FrameworkFact::NamedBinding(_)),
+        |f| {
+            matches!(
+                f,
+                crate::semantic::types::model::FrameworkFact::NamedBinding(_)
+            )
+        },
     );
-    merge_legacy_framework_array::<crate::semantic::EndpointRequestFact>(
+    merge_legacy_framework_array::<crate::semantic::types::framework_facts::EndpointRequestFact>(
         flow,
         raw_flow,
         "endpoint_requests",
         "endpoint requests",
-        |f| matches!(f, crate::semantic::FrameworkFact::EndpointRequest(_)),
+        |f| {
+            matches!(
+                f,
+                crate::semantic::types::model::FrameworkFact::EndpointRequest(_)
+            )
+        },
     );
     if raw_flow["fact_limit_exceeded"] == true {
         flow.fact_limit_exceeded = true;
@@ -291,7 +320,7 @@ fn merge_previous_scope_flow(
     context: &VisitContext<'_>,
     state: &mut VisitState<'_, '_>,
     node: &Node,
-    flow: &mut crate::semantic::ValueFlowFacts,
+    flow: &mut crate::semantic::types::model::ValueFlowFacts,
 ) -> bool {
     let mut preserve_invalid = false;
     if flow.is_empty() {
@@ -362,7 +391,7 @@ impl ScopePublication<'_> {
         else {
             return;
         };
-        let mut empty_flow = crate::semantic::ValueFlowFacts::default();
+        let mut empty_flow = crate::semantic::types::model::ValueFlowFacts::default();
         let flow = prepared_flow.as_deref_mut().unwrap_or(&mut empty_flow);
         merge_scope_projections(&owner, context, state, node, flow);
 

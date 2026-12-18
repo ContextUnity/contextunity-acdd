@@ -3,8 +3,9 @@ use crate::languages::types::{
     source_start, CompiledSyntaxGrammar, CompiledSyntaxKind, DeclarationRole, Syntax,
     MAX_VALUE_FLOW_TYPE_DEPTH,
 };
-use crate::semantic::{
-    BindingFact, CallSiteEvidence, FieldFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts,
+use crate::semantic::types::{
+    model::{BindingFact, CallSiteEvidence, FieldFact, ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, TypeExpr},
 };
 use std::sync::Arc;
 
@@ -924,7 +925,10 @@ fn project_pattern_value(source_value: &ValueExpr, prefix: &str, key: &str) -> V
 #[cfg(test)]
 mod tests {
     use super::{GenericScopeAnalysis, ScopeFrameFlags, ScopeState, ValueFlowCollectorCore};
-    use crate::semantic::{CallSiteEvidence, SourcePosition, TypeExpr, ValueExpr};
+    use crate::semantic::types::{
+        model::{CallSiteEvidence, ValueExpr},
+        primitives::{SourcePosition, TypeExpr},
+    };
 
     #[test]
     fn scope_state_and_collector_core_sort_and_track_conditionality() {

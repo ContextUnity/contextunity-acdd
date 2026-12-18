@@ -559,7 +559,7 @@ fn mcp_tool_catalog_allows_optional_json_and_markdown_formats() {
 
 #[test]
 fn task_submit_format_preserves_optional_input_and_evidence_semantics() {
-    use contextunity_acdd::mcp::tools::inputs::SubmitInput;
+    use contextunity_acdd::mcp::tools::inputs::state::SubmitInput;
 
     for (format, expected) in [
         (None, None),
@@ -611,7 +611,7 @@ fn task_submit_format_preserves_optional_input_and_evidence_semantics() {
 
 #[test]
 fn state_input_show_and_context_artifact_detail_contract() {
-    use contextunity_acdd::mcp::tools::inputs::StateInput;
+    use contextunity_acdd::mcp::tools::inputs::state::StateInput;
 
     let show_in: StateInput = serde_json::from_value(json!({
         "action": "show",

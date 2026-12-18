@@ -162,50 +162,9 @@ fn callback_receiver_authority() {
         });
     }
     for case in cases {
-        let mut sources = vec![(case.path, case.source)];
-        if case.companion {
-            sources.push((
-                "src/engine/ast.rs",
-                "pub fn extract(_path: &str, _lang: &str, _code: &str) {}",
-            ));
-        }
-        let catalog = ExtractorHarness::linked_with_root("rust", &sources, None);
+        let catalog = link_and_assert_case(&case);
         let facts = &catalog.facts[case.path];
-        assert!(
-            facts.errors.is_empty(),
-            "{}: {:?}",
-            case.case_id,
-            facts.errors
-        );
         let graph = &catalog.graph;
-        for &(expression, ordinal, status, equal, required, forbidden) in case.expected {
-            let rows: Vec<_> = graph
-                .coverage
-                .iter()
-                .filter(|row| {
-                    row.expression == expression
-                        || (expression == "row.get" && row.expression.starts_with(expression))
-                })
-                .collect();
-            let row = rows
-                .get(ordinal)
-                .unwrap_or_else(|| panic!("{}: missing {expression}[{ordinal}]", case.case_id));
-            if !status.is_empty() {
-                assert_eq!(row.status == status, equal, "{}: {row:#?}", case.case_id);
-            }
-            assert!(
-                row.evidence.contains(required),
-                "{}: required {required}: {row:#?}",
-                case.case_id
-            );
-            if !forbidden.is_empty() {
-                assert!(
-                    !row.evidence.contains(forbidden),
-                    "{}: forbidden {forbidden}: {row:#?}",
-                    case.case_id
-                );
-            }
-        }
         // Check extraction independently of the linker rejecting callback homonyms.
         let local_receiver = match case.case_id {
             "local-query-map" => Some(("Local", "val")),
@@ -567,50 +526,8 @@ fn tuple_and_lexical_receiver_scope() {
         companion: false,
     });
     for case in cases {
-        let mut sources = vec![(case.path, case.source)];
-        if case.companion {
-            sources.push((
-                "src/engine/ast.rs",
-                "pub fn extract(_path: &str, _lang: &str, _code: &str) {}",
-            ));
-        }
-        let catalog = ExtractorHarness::linked_with_root("rust", &sources, None);
-        let facts = &catalog.facts[case.path];
-        assert!(
-            facts.errors.is_empty(),
-            "{}: {:?}",
-            case.case_id,
-            facts.errors
-        );
+        let catalog = link_and_assert_case(&case);
         let graph = &catalog.graph;
-        for &(expression, ordinal, status, equal, required, forbidden) in case.expected {
-            let rows: Vec<_> = graph
-                .coverage
-                .iter()
-                .filter(|row| {
-                    row.expression == expression
-                        || (expression == "row.get" && row.expression.starts_with(expression))
-                })
-                .collect();
-            let row = rows
-                .get(ordinal)
-                .unwrap_or_else(|| panic!("{}: missing {expression}[{ordinal}]", case.case_id));
-            if !status.is_empty() {
-                assert_eq!(row.status == status, equal, "{}: {row:#?}", case.case_id);
-            }
-            assert!(
-                row.evidence.contains(required),
-                "{}: required {required}: {row:#?}",
-                case.case_id
-            );
-            if !forbidden.is_empty() {
-                assert!(
-                    !row.evidence.contains(forbidden),
-                    "{}: forbidden {forbidden}: {row:#?}",
-                    case.case_id
-                );
-            }
-        }
         if case.case_id == "scoped_tuple_and_loop_bindings_keep_their_own_receivers/while-let" {
             assert_eq!(
                 graph
@@ -681,4 +598,53 @@ fn range_and_closure_map_fail_closed_boundaries() {
             "expression {expr} expected status {expected}: {entry:#?}"
         );
     }
+}
+
+/// Links the case source (plus the optional engine companion) and checks every expected coverage row.
+fn link_and_assert_case(case: &Case<'_>) -> crate::languages::harness::LinkedCatalog {
+    let mut sources = vec![(case.path, case.source)];
+    if case.companion {
+        sources.push((
+            "src/engine/ast.rs",
+            "pub fn extract(_path: &str, _lang: &str, _code: &str) {}",
+        ));
+    }
+    let catalog = ExtractorHarness::linked_with_root("rust", &sources, None);
+    let facts = &catalog.facts[case.path];
+    assert!(
+        facts.errors.is_empty(),
+        "{}: {:?}",
+        case.case_id,
+        facts.errors
+    );
+    for &(expression, ordinal, status, equal, required, forbidden) in case.expected {
+        let rows: Vec<_> = catalog
+            .graph
+            .coverage
+            .iter()
+            .filter(|row| {
+                row.expression == expression
+                    || (expression == "row.get" && row.expression.starts_with(expression))
+            })
+            .collect();
+        let row = rows
+            .get(ordinal)
+            .unwrap_or_else(|| panic!("{}: missing {expression}[{ordinal}]", case.case_id));
+        if !status.is_empty() {
+            assert_eq!(row.status == status, equal, "{}: {row:#?}", case.case_id);
+        }
+        assert!(
+            row.evidence.contains(required),
+            "{}: required {required}: {row:#?}",
+            case.case_id
+        );
+        if !forbidden.is_empty() {
+            assert!(
+                !row.evidence.contains(forbidden),
+                "{}: forbidden {forbidden}: {row:#?}",
+                case.case_id
+            );
+        }
+    }
+    catalog
 }

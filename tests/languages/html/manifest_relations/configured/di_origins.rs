@@ -24,9 +24,7 @@ fn configured_di_origins_follow_effective_rules_and_delta() {
     write(second, &pack);
     workspace.build();
     let assert_state = |packs: &[&str], active: bool| {
-        let observations = workspace.observe();
-        let validity = &observations.validity();
-        validity.assert_valid();
+        let observations = workspace.observe_valid();
         let endpoint_ids: Vec<_> = observations
             .nodes()
             .iter()

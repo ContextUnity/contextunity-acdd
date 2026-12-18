@@ -4,7 +4,9 @@ pub(super) use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
 pub(super) use acdd_core::errors::ErrorCode;
 pub(super) use acdd_core::format::sha256_hex;
 pub(super) use acdd_core::path_policy::{normalize_binary_extensions, WorkspacePathPolicy};
-pub(super) use acdd_state::git_ops::{commit::*, integrate::*, snapshot::*, worktree::*};
+pub(super) use acdd_state::git_ops::{
+    commit::*, integrate::*, repack::*, snapshot::*, worktree::*,
+};
 pub(super) use acdd_state::store::sqlite::SqliteStateReader;
 pub(super) use acdd_state::types::IsolationMode;
 pub(super) use acdd_state::usecases::lifecycle::build_path_policy;

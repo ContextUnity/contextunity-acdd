@@ -13,7 +13,7 @@ use crate::models::{
     tags::{LanguageId, NodeKind},
     Edge, Facts, Node,
 };
-use crate::semantic::{ExtractionRuleOrigin, FrameworkFact, FrameworkScopeFacts, ValueFlowFacts};
+use crate::semantic::types::{framework_facts::ExtractionRuleOrigin, model::{FrameworkFact, FrameworkScopeFacts, ValueFlowFacts}};
 
 use super::registrations::{self, RegistrationScopeFrame, NS_MACRO, NS_TYPE, NS_VALUE};
 

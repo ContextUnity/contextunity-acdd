@@ -1,4 +1,4 @@
-use super::super::profile::LanguageProfile;
+use super::super::profile::language_profile::LanguageProfile;
 use super::super::types::{module_stem, relative_namespace, ImportPath, SyntaxContext};
 use crate::ast::syntax::{self as ast, field, text};
 use crate::models::Facts;

@@ -34,7 +34,7 @@ pub(super) struct PhaseContext<'a, 'file, 'res> {
     pub(super) component_module: Option<&'a Node>,
     pub(super) commonjs_module: Option<&'a Node>,
     pub(super) alias_import_positions:
-        HashMap<(&'file str, &'file str), crate::semantic::SourcePosition>,
+        HashMap<(&'file str, &'file str), crate::semantic::types::primitives::SourcePosition>,
     pub(super) path_constructor_aliases: HashMap<(&'file str, &'file str), &'file Reference>,
     pub(super) dynamic_type_aliases: HashMap<&'file str, HashSet<&'file str>>,
     pub(super) ordinary_member_receivers: HashSet<&'file str>,
@@ -131,7 +131,7 @@ where
         });
         let mut alias_import_positions: HashMap<
             (&'file str, &'file str),
-            crate::semantic::SourcePosition,
+            crate::semantic::types::primitives::SourcePosition,
         > = HashMap::new();
         for reference in references
             .iter()
@@ -246,7 +246,7 @@ where
     pub(super) fn object_ownership(
         &self,
         node: &Node,
-    ) -> Option<&'a crate::semantic::ObjectOwnershipFact> {
+    ) -> Option<&'a crate::semantic::types::framework_facts::ObjectOwnershipFact> {
         self.language_linker.object_ownership(
             node,
             self.input.flows,
@@ -258,7 +258,7 @@ where
     pub(super) fn configured_component_macro(
         &self,
         name: &str,
-        at: crate::semantic::SourcePosition,
+        at: crate::semantic::types::primitives::SourcePosition,
         owner: &str,
     ) -> bool {
         let Some((rule, role)) = self.language_context.component_macro(name) else {
@@ -407,7 +407,7 @@ where
         &self,
         name: &str,
         owner: Option<&Node>,
-        at: crate::semantic::SourcePosition,
+        at: crate::semantic::types::primitives::SourcePosition,
     ) -> bool {
         let Some(module) = self.commonjs_module else {
             return true;
@@ -427,7 +427,7 @@ where
         &self,
         name: &str,
         owner: Option<&Node>,
-        at: crate::semantic::SourcePosition,
+        at: crate::semantic::types::primitives::SourcePosition,
     ) -> Option<&'res (String, usize)> {
         self.commonjs_external_admitted(name, owner, at)
             .then(|| self.external_for(name, owner, false))

@@ -214,7 +214,7 @@ pub(super) struct LinkedFacts {
 
 /// Links several source snippets in memory under their exact workspace paths.
 #[derive(Debug)]
-pub(super) struct LinkedCatalog {
+pub(crate) struct LinkedCatalog {
     pub(super) facts: BTreeMap<String, Facts>,
     pub(super) graph: Graph,
 }
@@ -377,4 +377,56 @@ impl<'a> ExtractorHarness<'a> {
 
 pub(crate) fn index_in_memory(files: &[(&str, &str)]) -> Connection {
     crate::manifests::VirtualWorkspace::index_in_memory(files)
+}
+
+/// Asserts, per `(path, expression, status, provider_path, provider_symbol)` row, exactly one
+/// persisted coverage row with `status` and, when a provider is named, a `references` edge to it.
+pub(super) fn assert_template_coverage(
+    conn: &Connection,
+    expectations: &[(&str, &str, &str, &str, &str)],
+) {
+    for &(path, expression, status, provider, symbol) in expectations {
+        let mut statement = conn
+            .prepare("SELECT rc.status, ce.evidence FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions cx ON cx.expression_id=rc.expression_id JOIN coverage_evidence ce ON ce.evidence_id=rc.evidence_id WHERE pd.path=?1 AND cx.expression=?2")
+            .unwrap();
+        let rows = statement
+            .query_map([path, expression], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{path}: {expression}: {rows:?}");
+        assert_eq!(rows[0].0, status, "{path}: {expression}: {rows:?}");
+        if !provider.is_empty() {
+            let target_count: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary pd ON pd.path_id=e.owner_id JOIN nodes dst ON dst.node_hash=e.dst_hash JOIN path_dictionary target_path ON target_path.path_id=dst.path_id WHERE pd.path=?1 AND e.kind='references' AND target_path.path=?2 AND dst.name=?3",
+                    [path, provider, symbol],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(
+                target_count > 0,
+                "{path}: {expression} has no edge to {provider}:{symbol}"
+            );
+        }
+    }
+}
+
+/// Asserts relation parity with a fresh cold build plus identical nodes, local facts, and commitments.
+pub(super) fn assert_persisted_cold_parity(workspace: &PersistedWorkspaceHarness) {
+    let cold = assert_cold_relations(workspace).cold_connection;
+    let incremental = workspace.open();
+    for sql in [
+        "SELECT json_array(id,kind,qualname,line,end_line,details) FROM nodes ORDER BY id",
+        "SELECT json_array(path,hex(facts_blob)) FROM local_facts ORDER BY path",
+        "SELECT json_array(domain,owner_id,hex(digest)) FROM domain_commitments ORDER BY domain,owner_id",
+    ] {
+        assert_eq!(
+            query_strings(&incremental, sql, []),
+            query_strings(&cold, sql, []),
+            "{sql}"
+        );
+    }
 }

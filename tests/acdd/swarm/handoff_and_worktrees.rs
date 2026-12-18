@@ -16,9 +16,10 @@ use acdd_state::git_ops::commit::{
     ArchiveCommitReq, ScopedCommitReq,
 };
 use acdd_state::git_ops::integrate::{
-    integrate_task_branch, repack_run_worktree, verify_tasks_integrated_with_mode,
-    IntegrateTaskReq, RepackWorktreeReq, TaskIntegrationCheckInput,
+    integrate_task_branch, verify_tasks_integrated_with_mode, IntegrateTaskReq,
+    TaskIntegrationCheckInput,
 };
+use acdd_state::git_ops::repack::{repack_run_worktree, RepackWorktreeReq};
 use acdd_state::git_ops::snapshot::current_scope_tree;
 use acdd_state::git_ops::worktree::{
     create_managed_worktree, create_task_worktree, CreateWorktreeReq,

@@ -1,7 +1,6 @@
 //! Domain `checks:` execution and freshness observation for `verify`.
 
 use crate::types::CheckResultRecord;
-use crate::usecases::lifecycle::combine_check_observations;
 use crate::workflow::GateDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
@@ -127,4 +126,13 @@ fn provider_error(err: &anyhow::Error, context: &str) -> AcddError {
             format!("{context}: {err}"),
         )
     })
+}
+
+/// Join non-empty check observation salts or index generations deterministically (`None` if empty).
+pub(crate) fn combine_check_observations(items: &[String]) -> Option<String> {
+    if items.is_empty() {
+        None
+    } else {
+        Some(items.join("|"))
+    }
 }

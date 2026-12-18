@@ -1,5 +1,5 @@
 use super::template_loaders;
-use crate::ast::syntax::{field, scope_bindings, text, ScopeBindings};
+use crate::ast::syntax::{ancestors, field, scope_bindings, text, ScopeBindings};
 use crate::languages::types::StringLiteralSpec;
 use crate::models::Facts;
 use acdd_core::contracts::facts::EntrypointCategory;
@@ -31,8 +31,7 @@ pub(crate) fn lexical_binding_owner_with<'tree>(
     node: Syntax<'tree>,
     mut binds: impl FnMut(Syntax<'tree>) -> bool,
 ) -> Option<Syntax<'tree>> {
-    let mut parent = node.parent();
-    while let Some(scope) = parent {
+    for scope in ancestors(node) {
         match scope.kind() {
             "function_definition" => {
                 if binds(scope) {
@@ -49,7 +48,6 @@ pub(crate) fn lexical_binding_owner_with<'tree>(
             "module" => return Some(scope),
             _ => {}
         }
-        parent = scope.parent();
     }
     None
 }

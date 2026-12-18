@@ -36,14 +36,10 @@ fn configured_template_rules_follow_effective_rules_and_delta() {
         ]
     });
     let manifest = ".acdd/frameworks/atelier-templates.toml";
-    let write =
-        |value: &serde_json::Value| workspace.write(manifest, &toml::to_string(value).unwrap());
-    write(&pack);
+    workspace.write_pack(manifest, &pack);
     workspace.build();
     let assert_active = |active: bool| {
-        let observations = workspace.observe();
-        let validity = &observations.validity();
-        validity.assert_valid();
+        let observations = workspace.observe_valid();
         for (label, actual, expected) in [
             (
                 "import-proven receiver registration",
@@ -173,9 +169,7 @@ fn configured_template_rules_follow_effective_rules_and_delta() {
     let conflict_path = ".acdd/frameworks/ambiguous-dialect.toml";
     workspace.write(conflict_path, &toml::to_string(&conflicting).unwrap());
     workspace.delta(&[conflict_path]);
-    let observations = workspace.observe();
-    let validity = &observations.validity();
-    validity.assert_valid();
+    let observations = workspace.observe_valid();
     let conflicting_locals = observations
         .nodes()
         .iter()
@@ -192,11 +186,8 @@ fn configured_template_rules_follow_effective_rules_and_delta() {
     let card_source = workspace.read("app/screens/card.html").unwrap();
     let mut renamed_dialect = pack.clone();
     renamed_dialect["syntax_rules"][7]["operation"]["dialect"]["include"] = "draw".into();
-    write(&renamed_dialect);
-    workspace.delta(&[manifest]);
-    let observations = workspace.observe();
-    let validity = &observations.validity();
-    validity.assert_valid();
+    workspace.update_pack(manifest, &renamed_dialect);
+    let observations = workspace.observe_valid();
     assert!(
         observations
             .edges()
@@ -212,19 +203,13 @@ fn configured_template_rules_follow_effective_rules_and_delta() {
     );
     workspace.delta(&["app/screens/card.html"]);
     assert_active(true);
-    write(&pack);
+    workspace.write_pack(manifest, &pack);
     workspace.write("app/screens/card.html", &card_source);
     workspace.delta(&[manifest, "app/screens/card.html"]);
     assert_active(true);
-    let mut empty = pack.clone();
-    empty["replace"] = true.into();
-    empty["syntax_rules"] = serde_json::json!([]);
-    empty["route_calls"] = serde_json::json!([]);
-    write(&empty);
-    workspace.delta(&[manifest]);
+    workspace.update_empty_replacement(manifest, &pack, &["syntax_rules", "route_calls"]);
     assert_active(false);
-    write(&pack);
-    workspace.delta(&[manifest]);
+    workspace.update_pack(manifest, &pack);
     assert_active(true);
     workspace.assert_cold_parity();
 }

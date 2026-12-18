@@ -1,6 +1,7 @@
 use super::parser::ModulePrefix;
 use super::parsers;
 use crate::languages::context::{LanguageContext, RuleIRHandle};
+use crate::languages::dependency_registry::ancestry::nearest_ancestor_directory;
 use crate::languages::manifests::{
     ActivationCondition, ActivationMatch, FrameworkManifest, RuleIdentity,
 };
@@ -314,17 +315,11 @@ impl DependencyRegistry {
         path: &str,
     ) -> Option<&str> {
         let scopes = self.scoped_packages.get(&family)?;
-        let workspace = workspace_path(path).0;
-        let mut directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
-        loop {
-            if let Some((scope, _)) = scopes.get_key_value(directory) {
-                return Some(scope.as_str());
-            }
-            if directory.is_empty() || (!workspace.is_empty() && directory == workspace) {
-                return None;
-            }
-            directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
-        }
+        nearest_ancestor_directory(path, |directory| {
+            scopes
+                .get_key_value(directory)
+                .map(|(scope, _)| scope.as_str())
+        })
     }
 }
 
@@ -464,7 +459,10 @@ thread_local! {
 }
 
 fn push_route_origins(
-    origins: &mut HashMap<(bool, usize), crate::semantic::ExtractionRuleOrigin>,
+    origins: &mut HashMap<
+        (bool, usize),
+        crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+    >,
     is_decorator: bool,
     base: usize,
     pack: &str,
@@ -473,7 +471,7 @@ fn push_route_origins(
     for (index, identity) in identities.enumerate() {
         origins.insert(
             (is_decorator, base + index),
-            crate::semantic::ExtractionRuleOrigin {
+            crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                 pack: pack.to_owned(),
                 rule: serde_json::to_string(&identity).expect("typed route identity"),
             },
@@ -687,7 +685,7 @@ impl DependencyRegistry {
             for (index, rule) in manifest.di_calls.iter().enumerate() {
                 context.di_rule_origins.insert(
                     context.di_calls.len() + index,
-                    crate::semantic::ExtractionRuleOrigin {
+                    crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                         pack: manifest.name.clone(),
                         rule: serde_json::to_string(&rule.identity()).expect("typed DI identity"),
                     },

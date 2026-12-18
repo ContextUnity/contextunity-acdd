@@ -45,6 +45,10 @@ fn run_class_attributes_contract(
     };
     write_pack(&pack);
     workspace.build();
+    let update_pack = |value: &serde_json::Value| {
+        write_pack(value);
+        workspace.delta(&[&manifest_path]);
+    };
     let assert_relations = |active: bool| {
         let conn = workspace.open();
         let validity = validity_observations(&conn);
@@ -125,8 +129,7 @@ fn run_class_attributes_contract(
         operation["activation"] =
             serde_json::json!([{"kind":"package", "name":"unrelated-engine"}]);
     }
-    write_pack(&pack);
-    workspace.delta(&[&manifest_path]);
+    update_pack(&pack);
     assert_relations(false);
     workspace.write(
         "pyproject.toml",
@@ -138,17 +141,14 @@ fn run_class_attributes_contract(
     let mut replacement = pack.clone();
     replacement["replace"] = true.into();
     replacement["semantic_rules"] = serde_json::json!([]);
-    write_pack(&replacement);
-    workspace.delta(&[&manifest_path]);
+    update_pack(&replacement);
     assert_relations(false);
-    write_pack(&pack);
-    workspace.delta(&[&manifest_path]);
+    update_pack(&pack);
     assert_relations(true);
     workspace.remove(&manifest_path);
     workspace.delta(&[&manifest_path]);
     assert_relations(false);
-    write_pack(&pack);
-    workspace.delta(&[&manifest_path]);
+    update_pack(&pack);
     assert_relations(true);
     assert_complete_cold(&workspace);
 }

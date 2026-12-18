@@ -1,13 +1,13 @@
 use crate::ast::syntax::parse_island;
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
-use crate::languages::profile::{LanguageProfile, TreeExtractArgs, TreeExtractor};
+use crate::languages::profile::language_profile::{LanguageProfile, TreeExtractArgs, TreeExtractor};
 use crate::languages::types::{
     with_warm_parser, AstSearchCapabilities, ImportPath, LanguageFamily,
 };
 use crate::languages::programming::typescript;
 use crate::models::{Facts, Node, ReceiverHint};
-use crate::semantic::ValueFlowFacts;
+use crate::semantic::types::model::ValueFlowFacts;
 use acdd_core::contracts::facts::FileRole;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -107,14 +107,14 @@ pub(crate) static PROFILES: &[&dyn LanguageProfile] = &[&VUE];
 /// Setup-script facts accumulated across every `<script>` block of one component.
 #[derive(Default)]
 struct VueSetupState {
-    macro_calls: Vec<crate::semantic::ComponentMacroFact>,
+    macro_calls: Vec<crate::semantic::types::framework_facts::ComponentMacroFact>,
     setup_callables: BTreeMap<String, (ReceiverHint, Position)>,
     duplicate_callables: HashSet<String>,
     typed_props: BTreeMap<String, BTreeMap<String, Position>>,
     duplicate_typed_props: HashSet<String>,
-    typed_iterables: BTreeMap<String, crate::semantic::TypeExpr>,
+    typed_iterables: BTreeMap<String, crate::semantic::types::primitives::TypeExpr>,
     duplicate_typed_iterables: HashSet<String>,
-    typed_slots: Vec<crate::semantic::VueSlotFact>,
+    typed_slots: Vec<crate::semantic::types::framework_facts::VueSlotFact>,
     typed_slots_invalid: bool,
     typed_slot_calls: usize,
     shadowed_producers: HashSet<String>,
@@ -268,8 +268,8 @@ fn extract_file_impl(
 
 fn apply_vue_module_flow_facts(
     flow: &mut ValueFlowFacts,
-    typed_slots: &mut Vec<crate::semantic::VueSlotFact>,
-    macro_calls: &[crate::semantic::ComponentMacroFact],
+    typed_slots: &mut Vec<crate::semantic::types::framework_facts::VueSlotFact>,
+    macro_calls: &[crate::semantic::types::framework_facts::ComponentMacroFact],
 ) {
     for fact in typed_slots.drain(..) {
         flow.push(fact);
@@ -316,7 +316,7 @@ fn enrich_vue_module_flows(
     if typed_slots_invalid
         || !macro_calls
             .iter()
-            .any(|fact| fact.role == crate::semantic::ComponentMacroRole::Slots)
+            .any(|fact| fact.role == crate::semantic::types::framework_facts::ComponentMacroRole::Slots)
     {
         typed_slots.clear();
     }
@@ -423,11 +423,11 @@ fn collect_binding_typed_prop_fields<'a>(
     nodes: &'a [Node],
     binding: &'a str,
     properties: &'a BTreeMap<String, Position>,
-    origin: &'a crate::semantic::ExtractionRuleOrigin,
+    origin: &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin,
     field_path_counts: &HashMap<(usize, &str), usize>,
     typed_prop_fields: &mut BTreeMap<
         (&'a str, &'a str),
-        (&'a str, &'a crate::semantic::ExtractionRuleOrigin),
+        (&'a str, &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin),
     >,
 ) {
     for (member_path, position) in properties {
@@ -454,9 +454,9 @@ fn collect_typed_prop_fields<'a>(
     nodes: &'a [Node],
     typed_props: &'a BTreeMap<String, BTreeMap<String, Position>>,
     duplicate_typed_props: &HashSet<String>,
-    macro_calls: &'a [crate::semantic::ComponentMacroFact],
+    macro_calls: &'a [crate::semantic::types::framework_facts::ComponentMacroFact],
     setup_reassignments: &HashSet<String>,
-) -> BTreeMap<(&'a str, &'a str), (&'a str, &'a crate::semantic::ExtractionRuleOrigin)> {
+) -> BTreeMap<(&'a str, &'a str), (&'a str, &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin)> {
     // Synthetic type-literal fields carry a line and name, but no column or
     // parent path. Reject a repeated name on the same line rather than
     // assigning one indexed field to two different nested property paths.
@@ -467,7 +467,7 @@ fn collect_typed_prop_fields<'a>(
             continue;
         }
         let mut origins = macro_calls.iter().filter(|fact| {
-            fact.role == crate::semantic::ComponentMacroRole::Props
+            fact.role == crate::semantic::types::framework_facts::ComponentMacroRole::Props
                 && fact.binding.as_ref() == Some(binding)
         });
         let (Some(fact), None) = (origins.next(), origins.next()) else {
@@ -531,7 +531,7 @@ fn annotate_vue_template_reference(
     nodes: &[Node],
     nodes_by_id: &HashMap<&str, &Node>,
     script_setup_bindings: &std::collections::BTreeSet<String>,
-    typed_prop_fields: &BTreeMap<(&str, &str), (&str, &crate::semantic::ExtractionRuleOrigin)>,
+    typed_prop_fields: &BTreeMap<(&str, &str), (&str, &crate::semantic::types::framework_facts::ExtractionRuleOrigin)>,
 ) {
     if script_setup_bindings.contains(reference.expression.as_str()) {
         reference.receiver_hint = Some(ReceiverHint::VueSetupBinding);
@@ -640,7 +640,7 @@ fn extract_file_routes(path: &str, module: &str, facts: &mut Facts, rules: &Lang
         }
         let route_path = format!("/{}", segments.join("/"));
         let id = format!("route:{path}:1:0:{method}:{route_path}");
-        let origin = crate::semantic::ExtractionRuleOrigin {
+        let origin = crate::semantic::types::framework_facts::ExtractionRuleOrigin {
             pack: rule.pack.clone(),
             rule: rule.id.clone(),
         };
@@ -653,7 +653,7 @@ fn extract_file_routes(path: &str, module: &str, facts: &mut Facts, rules: &Lang
             id: id.clone(), kind: crate::models::tags::NodeKind::Route, name: name.clone(),
             qualname: format!("{module}.{name}"), path: path.into(), line: 1, end_line: 1,
             is_test: false, language: crate::models::tags::LanguageId::Vue, generated: false,
-            details: serde_json::json!({"method":method,"route_path":route_path,"handler":null,"handlers":[],"route_name":null,"include_module":null,"include_namespace":null,"value_flow":ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(origin)], ..Default::default() })), ..Default::default() }}),
+            details: serde_json::json!({"method":method,"route_path":route_path,"handler":null,"handlers":[],"route_name":null,"include_module":null,"include_namespace":null,"value_flow":ValueFlowFacts { framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts { facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(origin)], ..Default::default() })), ..Default::default() }}),
         });
         facts.push_edge(crate::models::Edge {
             src: format!("module:{path}"),

@@ -7,6 +7,7 @@ mod lint;
 mod paths;
 /// Sends a reload signal to running MCP servers.
 pub mod reload;
+mod state_input;
 /// Fail-fast ACDD profile and spec validation.
 mod validate;
 

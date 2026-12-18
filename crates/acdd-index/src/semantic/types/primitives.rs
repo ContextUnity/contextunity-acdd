@@ -1,0 +1,142 @@
+//! Leaf value types shared by the value-flow model and framework facts.
+
+use serde::{Deserialize, Serialize};
+
+pub(in crate::semantic) trait ProjectionFact {
+    fn valid(&self) -> bool;
+}
+
+pub(in crate::semantic) fn bounded_projection_vector<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + ProjectionFact,
+{
+    let values = Vec::<T>::deserialize(d)?;
+    if values.len() > 128 {
+        return Err(serde::de::Error::custom(
+            "projection vector exceeds 128 entries",
+        ));
+    }
+    if values.iter().any(|value| !value.valid()) {
+        return Err(serde::de::Error::custom(
+            "invalid configured projection fact",
+        ));
+    }
+    Ok(values)
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(deny_unknown_fields)]
+/// A source location using a one-based line and zero-based column.
+pub struct SourcePosition {
+    /// One-based source line.
+    pub line: usize,
+    /// Zero-based source column.
+    pub column: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+/// A bounded type expression extracted from source.
+pub enum TypeExpr {
+    /// Type identified by a declaration name.
+    Named {
+        /// Declared type name.
+        name: String,
+    },
+    /// Generic type with resolved type arguments.
+    Applied {
+        /// Generic type name.
+        base: String,
+        /// Type arguments in source order.
+        args: Vec<TypeExpr>,
+    },
+    /// Element type carried by a Rust range expression.
+    RustRange {
+        /// Range element type.
+        item: Box<TypeExpr>,
+    },
+    /// Element type of a fixed-size Rust array.
+    RustArray {
+        /// Array element type.
+        item: Box<TypeExpr>,
+    },
+    /// Explicit type arguments attached to a Rust call.
+    RustCallArguments {
+        /// Explicit type arguments in source order.
+        args: Vec<TypeExpr>,
+    },
+    /// No type could be established.
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+/// A member exposed by an object expression.
+pub struct ObjectMember {
+    /// Public member name.
+    pub name: String,
+    /// Member declaration position.
+    pub position: SourcePosition,
+    /// Proven declaration name when the public member is an alias.
+    #[serde(default, skip_serializing_if = "ObjectMemberTarget::is_same_name")]
+    pub target: ObjectMemberTarget,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+/// Closed declaration identity for a projected object member.
+pub enum ObjectMemberTarget {
+    /// The declaration has the public member name.
+    #[default]
+    SameName,
+    /// The public member aliases this proven declaration.
+    Alias {
+        /// Actual callable declaration name.
+        name: String,
+    },
+}
+
+impl ObjectMemberTarget {
+    fn is_same_name(&self) -> bool {
+        matches!(self, Self::SameName)
+    }
+}
+
+impl ObjectMember {
+    /// The declaration name paired with the persisted declaration position.
+    pub fn declaration_name(&self) -> &str {
+        match &self.target {
+            ObjectMemberTarget::SameName => &self.name,
+            ObjectMemberTarget::Alias { name } => name,
+        }
+    }
+}
+
+pub(super) fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// A literal established by extraction, or an observed uncertain value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StaticString {
+    /// A nonempty bounded literal key or request value.
+    Literal {
+        /// Source literal.
+        #[serde(deserialize_with = "literal_string")]
+        value: String,
+    },
+    /// The expression does not establish a literal.
+    Unknown,
+}
+
+fn literal_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom("invalid bounded literal"));
+    }
+    Ok(value)
+}

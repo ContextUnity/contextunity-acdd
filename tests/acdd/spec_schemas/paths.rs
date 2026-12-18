@@ -29,24 +29,13 @@ use acdd_state::workflow::{
 use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
-
-fn write_files(root: &Path, files: &[(&str, &str)]) {
-    for (rel, content) in files {
-        let abs = root.join(rel);
-        if let Some(parent) = abs.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(abs, content).unwrap();
-    }
-}
 
 #[test]
 fn workflow_paths_defaults_inherit_merge_validation_and_glob_warnings() {
     let dir = ScopedTempDir::create("acdd_paths_wf").unwrap();
     let root = dir.path();
-    write_files(
+    crate::common::write_files(
         root,
         &[
             ("acdd.yaml", "roots: [src/]\ndocs: [docs/]\n"),
@@ -214,7 +203,7 @@ gates:
     }
 
     // `validate_workspace` & `validate_document` surface `EMPTY_GLOB_MATCH` from `.acdd/workflows/default.yaml`.
-    write_files(
+    crate::common::write_files(
         root,
         &[
             (
@@ -275,7 +264,7 @@ gates:
 fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() {
     let dir = ScopedTempDir::create("acdd_paths_scope").unwrap();
     let root = dir.path();
-    write_files(
+    crate::common::write_files(
         root,
         &[
             (
@@ -455,7 +444,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
 fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
     let dir = ScopedTempDir::create("acdd_paths_rank").unwrap();
     let root = dir.path();
-    write_files(
+    crate::common::write_files(
         root,
         &[
             (
@@ -875,7 +864,7 @@ fn walk_policy_prunes_default_and_configured_ignores_in_spec_and_workflow_walks(
     let dir = ScopedTempDir::create("acdd_walk_policy").unwrap();
     let root = dir.path();
     let pruned = ["build", "dist", ".venv", ".worktrees/wt", "custom"];
-    write_files(
+    crate::common::write_files(
         root,
         &[
             ("acdd.yaml", "ignore:\n  - custom\n"),
@@ -890,7 +879,7 @@ fn walk_policy_prunes_default_and_configured_ignores_in_spec_and_workflow_walks(
         // Pruned directories hold both an invalid spec (under the spec root) and a plain file.
         let spec_dir = format!("docs/milestones/{pruned_dir}/bad.md");
         let plain = format!("{pruned_dir}/x.txt");
-        write_files(root, &[(&spec_dir, "not a spec\n"), (&plain, "x\n")]);
+        crate::common::write_files(root, &[(&spec_dir, "not a spec\n"), (&plain, "x\n")]);
     }
 
     let adapter = load_adapter(root, None).unwrap();

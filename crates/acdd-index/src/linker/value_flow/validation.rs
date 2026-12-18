@@ -2,7 +2,10 @@
 
 use super::types::SemanticLimits;
 use crate::models::Node;
-use crate::semantic::{TypeExpr, ValueExpr, ValueFlowFacts};
+use crate::semantic::types::{
+    model::{ValueExpr, ValueFlowFacts},
+    primitives::TypeExpr,
+};
 
 fn valid_immutable_initializers(facts: &ValueFlowFacts) -> bool {
     if facts.immutable_initializers.is_empty() {
@@ -139,9 +142,9 @@ pub(crate) fn valid_scope(node: &Node, facts: &ValueFlowFacts, limits: SemanticL
     }
     if facts.vue_slots().next().is_some()
         && (node.kind != crate::models::tags::NodeKind::Module
-            || !facts
-                .component_macros()
-                .any(|fact| fact.role == crate::semantic::ComponentMacroRole::Slots))
+            || !facts.component_macros().any(|fact| {
+                fact.role == crate::semantic::types::framework_facts::ComponentMacroRole::Slots
+            }))
     {
         return false;
     }

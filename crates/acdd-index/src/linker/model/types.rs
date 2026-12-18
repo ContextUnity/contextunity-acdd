@@ -10,7 +10,10 @@ use std::borrow::Cow;
 pub type NodeBindingIndex = HashMap<SymbolId, Vec<SymbolId>>;
 
 pub(crate) fn shadowed_by_late_import(
-    alias_import_positions: &HashMap<(&str, &str), crate::semantic::SourcePosition>,
+    alias_import_positions: &HashMap<
+        (&str, &str),
+        crate::semantic::types::primitives::SourcePosition,
+    >,
     scope: &str,
     head: &str,
     line: usize,

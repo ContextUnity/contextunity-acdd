@@ -8,7 +8,7 @@ use crate::linker::value_flow::types::{
     SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget,
 };
 use crate::models::{Facts, Node, Reference};
-use crate::semantic::{SourcePosition, TypeExpr};
+use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
 
 pub(in crate::linker) fn canonical_pathlib_class(class: &str) -> Option<&'static str> {
     match class {
@@ -620,7 +620,9 @@ impl<'a> crate::linker::semantic_context::context::Context<'a> {
             scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
         }
         match self.lookup_language_member("python", class, member, true, owner) {
-            crate::languages::profile::LanguageMemberResult::Local(node) => Symbol::Callable(node),
+            crate::languages::profile::member_index::LanguageMemberResult::Local(node) => {
+                Symbol::Callable(node)
+            }
             _ => Symbol::Unknown,
         }
     }

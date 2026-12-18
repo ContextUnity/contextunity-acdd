@@ -2,7 +2,7 @@ use crate::languages::LanguageContext;
 use crate::linker::resolution::input::ResolutionInput;
 use crate::linker::semantic_context::Member;
 use crate::models::{compact_graph::CompactGraph, Node, ReceiverHint, Reference};
-use crate::semantic::ComponentMacroRole;
+use crate::semantic::types::framework_facts::ComponentMacroRole;
 
 pub(in crate::linker) fn component_macro_callable_origin(
     reference: &Reference,

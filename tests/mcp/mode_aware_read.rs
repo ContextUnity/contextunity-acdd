@@ -331,6 +331,8 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         serde_json::json!([
             "ARCH-CORE-NO-IO",
             "ARCH-PY-PURE",
+            "syntax.test_file_lines_exceeded",
+            "syntax.test_function_lines_exceeded",
             "syntax.cognitive_complexity_exceeded",
             "arch.design_depth.tangle",
             "arch.design_depth.shallow_module",

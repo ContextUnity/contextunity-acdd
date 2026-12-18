@@ -4,7 +4,10 @@ use acdd_index::linker::value_flow::{
 };
 use acdd_index::{
     models::{Facts, Node},
-    semantic::{BindingFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts},
+    semantic::types::{
+        model::{BindingFact, ValueExpr, ValueFlowFacts},
+        primitives::{SourcePosition, TypeExpr},
+    },
 };
 use std::collections::BTreeMap;
 
@@ -311,7 +314,7 @@ fn inferred_factory_returns_relink_bindings_and_leave_cycles_unknown() {
     }
     let position = |line| SourcePosition { line, column: 0 };
     let returning = |name: &str, line| {
-        let framework = acdd_index::semantic::FrameworkScopeFacts {
+        let framework = acdd_index::semantic::types::model::FrameworkScopeFacts {
             return_value: Some(ValueExpr::Call {
                 callee: name.into(),
                 site: None,

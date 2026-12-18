@@ -23,104 +23,81 @@ fn registered_django_template_symbols_use_loaded_project_library() {
         ("shadow/shop/templatetags/pricing.py", "from django import template\nregister = template.Library()\nregister = object()\n@register.filter\ndef format_price(value):\n    return value\n"),
         ("shadow/templates/page.html", "{% load pricing %}\n{{ total|format_price }}\n"),
     ]);
-    for (path, expression, status, provider, function) in [
-        (
-            "commerce/templates/page.html",
-            "template.filter.display_price",
-            "resolved",
-            "commerce/shop/templatetags/pricing.py",
-            "format_price",
-        ),
-        (
-            "commerce/templates/page.html",
-            "template.tag.badge",
-            "resolved",
-            "commerce/shop/templatetags/pricing.py",
-            "render_badge",
-        ),
-        (
-            "other/templates/page.html",
-            "template.filter.display_price",
-            "resolved",
-            "other/shop/templatetags/pricing.py",
-            "format_price",
-        ),
-        (
-            "commerce/templates/selected.html",
-            "template.filter.display_price",
-            "resolved",
-            "commerce/shop/templatetags/pricing.py",
-            "format_price",
-        ),
-        (
-            "commerce/templates/selected.html",
-            "template.tag.badge",
-            "unresolved",
-            "",
-            "",
-        ),
-        (
-            "commerce/templates/page.html",
-            "template.tag.absent_tag",
-            "unresolved",
-            "",
-            "",
-        ),
-        (
-            "commerce/templates/unloaded.html",
-            "template.filter.display_price",
-            "unresolved",
-            "",
-            "",
-        ),
-        (
-            "isolated/templates/page.html",
-            "template.filter.display_price",
-            "unresolved",
-            "",
-            "",
-        ),
-        (
-            "ambiguous/templates/page.html",
-            "template.filter.display_price",
-            "ambiguous",
-            "",
-            "",
-        ),
-        (
-            "shadow/templates/page.html",
-            "template.filter.format_price",
-            "unresolved",
-            "",
-            "",
-        ),
-    ] {
-        let mut statement = conn
-            .prepare("SELECT rc.status, ce.evidence FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions cx ON cx.expression_id=rc.expression_id JOIN coverage_evidence ce ON ce.evidence_id=rc.evidence_id WHERE pd.path=?1 AND cx.expression=?2")
-            .unwrap();
-        let rows = statement
-            .query_map([path, expression], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(rows.len(), 1, "{path}: {expression}: {rows:?}");
-        assert_eq!(rows[0].0, status, "{path}: {expression}: {rows:?}");
-        if !provider.is_empty() {
-            let target_count: i64 = conn
-                .query_row(
-                    "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary pd ON pd.path_id=e.owner_id JOIN nodes dst ON dst.node_hash=e.dst_hash JOIN path_dictionary target_path ON target_path.path_id=dst.path_id WHERE pd.path=?1 AND e.kind='references' AND target_path.path=?2 AND dst.name=?3",
-                    [path, provider, function],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(
-                target_count > 0,
-                "{path}: {expression} has no edge to {provider}"
-            );
-        }
-    }
+    crate::languages::harness::assert_template_coverage(
+        &conn,
+        &[
+            (
+                "commerce/templates/page.html",
+                "template.filter.display_price",
+                "resolved",
+                "commerce/shop/templatetags/pricing.py",
+                "format_price",
+            ),
+            (
+                "commerce/templates/page.html",
+                "template.tag.badge",
+                "resolved",
+                "commerce/shop/templatetags/pricing.py",
+                "render_badge",
+            ),
+            (
+                "other/templates/page.html",
+                "template.filter.display_price",
+                "resolved",
+                "other/shop/templatetags/pricing.py",
+                "format_price",
+            ),
+            (
+                "commerce/templates/selected.html",
+                "template.filter.display_price",
+                "resolved",
+                "commerce/shop/templatetags/pricing.py",
+                "format_price",
+            ),
+            (
+                "commerce/templates/selected.html",
+                "template.tag.badge",
+                "unresolved",
+                "",
+                "",
+            ),
+            (
+                "commerce/templates/page.html",
+                "template.tag.absent_tag",
+                "unresolved",
+                "",
+                "",
+            ),
+            (
+                "commerce/templates/unloaded.html",
+                "template.filter.display_price",
+                "unresolved",
+                "",
+                "",
+            ),
+            (
+                "isolated/templates/page.html",
+                "template.filter.display_price",
+                "unresolved",
+                "",
+                "",
+            ),
+            (
+                "ambiguous/templates/page.html",
+                "template.filter.display_price",
+                "ambiguous",
+                "",
+                "",
+            ),
+            (
+                "shadow/templates/page.html",
+                "template.filter.format_price",
+                "unresolved",
+                "",
+                "",
+            ),
+        ],
+    );
     // Registry assignments and decorator libraries share the persisted template
     // seam, while retaining distinct admission and scope proof.
     for renamed in [false, true] {

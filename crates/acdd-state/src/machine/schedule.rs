@@ -6,6 +6,7 @@ use crate::machine::graph::{
     shares_parallel_ancestor,
 };
 use crate::machine::inputs::{to_machine_profile, MachineProfileInput};
+use crate::machine::tree::ancestors;
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunGraphSnapshot, ValidatedObservations,
 };
@@ -222,20 +223,12 @@ pub fn check_post_task_integration_barrier(
 }
 
 pub(crate) fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
-    let mut pid = node.parent_id.as_deref();
-    while let Some(id) = pid {
-        let Some(parent) = snapshot.nodes.iter().find(|n| n.node_id == id) else {
-            break;
-        };
-        if matches!(
+    ancestors(snapshot, node).skip(1).any(|parent| {
+        matches!(
             parent.status,
             NodeStatus::Cancelled | NodeStatus::Escalated | NodeStatus::Completed
-        ) {
-            return true;
-        }
-        pid = parent.parent_id.as_deref();
-    }
-    false
+        )
+    })
 }
 
 /// Return the first active non-container node blocking `node` under `in_place` single-active

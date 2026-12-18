@@ -10,6 +10,8 @@ type Fixtures = [Vec<RuleExampleFixture>; 3];
 
 /// Largest option value the generated fixtures demonstrate.
 const MAX_GENERATED: usize = 64;
+/// Largest test line limit whose over-limit fixtures are generated.
+const MAX_TEST_LINES: usize = 5_000;
 
 /// Whether `code` at `path` parses cleanly and declares a symbol `name`, answered by the evaluator's extractor.
 pub(in crate::db::lint) type Declares<'a> = &'a dyn Fn(&str, &str, &str) -> bool;
@@ -34,6 +36,13 @@ pub(in crate::db::lint) fn embedded_examples(
         R::DesignDepthFieldLeak => field_leak(rule.names(RuleOption::GuardedTypes), declares),
         R::DesignDepthPassThrough => {
             in_range(&rule, RuleOption::MaxLines, 3..=usize::MAX).map(|_| pass_through())
+        }
+        R::SyntaxTestFileLinesExceeded => {
+            in_range(&rule, RuleOption::MaxTestFileLines, 2..=MAX_TEST_LINES).map(test_file_lines)
+        }
+        R::SyntaxTestFunctionLinesExceeded => {
+            in_range(&rule, RuleOption::MaxTestFunctionLines, 2..=MAX_TEST_LINES)
+                .map(test_function_lines)
         }
         R::DesignDepthTestOnlyParam => Ok(test_only_param()),
         R::SyntaxCognitiveComplexityExceeded => Ok(cognitive_complexity(&rule)),
@@ -246,6 +255,52 @@ fn shallow_module(limit: usize) -> Fixtures {
             ]),
         ],
         vec![single_fixture("stub_file_excluded", "app/stubs.pyi", &python_api)],
+    ]
+}
+
+/// Test file of exactly `limit` lines passes and `limit + 1` fails; data-language fixtures are never measured.
+fn test_file_lines(limit: usize) -> Fixtures {
+    let file = |lines: usize| format!("def test_long():\n{}", "    x = 1\n".repeat(lines - 1));
+    let data = format!("[\n{}  1\n]\n", "  1,\n".repeat(limit));
+    [
+        vec![single_fixture(
+            "limit_plus_one_lines",
+            "tests/test_long.py",
+            &file(limit + 1),
+        )],
+        vec![single_fixture(
+            "exactly_limit_lines",
+            "tests/test_long.py",
+            &file(limit),
+        )],
+        vec![single_fixture(
+            "data_fixture_not_measured",
+            "tests/fixtures/big.json",
+            &data,
+        )],
+    ]
+}
+
+/// Test callable spanning `limit + 1` lines fails and one spanning exactly `limit` passes; production callables skip.
+fn test_function_lines(limit: usize) -> Fixtures {
+    let function =
+        |name: &str, lines: usize| format!("def {name}():\n{}", "    x = 1\n".repeat(lines - 1));
+    [
+        vec![single_fixture(
+            "limit_plus_one_lines",
+            "tests/test_long.py",
+            &function("test_long", limit + 1),
+        )],
+        vec![single_fixture(
+            "exactly_limit_lines",
+            "tests/test_long.py",
+            &function("test_long", limit),
+        )],
+        vec![single_fixture(
+            "production_callable_not_measured",
+            "app/long.py",
+            &function("long_fn", limit + 1),
+        )],
     ]
 }
 

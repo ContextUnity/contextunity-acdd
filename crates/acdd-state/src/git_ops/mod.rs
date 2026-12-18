@@ -3,5 +3,6 @@
 pub mod commit;
 mod exec;
 pub mod integrate;
+pub mod repack;
 pub mod snapshot;
 pub mod worktree;

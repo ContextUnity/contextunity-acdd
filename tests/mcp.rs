@@ -75,17 +75,50 @@ mod binary_identity_guard {
     }
 
     #[cfg(unix)]
-    fn copy_isolated_server_binary(workspace: &crate::common::Workspace) -> std::path::PathBuf {
+    fn set_executable(path: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt;
 
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    /// Proves a warmed server answers `code_map_overview`, then drifts `src/lib.rs` and drops the
+    /// shared connection cache so the next request must re-stage.
+    #[cfg(unix)]
+    fn warm_then_drift_source(
+        client: &mut crate::common::mcp_client::StdioClient,
+        workspace: &crate::common::Workspace,
+    ) {
+        use serde_json::json;
+
+        let warm_reply = client
+            .request_value(
+                "tools/call",
+                json!({ "name": "code_map_overview", "arguments": {} }),
+            )
+            .unwrap();
+        assert_eq!(
+            warm_reply["result"]["isError"],
+            json!(false),
+            "{warm_reply}"
+        );
+
+        workspace.write(
+            "src/lib.rs",
+            "pub fn before_drift() {}\npub fn after_drift() {}\n",
+        );
+        crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn copy_isolated_server_binary(workspace: &crate::common::Workspace) -> std::path::PathBuf {
         let binary = workspace.path(".acdd/server");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
         std::fs::hard_link(env!("CARGO_BIN_EXE_acdd"), &binary)
             .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_acdd"), &binary).map(|_| ()))
             .unwrap();
-        let mut perms = std::fs::metadata(&binary).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&binary, perms).unwrap();
+        set_executable(&binary);
         binary
     }
 
@@ -122,23 +155,7 @@ mod binary_identity_guard {
         // Warmed delta blocked after TTL expires when startup binary disappears.
         std::fs::rename(&backup, &binary).unwrap();
         let mut warm_client = StdioClient::with_binary(&workspace, &binary).unwrap();
-        let warm_reply = warm_client
-            .request_value(
-                "tools/call",
-                json!({ "name": "code_map_overview", "arguments": {} }),
-            )
-            .unwrap();
-        assert_eq!(
-            warm_reply["result"]["isError"],
-            json!(false),
-            "{warm_reply}"
-        );
-
-        workspace.write(
-            "src/lib.rs",
-            "pub fn before_drift() {}\npub fn after_drift() {}\n",
-        );
-        crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
+        warm_then_drift_source(&mut warm_client, &workspace);
         std::fs::rename(&binary, &backup).unwrap();
 
         let delta_reply = warm_client
@@ -174,7 +191,6 @@ mod binary_identity_guard {
     fn live_server_reexecs_replaced_binary_to_stable_path_on_warm_delta() {
         use crate::common::{mcp_client::StdioClient, Workspace};
         use serde_json::json;
-        use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
 
         let workspace = Workspace::with_files(&[("src/lib.rs", "pub fn before_drift() {}\n")]);
@@ -183,23 +199,7 @@ mod binary_identity_guard {
 
         let mut client = StdioClient::with_binary(&workspace, &binary).unwrap();
         let pid = client.child().id();
-        let warm_reply = client
-            .request_value(
-                "tools/call",
-                json!({ "name": "code_map_overview", "arguments": {} }),
-            )
-            .unwrap();
-        assert_eq!(
-            warm_reply["result"]["isError"],
-            json!(false),
-            "{warm_reply}"
-        );
-
-        workspace.write(
-            "src/lib.rs",
-            "pub fn before_drift() {}\npub fn after_drift() {}\n",
-        );
-        crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
+        warm_then_drift_source(&mut client, &workspace);
 
         // Move running image to `.bak` and place a distinct valid binary at `.acdd/server`.
         std::fs::rename(&binary, &backup).unwrap();
@@ -213,9 +213,7 @@ mod binary_identity_guard {
                 .unwrap();
             file.write_all(b"\0acdd-v2").unwrap();
         }
-        let mut perms = std::fs::metadata(&replacement).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&replacement, perms).unwrap();
+        set_executable(&replacement);
         std::fs::rename(&replacement, &binary).unwrap();
 
         let reply = client
@@ -281,7 +279,6 @@ mod binary_identity_guard {
             ServerHandler,
         };
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::fs::PermissionsExt;
         use std::process::{Command, Stdio};
 
         if std::env::var_os("ACDD_STARTUP_RACE_CHILD").is_some() {
@@ -373,9 +370,7 @@ mod binary_identity_guard {
             let runner_bin = workspace.path(".acdd/test-runner-bin");
             std::fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
             std::fs::copy(std::env::current_exe().unwrap(), &runner_bin).unwrap();
-            let mut perms = std::fs::metadata(&runner_bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&runner_bin, perms).unwrap();
+            set_executable(&runner_bin);
 
             let v1_bytes = std::fs::read(&runner_bin).unwrap();
             let v1_digest: String = acdd_core::format::sha256_bytes(&v1_bytes)
@@ -421,9 +416,7 @@ mod binary_identity_guard {
             let mut v2_bytes = v1_bytes;
             v2_bytes.extend_from_slice(b"\0v2-replacement");
             std::fs::write(&replacement, &v2_bytes).unwrap();
-            let mut repl_perms = std::fs::metadata(&replacement).unwrap().permissions();
-            repl_perms.set_mode(0o755);
-            std::fs::set_permissions(&replacement, repl_perms).unwrap();
+            set_executable(&replacement);
             std::fs::rename(&replacement, &runner_bin).unwrap();
 
             let mut stdin = child.stdin.take().unwrap();
@@ -445,7 +438,6 @@ mod binary_identity_guard {
     #[test]
     fn cold_staged_publication_aborts_under_generation_lock_on_binary_drift() {
         use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
         if std::env::var_os("ACDD_COLD_TOCTOU_CHILD").is_some() {
@@ -467,9 +459,7 @@ mod binary_identity_guard {
                 bytes.extend_from_slice(b"\0v2-during-staging");
                 let next = bin_for_hook.with_extension("next");
                 std::fs::write(&next, &bytes).unwrap();
-                let mut perms = std::fs::metadata(&next).unwrap().permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(&next, perms).unwrap();
+                set_executable(&next);
                 std::fs::rename(&next, &bin_for_hook).unwrap();
             });
             let guard = || -> anyhow::Result<()> {
@@ -516,9 +506,7 @@ mod binary_identity_guard {
         let runner_bin = workspace.path(".acdd/cold-toctou-runner");
         std::fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
         std::fs::copy(std::env::current_exe().unwrap(), &runner_bin).unwrap();
-        let mut perms = std::fs::metadata(&runner_bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&runner_bin, perms).unwrap();
+        set_executable(&runner_bin);
 
         let spawn_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let output = loop {

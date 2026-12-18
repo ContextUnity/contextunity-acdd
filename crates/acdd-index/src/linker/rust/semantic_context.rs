@@ -83,7 +83,7 @@ impl<'a> Context<'a> {
         &self,
         owner: &'a Node,
         name: &str,
-        at: crate::semantic::SourcePosition,
+        at: crate::semantic::types::primitives::SourcePosition,
         role: crate::linker::value_flow::SymbolRole,
     ) -> Option<Symbol<'a>> {
         use crate::linker::value_flow::SymbolRole;
@@ -378,7 +378,7 @@ pub(in crate::linker) fn special_member_lookup<'s, 'a>(
     caller: &'a Node,
     associated: bool,
 ) -> Option<crate::linker::semantic_context::Member<'s>> {
-    use crate::languages::profile::LanguageMemberResult;
+    use crate::languages::profile::member_index::LanguageMemberResult;
     use crate::linker::semantic_context::Member;
     use crate::linker::value_flow::RustWrapperKind;
 
@@ -541,7 +541,7 @@ pub(in crate::linker) fn receiver_symbol<'a>(
 }
 
 #[cfg(feature = "lang-rust")]
-pub(in crate::linker) fn qualified_external_annotation<'a>(
+fn qualified_external_annotation<'a>(
     profile: Option<&dyn LanguageProfile>,
     annotation: &'a str,
     head: &str,
@@ -572,4 +572,22 @@ pub(in crate::linker) fn external_annotation_type<'a>(
     (profile.external_import(head).is_some()
         || dependencies.declares_for_path(profile.family(), path, head))
     .then_some(ReceiverType::External(raw_head, 0))
+}
+
+/// Receiver type of a Rust parameter annotation that names a declared external crate.
+#[cfg(feature = "lang-rust")]
+pub(in crate::linker) fn external_parameter_annotation<'a>(
+    profile: Option<&dyn LanguageProfile>,
+    annotation: &languages::ParameterAnnotation<'a, '_>,
+    path: &str,
+    dependencies: &DependencyRegistry,
+) -> Option<ReceiverType<'a>> {
+    let head = annotation.head;
+    annotation
+        .try_qualified
+        .then(|| qualified_external_annotation(profile, annotation.raw, head, path, dependencies))
+        .flatten()
+        .or_else(|| {
+            external_annotation_type(profile, annotation.raw_head, head, path, dependencies)
+        })
 }

@@ -13,16 +13,6 @@ use std::process::{Command, Output};
 
 const MILESTONE_FRONT: &str = "doc_type: milestone\n";
 
-fn write_files(root: &Path, files: &[(&str, &str)]) {
-    for (rel, content) in files {
-        let abs = root.join(rel);
-        if let Some(parent) = abs.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(abs, content).unwrap();
-    }
-}
-
 /// Spec markdown: frontmatter (`extra` is pre-formatted `key: value\n` lines) followed by `body`.
 fn spec_md(id: &str, title: &str, status: &str, extra: &str, body: &str) -> String {
     format!("---\nid: {id}\ntitle: {title}\nstatus: {status}\n{extra}---\n{body}")
@@ -162,7 +152,7 @@ roadmap:
 /// Primary checkout with visible milestones, a hidden memory/research collection, and a frontmatter override.
 fn ac08_fixture() -> ScopedTempDir {
     let dir = ScopedTempDir::create("acdd_roadmap_ac08").unwrap();
-    write_files(
+    crate::common::write_files(
         dir.path(),
         &[
             ("acdd.yaml", AC08_CFG),
@@ -550,7 +540,7 @@ fn linked_fixture() -> LinkedFx {
     ) + "\narchitecture:\n  zones:\n    legacy: [\"src/**\"]\n";
     set_cfg(root, &primary_cfg_with_sibling_col);
     // The primary also keeps a pre-migration lint file (removed `design_depth:` key).
-    write_files(
+    crate::common::write_files(
         root,
         &[(
             ".acdd/lint/legacy.yaml",
@@ -747,7 +737,7 @@ impl RunsFx {
 fn runs_fixture() -> RunsFx {
     let dir = ScopedTempDir::create("acdd_roadmap_r5_isolation").unwrap();
     let root = dir.path();
-    write_files(
+    crate::common::write_files(
         root,
         &[
             ("acdd.yaml", STRICT_CFG),
@@ -826,7 +816,7 @@ fn roadmap_hidden_run_visibility_and_dependency_status_ignore_foreign_lint() {
     // The primary checkout keeps a pre-migration lint file (removed `design_depth:` key). Roadmap and
     // state dependency reads never load another checkout's lint configuration, so the active run's
     // dependency keeps its real status with no lint error.
-    write_files(
+    crate::common::write_files(
         root,
         &[(
             ".acdd/lint/legacy.yaml",
@@ -1158,7 +1148,7 @@ fn roadmap_fails_closed_on_typed_spec_confinement_not_message_text() {
     let dir = ScopedTempDir::create("acdd_roadmap_confinement").unwrap();
     let root = dir.path();
     let spec = |id: &str, status: &str| format!("---\nid: {id}\ntitle: T\nstatus: {status}\n---\n");
-    write_files(
+    crate::common::write_files(
         root,
         &[
             (

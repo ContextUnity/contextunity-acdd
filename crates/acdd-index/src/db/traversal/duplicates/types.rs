@@ -1,3 +1,7 @@
+use crate::languages::dependency_registry::DependencyRegistry;
+use crate::languages::types::LanguageFamily;
+#[cfg(feature = "lang-rust")]
+use crate::models::tags::NodeKind;
 use crate::models::StatementFingerprint;
 use std::collections::BTreeSet;
 
@@ -30,6 +34,8 @@ pub(crate) struct DuplicateCandidate {
     pub(crate) inbound_callers: usize,
     pub(crate) impl_trait: Option<String>,
     pub(crate) is_standard_mapper_impl: bool,
+    /// Rust visibility restriction (`None`: unrestricted or not Rust), see `effective_restriction`.
+    pub(crate) restriction: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +85,62 @@ pub(crate) struct ReuseHint {
     pub(crate) similarity: f64,
 }
 
+/// Persisted Rust visibility as a restriction: `pub(..)` keeps its scope, bare `pub` (`is_public`) is unrestricted
+/// (`None`), and a declaration persisting neither fact is private, i.e. `self`.
+pub(super) fn effective_restriction(is_public: bool, restricted: Option<&str>) -> Option<String> {
+    restricted
+        .map(str::to_owned)
+        .or_else(|| (!is_public).then(|| "self".to_owned()))
+}
+
+/// Namespace of the module declaring a callable: its qualified name minus the callable and, for methods, the type.
+#[cfg(feature = "lang-rust")]
+fn declaring_module(candidate: &DuplicateCandidate) -> &str {
+    let depth = if candidate.kind == NodeKind::Method.as_str() {
+        2
+    } else {
+        1
+    };
+    (0..depth).fold(candidate.qualname.as_str(), |name, _| {
+        name.rsplit_once('.').map_or("", |(parent, _)| parent)
+    })
+}
+
+/// Whether a probe can use an owner: its persisted Rust visibility restriction must admit the probe's module (a
+/// restriction never leaves its package) and an unrestricted owner in another Cargo package needs a declared
+/// dependency. Unknown facts (no registry, non-Rust, trait impl members) keep the hint.
+pub(super) fn owner_reachable(
+    registry: Option<&DependencyRegistry>,
+    probe: &DuplicateCandidate,
+    owner: &DuplicateCandidate,
+) -> bool {
+    let (probe_path, owner_path) = (probe.path.as_str(), owner.path.as_str());
+    if !owner_path.ends_with(".rs") || owner.impl_trait.is_some() {
+        return true;
+    }
+    #[cfg(feature = "lang-rust")]
+    if let Some(restriction) = owner.restriction.as_deref() {
+        return crate::languages::programming::rust::visibility::restriction_admits(
+            restriction,
+            declaring_module(owner),
+            owner_path,
+            &probe.qualname,
+        );
+    }
+    let Some(registry) = registry else {
+        return true;
+    };
+    let (probe_pkg, owner_pkg) = (
+        registry.rust_package_for_path(probe_path),
+        registry.rust_package_for_path(owner_path),
+    );
+    let (Some((probe_scope, _)), Some((owner_scope, owner_crate))) = (probe_pkg, owner_pkg) else {
+        return true;
+    };
+    probe_scope == owner_scope
+        || registry.declares_for_path(LanguageFamily("rust"), probe_path, owner_crate)
+}
+
 /// Live in-memory file overlay injected into canonical symbol duplicate scanning.
 pub(crate) struct LiveDuplicateFile<'a> {
     pub(crate) path: &'a str,
@@ -92,6 +154,10 @@ pub(crate) struct DuplicateScanRequest<'a> {
     pub(crate) scope: &'a str,
     pub(crate) probe_paths: Option<&'a [String]>,
     pub(crate) thresholds: DuplicateThresholds,
+    /// Restrict the pool to test code (tests compare only with tests); `false` keeps the scope-derived pool.
+    pub(crate) tests_only: bool,
+    /// Manifest facts gating reuse hints to owners the probe package can depend on; `None` keeps every hint.
+    pub(crate) registry: Option<&'a DependencyRegistry>,
 }
 
 /// Named duplicate-detection thresholds; lint `settings:` override the defaults when the `lint` feature is compiled.

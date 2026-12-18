@@ -128,26 +128,8 @@ fn branch_join_transfer_matrix() {
             }
             // python_branch_join_enforces_the_eight_candidate_bound
             Case::PythonBranchJoinEnforcesTheEightCandidateBound => {
-                use std::fmt::Write as _;
-
                 for count in [8, 9] {
-                    let mut source = String::new();
-                    for index in 0..count {
-                        writeln!(source, "class Choice{index}:\n    def execute(self): pass")
-                            .unwrap();
-                    }
-                    source.push_str("def run(choice):\n");
-                    for index in 0..count - 1 {
-                        if index == 0 {
-                            writeln!(source, "    if choice == {index}:").unwrap();
-                        } else {
-                            writeln!(source, "    elif choice == {index}:").unwrap();
-                        }
-                        writeln!(source, "        receiver = Choice{index}()").unwrap();
-                    }
-                    source.push_str("    else:\n");
-                    writeln!(source, "        receiver = Choice{}()", count - 1).unwrap();
-                    source.push_str("    receiver.execute()\n");
+                    let source = crate::common::python_branch_chain_source(count);
 
                     let path = format!("branch_bound_{count}.py");
                     let facts = ast::extract(&path, "python", &source).unwrap();

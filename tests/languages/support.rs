@@ -225,3 +225,31 @@ pub(crate) fn delta_cold(workspace: &Workspace, path: &str) -> ColdObservations<
 fn rows(conn: &Connection, sql: &str) -> Vec<String> {
     crate::common::sqlite::query_strings(conn, sql, [])
 }
+
+impl ColdObservations<DeltaRows> {
+    /// Asserts both commitment verifications pass and every persisted row family matches cold.
+    pub(crate) fn assert_delta_parity(&self) {
+        assert!(
+            self.incremental_verification.is_ok(),
+            "incremental commitment: {:?}",
+            self.incremental_verification
+        );
+        assert!(
+            self.cold_verification.is_ok(),
+            "cold commitment: {:?}",
+            self.cold_verification
+        );
+        assert_eq!(
+            self.incremental.node_rows, self.cold.node_rows,
+            "complete persisted nodes cold/delta parity"
+        );
+        assert_eq!(
+            self.incremental.edge_rows, self.cold.edge_rows,
+            "complete persisted edges cold/delta parity"
+        );
+        assert_eq!(
+            self.incremental.error_rows, self.cold.error_rows,
+            "complete persisted errors cold/delta parity"
+        );
+    }
+}

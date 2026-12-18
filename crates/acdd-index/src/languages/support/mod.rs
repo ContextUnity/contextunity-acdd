@@ -129,7 +129,7 @@ pub(crate) mod c_family;
 mod shared {
     use crate::ast::relations;
     use crate::ast::syntax::{text, ScopeBindings};
-    use crate::languages::profile::LanguageProfile;
+    use crate::languages::profile::language_profile::LanguageProfile;
     use crate::languages::types::SyntaxContext;
     use crate::models::Facts;
     use std::collections::BTreeSet;

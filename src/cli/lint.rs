@@ -308,12 +308,6 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     Ok(rendered(ctx, serde_json::to_value(&report)?))
 }
 
-/// `acdd lint` stays visible in `--help` but fails at dispatch when the `lint` feature is not compiled.
-#[cfg(not(feature = "lint"))]
-pub(super) fn run(_: &CliCodeCtx<'_>, _: LintArgs) -> Result<LintOutput> {
-    Err(crate::state_bridge::lint_not_compiled().into())
-}
-
 /// Subcommands under `acdd lint`.
 #[derive(Subcommand, Debug)]
 pub enum LintCommand {

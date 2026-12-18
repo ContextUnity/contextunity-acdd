@@ -570,9 +570,12 @@ mod tests {
     }
 }
 
-pub(crate) use crate::semantic::{
-    AttachmentRelation, ComponentConfigurationFact, EndpointRequestFact, ExtractionRuleOrigin,
-    SourcePosition, StaticString, SymbolAttachmentFact, SymbolOperand,
+pub(crate) use crate::semantic::types::{
+    framework_facts::{
+        AttachmentRelation, ComponentConfigurationFact, EndpointRequestFact, ExtractionRuleOrigin,
+        SymbolAttachmentFact, SymbolOperand,
+    },
+    primitives::{SourcePosition, StaticString},
 };
 /// Active semantic rule compiled for extraction.
 #[derive(Clone, Debug)]

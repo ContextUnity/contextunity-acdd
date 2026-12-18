@@ -1,5 +1,5 @@
 //! Dependency-free SQL declaration and table-reference extraction.
-use super::profile::LanguageProfile;
+use super::profile::language_profile::LanguageProfile;
 use super::types::{ImportPath, SyntaxContext};
 use crate::ast::syntax::text;
 use crate::models::{Edge, Facts, Node, Reference};

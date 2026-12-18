@@ -446,3 +446,46 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
         "unused_public_api must still detect truly unused public items: {items:?}"
     );
 }
+
+/// Asserts commitments, zero errors, and per-probe resolution for the persisted index.
+pub(super) fn assert_probes(conn: &Connection, phase: &str, probes: &[Probe<'_>]) {
+    assert_probes_allowing(conn, phase, probes, |probe| vec![probe.3]);
+}
+
+/// Like [`assert_probes`], but each probe may resolve to any status `allowed` names for it.
+pub(super) fn assert_probes_allowing<'a>(
+    conn: &Connection,
+    phase: &str,
+    probes: &[Probe<'a>],
+    allowed: impl Fn(&Probe<'a>) -> Vec<&'a str>,
+) {
+    commitments::verify(conn).unwrap();
+    assert_eq!(errors(conn), 0, "{phase}");
+    for probe in probes {
+        let actual = observe(conn, probe);
+        assert!(!actual.statuses.is_empty(), "{phase}: {probe:?}");
+        let allowed = allowed(probe);
+        assert!(
+            actual
+                .statuses
+                .iter()
+                .all(|status| allowed.contains(&status.as_str())),
+            "{phase}: {probe:?}: {:?}",
+            actual.statuses
+        );
+        assert_eq!(actual.canonical.len(), usize::from(probe.2.is_some()));
+        assert_eq!(actual.targets, actual.canonical);
+        assert_eq!(actual.dependencies, actual.expected_dependencies);
+    }
+}
+
+/// Asserts the persisted snapshot of `conn` equals a verified fresh cold build of `w`.
+pub(super) fn assert_cold_snapshot_parity(
+    w: &PersistedWorkspaceHarness,
+    conn: &Connection,
+    phase: &str,
+) {
+    let cold = fresh_cold(w);
+    commitments::verify(&cold).unwrap();
+    assert_eq!(snapshot(conn), snapshot(&cold), "{phase}");
+}

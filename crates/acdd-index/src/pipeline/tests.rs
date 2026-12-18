@@ -138,7 +138,7 @@ fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
 fn return_contract_and_known_private_import_bound_the_python_frontier() {
     use crate::{
         models::{Facts, Node, Reference},
-        semantic::{TypeExpr, ValueFlowFacts},
+        semantic::types::{model::ValueFlowFacts, primitives::TypeExpr},
     };
 
     let db = Connection::open_in_memory().unwrap();

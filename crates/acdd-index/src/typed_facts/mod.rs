@@ -10,7 +10,7 @@ mod string_table;
 
 #[doc(hidden)]
 pub use crate::models::semantic::NodeSemanticEntry;
-pub use crate::semantic::types::{encoded_scope_fact_count, scope_fact_count};
+pub use crate::semantic::types::model::{encoded_scope_fact_count, scope_fact_count};
 pub use bundle::TypedFacts;
 pub use catalog::SymbolCatalog;
 pub(crate) use catalog::{decode_catalog_references, CatalogStoragePayload};

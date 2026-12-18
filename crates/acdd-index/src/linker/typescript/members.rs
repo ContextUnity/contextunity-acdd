@@ -1,7 +1,7 @@
-use crate::languages::profile::{LanguageMemberIndex, LanguageMemberResult};
+use crate::languages::profile::member_index::{LanguageMemberIndex, LanguageMemberResult};
 use crate::linker::value_flow::types::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;
-use crate::semantic::SourcePosition;
+use crate::semantic::types::primitives::SourcePosition;
 use hashbrown::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
