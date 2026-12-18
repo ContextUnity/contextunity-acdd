@@ -77,6 +77,26 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         );
     }
 
+    // 1a. Release parity: website landing version and CHANGELOG track the workspace version.
+    let workspace_version = root_cargo["workspace"]["package"]["version"]
+        .as_str()
+        .expect("[workspace.package].version");
+    let website = parsed_toml(&manifest_dir.join("website/config.toml"));
+    assert_eq!(
+        website["extra"]["version"].as_str(),
+        Some(workspace_version),
+        "website/config.toml extra.version must equal the workspace version"
+    );
+    let changelog =
+        std::fs::read_to_string(manifest_dir.join("CHANGELOG.md")).expect("CHANGELOG.md");
+    let release_heading = format!("## [{workspace_version}]");
+    assert!(
+        changelog.lines().any(|line| line
+            .strip_prefix(&release_heading)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '-']))),
+        "CHANGELOG.md must contain a `## [{workspace_version}]` section"
+    );
+
     // 1b. Root `Cargo.toml` `[dependencies]` must stay free of `rusqlite`, `tree-sitter`, and
     //     `pulldown-cmark` (confined to `crates/acdd-index/Cargo.toml`), and `[dev-dependencies]`
     //     must not depend on `pulldown-cmark`.
