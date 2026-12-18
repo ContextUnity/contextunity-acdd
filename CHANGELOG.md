@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-18
+
 ### Added
 
 - **`arch.design_depth.over_wide_visibility` and zero-debt strict lint ([LS-009](docs/milestones/archive/LS-009-strict-lint-zero-debt-and-error-enforcement.md))**: New built-in rule (default `warn`) flags public items (Rust, Python, TypeScript) consumed only inside their own package and shares the `dead_tails.unused_public_api` fact load. This repository narrowed every flagged item, emptied `.acdd/lint/allow.yaml` (`entries: []`), and promotes all structural, design-depth, hygiene, and duplicate rules to `severity: error` (`max_file_prod_lines_error: 1000`, `max_test_file_lines: 1500`, `max_test_function_lines: 500`) with `0` errors and `0` warnings from `acdd lint --categories all`.
