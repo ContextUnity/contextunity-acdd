@@ -1,7 +1,7 @@
 use super::{setup_swarm_test_repo, swarm_claim_cmd, swarm_pass_cmd};
 use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::{RunId, WorkerId};
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::{AgentReuseMode, AgentReusePolicy};
 use acdd_spec::InvariantsState;

@@ -5,7 +5,9 @@ use super::over::{resolve_swarm_over_with_origin, topo_sort_shards};
 use crate::machine::inputs::{
     effective_task_tags, merge_task_and_gate_scope, MachineGateDef, MachineTaskSpec,
 };
-use crate::machine::tree::{make_node_record, NodeSpec, SubtreeEmitState, SubtreeOwner};
+use crate::machine::tree::node_build::{
+    make_node_record, NodeSpec, SubtreeEmitState, SubtreeOwner,
+};
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, SubtaskRecord, TaskDependencyRecord};
 use crate::workflow::when::{WhenEvalContext, WhenExpr};
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, TaskRef};
@@ -106,8 +108,10 @@ fn allocate_shard_task_ref(
             return Ok(tref);
         }
     }
-    let raw_digest =
-        acdd_core::format::canonical_json_sha256(&serde_json::json!([container.node_id, shard_id]));
+    let raw_digest = acdd_core::format::json::canonical_json_sha256(&serde_json::json!([
+        container.node_id,
+        shard_id
+    ]));
     let short_hash = &raw_digest[..8];
     let fit_prefix = |max_len: usize| -> &str {
         let mut end = raw_prefix.len().min(max_len);

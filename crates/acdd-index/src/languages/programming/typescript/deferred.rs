@@ -2,7 +2,7 @@
 //! during the mutation walk and resolved once the whole file is known.
 use super::prototypes::prototype_target;
 use super::value_flow;
-use crate::ast::relations;
+use crate::ast::mutation;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::types::SyntaxContext;
 use crate::models::{Facts, Node, ReceiverHint, Reference};
@@ -317,7 +317,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
             *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true
         })
     {
-        relations::implicit_fields(facts);
+        mutation::implicit_fields(facts);
         return;
     }
     let Some(module) = facts

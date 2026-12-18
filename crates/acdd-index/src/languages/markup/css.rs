@@ -1,7 +1,9 @@
+use crate::ast::declarations::symbol_name;
+use crate::ast::syntax::text;
 use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::support;
-use crate::languages::types::{CallForm, DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec};
-use crate::ast::syntax::{symbol_name, text};
+use crate::languages::types::{
+    CallForm, DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec,
+};
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 
@@ -125,7 +127,7 @@ impl LanguageProfile for Css {
         {
             return Some(ImportPath::absolute(trimmed.to_owned()));
         }
-        support::relative_file_import(owner, trimmed)
+        ImportPath::relative_file(owner, trimmed)
     }
 
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -160,7 +162,7 @@ impl LanguageProfile for Css {
         };
         let prop_name = text(prop, ctx.source).trim();
         if prop_name.starts_with("--") {
-            support::push_static_reference(ctx, facts, prop_name);
+            ctx.static_reference(facts, prop_name);
         }
     }
 }

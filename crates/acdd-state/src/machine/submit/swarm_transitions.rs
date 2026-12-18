@@ -12,11 +12,11 @@ use crate::machine::inputs::{MachineGateDef, SubmitEvaluation};
 use crate::machine::swarm::{
     collect_known_gate_ids, coordinator_mentions, materialize_swarm_container, SwarmEnv,
 };
-use crate::machine::tree::{
-    active_claim_for_node, cancel_pending_recovery_siblings_if_terminal, collect_descendant_nodes,
-    effective_node_status, enclosing_swarm_containers, is_pre_task_root_node,
-    is_swarm_container_node, is_terminal_eff, resolve_gate_def_in_snapshot,
-};
+use crate::machine::tree::gate_def::resolve_gate_def_in_snapshot;
+use crate::machine::tree::linear::cancel_pending_recovery_siblings_if_terminal;
+use crate::machine::tree::nav::{active_claim_for_node, ancestors, collect_descendant_nodes};
+use crate::machine::tree::patch::{effective_node_status, is_terminal_eff};
+use crate::machine::tree::region::{is_pre_task_root_node, is_swarm_container_node};
 use crate::types::{
     BlackboardRecord, BlackboardStatus, BlackboardTopic, GateNodeRecord, IsolationMode, NodeKind,
     NodeStatus, NodeStatusPatch, RunGraphSnapshot, SubmitAction, TaskDependencyRecord,
@@ -749,4 +749,14 @@ fn activate_ready_swarm(
         cascade_next_activation(ctx, node, gate_def, NodeStatus::Completed)?;
     }
     Ok(())
+}
+
+/// Return all enclosing `swarm:` containers from `node` outward to root (nearest first).
+pub(crate) fn enclosing_swarm_containers<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    node: &'a GateNodeRecord,
+) -> Vec<&'a GateNodeRecord> {
+    ancestors(snapshot, node)
+        .filter(|n| is_swarm_container_node(snapshot, n))
+        .collect()
 }

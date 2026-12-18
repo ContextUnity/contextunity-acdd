@@ -5,7 +5,7 @@
 //! masks for rapid single-cycle import matching against declarative framework rules.
 
 use crate::models::{Facts, Node, NodeDetailKey};
-use acdd_core::format::stable_hash64;
+use acdd_core::format::hash::stable_hash64;
 use hashbrown::{HashMap, HashSet};
 use std::{
     borrow::Borrow,

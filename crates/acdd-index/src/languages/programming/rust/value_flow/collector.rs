@@ -1,7 +1,5 @@
 use super::closures::{enclosing_call_argument, push_builtin_closure_projections};
-use super::expr::{
-    sanitize_binding_value, value_depth,
-};
+use super::expr::{sanitize_binding_value, value_depth};
 use super::macros::{
     collect_ancestor_shadows, file_macro_facts, parse_thread_local_statics, FileMacroFacts,
 };
@@ -10,9 +8,13 @@ use super::types::{
     extract_callable_signature, generic_names, generic_param_serializer_bound, is_async,
     type_expr_has_unknown, type_expr_inner,
 };
-use crate::ast::syntax::{collect, text, ScopeVisitor, SyntaxCollector};
+use crate::ast::syntax::{text, ScopeVisitor};
+use crate::ast::walk::{collect, SyntaxCollector};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
-use crate::semantic::types::{model::{CallSiteEvidence, ValueExpr, ValueFlowFacts}, primitives::{SourcePosition, TypeExpr}};
+use crate::semantic::types::{
+    model::{CallSiteEvidence, ValueExpr, ValueFlowFacts},
+    primitives::{SourcePosition, TypeExpr},
+};
 use std::collections::HashSet;
 use tree_sitter::Node;
 
@@ -246,7 +248,6 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         self.core
             .push_binding(name, position, sanitize_binding_value(value), conditional);
     }
-
 
     pub(crate) fn enter(&mut self, current: Node<'tree>) {
         let parent = self.core.scope_state().current_or_default();
@@ -832,4 +833,3 @@ fn find_let_condition_body_end(current: Node<'_>) -> Option<SourcePosition> {
     }
     None
 }
-

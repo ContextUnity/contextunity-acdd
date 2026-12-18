@@ -4,6 +4,7 @@ mod analyze;
 mod coordination;
 mod core;
 mod discovery;
+mod fields;
 mod lifecycle;
 mod lint;
 mod presentation;
@@ -11,6 +12,7 @@ mod presentation_budget;
 mod presentation_page_tails;
 mod presentation_uris;
 mod roadmap;
+mod text;
 mod traversal;
 
 pub use coordination::render_plugin_tool_markdown;

@@ -5,6 +5,7 @@ use super::types::{
     reverse_predecessor_union, ImpactDirection, ReachedNodeDto, TraversalMode, TraversalOptions,
     ViaPredecessorDto, MAX_DEEP_TRAVERSAL_FRONTIER,
 };
+use crate::db::reader::projection;
 use crate::db::{
     commitments::{read_metadata, MetadataKey},
     paging::{self, QueryBudget},
@@ -75,7 +76,7 @@ fn changed_symbols_page(
     )?;
     let limit = i64::try_from(options.limit)?;
     let offset = i64::try_from(options.offset)?;
-    let columns = paging::nodes_with_path("n", options.detail, "p.path");
+    let columns = projection::nodes_with_path("n", options.detail, "p.path");
     let sig_expr = "MAX(CASE WHEN n.line>=CAST(json_extract(r.value,'$.start') AS INTEGER) AND n.line<=CAST(json_extract(r.value,'$.end') AS INTEGER) THEN 1 ELSE 0 END) AS signature_touched";
     let mut page = rows(
         conn,
@@ -232,7 +233,7 @@ fn changed_nodes_page(
     let options = request.page;
     let limit = i64::try_from(options.limit)?;
     let offset = i64::try_from(options.offset)?;
-    let columns = paging::nodes("n", options.detail);
+    let columns = projection::nodes("n", options.detail);
     let (from, to) = edge_endpoints(direction);
     let reverse_edge = if reverse.is_empty() {
         String::new()
@@ -377,7 +378,7 @@ fn verified_reaching_tests_page(
     if total > MAX_CHANGE_RESULT_NODES {
         bail!("Git change test mapping exceeds the {MAX_CHANGE_RESULT_NODES}-test work budget");
     }
-    let cols = paging::nodes_with_path("n", options.detail, "p.path");
+    let cols = projection::nodes_with_path("n", options.detail, "p.path");
     let limit = i64::try_from(options.limit)?;
     let offset = i64::try_from(options.offset)?;
     let mut items = rows(

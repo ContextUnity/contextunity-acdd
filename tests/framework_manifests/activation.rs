@@ -317,7 +317,7 @@ fn bundled_framework_packs_activate_only_in_their_workspace() {
         );
     }
 
-    let disc_tmp = acdd_core::fs::ScopedTempDir::create("acdd-manifest-discovery").unwrap();
+    let disc_tmp = acdd_core::fs::temp::ScopedTempDir::create("acdd-manifest-discovery").unwrap();
     let (real_root, out_dir) = (
         disc_tmp.path().join("manifests"),
         disc_tmp.path().join("out"),
@@ -592,7 +592,7 @@ operation = { kind = \"attribute_registration\", modules = [\"sig\"], attributes
 fn bundled_framework_manifest_inventory_matches_source_directory() {
     use sha2::{Digest, Sha256};
 
-    let out = acdd_core::fs::ScopedTempDir::create("acdd-bundled-manifests").unwrap();
+    let out = acdd_core::fs::temp::ScopedTempDir::create("acdd-bundled-manifests").unwrap();
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("crates/acdd-index/src/languages/manifests");
     let mut hasher = Sha256::new();

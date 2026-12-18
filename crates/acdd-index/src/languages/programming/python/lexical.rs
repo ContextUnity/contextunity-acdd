@@ -1,5 +1,7 @@
 use super::template_loaders;
-use crate::ast::syntax::{ancestors, field, scope_bindings, text, ScopeBindings};
+use crate::ast::bindings::scope_bindings;
+use crate::ast::syntax::{field, text, ScopeBindings};
+use crate::ast::walk::ancestors;
 use crate::languages::types::StringLiteralSpec;
 use crate::models::Facts;
 use acdd_core::contracts::facts::EntrypointCategory;

@@ -56,7 +56,7 @@ fn format_badges(badges: &[RoadmapBadge], ansi: bool) -> String {
 /// Render a [`RoadmapResp`] as compact operator Markdown without ANSI colors.
 ///
 /// `detail` must be `true` only when the request selected a spec (`spec_id.is_some()`).
-pub fn render_roadmap_markdown(resp: &RoadmapResp, detail: bool) -> String {
+pub(crate) fn render_roadmap_markdown(resp: &RoadmapResp, detail: bool) -> String {
     render_roadmap_markdown_with_options(resp, detail, &RoadmapRenderOptions::default())
 }
 

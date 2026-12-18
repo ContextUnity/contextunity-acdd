@@ -1,6 +1,6 @@
 //! Spec-collection entry discovery and frontmatter/scope summaries for docs and lint providers.
 
-use super::common::{gitignored_root_rels, is_active_collection_spec_rel};
+use super::specs_digest::{gitignored_root_rels, is_active_collection_spec_rel};
 use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::{expand_glob_braces, glob_matches, normalize_rel_path};
@@ -224,7 +224,9 @@ pub(super) fn collect_spec_collection_entries(
     for (source_root, rel) in
         spec_collection_sources(workspace_root, worktree, worktree_adapter, &effective_cols)
     {
-        let Ok(text) = acdd_core::fs::read_confined_utf8(&source_root, Path::new(&rel)) else {
+        let Ok(text) =
+            acdd_core::fs::confined_io::read_confined_utf8(&source_root, Path::new(&rel))
+        else {
             continue;
         };
         let owning_col_key = acdd_spec::match_spec_collection(&effective_cols, &rel);
@@ -285,8 +287,8 @@ fn spec_collection_sources(
         .into_iter()
         .map(|rel| (worktree.to_path_buf(), rel))
         .collect();
-    if acdd_core::fs::canonicalize_macos_var(workspace_root)
-        == acdd_core::fs::canonicalize_macos_var(worktree)
+    if acdd_core::fs::path_identity::canonicalize_macos_var(workspace_root)
+        == acdd_core::fs::path_identity::canonicalize_macos_var(worktree)
     {
         return sources;
     }

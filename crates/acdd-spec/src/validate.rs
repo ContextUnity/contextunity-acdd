@@ -1,7 +1,8 @@
 //! Pure workspace, adapter, and specification validation over [`SpecRuntimeOverlay`].
 
 use crate::deps::validate_spec_dependencies;
-use crate::discovery::{collect_workspace_specs, effective_spec_collections};
+use crate::discovery::collections::effective_spec_collections;
+use crate::discovery::workspace::collect_workspace_specs;
 use crate::overlay::{RuntimeTaskStatus, SpecRuntimeOverlay};
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::{ValidateDiagnostic, ValidateResp, ValidateSummary};

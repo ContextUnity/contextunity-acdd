@@ -4,7 +4,7 @@ use super::super::{
 };
 use crate::format::{OperationKind, OutputFormat};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::estimate_json_bytes;
+use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::response::ResponsePolicy;
 use acdd_spec::SubtaskStatus;
 use acdd_state::types::{BlackboardStatus, BlackboardTopic, RunStatus};

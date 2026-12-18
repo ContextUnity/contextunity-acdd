@@ -15,7 +15,7 @@ use crate::machine::graph::{
 use crate::machine::inputs::{BuildGraphInput, MachineProfileInput, SyncInput, SyncPlan};
 use crate::machine::schedule::pre_task_barrier_satisfied;
 use crate::machine::swarm::SwarmEvalContext;
-use crate::machine::tree::ancestors;
+use crate::machine::tree::nav::ancestors;
 use crate::types::{
     ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus,
     TransitionPlan, ValidatedObservations,

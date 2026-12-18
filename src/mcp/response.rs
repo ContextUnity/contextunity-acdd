@@ -1,5 +1,5 @@
 use crate::format::{self, BoundedPresentation, DiscoveryKind, OperationKind, OutputFormat};
-use acdd_core::format::estimate_json_bytes;
+use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::response::{ResponsePolicy, MAX_OUTPUT_BYTES};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Value};
@@ -254,7 +254,7 @@ pub(crate) fn effective_budget(policy: &ResponsePolicy) -> usize {
 }
 
 /// Clamps an arbitrary MCP `CallToolResult` to the configured `policy.max_output_bytes` ceiling.
-pub fn enforce(result: CallToolResult, policy: &ResponsePolicy) -> CallToolResult {
+pub(crate) fn enforce(result: CallToolResult, policy: &ResponsePolicy) -> CallToolResult {
     let budget = policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE;
     if estimate_json_bytes(&result) <= budget {
         return result;
@@ -279,9 +279,9 @@ pub fn enforce(result: CallToolResult, policy: &ResponsePolicy) -> CallToolResul
 
 /// Truncates an error message along UTF-8 boundaries until its JSON envelope fits within `budget`.
 fn bounded_error(message: &str, budget: usize) -> CallToolResult {
-    let mut end = acdd_core::format::utf8_floor_boundary(message, budget);
+    let mut end = acdd_core::format::json::utf8_floor_boundary(message, budget);
     loop {
-        end = acdd_core::format::utf8_floor_boundary(message, end);
+        end = acdd_core::format::json::utf8_floor_boundary(message, end);
         let text = if end < message.len() {
             format!("{} [error truncated; narrow the request]", &message[..end])
         } else {

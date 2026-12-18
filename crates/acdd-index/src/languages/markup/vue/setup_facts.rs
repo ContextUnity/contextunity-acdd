@@ -1,8 +1,12 @@
 use super::common::{source_position, Position};
-use crate::ast::syntax::{text, walk_in_order, Syntax};
+use crate::ast::syntax::{text, Syntax};
+use crate::ast::walk::walk_in_order;
 use crate::languages::{context::LanguageContext, manifests, programming::typescript};
 use crate::models::ReceiverHint;
-use crate::semantic::types::{framework_facts::{ComponentMacroFact, ComponentMacroRole, ExtractionRuleOrigin, VueSlotFact}, primitives::{SourcePosition, TypeExpr}};
+use crate::semantic::types::{
+    framework_facts::{ComponentMacroFact, ComponentMacroRole, ExtractionRuleOrigin, VueSlotFact},
+    primitives::{SourcePosition, TypeExpr},
+};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct RegisteredComponent {

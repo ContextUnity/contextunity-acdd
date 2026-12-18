@@ -79,7 +79,7 @@ fn heading_level_depth(level: pulldown_cmark::HeadingLevel) -> usize {
 }
 
 /// Render only parsed Markdown headings, preserving their hierarchy.
-pub fn render_outline(source: &str) -> Result<String> {
+pub(crate) fn render_outline(source: &str) -> String {
     let split = split_frontmatter(source);
     let body = split.body;
     let mut lines = Vec::new();
@@ -102,7 +102,7 @@ pub fn render_outline(source: &str) -> Result<String> {
             _ => {}
         }
     }
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
 struct SectionScanState<'a> {
@@ -796,7 +796,7 @@ mod tests {
 
         // Lightweight outline strips frontmatter and handles both ATX and Setext headings.
         let md = "---\ntitle: Spec\n----\n---\nTop\n===\n\n## Child `fn_a`\n\nSub\n---\n";
-        assert_eq!(render_outline(md).unwrap(), "# Top\n## Child fn_a\n## Sub");
+        assert_eq!(render_outline(md), "# Top\n## Child fn_a\n## Sub");
 
         // Malformed frontmatter surfaces frontmatter_error and declared INV- aligns is_invariant.
         let bad_fm = "---\ntitle: [unterminated\n---\n# Rules\n- INV-ONLY-DECLARED: must align.\n";

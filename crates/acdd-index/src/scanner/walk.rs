@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::traverse::{skips_entry, workspace_walk, WalkOptions};
 use acdd_core::config::Adapter;
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::subsystems::SubsystemId;
 
 pub(super) fn error(message: impl Into<String>) -> std::io::Error {
@@ -466,7 +466,9 @@ fn try_push_gitignore(
     rel_gi: &Path,
     prefix: PathBuf,
 ) {
-    let Ok(content) = acdd_core::fs::read_confined_regular_utf8(canonical_root, rel_gi) else {
+    let Ok(content) =
+        acdd_core::fs::confined_io::read_confined_regular_utf8(canonical_root, rel_gi)
+    else {
         return;
     };
     let mut builder = ignore::gitignore::GitignoreBuilder::new(canonical_root.join(&prefix));

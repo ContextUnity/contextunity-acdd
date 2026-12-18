@@ -28,7 +28,7 @@ fn parse_findings_artifact_handles_reset_fields_and_malformed_json() {
 #[test]
 fn swarm_fallback_resolves_unique_definitions_and_fails_closed_on_ambiguity() {
     use crate::harness::RunHarness;
-    use crate::machine::{tree::resolve_gate_def_in_snapshot, MachineGateDef};
+    use crate::machine::{tree::gate_def::resolve_gate_def_in_snapshot, MachineGateDef};
     use crate::types::{IsolationMode, NodeKind};
     use crate::usecases::archive_notes::tests::sample_snapshot;
     use acdd_core::contracts::ids::{GateId, RunId};

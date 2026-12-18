@@ -1,83 +1,12 @@
 use acdd_core::platform::lock::{acquire_exclusive_bounded, acquire_shared_bounded, FileLockGuard};
 use anyhow::{bail, Result};
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::Duration,
 };
 
-/// Process-local reader eviction callback owned by the reader's lifecycle.
-pub type IdleReader = dyn Fn(&Path) -> Result<()> + Send + Sync;
-type ReaderRegistry = Vec<(PathBuf, Weak<IdleReader>)>;
-/// Guard holding the idle-reader registry lock across database maintenance or delta publication.
-pub type IdleReadersGuard = MutexGuard<'static, Vec<(PathBuf, Weak<IdleReader>)>>;
-static READERS: OnceLock<Mutex<ReaderRegistry>> = OnceLock::new();
-
-/// Resolve the registry key without following the database leaf.
-pub fn registry_path(path: &Path) -> PathBuf {
-    path.parent()
-        .and_then(|parent| parent.canonicalize().ok())
-        .and_then(|parent| path.file_name().map(|name| parent.join(name)))
-        .unwrap_or_else(|| path.to_path_buf())
-}
-
-/// Registers the current database for a reader, replacing its prior binding.
-pub fn register_idle_reader(path: &Path, reader: &Arc<IdleReader>) -> Result<()> {
-    let mut readers = READERS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| anyhow::anyhow!("reader registry lock poisoned"))?;
-    let weak = Arc::downgrade(reader);
-    readers.retain(|(_, entry)| entry.strong_count() > 0 && !entry.ptr_eq(&weak));
-    readers.push((registry_path(path), weak));
-    Ok(())
-}
-
-/// Evicts matching idle readers and fences registrations until the returned guard is dropped.
-pub fn release_idle_readers(path: &Path) -> Result<IdleReadersGuard> {
-    let path = registry_path(path);
-    let mut readers = READERS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| anyhow::anyhow!("reader registry lock poisoned"))?;
-    readers.retain(|(_, entry)| entry.strong_count() > 0);
-    for (_, reader) in readers.iter().filter(|(key, _)| *key == path) {
-        if let Some(reader) = reader.upgrade() {
-            reader(&path)?;
-        }
-    }
-    Ok(readers)
-}
-
-/// Counts registrations for a reader, for lifecycle regression checks.
-#[cfg(any(test, feature = "test-support"))]
-pub fn idle_reader_registration_count(reader: &Arc<IdleReader>) -> Result<usize> {
-    let readers = READERS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| anyhow::anyhow!("reader registry lock poisoned"))?;
-    let weak = Arc::downgrade(reader);
-    Ok(readers
-        .iter()
-        .filter(|(_, entry)| entry.ptr_eq(&weak))
-        .count())
-}
-
-/// Checkpoints all WAL frames, rejecting busy or incomplete results.
-pub fn checkpoint(conn: &Connection, truncate: bool) -> Result<()> {
-    let mode = if truncate { "TRUNCATE" } else { "PASSIVE" };
-    let (busy, log, done): (i64, i64, i64) =
-        conn.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?;
-    if busy != 0 || !((log == -1 && done == -1) || (log >= 0 && done == log)) {
-        bail!("WAL checkpoint {mode} incomplete: busy={busy}, log={log}, checkpointed={done}");
-    }
-    Ok(())
-}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Stat fingerprint (`dev`, `ino`, `ctime`, `mtime`, `size`) for a SQLite or WAL file.
@@ -175,39 +104,11 @@ pub fn shared_lock(path: &Path) -> Result<FileLockGuard> {
     generation_lock(path, false)
 }
 
-/// Attempts a non-creating, non-blocking shared lock on an existing SQLite generation lock file.
-pub fn try_shared_lock_existing(path: &Path) -> Result<FileLockGuard> {
-    #[cfg(unix)]
-    {
-        match acdd_core::platform::lock::try_acquire_existing_shared(&suffix(path, ".lock"))? {
-            Some(guard) => Ok(guard),
-            None => bail!("database writer holds exclusive generation lock"),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        bail!("generation locks require Unix file locking")
-    }
-}
-
 /// Acquires an exclusive lock on the SQLite generation lock file.
 pub fn exclusive_lock(path: &Path) -> Result<FileLockGuard> {
     generation_lock(path, true)
 }
 
-/// Samples the current filesystem [`Identity`] of the database at `path` and its `-wal` sidecar.
-pub fn identity(path: &Path) -> Result<Identity> {
-    let main = file_identity(path)?;
-    let wal_path = suffix(path, "-wal");
-    let wal = match fs::symlink_metadata(&wal_path) {
-        Ok(m) if m.len() > 0 => Some(file_identity(&wal_path)?),
-        Ok(_) => None,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    Ok(Identity { main, wal })
-}
 fn push_file_diffs(
     prefix: &str,
     before: &FileIdentity,
@@ -243,27 +144,17 @@ fn push_file_diffs(
     }
 }
 
-/// Describes the exact attribute differences between two database generation identities.
-pub fn describe_diff(before: &Identity, after: &Identity) -> String {
-    let mut diffs = Vec::new();
-    push_file_diffs("main", &before.main, &after.main, &mut diffs);
-    match (&before.wal, &after.wal) {
-        (None, None) => {}
-        (Some(b), None) => diffs.push(format!(
-            "wal: present(ino={},size={},ctime={}.{:09},mtime={}.{:09}) -> absent",
-            b.inode, b.size, b.ctime, b.ctime_ns, b.mtime, b.mtime_ns
-        )),
-        (None, Some(a)) => diffs.push(format!(
-            "wal: absent -> present(ino={},size={},ctime={}.{:09},mtime={}.{:09})",
-            a.inode, a.size, a.ctime, a.ctime_ns, a.mtime, a.mtime_ns
-        )),
-        (Some(b), Some(a)) => push_file_diffs("wal", b, a, &mut diffs),
-    }
-    if diffs.is_empty() {
-        "none".into()
-    } else {
-        diffs.join(", ")
-    }
+/// Samples the current filesystem [`Identity`] of the database at `path` and its `-wal` sidecar.
+pub fn identity(path: &Path) -> Result<Identity> {
+    let main = file_identity(path)?;
+    let wal_path = suffix(path, "-wal");
+    let wal = match fs::symlink_metadata(&wal_path) {
+        Ok(m) if m.len() > 0 => Some(file_identity(&wal_path)?),
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Identity { main, wal })
 }
 
 /// Verifies the receipt for `path`, returning a descriptive mismatch error if invalid.
@@ -325,50 +216,71 @@ pub fn matches_with_reason(
     if r.identity != *identity {
         bail!(
             "receipt identity mismatch ({})",
-            describe_diff(&r.identity, identity)
+            r.identity.describe_diff(identity)
         );
     }
     Ok(())
 }
 
+impl Identity {
+    /// Describes the exact attribute differences between two database generation identities.
+    pub fn describe_diff(&self, after: &Identity) -> String {
+        let mut diffs = Vec::new();
+        push_file_diffs("main", &self.main, &after.main, &mut diffs);
+        match (&self.wal, &after.wal) {
+            (None, None) => {}
+            (Some(b), None) => diffs.push(format!(
+                "wal: present(ino={},size={},ctime={}.{:09},mtime={}.{:09}) -> absent",
+                b.inode, b.size, b.ctime, b.ctime_ns, b.mtime, b.mtime_ns
+            )),
+            (None, Some(a)) => diffs.push(format!(
+                "wal: absent -> present(ino={},size={},ctime={}.{:09},mtime={}.{:09})",
+                a.inode, a.size, a.ctime, a.ctime_ns, a.mtime, a.mtime_ns
+            )),
+            (Some(b), Some(a)) => push_file_diffs("wal", b, a, &mut diffs),
+        }
+        if diffs.is_empty() {
+            "none".into()
+        } else {
+            diffs.join(", ")
+        }
+    }
+
+    /// Publishes a `.verified.json` receipt verified against a pre-sampled [`Identity`] baseline.
+    pub(crate) fn publish(&self, path: &Path, root: &Path, seal: &str) -> Result<bool> {
+        if identity(path)? != *self {
+            return Ok(false);
+        }
+        if self.wal.is_some() {
+            invalidate(path);
+            return Ok(false);
+        }
+        let receipt = Receipt {
+            version: 1,
+            schema: "2".into(),
+            algorithm: crate::db::commitments::ALGORITHM.into(),
+            root: root.canonicalize()?,
+            database: path.canonicalize()?,
+            output_root: seal.into(),
+            identity: self.clone(),
+        };
+        acdd_core::fs::atomic::atomic_write(
+            &suffix(path, ".verified.json"),
+            &serde_json::to_vec(&receipt)?,
+            false,
+        )?;
+        if identity(path)? != *self {
+            invalidate(path);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
 /// Publishes a `.verified.json` commitment receipt if the database identity remains unchanged.
 pub fn publish_verified(path: &Path, root: &Path, seal: &str) -> Result<bool> {
     let before = identity(path)?;
-    publish_verified_identity(path, root, seal, &before)
-}
-/// Publishes a `.verified.json` receipt verified against a pre-sampled [`Identity`] baseline.
-pub fn publish_verified_identity(
-    path: &Path,
-    root: &Path,
-    seal: &str,
-    before: &Identity,
-) -> Result<bool> {
-    if identity(path)? != *before {
-        return Ok(false);
-    }
-    if before.wal.is_some() {
-        invalidate(path);
-        return Ok(false);
-    }
-    let receipt = Receipt {
-        version: 1,
-        schema: "2".into(),
-        algorithm: crate::db::commitments::ALGORITHM.into(),
-        root: root.canonicalize()?,
-        database: path.canonicalize()?,
-        output_root: seal.into(),
-        identity: before.clone(),
-    };
-    acdd_core::fs::atomic_write(
-        &suffix(path, ".verified.json"),
-        &serde_json::to_vec(&receipt)?,
-        false,
-    )?;
-    if identity(path)? != *before {
-        invalidate(path);
-        return Ok(false);
-    }
-    Ok(true)
+    before.publish(path, root, seal)
 }
 /// Best-effort deletion of a stale `.verified.json` receipt, logging any unexpected error.
 fn invalidate(path: &Path) {
@@ -381,7 +293,7 @@ fn invalidate(path: &Path) {
 }
 
 /// Removes a receipt, reporting failures other than an already absent receipt.
-pub fn invalidate_checked(path: &Path) -> Result<()> {
+pub(crate) fn invalidate_checked(path: &Path) -> Result<()> {
     match fs::remove_file(suffix(path, ".verified.json")) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -1,11 +1,11 @@
 //! Fail-closed worktree-only history repacking for `save: handoff`.
 
-use super::commit::{current_branch_name, current_head_commit, is_protected_main_branch};
-use super::exec::{
-    ensure_non_empty_git_identity, format_message_with_trailer, git_dir_path, run_git_checked,
-    run_git_raw, run_git_stdout,
+use super::commit::{
+    current_branch_name, current_head_commit, ensure_non_empty_git_identity,
+    format_message_with_trailer, is_protected_main_branch,
 };
-use super::integrate::abort_in_progress_git_ops;
+use super::exec::{run_git_checked, run_git_raw, run_git_stdout};
+use super::integrate::{abort_in_progress_git_ops, git_dir_path};
 use crate::workflow::schema::HandoffRepackMode;
 use acdd_core::contracts::ids::CommitOid;
 use acdd_core::contracts::ids::TreeOid;

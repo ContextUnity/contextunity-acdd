@@ -3,7 +3,7 @@
 use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, WorkerId};
 use acdd_core::errors::ErrorCode;
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::subsystems::SubsystemRegistry;

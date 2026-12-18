@@ -1,7 +1,7 @@
 use crate::ast::{
-    relations,
+    declarations, mutation, relations,
     scope_analysis::ScopeAnalysis,
-    syntax::{self, field, text, ScopeBindings, Syntax},
+    syntax::{field, text, ScopeBindings, Syntax},
 };
 use crate::languages::context::{
     execute_call_rules, CallRulesInput, CallRulesResolvers, FileContext, LanguageContext,
@@ -201,7 +201,7 @@ impl LanguageProfile for Python {
     }
 
     fn bindings(&self, node: Syntax<'_>, source: &str) -> ScopeBindings {
-        crate::ast::syntax::scope_bindings(node, source)
+        crate::ast::bindings::scope_bindings(node, source)
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
         builtins::builtin_member(receiver, member)
@@ -450,13 +450,17 @@ impl LanguageProfile for Python {
                 return text(first, source).into();
             }
         }
-        syntax::doc_comment(node, source)
+        crate::ast::declarations::doc_comment(node, source)
     }
     fn receiver(&self, name: &str, owner: &Node) -> bool {
         matches!(name, "self" | "cls")
             && *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == name
     }
-    fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::types::model::ValueFlowFacts {
+    fn value_flow(
+        &self,
+        node: Syntax<'_>,
+        source: &str,
+    ) -> crate::semantic::types::model::ValueFlowFacts {
         value_flow::extract(node, source)
     }
     fn value_flow_with_context(
@@ -559,7 +563,7 @@ impl LanguageProfile for Python {
                 relations::type_references_at(facts, ctx.owner, ret, ctx.source, ctx.offset);
             }
         }
-        relations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
+        declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
         decorated_registration::decorator_candidates(ctx, facts);
     }
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -649,7 +653,7 @@ impl LanguageProfile for Python {
     }
     fn finish(&self, facts: &mut Facts) {
         projections::clear();
-        relations::implicit_fields(facts);
+        mutation::implicit_fields(facts);
         decorated_registration::registrations(facts);
         syntax_operations::clear_file_context();
     }

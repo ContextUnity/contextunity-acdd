@@ -12,9 +12,9 @@ use crate::db::lint::{
     enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintRequest,
 };
 use crate::db::paging;
-use crate::db::reader::types::IndexRebuildRequired;
 use crate::db::reader::{
-    self, governing_invariants_for_scope, DocSearchOptions, OverviewOptions, SymbolSelector,
+    self, governing_invariants_for_scope, DocSearchOptions, EnclosingSymbol, OverviewOptions,
+    SymbolSelector,
 };
 use crate::db::symbols::{
     self, FederatedSearch, InspectOptions, SearchOptions, SearchSignatureHit, SymbolExplainOptions,
@@ -25,10 +25,10 @@ use crate::models::FileEntry;
 use acdd_core::config::Adapter;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::FileLockGuard;
-use acdd_core::response::QueryOptions;
+use acdd_core::response::{QueryOptions, SourceOptions};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Opaque read-only facade over an admitted code-map SQLite connection.
@@ -186,110 +186,8 @@ impl CodeMapReader {
         root: &Path,
         current_adapter: &Adapter,
     ) -> Result<bool, IndexError> {
-        match std::fs::symlink_metadata(db_path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(IndexError::from_anyhow(error.into())),
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(IndexError::from_anyhow(anyhow::anyhow!(
-                    "database must be a regular file"
-                )))
-            }
-            Ok(_) => {}
-        }
-        let _generation_lock =
-            crate::db::cache::shared_lock(db_path).map_err(IndexError::from_anyhow)?;
-        let conn = reader::open_raw_confined_readonly(db_path).map_err(IndexError::from_anyhow)?;
-        conn.execute_batch("BEGIN DEFERRED")
-            .map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let meta_opt = |key: &str| -> Result<Option<String>, IndexError> {
-            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(|err| IndexError::from_anyhow(err.into()))
-        };
-        let meta_req = |key: &str| -> Result<String, IndexError> {
-            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| {
-                r.get(0)
-            })
-            .map_err(|err| IndexError::from_anyhow(err.into()))
-        };
-        let has_metadata_table: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|err| IndexError::from_anyhow(err.into()))?;
-        if !has_metadata_table {
-            reader::validate_database_header(db_path).map_err(IndexError::from_anyhow)?;
-            reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
-            return Ok(true);
-        }
-        if let Err(err) = reader::validate_workspace(&conn, root) {
-            if err.downcast_ref::<IndexRebuildRequired>().is_some() {
-                return Ok(true);
-            }
-            return Err(IndexError::from_anyhow(err));
-        }
-        if meta_req("indexer_engine")? != "contextunity-acdd-rust" {
-            return Err(IndexError::from_anyhow(anyhow::anyhow!(
-                "incompatible database engine"
-            )));
-        }
-        if meta_req("schema_version")? != crate::scanner::ENGINE_SCHEMA_VERSION
-            || meta_opt("index_semantics_version")?.as_deref()
-                != Some(crate::scanner::INDEX_SEMANTICS_VERSION)
-            || meta_opt("compiled_capability")?
-                != Some(crate::db::commitments::compiled_capability())
-        {
-            reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
-            return Ok(true);
-        }
-        let admit_rebuild = || -> Result<bool, IndexError> {
-            reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
-            reader::open(db_path, root).map_err(IndexError::from_anyhow)?;
-            Ok(true)
-        };
-        let persisted = reader::read_policy(root, &conn).map_err(IndexError::from_anyhow)?;
-        if current_adapter.adapter_path != persisted.adapter_path
-            || current_adapter.digest != meta_req("adapter_digest")?
-            || current_adapter.adapter_version.as_deref().unwrap_or("")
-                != meta_req("adapter_version")?
-        {
-            return admit_rebuild();
-        }
-        let persisted_policy: Value = serde_json::from_str(&meta_req("adapter")?)
-            .map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let persisted_roots: Vec<String> =
-            serde_json::from_value(persisted_policy["roots"].clone())
-                .map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let canon_root = crate::scanner::canonical_root(root)
-            .map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let current_roots: Vec<_> = current_adapter
-            .roots
-            .iter()
-            .map(|p| {
-                p.strip_prefix(&canon_root)
-                    .or_else(|_| p.strip_prefix(root))
-                    .unwrap_or(p)
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        if current_roots != persisted_roots {
-            return admit_rebuild();
-        }
-        let current_linked_json = serde_json::to_string(&current_adapter.linked_workspaces)
-            .map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let linked_mismatch = match meta_opt("adapter_linked_workspaces")? {
-            Some(persisted) => persisted != current_linked_json,
-            None => !current_adapter.linked_workspaces.is_empty(),
-        };
-        if linked_mismatch {
-            return admit_rebuild();
-        }
-        Ok(false)
+        reader::check_rebuild_needed(db_path, root, current_adapter)
+            .map_err(IndexError::from_anyhow)
     }
 
     /// Open a generation-locked read-only session validated against `root`.
@@ -369,6 +267,106 @@ impl CodeMapReader {
     ) -> Result<Value, IndexError> {
         symbols::tests_paged_with_path(self.conn(), selector, path, dir, page)
             .map_err(IndexError::from_anyhow)
+    }
+
+    /// Edge, caller, implementation, and governance counts for a selected path or symbol id.
+    pub(crate) fn edge_stats_for_path_or_id(
+        &self,
+        id: &str,
+        path: &str,
+    ) -> Result<(u64, u64, u64, u64), IndexError> {
+        self.conn().query_row(
+            "WITH selected(hash) AS (SELECT n.node_hash FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1!='' AND n.id=?1) OR (?1='' AND p.path=?2)) SELECT count(*),count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash IN (SELECT hash FROM selected) THEN e.src_hash END),coalesce(sum(e.kind IN ('implements','inherits') AND e.dst_hash IN (SELECT hash FROM selected)),0),coalesce(sum(e.kind='governs' AND e.dst_hash IN (SELECT hash FROM selected)),0) FROM edges e WHERE e.src_hash IN (SELECT hash FROM selected) OR e.dst_hash IN (SELECT hash FROM selected)",
+            params![id, path],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).map_err(|err| IndexError::from_anyhow(err.into()))
+    }
+
+    /// Up to three implementing or inheriting symbol names for the trait or base `id`.
+    pub(crate) fn trait_siblings_for_id(&self, id: &str) -> Vec<String> {
+        if let Ok(mut stmt) = self.conn().prepare_cached(
+            "SELECT DISTINCT src.name FROM edges e \
+             JOIN nodes dst ON dst.node_hash = e.dst_hash \
+             JOIN nodes src ON src.node_hash = e.src_hash \
+             WHERE dst.id = ?1 AND e.kind IN ('implements','inherits') \
+             ORDER BY src.name ASC LIMIT 3",
+        ) {
+            stmt.query_map([id], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// First documentation section documenting or governing the selected path or symbol id.
+    pub(crate) fn doc_hint_for_path_or_id(
+        &self,
+        path: &str,
+        id: &str,
+    ) -> Result<Option<(String, String)>, IndexError> {
+        let mut stmt = self.conn().prepare_cached(
+            "SELECT DISTINCT d.path,d.section_title FROM doc_sections d LEFT JOIN nodes dn ON dn.id=d.doc_id LEFT JOIN edges e ON e.src_hash=dn.node_hash AND e.kind IN ('documents','governs') LEFT JOIN nodes target ON target.node_hash=e.dst_hash LEFT JOIN path_dictionary p ON p.path_id=target.path_id WHERE d.path=?1 OR (?2!='' AND target.id=?2) OR (?2='' AND p.path=?1) ORDER BY d.path,d.section_title LIMIT 1",
+        ).map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let found = stmt
+            .query_map(params![path, id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|err| IndexError::from_anyhow(err.into()))?
+            .next()
+            .transpose()
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        Ok(found)
+    }
+
+    /// Inspect a selected symbol with paging.
+    pub(crate) fn inspect_paged_with_path(
+        &self,
+        selector: &str,
+        path: Option<&str>,
+        include_doc: bool,
+        page: &QueryOptions,
+    ) -> Result<Value, IndexError> {
+        reader::inspect_paged_with_path(self.conn(), selector, path, include_doc, page)
+            .map_err(IndexError::from_anyhow)
+    }
+
+    /// Source snippet for a selected symbol within the response byte budget.
+    pub(crate) fn snippet_paged_with_response_budget(
+        &self,
+        root: &Path,
+        selector: &str,
+        path: Option<&str>,
+        source: &SourceOptions,
+        page: &QueryOptions,
+        max_output_bytes: usize,
+    ) -> Result<Value, IndexError> {
+        symbols::snippet_paged_with_response_budget(
+            self.conn(),
+            root,
+            selector,
+            path,
+            source,
+            page,
+            max_output_bytes,
+        )
+        .map_err(IndexError::from_anyhow)
+    }
+
+    /// Enclosing symbols for line ranges within one path.
+    pub(crate) fn batch_enclosing_ranges(
+        &self,
+        path: &str,
+        ranges: &[(u64, u64)],
+    ) -> Result<BTreeMap<(u64, u64), EnclosingSymbol>, IndexError> {
+        reader::batch_enclosing_ranges(self.conn(), path, ranges).map_err(IndexError::from_anyhow)
+    }
+
+    /// Enclosing symbols for each path.
+    pub(crate) fn batch_enclosing_for_paths(
+        &self,
+        paths: &[&str],
+    ) -> Result<BTreeMap<String, Vec<EnclosingSymbol>>, IndexError> {
+        reader::batch_enclosing_for_paths(self.conn(), paths).map_err(IndexError::from_anyhow)
     }
 
     /// Query non-test external caller edges targeting symbols in `paths`.
@@ -875,6 +873,7 @@ impl CodeMapReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::reader::types::IndexRebuildRequired;
     use crate::db::schema::initialize_code_map_schema;
     use crate::models::SourceSnapshotMismatch;
 

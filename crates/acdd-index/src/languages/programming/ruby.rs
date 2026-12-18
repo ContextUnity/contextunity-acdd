@@ -1,10 +1,10 @@
+use crate::ast::syntax::{field, text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
     module_stem, relative_namespace, CallForm, DeclarationRole, ImportPath, LanguageFamily,
     SyntaxContext, SyntaxGrammarSpec,
 };
-use crate::ast::syntax::{field, text, ScopeBindings};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct Ruby;
@@ -239,7 +239,7 @@ impl LanguageProfile for Ruby {
         } else {
             path.to_owned()
         };
-        syntax::import(ctx, facts, &module, Some("*".to_owned()));
+        ctx.import_module(facts, &module, Some("*".to_owned()));
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if ctx.node.kind() == "call" {
@@ -250,16 +250,16 @@ impl LanguageProfile for Ruby {
                     return;
                 }
                 if let Some(recv) = receiver.filter(|r| r.kind() == "constant" && method == "new") {
-                    syntax::call_reference(ctx, facts, text(recv, ctx.source), false);
+                    ctx.call_reference(facts, text(recv, ctx.source), false);
                     return;
                 }
-                syntax::member_call(ctx, facts, name, receiver);
+                ctx.member_call(facts, name, receiver);
             }
         }
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(base) = ctx.node.child_by_field_name("superclass") {
-            syntax::types(ctx, facts, base, "inherits", &[]);
+            ctx.type_references(facts, base, "inherits", &[]);
         }
     }
 }

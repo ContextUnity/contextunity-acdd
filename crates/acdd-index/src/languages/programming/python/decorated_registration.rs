@@ -1,7 +1,8 @@
 use super::lexical::lexical_binding_owner;
 use super::syntax_operations;
-use crate::ast::relations;
-use crate::ast::syntax::{scope_bindings, text, Syntax};
+use crate::ast::bindings::scope_bindings;
+use crate::ast::declarations;
+use crate::ast::syntax::{text, Syntax};
 use crate::languages::manifests::syntax::{RegistrationCategory, SyntaxOperation, SyntaxRule};
 use crate::languages::types::SyntaxContext;
 use crate::models::tags::EntrypointBase;
@@ -138,7 +139,7 @@ pub(super) fn decorator_candidates(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
     if ctx.node.kind() != "function_definition" {
         return;
     }
-    let decorators = relations::decorators(ctx.node);
+    let decorators = declarations::decorators(ctx.node);
     if decorators.is_empty() {
         return;
     }

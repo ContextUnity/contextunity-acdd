@@ -6,7 +6,7 @@ use crate::scanner::PathPatterns;
 use crate::typed_facts::TypedFacts;
 use acdd_core::{
     config,
-    fs::is_case_insensitive_volume,
+    fs::path_identity::is_case_insensitive_volume,
     path_policy::{normalize_rel_path, WorkspacePathPolicy},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -40,7 +40,7 @@ pub fn check_sensitive_path_with_case(
 ) -> Result<()> {
     let plain = Path::new(path);
     ensure!(
-        acdd_core::fs::safe_relative(plain),
+        acdd_core::fs::workspace_paths::safe_relative(plain),
         "path must be a relative plain path"
     );
     let rel = plain
@@ -60,7 +60,7 @@ pub fn check_sensitive_path_with_case(
 }
 
 /// Combined canonical sensitive-path and [`WorkspacePathPolicy`] exposure filter for Git diagnostics.
-pub struct PathExposureFilter {
+pub(crate) struct PathExposureFilter {
     sensitive: PathPatterns,
     policy: WorkspacePathPolicy,
     fingerprint: String,
@@ -142,7 +142,7 @@ pub(crate) fn read_confined_source_bytes(
         .context("source file path requires a file name")?;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
-    let file = acdd_core::fs::open_confined(parent, Path::new(name), &mut opts)
+    let file = acdd_core::fs::confined_io::open_confined(parent, Path::new(name), &mut opts)
         .context(unavailable_context)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {

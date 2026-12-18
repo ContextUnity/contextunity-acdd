@@ -5,7 +5,7 @@ use super::{
 use acdd_core::contracts::ids::{TreeOid, WorkerId};
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::ErrorCode;
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::{
     ActionCapability, CompositeDomainProvider, DomainActionReq, DomainActionResult,
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,

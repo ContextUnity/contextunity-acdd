@@ -36,6 +36,8 @@ pub(super) struct EdgeEvidence {
     pub(super) consumer_module_aliases: HashMap<(String, i64), HashSet<String>>,
     pub(super) consumer_direct_refs: Vec<(String, i64, String)>,
     pub(super) consumer_imported_paths: HashMap<(String, String), HashSet<String>>,
+    /// Source paths of every cross-file consumer (production and test) per consumed item.
+    pub(super) consumers: HashMap<i64, HashSet<String>>,
 }
 
 fn is_bin_or_build_path(path: &str, build_script_files: &HashSet<String>) -> bool {
@@ -99,15 +101,18 @@ fn crate_ident_for_lib(path: &str, dep_registry: Option<&DependencyRegistry>) ->
         .map(|s| s.replace('-', "_"))
 }
 
+/// Public-item tracking over the persisted `is_public` fact; `any_language` lifts the Rust-only gate
+/// of `unused_public_api` for the language-agnostic `over_wide_visibility`.
 pub(super) fn should_track_public_item(
     node: &DeadTailsNode,
     enum_qualnames: &HashSet<&str>,
     build_script_files: &HashSet<String>,
+    any_language: bool,
 ) -> bool {
     if node.is_test_ctx
         || node.generated
         || !node.flags.is_public
-        || node.language != "rust"
+        || !(any_language || node.language == "rust")
         || is_bin_or_build_path(&node.path, build_script_files)
     {
         return false;
@@ -134,6 +139,8 @@ pub(super) fn should_track_public_item(
 pub(super) struct RustLocalFactsData {
     pub(super) module_import_aliases: HashMap<(String, String), Vec<String>>,
     pub(super) mixed_prod_refs: HashMap<String, HashSet<String>>,
+    /// Terminal referenced name to the paths of every Rust file referencing it.
+    pub(super) name_refs: HashMap<String, HashSet<String>>,
 }
 
 impl RustLocalFactsData {
@@ -170,6 +177,15 @@ impl RustLocalFactsData {
                         .or_insert(r.line);
                 }
             }
+            for name in [Some(r.expression.as_str()), r.module.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                self.name_refs
+                    .entry(evidence_tail(name).to_owned())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
             if is_mixed && is_prod_source {
                 let entry = self.mixed_prod_refs.entry(path.to_owned()).or_default();
                 entry.insert(r.expression);
@@ -191,6 +207,7 @@ pub(super) fn load_rust_local_facts(
     let mut ref_lines: HashMap<(String, String, Option<String>), usize> = HashMap::new();
     let mut data = RustLocalFactsData {
         module_import_aliases: HashMap::new(),
+        name_refs: HashMap::new(),
         mixed_prod_refs: mixed_files
             .iter()
             .map(|&p| (p.to_owned(), HashSet::new()))
@@ -381,6 +398,10 @@ impl EdgeEvidence {
         }
         for (th, tn) in direct_targets.iter().filter(|(_, tn)| tn.path != src.path) {
             self.live_nodes.insert(*th);
+            self.consumers
+                .entry(*th)
+                .or_default()
+                .insert(src.path.clone());
             self.consumer_imported_paths
                 .entry((src.path.clone(), evidence.to_owned()))
                 .or_default()
@@ -424,6 +445,12 @@ pub(super) fn collect_edge_evidence(
         let (Some(src), Some(dst)) = (nodes.get(&src_hash), nodes.get(&dst_hash)) else {
             continue;
         };
+        if src.path != dst.path {
+            ev.consumers
+                .entry(dst_hash)
+                .or_default()
+                .insert(src.path.clone());
+        }
         if src.is_test_ctx {
             continue;
         }

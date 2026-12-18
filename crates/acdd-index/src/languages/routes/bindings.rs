@@ -1,7 +1,7 @@
-use crate::ast::relations;
-use crate::ast::syntax::{
-    binding_scope_kind, text, walk_in_order, BindingCollector, ScopeBindings,
-};
+use crate::ast::bindings::{binding_scope_kind, BindingCollector};
+use crate::ast::declarations;
+use crate::ast::syntax::{text, ScopeBindings};
+use crate::ast::walk::walk_in_order;
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
 use crate::languages::manifests::framework::RoutePrefixRule;
@@ -416,7 +416,7 @@ impl RouteContext {
             return self.lexical.python_scope(node, name);
         }
         let owner = self.lexical.owner(node, name)?;
-        crate::ast::syntax::ancestors(node).find(|scope| scope.id() == owner)
+        crate::ast::walk::ancestors(node).find(|scope| scope.id() == owner)
     }
 
     /// Moves raw Python summaries into the consuming traversal without retaining a copy.
@@ -939,7 +939,7 @@ pub(super) fn controller_prefix<'source>(
     configured: &str,
     argument: usize,
 ) -> Option<Option<&'source str>> {
-    let mut matches = relations::decorators(node)
+    let mut matches = declarations::decorators(node)
         .into_iter()
         .filter_map(|decorator| {
             let call = decorator

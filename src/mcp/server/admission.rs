@@ -5,7 +5,7 @@ use super::types::{
 };
 use acdd_core::platform::telemetry::unix_epoch_ms;
 use acdd_index::{
-    db::{cache, cache::Identity, CodeMapReader},
+    db::{cache, cache::Identity, reader::idle, CodeMapReader},
     pipeline::SourceSnapshotMismatch,
     scanner,
 };
@@ -226,7 +226,7 @@ impl Server {
             anyhow::ensure!(
                 current_identity == identity,
                 "generation changed during source admission ({}); retry against the current snapshot",
-                cache::describe_diff(&identity, &current_identity)
+                identity.describe_diff(&current_identity)
             );
             let latest_adapter = self.load_adapter(&root)?;
             anyhow::ensure!(
@@ -339,7 +339,7 @@ impl Server {
             .connection
             .lock()
             .map_err(|_| anyhow::anyhow!("database connection lock poisoned"))?;
-        cache::register_idle_reader(&self.db, &self.reader_evictor)?;
+        idle::register_idle_reader(&self.db, &self.reader_evictor)?;
         let previous =
             ADMITTING_SLOT.with(|current| current.replace(Arc::as_ptr(&self.connection) as usize));
         let admission_guard = AdmissionGuard(previous);
@@ -353,7 +353,7 @@ impl Server {
             }
         };
         // Initial admission can create the database parent; refresh its canonical key.
-        cache::register_idle_reader(&self.db, &self.reader_evictor)?;
+        idle::register_idle_reader(&self.db, &self.reader_evictor)?;
         let _read_lock = cache::shared_lock(&self.db)?;
         let cached = slot
             .as_ref()
@@ -380,7 +380,7 @@ impl Server {
             }
         };
         if after != cached.identity {
-            let diff = cache::describe_diff(&cached.identity, &after);
+            let diff = cached.identity.describe_diff(&after);
             *slot = None;
             anyhow::bail!(
                 "generation changed during query ({diff}); retry against the current snapshot"

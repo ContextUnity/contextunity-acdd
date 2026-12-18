@@ -30,7 +30,8 @@ use crate::workflow::{GateDef, ResolvedWorkflow, SavePolicy};
 use acdd_core::config::WORKTREES_DIR;
 use acdd_core::contracts::ids::{NodeCursor, TaskRef, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::{canonicalize_macos_var, ScopedTempDir};
+use acdd_core::fs::path_identity::canonicalize_macos_var;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_spec::SpecStatus;
 use std::path::Path;
@@ -736,7 +737,7 @@ fn collect_ready_cursors_for_schedule(
     schedule: &crate::machine::schedule::ScheduleReport,
     include_fallback_tref: bool,
 ) -> Result<Vec<String>, AcddError> {
-    let profile = crate::machine::schedule::decode_machine_profile_from_run(&graph.run);
+    let profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run);
     let mut out = Vec::new();
     for nid in &schedule.ready_root_nodes {
         out.push(NodeCursor::from_node_id(nid)?.to_string());
@@ -766,8 +767,8 @@ fn collect_ready_cursors_for_schedule(
                 && n.task_ref
                     .as_ref()
                     .is_some_and(|tref| ready_task_refs.contains(tref))
-                && !crate::machine::schedule::has_settled_ancestor(graph, n)
-                && crate::machine::schedule::find_in_place_blocking_node(graph, profile.as_ref(), n)
+                && !crate::machine::graph::has_settled_ancestor(graph, n)
+                && crate::machine::claim::find_in_place_blocking_node(graph, profile.as_ref(), n)
                     .is_none()
         })
         .map(|gate| {

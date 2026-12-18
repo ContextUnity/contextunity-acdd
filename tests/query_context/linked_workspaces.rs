@@ -10,7 +10,7 @@ fn page(limit: usize) -> QueryOptions {
 
 #[test]
 fn test_multi_workspace_indexing_and_resilience() {
-    let temp_dir = acdd_core::fs::ScopedTempDir::create("acdd-mw").unwrap();
+    let temp_dir = acdd_core::fs::temp::ScopedTempDir::create("acdd-mw").unwrap();
     let temp_base = temp_dir.path();
 
     // 1. Setup primary workspace (traverse)
@@ -208,7 +208,7 @@ linked_workspaces:
 
 #[test]
 fn test_linked_workspace_toggle_enabled() {
-    let temp_dir = acdd_core::fs::ScopedTempDir::create("acdd-enabled").unwrap();
+    let temp_dir = acdd_core::fs::temp::ScopedTempDir::create("acdd-enabled").unwrap();
     let temp_base = temp_dir.path();
     let ws_main = temp_base.join("main");
     let ws_sibling = temp_base.join("sibling");
@@ -269,7 +269,7 @@ linked_workspaces:
 
 #[test]
 fn test_linked_workspace_manifest_outside_roots_does_not_cause_admission_loop() {
-    let temp_dir = acdd_core::fs::ScopedTempDir::create("acdd-mw-loop").unwrap();
+    let temp_dir = acdd_core::fs::temp::ScopedTempDir::create("acdd-mw-loop").unwrap();
     let temp_base = temp_dir.path();
 
     let ws_main = temp_base.join("main");

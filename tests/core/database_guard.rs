@@ -227,7 +227,8 @@ fn database_publication_recovery_matrix() {
                 // Stale regular-file WAL/SHM sidecars left when a read-only handle outlives
                 // the writer must checkpoint and clean up cleanly during publication.
                 {
-                    let open_db = acdd_core::fs::confined_database_open_path(&db).unwrap();
+                    let open_db =
+                        acdd_core::fs::database_path::confined_database_open_path(&db).unwrap();
                     let rw = rusqlite::Connection::open_with_flags(
                         &open_db,
                         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -329,12 +330,14 @@ fn database_publication_recovery_matrix() {
                 reader.execute_batch("BEGIN; SELECT * FROM t;").unwrap();
                 writer.execute_batch("INSERT INTO t VALUES (2);").unwrap();
                 for truncate in [false, true] {
-                    let error = acdd_index::db::cache::checkpoint(&writer, truncate).unwrap_err();
+                    let error =
+                        acdd_index::db::writer::pipeline_session::checkpoint(&writer, truncate)
+                            .unwrap_err();
                     assert!(error.to_string().contains("incomplete"), "{error:#}");
                 }
                 reader.execute_batch("ROLLBACK").unwrap();
                 drop(reader);
-                acdd_index::db::cache::checkpoint(&writer, true).unwrap();
+                acdd_index::db::writer::pipeline_session::checkpoint(&writer, true).unwrap();
             }
             Input::InvalidCache => {
                 std::fs::remove_dir_all(ws.path("src")).unwrap();
@@ -416,23 +419,26 @@ fn database_target_guard_matrix() {
                     for (label, rejected) in [
                         (
                             "open_ancestor_link",
-                            acdd_core::fs::confined_database_open_path(
+                            acdd_core::fs::database_path::confined_database_open_path(
                                 &ancestor_link.join("foreign.sqlite"),
                             )
                             .is_err(),
                         ),
                         (
                             "open_leaf_link",
-                            acdd_core::fs::confined_database_open_path(&leaf_link).is_err(),
-                        ),
-                        (
-                            "create_missing_parent_traversal_symlink",
-                            acdd_core::fs::confined_database_create_path(&missing_traversal)
+                            acdd_core::fs::database_path::confined_database_open_path(&leaf_link)
                                 .is_err(),
                         ),
                         (
+                            "create_missing_parent_traversal_symlink",
+                            acdd_core::fs::database_path::confined_database_create_path(
+                                &missing_traversal,
+                            )
+                            .is_err(),
+                        ),
+                        (
                             "ensure_dir_missing_traversal",
-                            acdd_core::fs::ensure_confined_dir_all(
+                            acdd_core::fs::confined_dirs::ensure_confined_dir_all(
                                 directory,
                                 std::path::Path::new("nonexistent_probe/../escape/sub"),
                             )
@@ -440,11 +446,11 @@ fn database_target_guard_matrix() {
                         ),
                         (
                             "atomic_replace_leaf_symlink",
-                            acdd_core::fs::atomic_replace(&leaf_link, b"hijack").is_err(),
+                            acdd_core::fs::atomic::atomic_replace(&leaf_link, b"hijack").is_err(),
                         ),
                         (
                             "atomic_replace_ancestor_symlink",
-                            acdd_core::fs::atomic_replace(
+                            acdd_core::fs::atomic::atomic_replace(
                                 &ancestor_link.join("hijack.txt"),
                                 b"hijack",
                             )
@@ -452,7 +458,8 @@ fn database_target_guard_matrix() {
                         ),
                         (
                             "atomic_replace_parent_traversal",
-                            acdd_core::fs::atomic_replace(&missing_traversal, b"hijack").is_err(),
+                            acdd_core::fs::atomic::atomic_replace(&missing_traversal, b"hijack")
+                                .is_err(),
                         ),
                         (
                             "reader_ancestor_link",
@@ -491,7 +498,7 @@ fn database_target_guard_matrix() {
                     {
                         use std::os::unix::fs::PermissionsExt;
                         let fresh = directory.join("private-atomic-replace.txt");
-                        acdd_core::fs::atomic_replace(&fresh, b"secret").unwrap();
+                        acdd_core::fs::atomic::atomic_replace(&fresh, b"secret").unwrap();
                         assert_eq!(
                             std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
                             0o600

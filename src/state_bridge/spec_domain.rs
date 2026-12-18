@@ -1,9 +1,8 @@
 //! Host `SpecDomainProvider` (`domain_id = "spec"`) implementing `spec.deltas_applied`.
 
-use super::common::{
-    collect_spec_selectors, compute_specs_digest, resolve_worktree_config,
-    unsupported_domain_action,
-};
+use super::common::unsupported_domain_action;
+use super::specs_digest::{collect_spec_selectors, compute_specs_digest};
+use super::worktree_db::resolve_worktree_config;
 use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -14,7 +13,7 @@ use acdd_core::ports::{
 };
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::deltas::{DeltaSpecView, SpecDelta};
-use acdd_spec::discovery::{collect_workspace_specs, CollectedWorkspaceSpec};
+use acdd_spec::discovery::workspace::{collect_workspace_specs, CollectedWorkspaceSpec};
 use acdd_spec::schema::resolve_spec_schema;
 use acdd_spec::{
     effective_spec_collections, is_safe_path_segment_id, verify_spec_deltas, SpecDocument,
@@ -27,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// Host `spec` domain provider exposing `spec.deltas_applied` verification and freshness observation.
-pub struct SpecDomainProvider {
+pub(crate) struct SpecDomainProvider {
     root: PathBuf,
     config: Adapter,
 }

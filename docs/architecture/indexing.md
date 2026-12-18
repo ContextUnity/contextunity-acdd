@@ -259,7 +259,7 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
   from:
     paths: ["crates/acdd-index/src/db/writer/delta*.rs"]
   to:
-    external_symbols: ["std::fs", "acdd_core::fs::read_confined_utf8", "acdd_core::fs::open_confined", "VerifiedSourceCache"]
+    external_symbols: ["std::fs", "acdd_core::fs::confined_io::read_confined_utf8", "acdd_core::fs::confined_io::open_confined", "VerifiedSourceCache"]
   message: "Delta relinking and frontier logic consume stored facts and indexes and never open workspace source files"
   fix: "Extend the parser-owned fact producer in crates/acdd-index/src/languages/ and read the stored fact in delta instead of opening source."
   examples:

@@ -84,7 +84,7 @@ status: planned
         assert_eq!(doc.tasks[1].contract_revision, 2);
         assert_eq!(
             doc.digest,
-            acdd_core::format::sha256_hex(valid_spec.as_bytes())
+            acdd_core::format::hash::sha256_hex(valid_spec.as_bytes())
         );
 
         let bad_cases: &[(&str, &str)] = &[
@@ -262,7 +262,7 @@ status: planned
         assert_eq!(digest_1, digest_2);
         assert_eq!(
             digest_1,
-            acdd_core::format::sha256_hex(rendered_1.as_bytes())
+            acdd_core::format::hash::sha256_hex(rendered_1.as_bytes())
         );
 
         let archived = parse_spec(&rendered_1).unwrap();

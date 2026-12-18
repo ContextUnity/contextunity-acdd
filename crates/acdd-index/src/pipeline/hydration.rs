@@ -51,7 +51,7 @@ pub(super) fn extract_typed_with_cache(
     source: &mut String,
 ) -> Result<TypedFacts> {
     open_and_read_verified_source(root, adapter, &file.path, file.bytes, None, source)?;
-    let source_digest = acdd_core::format::sha256_hex(source.as_bytes());
+    let source_digest = acdd_core::format::hash::sha256_hex(source.as_bytes());
     if source_digest != file.digest {
         return Err(SourceSnapshotMismatch(format!(
             "source changed during extraction: {}",

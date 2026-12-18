@@ -1,7 +1,5 @@
-use super::core::{
-    append_fenced_block, code_span, compact_inline, escape_text, format_link, inline_code,
-    page_items, scalar_text, strings, text_field, u64_field,
-};
+use super::fields::{page_items, scalar_text, strings, text_field, u64_field};
+use super::text::{append_fenced_block, escape_text, inline_code};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
 
@@ -395,8 +393,7 @@ fn render_search(out: &mut String, value: &Value) {
         render_page_continuation(out, page, "search results", scope.as_deref().or(query));
         return;
     }
-    let active_page =
-        super::core::select_search_page(value, !items.is_empty() || grouped_count > 0);
+    let active_page = select_search_page(value, !items.is_empty() || grouped_count > 0);
     let total_label = match u64_field(active_page, "total") {
         Some(t) if t > 1000 => "1000+".to_owned(),
         Some(t) => t.to_string(),
@@ -418,9 +415,9 @@ fn render_search(out: &mut String, value: &Value) {
             index += 1;
         }
     }
-    super::core::render_federated_buckets(out, docs_items, rules_items, config_items);
+    render_federated_buckets(out, docs_items, rules_items, config_items);
     let mut rendered = false;
-    for (bucket, label) in super::core::search_continuation_buckets(value) {
+    for (bucket, label) in search_continuation_buckets(value) {
         render_page_continuation(out, bucket, label, scope.as_deref().or(query));
         rendered = true;
     }
@@ -683,4 +680,138 @@ fn render_evidence_row(out: &mut String, item: &Value, content: Option<&str>, in
         }
         out.push('\n');
     }
+}
+
+pub(super) fn code_span(value: &str) -> String {
+    value.replace('`', "\\`").replace('\n', " ")
+}
+
+pub(super) fn compact_inline(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() <= max_chars {
+        normalized
+    } else {
+        let mut s: String = normalized.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    }
+}
+
+pub(super) fn select_search_page(value: &Value, has_code: bool) -> &Value {
+    if has_code {
+        return &value["nodes"];
+    }
+    for key in ["docs", "rules", "config"] {
+        if page_items(&value[key]).is_some_and(|items| !items.is_empty()) {
+            return &value[key];
+        }
+    }
+    &value["nodes"]
+}
+
+pub(super) fn render_federated_buckets(
+    out: &mut String,
+    docs_items: &[Value],
+    rules_items: &[Value],
+    config_items: &[Value],
+) {
+    if !docs_items.is_empty() {
+        out.push_str("\n### Docs\n\n");
+        for (i, item) in docs_items.iter().enumerate() {
+            let title = text_field(item, "section_title")
+                .or_else(|| text_field(item, "title"))
+                .unwrap_or("section");
+            let path = text_field(item, "path").unwrap_or("");
+            let line = u64_field(item, "start_line")
+                .or_else(|| u64_field(item, "line"))
+                .map(|l| format!("#L{l}"))
+                .unwrap_or_default();
+            let loc = match text_field(item, "uri") {
+                Some(u) => format!("[{}{}]({u})", escape_text(path), line),
+                None => format!("`{}{}`", escape_text(path), line),
+            };
+            out.push_str(&format!("{}. **{}** — {loc}\n", i + 1, escape_text(title)));
+            if let Some(excerpt) = text_field(item, "excerpt").filter(|e| !e.is_empty()) {
+                out.push_str(&format!(
+                    "   > {}\n",
+                    escape_text(&compact_inline(excerpt, 200))
+                ));
+            }
+        }
+    }
+    for (heading, items, keys) in [
+        ("Rules", rules_items, ("id", "id", "rule", "message")),
+        ("Config", config_items, ("path", "key", "language", "value")),
+    ] {
+        render_federated_kv_bucket(out, heading, items, keys);
+    }
+}
+
+fn render_federated_kv_bucket(
+    out: &mut String,
+    heading: &str,
+    items: &[Value],
+    (id_key, alt_key, desc_key, alt_desc): (&str, &str, &str, &str),
+) {
+    if items.is_empty() {
+        return;
+    }
+    out.push_str(&format!("\n### {heading}\n\n"));
+    for (i, item) in items.iter().enumerate() {
+        let id = text_field(item, id_key)
+            .or_else(|| text_field(item, alt_key))
+            .or_else(|| text_field(item, "name"))
+            .unwrap_or(heading);
+        let path = text_field(item, "path");
+        let line = u64_field(item, "line")
+            .or_else(|| u64_field(item, "start_line"))
+            .map(|l| format!("#L{l}"))
+            .unwrap_or_default();
+        let uri = text_field(item, "uri");
+        let label = if heading == "Config" {
+            match uri {
+                Some(u) => format!("[{}{}]({u})", escape_text(id), line),
+                None => format!("**`{}`**", escape_text(id)),
+            }
+        } else {
+            let loc = match (path, uri) {
+                (Some(p), Some(u)) => format!(" ([{}{}]({u}))", escape_text(p), line),
+                (Some(p), None) => format!(" (`{}{}`)", escape_text(p), line),
+                _ => String::new(),
+            };
+            format!("**`{}`**{loc}", escape_text(id))
+        };
+        let desc = text_field(item, desc_key)
+            .or_else(|| text_field(item, alt_desc))
+            .or_else(|| text_field(item, "description"))
+            .unwrap_or("");
+        let suffix = if desc.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", escape_text(&compact_inline(desc, 120)))
+        };
+        out.push_str(&format!("{}. {label}{suffix}\n", i + 1));
+    }
+}
+
+pub(super) fn format_link(path: &str, line: Option<u64>, uri: Option<&str>) -> String {
+    let label = line
+        .map(|l| format!("{path}#L{l}"))
+        .unwrap_or_else(|| path.to_owned());
+    match uri {
+        Some(u) => format!("[{}]({u})", escape_text(&label)),
+        None => format!("`{}`", escape_text(&label)),
+    }
+}
+
+pub(crate) fn search_continuation_buckets(value: &Value) -> Vec<(&Value, &'static str)> {
+    [
+        (&value["nodes"], "search results"),
+        (&value["docs"], "doc results"),
+        (&value["rules"], "rule results"),
+        (&value["config"], "config results"),
+    ]
+    .into_iter()
+    .filter(|(b, _)| b.get("has_more") == Some(&Value::Bool(true)))
+    .collect()
 }

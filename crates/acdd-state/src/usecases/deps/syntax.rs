@@ -10,9 +10,9 @@ use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{resolve_effective_state_db_path, resolve_state_db_path, SpecConfig};
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
-use acdd_core::fs::canonical_root;
+use acdd_core::fs::workspace_paths::canonical_root;
 use acdd_spec::deps::{parse_dep_syntax, ParsedDepSyntax};
-use acdd_spec::discovery::resolve_linked_workspace_root;
+use acdd_spec::discovery::repos::resolve_linked_workspace_root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

@@ -389,7 +389,7 @@ impl<'a> FileAnalyzer<'a> {
             frame.bind(s.to_owned(), rules);
             return;
         }
-        crate::ast::syntax::rust_pattern_bindings(pat, |id| {
+        crate::ast::bindings::rust_pattern_bindings(pat, |id| {
             frame.bind(text(id, self.src).to_owned(), Vec::new());
         });
     }

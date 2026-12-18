@@ -18,17 +18,15 @@ use self::specs_check::{
     resolve_target_spec_collections,
 };
 use self::walk::{collect_scoped_agents_md, compute_docs_digest};
-use super::common::{
-    collect_profile_dir_files, combine_file_hashes, compute_specs_digest, open_code_db_readonly,
-    resolve_worktree_config, unsupported_domain_action, WorktreeConfig,
-    DOCS_INSTRUCTIONS_DIRECTIVE,
-};
+use super::common::{unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE};
 use super::spec_collection::{collect_spec_collection_entries, parse_frontmatter_metadata};
+use super::specs_digest::{collect_profile_dir_files, combine_file_hashes, compute_specs_digest};
+use super::worktree_db::{open_code_db_readonly, resolve_worktree_config, WorktreeConfig};
 use acdd_core::config::Adapter;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::estimate_json_bytes;
-use acdd_core::fs::is_doc_path;
+use acdd_core::format::json::estimate_json_bytes;
+use acdd_core::fs::workspace_paths::is_doc_path;
 use acdd_core::path_policy::expand_glob_braces;
 use acdd_core::ports::{
     CheckCapability, ContextCapability, ContextScopeMode, DomainActionReq, DomainActionResult,
@@ -51,7 +49,7 @@ enum LinksScope {
 }
 
 /// Host `docs` domain provider exposing `paths.<name>`, `specs.<name>`, `docs.links`, `docs.specs`, `docs.invariants`, and `docs.workspace_config`.
-pub struct DocsDomainProvider {
+pub(crate) struct DocsDomainProvider {
     root: PathBuf,
     config: Adapter,
     lint: LintConfig,
@@ -230,9 +228,10 @@ impl DocsDomainProvider {
         );
         let mut candidates = Vec::with_capacity(matched.len());
         for (_, rel) in matched {
-            let Ok(text) =
-                acdd_core::fs::read_confined_utf8(&req.worktree, std::path::Path::new(&rel))
-            else {
+            let Ok(text) = acdd_core::fs::confined_io::read_confined_utf8(
+                &req.worktree,
+                std::path::Path::new(&rel),
+            ) else {
                 continue;
             };
             let meta = parse_frontmatter_metadata(&text);

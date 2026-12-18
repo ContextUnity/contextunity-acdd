@@ -508,8 +508,11 @@ fn spec_collection_multi_paths_globs_and_confinement() {
         let wx_dir = root.join("wx-only");
         std::fs::create_dir_all(&wx_dir).unwrap();
         std::fs::set_permissions(&wx_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let res =
-            acdd_core::fs::write_new_confined(root, Path::new("wx-only/review-probe.md"), b"probe");
+        let res = acdd_core::fs::atomic::write_new_confined(
+            root,
+            Path::new("wx-only/review-probe.md"),
+            b"probe",
+        );
         std::fs::set_permissions(&wx_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(res.is_err(), "0o300 dir must fail before publishing target");
         assert!(

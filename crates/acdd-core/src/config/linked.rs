@@ -2,10 +2,18 @@
 
 use super::constants::DEFAULT_IGNORED_NAMES;
 use super::schema::{LinkedWorkspace, LinkedWorkspaceConfig};
-use crate::fs::safe_relative;
+use crate::fs::workspace_paths::safe_relative;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Separates a leading workspace bracket from a relative path, e.g. "[workspace]/foo/bar" -> ("[workspace]", "foo/bar").
+pub fn workspace_path(path: &str) -> (&str, &str) {
+    match path.split_once('/') {
+        Some((head, tail)) if head.starts_with('[') && head.ends_with(']') => (head, tail),
+        _ => ("", path),
+    }
+}
 
 pub(super) fn validate_linked_workspace_target(
     canonical_root: &Path,
@@ -93,7 +101,7 @@ fn resolve_external_target(
             abs_target = crate::fs::normalize_path(&cwd.join(abs_target));
         }
     }
-    crate::fs::check_ancestors_no_symlinks_abs(&abs_target).map_err(|err| {
+    crate::fs::confined_dirs::check_ancestors_no_symlinks_abs(&abs_target).map_err(|err| {
         format!("linked workspace '{lw_name}' path '{raw_path_str}' traverses a symlink: {err}")
     })?;
     Ok(abs_target)

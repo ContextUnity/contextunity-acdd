@@ -259,16 +259,10 @@ pub(super) fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         return;
     };
     if let Some(parent_node) = facts.nodes.iter_mut().find(|node| node.id == parent_id) {
-        if let Some(scope) = visibility::syntax_restricted_scope(
-            ctx.node,
-            ctx.source,
-            &parent_node.qualname,
-            &parent_node.path,
-        ) {
-            let mut exports: Vec<visibility::RestrictedExport> = parent_node
-                .detail_get(crate::models::details::NodeDetailKey::RUST_RESTRICTED_EXPORTS)
-                .and_then(|value| serde_json::from_value(value.clone()).ok())
-                .unwrap_or_default();
+        if let Some(scope) = visibility::DeclaredVisibility::of(ctx.node, ctx.source)
+            .restricted_scope(&parent_node.qualname, &parent_node.path)
+        {
+            let mut exports = visibility::RestrictedExport::of_module(parent_node);
             exports.push(visibility::RestrictedExport {
                 module: None,
                 name: declaration.name.clone(),

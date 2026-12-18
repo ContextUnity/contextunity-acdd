@@ -1,6 +1,7 @@
 use super::preview::{with_source, SourcePreviewMode};
 use super::types::{InspectOptions, SymbolExplainOptions};
 use crate::db::paging;
+use crate::db::reader::projection;
 use crate::db::reader::{
     docs::document_contents_by_ids,
     inspect as reader_inspect,
@@ -129,7 +130,7 @@ pub(crate) fn inspect_paged_response(
         &[&stable_hash64(&id)],
         options,
     )?;
-    result["governing_invariants"] = reader_inspect::governing_invariants(conn, &id)?;
+    result["governing_invariants"] = crate::db::reader::governing_invariants(conn, &id)?;
     let result = with_analysis_gaps(conn, result, options)?;
     summarize_symbol(conn, result, coverage.include_coverage, options.detail)
 }
@@ -293,7 +294,7 @@ fn inspect_without_coverage(
             conn,
             &format!(
                 "SELECT {} FROM doc_sections d JOIN nodes dn ON dn.id=d.doc_id JOIN edges e ON e.dst_hash=dn.node_hash WHERE e.src_hash=?1 AND e.kind='{}' ORDER BY d.is_invariant DESC,d.path,d.doc_id",
-                paging::docs("d", options.detail),
+                projection::docs("d", options.detail),
                 EdgeKind::ReferencesDoc.as_str(),
             ),
             &[&stable_hash64(id)],

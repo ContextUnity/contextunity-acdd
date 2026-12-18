@@ -1,11 +1,13 @@
 use super::coordination;
 use super::core::{
-    append_fenced_block, is_freshness_envelope, ordered_fields, render_field, render_markdown,
-    render_markdown_fields, shorten_hash, text_field, KNOWN_PAGE_FIELDS,
+    is_freshness_envelope, ordered_fields, render_field, render_markdown, render_markdown_fields,
+    shorten_hash,
 };
 use super::core::{OperationKind, OutputFormat};
 use super::discovery::{self, DiscoveryKind};
+use super::fields::text_field;
 use super::lint;
+use super::text::append_fenced_block;
 use super::traversal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -175,7 +177,7 @@ pub fn compact(value: &mut Value, operation: OperationKind, explain: Option<bool
     if operation != OperationKind::Navigation {
         return;
     }
-    super::core::shorten_metadata_hashes(value);
+    shorten_metadata_hashes(value);
     if !value.is_object() {
         return;
     }
@@ -256,7 +258,7 @@ fn render_acdd_read(value: &Value) -> String {
         return out;
     };
     let mut out = if let Some(header) = text_field(value, "header") {
-        format!("# acdd_read — {}\n", super::core::escape_text(header))
+        format!("# acdd_read — {}\n", super::text::escape_text(header))
     } else if let Some(path) =
         text_field(value, "path").or_else(|| obj.get("node").and_then(|n| text_field(n, "path")))
     {
@@ -570,4 +572,108 @@ fn compact_freshness(freshness: &mut Option<Value>) {
     if let Ok(encoded) = serde_json::to_value(dto) {
         *value = encoded;
     }
+}
+
+#[derive(Deserialize, Serialize)]
+struct HashEnvelopeDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    freshness: Option<Value>,
+    #[serde(flatten)]
+    rest: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct HashMetadataDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corpus_hash: Option<String>,
+    #[serde(flatten)]
+    rest: BTreeMap<String, Value>,
+}
+
+fn shorten_hash_dto(val: &mut Value) -> bool {
+    let Ok(mut dto) = serde_json::from_value::<HashMetadataDto>(val.clone()) else {
+        return false;
+    };
+    dto.output_root = dto.output_root.map(|h| shorten_hash(&h).to_owned());
+    dto.corpus_hash = dto.corpus_hash.map(|h| shorten_hash(&h).to_owned());
+    let Ok(encoded) = serde_json::to_value(dto) else {
+        return false;
+    };
+    *val = encoded;
+    true
+}
+
+/// Applies the legacy hash shortening helper only to explicit presentation metadata.
+pub(crate) fn shorten_metadata_hashes(value: &mut Value) {
+    let Ok(mut envelope) = serde_json::from_value::<HashEnvelopeDto>(value.clone()) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(meta_val) = &mut envelope.metadata {
+        if matches!(meta_val.as_object(), Some(m) if is_tool_metadata(m)) {
+            changed |= shorten_hash_dto(meta_val);
+        }
+    }
+    if let Some(fresh_val) = &mut envelope.freshness {
+        if matches!(fresh_val.as_object(), Some(f) if is_freshness_envelope(f, false)) {
+            changed |= shorten_hash_dto(fresh_val);
+        }
+    }
+    if changed {
+        if let Ok(encoded) = serde_json::to_value(envelope) {
+            *value = encoded;
+        }
+    }
+}
+
+pub(super) const KNOWN_PAGE_FIELDS: &[&str] = &[
+    "components",
+    "languages",
+    "coverage_by_workspace",
+    "nodes",
+    "items",
+    "matches",
+    "documented_in",
+    "governing_invariants",
+    "analysis_gaps",
+    "incoming",
+    "outgoing",
+    "calls",
+    "callers",
+    "implements",
+    "implementors",
+    "overrides",
+    "dependencies",
+    "unwired",
+    "untested_public_surface",
+    "doc_diagnostics",
+    "referenced_symbol_candidates",
+    "phantom_tested",
+    "dead_tails",
+    "dangling_calls",
+    "hotspots",
+    "inbound_callers",
+    "outbound_dependencies",
+    "internal_only_public",
+    "roots",
+    "changed_symbols",
+    "uncovered_symbols",
+    "affected_docs",
+    "unmapped_changes",
+    "tests",
+    "pairs",
+    "files",
+];
+
+pub(super) fn is_tool_metadata(object: &Map<String, Value>) -> bool {
+    object.get("generation").is_some_and(Value::is_string)
+        && object.iter().all(|(k, v)| match k.as_str() {
+            "generation" | "status" | "refresh" | "output_root" | "corpus_hash" => v.is_string(),
+            "files_checked" => v.as_u64().is_some(),
+            _ => false,
+        })
 }

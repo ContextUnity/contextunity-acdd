@@ -1,6 +1,6 @@
 //! Bounded shortest and top-K typed edge-chain path tracer over `code-map.sqlite`.
 
-use super::common::{fetch_frontier_edges, load_nodes_by_hashes, GraphEdge, NodeSummary};
+use super::common::{GraphEdge, NodeSummary};
 use crate::db::{
     paging::{self, QueryBudget},
     reader::selectors::select_detail_with_path,
@@ -67,7 +67,7 @@ fn expand_bfs_frontier(
     budget: &QueryBudget<'_>,
 ) -> Result<Option<Vec<i64>>> {
     let mut next_frontier = BTreeSet::new();
-    for edge in fetch_frontier_edges(conn, frontier, false, false, budget)? {
+    for edge in GraphEdge::fetch_frontier(conn, frontier, false, false, budget)? {
         if edge.src == edge.dst {
             continue;
         }
@@ -159,7 +159,7 @@ pub(super) fn analyze_path(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let node_map = load_nodes_by_hashes(conn, &unique, budget)?;
+    let node_map = NodeSummary::load_by_hashes(conn, &unique, budget)?;
     let paths_json: Vec<Value> = found
         .into_iter()
         .map(|(nodes, edges)| {

@@ -333,9 +333,13 @@ pub(super) fn validate_explicit_worktree_git_ancestors(
             server_root.join(p)
         };
         if candidate.is_dir() {
-            acdd_core::fs::check_ancestors_no_symlinks(&candidate, Path::new(".git")).map_err(
-                |e| anyhow::anyhow!(AcddError::new(ErrorCode::ExternalGitDrift, e.to_string())),
-            )?;
+            acdd_core::fs::confined_dirs::check_ancestors_no_symlinks(
+                &candidate,
+                Path::new(".git"),
+            )
+            .map_err(|e| {
+                anyhow::anyhow!(AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))
+            })?;
         }
     }
     Ok(())

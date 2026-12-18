@@ -20,7 +20,7 @@ use acdd_core::contracts::ids::{
 };
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::{SwarmDef, WithSource};
 use acdd_spec::{InvariantsState, SubtaskStatus};
 use std::collections::{BTreeMap, BTreeSet};

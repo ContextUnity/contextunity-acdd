@@ -1,18 +1,18 @@
 //! Pure claim admission, idempotent session re-claim, `--force` takeover rules,
 //! `in_place` single-active enforcement, and non-overlapping scope checks.
 
+use crate::machine::contention::{check_task_scope_overlap, ScopeContention};
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, find_node, is_post_task_root_node,
     is_pre_task_root_node,
 };
 use crate::machine::inputs::{ClaimDecision, ClaimInput, MachineGateDef, MachineProfileInput};
 use crate::machine::schedule::{
-    check_post_task_integration_barrier, check_task_scope_overlap, pre_task_barrier_satisfied,
-    task_dependencies_satisfied, ScopeContention,
+    check_post_task_integration_barrier, pre_task_barrier_satisfied, task_dependencies_satisfied,
 };
 use crate::types::{
-    ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
-    NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
+    ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, IsolationMode, NodeKind,
+    NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 
@@ -416,7 +416,7 @@ pub fn admit_claim(
     check_parallel_claim_constraints(snapshot, profile, input, node)?;
 
     if let Some(other) =
-        crate::machine::schedule::find_in_place_blocking_node(snapshot, Some(profile), node)
+        crate::machine::claim::find_in_place_blocking_node(snapshot, Some(profile), node)
     {
         return Err(AcddError::new(
             ErrorCode::TaskAlreadyClaimed,
@@ -465,5 +465,27 @@ pub fn admit_claim(
     Ok(ClaimDecision::Admit {
         claim: claim_insert,
         transition: Box::new(transition),
+    })
+}
+
+/// Return the first active non-container node blocking `node` under `in_place` single-active
+/// constraints (i.e. `InProgress` and not sharing a `mode: parallel` / `swarm` ancestor).
+pub(crate) fn find_in_place_blocking_node<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    node: &GateNodeRecord,
+) -> Option<&'a GateNodeRecord> {
+    if snapshot.run.isolation != IsolationMode::InPlace && node.isolation != IsolationMode::InPlace
+    {
+        return None;
+    }
+    snapshot.nodes.iter().find(|n| {
+        n.node_id != node.node_id
+            && Some(n.node_id.as_str()) != node.parent_id.as_deref()
+            && n.kind != NodeKind::Container
+            && n.status == NodeStatus::InProgress
+            && !profile.is_some_and(|p| {
+                crate::machine::submit::shares_parallel_ancestor(snapshot, p, node, n)
+            })
     })
 }

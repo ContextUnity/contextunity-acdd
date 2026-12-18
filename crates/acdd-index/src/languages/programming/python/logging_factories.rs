@@ -131,7 +131,7 @@ fn invalidate_unsafe_logging_imports(
                 }
             }
         }
-        if !crate::ast::syntax::advance_cursor(&mut cursor, true) {
+        if !crate::ast::walk::advance_cursor(&mut cursor, true) {
             break;
         }
     }

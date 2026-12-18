@@ -7,7 +7,8 @@ use crate::machine::graph::{
 };
 use crate::machine::inputs::ReopenInput;
 use crate::machine::submit::{resolve_parallel_parent, subtree_activation_limit};
-use crate::machine::tree::{collect_shard_root_ancestors, is_precompleted_skip};
+use crate::machine::tree::nav::ancestors;
+use crate::machine::tree::patch::is_precompleted_skip;
 use crate::types::{
     ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
     RunGraphSnapshot, TransitionPlan, ValidatedObservations,
@@ -447,4 +448,18 @@ fn collect_transitive_dependents(snapshot: &RunGraphSnapshot, root_task: &TaskRe
         }
     }
     order
+}
+
+/// Collect all shard-root containers (`kind == Container && task_ref.is_some() && gate_id == "__task__"`)
+/// along `node`'s `parent_id` ancestor chain (innermost first).
+pub(crate) fn collect_shard_root_ancestors<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    node: &'a GateNodeRecord,
+) -> Vec<&'a GateNodeRecord> {
+    if node.task_ref.is_none() {
+        return Vec::new();
+    }
+    ancestors(snapshot, node)
+        .filter(|n| n.is_shard_root())
+        .collect()
 }

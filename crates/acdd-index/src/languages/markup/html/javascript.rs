@@ -2,7 +2,9 @@ use super::common::{for_each_tag_attribute, is_html_entity, source_node, NodeFie
 use crate::ast::syntax::{parse_island, text, Syntax};
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
-use crate::languages::profile::language_profile::{LanguageProfile, TreeExtractArgs, TreeExtractor};
+use crate::languages::profile::language_profile::{
+    LanguageProfile, TreeExtractArgs, TreeExtractor,
+};
 use crate::languages::template::TemplateMasker;
 use crate::models::{json_usize, Diagnostic, Edge, Facts};
 use anyhow::{Context, Result};
@@ -402,7 +404,11 @@ fn classify_handler_attribute(
     attribute: Syntax<'_>,
     name: &str,
     named_rule_index: Option<usize>,
-) -> Option<(String, bool, Option<crate::semantic::types::framework_facts::ExtractionRuleOrigin>)> {
+) -> Option<(
+    String,
+    bool,
+    Option<crate::semantic::types::framework_facts::ExtractionRuleOrigin>,
+)> {
     if name.len() > 2 && name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("on")) {
         return Some(("handler".to_owned(), false, None));
     }
@@ -480,7 +486,13 @@ fn enrich_handler_named_bindings(
             flow.push(origin.clone());
         }
         for (_, rule, domain, _, key) in named_attribute_bindings(rules, name) {
-            use crate::semantic::types::{framework_facts::{ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedTargetKind, SymbolOperand}, primitives::{SourcePosition, StaticString}};
+            use crate::semantic::types::{
+                framework_facts::{
+                    ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedTargetKind,
+                    SymbolOperand,
+                },
+                primitives::{SourcePosition, StaticString},
+            };
             if !named_static
                 || key.is_empty()
                 || key.len() > 256
@@ -531,8 +543,10 @@ fn enrich_handler_named_bindings(
             .detail_get(crate::models::details::NodeDetailKey::VALUE_FLOW)
             .filter(|value| !value.is_null())
             .map(|value| {
-                serde_json::from_value::<crate::semantic::types::model::ValueFlowFacts>(value.clone())
-                    .expect("parser-owned script flow")
+                serde_json::from_value::<crate::semantic::types::model::ValueFlowFacts>(
+                    value.clone(),
+                )
+                .expect("parser-owned script flow")
             })
             .unwrap_or_default();
         enrich(&mut flow);

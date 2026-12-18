@@ -191,7 +191,7 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
 ];
 
 /// Iterate every built-in MCP tool name (core tools plus every subsystem-owned tool).
-pub fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
     CORE_TOOLS.into_iter().chain(
         SUBSYSTEMS
             .iter()

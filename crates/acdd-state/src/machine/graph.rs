@@ -8,7 +8,8 @@ use crate::machine::swarm::{
     append_gate_subtree, collect_known_gate_ids, materialize_swarm_container, EntryMode, SwarmEnv,
     SwarmEvalContext,
 };
-use crate::types::{NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus};
+use crate::machine::tree::nav::ancestors;
+use crate::types::{GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus};
 use crate::workflow::when::WhenExpr;
 use acdd_core::contracts::ids::{NodeCursor, TaskRef};
 use acdd_core::contracts::swarm::WithSource;
@@ -17,15 +18,17 @@ use acdd_spec::InvariantsState;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) use crate::machine::tree::{
-    active_claim_for_node, collect_descendant_nodes, is_swarm_container_node, make_node_record,
-    resolve_relative_gate_target, shares_parallel_ancestor, NodeSpec, SubtreeEmitState,
-    SubtreeOwner,
+pub(crate) use crate::machine::tree::gate_def::resolve_relative_gate_target;
+pub use crate::machine::tree::gate_def::{
+    build_preconditions, container_scope, resolve_gate_def_in_snapshot,
 };
-pub use crate::machine::tree::{
-    build_preconditions, container_scope, find_node, find_shard_root, is_post_task_root_node,
-    is_pre_task_root_node, resolve_gate_def_in_snapshot,
+pub(crate) use crate::machine::tree::nav::{active_claim_for_node, collect_descendant_nodes};
+pub use crate::machine::tree::nav::{find_node, find_shard_root};
+pub(crate) use crate::machine::tree::node_build::{
+    make_node_record, NodeSpec, SubtreeEmitState, SubtreeOwner,
 };
+pub use crate::machine::tree::region::{is_post_task_root_node, is_pre_task_root_node};
+pub(crate) use crate::machine::tree::region::{is_swarm_container_node, shares_parallel_ancestor};
 
 /// Build `spec.*` JSON projection from a [`MachineSpecInput`].
 pub(crate) fn build_machine_spec_json(spec: &MachineSpecInput) -> Value {
@@ -440,4 +443,13 @@ fn has_dep_cycle<'a>(
     }
     state.insert(node, 2);
     false
+}
+
+pub(crate) fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
+    ancestors(snapshot, node).skip(1).any(|parent| {
+        matches!(
+            parent.status,
+            NodeStatus::Cancelled | NodeStatus::Escalated | NodeStatus::Completed
+        )
+    })
 }

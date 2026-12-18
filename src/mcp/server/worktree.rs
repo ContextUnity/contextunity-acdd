@@ -1,7 +1,7 @@
 //! Explicit worktree and linked-workspace target root/database resolution.
 
 use super::types::{rebase_invocation_settings, Server};
-use acdd_core::fs::canonicalize_macos_var;
+use acdd_core::fs::path_identity::canonicalize_macos_var;
 use acdd_index::scanner;
 use anyhow::Result;
 use std::{

@@ -1,15 +1,17 @@
 //! Task branch integration (`rebase-ff` landing) and completeness checks.
 
-use super::commit::{current_branch_name, current_head_commit, is_protected_main_branch};
-use super::exec::{
-    create_scoped_temp_dir, ensure_non_empty_git_identity, format_message_with_trailer,
-    git_dir_path, run_git_checked, run_git_raw, run_git_stdout,
+use super::commit::{
+    current_branch_name, current_head_commit, ensure_non_empty_git_identity,
+    format_message_with_trailer, is_protected_main_branch,
 };
+use super::exec::{create_scoped_temp_dir, run_git_checked, run_git_raw, run_git_stdout};
 use super::snapshot::tree_entry_at;
+
 use crate::workflow::schema::HandoffScopeMode;
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::path_identity::canonicalize_macos_var;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::BTreeMap;
 use std::fs;
@@ -594,4 +596,14 @@ pub fn resolve_rebound_target_base(
         ));
     }
     Ok(commit)
+}
+
+pub(super) fn git_dir_path(worktree: &Path) -> Result<std::path::PathBuf, AcddError> {
+    let raw = run_git_stdout(
+        worktree,
+        &["rev-parse", "--path-format=absolute", "--git-dir"],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    Ok(canonicalize_macos_var(Path::new(&raw)))
 }

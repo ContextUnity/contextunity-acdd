@@ -1,180 +1,19 @@
-//! Workspace root resolution, repo locking, module gating, path policies, and checkout config.
+//! Workspace root resolution, path policies, checkout config, and node worktree resolution.
 
 use super::specs::compute_archive_relpath;
 use crate::git_ops::worktree::{canonicalize_macos_var, resolve_repo_layout, RepoWorktreeLayout};
-use crate::store::traits::{StateBackend, StateReader};
+use crate::store::traits::StateReader;
 use crate::types::{
     ClaimOutcome, GateNodeRecord, IsolationMode, ListRunsReq, RunGraphSnapshot, RunRecord,
-    RunStatus, WorktreeLifecycle,
+    RunStatus,
 };
 use crate::usecases::config::StateEngineConfig;
-use crate::workflow::{validate_workflow, ResolvedWorkflow, WorkflowValidationOptions};
 use acdd_core::config::{
     load_adapter, Adapter, ACDD_CONFIG_FILE, DEFAULT_CODE_DB, DEFAULT_STATE_DB,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::git::git_common_dir;
 use acdd_core::path_policy::WorkspacePathPolicy;
-use acdd_core::platform::lock::{acquire_exclusive, FileLockGuard};
-use acdd_core::ports::CompositeDomainProvider;
-use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
 use std::path::{Path, PathBuf};
-
-/// Execute `f` while holding `repo.lock` (if inside a Git repository) after verifying
-/// `modules.state` is enabled, then drop `repo.lock` BEFORE invoking
-/// `StateBackend::after_commit_maintenance()`.
-pub(crate) fn with_repo_lock_and_maintenance<T>(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    f: impl FnOnce(&Path, Option<&RepoWorktreeLayout>) -> Result<T, AcddError>,
-) -> Result<T, AcddError> {
-    ensure_state_enabled(config)?;
-    with_repo_lock_and_maintenance_unchecked(config, backend, f)
-}
-
-/// Variant of [`with_repo_lock_and_maintenance`] for callers that already ran feature/input checks.
-pub(crate) fn with_repo_lock_and_maintenance_unchecked<T>(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    f: impl FnOnce(&Path, Option<&RepoWorktreeLayout>) -> Result<T, AcddError>,
-) -> Result<T, AcddError> {
-    let primary = primary_workspace_root(config);
-    let layout = resolve_repo_layout_optional(&primary)?;
-    let lock_guard = acquire_repo_lock(layout.as_ref())?;
-
-    let result = f(&primary, layout.as_ref());
-    // Release repo.lock BEFORE after_commit_maintenance acquires backup.lock!
-    drop(lock_guard);
-
-    backend.after_commit_maintenance()?;
-    result
-}
-
-/// Fail closed with `FEATURE_DISABLED` when `modules.state` is disabled.
-pub fn ensure_state_enabled(config: &StateEngineConfig) -> Result<(), AcddError> {
-    if !config.modules.is_subsystem_enabled(SubsystemId::State) {
-        return Err(AcddError::new(
-            ErrorCode::FeatureDisabled,
-            "state subsystem is disabled in modules:",
-        ));
-    }
-    Ok(())
-}
-
-/// Fail closed with `FEATURE_DISABLED` when `modules.blackboard` (or `modules.state`) is disabled.
-pub fn ensure_blackboard_enabled(config: &StateEngineConfig) -> Result<(), AcddError> {
-    ensure_state_enabled(config)?;
-    if !config.modules.is_subsystem_enabled(SubsystemId::Blackboard) {
-        return Err(AcddError::new(
-            ErrorCode::FeatureDisabled,
-            "blackboard subsystem is disabled in modules:",
-        ));
-    }
-    Ok(())
-}
-
-/// Compute the effective intersection of workspace `modules:` and profile `modules:`.
-pub fn effective_modules_for_profile(
-    workspace_modules: &SubsystemRegistry,
-    profile_modules: &SubsystemRegistry,
-) -> SubsystemRegistry {
-    let mut merged = profile_modules.clone();
-    for item in &workspace_modules.disabled {
-        merged.disabled.insert(item.clone());
-    }
-    for sub in SubsystemId::ALL {
-        if !workspace_modules.is_subsystem_enabled(sub) {
-            merged.disabled.insert(sub.as_str().to_owned());
-        }
-    }
-    for (domain, &enabled) in &workspace_modules.domains {
-        merged
-            .domains
-            .entry(domain.clone())
-            .and_modify(|cur| *cur = *cur && enabled)
-            .or_insert(enabled);
-    }
-    for req in &workspace_modules.required {
-        merged.required.insert(req.clone());
-    }
-    merged
-}
-
-/// Validate a resolved workflow fail-closed against `providers`, `modules:`, and command bindings.
-pub fn validate_profile_fail_closed(
-    config: &StateEngineConfig,
-    workflow: &ResolvedWorkflow,
-    providers: &CompositeDomainProvider,
-    require_bound_commands: bool,
-) -> Result<(), AcddError> {
-    let spec_cols = acdd_spec::effective_spec_collections(&config.spec_collections);
-    let opts = WorkflowValidationOptions {
-        domain_providers: Some(providers),
-        acdd_modules: Some(&config.modules),
-        spec_collections: Some(&spec_cols),
-        require_bound_commands,
-    };
-    validate_workflow(workflow, &opts)
-}
-
-/// Resolve Git common-dir/worktree layout when `path` resides in a Git repository.
-pub fn resolve_repo_layout_optional(path: &Path) -> Result<Option<RepoWorktreeLayout>, AcddError> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    if path.join(".git").exists() || git_common_dir(path).is_ok() {
-        resolve_repo_layout(path).map(Some)
-    } else {
-        Ok(None)
-    }
-}
-
-/// Acquire `<git_common_dir>/acdd/repo.lock` before any mutating Git or SQLite operation.
-///
-/// Callers MUST drop the returned guard BEFORE invoking `StateBackend::after_commit_maintenance()`
-/// so `repo.lock` -> `backup.lock` lock nesting never occurs.
-pub fn acquire_repo_lock(
-    layout: Option<&RepoWorktreeLayout>,
-) -> Result<Option<FileLockGuard>, AcddError> {
-    let Some(l) = layout else {
-        return Ok(None);
-    };
-    acquire_exclusive(&l.repo_lock_path)
-        .map(Some)
-        .map_err(|err| {
-            AcddError::new(
-                ErrorCode::BackendConflict,
-                format!(
-                    "failed to acquire repo.lock '{}': {err}",
-                    l.repo_lock_path.display()
-                ),
-            )
-        })
-}
-
-pub(in crate::usecases) fn snapshot_worktree_layout(
-    config: &StateEngineConfig,
-    locked: Option<&RepoWorktreeLayout>,
-    worktree: &Path,
-) -> Result<RepoWorktreeLayout, AcddError> {
-    let layout = resolve_repo_layout(worktree)?;
-    if layout.target_worktree == worktree
-        && (locked.is_some_and(|primary| primary.git_common_dir == layout.git_common_dir)
-            || config
-                .linked_workspaces
-                .values()
-                .any(|root| git_common_dir(root).is_ok_and(|dir| dir == layout.git_common_dir)))
-    {
-        return Ok(layout);
-    }
-    Err(AcddError::new(
-        ErrorCode::ExternalGitDrift,
-        format!(
-            "snapshot worktree '{}' is outside the owning repositories",
-            worktree.display()
-        ),
-    ))
-}
 
 /// Determine the canonical primary workspace root for `config`.
 pub fn primary_workspace_root(config: &StateEngineConfig) -> PathBuf {
@@ -323,7 +162,8 @@ pub fn resolve_source_checkout(
         primary.join(candidate)
     };
     let drift = |msg: String| AcddError::new(ErrorCode::ExternalGitDrift, msg);
-    acdd_core::fs::check_git_entry_no_symlinks(&abs_raw).map_err(|err| drift(err.to_string()))?;
+    acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(&abs_raw)
+        .map_err(|err| drift(err.to_string()))?;
     let canon = canonicalize_macos_var(&abs_raw);
     if !canon.exists() && explicit && layout.is_some() {
         return Ok(canon);
@@ -443,7 +283,7 @@ pub fn resolve_bound_node_worktree(
         .map(|c| c.worktree.as_str())
         .or_else(|| {
             crate::machine::graph::find_shard_root(snapshot, node)
-                .and_then(|t| crate::machine::scope::task_bound_worktree(snapshot, t))
+                .and_then(|t| crate::machine::contention::task_bound_worktree(snapshot, t))
         })
         .or_else(|| {
             node.worktree
@@ -479,17 +319,4 @@ pub fn resolve_bound_node_worktree(
         return Ok(override_canon);
     }
     Ok(bound.unwrap_or_else(|| resolve_node_worktree(config, &snapshot.run, node, None)))
-}
-
-/// Canonical helper applying effective `IsolationMode` and `WorktreeLifecycle` to a resolved
-/// profile, neutralizing `save: commit` -> `none` whenever `isolation == IsolationMode::InPlace`.
-pub(crate) fn apply_effective_isolation(
-    profile: &mut ResolvedWorkflow,
-    isolation: IsolationMode,
-    worktrees: WorktreeLifecycle,
-) {
-    profile.git.apply_isolation(isolation, worktrees);
-    if isolation == IsolationMode::InPlace {
-        profile.neutralize_in_place_save();
-    }
 }

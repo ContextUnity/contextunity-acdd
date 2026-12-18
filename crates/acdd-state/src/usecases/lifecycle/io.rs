@@ -6,7 +6,7 @@ use crate::types::{ListRunsPage, ListRunsReq, RunRecord, RunStatus, RunTombstone
 use acdd_core::config::ACDD_DIR;
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::{checked_child, open_confined};
+use acdd_core::fs::confined_io::{checked_child, open_confined};
 use acdd_core::platform::lock::acquire_exclusive;
 use serde_json::Value;
 use std::collections::BTreeSet;

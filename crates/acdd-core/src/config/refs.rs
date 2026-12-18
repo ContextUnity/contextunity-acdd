@@ -2,8 +2,9 @@
 
 use crate::contracts::ids::is_valid_short_hex_prefix;
 use crate::errors::{AcddError, ErrorCode};
-use crate::format::sha256_hex;
-use crate::fs::{checked_child, is_normalized_relative, open_confined};
+use crate::format::hash::sha256_hex;
+use crate::fs::confined_io::{checked_child, open_confined};
+use crate::fs::workspace_paths::is_normalized_relative;
 use crate::path_policy::normalize_rel_path;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -190,7 +191,7 @@ pub fn verify_confined_sha256_prefix(
 }
 
 /// Parse, resolve, read, and verify optional SHA-256 pin for a confined `<name> | <path>[:<sha256_prefix>]` reference.
-pub fn resolve_and_read_confined_ref(
+pub(crate) fn resolve_and_read_confined_ref(
     root: &Path,
     raw_ref: &str,
     search_dirs: &[String],

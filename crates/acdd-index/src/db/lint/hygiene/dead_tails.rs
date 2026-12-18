@@ -1,3 +1,4 @@
+use super::unused_public_api::SurfaceRules;
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::db::traversal::dead_tails::collect_dead_tails_with_root;
 use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
@@ -8,7 +9,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
     conn: &Connection,
     scope: &LintScope,
     workspace_root: Option<&std::path::Path>,
-    include_unused_public_api: bool,
+    surface: Option<SurfaceRules>,
     deferred_public_seams: &[String],
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
@@ -67,13 +68,13 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
         });
     }
 
-    if include_unused_public_api {
-        super::unused_public_api::collect_unused_public_api_violations(
+    if let Some(rules) = surface {
+        super::unused_public_api::collect_public_surface_violations(
             conn,
             scope,
             workspace_root,
             &report.nodes,
-            deferred_public_seams,
+            (rules, deferred_public_seams),
             violations,
         )?;
     }

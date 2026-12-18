@@ -434,10 +434,11 @@ fn cli_exec_resolution_env_injection_exit_codes_and_fail_closed() {
     let ws = Workspace::new();
     let primary = seed_exec_repo(&ws);
     let (run_one, wt_one) = start_worktree_run(&primary, "exec-one");
-    let wt_one_canon = acdd_core::fs::canonicalize_macos_var(&wt_one);
+    let wt_one_canon = acdd_core::fs::path_identity::canonicalize_macos_var(&wt_one);
     let unbound_dir = ws.root().join("unbound-checkout");
     fs::create_dir_all(&unbound_dir).unwrap();
-    let unbound_canon = acdd_core::fs::canonicalize_macos_var(&unbound_dir.canonicalize().unwrap());
+    let unbound_canon =
+        acdd_core::fs::path_identity::canonicalize_macos_var(&unbound_dir.canonicalize().unwrap());
 
     let probe = probe_env_args();
     let run_probe = |cwd: &Path, envs: &[(&str, &str)], prefix: &[&str]| {
@@ -488,7 +489,7 @@ fn cli_exec_resolution_env_injection_exit_codes_and_fail_closed() {
 
     // 3. Multi-run disambiguation (`--run`, `ACDD_RUN`, `--worker`, explicit `-C`, and fail-closed errors).
     let (run_two, wt_two) = start_worktree_run(&primary, "exec-two");
-    let wt_two_canon = acdd_core::fs::canonicalize_macos_var(&wt_two);
+    let wt_two_canon = acdd_core::fs::path_identity::canonicalize_macos_var(&wt_two);
     let state_reader = SqliteStateReader::new(primary.join(".acdd/state.sqlite"));
     assert!(state_reader
         .active_worker_claims(&WorkerId::new("w-exec").unwrap())

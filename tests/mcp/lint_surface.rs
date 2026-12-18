@@ -106,7 +106,7 @@ message: "avoid direct connect calls"
             mcp_args: json!({}),
             expect_cli_ok: false,
             expected_errors: 1,
-            expected_warnings: 1,
+            expected_warnings: 2,
         },
         Case {
             label: "severity=error filters out warning",

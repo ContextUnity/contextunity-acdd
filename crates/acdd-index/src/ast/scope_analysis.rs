@@ -44,7 +44,7 @@ enum LanguageAnalysis<'source, 'tree> {
 }
 
 /// One shared-traversal event delivered to the language analysis.
-pub enum ScopeEvent<'tree, 'kind> {
+pub(crate) enum ScopeEvent<'tree, 'kind> {
     Enter(Syntax<'tree>, &'kind str),
     Exit(Syntax<'tree>),
     Module(Syntax<'tree>, bool),
@@ -130,7 +130,7 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
         }
     }
 
-    pub fn visit(&mut self, event: ScopeEvent<'tree, '_>) {
+    pub(crate) fn visit(&mut self, event: ScopeEvent<'tree, '_>) {
         let visitor: &mut dyn ScopeVisitor<'source, 'tree> = match self.state.as_mut() {
             #[cfg(feature = "lang-python")]
             Some(LanguageAnalysis::Python(visitor)) => &mut **visitor,

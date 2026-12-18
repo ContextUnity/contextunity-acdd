@@ -1,289 +1,20 @@
-//! Temporary `GIT_INDEX_FILE` scoped trees, candidate hashing, and diffing.
+//! Scoped candidate trees: path enumeration, admission guards, previews, and change diffs.
 
-use super::exec::{
-    collect_included_z_paths, create_scoped_temp_dir, git_z_path_list, run_git_checked,
-    run_git_checked_with_env, run_git_stdout,
+use super::candidates::{
+    candidate_drift, check_blob_size, collect_literal_scope_paths, guard_candidate_path,
+    list_stage_entries, list_untracked_entries, BINARY_SNIFF_BYTES,
 };
+use super::exec::{create_scoped_temp_dir, run_git_checked, run_git_stdout};
+use super::temp_index::{snapshot_path_error, TemporaryGitIndex};
 use crate::types::IsolationMode;
-use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid};
+use acdd_core::contracts::ids::{CommitOid, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::ScopedTempDir;
-use acdd_core::fs::{atomic_replace, checked_child, open_confined};
-use acdd_core::path_policy::{
-    is_under_dir_case_insensitive, normalize_rel_path, WorkspacePathPolicy,
-};
+use acdd_core::fs::temp::ScopedTempDir;
+use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Read;
-use std::path::{Path, PathBuf};
-
-const BINARY_SNIFF_BYTES: usize = 8192;
-
-/// Isolated temporary Git index file (`GIT_INDEX_FILE`) leaving `.git/index` untouched.
-#[derive(Debug)]
-pub struct TemporaryGitIndex {
-    /// Path to the temporary index file.
-    pub index_path: PathBuf,
-    /// Worktree root bound to this temporary index.
-    pub worktree: PathBuf,
-    object_dir: Option<(String, String)>,
-}
-
-impl Drop for TemporaryGitIndex {
-    fn drop(&mut self) {
-        #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
-        let _ = fs::remove_file(&self.index_path);
-    }
-}
-
-impl TemporaryGitIndex {
-    /// Allocate a new temporary index file path for `worktree`.
-    pub fn new(worktree: impl Into<PathBuf>, index_path: impl Into<PathBuf>) -> Self {
-        Self {
-            index_path: index_path.into(),
-            worktree: worktree.into(),
-            object_dir: None,
-        }
-    }
-
-    pub(super) fn create_temp(worktree: &Path) -> Result<(Self, ScopedTempDir), AcddError> {
-        let dir = create_scoped_temp_dir("acdd-idx")?;
-        let index_path = dir.path().join("index");
-        Ok((Self::new(worktree.to_path_buf(), index_path), dir))
-    }
-
-    fn with_object_dir(mut self, obj_dir: &Path, real_objects: &Path) -> Self {
-        self.object_dir = Some((
-            obj_dir.to_string_lossy().into_owned(),
-            format_git_alternate_object_dir(real_objects),
-        ));
-        self
-    }
-
-    fn git_checked(
-        &self,
-        args: &[&str],
-        stdin_bytes: Option<&[u8]>,
-    ) -> Result<std::process::Output, AcddError> {
-        let env = self.object_dir.as_ref().map(|(o, a)| {
-            [
-                ("GIT_OBJECT_DIRECTORY", o.as_str()),
-                ("GIT_ALTERNATE_OBJECT_DIRECTORIES", a.as_str()),
-            ]
-        });
-        run_git_checked_with_env(
-            &self.worktree,
-            args,
-            Some(&self.index_path),
-            env.as_ref().map_or(&[][..], |e| &e[..]),
-            stdin_bytes,
-            ErrorCode::ExternalGitDrift,
-        )
-    }
-
-    /// Populate this temporary index from `tree_or_head` (`git read-tree`).
-    pub fn read_tree(&self, tree_or_head: &str) -> Result<(), AcddError> {
-        if let Some(parent) = self.index_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| snapshot_path_error(parent.display(), e))?;
-        }
-        // Git rejects a 0-byte existing file in GIT_INDEX_FILE; ensure clean start.
-        if fs::symlink_metadata(&self.index_path).is_ok_and(|m| m.len() == 0) {
-            fs::remove_file(&self.index_path)
-                .map_err(|e| snapshot_path_error(self.index_path.display(), e))?;
-        }
-        let args = if tree_or_head == "--empty" {
-            ["read-tree", "--empty"]
-        } else {
-            ["read-tree", tree_or_head]
-        };
-        self.git_checked(&args, None).map(|_| ())
-    }
-
-    /// Write the current temporary index contents to a Git tree object (`git write-tree`).
-    pub fn write_tree(&self) -> Result<TreeOid, AcddError> {
-        let out = self.git_checked(&["write-tree"], None)?;
-        TreeOid::new(String::from_utf8_lossy(&out.stdout).trim()).map_err(AcddError::from)
-    }
-
-    pub(super) fn update_paths(
-        &self,
-        prefix_args: &[&str],
-        paths: &[String],
-    ) -> Result<(), AcddError> {
-        for chunk in paths.chunks(200) {
-            let mut args: Vec<String> = prefix_args.iter().map(|s| (*s).to_owned()).collect();
-            args.extend(chunk.iter().map(|p| format!(":(literal){p}")));
-            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            self.git_checked(&arg_refs, None)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn remove_paths(&self, paths: &[String]) -> Result<(), AcddError> {
-        self.update_paths(
-            &["rm", "--cached", "--quiet", "--ignore-unmatch", "--"],
-            paths,
-        )
-    }
-}
-
-pub(super) fn list_stage_entries(
-    worktree: &Path,
-    index_file: Option<&Path>,
-) -> Result<BTreeMap<String, (String, String)>, AcddError> {
-    let out = run_git_checked(
-        worktree,
-        &["ls-files", "--cached", "--stage", "-z"],
-        index_file,
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?;
-    let mut entries = BTreeMap::new();
-    for record in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let Some((mode, oid, _stage, raw_path)) = acdd_core::git::parse_ls_tree_z_record(record)
-        else {
-            continue;
-        };
-        let path_raw = String::from_utf8_lossy(raw_path);
-        if let Some(norm) = normalize_rel_path(&path_raw) {
-            entries.insert(norm, (mode, oid));
-        }
-    }
-    Ok(entries)
-}
-
-pub(super) fn list_untracked_entries(worktree: &Path) -> Result<Vec<String>, AcddError> {
-    git_z_path_list(
-        worktree,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )
-}
-
-fn candidate_drift(path: &str, reason: &str) -> AcddError {
-    AcddError::new(
-        ErrorCode::ExternalGitDrift,
-        format!("candidate '{path}': {reason}"),
-    )
-}
-
-fn check_blob_size(path: &str, size: u64, policy: &WorkspacePathPolicy) -> Result<(), AcddError> {
-    if let Some(limit) = policy.max_snapshot_file_bytes.filter(|&l| size > l) {
-        return Err(candidate_drift(
-            path,
-            &format!("file exceeds {limit} byte snapshot/commit limit"),
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn guard_candidate_path(
-    worktree: &Path,
-    rel_path: &str,
-    index_mode: Option<&str>,
-    path_policy: &WorkspacePathPolicy,
-) -> Result<(), AcddError> {
-    let relative = Path::new(rel_path);
-    let invalid = |msg| candidate_drift(rel_path, msg);
-    if index_mode == Some("160000") {
-        return Err(invalid("submodule gitlink is not permitted"));
-    }
-    let metadata = match worktree.join(relative).symlink_metadata() {
-        Ok(meta) => Some(meta),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(snapshot_path_error(rel_path, err)),
-    };
-    let skip_leaf = !metadata.as_ref().is_some_and(fs::Metadata::is_dir);
-    for prefix in relative
-        .ancestors()
-        .skip(usize::from(skip_leaf))
-        .take_while(|p| !p.as_os_str().is_empty())
-    {
-        match worktree.join(prefix).join(".git").symlink_metadata() {
-            Ok(_) => return Err(invalid("nested git repository/submodule is not permitted")),
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(err) => return Err(snapshot_path_error(rel_path, err)),
-        }
-    }
-    let Some(metadata) = metadata.filter(fs::Metadata::is_file) else {
-        return Ok(());
-    };
-    checked_child(worktree, relative).map_err(|err| snapshot_path_error(rel_path, err))?;
-    check_blob_size(rel_path, metadata.len(), path_policy)?;
-    if !path_policy.is_binary_extension_allowed(rel_path) {
-        let mut file = open_confined(worktree, relative, OpenOptions::new().read(true))
-            .map_err(|err| snapshot_path_error(rel_path, err))?;
-        let mut buf = [0; BINARY_SNIFF_BYTES];
-        let size = file
-            .read(&mut buf)
-            .map_err(|err| snapshot_path_error(rel_path, err))?;
-        if buf[..size].contains(&0) {
-            return Err(invalid("binary file contains NUL bytes"));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn collect_literal_scope_paths(
-    worktree: &Path,
-    scope: &[String],
-    candidates: &mut BTreeMap<String, Option<String>>,
-) {
-    for pattern in scope {
-        if pattern.contains('*') || pattern.contains('?') {
-            continue;
-        }
-        let Some(norm) = normalize_rel_path(pattern) else {
-            continue;
-        };
-        if !candidates.contains_key(&norm) && fs::symlink_metadata(worktree.join(&norm)).is_ok() {
-            candidates.entry(norm).or_insert(None);
-        }
-    }
-}
-
-/// Compute the deterministic `TreeOid` over `scope` (or full `is_candidate_included`) in `worktree`.
-pub fn current_scope_tree(
-    worktree: &Path,
-    scope: Option<&[String]>,
-    path_policy: &WorkspacePathPolicy,
-) -> Result<TreeOid, AcddError> {
-    current_scope_tree_in(worktree, scope, path_policy, None)
-}
-
-fn current_scope_tree_in(
-    worktree: &Path,
-    scope: Option<&[String]>,
-    path_policy: &WorkspacePathPolicy,
-    object_dir: Option<(&Path, &Path)>,
-) -> Result<TreeOid, AcddError> {
-    let candidates = collect_scope_candidates(worktree, scope, path_policy)?;
-    let mut existing_paths = Vec::new();
-    for (norm, index_mode) in candidates {
-        if !path_policy.is_candidate_included(&norm)
-            || scope.is_some_and(|s| !path_policy.is_scope_admitted(&norm, s))
-        {
-            continue;
-        }
-        guard_candidate_path(worktree, &norm, index_mode.as_deref(), path_policy)?;
-        if fs::symlink_metadata(worktree.join(&norm)).is_ok_and(|meta| !meta.is_dir()) {
-            existing_paths.push(norm);
-        }
-    }
-
-    let (mut temp_index, _dir) = TemporaryGitIndex::create_temp(worktree)?;
-    if let Some((o, a)) = object_dir {
-        temp_index = temp_index.with_object_dir(o, a);
-    }
-    temp_index.read_tree("--empty")?;
-    temp_index.update_paths(&["add", "-f", "--"], &existing_paths)?;
-    temp_index.write_tree()
-}
-
-fn collect_scope_candidates(
+use std::fs::{self};
+use std::path::Path;
+pub(super) fn collect_scope_candidates(
     worktree: &Path,
     scope: Option<&[String]>,
     path_policy: &WorkspacePathPolicy,
@@ -319,16 +50,6 @@ fn collect_scope_candidates(
         collect_literal_scope_paths(worktree, scope_patterns, &mut candidates);
     }
     Ok(candidates)
-}
-
-/// Format a single path for `GIT_ALTERNATE_OBJECT_DIRECTORIES` per `git(1)` quoting rules.
-pub(crate) fn format_git_alternate_object_dir(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if raw.contains([if cfg!(windows) { ';' } else { ':' }, '"']) {
-        format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        raw.into_owned()
-    }
 }
 
 fn sniff_pending_base_binaries(
@@ -371,7 +92,7 @@ fn sniff_pending_base_binaries(
 
 /// Compute a read-only candidate snapshot preview in `git_cwd` using an isolated temporary
 /// `GIT_OBJECT_DIRECTORY` (`temp_dir/objects`) without writing into `real_objects`.
-pub fn preview_scope_tree(
+pub(crate) fn preview_scope_tree(
     git_cwd: &Path,
     real_objects: &Path,
     copy_src: &Path,
@@ -507,348 +228,42 @@ fn preview_pending_base_tree(
     Ok((idx.write_tree()?, commit))
 }
 
-pub(crate) fn snapshot_prefix(run: &RunId, task: Option<&TaskRef>) -> String {
-    let mut prefix = format!("refs/acdd/snapshots/{run}/");
-    if let Some(task) = task {
-        prefix.push_str(&format!("{task}/"));
-    }
-    prefix
-}
-
-pub(crate) fn validate_snapshot_label(raw: &str) -> Result<(), AcddError> {
-    ((1..=64).contains(&raw.len())
-        && raw != "_adhoc"
-        && !raw.starts_with('.')
-        && !raw.ends_with('.')
-        && !raw.ends_with(".lock")
-        && !raw.contains("..")
-        && raw
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-')))
-    .then_some(())
-    .ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid snapshot name '{raw}'"),
-        )
-    })
-}
-
-pub(crate) fn parse_older_than(raw: &str) -> Result<u64, AcddError> {
-    let bad = || {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid duration '{raw}'"),
-        )
-    };
-    let (n, unit) = (!raw.is_empty() && raw.is_ascii())
-        .then(|| raw.split_at(raw.len() - 1))
-        .ok_or_else(bad)?;
-    let mult = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86400,
-        "w" => 604800,
-        _ => return Err(bad()),
-    };
-    n.parse::<u64>()
-        .ok()
-        .filter(|v| *v > 0)
-        .and_then(|v| v.checked_mul(mult))
-        .ok_or_else(bad)
-}
-
-pub(crate) fn list_snapshot_refs(
-    worktree: &Path,
-    prefix: &str,
-) -> Result<Vec<(String, i64)>, AcddError> {
-    Ok(run_git_stdout(
-        worktree,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%09%(committerdate:unix)",
-            prefix,
-        ],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?
-    .lines()
-    .filter(|line| !line.is_empty())
-    .map(|line| {
-        let (name, ts) = line.split_once('\t').unwrap_or((line, "0"));
-        (name.to_owned(), ts.parse().unwrap_or(0))
-    })
-    .collect())
-}
-
-pub(crate) fn parse_canonical_revision(name: &str, prefix: &str) -> Option<u32> {
-    let rest = name.strip_prefix(prefix)?;
-    let num = rest.strip_prefix('r')?;
-    num.parse::<u32>().ok().filter(|v| v.to_string() == num)
-}
-
-pub(crate) fn save_task_snapshot(
-    worktree: &Path,
-    reference: &str,
-    tree: &TreeOid,
-    create_only: bool,
-) -> Result<(), AcddError> {
-    let code = ErrorCode::ExternalGitDrift;
-    let commit = run_git_stdout(
-        worktree,
-        &[
-            "-c",
-            "user.name=acdd-agent",
-            "-c",
-            "user.email=acdd@contextunity.local",
-            "commit-tree",
-            tree.as_str(),
-            "--no-gpg-sign",
-            "-m",
-            reference,
-        ],
-        None,
-        code,
-    )?;
-    let zero = "0".repeat(commit.trim().len());
-    let args = if create_only {
-        vec!["update-ref", "--no-deref", reference, &commit, &zero]
-    } else {
-        vec!["update-ref", "--no-deref", reference, &commit]
-    };
-    run_git_checked(worktree, &args, None, None, code).map(|_| ())
-}
-
-pub(crate) fn restore_task_snapshot(
-    worktree: &Path,
-    prefix: &str,
-    revision: Option<u32>,
-    scope: Option<&[String]>,
-    policy: &WorkspacePathPolicy,
-) -> Result<String, AcddError> {
-    let code = ErrorCode::ExternalGitDrift;
-    let reference = if let Some(rev) = revision {
-        format!("{prefix}r{rev}")
-    } else {
-        list_snapshot_refs(worktree, prefix)?
-            .into_iter()
-            .filter_map(|(name, _)| parse_canonical_revision(&name, prefix).map(|r| (r, name)))
-            .max_by_key(|(rev, _)| *rev)
-            .map(|(_, name)| name)
-            .unwrap_or_default()
-    };
-    if reference.is_empty() {
-        return Err(AcddError::new(
-            code,
-            format!("no snapshot ref found under {prefix}"),
-        ));
-    }
-    let tree = run_git_stdout(
-        worktree,
-        &["rev-parse", "--verify", &format!("{reference}^{{tree}}")],
-        None,
-        code,
-    )?;
-    let current = current_scope_tree(worktree, scope, policy)?;
-    let args = [
-        "diff-tree",
-        "-r",
-        "--no-renames",
-        "--raw",
-        "-z",
-        current.as_str(),
-        &tree,
-    ];
-    let diff = run_git_checked(worktree, &args, None, None, code)?;
-    let (index, backup_dir) = TemporaryGitIndex::create_temp(worktree)?;
-    index.read_tree(&tree)?;
-    let mut plan = SnapshotRestorePlan::default();
-    let mut records = diff
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|record| !record.is_empty());
-    while let Some(header) = records.next() {
-        let raw = records
-            .next()
-            .and_then(|p| std::str::from_utf8(p).ok())
-            .ok_or_else(|| AcddError::new(code, "snapshot path must be UTF-8"))?;
-        stage_snapshot_restore_entry(
-            worktree,
-            scope,
-            policy,
-            backup_dir.path(),
-            header,
-            raw,
-            &mut plan,
-        )?;
-    }
-    let result = if plan.writes.is_empty() {
-        Ok(())
-    } else {
-        let args = ["checkout-index", "--force", "-z", "--stdin"];
-        run_git_checked(
-            worktree,
-            &args,
-            Some(&index.index_path),
-            Some(&plan.writes),
-            code,
-        )
-        .map(|_| ())
-    }
-    .and_then(|()| {
-        plan.removals
-            .iter()
-            .try_for_each(|rel| remove_confined_file(worktree, rel))
-    });
-    if let Err(error) = result {
-        let failures = rollback_snapshot_restore(worktree, plan.originals, &plan.absent_dirs);
-        return Err(AcddError {
-            message: format!("{}{failures}", error.message),
-            ..error
-        });
-    }
-    Ok(reference)
-}
-
-#[derive(Default)]
-struct SnapshotRestorePlan<'a> {
-    writes: Vec<u8>,
-    removals: Vec<String>,
-    originals: Vec<(&'a str, Option<PathBuf>)>,
-    absent_dirs: BTreeSet<PathBuf>,
-}
-
-fn stage_snapshot_restore_entry<'a>(
+/// Compute the deterministic `TreeOid` over `scope` (or full `is_candidate_included`) in `worktree`.
+pub fn current_scope_tree(
     worktree: &Path,
     scope: Option<&[String]>,
-    policy: &WorkspacePathPolicy,
-    backup_dir: &Path,
-    header: &[u8],
-    raw: &'a str,
-    plan: &mut SnapshotRestorePlan<'a>,
-) -> Result<(), AcddError> {
-    let code = ErrorCode::ExternalGitDrift;
-    if normalize_rel_path(raw).as_deref() != Some(raw) {
-        return Err(AcddError::new(
-            code,
-            format!("snapshot path '{raw}' is not normalized"),
-        ));
-    }
-    if !policy.is_candidate_included(raw)
-        || is_under_dir_case_insensitive(raw, ".acdd")
-        || scope.is_some_and(|scope| !policy.is_scope_admitted(raw, scope))
-    {
-        return Ok(());
-    }
-    let path =
-        checked_child(worktree, Path::new(raw)).map_err(|err| snapshot_path_error(raw, err))?;
-    guard_candidate_path(worktree, raw, None, policy)?;
-    let dest_meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => Some(meta),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(snapshot_path_error(raw, err)),
-    };
-    if dest_meta.as_ref().is_some_and(|m| !m.is_file()) {
-        return Err(AcddError::new(
-            code,
-            format!("snapshot destination '{raw}' is not a regular file"),
-        ));
-    }
-    match header.split(|b| *b == b' ').nth(1) {
-        Some(b"000000") if dest_meta.is_some() => plan.removals.push(raw.to_owned()),
-        Some(b"000000") => return Ok(()),
-        Some(b"100644" | b"100755") => {
-            plan.writes.extend_from_slice(raw.as_bytes());
-            plan.writes.push(0);
-        }
-        _ => {
-            return Err(AcddError::new(
-                code,
-                format!("snapshot entry '{raw}' is not a regular file"),
-            ))
-        }
-    }
-    let backup = if dest_meta.is_some() {
-        let backup = backup_dir.join(plan.originals.len().to_string());
-        fs::copy(&path, &backup).map_err(|err| snapshot_path_error(raw, err))?;
-        Some(backup)
-    } else {
-        plan.absent_dirs.extend(
-            path.ancestors()
-                .skip(1)
-                .take_while(|p| !p.exists())
-                .map(Path::to_path_buf),
-        );
-        None
-    };
-    plan.originals.push((raw, backup));
-    Ok(())
+    path_policy: &WorkspacePathPolicy,
+) -> Result<TreeOid, AcddError> {
+    current_scope_tree_in(worktree, scope, path_policy, None)
 }
 
-fn rollback_snapshot_restore(
+pub(super) fn current_scope_tree_in(
     worktree: &Path,
-    originals: Vec<(&str, Option<PathBuf>)>,
-    absent_dirs: &BTreeSet<PathBuf>,
-) -> String {
-    let mut failures = String::new();
-    for (raw, backup) in originals {
-        if let Err(err) = rollback_snapshot_path(worktree, raw, backup.as_deref()) {
-            failures.push_str(&format!(". Rollback of '{raw}' failed: {err}"));
+    scope: Option<&[String]>,
+    path_policy: &WorkspacePathPolicy,
+    object_dir: Option<(&Path, &Path)>,
+) -> Result<TreeOid, AcddError> {
+    let candidates = collect_scope_candidates(worktree, scope, path_policy)?;
+    let mut existing_paths = Vec::new();
+    for (norm, index_mode) in candidates {
+        if !path_policy.is_candidate_included(&norm)
+            || scope.is_some_and(|s| !path_policy.is_scope_admitted(&norm, s))
+        {
+            continue;
+        }
+        guard_candidate_path(worktree, &norm, index_mode.as_deref(), path_policy)?;
+        if fs::symlink_metadata(worktree.join(&norm)).is_ok_and(|meta| !meta.is_dir()) {
+            existing_paths.push(norm);
         }
     }
-    for dir in absent_dirs.iter().rev().filter(|dir| dir.exists()) {
-        if let Err(err) = fs::remove_dir(dir) {
-            failures.push_str(&format!(". Rollback of '{}' failed: {err}", dir.display()));
-        }
-    }
-    failures
-}
 
-fn rollback_snapshot_path(worktree: &Path, raw: &str, backup: Option<&Path>) -> anyhow::Result<()> {
-    let path = checked_child(worktree, Path::new(raw))?;
-    if let Some(backup) = backup {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let bytes = fs::read(backup)?;
-        let permissions = fs::metadata(backup)?.permissions();
-        if !fs::read(&path).is_ok_and(|actual| actual == bytes) {
-            atomic_replace(&path, &bytes)?;
-        }
-        if fs::metadata(&path)?.permissions() != permissions {
-            fs::set_permissions(&path, permissions)?;
-        }
-    } else if path.exists() {
-        fs::remove_file(path)?;
+    let (mut temp_index, _dir) = TemporaryGitIndex::create_temp(worktree)?;
+    if let Some((o, a)) = object_dir {
+        temp_index = temp_index.with_object_dir(o, a);
     }
-    Ok(())
-}
-
-fn snapshot_path_error(path: impl std::fmt::Display, err: std::io::Error) -> AcddError {
-    AcddError::new(
-        ErrorCode::ExternalGitDrift,
-        format!("cannot update '{path}': {err}"),
-    )
-}
-
-pub(crate) fn remove_confined_file(worktree: &Path, rel_path: &str) -> Result<(), AcddError> {
-    let target = checked_child(worktree, Path::new(rel_path))
-        .map_err(|err| snapshot_path_error(rel_path, err))?;
-    match fs::remove_file(&target) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        result => result.map_err(|err| snapshot_path_error(rel_path, err))?,
-    }
-    for dir in target
-        .ancestors()
-        .skip(1)
-        .take_while(|dir| *dir != worktree && dir.starts_with(worktree))
-    {
-        if fs::remove_dir(dir).is_err() {
-            break;
-        }
-    }
-    Ok(())
+    temp_index.read_tree("--empty")?;
+    temp_index.update_paths(&["add", "-f", "--"], &existing_paths)?;
+    temp_index.write_tree()
 }
 
 /// Compute candidate changed paths in `worktree` according to `isolation` (`baseline_commit` vs `claim_tree`).
@@ -916,8 +331,23 @@ pub fn diff_scope_changed_paths(
     Ok(changed.into_iter().collect())
 }
 
+fn collect_included_z_paths(
+    raw_z: &[u8],
+    path_policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    changed: &mut BTreeSet<String>,
+) {
+    for raw in raw_z.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let s = String::from_utf8_lossy(raw);
+        if let Some(norm) = normalize_rel_path(&s) {
+            if path_policy.is_candidate_included(&norm) {
+                changed.insert(norm);
+            }
+        }
+    }
+}
+
 /// Read `(mode, object_id)` of `rel_path` at `tree_or_commit` (or `None` if absent).
-pub fn tree_entry_at(
+pub(crate) fn tree_entry_at(
     worktree: &Path,
     tree_or_commit: &str,
     rel_path: &str,

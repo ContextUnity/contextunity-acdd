@@ -1,10 +1,11 @@
-use super::super::common::{combine_file_hashes, open_code_db_readonly, resolve_worktree_config};
+use super::super::specs_digest::combine_file_hashes;
+use super::super::worktree_db::{open_code_db_readonly, resolve_worktree_config};
 use super::super::worktree_scope::{collect_scoped_worktree_files, index_generation};
 use super::common::{
     collect_deleted_scoped_files, contains_identifier, effective_baseline_ref, CodeDomainProvider,
 };
 use acdd_core::config::Adapter;
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::{git_command, read_git_blob_utf8};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};

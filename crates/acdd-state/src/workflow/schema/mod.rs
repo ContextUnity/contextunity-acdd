@@ -15,7 +15,7 @@ pub use save::*;
 use super::limits::{ResourceLimits, ResourceLimitsPatch};
 use crate::types::SaveAction;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::canonical_json_string;
+use acdd_core::format::json::canonical_json_string;
 use acdd_core::subsystems::SubsystemRegistry;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

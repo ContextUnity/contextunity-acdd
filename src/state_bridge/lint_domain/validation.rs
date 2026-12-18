@@ -1,7 +1,7 @@
 //! `lint` provider ownership of lint-file validation and unmatched-selector workspace warnings.
 
 use super::common::LintDomainProvider;
-use crate::state_bridge::common::open_strict_readonly_code_snapshot;
+use crate::state_bridge::worktree_db::open_strict_readonly_code_snapshot;
 use acdd_core::ports::{is_rel_under_dirs, ConfigDiagnostic, ConfigScope, ConfigValidation};
 use acdd_index::db::lint::collect_unmatched_rule_selector_warnings;
 use acdd_lint::validate_lint_file_yaml;

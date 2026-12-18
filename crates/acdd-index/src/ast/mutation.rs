@@ -1,0 +1,269 @@
+use super::places::{FrameSites, Place, PlaceScopes, PlaceVocab};
+use super::relations::{reference, RelationSpan};
+use super::syntax::{text, Syntax};
+use crate::models::{Edge, Facts, Node};
+
+struct FieldOwner<'a> {
+    id: &'a str,
+    qualname: &'a str,
+    path: &'a str,
+    is_test: bool,
+    language: &'a str,
+}
+
+fn add_field(
+    facts: &mut Facts,
+    owner: &FieldOwner<'_>,
+    name: &str,
+    line: usize,
+    end_line: usize,
+) -> String {
+    let qualname = format!("{}.{name}", owner.qualname);
+    if let Some(n) = facts.nodes.iter().find(|n| {
+        (n.kind == crate::models::tags::NodeKind::Field
+            || matches!(n.kind.as_str(), "method" | "function"))
+            && n.qualname == qualname
+    }) {
+        return n.id.clone();
+    }
+    let id = crate::models::NodeId::new("field", owner.path, line, &qualname).to_string();
+    facts.push_node(Node {
+        native_semantic: None,
+        id: id.clone(),
+        kind: crate::models::tags::NodeKind::Field,
+        name: name.into(),
+        qualname,
+        path: owner.path.into(),
+        line,
+        end_line,
+        is_test: owner.is_test,
+        language: crate::models::tags::LanguageId::parse(owner.language)
+            .expect("recognized language profile"),
+        generated: false,
+        details: serde_json::Value::Null,
+    });
+    facts.push_edge(Edge {
+        src: owner.id.into(),
+        dst: id.clone(),
+        kind: "contains".into(),
+        path: owner.path.into(),
+        line,
+        evidence: "field declaration".into(),
+        confidence: "exact".into(),
+    });
+    id
+}
+
+/// Node-kind and method vocabulary a language contributes to mutation fact extraction.
+pub(crate) struct MutationShape {
+    pub fields: &'static [&'static str],
+    pub assignments: &'static [&'static str],
+    /// Receiver methods that mutate the place they are invoked on, including interior mutability.
+    pub mutating_methods: &'static [&'static str],
+    /// Unary operators that write their operand (`delete a.x`); other unary operators read.
+    pub unary_writes: &'static [&'static str],
+    pub places: PlaceVocab,
+}
+
+/// Whether an assignment-shaped node writes: unary operators other than `delete` read.
+fn writes_operand(node: Syntax<'_>, source: &str, shape: &MutationShape) -> bool {
+    node.kind() != "unary_expression"
+        || node
+            .child_by_field_name("operator")
+            .is_some_and(|op| shape.unary_writes.contains(&text(op, source)))
+}
+
+pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
+    span: RelationSpan<'_, '_>,
+    facts: &mut Facts,
+    shape: &MutationShape,
+    (mut places, ancestors): (PlaceScopes<'_, F>, &[Syntax<'_>]),
+) {
+    let node = span.node;
+    places.record(&shape.places, (node, ancestors), span.source);
+    let written = |place: Option<Place>| place.and_then(|place| places.path(place));
+    let is_field = shape.fields.contains(&node.kind());
+    let is_assign =
+        shape.assignments.contains(&node.kind()) && writes_operand(node, span.source, shape);
+    if !is_field && !is_assign {
+        if let Some(path) = written(
+            shape
+                .places
+                .mutated(node, span.source, shape.mutating_methods),
+        ) {
+            let line = node.start_position().row + span.offset + 1;
+            reference(facts, span.owner, &path, "mutates", line);
+        }
+        return;
+    }
+    let (source, owner, offset) = (span.source, span.owner, span.offset);
+    let line = node.start_position().row + offset + 1;
+    let Some(p_idx) = facts.nodes.iter().rposition(|n| n.id == owner) else {
+        return;
+    };
+
+    if is_field {
+        if let Some(name) = node.child_by_field_name("name") {
+            let field_text = text(name, source);
+            let owner_meta = {
+                let p = &facts.nodes[p_idx];
+                (
+                    p.id.clone(),
+                    p.qualname.clone(),
+                    p.path.clone(),
+                    p.is_test,
+                    p.language,
+                )
+            };
+            let meta = FieldOwner {
+                id: &owner_meta.0,
+                qualname: &owner_meta.1,
+                path: &owner_meta.2,
+                is_test: owner_meta.3,
+                language: owner_meta.4.as_str(),
+            };
+            add_field(
+                facts,
+                &meta,
+                field_text,
+                line,
+                node.end_position().row + offset + 1,
+            );
+        }
+    }
+    if !is_assign {
+        return;
+    }
+    let Some(left) = node
+        .child_by_field_name("left")
+        .or_else(|| node.child_by_field_name("argument"))
+    else {
+        return;
+    };
+    let stores =
+        node.child_by_field_name("type").is_none() || node.child_by_field_name("right").is_some();
+    let is_class_or_struct = matches!(facts.nodes[p_idx].kind.as_str(), "class" | "struct");
+    if is_class_or_struct && left.kind() == "identifier" {
+        let field_name = text(left, source);
+        let (owner_meta, p_path, p_id) = {
+            let p = &facts.nodes[p_idx];
+            (
+                (
+                    p.id.clone(),
+                    p.qualname.clone(),
+                    p.path.clone(),
+                    p.is_test,
+                    p.language,
+                ),
+                p.path.clone(),
+                p.id.clone(),
+            )
+        };
+        let meta = FieldOwner {
+            id: &owner_meta.0,
+            qualname: &owner_meta.1,
+            path: &owner_meta.2,
+            is_test: owner_meta.3,
+            language: owner_meta.4.as_str(),
+        };
+        let id = add_field(
+            facts,
+            &meta,
+            field_name,
+            line,
+            node.end_position().row + offset + 1,
+        );
+        // Annotation-only declarations (`balance: int`) declare the field but store nothing.
+        if stores {
+            facts.push_edge(Edge {
+                src: p_id,
+                dst: id,
+                kind: "mutates".into(),
+                path: p_path,
+                line,
+                evidence: field_name.into(),
+                confidence: "exact".into(),
+            });
+        }
+    } else if stores && !shape.places.roots.contains(&left.kind()) {
+        // Reassigning a bare root rebinds it and writes no place.
+        if let Some(path) = written(shape.places.place(left, source)) {
+            reference(facts, owner, &path, "mutates", line);
+        }
+    }
+}
+
+pub(crate) fn implicit_fields(facts: &mut Facts) {
+    let fields_to_add = {
+        let node_map: hashbrown::HashMap<&str, (&str, &str)> = facts
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), (n.qualname.as_str(), n.kind.as_str())))
+            .collect();
+        let class_map: hashbrown::HashMap<&str, usize> = facts
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| matches!(n.kind.as_str(), "class" | "interface" | "struct"))
+            .map(|(idx, n)| (n.qualname.as_str(), idx))
+            .collect();
+        let class_methods: hashbrown::HashSet<(&str, &str)> = facts
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind.as_str(), "method" | "function"))
+            .filter_map(|n| {
+                let (q, _) = n.qualname.rsplit_once('.')?;
+                Some((q, n.name.as_str()))
+            })
+            .collect();
+
+        let mut list = Vec::new();
+        for r in &facts.references {
+            if r.kind != "mutates" {
+                continue;
+            }
+            let Some(name) = r
+                .expression
+                .strip_prefix("self.")
+                .or_else(|| r.expression.strip_prefix("this."))
+            else {
+                continue;
+            };
+            if name.contains('.') {
+                continue;
+            }
+            if let Some(&(source_qualname, _)) = node_map.get(r.source.as_str()) {
+                if let Some((q, _)) = source_qualname.rsplit_once('.') {
+                    if class_methods.contains(&(q, name)) {
+                        continue;
+                    }
+                    if let Some(&class_idx) = class_map.get(q) {
+                        list.push((class_idx, name.to_string(), r.line));
+                    }
+                }
+            }
+        }
+        list
+    };
+
+    for (class_idx, name, line) in fields_to_add {
+        let (id, qualname, path, is_test, language) = {
+            let class = &facts.nodes[class_idx];
+            (
+                class.id.clone(),
+                class.qualname.clone(),
+                class.path.clone(),
+                class.is_test,
+                class.language,
+            )
+        };
+        let owner_meta = FieldOwner {
+            id: &id,
+            qualname: &qualname,
+            path: &path,
+            is_test,
+            language: language.as_str(),
+        };
+        add_field(facts, &owner_meta, &name, line, line);
+    }
+}

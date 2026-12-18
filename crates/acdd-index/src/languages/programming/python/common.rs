@@ -1,4 +1,5 @@
-use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, Syntax};
+use crate::ast::declarations::symbol_name as syntax_symbol_name;
+use crate::ast::syntax::{field, text, Syntax};
 
 pub(super) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     if node.kind() == "assignment" {

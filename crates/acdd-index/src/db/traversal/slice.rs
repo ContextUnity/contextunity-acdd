@@ -2,6 +2,7 @@ use super::{
     impact::traverse_with_path_options,
     types::{ImpactDirection, TraversalMode, TraversalOptions},
 };
+use crate::db::reader::projection;
 use crate::db::{paging, reader};
 use crate::models::{details::NodeDetailKey, tags::NodeKind};
 use acdd_core::response::{Detail, QueryOptions};
@@ -64,7 +65,7 @@ pub(super) fn slice_paged(
         &format!(
             "SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path>=?1 AND p.path<?2 \
              ORDER BY CASE WHEN n.kind IN ('{module}','file') THEN 0 ELSE 1 END,p.path,n.line,n.id",
-            paging::nodes_with_path("n", options.detail, "p.path"),
+            projection::nodes_with_path("n", options.detail, "p.path"),
             module = NodeKind::Module.as_str(),
         ),
         &[&lower, &upper],
@@ -213,7 +214,7 @@ fn directory_boundary(
              CROSS JOIN path_dictionary op ON op.path_id=outside.path_id
              WHERE p.path>=?1 AND p.path<?2 AND op.path>=?1 AND op.path<?2)
              ORDER BY src_public_id,dst_public_id,kind,line,occurrence_count,path,confidence{evidence_order}",
-            paging::edges("e", options.detail)
+            projection::edges("e", options.detail)
         ),
         &[&lower, &upper],
         options,

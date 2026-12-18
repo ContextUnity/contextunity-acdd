@@ -1,16 +1,17 @@
 use super::super::common::{
-    open_code_db_readonly, resolve_worktree_config, truncate_single_line,
-    CODE_EXTERNAL_CALLERS_MAX_ITEMS, CODE_SYMBOLS_MAX_ITEMS, CODE_SYMBOLS_MAX_SIG_CHARS,
-    CODE_SYMBOLS_SMALL_FILE_PRIVATE_THRESHOLD, CODE_TESTS_LENS_PAGE_SIZE,
-    CODE_TESTS_LENS_SCOPED_FILE_LIMIT, CODE_TESTS_MAX_ITEMS, CODE_TESTS_PER_FILE_GRAPH_LIMIT,
+    truncate_single_line, CODE_EXTERNAL_CALLERS_MAX_ITEMS, CODE_SYMBOLS_MAX_ITEMS,
+    CODE_SYMBOLS_MAX_SIG_CHARS, CODE_SYMBOLS_SMALL_FILE_PRIVATE_THRESHOLD,
+    CODE_TESTS_LENS_PAGE_SIZE, CODE_TESTS_LENS_SCOPED_FILE_LIMIT, CODE_TESTS_MAX_ITEMS,
+    CODE_TESTS_PER_FILE_GRAPH_LIMIT,
 };
+use super::super::worktree_db::{open_code_db_readonly, resolve_worktree_config};
 use super::super::worktree_scope::collect_scoped_worktree_files;
 use super::common::{
     collect_deleted_scoped_files, collect_git_diff_paths, effective_baseline_ref,
     is_interface_like_kind, is_non_symbol_container, CodeDomainProvider, ScopedCodeSnapshot,
 };
 use acdd_core::contracts::facts::TestRole;
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::read_git_blob_utf8;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;

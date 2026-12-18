@@ -6,7 +6,7 @@ use crate::machine::graph::{
 };
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
 use crate::machine::schedule::is_dep_satisfied_against_statuses;
-use crate::machine::tree::collect_descendant_nodes;
+use crate::machine::tree::nav::collect_descendant_nodes;
 use crate::types::{
     ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
     TaskDependencyRecord, ValidatedObservations,

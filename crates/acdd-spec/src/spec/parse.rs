@@ -253,7 +253,7 @@ fn parse_spec_inner(
     strict_dep_syntax: bool,
 ) -> Result<SpecDocument, AcddError> {
     // Step 1: Core parsing (frontmatter YAML, item blocks, item ref uniqueness).
-    let digest = acdd_core::format::sha256_hex(raw.as_bytes());
+    let digest = acdd_core::format::hash::sha256_hex(raw.as_bytes());
     let (frontmatter_str, body) = split_frontmatter_required(raw)?;
     let (core_map, extra) =
         split_yaml_mapping(frontmatter_str, CORE_SPEC_FIELDS, "spec frontmatter")?;

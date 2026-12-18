@@ -1,6 +1,6 @@
 use crate::Workspace;
 use acdd_core::{
-    format::stable_hash64,
+    format::hash::stable_hash64,
     response::{Detail, QueryOptions, ResponsePolicy},
 };
 use acdd_index::db::{schema::SCHEMA_DDL, traversal};

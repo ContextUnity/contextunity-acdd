@@ -74,6 +74,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::DesignDepthWideDirectory => E::WideDirectory,
         R::DesignDepthFieldLeak => E::FieldLeak,
         R::DesignDepthPassThrough => E::PassThrough,
+        R::DesignDepthOverWideVisibility => E::DeadTails,
         R::DesignDepthTestOnlyParam => E::TestOnlyParam,
         R::DuplicatesExact | R::DuplicatesBlock | R::DuplicatesSimilar | R::DuplicatesReuseHint => {
             E::Duplicates
@@ -167,7 +168,7 @@ impl Evaluator {
                 let current = |rel: &str| match sources {
                     ArchSourceProvider::InMemory(files) => files.get(rel).cloned(),
                     ArchSourceProvider::Disk(root) => {
-                        acdd_core::fs::read_confined_utf8(root?, Path::new(rel)).ok()
+                        acdd_core::fs::confined_io::read_confined_utf8(root?, Path::new(rel)).ok()
                     }
                 };
                 let weakened = hygiene::weakened_assertions::collect_weakened_assertion_violations;
@@ -189,9 +190,15 @@ impl Evaluator {
             Self::DeadTails => {
                 let deferred = cx.diff.map_or(&[][..], |d| d.deferred_public_seams);
                 let (root, scope) = (cx.sources.root(), &cx.index.scope);
-                let public_api = enabled.contains(&BuiltinRuleId::DeadTailsUnusedPublicApi);
+                let on = |id| enabled.contains(&id);
+                let rules = hygiene::unused_public_api::SurfaceRules {
+                    unused_public_api: on(BuiltinRuleId::DeadTailsUnusedPublicApi),
+                    over_wide_visibility: on(BuiltinRuleId::DesignDepthOverWideVisibility),
+                };
+                let surface =
+                    (rules.unused_public_api || rules.over_wide_visibility).then_some(rules);
                 hygiene::dead_tails::collect_dead_tails_violations(
-                    conn, scope, root, public_api, deferred, out,
+                    conn, scope, root, surface, deferred, out,
                 )
             }
             Self::Cycles => hygiene::cycles::collect_cycle_violations(conn, &cx.index.scope, out),

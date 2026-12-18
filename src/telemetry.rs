@@ -1,6 +1,7 @@
 //! W3C Trace Context span correlation (`SpanGuard`), `traces.jsonl` persistence, and debug logging.
 
-use acdd_core::fs::{ensure_confined_dir_all, open_confined};
+use acdd_core::fs::confined_dirs::ensure_confined_dir_all;
+use acdd_core::fs::confined_io::open_confined;
 use acdd_core::git::primary_worktree_root;
 use acdd_core::platform::lock::acquire_exclusive;
 use acdd_core::platform::telemetry::{

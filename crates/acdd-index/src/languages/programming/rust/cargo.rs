@@ -1,3 +1,5 @@
+use crate::languages::types::module_stem;
+
 #[derive(Default)]
 struct CargoManifestState {
     package_name: Option<String>,
@@ -15,7 +17,8 @@ impl CargoManifestState {
         self.explicit_library |= path.starts_with("lib.");
         match path {
             "lib.path" => {
-                let declared = crate::languages::manifests::toml_manifest::toml_string(value, content);
+                let declared =
+                    crate::languages::manifests::toml_manifest::toml_string(value, content);
                 self.invalid_layout |= self.library_path.is_some()
                     || !matches!(declared.as_deref(), Some("src/lib.rs" | "./src/lib.rs"));
                 self.library_path = declared;
@@ -248,7 +251,7 @@ pub(super) fn normalize_crate_relative_import(local: &str, module: &str) -> (Str
             .map_or("src", |(first, _)| first)
             .replace('/', ".")
     } else {
-        super::visibility::rust_module_name(local)
+        rust_module_name(local)
     };
     let ns = if tail.is_empty() || tail == "*" {
         crate_prefix
@@ -261,19 +264,15 @@ pub(super) fn normalize_crate_relative_import(local: &str, module: &str) -> (Str
 pub(super) fn normalize_self_relative_import(local: &str, module: &str) -> (String, bool) {
     let tail = module.strip_prefix("self::").unwrap_or("");
     let ns = if tail.is_empty() || tail == "*" {
-        super::visibility::rust_module_name(local)
+        rust_module_name(local)
     } else {
-        format!(
-            "{}.{}",
-            super::visibility::rust_module_name(local),
-            tail.replace("::", ".")
-        )
+        format!("{}.{}", rust_module_name(local), tail.replace("::", "."))
     };
     (ns, true)
 }
 
 pub(super) fn normalize_super_relative_import(local: &str, module: &str) -> Option<(String, bool)> {
-    let mut base = super::visibility::rust_module_name(local)
+    let mut base = rust_module_name(local)
         .split('.')
         .map(str::to_owned)
         .collect::<Vec<_>>();
@@ -351,7 +350,7 @@ pub(super) fn normalize_bare_or_crate_import(
         };
         (full, false)
     } else if is_local_child_module(root, local, first) {
-        let owner_module = super::visibility::rust_module_name(local);
+        let owner_module = rust_module_name(local);
         let owner_module = owner_module
             .strip_suffix(".lib")
             .or_else(|| owner_module.strip_suffix(".main"))
@@ -365,14 +364,18 @@ pub(super) fn normalize_bare_or_crate_import(
         (module.replace("::", "."), false)
     } else if root.is_none() && !local.contains('/') {
         (
-            format!(
-                "{}.{}",
-                super::visibility::rust_module_name(local),
-                module.replace("::", ".")
-            ),
+            format!("{}.{}", rust_module_name(local), module.replace("::", ".")),
             true,
         )
     } else {
         (module.replace("::", "."), false)
     }
+}
+
+pub(super) fn rust_module_name(path: &str) -> String {
+    let mut stem = module_stem(path);
+    while let Some(parent) = stem.strip_suffix("/mod") {
+        stem = parent;
+    }
+    stem.replace('/', ".")
 }

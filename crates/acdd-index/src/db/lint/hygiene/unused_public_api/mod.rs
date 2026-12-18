@@ -1,6 +1,8 @@
 mod emit;
 mod facts;
 mod naming;
+mod over_wide;
+mod signatures;
 
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{LintScope, LintViolation};
@@ -15,9 +17,10 @@ use facts::{
     EdgeEvidence, ExportMeta, ReexportEdge,
 };
 use naming::{evidence_tail, pkg_scope_for_path};
+use over_wide::{emit_over_wide_violations, OverWideInputs};
 use rusqlite::Connection;
-use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use signatures::{load_node_signatures, mark_signature_reachable_types};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 struct ExportResolutionCtx<'a> {
@@ -340,7 +343,7 @@ fn apply_unresolved_dependencies(
     mixed_prod_refs: &HashMap<String, HashSet<String>>,
     consumer_imported_names: &HashMap<(String, i64), HashSet<String>>,
     state: &mut LiveExportState,
-    live_nodes: &mut HashSet<i64>,
+    (live_nodes, consumers): (&mut HashSet<i64>, &mut HashMap<i64, HashSet<String>>),
 ) -> Result<()> {
     let mut stmt = conn.prepare(&format!(
         "SELECT p.path, d.target_hash, d.symbol
@@ -370,6 +373,7 @@ fn apply_unresolved_dependencies(
                 .is_some_and(|dst| dst.path != path && !dst.is_test_ctx)
             {
                 live_nodes.insert(th);
+                consumers.entry(th).or_default().insert(path);
             }
             continue;
         }
@@ -534,108 +538,6 @@ fn propagate_live_reexports(
     }
 }
 
-fn load_node_signatures(conn: &Connection) -> Result<HashMap<i64, String>> {
-    let mut sigs = HashMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT node_hash, details FROM nodes
-         WHERE language = 'rust' AND is_test = 0 AND details != '{}'",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let (hash, raw): (i64, String) = (row.get(0)?, row.get(1)?);
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let mut text = String::new();
-        for key in ["signature", "return_type", "alias_target", "receiver_type"] {
-            if let Some(s) = v.get(key).and_then(Value::as_str) {
-                text.push_str(s);
-                text.push(' ');
-            }
-        }
-        if let Some(params) = v.get("param_types").and_then(Value::as_object) {
-            for val in params.values().filter_map(Value::as_str) {
-                text.push_str(val);
-                text.push(' ');
-            }
-        }
-        if !text.is_empty() {
-            sigs.insert(hash, text);
-        }
-    }
-    Ok(sigs)
-}
-
-fn is_prod_type_decl(n: &DeadTailsNode) -> bool {
-    !n.is_test_ctx && matches!(n.kind.as_str(), "struct" | "enum" | "type" | "trait")
-}
-
-fn expand_same_file_type_refs(
-    nodes: &HashMap<i64, DeadTailsNode>,
-    same_file_refs: &HashMap<i64, Vec<i64>>,
-    live_nodes: &mut HashSet<i64>,
-) {
-    let mut queue: VecDeque<i64> = live_nodes.iter().copied().collect();
-    while let Some(src) = queue.pop_front() {
-        for &dst in same_file_refs.get(&src).into_iter().flatten() {
-            if nodes.get(&dst).is_some_and(is_prod_type_decl) && live_nodes.insert(dst) {
-                queue.push_back(dst);
-            }
-        }
-    }
-}
-
-fn expand_signature_type_refs_in_file(
-    sigs_by_hash: &HashMap<i64, String>,
-    type_nodes: &[&DeadTailsNode],
-    mut stack: Vec<i64>,
-    live_nodes: &mut HashSet<i64>,
-) {
-    while let Some(src) = stack.pop() {
-        let Some(sig) = sigs_by_hash.get(&src) else {
-            continue;
-        };
-        for candidate in type_nodes {
-            if !live_nodes.contains(&candidate.hash)
-                && sig
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .any(|tok| tok == candidate.name)
-                && live_nodes.insert(candidate.hash)
-            {
-                stack.push(candidate.hash);
-            }
-        }
-    }
-}
-
-fn mark_signature_reachable_types(
-    conn: &Connection,
-    nodes: &HashMap<i64, DeadTailsNode>,
-    same_file_refs: &HashMap<i64, Vec<i64>>,
-    live_nodes: &mut HashSet<i64>,
-) -> Result<()> {
-    expand_same_file_type_refs(nodes, same_file_refs, live_nodes);
-    let sigs_by_hash = load_node_signatures(conn)?;
-    let mut type_nodes_by_path: HashMap<&str, Vec<&DeadTailsNode>> = HashMap::new();
-    for node in nodes.values().filter(|n| is_prod_type_decl(n)) {
-        type_nodes_by_path
-            .entry(node.path.as_str())
-            .or_default()
-            .push(node);
-    }
-    let mut live_by_path: HashMap<&str, Vec<i64>> = HashMap::new();
-    for &h in live_nodes.iter() {
-        if let Some(n) = nodes.get(&h) {
-            live_by_path.entry(n.path.as_str()).or_default().push(h);
-        }
-    }
-    for (path, type_nodes) in type_nodes_by_path {
-        let stack = live_by_path.get(path).cloned().unwrap_or_default();
-        expand_signature_type_refs_in_file(&sigs_by_hash, &type_nodes, stack, live_nodes);
-    }
-    Ok(())
-}
-
 fn mark_deferred_public_seams(
     ctx: &ExportResolutionCtx<'_>,
     enum_qualnames: &HashSet<&str>,
@@ -672,7 +574,7 @@ fn mark_deferred_public_seams(
     }
     for node in ctx.nodes.values() {
         if !live_nodes.contains(&node.hash)
-            && should_track_public_item(node, enum_qualnames, build_script_files)
+            && should_track_public_item(node, enum_qualnames, build_script_files, false)
             && matches_any(&node.qualname, &node.path)
         {
             live_nodes.insert(node.hash);
@@ -680,12 +582,19 @@ fn mark_deferred_public_seams(
     }
 }
 
-pub(super) fn collect_unused_public_api_violations(
+/// Which rules consume the one public-surface fact load.
+#[derive(Clone, Copy)]
+pub(in crate::db::lint) struct SurfaceRules {
+    pub(in crate::db::lint) unused_public_api: bool,
+    pub(in crate::db::lint) over_wide_visibility: bool,
+}
+
+pub(super) fn collect_public_surface_violations(
     conn: &Connection,
     scope: &LintScope,
     workspace_root: Option<&Path>,
     nodes: &HashMap<i64, DeadTailsNode>,
-    deferred_public_seams: &[String],
+    (rules, deferred_public_seams): (SurfaceRules, &[String]),
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let mut enum_qualnames: HashSet<&str> = HashSet::new();
@@ -780,7 +689,7 @@ pub(super) fn collect_unused_public_api_violations(
         &local_facts_data.mixed_prod_refs,
         &ev.consumer_imported_names,
         &mut state,
-        &mut ev.live_nodes,
+        (&mut ev.live_nodes, &mut ev.consumers),
     )?;
     mark_deferred_public_seams(
         &ctx,
@@ -791,15 +700,33 @@ pub(super) fn collect_unused_public_api_violations(
         &mut ev.live_nodes,
     );
     propagate_live_reexports(&ctx, &ev.reexport_edges, &mut state, &mut ev.live_nodes);
-    mark_signature_reachable_types(conn, nodes, &ev.same_file_refs, &mut ev.live_nodes)?;
-    emit_export_violations(scope, &exports, &state.live_exports, violations);
-    emit_item_violations(
-        scope,
-        nodes,
-        &enum_qualnames,
-        &ev.live_nodes,
-        |node| should_track_public_item(node, &enum_qualnames, &build_script_files),
-        violations,
-    );
+    let sigs = load_node_signatures(conn)?;
+    if rules.over_wide_visibility {
+        let inputs = OverWideInputs {
+            scope,
+            nodes,
+            exported: exports
+                .iter()
+                .flat_map(|e| e.target_hashes.iter().copied())
+                .collect(),
+            name_refs: &local_facts_data.name_refs,
+            enum_qualnames: &enum_qualnames,
+            build_script_files: &build_script_files,
+            dep_registry: dep_registry.as_ref(),
+        };
+        emit_over_wide_violations(&sigs, &inputs, &ev, violations);
+    }
+    if rules.unused_public_api {
+        mark_signature_reachable_types(&sigs, nodes, &ev.same_file_refs, &mut ev.live_nodes);
+        emit_export_violations(scope, &exports, &state.live_exports, violations);
+        emit_item_violations(
+            scope,
+            nodes,
+            &enum_qualnames,
+            &ev.live_nodes,
+            |node| should_track_public_item(node, &enum_qualnames, &build_script_files, false),
+            violations,
+        );
+    }
     Ok(())
 }

@@ -1,8 +1,9 @@
 //! Worktree directory walking and digest helpers for `DocsDomainProvider`.
 
-use super::super::common::combine_file_hashes;
-use acdd_core::format::sha256_hex;
-use acdd_core::fs::{checked_child, is_doc_path};
+use super::super::specs_digest::combine_file_hashes;
+use acdd_core::format::hash::sha256_hex;
+use acdd_core::fs::confined_io::checked_child;
+use acdd_core::fs::workspace_paths::is_doc_path;
 use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
 };

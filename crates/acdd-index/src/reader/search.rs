@@ -31,7 +31,7 @@ pub fn strip_root_path(path: &str, root: &Path) -> Option<String> {
         return None;
     }
     if p.ancestors().any(|component| {
-        !acdd_core::fs::is_system_root_symlink(component)
+        !acdd_core::fs::path_identity::is_system_root_symlink(component)
             && std::fs::symlink_metadata(component)
                 .is_ok_and(|metadata| metadata.file_type().is_symlink())
     }) {
@@ -41,7 +41,7 @@ pub fn strip_root_path(path: &str, root: &Path) -> Option<String> {
         return Some(rel.to_string_lossy().into_owned());
     }
     if let (Some(can_p), Ok(can_root)) = (
-        acdd_core::fs::canonicalize_with_missing_tail(p),
+        acdd_core::fs::path_identity::canonicalize_with_missing_tail(p),
         root.canonicalize(),
     ) {
         if let Ok(rel) = can_p.strip_prefix(&can_root) {
@@ -211,7 +211,7 @@ fn resolve_glob_walk_dir(
     } else {
         let prefix_rel = prefix_parts.join("/");
         check_scope_sensitive(adapter, &prefix_rel, linked_prefix, base_ci)?;
-        let dir = acdd_core::fs::checked_child(base_root, Path::new(&prefix_rel))?;
+        let dir = acdd_core::fs::confined_io::checked_child(base_root, Path::new(&prefix_rel))?;
         if !dir.is_dir() {
             return Ok(None);
         }
@@ -231,7 +231,7 @@ fn resolve_search_scope<'a>(
 ) -> Result<Option<WalkScope<'a>>> {
     let (base_root, rel_spec, linked_prefix) = split_linked_workspace(root, adapter, raw_path);
     let rel_spec = rel_spec.as_ref();
-    let base_ci = acdd_core::fs::is_case_insensitive_volume(base_root);
+    let base_ci = acdd_core::fs::path_identity::is_case_insensitive_volume(base_root);
     ensure!(
         !rel_spec.starts_with('/')
             && !rel_spec.contains('\\')
@@ -261,7 +261,7 @@ fn resolve_search_scope<'a>(
         let walk_dir = if rel_spec.is_empty() || rel_spec == "." {
             base_root.to_path_buf()
         } else {
-            acdd_core::fs::checked_child(base_root, Path::new(rel_spec))?
+            acdd_core::fs::confined_io::checked_child(base_root, Path::new(rel_spec))?
         };
         ensure!(
             walk_dir.exists(),
@@ -279,7 +279,7 @@ fn resolve_search_scope<'a>(
                 && (lw.path.starts_with(&canonical_walk) || canonical_walk.starts_with(&lw.path))
         })
         .map(|lw| {
-            let owner_ci = acdd_core::fs::is_case_insensitive_volume(&lw.path);
+            let owner_ci = acdd_core::fs::path_identity::is_case_insensitive_volume(&lw.path);
             (lw.path.as_path(), format!("[{}]/", lw.name), owner_ci)
         })
         .collect();

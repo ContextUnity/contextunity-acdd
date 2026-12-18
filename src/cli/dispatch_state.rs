@@ -275,7 +275,7 @@ pub(super) fn dispatch(
                 .transpose()
                 .map_err(anyhow::Error::from)?;
             let worktree_path = match worktree_path {
-                Some(path) if path.is_relative() => Some(acdd_core::fs::checked_child(
+                Some(path) if path.is_relative() => Some(acdd_core::fs::confined_io::checked_child(
                     &std::env::current_dir()?,
                     &path,
                 )?),
@@ -799,7 +799,7 @@ pub(super) fn dispatch(
             if run.is_none() && node.is_none() {
                 let primary = acdd_core::git::primary_worktree_root(root)
                     .unwrap_or_else(|| root.to_path_buf());
-                let wt = worktree.map(|p| acdd_core::fs::canonicalize_macos_var(&p));
+                let wt = worktree.map(|p| acdd_core::fs::path_identity::canonicalize_macos_var(&p));
                 let tool_req = acdd_core::ports::DomainToolReq {
                     workspace_root: primary,
                     worktree: wt,

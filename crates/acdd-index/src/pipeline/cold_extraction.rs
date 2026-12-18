@@ -58,7 +58,7 @@ fn extract_candidate(
         ))
         .into());
     }
-    let source_digest = acdd_core::format::sha256_hex(source.as_bytes());
+    let source_digest = acdd_core::format::hash::sha256_hex(source.as_bytes());
     let role = classifier.classify(&candidate.path);
     let file = candidate.into_entry(source_digest, role);
     let (key, cache_limit) = extraction_cache_key_and_limit(

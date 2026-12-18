@@ -15,7 +15,7 @@ use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{self, checked_child, ENGINE_SCHEMA_VERSION},
     errors::{AcddError, ErrorCode},
-    fs::canonical_root,
+    fs::workspace_paths::canonical_root,
 };
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -147,7 +147,7 @@ fn admit_delta_generation(
         ensure_any_module_enabled(adapter)?;
     }
     let generation_lock = cache::exclusive_lock(db)?;
-    let _idle_readers_guard = cache::release_idle_readers(db)?;
+    let _idle_readers_guard = crate::db::reader::idle::release_idle_readers(db)?;
     let (schema_compatible, previous_adapter_path) =
         pipeline_session::probe_schema_and_adapter(db, &root, ENGINE_SCHEMA_VERSION)?;
     if !schema_compatible {

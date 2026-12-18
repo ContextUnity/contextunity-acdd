@@ -649,8 +649,10 @@ fn seam_wave1_managed_claim_rollback_plugin_worktree_clear_and_force_reclaim() {
         parent_t1
             .worktree
             .as_deref()
-            .map(|p| acdd_core::fs::canonicalize_macos_var(std::path::Path::new(p))),
-        Some(acdd_core::fs::canonicalize_macos_var(&alt_wt))
+            .map(|p| acdd_core::fs::path_identity::canonicalize_macos_var(std::path::Path::new(p))),
+        Some(acdd_core::fs::path_identity::canonicalize_macos_var(
+            &alt_wt
+        ))
     );
 
     // Explicit `--force` clear cleans managed worktrees and prunes cleanly.

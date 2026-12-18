@@ -7,7 +7,7 @@ use crate::types::ClaimOutcome;
 use crate::workflow::AgentDef;
 use acdd_core::contracts::ids::{NodeCursor, RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::sha256_hex;
+use acdd_core::format::hash::sha256_hex;
 use acdd_core::git::scrub_git_env;
 use acdd_core::platform::telemetry::unix_epoch_ms;
 use acdd_core::AgentReuseMode;

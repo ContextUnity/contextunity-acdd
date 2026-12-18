@@ -16,10 +16,11 @@ pub mod validate;
 
 pub use deltas::verify_spec_deltas;
 
-pub use discovery::{
+pub use discovery::collections::{
     effective_spec_collections, match_spec_collection, matching_spec_collections,
-    next_spec_id_for_prefix, read_confined_utf8,
 };
+pub use discovery::confined::read_confined_utf8;
+pub use discovery::spec_id::next_spec_id_for_prefix;
 pub use draft::draft_spec;
 pub use spec::{
     is_safe_path_segment_id, materialize_ephemeral_goal_spec_with_options, parse_spec,

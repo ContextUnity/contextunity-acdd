@@ -2,6 +2,7 @@
 
 pub(crate) mod code_domain;
 mod common;
+mod diff_paths;
 pub(crate) mod docs_domain;
 #[cfg(feature = "lint")]
 pub(crate) mod lint_domain;
@@ -9,9 +10,10 @@ mod overview;
 pub mod services;
 pub(crate) mod spec_collection;
 pub(crate) mod spec_domain;
+mod specs_digest;
+mod worktree_db;
 mod worktree_scope;
 
-pub(crate) use common::open_strict_readonly_code_snapshot;
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
 pub use common::InvocationSettings;
@@ -22,6 +24,7 @@ pub use services::{
     active_node_context, build_domain_providers, compiled_subsystems, lint_if_enabled,
     WorkspaceServices,
 };
+pub(crate) use worktree_db::open_strict_readonly_code_snapshot;
 
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -71,7 +74,7 @@ fn canonical_existing_dir(path: &Path) -> Result<std::path::PathBuf, AcddError> 
             format!("checkout path '{}' is unavailable: {err}", path.display()),
         )
     })?;
-    let canon = acdd_core::fs::canonicalize_macos_var(&canon);
+    let canon = acdd_core::fs::path_identity::canonicalize_macos_var(&canon);
     if !canon.is_dir() {
         return Err(AcddError::new(
             ErrorCode::ExternalGitDrift,
@@ -188,7 +191,7 @@ fn resolve_exec_worker_target(
                     let wt = c
                         .worktree
                         .as_deref()
-                        .map(|w| acdd_core::fs::canonicalize_macos_var(Path::new(w)))
+                        .map(|w| acdd_core::fs::path_identity::canonicalize_macos_var(Path::new(w)))
                         .unwrap_or_else(|| primary.to_path_buf());
                     format!("{}:{} -> {}", c.run_id, c.node_id, wt.display())
                 })

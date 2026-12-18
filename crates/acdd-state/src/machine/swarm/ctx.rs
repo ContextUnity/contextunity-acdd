@@ -1,7 +1,8 @@
 //! Shared context, `when:` evaluation, and proof-output helpers for `machine::swarm`.
 
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
-use crate::machine::tree::{find_shard_root, resolve_gate_def_in_snapshot};
+use crate::machine::tree::gate_def::resolve_gate_def_in_snapshot;
+use crate::machine::tree::nav::find_shard_root;
 use crate::types::{GateNodeRecord, NodeKind, RunGraphSnapshot};
 use crate::workflow::when::{WhenEvalContext, WhenExpr};
 use acdd_core::errors::AcddError;

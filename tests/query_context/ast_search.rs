@@ -36,7 +36,7 @@ fn search_paged(
 #[cfg(feature = "lang-python")]
 #[test]
 fn test_prefilter_empty_candidate_fallback() {
-    let root = acdd_core::fs::ScopedTempDir::create("acdd-ast-prefilter").unwrap();
+    let root = acdd_core::fs::temp::ScopedTempDir::create("acdd-ast-prefilter").unwrap();
     // File A defines top-level `def x()`, while File B assigns local `x = ...`.
     // `x = $EXPR` must NOT SQL-prefilter via `nodes.name = 'x'` (which would skip File B).
     std::fs::write(root.path().join("a_decl.py"), "def x():\n    return 0\n").unwrap();
@@ -75,7 +75,7 @@ fn test_prefilter_empty_candidate_fallback() {
 #[cfg(feature = "lang-rust")]
 #[test]
 fn public_rust_candidate_selection() {
-    let root = acdd_core::fs::ScopedTempDir::create("acdd-ast-rust-select").unwrap();
+    let root = acdd_core::fs::temp::ScopedTempDir::create("acdd-ast-rust-select").unwrap();
     std::fs::create_dir_all(root.path().join("src")).unwrap();
     std::fs::write(
         root.path().join("src/lib.rs"),
@@ -170,7 +170,7 @@ fn public_pattern_diagnostics() {
         smallest
     }
 
-    let root = acdd_core::fs::ScopedTempDir::create("acdd-ast-pattern-diag").unwrap();
+    let root = acdd_core::fs::temp::ScopedTempDir::create("acdd-ast-pattern-diag").unwrap();
     let database = build_isolated(root.path());
     let options = QueryOptions::resolve(
         &ResponsePolicy::default(),
@@ -247,7 +247,7 @@ fn public_pattern_diagnostics() {
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn upfront_ast_validation_accepts_tsx_grammar_patterns() {
-    let root = acdd_core::fs::ScopedTempDir::create("acdd-ast-tsx-upfront").unwrap();
+    let root = acdd_core::fs::temp::ScopedTempDir::create("acdd-ast-tsx-upfront").unwrap();
     std::fs::create_dir_all(root.path().join("src")).unwrap();
     std::fs::write(root.path().join("src/app.ts"), "const count: number = 1;\n").unwrap();
     std::fs::write(
@@ -305,7 +305,7 @@ fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
     use acdd_index::db::reader;
     use std::time::Instant;
 
-    let root = acdd_core::fs::ScopedTempDir::create("acdd-ast-prefilter-recall").unwrap();
+    let root = acdd_core::fs::temp::ScopedTempDir::create("acdd-ast-prefilter-recall").unwrap();
     for dir in ["src", "pkg", "web"] {
         std::fs::create_dir_all(root.path().join(dir)).unwrap();
     }

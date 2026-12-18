@@ -286,7 +286,7 @@ impl MachineProfileInput {
                 return false;
             }
             return gate.save.produces_receipt()
-                || !crate::machine::tree::has_next_non_recovery_linear_sibling(
+                || !crate::machine::tree::linear::has_next_non_recovery_linear_sibling(
                     snapshot,
                     self,
                     &[],
@@ -827,7 +827,7 @@ fn convert_gate_def(
             MachineProofKind::CustomSchema(name.clone())
         }
         ProofDef::Scheme { scheme, .. } => {
-            let dig = acdd_core::format::canonical_json_sha256(
+            let dig = acdd_core::format::json::canonical_json_sha256(
                 &serde_json::to_value(scheme.as_ref())
                     .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?,
             );
@@ -916,4 +916,16 @@ fn convert_gate_def(
         swarm,
         definition_digest: gate.definition_digest()?,
     })
+}
+
+/// Decode [`MachineProfileInput`] once from `run.profile_json` for scheduling/overlay queries.
+pub(crate) fn decode_machine_profile_from_run(
+    run: &crate::types::RunRecord,
+) -> Option<MachineProfileInput> {
+    if run.profile_json.is_empty() {
+        return None;
+    }
+    let workflow =
+        serde_json::from_str::<crate::workflow::ResolvedWorkflow>(&run.profile_json).ok()?;
+    to_machine_profile(&workflow, None).ok()
 }

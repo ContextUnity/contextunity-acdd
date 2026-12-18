@@ -3,10 +3,12 @@
 use super::findings::node_has_barrier_pending;
 use crate::machine::graph::resolve_gate_def_in_snapshot;
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
-use crate::machine::tree::{
-    effective_node_status, find_next_linear_sibling, is_precompleted_skip, is_swarm_container_node,
-    is_terminal_eff, reset_subtree, resolve_relative_gate_target, upsert_patch,
+use crate::machine::tree::gate_def::resolve_relative_gate_target;
+use crate::machine::tree::linear::find_next_linear_sibling;
+use crate::machine::tree::patch::{
+    effective_node_status, is_precompleted_skip, is_terminal_eff, reset_subtree, upsert_patch,
 };
+use crate::machine::tree::region::is_swarm_container_node;
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan,
 };

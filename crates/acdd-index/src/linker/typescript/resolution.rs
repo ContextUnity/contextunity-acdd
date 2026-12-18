@@ -143,7 +143,11 @@ pub(in crate::linker) fn property_reference<'a>(
             .interner
             .lookup_symbol(receiver)
             .is_some_and(|receiver_id| {
-                has_indexed_symbol_id(input.node_bindings, owner_id, receiver_id)
+                crate::linker::indexing::has_indexed_symbol_id(
+                    input.node_bindings,
+                    owner_id,
+                    receiver_id,
+                )
             });
     if !candidate {
         return None;
@@ -368,36 +372,4 @@ fn resolve_lexical_this_class<'a>(
                 .detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR)
                 == true);
     (candidate.path == *path && candidate.name == receiver_type && valid_kind).then_some(candidate)
-}
-
-pub(in crate::linker) fn has_indexed_name(
-    interner: &LinkerInterner<'_>,
-    index: &crate::linker::model::types::NodeBindingIndex,
-    node: &Node,
-    name: &str,
-) -> bool {
-    interner
-        .lookup_symbol(name)
-        .is_some_and(|name| has_indexed_symbol(interner, index, node, name))
-}
-
-pub(in crate::linker) fn has_indexed_symbol(
-    interner: &LinkerInterner<'_>,
-    index: &crate::linker::model::types::NodeBindingIndex,
-    node: &Node,
-    name: SymbolId,
-) -> bool {
-    interner
-        .lookup_symbol(&node.id)
-        .is_some_and(|node| has_indexed_symbol_id(index, node, name))
-}
-
-pub(in crate::linker) fn has_indexed_symbol_id(
-    index: &crate::linker::model::types::NodeBindingIndex,
-    node: SymbolId,
-    name: SymbolId,
-) -> bool {
-    index
-        .get(&node)
-        .is_some_and(|names| names.binary_search(&name).is_ok())
 }

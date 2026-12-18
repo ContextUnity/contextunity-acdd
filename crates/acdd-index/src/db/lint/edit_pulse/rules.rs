@@ -110,7 +110,9 @@ fn load_bounded_dependency_registry(root: &Path, live_code: &[LiveCodeFile]) -> 
                 else {
                     continue;
                 };
-                let Ok(checked) = acdd_core::fs::checked_child(root, &dir.join(name_str)) else {
+                let Ok(checked) =
+                    acdd_core::fs::confined_io::checked_child(root, &dir.join(name_str))
+                else {
                     continue;
                 };
                 if std::fs::symlink_metadata(&checked)
@@ -282,7 +284,9 @@ fn extract_unindexed_link_neighbors(
         let Some(lang) = crate::languages::for_path(Path::new(&cand)).map(|p| p.id()) else {
             continue;
         };
-        let Ok(src) = acdd_core::fs::read_confined_regular_utf8(root, Path::new(&cand)) else {
+        let Ok(src) =
+            acdd_core::fs::confined_io::read_confined_regular_utf8(root, Path::new(&cand))
+        else {
             continue;
         };
         if let Ok(typed) = crate::ast::extract_typed(&cand, lang, &src) {

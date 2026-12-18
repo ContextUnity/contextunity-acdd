@@ -68,7 +68,7 @@ pub fn split_frontmatter(source: &str) -> FrontmatterSplit<'_> {
 }
 
 /// Split mandatory YAML frontmatter (`---` ... `---`) from a specification document, failing closed when absent or unclosed.
-pub fn split_frontmatter_required(raw: &str) -> Result<(&str, &str), AcddError> {
+pub(crate) fn split_frontmatter_required(raw: &str) -> Result<(&str, &str), AcddError> {
     let split = split_frontmatter(raw);
     match (split.yaml, split.missing_reason) {
         (Some(fm), _) => Ok((fm, split.body)),

@@ -3,7 +3,7 @@
 use crate::interner::LinkerInterner;
 use crate::languages::dependency_registry::DependencyRegistry;
 pub(in crate::linker) use crate::languages::programming::rust::visibility::{
-    crate_namespace, module_namespace, restricted_exports, within,
+    crate_namespace, module_namespace, within, RestrictedExport,
 };
 use crate::languages::types::{self, ImportPath, LanguageFamily};
 use crate::linker::model::types::{insert_package_export, ModulesByNamespace, PackageExports};
@@ -382,7 +382,7 @@ impl<'a> RustForwarding<'a> {
         if is_public_export(provider, binding_name) {
             return true;
         }
-        let restricted = restricted_exports(provider);
+        let restricted = RestrictedExport::of_module(provider);
         if restricted
             .iter()
             .any(|export| export.name == binding_name && within(requester, &export.scope))
@@ -542,7 +542,7 @@ pub(super) fn declared_exports<'a>(
 }
 
 /// Helper to verify registered Cargo ecosystem crates statically from ecosystem list.
-pub fn is_registered_cargo_crate(crate_name: &str) -> bool {
+pub(crate) fn is_registered_cargo_crate(crate_name: &str) -> bool {
     matches!(
         crate_name,
         "rusqlite"

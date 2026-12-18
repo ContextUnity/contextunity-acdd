@@ -1,7 +1,7 @@
 //! Copy-ready follow-up tool calls rendered under read results.
 
 use super::env::{ActiveNodeContext, ReadEnv};
-use crate::db::facade::read_facade::doc_hint_for_path_or_id;
+
 use crate::db::CodeMapReader;
 use acdd_core::subsystems::SubsystemId;
 use anyhow::Result;
@@ -45,7 +45,7 @@ fn collect_doc_hints(
     let section = match preloaded {
         Some(pre) if !id.is_empty() => pre.id_doc_hints.get(id).cloned().flatten(),
         Some(pre) => pre.doc_hints.get(path).cloned().flatten(),
-        None => doc_hint_for_path_or_id(conn, path, id)?,
+        None => conn.doc_hint_for_path_or_id(path, id)?,
     };
     if let Some((doc_path, section)) = section {
         let (dp, sec) = (json!(doc_path), json!(section));

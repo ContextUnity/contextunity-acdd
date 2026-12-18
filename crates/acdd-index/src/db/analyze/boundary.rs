@@ -1,8 +1,8 @@
 //! Pure read-only module/scope boundary analyzer over stored `code-map.sqlite` facts.
 
 use super::common::{
-    is_non_prod_raw, is_symbol_kind, load_nodes, page_slice, path_in_scope, resolve_indexed_scope,
-    NodeSummary, NODE_COLS, NON_DEP_EDGES,
+    is_non_prod_raw, is_symbol_kind, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary,
+    NODE_COLS, NON_DEP_EDGES,
 };
 use crate::db::{
     paging::{self, QueryBudget},
@@ -42,7 +42,7 @@ pub(super) fn analyze_boundary(
          WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) \
            AND n.is_test=0 AND n.generated=0 AND n.kind NOT IN('document','invariant')"
     );
-    let scoped_nodes = load_nodes(conn, &scoped_sql, params, None, true, budget)?;
+    let scoped_nodes = NodeSummary::load(conn, &scoped_sql, params, None, true, budget)?;
 
     let calls_kind = EdgeKind::Calls.as_str();
     let mut edge_stmt = conn.prepare(&format!(

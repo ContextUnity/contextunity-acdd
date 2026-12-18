@@ -539,7 +539,7 @@ scope: [src/lib.rs]
         let deliver = lx.claim(&lx.linked, "t1.deliver", delivery_repo);
         assert_eq!(
             deliver.worktree,
-            acdd_core::fs::canonicalize_macos_var(delivery_repo)
+            acdd_core::fs::path_identity::canonicalize_macos_var(delivery_repo)
         );
         git_ok(delivery_repo, &["update-ref", &linked_ref, delivery_head]);
         snapshot_on(&lx.linked, &lx.rid, Clear, Some("t1")).unwrap();

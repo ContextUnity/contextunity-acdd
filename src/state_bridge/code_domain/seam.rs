@@ -1,10 +1,9 @@
-use super::super::common::{
-    combine_file_hashes, open_code_db_readonly, resolve_worktree_config,
-    CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT,
-};
+use super::super::common::CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT;
+use super::super::specs_digest::combine_file_hashes;
+use super::super::worktree_db::{open_code_db_readonly, resolve_worktree_config};
 use super::super::worktree_scope::{collect_scoped_worktree_files, index_generation};
 use super::common::{contains_identifier, is_callable_kind, CodeDomainProvider};
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_core::response::{Detail, QueryOptions};

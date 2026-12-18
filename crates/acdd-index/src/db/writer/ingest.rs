@@ -14,7 +14,7 @@ use std::time::Instant;
 
 const COLD_LOCAL_FACTS_BATCH_ROWS: usize = 500;
 
-pub struct LocalFactsBatchWriter<'conn> {
+pub(crate) struct LocalFactsBatchWriter<'conn> {
     rows: MultiValueBatch<'conn, 6, BorrowedSqlValue<'static>>,
 }
 
@@ -46,9 +46,10 @@ impl<'conn> LocalFactsBatchWriter<'conn> {
     }
 }
 
-pub const STATEMENT_SKELETONS_INSERT: &str = "INSERT OR REPLACE INTO statement_skeletons VALUES";
+pub(crate) const STATEMENT_SKELETONS_INSERT: &str =
+    "INSERT OR REPLACE INTO statement_skeletons VALUES";
 
-pub struct StatementSkeletonsBatchWriter<'conn> {
+pub(crate) struct StatementSkeletonsBatchWriter<'conn> {
     pub(super) rows: MultiValueBatch<'conn, 2, BorrowedSqlValue<'static>>,
 }
 

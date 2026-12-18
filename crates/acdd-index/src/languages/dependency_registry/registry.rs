@@ -432,7 +432,7 @@ pub(super) fn read_confined_manifest_string(root: &Path, relative: &Path) -> Res
     use std::io::Read;
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
-    let mut file = acdd_core::fs::open_confined(root, relative, &mut opts)?;
+    let mut file = acdd_core::fs::confined_io::open_confined(root, relative, &mut opts)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         anyhow::bail!("manifest is not a regular file");

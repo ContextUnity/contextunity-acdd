@@ -4,17 +4,16 @@ use super::types::{
     checkout_matches_run, ActiveRunMap, CheckoutSpecs, CommittedArchives, DiscoveredCopy,
     DiscoveredWorkspace, SpecInfo,
 };
-use crate::discovery::{
-    collect_archived_specs, collect_workspace_specs_for_roadmap, effective_spec_collections,
-    CollectedWorkspaceSpec,
-};
+use crate::discovery::archive::collect_archived_specs;
+use crate::discovery::collections::effective_spec_collections;
+use crate::discovery::workspace::{collect_workspace_specs_for_roadmap, CollectedWorkspaceSpec};
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::RoadmapWorktreeCopy;
 use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{SpecConfig, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::sha256_serde_json_hex;
-use acdd_core::fs::canonical_root;
+use acdd_core::format::hash::sha256_serde_json_hex;
+use acdd_core::fs::workspace_paths::canonical_root;
 use acdd_core::git::{
     git_object_ids_at_paths_batch, git_paths_clean_against_head, OwnedWorktreeInfo,
 };
@@ -568,9 +567,11 @@ pub(super) fn discover_specs_across_worktrees(
                     )
             })
             .map(|item| {
-                let collection_name =
-                    crate::discovery::match_spec_collection(collections, &item.rel_path)
-                        .unwrap_or_else(|| "specs".to_owned());
+                let collection_name = crate::discovery::collections::match_spec_collection(
+                    collections,
+                    &item.rel_path,
+                )
+                .unwrap_or_else(|| "specs".to_owned());
                 (collection_name, item.rel_path, item.doc, false)
             });
 
@@ -661,7 +662,7 @@ pub(super) fn checkout_specs_from(
     let mut files = Vec::with_capacity(specs.len());
     for item in specs {
         files.push((
-            crate::discovery::match_spec_collection(collections, &item.rel_path)
+            crate::discovery::collections::match_spec_collection(collections, &item.rel_path)
                 .unwrap_or_else(|| "specs".to_owned()),
             item.rel_path.clone(),
         ));

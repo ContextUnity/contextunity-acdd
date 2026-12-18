@@ -196,7 +196,7 @@ fn same_server_refreshes_uri_percent_encoded_rename() {
 
 fn assert_distinct_path_pair(first: &str, second: &str, case_sensitive: bool) {
     let ws = Workspace::with_files(&[("Main.rs", "pub fn primary() {}\n")]);
-    if case_sensitive && acdd_core::fs::is_case_insensitive_volume(ws.root()) {
+    if case_sensitive && acdd_core::fs::path_identity::is_case_insensitive_volume(ws.root()) {
         return;
     }
     let server = in_process_server(&ws);

@@ -17,11 +17,12 @@ use crate::workflow::{
 };
 use acdd_core::config::{validate_external_spec_yaml, Adapter, ACDD_CONFIG_FILE, ACDD_DIR};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::checked_child;
+use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::{is_valid_scope_glob, scopes_overlap};
 use acdd_core::ports::{is_rel_under_dirs, CompositeDomainProvider, ConfigScope, ConfigValidation};
 use acdd_core::subsystems::SubsystemId;
-use acdd_spec::discovery::{match_spec_collection, read_confined_utf8};
+use acdd_spec::discovery::collections::match_spec_collection;
+use acdd_spec::discovery::confined::read_confined_utf8;
 use acdd_spec::overlay::{NoopRuntimeOverlay, SpecRuntimeOverlay};
 use acdd_spec::validate::{
     build_resp, fail, fail_state_err, load_strict_adapter, pass, scan_collection_specs,
@@ -41,8 +42,8 @@ fn resolve_validation_state_db(
     match try_resolve_effective_state_db(root, None) {
         Ok(path) => Ok(Some(path)),
         Err(err) if err.code == ErrorCode::WorkflowSchemaInvalid => {
-            let root_canon =
-                acdd_core::fs::canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
+            let root_canon = acdd_core::fs::workspace_paths::canonical_root(root)
+                .unwrap_or_else(|_| root.to_path_buf());
             let primary = acdd_core::git::primary_worktree_root(&root_canon)
                 .unwrap_or_else(|| root_canon.clone());
             if primary != root_canon {

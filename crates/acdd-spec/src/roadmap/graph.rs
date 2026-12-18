@@ -8,10 +8,9 @@ use super::types::{
 use crate::deps::{
     parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
 };
-use crate::discovery::{
-    collect_archived_specs, effective_spec_collections, resolve_linked_workspace_root,
-    resolve_spec_repositories,
-};
+use crate::discovery::archive::collect_archived_specs;
+use crate::discovery::collections::effective_spec_collections;
+use crate::discovery::repos::{resolve_linked_workspace_root, resolve_spec_repositories};
 use crate::overlay::{RuntimeActiveRun, SpecRuntimeOverlay};
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::RoadmapDepEntry;
@@ -19,7 +18,7 @@ use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
-use acdd_core::fs::canonical_root;
+use acdd_core::fs::workspace_paths::canonical_root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

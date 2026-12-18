@@ -245,7 +245,7 @@ impl std::error::Error for SelectorError {}
 
 /// Error indicating that index schema or semantics changed and a full rebuild is required.
 #[derive(Debug)]
-pub struct IndexRebuildRequired(pub &'static str);
+pub(crate) struct IndexRebuildRequired(pub &'static str);
 
 impl fmt::Display for IndexRebuildRequired {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

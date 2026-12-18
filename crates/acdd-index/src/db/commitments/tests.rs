@@ -1,7 +1,7 @@
 use super::*;
 use crate::commitments::CommitmentDomain;
 use crate::db::schema::SCHEMA_DDL;
-use acdd_core::format::stable_hash64;
+use acdd_core::format::hash::stable_hash64;
 use rusqlite::{config::DbConfig, params, Connection, OpenFlags};
 use std::collections::BTreeSet;
 
@@ -938,8 +938,8 @@ fn parallel_owner_sealing_matches_serial_encoding_and_thread_counts() {
             (FtsDomain::NodeSearch, "node_search"),
             (FtsDomain::DocSearch, "doc_search"),
         ] {
-            let table = domain.as_str();
-            assert_eq!(table, expected);
+            assert_eq!(FtsDomain::from_name(expected), Some(domain));
+            let table = expected;
             assert_eq!(
                 fts_digest_fastpath(&conn, table).unwrap(),
                 Some(fts_digest_vocab(&conn, table, "term,doc,col,offset").unwrap()),

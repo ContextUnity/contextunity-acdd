@@ -1,8 +1,7 @@
 //! Reverse entrypoint tracer over stored `nodes.details.entrypoint` and uncalled public roots.
 
 use super::common::{
-    fetch_frontier_edges, is_non_prod_raw, is_symbol_kind, load_nodes, load_nodes_by_hashes,
-    page_slice, NodeSummary, NODE_COLS,
+    is_non_prod_raw, is_symbol_kind, page_slice, GraphEdge, NodeSummary, NODE_COLS,
 };
 use crate::db::{
     paging::{self, QueryBudget},
@@ -100,7 +99,7 @@ fn analyze_global_entrypoints(
         ep = NodeDetailKey::ENTRYPOINT,
         pk = NodeDetailKey::IS_PUBLIC,
     );
-    let roots = load_nodes(conn, &sql, &[], None, true, budget)?
+    let roots = NodeSummary::load(conn, &sql, &[], None, true, budget)?
         .into_iter()
         .filter_map(|node| {
             let (is_explicit, category) =
@@ -123,7 +122,7 @@ fn collect_next_entrypoint_paths(
     budget: &QueryBudget<'_>,
 ) -> Result<EntrypointPaths> {
     let mut next_paths: HashMap<i64, (Vec<i64>, Vec<String>)> = HashMap::new();
-    for edge in fetch_frontier_edges(conn, frontier, true, true, budget)? {
+    for edge in GraphEdge::fetch_frontier(conn, frontier, true, true, budget)? {
         if edge.src == edge.dst {
             continue;
         }
@@ -210,7 +209,7 @@ pub(super) fn analyze_entrypoints(
     }
 
     let hashes: Vec<i64> = paths.keys().copied().collect();
-    let node_map = load_nodes_by_hashes(conn, &hashes, budget)?;
+    let node_map = NodeSummary::load_by_hashes(conn, &hashes, budget)?;
     let roots = paths
         .into_iter()
         .filter_map(|(hash, (chain_hashes, edge_kinds))| {

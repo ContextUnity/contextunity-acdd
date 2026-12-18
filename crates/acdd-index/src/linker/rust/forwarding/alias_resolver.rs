@@ -11,7 +11,7 @@ use super::visibility::{
     is_public_export, AliasKey, AliasTargets, ModuleVisibility, RUST_ALIAS_DEPTH,
 };
 use crate::languages::programming::rust::visibility::{
-    declared_restricted_scope, module_namespace, restricted_exports, within, RestrictedExport,
+    declared_restricted_scope, module_namespace, within, RestrictedExport,
 };
 
 fn direct_members<'a>(
@@ -362,7 +362,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         if module_declaration && !named {
             return None;
         }
-        let restricted = restricted_exports(module);
+        let restricted = RestrictedExport::of_module(module);
         let named_scope = restricted
             .iter()
             .find(|export| export.name == name && export.module.is_none())

@@ -1,7 +1,5 @@
 use crate::{
-    db::commitments::{
-        encode_blob, encode_int as encode_integer, encode_text, key as leaf_key, new_leaf_hasher,
-    },
+    db::commitments::{key as leaf_key, new_leaf_hasher, LeafEncode},
     models::{stable_hash64, Node},
 };
 use anyhow::{Context, Result};
@@ -35,18 +33,18 @@ impl<'a> NodeDomain<'a> {
         let end_line =
             i64::try_from(node.end_line).context("node end line exceeds SQLite range")?;
         let hasher = row_hasher(&mut self.hashers, "nodes", owner);
-        encode_text(hasher, &node.id);
-        encode_text(hasher, node.kind.as_str());
-        encode_text(hasher, &node.name);
-        encode_text(hasher, &node.qualname);
-        encode_text(hasher, &node.path);
-        encode_integer(hasher, line);
-        encode_integer(hasher, end_line);
-        encode_integer(hasher, i64::from(is_test));
-        encode_text(hasher, node.language.as_str());
-        encode_integer(hasher, i64::from(node.generated));
-        encode_text(hasher, details);
-        encode_integer(hasher, stable_hash64(&node.id));
+        hasher.encode_text(&node.id);
+        hasher.encode_text(node.kind.as_str());
+        hasher.encode_text(&node.name);
+        hasher.encode_text(&node.qualname);
+        hasher.encode_text(&node.path);
+        hasher.encode_int(line);
+        hasher.encode_int(end_line);
+        hasher.encode_int(i64::from(is_test));
+        hasher.encode_text(node.language.as_str());
+        hasher.encode_int(i64::from(node.generated));
+        hasher.encode_text(details);
+        hasher.encode_int(stable_hash64(&node.id));
         Ok(())
     }
 
@@ -64,12 +62,12 @@ pub(super) fn local_facts_leaf(
 ) -> (String, String) {
     let mut hasher = new_leaf_hasher("local_facts", path);
     hasher.update([0xff]);
-    encode_text(&mut hasher, path);
-    encode_text(&mut hasher, digest);
-    encode_text(&mut hasher, language);
-    encode_integer(&mut hasher, i64::from(is_test));
-    encode_integer(&mut hasher, 0);
-    encode_blob(&mut hasher, facts_blob);
+    hasher.encode_text(path);
+    hasher.encode_text(digest);
+    hasher.encode_text(language);
+    hasher.encode_int(i64::from(is_test));
+    hasher.encode_int(0);
+    hasher.encode_blob(facts_blob);
     let key = leaf_key("local_facts", path);
     let digest = hex::encode(hasher.finalize());
     (key, digest)

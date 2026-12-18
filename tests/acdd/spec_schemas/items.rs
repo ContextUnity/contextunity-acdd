@@ -7,13 +7,13 @@ use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{
     ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN, DIAG_SPEC_FIELD_UNKNOWN, DIAG_SPEC_ITEM_UNKNOWN,
 };
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{
     DomainCheckOutcome, DomainCheckReq, DomainContextReq, FreshnessObservation,
 };
 use acdd_spec::deps::validate_spec_dependencies;
-use acdd_spec::discovery::parse_spec_at_relpath;
+use acdd_spec::discovery::collections::parse_spec_at_relpath;
 use acdd_spec::overlay::NoopRuntimeOverlay;
 use acdd_spec::{
     effective_spec_collections, parse_spec_with_collections,

@@ -19,5 +19,5 @@ pub use contracts::swarm::{
     SwarmPulseResp, SwarmSupervisorDef, WithSource,
 };
 
-pub use fs::is_doc_path;
+pub use fs::workspace_paths::is_doc_path;
 pub use response::{pack_knapsack_indices, KnapsackItem};

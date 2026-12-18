@@ -1,8 +1,10 @@
 //! Syntax-extraction profile contract implemented by each compiled language.
 
 use crate::ast::{
+    bindings::scope_bindings,
+    declarations::{doc_comment, symbol_name},
     scope_analysis::ScopeAnalysis,
-    syntax::{doc_comment, field, scope_bindings, symbol_name, text, ScopeBindings},
+    syntax::{field, text, ScopeBindings},
 };
 use crate::languages::{
     context::{
@@ -442,7 +444,7 @@ pub trait LanguageProfile: Send + Sync {
 /// [`SyntaxGrammarSpec::mutations`] kinds route syntax nodes to it.
 pub(crate) fn mutation_shape(
     profile: &dyn LanguageProfile,
-) -> Option<&'static crate::ast::relations::MutationShape> {
+) -> Option<&'static crate::ast::mutation::MutationShape> {
     match profile.id() {
         #[cfg(feature = "lang-python")]
         "python" => Some(&crate::languages::programming::python::mutations::SHAPE),

@@ -115,7 +115,7 @@ pub fn for_path(path: &Path) -> Option<&'static dyn LanguageProfile> {
 }
 
 /// Computes a dotted module name for `path` using the matching compiled language profile.
-pub fn module_name(path: &str) -> String {
+pub(crate) fn module_name(path: &str) -> String {
     for_path(Path::new(path)).map_or_else(
         || module_stem(path).replace('/', "."),
         |p| p.module_name(path),
@@ -198,9 +198,7 @@ fn collect_rust_import_candidates(
     out: &mut BTreeSet<String>,
 ) {
     if let Some(root_crate) = registry.root_rust_crate_for_path(owner_path) {
-        if let Some(norm) =
-            programming::rust::visibility::normalize_root_crate_import(root_crate, module)
-        {
+        if let Some(norm) = types::ImportPath::root_crate_import(root_crate, module) {
             push_namespace_candidates(profile, &norm.namespace, out);
         }
     }

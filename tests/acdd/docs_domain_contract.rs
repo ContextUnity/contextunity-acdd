@@ -238,7 +238,9 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         )
         .unwrap();
     assert_eq!(tight_inst["truncated"], true);
-    assert!(acdd_core::format::estimate_json_bytes(&tight_inst) <= TIGHT_INSTRUCTIONS_MAX_BYTES);
+    assert!(
+        acdd_core::format::json::estimate_json_bytes(&tight_inst) <= TIGHT_INSTRUCTIONS_MAX_BYTES
+    );
     assert!(
         !tight_inst["items"]
             .as_array()

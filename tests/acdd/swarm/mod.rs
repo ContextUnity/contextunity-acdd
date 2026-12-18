@@ -1,5 +1,5 @@
 use acdd_core::contracts::ids::RunId;
-use acdd_core::fs::ScopedTempDir;
+use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_state::harness::RunHarness;
 use acdd_state::usecases::dto::{StateCommand, StateCommandOutput, StateQuery, StateQueryOutput};

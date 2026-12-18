@@ -95,7 +95,7 @@ async fn call_raw(
 
 #[tokio::test]
 async fn mcp_18_builtin_tools_and_plugin_tool_contract() {
-    let ws = acdd_core::fs::ScopedTempDir::create("acdd-mcp-tools-18tools").unwrap();
+    let ws = acdd_core::fs::temp::ScopedTempDir::create("acdd-mcp-tools-18tools").unwrap();
     std::fs::write(
         ws.path().join("acdd.yaml"),
         "roots: [.]\nmodules:\n  domains:\n    http: true\n",
@@ -237,8 +237,8 @@ async fn mcp_disabled_http_domain_hides_plugin_tool_and_fails_closed() {
     .into_iter()
     .enumerate()
     {
-        let ws =
-            acdd_core::fs::ScopedTempDir::create(&format!("acdd-mcp-tools-http-{idx}")).unwrap();
+        let ws = acdd_core::fs::temp::ScopedTempDir::create(&format!("acdd-mcp-tools-http-{idx}"))
+            .unwrap();
         std::fs::write(ws.path().join("acdd.yaml"), yaml).unwrap();
         let mut s = Server::new(
             ws.path().to_path_buf(),

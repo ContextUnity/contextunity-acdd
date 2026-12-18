@@ -1,9 +1,9 @@
-use super::base::{encode_int, encode_text, key, new_leaf_hasher};
+use super::leaf_encoding::{encode_coverage_fields, key, new_leaf_hasher, LeafEncode};
 use anyhow::{Context, Result};
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
 use rusqlite::{types::ValueRef, Connection};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn cmp_coverage_prefix(
@@ -15,22 +15,6 @@ fn cmp_coverage_prefix(
         .then_with(|| left.1.as_bytes().cmp(right.1.as_bytes()))
         .then_with(|| left.2.as_bytes().cmp(right.2.as_bytes()))
         .then_with(|| left.3.as_bytes().cmp(right.3.as_bytes()))
-}
-
-fn encode_coverage_prefix(
-    hasher: &mut Sha256,
-    owner: &str,
-    line: i64,
-    expression: &str,
-    status: &str,
-    evidence: &str,
-) {
-    hasher.update([0xff]);
-    encode_text(hasher, owner);
-    encode_int(hasher, line);
-    encode_text(hasher, expression);
-    encode_text(hasher, status);
-    encode_text(hasher, evidence);
 }
 
 fn collect_dictionary_rows(
@@ -251,13 +235,12 @@ pub(super) fn canonical_coverage_leaves(
         });
         let mut hasher = new_leaf_hasher("resolution_coverage", owner);
         for row in rows {
-            encode_coverage_prefix(
+            hasher.update([0xff]);
+            encode_coverage_fields(
                 &mut hasher,
                 owner,
                 row.line,
-                row.expression,
-                row.status,
-                row.evidence,
+                [row.expression, row.status, row.evidence],
             );
         }
         (
@@ -353,15 +336,14 @@ pub(super) fn canonical_owner_language_leaves(
         });
         let mut hasher = new_leaf_hasher("coverage_owner_language", owner);
         for row in rows {
-            encode_coverage_prefix(
+            hasher.update([0xff]);
+            encode_coverage_fields(
                 &mut hasher,
                 owner,
                 row.line,
-                row.expression,
-                &row.status,
-                row.evidence,
+                [row.expression, &row.status, row.evidence],
             );
-            encode_text(&mut hasher, &row.language);
+            hasher.encode_text(&row.language);
         }
         (
             key("coverage_owner_language", owner),
@@ -435,10 +417,10 @@ pub(super) fn canonical_language_count_leaves(
         let mut hasher = new_leaf_hasher("coverage_language_counts", owner);
         for row in rows {
             hasher.update([0xff]);
-            encode_text(&mut hasher, owner);
-            encode_text(&mut hasher, &row.language);
-            encode_text(&mut hasher, &row.status);
-            encode_int(&mut hasher, row.records);
+            hasher.encode_text(owner);
+            hasher.encode_text(&row.language);
+            hasher.encode_text(&row.status);
+            hasher.encode_int(row.records);
         }
         (
             key("coverage_language_counts", owner),

@@ -279,7 +279,7 @@ fn observe_bounded_output(
     if *captured_bytes < max_capture_bytes {
         let avail = max_capture_bytes - *captured_bytes;
         let take = line.len().min(avail);
-        let cut = acdd_core::format::utf8_floor_boundary(line, take);
+        let cut = acdd_core::format::json::utf8_floor_boundary(line, take);
         *captured_bytes = captured_bytes.saturating_add(cut + 1);
         if stream == StreamKind::Stderr {
             if !stderr_retained.is_empty() {

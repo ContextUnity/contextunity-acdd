@@ -6,7 +6,7 @@ use hashbrown::HashMap;
 
 /// Owns language-specific import, receiver, and incremental-linking rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LanguageValueProjection {
+pub(crate) enum LanguageValueProjection {
     GenericCall,
     Array,
     Tuple,
@@ -17,7 +17,7 @@ pub enum LanguageValueProjection {
 }
 
 /// Shared evaluation state passed to [`ValueFlowLinker`] hooks.
-pub struct CallEvalContext<'c, 'a, 't> {
+pub(crate) struct CallEvalContext<'c, 'a, 't> {
     /// Read-only view into scopes, fields, and returns computed so far.
     pub index: &'c (dyn ValueFlowLookup<'a> + 'a),
     /// Enclosing declaration whose body contains the expression.

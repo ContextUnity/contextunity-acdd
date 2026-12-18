@@ -6,8 +6,9 @@ use super::{
         MAX_DEEP_TRAVERSAL_FRONTIER,
     },
 };
-use crate::db::paging::{self, immediate_links, REVERSE_DEPENDENCIES};
+use crate::db::paging;
 use crate::db::reader;
+use crate::db::reader::projection;
 use crate::db::schema::not_archived_sql;
 use crate::models::{
     details::NodeDetailKey,
@@ -20,6 +21,46 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
+
+// Stored decorates edges point from decorator to target; dependency walks reverse them.
+pub(super) const FORWARD_DEPENDENCIES: &str =
+    "'calls','possible_calls','inherits','implements','overrides','extends','includes','mutates','handles','references','calls_endpoint','defines_table','queries_table','mutates_table','references_table'";
+pub(super) const REVERSE_DEPENDENCIES: &str = "'decorates'";
+pub(super) const STRUCTURAL_DEPENDENCIES: &str = ",'imports','contains','documents'";
+
+/// Counts immediate dependency links for a symbol ID in the given direction.
+pub(crate) fn immediate_links(
+    conn: &Connection,
+    id: &str,
+    inbound: bool,
+    structural: bool,
+) -> Result<usize> {
+    let (forward, reverse) = if inbound {
+        ("dst_hash", "src_hash")
+    } else {
+        ("src_hash", "dst_hash")
+    };
+    let extra = if structural {
+        STRUCTURAL_DEPENDENCIES
+    } else {
+        ""
+    };
+    let forward = paging::count(
+        conn,
+        &format!(
+            "SELECT count(*) FROM edges WHERE {forward}=?1 AND kind IN({FORWARD_DEPENDENCIES}{extra})"
+        ),
+        &[&stable_hash64(id)],
+    )?;
+    let reverse = paging::count(
+        conn,
+        &format!(
+            "SELECT count(*) FROM edges WHERE {reverse}=?1 AND kind IN({REVERSE_DEPENDENCIES})"
+        ),
+        &[&stable_hash64(id)],
+    )?;
+    Ok(forward.saturating_add(reverse))
+}
 
 fn admit_traversal(
     conn: &Connection,
@@ -115,7 +156,7 @@ fn traverse_depth_one_page(
     let (forward, reverse) = kinds;
     let direction = request.direction;
     let options = request.page;
-    let columns = paging::nodes("n", options.detail);
+    let columns = projection::nodes("n", options.detail);
     let base = format!(
         "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), reached(id,distance) AS (SELECT id,min(depth) FROM walk GROUP BY id) SELECT {columns},r.distance FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id"
     );
@@ -221,7 +262,7 @@ fn traverse_with_path_options_dto<'a>(
         ));
     }
     // Reuse the bounded reachability result for the exact count, page, and path evidence.
-    let columns = paging::nodes("n", options.detail);
+    let columns = projection::nodes("n", options.detail);
     let (forward_from, forward_to, reverse_from, reverse_to) =
         super::predecessor_endpoints(direction);
     let reverse_union = super::reverse_predecessor_union(
@@ -472,7 +513,7 @@ pub fn removal_paged_with_path(
         conn,
         &format!(
             "{dependency_cte} SELECT {} FROM dependencies d JOIN edges e ON e.src_hash=d.src_hash AND e.dst_hash=d.dst_hash AND e.kind=d.kind ORDER BY e.path_id,e.line,e.src_hash,e.dst_hash,e.kind",
-            paging::edges("e", options.detail)
+            projection::edges("e", options.detail)
         ),
         &[&selected_id],
         options,
@@ -509,7 +550,7 @@ pub(super) fn untested_paged(
         conn,
         &format!(
             "SELECT {},json_extract(n.details,'$.{sig}') AS signature FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.kind IN('{function}','{method}') AND n.is_test=0 AND (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND NOT EXISTS (SELECT 1 FROM edges e JOIN nodes caller ON caller.node_hash=e.src_hash WHERE e.dst_hash=n.node_hash AND e.kind='{calls}' AND caller.is_test=1) ORDER BY p.path,n.line,n.id",
-            paging::nodes_with_path("n", options.detail, "p.path"),
+            projection::nodes_with_path("n", options.detail, "p.path"),
             sig = NodeDetailKey::SIGNATURE,
             function = NodeKind::Function.as_str(),
             method = NodeKind::Method.as_str(),
@@ -549,7 +590,7 @@ pub(super) fn implementations_paged(
     anyhow::ensure!(is_type, "implementations selector must identify a type");
     let sql = format!(
         "WITH RECURSIVE descendants(hash) AS (SELECT node_hash FROM nodes WHERE id=?1 UNION SELECT e.src_hash FROM descendants d JOIN edges e ON e.dst_hash=d.hash JOIN nodes child ON child.node_hash=e.src_hash WHERE e.kind IN('{inherits}','{implements}','{extends}') AND child.kind IN('{class}','{struct_k}','{trait_k}','{interface}','{enum_k}','record','{type_k}')) SELECT {} FROM descendants d JOIN nodes n ON n.node_hash=d.hash JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id<>?1 ORDER BY p.path,n.line,n.id",
-        paging::nodes_with_path("n", options.detail, "p.path"),
+        projection::nodes_with_path("n", options.detail, "p.path"),
         inherits = EdgeKind::Inherits.as_str(),
         implements = EdgeKind::Implements.as_str(),
         extends = EdgeKind::Extends.as_str(),

@@ -1,3 +1,4 @@
+use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
@@ -5,7 +6,6 @@ use crate::languages::types::{
     CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
     SyntaxGrammarSpec,
 };
-use crate::ast::syntax::{text, ScopeBindings};
 use crate::models::{Facts, Node, Reference};
 use tree_sitter::Node as Syntax;
 struct Java;
@@ -123,7 +123,7 @@ impl LanguageProfile for Java {
             .unwrap_or_else(|| self.module_name(path))
     }
     fn normalize_import(&self, _owner: &str, module: &str) -> Option<ImportPath> {
-        Some(syntax::symbol_import_path(module))
+        Some(ImportPath::symbol(module))
     }
     fn class_scope(&self) -> bool {
         true
@@ -155,14 +155,9 @@ impl LanguageProfile for Java {
                 let has_wildcard = syntax::child(ctx.node, &["asterisk"]).is_some();
                 if has_wildcard {
                     let target = format!("{module}.*");
-                    syntax::import(ctx, facts, &target, Some("*".to_owned()));
+                    ctx.import_module(facts, &target, Some("*".to_owned()));
                 } else {
-                    syntax::import(
-                        ctx,
-                        facts,
-                        module,
-                        module.rsplit('.').next().map(str::to_owned),
-                    );
+                    ctx.import_module(facts, module, module.rsplit('.').next().map(str::to_owned));
                 }
             }
         }
@@ -173,35 +168,37 @@ impl LanguageProfile for Java {
                 .node
                 .child_by_field_name("constructor")
                 .map(|n| text(n, ctx.source))
-                .unwrap_or_else(|| syntax::base_constructor_target(text(ctx.node, ctx.source)));
-            syntax::call_reference(ctx, facts, target, false);
+                .unwrap_or_else(|| {
+                    SyntaxContext::base_constructor_target(text(ctx.node, ctx.source))
+                });
+            ctx.call_reference(facts, target, false);
         }
         if ctx.node.kind() == "method_invocation" {
             if let Some(name) = ctx.node.child_by_field_name("name") {
-                syntax::member_call(ctx, facts, name, ctx.node.child_by_field_name("object"));
+                ctx.member_call(facts, name, ctx.node.child_by_field_name("object"));
             }
         }
         if ctx.node.kind() == "object_creation_expression" {
             if let Some(name) = ctx.node.child_by_field_name("type") {
-                syntax::constructor_call_reference(ctx, facts, name);
+                ctx.constructor_call_reference(facts, name);
             }
         }
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(base) = ctx.node.child_by_field_name("superclass") {
-            syntax::types(ctx, facts, base, "inherits", &[]);
+            ctx.type_references(facts, base, "inherits", &[]);
         }
         if let Some(interfaces) = ctx
             .node
             .child_by_field_name("interfaces")
             .and_then(|n| syntax::child(n, &["type_list"]))
         {
-            syntax::types(ctx, facts, interfaces, "implements", &[]);
+            ctx.type_references(facts, interfaces, "implements", &[]);
         }
         if let Some(interfaces) = syntax::child(ctx.node, &["extends_interfaces"])
             .and_then(|n| syntax::child(n, &["type_list"]))
         {
-            syntax::types(ctx, facts, interfaces, "inherits", &[]);
+            ctx.type_references(facts, interfaces, "inherits", &[]);
         }
     }
     fn metadata(

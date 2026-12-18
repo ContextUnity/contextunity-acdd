@@ -1,16 +1,12 @@
 use super::codemap::CodeMapReader;
-use super::codemap_handle::IndexError;
 use crate::db::reader::{
-    batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range,
-    inspect_paged_with_path, preload_governance, EnclosingSymbol, PreloadedGovernance,
+    batch_enclosing_for_paths, find_enclosing_range, preload_governance, EnclosingSymbol,
+    PreloadedGovernance,
 };
 use crate::lint_config::LintConfig;
 use acdd_core::contracts::model::ReadMode;
-use acdd_core::response::{QueryOptions, SourceOptions};
-use rusqlite::{params, Connection, Row};
-use serde_json::Value;
+use rusqlite::{Connection, Row};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 pub(crate) struct PreloadedReadData {
     pub(crate) gov: Option<PreloadedGovernance>,
@@ -194,131 +190,4 @@ impl PreloadedReadData {
         let sym = find_enclosing_range(syms, start, end)?;
         Some((sym.kind.clone(), sym.selector.clone()))
     }
-}
-
-pub(crate) fn edge_stats_for_path_or_id(
-    reader: &CodeMapReader,
-    id: &str,
-    path: &str,
-) -> Result<(u64, u64, u64, u64), IndexError> {
-    reader.conn().query_row(
-        "WITH selected(hash) AS (SELECT n.node_hash FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1!='' AND n.id=?1) OR (?1='' AND p.path=?2)) SELECT count(*),count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash IN (SELECT hash FROM selected) THEN e.src_hash END),coalesce(sum(e.kind IN ('implements','inherits') AND e.dst_hash IN (SELECT hash FROM selected)),0),coalesce(sum(e.kind='governs' AND e.dst_hash IN (SELECT hash FROM selected)),0) FROM edges e WHERE e.src_hash IN (SELECT hash FROM selected) OR e.dst_hash IN (SELECT hash FROM selected)",
-        params![id, path],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    ).map_err(|err| IndexError::from_anyhow(err.into()))
-}
-
-pub(crate) fn trait_siblings_for_id(reader: &CodeMapReader, id: &str) -> Vec<String> {
-    if let Ok(mut stmt) = reader.conn().prepare_cached(
-        "SELECT DISTINCT src.name FROM edges e \
-         JOIN nodes dst ON dst.node_hash = e.dst_hash \
-         JOIN nodes src ON src.node_hash = e.src_hash \
-         WHERE dst.id = ?1 AND e.kind IN ('implements','inherits') \
-         ORDER BY src.name ASC LIMIT 3",
-    ) {
-        stmt.query_map([id], |r| r.get::<_, String>(0))
-            .ok()
-            .map(|rows| rows.flatten().collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    }
-}
-
-pub(crate) fn doc_hint_for_path_or_id(
-    reader: &CodeMapReader,
-    path: &str,
-    id: &str,
-) -> Result<Option<(String, String)>, IndexError> {
-    let mut stmt = reader.conn().prepare_cached(
-        "SELECT DISTINCT d.path,d.section_title FROM doc_sections d LEFT JOIN nodes dn ON dn.id=d.doc_id LEFT JOIN edges e ON e.src_hash=dn.node_hash AND e.kind IN ('documents','governs') LEFT JOIN nodes target ON target.node_hash=e.dst_hash LEFT JOIN path_dictionary p ON p.path_id=target.path_id WHERE d.path=?1 OR (?2!='' AND target.id=?2) OR (?2='' AND p.path=?1) ORDER BY d.path,d.section_title LIMIT 1",
-    ).map_err(|err| IndexError::from_anyhow(err.into()))?;
-    let found = stmt
-        .query_map(params![path, id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|err| IndexError::from_anyhow(err.into()))?
-        .next()
-        .transpose()
-        .map_err(|err| IndexError::from_anyhow(err.into()))?;
-    Ok(found)
-}
-
-pub(crate) fn tests_paged_for_read(
-    reader: &CodeMapReader,
-    selector: &str,
-    path: Option<&str>,
-    dir: &str,
-    page: &QueryOptions,
-) -> Result<Value, IndexError> {
-    crate::db::symbols::tests_paged_with_path(reader.conn(), selector, path, dir, page)
-        .map_err(IndexError::from_anyhow)
-}
-
-pub(crate) fn inspect_paged_for_read(
-    reader: &CodeMapReader,
-    selector: &str,
-    path: Option<&str>,
-    include_doc: bool,
-    page: &QueryOptions,
-) -> Result<Value, IndexError> {
-    inspect_paged_with_path(reader.conn(), selector, path, include_doc, page)
-        .map_err(IndexError::from_anyhow)
-}
-
-pub(crate) fn snippet_paged_for_read(
-    reader: &CodeMapReader,
-    root: &Path,
-    selector: &str,
-    path: Option<&str>,
-    source: &SourceOptions,
-    page: &QueryOptions,
-    max_output_bytes: usize,
-) -> Result<Value, IndexError> {
-    crate::db::symbols::snippet_paged_with_response_budget(
-        reader.conn(),
-        root,
-        selector,
-        path,
-        source,
-        page,
-        max_output_bytes,
-    )
-    .map_err(IndexError::from_anyhow)
-}
-
-pub(crate) fn batch_enclosing_ranges_for_read(
-    reader: &CodeMapReader,
-    path: &str,
-    ranges: &[(u64, u64)],
-) -> Result<BTreeMap<(u64, u64), EnclosingSymbol>, IndexError> {
-    batch_enclosing_ranges(reader.conn(), path, ranges).map_err(IndexError::from_anyhow)
-}
-
-pub(crate) fn batch_enclosing_for_paths_for_read(
-    reader: &CodeMapReader,
-    paths: &[&str],
-) -> Result<BTreeMap<String, Vec<EnclosingSymbol>>, IndexError> {
-    batch_enclosing_for_paths(reader.conn(), paths).map_err(IndexError::from_anyhow)
-}
-
-#[cfg(feature = "lint")]
-pub(crate) fn evaluate_edit_pulse_for_read(
-    reader: Option<&CodeMapReader>,
-    root: &Path,
-    adapter: &acdd_core::config::Adapter,
-    lint: &LintConfig,
-    path: &str,
-    revision: &str,
-) -> Result<crate::db::lint::edit_pulse::types::EditPulseReport, IndexError> {
-    let paths = [path.to_owned()];
-    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-    let req = crate::db::lint::EditPulseRequest {
-        workspace_root: root,
-        paths: &paths,
-        architecture: Some(lint),
-        policy: &policy,
-        git_baseline: Some(revision),
-        adapter: Some(adapter),
-        link_fn: None,
-    };
-    super::codemap::evaluate_edit_pulse(reader, &req).map_err(IndexError::from_anyhow)
 }

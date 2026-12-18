@@ -2,7 +2,7 @@ use super::component_graph::assign_components;
 use super::delta_frontiers::{load_frontier_local_facts, DeltaAdmission, DeltaFrontiers};
 use super::invalidation::named_projection_candidates;
 use crate::ast;
-use crate::db::writer::{delta_queries, pipeline_session::PipelineDbSession};
+use crate::db::writer::pipeline_session::PipelineDbSession;
 use crate::linker;
 use crate::models::{compact_graph::CompactGraph, FileEntry, Node};
 use crate::typed_facts::{decode_facts, TypedFacts};
@@ -70,7 +70,8 @@ pub(super) fn hydrate_and_link_delta(
             .collect();
         // Borrow compact route metadata for endpoint provider selection. Full
         // provider facts still enter through the canonical convergence below.
-        let route_catalog: Vec<Node> = delta_queries::load_route_catalog(admitted)?
+        let route_catalog: Vec<Node> = admitted
+            .load_route_catalog()?
             .into_iter()
             .filter(|node| {
                 !modified.contains(&node.path) && inventory.contains_key(node.path.as_str())
@@ -174,7 +175,7 @@ pub(super) fn hydrate_and_link_delta(
     {
         let complete: BTreeSet<_> = facts.keys().cloned().collect();
         for (node, _is_shared_owner) in
-            delta_queries::load_hydration_candidate_nodes(admitted, &tokens, &suffix_ids)?
+            admitted.load_hydration_candidate_nodes(&tokens, &suffix_ids)?
         {
             if complete.contains(&node.path) || modified.contains(&node.path) {
                 continue;
@@ -233,13 +234,15 @@ fn doc_symbol_suffix_ids(
         }
     }
     let terms: Vec<_> = terms.into_iter().collect();
-    let mut matches = delta_queries::load_node_search_matches(admitted, &terms)?
+    let mut matches = admitted
+        .load_node_search_matches(&terms)?
         .into_iter()
         .filter(|(_, qualname)| has_dotted_suffix_in(qualname, doc_symbols))
         .collect::<Vec<_>>();
     if !fallback_symbols.is_empty() {
         matches.extend(
-            delta_queries::load_dotted_qualnames(admitted)?
+            admitted
+                .load_dotted_qualnames()?
                 .into_iter()
                 .filter(|(_, qualname)| has_dotted_suffix_in(qualname, &fallback_symbols)),
         );

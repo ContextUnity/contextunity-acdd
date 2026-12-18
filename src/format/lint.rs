@@ -1,4 +1,5 @@
-use super::core::{escape_text, inline_code, line_number, text_field, u64_field};
+use super::fields::{line_number, text_field, u64_field};
+use super::text::{escape_text, inline_code};
 use serde_json::Value;
 
 pub(super) fn render(value: &Value, title: &str) -> String {

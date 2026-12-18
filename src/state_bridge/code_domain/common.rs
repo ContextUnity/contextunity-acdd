@@ -1,6 +1,6 @@
 //! Shared `CodeDomainProvider` struct and helper functions (`code_domain` leaf module).
 
-pub(super) use super::super::common::{collect_git_diff_paths, effective_baseline_ref};
+pub(super) use super::super::diff_paths::{collect_git_diff_paths, effective_baseline_ref};
 use acdd_core::config::Adapter;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_index::db::LiveSourceOverlay;

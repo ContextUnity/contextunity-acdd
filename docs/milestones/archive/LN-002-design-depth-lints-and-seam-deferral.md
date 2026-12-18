@@ -130,7 +130,7 @@ closure:
 | `field-leak` | A guarded type's field written, borrowed, indexed, or method-called outside the type's own methods | field nodes + `references`/`mutates` edges. The index records 6,258 fields and 2,200 `references` into them but only 23 `mutates`, without read vs write/borrow/index/method-call kinds; `field-leak` waits for field-access classification from the indexer audit and ships last or moves to its own task |
 | `wide-directory` | More than 15 source files/directories in one directory | path dictionary |
 
-**Carry-over from LN-001.** About 15 `#[cfg(test)]` modules under `crates/**/src` still build filesystem state through `acdd_core::fs::ScopedTempDir`, which the LN-001 tempdir rules do not catch; most exercise private items. Relocate them through public seams in the `design-depth-lints` task (or a dedicated task if they need API changes), then extend `ARCH-TEMPDIR-SINGLE-OWNER` to `ScopedTempDir` in crate `src`.
+**Carry-over from LN-001.** About 15 `#[cfg(test)]` modules under `crates/**/src` still build filesystem state through `acdd_core::fs::temp::ScopedTempDir`, which the LN-001 tempdir rules do not catch; most exercise private items. Relocate them through public seams in the `design-depth-lints` task (or a dedicated task if they need API changes), then extend `ARCH-TEMPDIR-SINGLE-OWNER` to `ScopedTempDir` in crate `src`.
 
 **Non-goals.**
 - Running `deslop-please` as an external dependency.

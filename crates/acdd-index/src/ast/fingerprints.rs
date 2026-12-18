@@ -647,7 +647,7 @@ fn normalize_statement_into(
             parents.pop();
             inside_masked_literal_depth = inside_masked_literal_depth.saturating_sub(1);
         };
-        if !super::syntax::advance_cursor_within(&mut cursor, false, Some(stmt_id), ascend) {
+        if !super::walk::advance_cursor_within(&mut cursor, false, Some(stmt_id), ascend) {
             return token_count;
         }
     }

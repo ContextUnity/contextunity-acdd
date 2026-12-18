@@ -1,16 +1,15 @@
 use super::commitments::{read_metadata, MetadataKey, MAX_QUERY_RESULT_BYTES};
 use crate::db::facade::codemap_handle::IndexError;
-use crate::models::stable_hash64;
 use acdd_core::{
-    format::estimate_json_bytes,
-    response::{Detail, QueryOptions, MAX_PAGE_SIZE},
+    format::json::estimate_json_bytes,
+    response::{QueryOptions, MAX_PAGE_SIZE},
 };
 use anyhow::{bail, ensure, Result};
 use rusqlite::{types::ValueRef, Connection, ToSql};
 use serde_json::{json, Map, Value};
 
 /// Validates query options and returns the current index generation string.
-pub fn generation(conn: &Connection, options: &QueryOptions) -> Result<String> {
+pub(crate) fn generation(conn: &Connection, options: &QueryOptions) -> Result<String> {
     ensure!(
         (1..=MAX_PAGE_SIZE).contains(&options.limit),
         "limit must be 1..=100"
@@ -37,7 +36,12 @@ pub fn generation(conn: &Connection, options: &QueryOptions) -> Result<String> {
 }
 
 /// Encodes paginated query items and pagination metadata into a JSON Value.
-pub fn value(items: Vec<Value>, total: usize, options: &QueryOptions, generation: &str) -> Value {
+pub(crate) fn value(
+    items: Vec<Value>,
+    total: usize,
+    options: &QueryOptions,
+    generation: &str,
+) -> Value {
     let next = options.offset.saturating_add(items.len());
     let has_more = next < total;
     json!({
@@ -48,7 +52,7 @@ pub fn value(items: Vec<Value>, total: usize, options: &QueryOptions, generation
 }
 
 /// Executes a read-only count query.
-pub fn count(conn: &Connection, sql: &str, params: &[&dyn ToSql]) -> Result<usize> {
+pub(crate) fn count(conn: &Connection, sql: &str, params: &[&dyn ToSql]) -> Result<usize> {
     let budget = QueryBudget::new(conn);
     budget.check()?;
     let mut statement = conn.prepare(sql)?;
@@ -59,7 +63,7 @@ pub fn count(conn: &Connection, sql: &str, params: &[&dyn ToSql]) -> Result<usiz
 }
 
 /// Executes a paginated query with structural row formatting.
-pub fn query(
+pub(crate) fn query(
     conn: &Connection,
     sql: &str,
     params: &[&dyn ToSql],
@@ -69,7 +73,7 @@ pub fn query(
 }
 
 /// Executes a paginated query with opaque row formatting.
-pub fn query_opaque(
+pub(crate) fn query_opaque(
     conn: &Connection,
     sql: &str,
     params: &[&dyn ToSql],
@@ -138,90 +142,6 @@ fn query_with_mode(
             Ok(value(items, total, options, &generation))
         }
         Err(err) => Err(err),
-    }
-}
-
-/// Formats standard SQL projection columns for nodes with dictionary path.
-pub fn nodes(alias: &str, detail: Detail) -> String {
-    nodes_with_path(
-        alias,
-        detail,
-        &format!("(SELECT path FROM path_dictionary WHERE path_id={alias}.path_id)"),
-    )
-}
-
-/// Formats SQL projection columns for nodes with a custom path expression.
-pub fn nodes_with_path(alias: &str, detail: Detail, path_expression: &str) -> String {
-    let path = format!("{path_expression} AS path");
-    if detail == Detail::Full {
-        format!(
-            "{alias}.node_id,{alias}.id,{alias}.kind,{alias}.name,{alias}.qualname,{alias}.path_id,{path},{alias}.line,{alias}.end_line,{alias}.is_test,{alias}.language,{alias}.generated,{alias}.details,{alias}.node_hash,{alias}.owner_path_id"
-        )
-    } else {
-        format!(
-            "{alias}.id,{alias}.kind,{alias}.name,{alias}.qualname,{path},{alias}.line,{alias}.end_line,{alias}.language"
-        )
-    }
-}
-
-pub(crate) fn docs(alias: &str, detail: Detail) -> String {
-    columns(
-        alias,
-        detail,
-        &[
-            "doc_id",
-            "path",
-            "section_title",
-            "doc_type",
-            "size",
-            "is_invariant",
-        ],
-    )
-}
-
-pub(crate) fn edges(alias: &str, detail: Detail) -> String {
-    let src = format!("(SELECT id FROM nodes WHERE node_hash={alias}.src_hash) AS src_public_id");
-    let dst = format!("(SELECT id FROM nodes WHERE node_hash={alias}.dst_hash) AS dst_public_id");
-    let path = format!("(SELECT path FROM path_dictionary WHERE path_id={alias}.path_id) AS path");
-    let confidence = format!(
-        "(SELECT evidence FROM coverage_evidence WHERE evidence_id={alias}.confidence_id) AS confidence"
-    );
-    if detail == Detail::Full {
-        let evidence = format!(
-            "(SELECT evidence FROM coverage_evidence WHERE evidence_id={alias}.evidence_id) AS evidence"
-        );
-        format!(
-            "{src},{dst},{alias}.kind,{path},{alias}.line,{evidence},{confidence},{alias}.occurrence_count"
-        )
-    } else {
-        format!(
-            "{src},{dst},{alias}.kind,{path},{alias}.line,{confidence},{alias}.occurrence_count"
-        )
-    }
-}
-
-pub(crate) fn coverage(alias: &str, detail: Detail) -> String {
-    let expression = format!(
-        "(SELECT expression FROM coverage_expressions WHERE expression_id={alias}.expression_id) AS expression"
-    );
-    if detail == Detail::Full {
-        format!(
-            "(SELECT path FROM path_dictionary WHERE path_id={alias}.path_id) AS path,{alias}.line,{expression},{alias}.status,(SELECT evidence FROM coverage_evidence WHERE evidence_id={alias}.evidence_id) AS evidence"
-        )
-    } else {
-        format!("{alias}.line,{expression},{alias}.status")
-    }
-}
-
-fn columns(alias: &str, detail: Detail, names: &[&str]) -> String {
-    if detail == Detail::Full {
-        format!("{alias}.*")
-    } else {
-        names
-            .iter()
-            .map(|name| format!("{alias}.{name}"))
-            .collect::<Vec<_>>()
-            .join(",")
     }
 }
 
@@ -560,44 +480,4 @@ fn sqlite_cell_json(raw: ValueRef<'_>, json_col: bool) -> (Value, usize) {
             v.len().saturating_mul(2).saturating_add(2),
         ),
     }
-}
-
-// Stored decorates edges point from decorator to target; dependency walks reverse them.
-pub(crate) const FORWARD_DEPENDENCIES: &str =
-    "'calls','possible_calls','inherits','implements','overrides','extends','includes','mutates','handles','references','calls_endpoint','defines_table','queries_table','mutates_table','references_table'";
-pub(crate) const REVERSE_DEPENDENCIES: &str = "'decorates'";
-pub(crate) const STRUCTURAL_DEPENDENCIES: &str = ",'imports','contains','documents'";
-
-/// Counts immediate dependency links for a symbol ID in the given direction.
-pub(crate) fn immediate_links(
-    conn: &Connection,
-    id: &str,
-    inbound: bool,
-    structural: bool,
-) -> Result<usize> {
-    let (forward, reverse) = if inbound {
-        ("dst_hash", "src_hash")
-    } else {
-        ("src_hash", "dst_hash")
-    };
-    let extra = if structural {
-        STRUCTURAL_DEPENDENCIES
-    } else {
-        ""
-    };
-    let forward = count(
-        conn,
-        &format!(
-            "SELECT count(*) FROM edges WHERE {forward}=?1 AND kind IN({FORWARD_DEPENDENCIES}{extra})"
-        ),
-        &[&stable_hash64(id)],
-    )?;
-    let reverse = count(
-        conn,
-        &format!(
-            "SELECT count(*) FROM edges WHERE {reverse}=?1 AND kind IN({REVERSE_DEPENDENCIES})"
-        ),
-        &[&stable_hash64(id)],
-    )?;
-    Ok(forward.saturating_add(reverse))
 }

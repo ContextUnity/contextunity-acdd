@@ -73,19 +73,12 @@ impl CommitmentDomain {
 
 /// Full-text search index domains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FtsDomain {
+pub(crate) enum FtsDomain {
     NodeSearch,
     DocSearch,
 }
 
 impl FtsDomain {
-    /// Returns the unchanged index name.
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::NodeSearch => "node_search",
-            Self::DocSearch => "doc_search",
-        }
-    }
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         match name {
             "node_search" => Some(Self::NodeSearch),

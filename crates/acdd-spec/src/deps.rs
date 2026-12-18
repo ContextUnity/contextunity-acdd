@@ -1,16 +1,15 @@
 //! Static dependency syntax parsing, target resolution, and cycle validation (`INV-SINGLE-OWNER`).
 
-use crate::discovery::{
-    collect_archived_specs, collect_workspace_specs, is_completed_archive_doc,
-    resolve_linked_workspace_root, resolve_spec_repositories,
-};
+use crate::discovery::archive::{collect_archived_specs, is_completed_archive_doc};
+use crate::discovery::repos::{resolve_linked_workspace_root, resolve_spec_repositories};
+use crate::discovery::workspace::collect_workspace_specs;
 use crate::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
 use crate::spec::{is_safe_path_segment_id, SpecDocument, SpecStatus};
 use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN};
-use acdd_core::fs::canonical_root;
+use acdd_core::fs::workspace_paths::canonical_root;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -316,7 +315,7 @@ fn resolve_archived_dep(
     }
 
     let mut scratch_warnings = Vec::new();
-    if let Some(found) = crate::discovery::visit_archived_specs(
+    if let Some(found) = crate::discovery::archive::visit_archived_specs(
         scope.ws_path,
         scope.collections,
         false,

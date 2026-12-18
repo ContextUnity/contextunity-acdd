@@ -255,6 +255,16 @@ impl SemanticRule {
         }
     }
 
+    pub(crate) fn apis(&self) -> [Option<&Api>; 2] {
+        match &self.operation {
+            SemanticOperation::SymbolAttachment { callee, .. } => [Some(callee), None],
+            SemanticOperation::EndpointProjection {
+                callee, attachment, ..
+            } => [Some(callee), Some(&attachment.callee)],
+            _ => [None, None],
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         self.validate_fields()
             .with_context(|| format!("semantic rule {}", self.id))
@@ -882,58 +892,11 @@ pub(crate) fn execute_class_attribute_rule(
     ));
 }
 
-pub(crate) fn semantic_rule_apis(rule: &SemanticRule) -> [Option<&Api>; 2] {
-    match &rule.operation {
-        SemanticOperation::SymbolAttachment { callee, .. } => [Some(callee), None],
-        SemanticOperation::EndpointProjection {
-            callee, attachment, ..
-        } => [Some(callee), Some(&attachment.callee)],
-        _ => [None, None],
-    }
-}
-
-pub(crate) fn imported_rule_candidates(
-    rules: &[super::syntax::SyntaxRule],
-    indices: &[usize],
-    imports: &std::collections::HashMap<(&str, &str), Vec<(&str, usize)>>,
-) -> std::collections::HashMap<String, Vec<usize>> {
-    use super::syntax::SyntaxOperation;
-    let mut candidates = std::collections::HashMap::<String, Vec<usize>>::new();
-    for (index, rule) in indexed_rules(rules, indices.iter().copied()) {
-        let (module, export) = match &rule.operation {
-            SyntaxOperation::RenderContext { module, export, .. }
-            | SyntaxOperation::NamedRouteCall { module, export, .. } => (module, export),
-            SyntaxOperation::TemplateLoader {
-                module,
-                environment,
-                ..
-            } => (module, environment),
-            _ => continue,
-        };
-        for &(alias, _) in imports
-            .get(&(module.as_str(), export.as_str()))
-            .into_iter()
-            .flatten()
-        {
-            candidates.entry(alias.to_owned()).or_default().push(index);
-        }
-    }
-    candidates
-}
-
 pub(crate) fn indexed_rules<T, I>(rules: &[T], indices: I) -> impl Iterator<Item = (usize, &T)>
 where
     I: IntoIterator<Item = usize>,
 {
     indices.into_iter().map(move |index| (index, &rules[index]))
-}
-
-pub(crate) fn scoped_relative_path(scope: &str, relative: &str) -> String {
-    if scope.is_empty() {
-        relative.to_owned()
-    } else {
-        format!("{scope}/{relative}")
-    }
 }
 
 pub(crate) fn relative_under_directory<'a>(

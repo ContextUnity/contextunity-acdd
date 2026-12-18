@@ -10,7 +10,7 @@ use crate::types::{
 };
 use acdd_core::contracts::ids::{RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::same_filesystem_path;
+use acdd_core::fs::path_identity::same_filesystem_path;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, Row};
 use std::collections::BTreeSet;
 use std::path::Path;

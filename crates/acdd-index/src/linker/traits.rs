@@ -49,7 +49,7 @@ pub(crate) use crate::languages::profile::{
 };
 
 /// A workspace namespace selected by an explicit module path.
-pub struct ExplicitModuleTarget {
+pub(crate) struct ExplicitModuleTarget {
     pub(in crate::linker) namespace: String,
     pub(in crate::linker) workspace: String,
 }
@@ -242,7 +242,7 @@ pub(crate) trait ReferenceExtension {
 }
 
 /// Borrowed state used by language-owned reference dispatch.
-pub struct ReferencePhase<'a, 'b> {
+pub(crate) struct ReferencePhase<'a, 'b> {
     pub(in crate::linker) input: &'b crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) reference: &'b crate::models::Reference,
     pub(in crate::linker) profile: Option<&'a dyn crate::languages::LanguageProfile>,

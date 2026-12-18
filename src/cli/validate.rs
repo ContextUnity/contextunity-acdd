@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::path::Path;
 
 /// Validate one document or workspace with explicit `--config` and `--workflow` overrides.
-pub fn run_with_options(
+pub(crate) fn run_with_options(
     root: &Path,
     relative: Option<&Path>,
     explicit_config: Option<&Path>,

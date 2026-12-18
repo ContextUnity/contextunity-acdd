@@ -1,9 +1,7 @@
 //! `code_map_overview` Markdown layout: workspace summary, resolution health, and discovery hubs.
 
-use crate::format::core::{
-    append_fenced_block, escape_text, inline_code, page_items, scalar_text, strings, text_field,
-    u64_field,
-};
+use crate::format::fields::{page_items, scalar_text, strings, text_field, u64_field};
+use crate::format::text::{append_fenced_block, escape_text, inline_code};
 use serde_json::Value;
 
 /// Semantic discovery operations with a domain-specific Markdown layout.
@@ -315,7 +313,7 @@ pub(super) fn render_overview(out: &mut String, value: &Value) {
     if let Some(t) = value.get("topology") {
         render_json_section(out, "Module topology", t);
     }
-    crate::format::core::render_overview_lint_zones(out, value);
+    render_overview_lint_zones(out, value);
     render_overview_metadata(out, value);
 }
 
@@ -631,4 +629,25 @@ fn render_manifest_component_item(out: &mut String, c: &Value) {
         ));
     }
     out.push('\n');
+}
+
+pub(super) fn render_overview_lint_zones(out: &mut String, value: &Value) {
+    for (field, key, label) in [
+        ("lint_zones", "name", "Lint zones"),
+        ("active_lint_rules", "id", "Active lint rules"),
+    ] {
+        if let Some(arr) = value.get(field).and_then(Value::as_array) {
+            let names: Vec<String> = arr
+                .iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| text_field(v, key))
+                        .map(|s| format!("`{}`", escape_text(s)))
+                })
+                .collect();
+            if !names.is_empty() {
+                out.push_str(&format!("\n- **{label}:** {}\n", names.join(", ")));
+            }
+        }
+    }
 }

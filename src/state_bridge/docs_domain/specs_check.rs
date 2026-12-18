@@ -1,6 +1,6 @@
 //! `docs.specs` check parameter parsing, schema, and required-spec validation.
 
-use super::super::common::{collect_spec_selectors, is_active_collection_spec_rel};
+use super::super::specs_digest::{collect_spec_selectors, is_active_collection_spec_rel};
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -96,7 +96,9 @@ pub(super) fn check_required_specs(
         {
             return false;
         }
-        let Ok(content) = acdd_core::fs::read_confined_utf8(worktree, Path::new(&norm)) else {
+        let Ok(content) =
+            acdd_core::fs::confined_io::read_confined_utf8(worktree, Path::new(&norm))
+        else {
             return false;
         };
         let owning_col_key = acdd_spec::match_spec_collection(effective_cols, &norm);

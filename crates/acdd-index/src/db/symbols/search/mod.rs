@@ -6,7 +6,7 @@ mod query;
 use crate::db::lint::ValidatedArchitectureRules;
 use crate::db::reader::docs::search_docs_with_literal_path;
 #[cfg(feature = "lint")]
-use crate::db::reader::inspect::load_governance;
+use crate::db::reader::governance::load_governance;
 use crate::db::reader::types::DocSearchOptions;
 use crate::db::symbols::types::{FederatedSearch, SearchOptions, SearchScope};
 use crate::models::details::NodeDetailKey;
@@ -110,7 +110,7 @@ pub fn search_federated(
     #[cfg(feature = "lint")]
     let scoped = match (&validated, path_filter) {
         (Some(v), Some(prefix)) => {
-            let (z, r) = crate::db::reader::inspect::zones_and_rules_for_scope(conn, v, prefix)?;
+            let (z, r) = crate::db::reader::governance::zones_and_rules_for_scope(conn, v, prefix)?;
             Some((
                 z.into_iter().collect::<std::collections::BTreeSet<_>>(),
                 r.into_iter().collect::<std::collections::BTreeSet<_>>(),

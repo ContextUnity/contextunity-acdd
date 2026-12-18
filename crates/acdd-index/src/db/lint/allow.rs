@@ -1,7 +1,7 @@
 //! Confined `.acdd/lint/allow.yaml` loading, path resolution, and violation filtering.
 
 use super::types::LintViolation;
-use acdd_core::fs::{checked_child, read_confined_regular_utf8};
+use acdd_core::fs::confined_io::{checked_child, read_confined_regular_utf8};
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_lint::{LintAllowEntry, LintAllowFile, DEFAULT_LINT_ALLOW_PATH};
 use anyhow::{bail, Result};

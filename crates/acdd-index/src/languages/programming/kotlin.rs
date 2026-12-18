@@ -1,10 +1,10 @@
+use crate::ast::relations;
+use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
     CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
 };
-use crate::ast::relations;
-use crate::ast::syntax::{text, ScopeBindings};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct Kotlin;
@@ -127,7 +127,7 @@ impl LanguageProfile for Kotlin {
             .unwrap_or_else(|| self.module_name(path))
     }
     fn normalize_import(&self, _owner: &str, module: &str) -> Option<ImportPath> {
-        Some(syntax::symbol_import_path(module))
+        Some(ImportPath::symbol(module))
     }
     fn class_scope(&self) -> bool {
         true
@@ -149,12 +149,12 @@ impl LanguageProfile for Kotlin {
             if let Some(module) = syntax::named(ctx.node, ctx.source, &["identifier"]) {
                 if syntax::child(ctx.node, &["wildcard_import"]).is_some() {
                     let target = format!("{module}.*");
-                    syntax::import(ctx, facts, &target, Some("*".to_owned()));
+                    ctx.import_module(facts, &target, Some("*".to_owned()));
                 } else {
                     let alias = syntax::child(ctx.node, &["import_alias"])
                         .and_then(|n| syntax::named(n, ctx.source, &["type_identifier"]))
                         .or_else(|| module.rsplit('.').next());
-                    syntax::import(ctx, facts, module, alias.map(str::to_owned));
+                    ctx.import_module(facts, module, alias.map(str::to_owned));
                 }
             }
         }
@@ -162,16 +162,15 @@ impl LanguageProfile for Kotlin {
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if ctx.node.kind() == "constructor_invocation" {
             if let Some(ty) = syntax::child(ctx.node, &["user_type"]) {
-                syntax::constructor_call_reference(ctx, facts, ty);
+                ctx.constructor_call_reference(facts, ty);
             }
         } else if ctx.node.kind() == "constructor_delegation_call" {
             let target = ctx.node.named_child(0).unwrap_or(ctx.node);
-            syntax::call_reference(ctx, facts, text(target, ctx.source), false);
+            ctx.call_reference(facts, text(target, ctx.source), false);
         }
         if ctx.node.kind() == "call_expression" {
             if let Some(callee) = ctx.node.named_child(0) {
-                syntax::call_reference(
-                    ctx,
+                ctx.call_reference(
                     facts,
                     text(callee, ctx.source),
                     !matches!(callee.kind(), "simple_identifier" | "navigation_expression"),

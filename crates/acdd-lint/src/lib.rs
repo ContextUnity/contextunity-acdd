@@ -244,7 +244,7 @@ rules:
     kind: ast_pattern
     from: { zones: ["core"], languages: ["rust"] }
     ast_pattern: "std::fs::read_to_string($P)"
-    fix: "Use acdd_core::fs::read_confined_utf8."
+    fix: "Use acdd_core::fs::confined_io::read_confined_utf8."
     examples:
       fail:
         - name: direct_read
