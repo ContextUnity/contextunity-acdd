@@ -1,10 +1,10 @@
 //! Pure edge and external-symbol rule predicates shared by full-graph evaluation and the live edit pulse.
 
+use super::membership::PathMembership;
 use crate::db::lint::catalog::rules::{
     selector_has_internal_criteria, selector_matches_file, selector_matches_node,
 };
 use crate::db::lint::types::{ExternalOccurrence, IndexedNode};
-use acdd_core::path_policy::glob_matches;
 use acdd_lint::{ArchRuleSpec, ArchitectureConfig, ZoneSelector};
 
 pub(in crate::db::lint) fn external_source_matches_selector<'a>(
@@ -76,11 +76,7 @@ pub(in crate::db::lint) fn check_single_owner_edge_violation(
     dst_lang: Option<&str>,
 ) -> Option<String> {
     let to_sel = spec.to.as_ref()?;
-    if spec
-        .owner_paths
-        .iter()
-        .any(|pat| glob_matches(pat, &src.path))
-    {
+    if PathMembership::for_globs(&spec.owner_paths).admits(&src.path) {
         return None;
     }
     if let Some(from_sel) = &spec.from {
@@ -106,12 +102,7 @@ pub(in crate::db::lint) fn check_external_rule_violation(
     if to_sel.external_symbols.is_empty() {
         return None;
     }
-    if single_owner
-        && spec
-            .owner_paths
-            .iter()
-            .any(|pat| glob_matches(pat, &ext.path))
-    {
+    if single_owner && PathMembership::for_globs(&spec.owner_paths).admits(&ext.path) {
         return None;
     }
     let matched = to_sel

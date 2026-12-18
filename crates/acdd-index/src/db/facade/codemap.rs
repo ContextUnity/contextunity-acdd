@@ -9,7 +9,8 @@ use crate::db::analyze::{analyze_with_mode, collect_untouched_cochange_siblings,
 use crate::db::lint::edit_pulse::{self, types::EditPulseReport, EditPulseRequest};
 #[cfg(feature = "lint")]
 use crate::db::lint::{
-    enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintRequest,
+    enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintReport,
+    LintReportCache, LintRequest,
 };
 use crate::db::paging;
 use crate::db::reader::{
@@ -34,6 +35,8 @@ use std::path::Path;
 /// Opaque read-only facade over an admitted code-map SQLite connection.
 pub struct CodeMapReader {
     conn: Connection,
+    #[cfg(feature = "lint")]
+    lint_cache: LintReportCache,
 }
 
 /// Generation-locked read-only code-map session guarding against concurrent index rebuilds.
@@ -112,7 +115,7 @@ impl LockedCodeMapSession {
 
     fn from_parts(conn: Connection, lock: FileLockGuard) -> Self {
         Self {
-            reader: CodeMapReader { conn },
+            reader: CodeMapReader::from_connection(conn),
             _lock: lock,
         }
     }
@@ -125,7 +128,11 @@ impl LockedCodeMapSession {
 
 impl CodeMapReader {
     fn from_connection(conn: Connection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            #[cfg(feature = "lint")]
+            lint_cache: LintReportCache::default(),
+        }
     }
 
     pub(crate) fn conn(&self) -> &Connection {
@@ -224,14 +231,39 @@ impl CodeMapReader {
             .map_err(|err| IndexError::from_anyhow(err.into()))
     }
 
-    /// Execute unified lint evaluation with optional diff context.
+    /// Evaluate lint once per (generation, request, diff, live architecture); repeated pages and
+    /// `--write-allow` scans reuse the cached typed report.
+    #[cfg(feature = "lint")]
+    pub fn lint_report(
+        &self,
+        req: &LintRequest<'_>,
+        diff: Option<&LintDiffContext<'_>>,
+    ) -> Result<std::sync::Arc<LintReport>, IndexError> {
+        self.lint_cache
+            .report(self.conn(), req, diff)
+            .map_err(IndexError::from_anyhow)
+    }
+
+    /// Evaluate and page lint once, bypassing the report cache: for one-shot callers that never request a second page.
+    #[cfg(feature = "lint")]
+    pub fn run_lint_once(
+        &self,
+        req: &LintRequest<'_>,
+        diff: Option<&LintDiffContext<'_>>,
+    ) -> Result<Value, IndexError> {
+        run_lint_with_diff(self.conn(), req, diff).map_err(IndexError::from_anyhow)
+    }
+
+    /// Execute unified lint evaluation with optional diff context and return one page.
     #[cfg(feature = "lint")]
     pub fn run_lint_with_diff(
         &self,
         req: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
     ) -> Result<Value, IndexError> {
-        run_lint_with_diff(self.conn(), req, diff).map_err(IndexError::from_anyhow)
+        self.lint_report(req, diff)?
+            .page(req, diff)
+            .map_err(IndexError::from_anyhow)
     }
 
     /// Collect untouched co-change siblings for `changed_paths`.

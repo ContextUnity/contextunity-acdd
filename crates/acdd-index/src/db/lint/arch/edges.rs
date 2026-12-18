@@ -1,5 +1,6 @@
 //! Dependency, single-owner, and external-symbol rule evaluation over indexed edges.
 
+use super::membership::PathMembership;
 use super::predicates::{
     check_dependency_edge_violation, check_external_rule_violation,
     check_single_owner_edge_violation, external_source_matches_selector,
@@ -192,30 +193,77 @@ fn external_matches_from_selector(
     }
 }
 
-pub(super) fn iter_rule_edges<'a>(
-    index: &'a LintIndexData,
-    spec: &'a ArchRuleSpec,
-    require_in_scope: bool,
-) -> impl Iterator<Item = (&'a IndexedEdge, &'a IndexedNode, &'a IndexedNode)> {
-    let nodes = index.nodes.as_ref().expect("nodes loaded");
-    let edges = index.edges.as_deref().expect("edges loaded");
-    edges.iter().filter_map(move |edge| {
-        if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec) {
-            return None;
+struct GatedEdge<'a> {
+    edge: &'a IndexedEdge,
+    src: &'a IndexedNode,
+    dst: &'a IndexedNode,
+    in_scope: bool,
+    test_free: bool,
+    pair: usize,
+}
+
+/// Rule-independent edge facts computed once per run: resolved nodes, archive exclusion, scope, and test policy.
+pub(super) struct ArchGraph<'a> {
+    pub(super) dispatch: InterfaceDispatchIndex<'a>,
+    edges: Vec<GatedEdge<'a>>,
+    /// Distinct `(src_path, dst_path)` file pairs; each rule evaluates its path selectors once per pair, not per edge.
+    pairs: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> ArchGraph<'a> {
+    pub(super) fn build(index: &'a LintIndexData) -> Self {
+        let nodes = index.nodes.as_ref().expect("nodes loaded");
+        let edges = index.edges.as_deref().expect("edges loaded");
+        let mut pair_ids: HashMap<(&str, &str), usize> = HashMap::new();
+        let mut pairs = Vec::new();
+        let gated = edges
+            .iter()
+            .filter_map(|edge| {
+                let (src, dst) = (nodes.get(&edge.src_hash)?, nodes.get(&edge.dst_hash)?);
+                if index.file_role(&src.path).is_archive()
+                    || index.file_role(&dst.path).is_archive()
+                {
+                    return None;
+                }
+                let key = (src.path.as_str(), dst.path.as_str());
+                let pair = *pair_ids.entry(key).or_insert_with(|| {
+                    pairs.push(key);
+                    pairs.len() - 1
+                });
+                Some(GatedEdge {
+                    edge,
+                    src,
+                    dst,
+                    in_scope: index.scope.in_scope(&edge.path) || index.scope.in_scope(&src.path),
+                    test_free: edge_allowed_for_test_policy(index, src, dst, edge, false),
+                    pair,
+                })
+            })
+            .collect();
+        Self {
+            dispatch: InterfaceDispatchIndex::build(index),
+            edges: gated,
+            pairs,
         }
-        let (src, dst) = (nodes.get(&edge.src_hash)?, nodes.get(&edge.dst_hash)?);
-        if index.file_role(&src.path).is_archive() || index.file_role(&dst.path).is_archive() {
-            return None;
-        }
-        if require_in_scope && !index.scope.in_scope(&edge.path) && !index.scope.in_scope(&src.path)
-        {
-            return None;
-        }
-        if !edge_allowed_for_test_policy(index, src, dst, edge, spec.include_tests) {
-            return None;
-        }
-        Some((edge, src, dst))
-    })
+    }
+
+    /// Edges admitted by `spec`, in index order, whose file pair passes `admits(src_path, dst_path)` (a necessary path
+    /// condition; node predicates still run on the survivors).
+    pub(super) fn rule_edges<'s>(
+        &'s self,
+        spec: &'s ArchRuleSpec,
+        require_in_scope: bool,
+        admits: impl Fn(&str, &str) -> bool,
+    ) -> impl Iterator<Item = (&'a IndexedEdge, &'a IndexedNode, &'a IndexedNode)> + 's {
+        let pair_ok: Vec<bool> = self.pairs.iter().map(|&(s, d)| admits(s, d)).collect();
+        self.edges.iter().filter_map(move |g| {
+            let admitted = pair_ok[g.pair]
+                && edge_kind_and_confidence_match_rule(g.edge.kind, g.edge.confidence, spec)
+                && (!require_in_scope || g.in_scope)
+                && (spec.include_tests || g.test_free);
+            admitted.then_some((g.edge, g.src, g.dst))
+        })
+    }
 }
 
 fn iter_rule_externals<'a>(
@@ -286,7 +334,7 @@ fn interface_allowed_for_dependency(
 pub(super) fn eval_dependency_rule(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
-    dispatch_idx: &InterfaceDispatchIndex<'_>,
+    graph: &ArchGraph<'_>,
     loaded: &LoadedRule,
     allow_only: bool,
     violations: &mut Vec<LintViolation>,
@@ -297,8 +345,14 @@ pub(super) fn eval_dependency_rule(
     };
     let check_internal = allow_only || selector_has_internal_criteria(to_sel);
     if check_internal {
-        for (edge, src, dst) in iter_rule_edges(index, spec, true) {
-            if is_permitted_interface_dispatch(dispatch_idx, spec, edge, dst, |iface| {
+        let (from_m, to_m) = (
+            PathMembership::for_selector(from_sel, &arch.zones),
+            PathMembership::for_selector(to_sel, &arch.zones),
+        );
+        // allow-only violations need only a matching source; forbid violations need both ends in their selectors.
+        let admits = |s: &str, d: &str| from_m.admits(s) && (allow_only || to_m.admits(d));
+        for (edge, src, dst) in graph.rule_edges(spec, true, admits) {
+            if is_permitted_interface_dispatch(&graph.dispatch, spec, edge, dst, |iface| {
                 interface_allowed_for_dependency(
                     index, arch, allow_only, from_sel, to_sel, &src.path, iface,
                 )
@@ -332,6 +386,7 @@ pub(super) fn eval_dependency_rule(
 pub(super) fn eval_single_owner(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
+    graph: &ArchGraph<'_>,
     loaded: &LoadedRule,
     violations: &mut Vec<LintViolation>,
 ) {
@@ -340,8 +395,17 @@ pub(super) fn eval_single_owner(
         return;
     };
 
+    let owners = PathMembership::for_globs(&spec.owner_paths);
     if selector_has_internal_criteria(to_sel) {
-        for (edge, src, dst) in iter_rule_edges(index, spec, true) {
+        let from_m = spec
+            .from
+            .as_ref()
+            .map(|sel| PathMembership::for_selector(sel, &arch.zones));
+        let to_m = PathMembership::for_selector(to_sel, &arch.zones);
+        let admits = |s: &str, d: &str| {
+            !owners.admits(s) && from_m.as_ref().is_none_or(|m| m.admits(s)) && to_m.admits(d)
+        };
+        for (edge, src, dst) in graph.rule_edges(spec, true, admits) {
             if let Some(msg) = check_single_owner_edge_violation(
                 arch,
                 spec,

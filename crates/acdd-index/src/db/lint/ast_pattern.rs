@@ -12,6 +12,7 @@ use crate::ast::SEARCH_MATCH_HORIZON;
 use crate::db::source::VerifiedSourceCache;
 use acdd_lint::{ArchitectureConfig, AstPatternSpec, ZoneSelector};
 use anyhow::{bail, Context, Result};
+use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::{Range, RangeInclusive};
@@ -285,19 +286,43 @@ pub(super) fn eval_ast_patterns_batched(
         })
         .collect();
 
-    run_ast_pattern_rules_on_files(
-        compile_rules(arch, ast_rules, &candidates, true)?,
-        (match_limit, timeout, true),
-        |path| sources.read_source(conn, source_cache, index, path),
-        |path, line| index.is_test_location(path, line),
-        |from, path, lines| {
-            let covers = scoped_node_covers(from, &arch.zones, index.file_language(path), lines);
-            index.any_file_node(path, covers)
-        },
-        |loaded, path, line, matched_text| {
-            let msg = format!("forbidden AST pattern match `{matched_text}`");
-            let p = path.to_owned();
-            push_arch_violation(violations, loaded, p, Some(line), msg, None, None);
-        },
-    )
+    // Sources are read and digest-verified sequentially (the connection never enters the parallel
+    // section); each worker then compiles its own matchers and evaluates a disjoint file chunk.
+    let (_, files_by_group) = compile_rules(arch, ast_rules, &candidates, true)?;
+    let mut preloaded: HashMap<&str, String> = HashMap::new();
+    for path in files_by_group.values().flat_map(BTreeMap::keys) {
+        if !preloaded.contains_key(path) {
+            let source = sources.read_source(conn, source_cache, index, path)?;
+            preloaded.insert(path, source.into_owned());
+        }
+    }
+    let chunk_len = candidates
+        .len()
+        .div_ceil(rayon::current_num_threads())
+        .max(1);
+    let chunks: Vec<Vec<LintViolation>> = candidates
+        .par_chunks(chunk_len)
+        .map(|chunk| {
+            let mut found = Vec::new();
+            run_ast_pattern_rules_on_files(
+                compile_rules(arch, ast_rules, chunk, true)?,
+                (match_limit, timeout, true),
+                |path| Ok(std::borrow::Cow::Borrowed(preloaded[path].as_str())),
+                |path, line| index.is_test_location(path, line),
+                |from, path, lines| {
+                    let covers =
+                        scoped_node_covers(from, &arch.zones, index.file_language(path), lines);
+                    index.any_file_node(path, covers)
+                },
+                |loaded, path, line, matched_text| {
+                    let msg = format!("forbidden AST pattern match `{matched_text}`");
+                    let p = path.to_owned();
+                    push_arch_violation(&mut found, loaded, p, Some(line), msg, None, None);
+                },
+            )?;
+            Ok(found)
+        })
+        .collect::<Result<_>>()?;
+    violations.extend(chunks.into_iter().flatten());
+    Ok(())
 }

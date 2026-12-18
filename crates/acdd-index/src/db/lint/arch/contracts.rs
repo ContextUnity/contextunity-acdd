@@ -1,21 +1,19 @@
 //! `boundary_entry` and `must_implement` rule evaluation.
 
-use super::edges::{
-    is_permitted_interface_dispatch, iter_rule_edges, push_edge_violation, InterfaceDispatchIndex,
-};
+use super::edges::{is_permitted_interface_dispatch, push_edge_violation, ArchGraph};
+use super::membership::PathMembership;
 use crate::db::lint::catalog::rules::{
     edge_kind_and_confidence_match_rule, push_arch_violation, selector_matches_node, LoadedRule,
 };
 use crate::db::lint::types::{IndexedEdge, IndexedNode, LintIndexData, LintViolation};
 use crate::models::tags::{EdgeKind, NodeKind};
-use acdd_core::path_policy::glob_matches;
 use acdd_lint::{external_symbol_matches_prefix, ArchRuleSpec, ArchitectureConfig, ZoneSelector};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn eval_boundary_entry(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
-    dispatch_idx: &InterfaceDispatchIndex<'_>,
+    graph: &ArchGraph<'_>,
     loaded: &LoadedRule,
     violations: &mut Vec<LintViolation>,
 ) {
@@ -23,15 +21,22 @@ pub(super) fn eval_boundary_entry(
     let Some(to_sel) = &spec.to else {
         return;
     };
-    let is_entrypoint = |path: &str| spec.entrypoints.iter().any(|pat| glob_matches(pat, path));
+    let entries = PathMembership::for_globs(&spec.entrypoints);
+    let is_entrypoint = |path: &str| entries.admits(path);
+    let from_m = spec
+        .from
+        .as_ref()
+        .map(|sel| PathMembership::for_selector(sel, &arch.zones));
+    let to_m = PathMembership::for_selector(to_sel, &arch.zones);
+    let admits = |s: &str, d: &str| from_m.as_ref().is_none_or(|m| m.admits(s)) && to_m.admits(d);
 
-    for (edge, src, dst) in iter_rule_edges(index, spec, true) {
+    for (edge, src, dst) in graph.rule_edges(spec, true, admits) {
         if let Some(from_sel) = &spec.from {
             if !selector_matches_node(from_sel, src, &arch.zones, index.file_language(&src.path)) {
                 continue;
             }
         }
-        if is_permitted_interface_dispatch(dispatch_idx, spec, edge, dst, |iface| {
+        if is_permitted_interface_dispatch(&graph.dispatch, spec, edge, dst, |iface| {
             !selector_matches_node(to_sel, iface, &arch.zones, index.file_language(&iface.path))
                 || is_entrypoint(&iface.path)
         }) {

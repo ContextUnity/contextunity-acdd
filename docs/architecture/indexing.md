@@ -170,6 +170,8 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
 
 `ARCH-L2-HOTPATH-NO-REGEX-NEW` and its `-QUALIFIED` variant (which differ in path scope) ban `Regex::new` in `crates/acdd-index` production code; `crates/acdd-index/src/reader/search.rs` is the named owner that compiles the caller-supplied `acdd_read` search pattern once per request.
 
+`ARCH-L2-HOTPATH-NO-GLOB-MATCH` bans uncompiled `glob_matches` calls under `crates/acdd-index/src/db/lint/arch/`: arch rules compile their globs once per run (`CompiledGlob` via the per-run `PathMembership`) and evaluate each distinct `(src_path, dst_path)` file pair once per rule, so per-edge loops only run node predicates on surviving pairs. Arch evaluation is linear in distinct files, not rules x edges x globs; the typed `LintReport` is evaluated once per (generation, request, diff, live architecture config) and paged from the `CodeMapReader` cache, so repeated MCP pages and `--write-allow` do not re-evaluate.
+
 ```acdd-rule
 - id: ARCH-L2-LINKER-BOUNDARY-ENTRY
   severity: error
@@ -251,6 +253,39 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
       - path: "crates/acdd-index/src/reader/search.rs"
         code: |
           pub fn owner(p: &str) -> bool { regex::Regex::new(p).is_ok() }
+
+- id: ARCH-L2-HOTPATH-NO-GLOB-MATCH
+  severity: error
+  kind: ast_pattern
+  from:
+    paths: ["crates/acdd-index/src/db/lint/arch/**"]
+    languages: ["rust"]
+  ast_pattern:
+    any_of: ["glob_matches($PAT, $PATH)", "path_policy::glob_matches($PAT, $PATH)"]
+  include_tests: false
+  message: "Ban uncompiled glob_matches calls in per-edge arch lint evaluation"
+  fix: "Compile the globs once per rule (CompiledGlob::new) and match the compiled form inside the loop."
+  examples:
+    fail:
+      - path: "crates/acdd-index/src/db/lint/arch/sample.rs"
+        code: |
+          use acdd_core::path_policy::glob_matches;
+          pub fn bad(pats: &[String], p: &str) -> bool { pats.iter().any(|g| glob_matches(g, p)) }
+      - name: qualified
+        path: "crates/acdd-index/src/db/lint/arch/sample.rs"
+        code: |
+          use acdd_core::path_policy;
+          pub fn bad(g: &str, p: &str) -> bool { path_policy::glob_matches(g, p) }
+    pass:
+      - path: "crates/acdd-index/src/db/lint/arch/sample.rs"
+        code: |
+          use acdd_core::path_policy::CompiledGlob;
+          pub fn good(g: &CompiledGlob, p: &str) -> bool { g.matches(p) }
+    skip:
+      - path: "crates/acdd-index/src/db/lint/catalog/sample.rs"
+        code: |
+          use acdd_core::path_policy::glob_matches;
+          pub fn outside_arch(g: &str, p: &str) -> bool { glob_matches(g, p) }
 
 - id: ARCH-DELTA-NO-SOURCE-IO
   invariant: INV-DELTA-NO-SOURCE-IO
