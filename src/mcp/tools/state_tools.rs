@@ -6,6 +6,7 @@ use crate::format::{OperationKind, OutputFormat};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::response::ResponsePolicy;
+use acdd_core::subsystems::ToolId;
 use acdd_spec::SubtaskStatus;
 use acdd_state::types::{BlackboardStatus, BlackboardTopic, RunStatus};
 use acdd_state::usecases::{
@@ -45,7 +46,7 @@ impl McpStateScope<'_> {
                         if via_state_tool {
                             crate::format::render_state_command_markdown(
                                 &StateCommandOutput::Claim(Box::new(claim.clone())),
-                                "acdd_state",
+                                ToolId::AcddState.as_str(),
                             )
                         } else {
                             acdd_state::context::render_claim_prompt_markdown(claim, None)
@@ -371,11 +372,12 @@ pub(super) async fn acdd_state(server: &Server, p: StateInput) -> CallToolResult
         .as_ref()
         .and_then(WorktreeInput::as_selector)
         .is_some_and(|s| !s.trim().is_empty());
-    run_state_blocking(server, format, "acdd_state", move |ctx| {
+    run_state_blocking(server, format, ToolId::AcddState.as_str(), move |ctx| {
         if p.action.is_read_only() {
             let query = build_state_query_from_input(p)?;
             let out = ctx.services.execute_state_query(query)?;
-            let md = crate::format::render_state_query_markdown(&out, "acdd_state", false);
+            let md =
+                crate::format::render_state_query_markdown(&out, ToolId::AcddState.as_str(), false);
             let val = out.into_untagged_json()?;
             Ok((md, val))
         } else {
@@ -404,7 +406,7 @@ pub(super) async fn acdd_state(server: &Server, p: StateInput) -> CallToolResult
             } else {
                 ctx.services.execute_state_command(cmd, false, None)?
             };
-            let md = crate::format::render_state_command_markdown(&out, "acdd_state");
+            let md = crate::format::render_state_command_markdown(&out, ToolId::AcddState.as_str());
             let val = out.into_untagged_json()?;
             Ok((md, val))
         }
@@ -415,7 +417,7 @@ pub(super) async fn acdd_state(server: &Server, p: StateInput) -> CallToolResult
 pub(super) async fn acdd_claim(server: &Server, p: ClaimInput) -> CallToolResult {
     let format = p.format.unwrap_or_default();
     let explicit_wt_nonempty = p.worktree.as_deref().is_some_and(|s| !s.trim().is_empty());
-    run_state_blocking(server, format, "acdd_claim", move |ctx| {
+    run_state_blocking(server, format, ToolId::AcddClaim.as_str(), move |ctx| {
         let req = ClaimReq {
             run: p.run,
             node: p.node,
@@ -443,7 +445,7 @@ pub(super) async fn acdd_claim(server: &Server, p: ClaimInput) -> CallToolResult
 pub(super) async fn acdd_verify(server: &Server, p: VerifyInput) -> CallToolResult {
     let format = p.format.unwrap_or_default();
     let explicit_wt_nonempty = p.worktree.as_deref().is_some_and(|s| !s.trim().is_empty());
-    run_state_blocking(server, format, "acdd_verify", move |ctx| {
+    run_state_blocking(server, format, ToolId::AcddVerify.as_str(), move |ctx| {
         let req = VerifyReq {
             run: p.run,
             node: p.node,
@@ -468,7 +470,7 @@ pub(super) async fn acdd_verify(server: &Server, p: VerifyInput) -> CallToolResu
 pub(super) async fn acdd_submit(server: &Server, p: SubmitInput) -> CallToolResult {
     let format = p.format.unwrap_or_default();
     let explicit_wt_nonempty = p.worktree.as_deref().is_some_and(|s| !s.trim().is_empty());
-    run_state_blocking(server, format, "acdd_submit", move |ctx| {
+    run_state_blocking(server, format, ToolId::AcddSubmit.as_str(), move |ctx| {
         let req = SubmitReq {
             run: p.run,
             node: p.node,
@@ -486,7 +488,7 @@ pub(super) async fn acdd_submit(server: &Server, p: SubmitInput) -> CallToolResu
         let out =
             ctx.services
                 .execute_state_command(StateCommand::Submit(Box::new(req)), false, None)?;
-        let md = crate::format::render_state_command_markdown(&out, "acdd_state");
+        let md = crate::format::render_state_command_markdown(&out, ToolId::AcddState.as_str());
         let StateCommandOutput::Submit(submit) = out else {
             unreachable!("Submit command always returns Submit output");
         };
@@ -498,107 +500,106 @@ pub(super) async fn acdd_submit(server: &Server, p: SubmitInput) -> CallToolResu
 
 pub(super) async fn acdd_blackboard(server: &Server, p: BlackboardInput) -> CallToolResult {
     let format = p.format.unwrap_or_default();
-    run_state_blocking(server, format, "acdd_blackboard", move |ctx| {
-        match p.action {
-            McpBlackboardAction::Read => {
-                let topic = p
-                    .topic
-                    .as_deref()
-                    .map(BlackboardTopic::from_str)
-                    .transpose()?;
-                let status = p
-                    .status
-                    .as_deref()
-                    .map(BlackboardStatus::from_str)
-                    .transpose()?;
-                let req = BlackboardReadReq {
-                    run: p.run,
-                    node: p.node,
-                    recipient_node: p.recipient_node,
-                    topic,
-                    status,
-                    limit: p.limit,
-                    offset: p.offset.unwrap_or(0),
-                    generation: p.generation,
+    let tool = ToolId::AcddBlackboard.as_str();
+    run_state_blocking(server, format, tool, move |ctx| match p.action {
+        McpBlackboardAction::Read => {
+            let topic = p
+                .topic
+                .as_deref()
+                .map(BlackboardTopic::from_str)
+                .transpose()?;
+            let status = p
+                .status
+                .as_deref()
+                .map(BlackboardStatus::from_str)
+                .transpose()?;
+            let req = BlackboardReadReq {
+                run: p.run,
+                node: p.node,
+                recipient_node: p.recipient_node,
+                topic,
+                status,
+                limit: p.limit,
+                offset: p.offset.unwrap_or(0),
+                generation: p.generation,
+                thread_id: p.thread_id,
+                since_seq: p.since_seq,
+                recipient: p.recipient,
+                mentions_only: p.mentions_only.unwrap_or(false),
+            };
+            let out = ctx
+                .services
+                .execute_state_query(StateQuery::BlackboardRead(req))?;
+            let StateQueryOutput::BlackboardRead(resp) = out else {
+                unreachable!("BlackboardRead query always returns BlackboardRead output");
+            };
+            let val = serde_json::to_value(&resp)?;
+            let md = crate::format::render_markdown(&val, tool);
+            Ok((md, val))
+        }
+        McpBlackboardAction::Post => {
+            let topic_str =
+                require_present(p.topic.filter(|s| !s.trim().is_empty()), "topic", "post")?;
+            let topic = BlackboardTopic::from_str(&topic_str)?;
+            let payload = require_present(
+                p.payload.filter(|s| !s.trim().is_empty()),
+                "payload",
+                "post",
+            )?;
+            let author = p.author.unwrap_or_else(|| "mcp".to_owned());
+            let req = BlackboardPostReq {
+                run: p.run,
+                node: p.node,
+                recipient_node: p.recipient_node,
+                subtask_ref: p.subtask_ref,
+                gate: p.gate,
+                author,
+                topic,
+                payload,
+            };
+            let out = ctx.services.execute_state_command(
+                StateCommand::BlackboardPost(req),
+                false,
+                None,
+            )?;
+            let StateCommandOutput::BlackboardPost(resp) = out else {
+                unreachable!("BlackboardPost command always returns BlackboardPost output");
+            };
+            let val = serde_json::to_value(&resp)?;
+            let md = crate::format::render_markdown(&val, tool);
+            Ok((md, val))
+        }
+        McpBlackboardAction::Wait => {
+            let timeout_seconds = p.timeout_seconds.filter(|&t| t > 0).ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "'timeout_seconds' (> 0) is required for action 'wait'",
+                )
+            })?;
+            let recipient = p
+                .recipient
+                .as_deref()
+                .map(acdd_core::BlackboardRecipient::from_str)
+                .transpose()?;
+            let req = BlackboardWaitQueryReq {
+                run: p.run,
+                wait: acdd_core::BlackboardWaitReq {
+                    since_seq: p.since_seq.unwrap_or(0),
+                    mentions_only: p.mentions_only.unwrap_or(true),
                     thread_id: p.thread_id,
-                    since_seq: p.since_seq,
-                    recipient: p.recipient,
-                    mentions_only: p.mentions_only.unwrap_or(false),
-                };
-                let out = ctx
-                    .services
-                    .execute_state_query(StateQuery::BlackboardRead(req))?;
-                let StateQueryOutput::BlackboardRead(resp) = out else {
-                    unreachable!("BlackboardRead query always returns BlackboardRead output");
-                };
-                let val = serde_json::to_value(&resp)?;
-                let md = crate::format::render_markdown(&val, "acdd_blackboard");
-                Ok((md, val))
-            }
-            McpBlackboardAction::Post => {
-                let topic_str =
-                    require_present(p.topic.filter(|s| !s.trim().is_empty()), "topic", "post")?;
-                let topic = BlackboardTopic::from_str(&topic_str)?;
-                let payload = require_present(
-                    p.payload.filter(|s| !s.trim().is_empty()),
-                    "payload",
-                    "post",
-                )?;
-                let author = p.author.unwrap_or_else(|| "mcp".to_owned());
-                let req = BlackboardPostReq {
-                    run: p.run,
-                    node: p.node,
-                    recipient_node: p.recipient_node,
-                    subtask_ref: p.subtask_ref,
-                    gate: p.gate,
-                    author,
-                    topic,
-                    payload,
-                };
-                let out = ctx.services.execute_state_command(
-                    StateCommand::BlackboardPost(req),
-                    false,
-                    None,
-                )?;
-                let StateCommandOutput::BlackboardPost(resp) = out else {
-                    unreachable!("BlackboardPost command always returns BlackboardPost output");
-                };
-                let val = serde_json::to_value(&resp)?;
-                let md = crate::format::render_markdown(&val, "acdd_blackboard");
-                Ok((md, val))
-            }
-            McpBlackboardAction::Wait => {
-                let timeout_seconds = p.timeout_seconds.filter(|&t| t > 0).ok_or_else(|| {
-                    AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        "'timeout_seconds' (> 0) is required for action 'wait'",
-                    )
-                })?;
-                let recipient = p
-                    .recipient
-                    .as_deref()
-                    .map(acdd_core::BlackboardRecipient::from_str)
-                    .transpose()?;
-                let req = BlackboardWaitQueryReq {
-                    run: p.run,
-                    wait: acdd_core::BlackboardWaitReq {
-                        since_seq: p.since_seq.unwrap_or(0),
-                        mentions_only: p.mentions_only.unwrap_or(true),
-                        thread_id: p.thread_id,
-                        recipient,
-                        timeout_seconds,
-                    },
-                };
-                let out = ctx
-                    .services
-                    .execute_state_query(StateQuery::BlackboardWait(req))?;
-                let StateQueryOutput::BlackboardWait(resp) = out else {
-                    unreachable!("BlackboardWait query always returns BlackboardWait output");
-                };
-                let val = serde_json::to_value(&resp)?;
-                let md = crate::format::render_markdown(&val, "acdd_blackboard");
-                Ok((md, val))
-            }
+                    recipient,
+                    timeout_seconds,
+                },
+            };
+            let out = ctx
+                .services
+                .execute_state_query(StateQuery::BlackboardWait(req))?;
+            let StateQueryOutput::BlackboardWait(resp) = out else {
+                unreachable!("BlackboardWait query always returns BlackboardWait output");
+            };
+            let val = serde_json::to_value(&resp)?;
+            let md = crate::format::render_markdown(&val, tool);
+            Ok((md, val))
         }
     })
     .await
@@ -608,13 +609,17 @@ pub(super) fn operation_kind(
     name: &str,
     arguments: Option<&serde_json::Map<String, Value>>,
 ) -> OperationKind {
-    match name {
-        "acdd_state" | "acdd_claim" | "acdd_verify" | "acdd_submit" | "acdd_blackboard" => {
-            OperationKind::Task
-        }
-        "acdd_guide" => OperationKind::Guide,
+    match name.parse::<ToolId>().ok() {
+        Some(
+            ToolId::AcddState
+            | ToolId::AcddClaim
+            | ToolId::AcddVerify
+            | ToolId::AcddSubmit
+            | ToolId::AcddBlackboard,
+        ) => OperationKind::Task,
+        Some(ToolId::AcddGuide) => OperationKind::Guide,
         // Pre-dispatch only: explicit SQL requests; bare text is resolved once the code map opens.
-        "code_map_query"
+        Some(ToolId::CodeMapQuery)
             if arguments.is_some_and(|arguments| {
                 arguments.contains_key("sql")
                     || arguments.get("operation").and_then(Value::as_str) == Some("sql")

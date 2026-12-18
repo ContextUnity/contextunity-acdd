@@ -2,6 +2,7 @@ use super::args::{AstCommand, Command, DocsCommand, QueryCommand, SearchArgs};
 use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
 use super::paths;
 use crate::format::OutputFormat;
+use crate::state_bridge::{AnalyzeDispatchInput, CodeCommand, CodeImpact, CodeQuery};
 use acdd_core::response::{
     CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions, MAX_PAGE_SIZE,
 };
@@ -249,7 +250,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             require_subsystem(ctx.adapter, cli_group_subsystem("query"))?;
             let session = ctx
                 .services
-                .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
+                .open_fresh_codemap(ctx.explicit_config, ctx.cache_dir)?;
             dispatch_query(ctx, session.reader(), command)?
         }
         Command::Docs { command } => {
@@ -475,25 +476,25 @@ fn dispatch_query(
             limit,
             offset,
             generation,
-        } => Ok(reader.impact_with_path_options(
-            ctx.root,
-            selector.as_deref(),
-            changes.as_deref(),
-            path.as_deref(),
-            &traversal::TraversalOptions {
-                depth,
-                direction: traversal::ImpactDirection::Inbound,
-                mode: traversal::TraversalMode::Calls,
-                edge_types: None,
-                page: &QueryOptions::resolve(
-                    &ResponsePolicy::default(),
-                    Some(limit),
-                    offset,
-                    None,
-                    generation,
-                )?,
-            },
-        )?),
+        } => {
+            let page = cli_page_with_offset(limit, offset, generation)?;
+            run_code_command(
+                ctx,
+                reader,
+                CodeCommand::Impact(CodeImpact {
+                    selector: selector.as_deref(),
+                    changes: changes.as_deref(),
+                    path: path.as_deref(),
+                    traversal: traversal::TraversalOptions {
+                        depth,
+                        direction: traversal::ImpactDirection::Inbound,
+                        mode: traversal::TraversalMode::Calls,
+                        edge_types: None,
+                        page: &page,
+                    },
+                }),
+            )
+        }
         QueryCommand::Explain { selector, path } => Ok(reader.explain_with_path_options(
             ctx.root,
             &selector,
@@ -525,14 +526,10 @@ fn dispatch_query(
             generation,
         } => {
             let page = cli_page_with_offset(limit, offset, generation)?;
-            let (query_mode, result) = crate::state_bridge::dispatch_analyze(
+            run_code_command(
+                ctx,
                 reader,
-                ctx.root,
-                ctx.adapter,
-                ctx.services.lint(),
-                ctx.state_db,
-                Some(ctx.db),
-                &crate::state_bridge::AnalyzeDispatchInput {
+                CodeCommand::Analyze(AnalyzeDispatchInput {
                     target: &target,
                     mode: mode.as_deref(),
                     to: to.as_deref(),
@@ -540,23 +537,25 @@ fn dispatch_query(
                     include_cycles,
                     lint,
                     page: &page,
-                },
-            )?;
-            ctx.record_query_mode(query_mode);
-            Ok(result)
+                }),
+            )
         }
-        QueryCommand::Sql { sql, limit } => Ok(reader.query_with_path_options(
-            "sql",
-            Some(sql.as_str()),
-            None,
-            &traversal::GraphQueryOptions {
-                lint: None,
+        QueryCommand::Sql { sql, limit } => run_code_command(
+            ctx,
+            reader,
+            CodeCommand::Query(CodeQuery {
+                operation: "sql",
+                sql: Some(&sql),
+                selector: None,
+                path: None,
+                level: None,
+                min_lines: None,
                 depth: 2,
                 direction: traversal::ImpactDirection::Inbound,
                 coverage: CoverageOptions::default(),
                 page: &cli_page(limit)?,
-            },
-        )?),
+            }),
+        ),
         QueryCommand::Run {
             operation,
             selector,
@@ -568,37 +567,23 @@ fn dispatch_query(
             level,
             min_lines,
         } => {
-            let request = crate::state_bridge::resolve_query_request(
-                reader,
-                &operation,
-                None,
-                selector.as_deref(),
-            )?;
-            ctx.record_query_mode(request.mode);
-            let (effective_op, effective_selector) = (request.operation, request.selector);
             let page = cli_page_with_offset(limit, offset, generation)?;
-            if effective_op.trim() == "duplicates" {
-                Ok(reader.duplicates_paged(
-                    effective_selector,
-                    path.as_deref(),
-                    level.as_deref(),
+            run_code_command(
+                ctx,
+                reader,
+                CodeCommand::Query(CodeQuery {
+                    operation: &operation,
+                    sql: None,
+                    selector: selector.as_deref(),
+                    path: path.as_deref(),
+                    level: level.as_deref(),
                     min_lines,
-                    &page,
-                )?)
-            } else {
-                Ok(reader.query_with_path_options(
-                    effective_op,
-                    effective_selector,
-                    path.as_deref(),
-                    &traversal::GraphQueryOptions {
-                        lint: ctx.services.lint_if_enabled(),
-                        depth,
-                        direction: traversal::ImpactDirection::Inbound,
-                        coverage: CoverageOptions::default(),
-                        page: &page,
-                    },
-                )?)
-            }
+                    depth,
+                    direction: traversal::ImpactDirection::Inbound,
+                    coverage: CoverageOptions::default(),
+                    page: &page,
+                }),
+            )
         }
     }
 }
@@ -742,6 +727,16 @@ fn cli_group_subsystem(group: &str) -> SubsystemId {
         .unwrap_or_else(|| unreachable!("CLI command group '{group}' is declared in SUBSYSTEMS"))
 }
 
+/// Execute a shared [`CodeCommand`] and record whether it ran as SQL for presentation.
+fn run_code_command(
+    ctx: &CliCodeCtx<'_>,
+    reader: &acdd_index::db::CodeMapReader,
+    command: CodeCommand<'_>,
+) -> Result<Value> {
+    let (mode, value) = command.execute(&ctx.code_env(), reader)?;
+    ctx.record_query_mode(mode);
+    Ok(value)
+}
 #[cfg(test)]
 mod tests {
     use super::resolve_cli_adapter_path;

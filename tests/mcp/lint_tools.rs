@@ -6,6 +6,17 @@ use acdd_index::{db::lint, languages};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs};
 
+const UNWRAP_RULE: &str = "rules:\n  - id: ARCH-NO-UNWRAP\n    kind: ast_pattern\n    severity: error\n    from:\n      paths: [\"src/**\"]\n      languages: [\"rust\"]\n    ast_pattern: \"$EXPR.unwrap()\"\n    message: \"no unwrap\"\n";
+
+fn paths(report: &Value) -> Vec<String> {
+    report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn populate(workspace: &Workspace) -> BTreeSet<String> {
     let mut profiles = BTreeSet::new();
     for profile in languages::profiles() {
@@ -429,4 +440,81 @@ fn lint_report_is_evaluated_once_per_generation_request_and_live_architecture() 
     let (diff_second, _) = report(&page(1, generation), &default, Some(&diff));
     assert!(std::sync::Arc::ptr_eq(&diff_first, &diff_second));
     assert!(!std::sync::Arc::ptr_eq(&first, &diff_first));
+}
+
+#[test]
+fn mcp_lint_diff_flags_scope_findings_like_cli() {
+    let ws = Workspace::with_files(&[
+        (
+            "acdd.yaml",
+            "roots: [.]\nmodules:\n  code: true\n  docs: true\n",
+        ),
+        (".acdd/lint/rules.yaml", UNWRAP_RULE),
+        (
+            "src/existing.rs",
+            "pub fn old(x: Option<i32>) -> i32 { x.unwrap() }\n",
+        ),
+        (
+            "src/staged.rs",
+            "pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n",
+        ),
+    ]);
+    ws.seed_git().unwrap();
+    ws.write(
+        "src/staged.rs",
+        "pub fn bad(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    ws.stage_git_files(&["src/staged.rs"]).unwrap();
+    crate::harness::build_workspace(&ws);
+
+    let mut mcp = McpTestHarness::new(&ws).expect("MCP harness");
+    for (args, expected) in [
+        (json!({}), vec!["src/existing.rs", "src/staged.rs"]),
+        (json!({"staged": true}), vec!["src/staged.rs"]),
+        (json!({"changed": true}), vec!["src/staged.rs"]),
+        (json!({"base": "HEAD"}), vec!["src/staged.rs"]),
+    ] {
+        let report = mcp.payload("code_map_lint", args.clone()).unwrap();
+        let mut actual = paths(&report);
+        actual.sort();
+        assert_eq!(actual, expected, "{args}: {report}");
+    }
+    let conflict = mcp.payload("code_map_lint", json!({"staged": true, "changed": true}));
+    assert!(
+        conflict.is_err(),
+        "mutually exclusive diff flags must fail closed"
+    );
+}
+
+#[test]
+fn cli_and_mcp_lint_refresh_unindexed_edits_identically() {
+    let stale_workspace = || {
+        let ws = Workspace::with_files(&[
+            (
+                "acdd.yaml",
+                "roots: [.]\nmodules:\n  code: true\n  docs: true\n",
+            ),
+            (".acdd/lint/rules.yaml", UNWRAP_RULE),
+            (
+                "src/old.rs",
+                "pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n",
+            ),
+        ]);
+        crate::harness::build_workspace(&ws);
+        ws.write(
+            "src/old.rs",
+            "pub fn bad(x: Option<i32>) -> i32 { x.unwrap() }\n",
+        );
+        ws
+    };
+    let cli_ws = stale_workspace();
+    let cli = run_cli_json(&cli_ws, &["lint"]);
+    let cli_report: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let mcp_ws = stale_workspace();
+    let mcp_report = McpTestHarness::new(&mcp_ws)
+        .expect("MCP harness")
+        .payload("code_map_lint", json!({}))
+        .unwrap();
+    assert_eq!(paths(&cli_report), vec!["src/old.rs"], "{cli_report}");
+    assert_eq!(paths(&mcp_report), paths(&cli_report), "{mcp_report}");
 }

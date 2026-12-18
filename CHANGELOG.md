@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **`code_map_lint` diff-scoped parameters**: `staged`, `changed`, and `base` now behave exactly like `acdd lint --staged`/`--changed`/`--base`; CLI and MCP lint, query, and analyze dispatch through one shared `CodeCommand` layer.
+
+### Changed
+
+- **Shared budget-exhaustion hint**: A graph query that exceeds the 2-second SQLite budget now reports the same recovery hint on the CLI (non-zero exit) as over MCP.
+- **`ToolId` tool names and single owners**: Built-in MCP tool names come from the `acdd-core` `ToolId` enum; `acdd-state` no longer carries a duplicate `run_git_raw`, and `Server::load_adapter` is replaced by `WorkspaceServices::load_adapter`.
+
 ## [0.9.2] - 2026-12-18
 
 ### Added

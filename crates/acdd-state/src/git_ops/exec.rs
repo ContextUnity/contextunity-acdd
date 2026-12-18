@@ -14,19 +14,15 @@ pub(super) fn create_scoped_temp_dir(prefix: &str) -> Result<ScopedTempDir, Acdd
     })
 }
 
-pub(super) fn run_git_raw(
+pub(super) fn run_git_output(
     worktree: &Path,
     args: &[&str],
     index_file: Option<&Path>,
     extra_env: &[(&str, &str)],
     stdin_bytes: Option<&[u8]>,
 ) -> Result<Output, AcddError> {
-    let output = if index_file.is_none() && extra_env.is_empty() && stdin_bytes.is_none() {
-        acdd_core::git::git_command(worktree, args)
-    } else {
-        acdd_core::git::run_git_raw(worktree, args, index_file, extra_env, stdin_bytes)
-    };
-    output.map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))
+    acdd_core::git::run_git_raw(worktree, args, index_file, extra_env, stdin_bytes)
+        .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))
 }
 
 pub(super) fn run_git_stdout(
@@ -57,7 +53,7 @@ pub(super) fn run_git_checked_with_env(
     stdin_bytes: Option<&[u8]>,
     error_code: ErrorCode,
 ) -> Result<Output, AcddError> {
-    let output = run_git_raw(worktree, args, index_file, extra_env, stdin_bytes)?;
+    let output = run_git_output(worktree, args, index_file, extra_env, stdin_bytes)?;
     if !output.status.success() {
         return Err(AcddError::new(
             error_code,

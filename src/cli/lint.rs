@@ -1,6 +1,7 @@
 //! `acdd lint` argument surface and dispatch (rule eval, live-edit pulse, rule catalog, and full lint runs).
 
 use super::ctx::CliCodeCtx;
+use acdd_core::subsystems::ToolId;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde_json::Value;
@@ -9,12 +10,14 @@ use std::path::PathBuf;
 use {
     super::ctx::{parse_cli_detail, require_subsystem},
     crate::format::{self, OperationKind, OutputFormat},
-    crate::state_bridge::lint_domain::GatedCategories,
+    crate::state_bridge::CodeCommand,
+    crate::state_bridge::{
+        trimmed_rule_ids, CodeLint as CodeLintCommand, LintAction, LintDiffSelector,
+    },
     acdd_core::response::QueryOptions,
     acdd_core::subsystems::SubsystemId,
     acdd_index::db::lint as db_lint,
     acdd_lint::{LintCategory, LintSeverity},
-    serde_json::{json, Map},
 };
 
 type LintOutput = (Value, Option<String>);
@@ -81,7 +84,7 @@ fn rendered(ctx: &CliCodeCtx<'_>, val: Value) -> LintOutput {
         format::render_for_operation(
             &val,
             ctx.output_format,
-            "code_map_lint",
+            ToolId::CodeMapLint.as_str(),
             None,
             OperationKind::Navigation,
         )
@@ -103,21 +106,10 @@ fn parse_categories(categories: Option<Vec<String>>) -> Result<Option<Vec<LintCa
 }
 
 #[cfg(feature = "lint")]
-fn trimmed_rule_ids(rule: Option<Vec<String>>) -> Option<Vec<String>> {
-    let ids: Vec<String> = rule
-        .into_iter()
-        .flatten()
-        .map(|r| r.trim().to_owned())
-        .filter(|r| !r.is_empty())
-        .collect();
-    (!ids.is_empty()).then_some(ids)
-}
-
-#[cfg(feature = "lint")]
 pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     require_subsystem(ctx.adapter, SubsystemId::Lint)?;
     if let Some(LintCommand::Eval { rule }) = &args.subcommand {
-        let rule_ids = trimmed_rule_ids(rule.clone());
+        let rule_ids = rule.as_deref().and_then(trimmed_rule_ids);
         let snapshot = ctx.services.open_strict_readonly_codemap();
         let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
             reader: snapshot.as_ref().map(|s| s.reader()),
@@ -130,32 +122,14 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     if args.live_edit.is_some() {
         return live_edit(ctx, args);
     }
-    let gated = GatedCategories::resolve(
-        &ctx.adapter.modules,
-        parse_categories(args.categories.clone())?.as_deref(),
-    )?;
-    let categories = gated.categories.clone();
-    let minimum_severity = args
+    let categories = parse_categories(args.categories.clone())?;
+    let severity = args
         .severity
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::parse::<LintSeverity>)
         .transpose()?;
-    let rule_ids = trimmed_rule_ids(args.rule.clone());
-    if args.list_rules {
-        let snapshot = ctx.services.open_strict_readonly_codemap();
-        let catalog = db_lint::rule_catalog(
-            snapshot.as_ref().map(|s| s.reader()),
-            Some(ctx.services.lint()),
-            categories.as_deref(),
-            rule_ids.as_deref(),
-            minimum_severity,
-        )?;
-        let mut catalog = serde_json::to_value(&catalog)?;
-        gated.annotate(&mut catalog);
-        return Ok(rendered(ctx, catalog));
-    }
     let page = QueryOptions::resolve(
         &ctx.adapter.response,
         Some(args.limit),
@@ -163,84 +137,39 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         parse_cli_detail(args.detail.as_deref())?,
         args.generation.clone(),
     )?;
-    let resolved_diff = crate::state_bridge::lint_domain::resolve_cli_lint_diff(
-        ctx.root,
-        args.staged,
-        args.changed,
-        args.base.as_deref(),
-    )?;
-    if resolved_diff.as_ref().is_some_and(|(p, _)| p.is_empty()) {
-        let cats = categories
-            .as_deref()
-            .unwrap_or(&LintCategory::DEFAULT_VERIFY);
-        let min_sev = minimum_severity.unwrap_or(LintSeverity::Warn);
-        let by_category: Map<String, Value> = cats
-            .iter()
-            .map(|c| (c.as_str().to_owned(), json!(0)))
-            .collect();
-        let mut empty = json!({
-            "mode": "lint",
-            "target": args.target.as_deref().map(str::trim).unwrap_or(""),
-            "categories": cats.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
-            "minimum_severity": min_sev.as_str(),
-            "summary": { "total": 0, "errors": 0, "warnings": 0, "rules_evaluated": 0, "by_category": Value::Object(by_category) },
-            "items": [], "total": 0, "offset": 0, "limit": page.limit, "has_more": false, "next_offset": null, "generation": "",
-        });
-        gated.annotate(&mut empty);
-        return Ok((empty, None));
-    }
-    crate::state_bridge::lint_domain::ensure_fresh_worktree_index(
-        ctx.root,
-        ctx.db,
-        ctx.adapter,
-        ctx.explicit_config,
-        ctx.cache_dir,
-        None,
-    )?;
-    let session = ctx.services.open_locked_codemap()?;
-    let reader = session.reader();
-    let lint_req = db_lint::LintRequest {
-        target: args
-            .target
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        paths: resolved_diff.as_ref().map(|(p, _)| p.as_slice()),
+    let command = CodeLintCommand {
+        target: args.target.as_deref(),
         categories: categories.as_deref(),
-        rule_ids: rule_ids.as_deref(),
-        minimum_severity,
-        architecture: Some(ctx.services.lint()),
-        workspace_root: Some(ctx.root),
+        rule_ids: args.rule.as_deref().unwrap_or_default(),
+        severity,
+        action: if args.list_rules {
+            LintAction::ListRules
+        } else if args.write_allow {
+            LintAction::WriteAllow
+        } else {
+            LintAction::Run
+        },
+        no_baseline: args.no_baseline,
+        diff: LintDiffSelector {
+            staged: args.staged,
+            changed: args.changed,
+            base: args.base.as_deref(),
+        },
+        allow_file: args.allow_file.as_deref(),
+        one_shot: true,
         page: &page,
     };
-    let diff = db_lint::LintDiffContext {
-        diff_paths: resolved_diff
-            .as_ref()
-            .map_or(&[][..], |(p, _)| p.as_slice()),
-        baseline_ref: resolved_diff.as_ref().and_then(|(_, b)| b.as_deref()),
-        custom_allow_path: args.allow_file.as_deref(),
-        no_baseline: args.no_baseline,
-        ..Default::default()
-    };
-    if !args.write_allow {
-        let mut report = reader.run_lint_once(&lint_req, Some(&diff))?;
-        gated.annotate(&mut report);
-        return Ok((report, None));
+    let env = ctx.code_env();
+    if command.action == LintAction::ListRules {
+        let snapshot = ctx.services.open_strict_readonly_codemap();
+        let catalog = command.catalog(&env, snapshot.as_ref().map(|s| s.reader()))?;
+        return Ok(rendered(ctx, catalog));
     }
-    let (rel_path, norm) =
-        db_lint::allow::resolve_confined_allow_rel(ctx.root, diff.custom_allow_path)?;
-    let all_violations = reader
-        .lint_report(&lint_req, Some(&diff))?
-        .violations_json()?;
-    let previous = db_lint::allow::load_allow_file(ctx.root, diff.custom_allow_path)?;
-    let allow_obj =
-        db_lint::allow::allow_file_from_violation_values(&all_violations, previous.as_ref());
-    crate::state_bridge::lint_domain::write_lint_allow_file(ctx.root, &rel_path, &allow_obj)?;
-    let mut resp = reader.run_lint_with_diff(&lint_req, Some(&diff))?;
-    gated.annotate(&mut resp);
-    resp["allow_baseline"] =
-        json!({ "path": norm, "entries": allow_obj.entries.len(), "written": true });
-    Ok((resp, None))
+    let session = ctx
+        .services
+        .open_fresh_codemap(ctx.explicit_config, ctx.cache_dir)?;
+    let (_, report) = CodeCommand::Lint(command).execute(&env, session.reader())?;
+    Ok((report, None))
 }
 
 #[cfg(feature = "lint")]

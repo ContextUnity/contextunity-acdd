@@ -2,9 +2,10 @@
 //! adapter loading, domain provider assembly, `acdd-state` dispatch, and `CodeMapReader` admission.
 
 use super::{
-    code_domain::CodeDomainProvider,
+    code_domain::{lint_if_enabled, CodeDomainProvider},
     common::{
-        build_composite_providers, execute_state_query as run_state_query, state_engine_config,
+        build_composite_providers, build_state_engine_config,
+        execute_state_query as run_state_query, state_engine_config,
     },
     docs_domain::DocsDomainProvider,
     spec_domain::SpecDomainProvider,
@@ -19,8 +20,8 @@ use acdd_index::lint_config::LintConfig;
 use acdd_index::pipeline as writer;
 use acdd_state::types::NodeStatus;
 use acdd_state::usecases::{
-    ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
-    StateQuery, StateQueryEngine, StateQueryOutput,
+    ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngine, StateQuery,
+    StateQueryEngine, StateQueryOutput,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,43 +64,6 @@ pub fn build_domain_providers(
     ];
     providers.extend(extra_providers);
     build_composite_providers(config, providers, Some(code))
-}
-
-pub(super) fn build_state_engine_config(
-    primary: PathBuf,
-    root: &Path,
-    state_db: &Path,
-    code_db: Option<&Path>,
-    adapter: &Adapter,
-) -> StateEngineConfig {
-    let default_state_db = primary.join(".acdd/state.sqlite");
-    let state_db_override = (state_db != default_state_db).then(|| state_db.to_path_buf());
-    let code_db_path = (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
-        || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
-    .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
-    StateEngineConfig {
-        workspace_root: primary,
-        worktree: root.to_path_buf(),
-        state_db_override,
-        code_db_path,
-        spec_collections: adapter.specs.clone(),
-        workflows_dirs: adapter.workflows_dirs.clone(),
-        linked_workspaces: adapter
-            .linked_workspaces
-            .iter()
-            .map(|lw| (lw.name.clone(), lw.path.clone()))
-            .collect(),
-        modules: adapter.modules.clone(),
-        response_policy: adapter.response.clone(),
-        retain_traces: adapter.retain_traces,
-        max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
-        allowed_binary_extensions: adapter
-            .limits
-            .normalized_allowed_binary_extensions()
-            .ok()
-            .flatten(),
-        claim_envelope_budget: None,
-    }
 }
 
 pub(super) fn resolve_worktree_active_run_node(
@@ -162,15 +126,6 @@ pub fn compiled_subsystems() -> ResolvedSubsystems {
 pub(crate) fn lint_not_compiled() -> AcddError {
     let message = acdd_core::subsystems::not_compiled_message(SubsystemId::Lint);
     AcddError::new(ErrorCode::FeatureNotCompiled, message)
-}
-
-/// Lint governance forwarded to code queries; shared by CLI and MCP so both
-/// surfaces omit lint zones and active rules while the lint subsystem is disabled.
-pub fn lint_if_enabled<'a>(adapter: &Adapter, lint: &'a LintConfig) -> Option<&'a LintConfig> {
-    adapter
-        .modules
-        .is_subsystem_enabled(SubsystemId::Lint)
-        .then_some(lint)
 }
 
 /// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
@@ -275,6 +230,13 @@ impl WorkspaceServices {
             lint,
             providers,
         })
+    }
+
+    /// Single host adapter loader: the zone-bound adapter of the canonicalized `root`
+    /// under an optional explicit config.
+    pub fn load_adapter(root: &Path, explicit_config: Option<&Path>) -> anyhow::Result<Adapter> {
+        let root = acdd_index::scanner::canonical_root(root)?;
+        Ok(acdd_index::scanner::load_adapter(&root, explicit_config)?)
     }
 
     /// Construct [`WorkspaceServices`] for validation, falling back to `Adapter::default()`
@@ -425,6 +387,29 @@ impl WorkspaceServices {
             .resolve_gate_proof(run, node)
     }
 
+    /// Open the code map, refreshing live worktree edits first (the policy MCP admission applies).
+    pub fn open_fresh_codemap(
+        &self,
+        explicit_config: Option<&Path>,
+        cache_dir: Option<&Path>,
+    ) -> anyhow::Result<LockedCodeMapSession> {
+        #[cfg(feature = "lint")]
+        {
+            let db = self.code_db_path();
+            super::lint_domain::ensure_fresh_worktree_index(
+                &self.workspace_root,
+                &db,
+                &self.adapter,
+                explicit_config,
+                cache_dir,
+                None,
+            )?;
+            Ok(CodeMapReader::open_locked(&db, &self.workspace_root)?)
+        }
+        #[cfg(not(feature = "lint"))]
+        self.open_or_rebuild_codemap(explicit_config, cache_dir)
+    }
+
     /// Open a generation-locked [`LockedCodeMapSession`], rebuilding the index if missing or stale.
     pub fn open_or_rebuild_codemap(
         &self,
@@ -503,7 +488,7 @@ impl WorkspaceServices {
 #[cfg(all(test, not(feature = "lint")))]
 mod compiled_out_lint {
     use super::*;
-    use acdd_core::subsystems::SubsystemRegistry;
+    use acdd_core::subsystems::{SubsystemRegistry, ToolId};
 
     /// A binary without the `lint` feature: presets report lint compiled out; explicit enablement, workflow
     /// references, CLI dispatch, and MCP calls fail `FEATURE_NOT_COMPILED`.
@@ -513,7 +498,8 @@ mod compiled_out_lint {
         let mut modules = SubsystemRegistry::default();
         assert!(!modules.is_subsystem_enabled(SubsystemId::Lint));
         assert_eq!(modules.compiled_out_names(), Some(vec!["lint"]));
-        let tool = acdd_core::subsystems::disabled_tool_error("code_map_lint", &modules);
+        let tool =
+            acdd_core::subsystems::disabled_tool_error(ToolId::CodeMapLint.as_str(), &modules);
         assert_eq!(
             tool.map(|err| err.code),
             Some(ErrorCode::FeatureNotCompiled)

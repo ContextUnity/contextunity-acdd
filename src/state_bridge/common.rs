@@ -232,3 +232,40 @@ fn budget_items_packs_ordered_candidates_within_budget() {
     assert_eq!(empty["items"], json!([]));
     assert_eq!(empty["truncated"], true);
 }
+
+pub(super) fn build_state_engine_config(
+    primary: PathBuf,
+    root: &Path,
+    state_db: &Path,
+    code_db: Option<&Path>,
+    adapter: &Adapter,
+) -> StateEngineConfig {
+    let default_state_db = primary.join(".acdd/state.sqlite");
+    let state_db_override = (state_db != default_state_db).then(|| state_db.to_path_buf());
+    let code_db_path = (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
+        || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
+    .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
+    StateEngineConfig {
+        workspace_root: primary,
+        worktree: root.to_path_buf(),
+        state_db_override,
+        code_db_path,
+        spec_collections: adapter.specs.clone(),
+        workflows_dirs: adapter.workflows_dirs.clone(),
+        linked_workspaces: adapter
+            .linked_workspaces
+            .iter()
+            .map(|lw| (lw.name.clone(), lw.path.clone()))
+            .collect(),
+        modules: adapter.modules.clone(),
+        response_policy: adapter.response.clone(),
+        retain_traces: adapter.retain_traces,
+        max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
+        allowed_binary_extensions: adapter
+            .limits
+            .normalized_allowed_binary_extensions()
+            .ok()
+            .flatten(),
+        claim_envelope_budget: None,
+    }
+}

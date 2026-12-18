@@ -9,6 +9,7 @@ use super::fields::text_field;
 use super::lint;
 use super::text::append_fenced_block;
 use super::traversal;
+use acdd_core::subsystems::{PresentationKey, ToolId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -125,14 +126,19 @@ pub(crate) fn render(value: &Value, format: OutputFormat, title: &str) -> String
     if format == OutputFormat::Json {
         return serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
     }
-    match title {
-        "code_map_overview" => discovery::render(value, title, DiscoveryKind::Overview),
-        "code_map_inspect" => discovery::render(value, title, DiscoveryKind::Inspect),
-        "acdd_search" | "code_map_search" => discovery::render(value, title, DiscoveryKind::Search),
-        "ast_grep_search" => discovery::render(value, title, DiscoveryKind::Ast),
-        "code_map_lint" => lint::render(value, title),
-        "search_docs" | "get_doc" => coordination::render_docs(value, title),
-        "acdd_read" => render_acdd_read(value),
+    use {PresentationKey as K, ToolId as T};
+    match PresentationKey::parse(title) {
+        Some(K::Tool(T::CodeMapOverview)) => {
+            discovery::render(value, title, DiscoveryKind::Overview)
+        }
+        Some(K::Tool(T::CodeMapInspect)) => discovery::render(value, title, DiscoveryKind::Inspect),
+        Some(K::Tool(T::AcddSearch) | K::Search) => {
+            discovery::render(value, title, DiscoveryKind::Search)
+        }
+        Some(K::Tool(T::AstGrepSearch)) => discovery::render(value, title, DiscoveryKind::Ast),
+        Some(K::Tool(T::CodeMapLint)) => lint::render(value, title),
+        Some(K::Tool(T::GetDoc) | K::SearchDocs) => coordination::render_docs(value, title),
+        Some(K::Tool(T::AcddRead)) => render_acdd_read(value),
         _ => render_markdown(value, title),
     }
 }

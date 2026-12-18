@@ -1,7 +1,7 @@
 //! Built-in CLI and MCP guidance topics; `init` delegates to [`super::init`].
 
 use super::init;
-use acdd_core::subsystems::SubsystemId;
+use acdd_core::subsystems::{SubsystemId, ToolId};
 use acdd_index::lint_config::LintConfig;
 use acdd_index::{
     db::{analyze::AnalyzeMode, CodeMapReader},
@@ -198,7 +198,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "TASK_NOT_INTEGRATED": "Completed task deltas are missing from the run worktree. Integrate completed task branches into the run worktree (or run `acdd run`) before post-task root gates."
             },
             "example": {
-                "mcp": { "name": "acdd_state", "arguments": { "action": "next" } },
+                "mcp": { "name": ToolId::AcddState.as_str(), "arguments": { "action": "next" } },
                 "cli": "acdd next"
             },
             "references": ["AGENTS.md", "docs/reference/tasks.md", "docs/reference/cli.md"]
@@ -215,7 +215,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             "persistence": "`git.isolation` (`worktree | in_place` via workflow or `--in-place`) and `git.worktrees` (`manual | managed`). Top-level `save` applies `none | commit`. Gate `save.post` applies `none | commit | snapshot` (`commit` writes an atomic plumbing commit with `Acdd-Claim`; `snapshot` is valid only on leaf task gates); `immutable: true` enforces `current_tree == claim_tree`; `save.report: <relpath>` writes a gate report strictly under `.acdd/reports/*.{md,json}` on pass.",
             "verification": "`verify` records `gate_traces` with RFC-8785 SHA-256 `execution_digest` bound to `contract_revision`, resolved commands, `test_target`, `checks:` salts (`index_generation` + `live_files_digest`), and `candidate_tree_before == candidate_tree_after`.",
             "example": {
-                "mcp": { "name": "acdd_verify", "arguments": { "node": "t1.build", "test_target": "tests/seam.rs::case" } },
+                "mcp": { "name": ToolId::AcddVerify.as_str(), "arguments": { "node": "t1.build", "test_target": "tests/seam.rs::case" } },
                 "cli": "acdd verify t1.build --test tests/seam.rs::case"
             },
             "references": ["docs/reference/tasks.md", "docs/reference/workflows.md", "docs/reference/cli.md"]
@@ -233,7 +233,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "evidence_boundary": "Subtask evidence records what was verified; gate proof still requires observed `acdd verify` traces."
             },
             "example": {
-                "mcp": { "name": "acdd_state", "arguments": { "action": "show", "node": "t1" } },
+                "mcp": { "name": ToolId::AcddState.as_str(), "arguments": { "action": "show", "node": "t1" } },
                 "cli": "acdd show t1"
             },
             "references": ["docs/reference/tasks.md", "docs/reference/cli.md"]
@@ -248,7 +248,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             Ok(json!({
                 "purpose": "Navigate indexed code through the existing query guidance and verified relationships.",
                 "steps": steps,
-                "example": { "mcp": { "name": "code_map_overview", "arguments": {} }, "cli": "acdd query overview" },
+                "example": { "mcp": { "name": ToolId::CodeMapOverview.as_str(), "arguments": {} }, "cli": "acdd query overview" },
                 "references": ["docs/reference/mcp-tools.md", "docs/reference/cli.md"]
             }))
         }
@@ -292,7 +292,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "Use `get_doc(path_or_id, detail=compact)` for an outline, then `get_doc(path_or_id, section=...)` or default full `get_doc(path_or_id)` for exact content; CLI: `acdd docs get docs/guide.md`.",
                 "Run `code_map_lint(categories=[\"docs\"])` / `acdd docs check` to verify frontmatter, relative links, and uniquely linked symbol/invariant claims."
             ],
-            "example": { "mcp": { "name": "acdd_search", "arguments": { "query": "guide", "scope": "docs" } }, "cli": "acdd docs search guide" },
+            "example": { "mcp": { "name": ToolId::AcddSearch.as_str(), "arguments": { "query": "guide", "scope": "docs" } }, "cli": "acdd docs search guide" },
             "references": ["docs/AGENTS.md", "docs/reference/mcp-tools.md", "docs/reference/cli.md"]
         })),
         "acdd" => Ok(json!({
@@ -310,14 +310,14 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "minimal": "core only (`acdd_read`, `acdd_guide`)"
             },
             "mcp_tools": {
-                "code": ["code_map_overview", "code_map_inspect", "code_map_impact", "code_map_analyze", "code_map_explain", "code_map_query", "ast_grep_search"],
-                "lint": ["code_map_lint"],
-                "docs": ["get_doc"],
-                "core": ["acdd_search", "acdd_read", "acdd_guide"],
-                "state": ["acdd_state", "acdd_claim", "acdd_verify", "acdd_submit", "acdd_blackboard"],
+                "code": tool_names(&[SubsystemId::Code]),
+                "lint": tool_names(&[SubsystemId::Lint]),
+                "docs": tool_names(&[SubsystemId::Docs]),
+                "core": ToolId::ALL.iter().filter(|tool| tool.subsystem().is_none()).map(|tool| tool.as_str()).collect::<Vec<_>>(),
+                "state": tool_names(&[SubsystemId::State, SubsystemId::Blackboard]),
                 "plugins": "<domain>_<name> from active DomainProviders (also callable via `acdd tool <domain>_<name>`)"
             },
-            "example": { "mcp": { "name": "acdd_state", "arguments": { "action": "status" } }, "cli": "acdd status" },
+            "example": { "mcp": { "name": ToolId::AcddState.as_str(), "arguments": { "action": "status" } }, "cli": "acdd status" },
             "references": ["docs/adr/0003-unified-profile-graph-and-state-machine.md", "docs/adr/0004-domain-provider-spi-and-plugin-tools.md", "docs/reference/cli.md", "docs/reference/tasks.md"],
             "blackboard_topics": {
                 "draft": "Exploratory drafts cleared on container receipt.",
@@ -554,4 +554,13 @@ fn topic_value_cli(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Resu
         }
         other => topic_value(root, other, adapter),
     }
+}
+
+/// Wire names of the tools owned by `owners`, in declaration order.
+fn tool_names(owners: &[SubsystemId]) -> Vec<&'static str> {
+    ToolId::ALL
+        .iter()
+        .filter(|tool| tool.subsystem().is_some_and(|id| owners.contains(&id)))
+        .map(|tool| tool.as_str())
+        .collect()
 }

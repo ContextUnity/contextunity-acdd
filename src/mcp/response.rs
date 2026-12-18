@@ -121,18 +121,9 @@ pub(crate) fn result_for_presented(
                     )
                 };
             }
-            let interrupted = error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<acdd_index::db::IndexError>()
-                    .is_some_and(|e| e.is_operation_interrupted())
-            });
-            if interrupted {
-                bounded_error(
-                    "Graph query exceeded the 2-second SQLite budget. Narrow the selector to an indexed symbol or path, reduce traversal depth, and retry; reducing the page limit alone may not reduce query work. For diagnostic totals, use code_map_analyze with target='' (cycles are omitted by default); for cycles, analyze a smaller path with include_cycles=true.",
-                    budget,
-                )
-            } else {
-                bounded_error(&format!("{error:#}"), budget)
+            match crate::state_bridge::budget_exhaustion_hint(&error) {
+                Some(hint) => bounded_error(hint, budget),
+                None => bounded_error(&format!("{error:#}"), budget),
             }
         }
     }
@@ -425,6 +416,7 @@ fn protocol_limit_error(prefix: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acdd_core::subsystems::ToolId;
 
     #[test]
     fn streamed_size_matches_the_serialized_mcp_envelope() {
@@ -513,7 +505,7 @@ mod tests {
             Err(err.into()),
             &ResponsePolicy::default(),
             OutputFormat::Json,
-            "acdd_state",
+            ToolId::AcddState.as_str(),
         );
         assert_eq!(res.is_error, Some(true));
         let payload: Value =

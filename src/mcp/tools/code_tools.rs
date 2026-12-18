@@ -9,10 +9,10 @@ use super::inputs::{
 use crate::{
     engine::guide,
     format::{attach_response_presentation_uris, DiscoveryKind, OperationKind, OutputFormat},
-    state_bridge,
+    state_bridge::{self, CodeCommand, CodeQuery},
 };
 use acdd_core::response::{CoverageOptions, Detail, ResponsePolicy};
-use acdd_core::subsystems::SubsystemId;
+use acdd_core::subsystems::{SubsystemId, ToolId};
 use acdd_index::{
     db::{reader, symbols, traversal},
     scanner,
@@ -167,7 +167,7 @@ fn responding_with_presentation(
 
 pub(super) async fn code_map_overview(server: &Server, p: OverviewInput) -> CallToolResult {
     let format = p.page.output_format();
-    responding_blocking(server, Presentation { output_format: format, uri_options: p.page.uri_options(None), operation: OperationKind::Navigation, title: "code_map_overview", explain: None, discovery: Some(DiscoveryKind::Overview) }, move |server, adapter, policy| {
+    responding_blocking(server, Presentation { output_format: format, uri_options: p.page.uri_options(None), operation: OperationKind::Navigation, title: ToolId::CodeMapOverview.as_str(), explain: None, discovery: Some(DiscoveryKind::Overview) }, move |server, adapter, policy| {
         let path = p.path()?;
         let page = p.page.resolve(policy, None)?;
         let lint = server.lint(adapter)?;
@@ -189,7 +189,7 @@ pub(super) async fn code_map_inspect(server: &Server, p: Inspect) -> CallToolRes
             output_format: format,
             uri_options: p.page.uri_options(None),
             operation: OperationKind::Navigation,
-            title: "code_map_inspect",
+            title: ToolId::CodeMapInspect.as_str(),
             explain: Some(false),
             discovery: Some(DiscoveryKind::Inspect),
         },
@@ -237,7 +237,7 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "acdd_read",
+            title: ToolId::AcddRead.as_str(),
             explain: None,
             discovery: None,
         },
@@ -334,7 +334,7 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "acdd_search",
+            title: ToolId::AcddSearch.as_str(),
             explain: None,
             discovery: Some(DiscoveryKind::Search),
         },
@@ -511,7 +511,7 @@ pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResul
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "code_map_impact",
+            title: ToolId::CodeMapImpact.as_str(),
             explain: None,
             discovery: None,
         },
@@ -519,23 +519,21 @@ pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResul
             let selector = p.selector()?;
             let path = p.path()?;
             let page = p.page.resolve(policy, None)?;
-            server.read_with_adapter(adapter, |c| {
-                let direction = p.direction.parse::<traversal::ImpactDirection>()?;
-                let mode = traversal::TraversalMode::parse_optional(p.mode.as_deref());
-                Ok(c.impact_with_path_options(
-                    &server.root,
-                    selector,
-                    p.changes.as_deref(),
-                    path,
-                    &traversal::TraversalOptions {
-                        depth: p.depth,
-                        direction,
-                        mode,
-                        edge_types: p.edge_types.as_deref(),
-                        page: &page,
-                    },
-                )?)
-            })
+            let lint = server.lint(adapter)?;
+            let command = CodeCommand::Impact(state_bridge::CodeImpact {
+                selector,
+                changes: p.changes.as_deref(),
+                path,
+                traversal: traversal::TraversalOptions {
+                    depth: p.depth,
+                    direction: p.direction.parse::<traversal::ImpactDirection>()?,
+                    mode: traversal::TraversalMode::parse_optional(p.mode.as_deref()),
+                    edge_types: p.edge_types.as_deref(),
+                    page: &page,
+                },
+            });
+            let env = code_env(server, adapter, &lint);
+            server.read_with_adapter(adapter, |c| Ok(command.execute(&env, c)?.1))
         },
     )
     .await
@@ -550,7 +548,7 @@ pub(super) async fn code_map_explain(server: &Server, p: Explain) -> CallToolRes
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "code_map_explain",
+            title: ToolId::CodeMapExplain.as_str(),
             explain: Some(true),
             discovery: None,
         },
@@ -592,7 +590,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "code_map_query",
+            title: ToolId::CodeMapQuery.as_str(),
             explain: None,
             discovery,
         },
@@ -600,66 +598,39 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
             let selector = p.selector()?;
             let path = p.path()?;
             let lint = server.lint(adapter)?;
+            if let Some(target) = p.target.as_deref() {
+                anyhow::ensure!(
+                    matches!(p.operation.trim(), "untested" | "duplicates" | "dead_tails"),
+                    "target is supported only for untested, duplicates, and dead_tails"
+                );
+                anyhow::ensure!(
+                    selector.is_none_or(|s| s == target)
+                        && p.query.as_deref().is_none_or(|s| s == target)
+                        && path.is_none_or(|s| s == target),
+                    "target conflicts with selector, query, or path"
+                );
+            }
+            let page = p.page.resolve(policy, None)?;
+            let command = CodeCommand::Query(CodeQuery {
+                operation: &p.operation,
+                sql: p.sql.as_deref(),
+                selector: p.target.as_deref().or(selector),
+                path,
+                level: p.level.as_deref(),
+                min_lines: p.min_lines,
+                depth: p.depth,
+                direction: traversal::ImpactDirection::parse_optional(p.direction.as_deref())?,
+                coverage: CoverageOptions {
+                    include_coverage: p.include_coverage,
+                },
+                page: &page,
+            });
+            let env = code_env(server, adapter, &lint);
             server.read_with_adapter(adapter, |c| {
-                let request = state_bridge::resolve_query_request(
-                    c,
-                    &p.operation,
-                    p.sql.as_deref(),
-                    selector,
-                )?;
-                let (effective_op, effective_selector) = match request.mode {
-                    state_bridge::QueryMode::Sql => {
-                        *operation = OperationKind::Sql;
-                        (request.operation, request.selector)
-                    }
-                    state_bridge::QueryMode::Named => {
-                        (request.operation, p.target.as_deref().or(selector))
-                    }
-                };
-                let page = p.page.resolve(policy, None)?;
-                if p.target.is_some()
-                    && effective_op.trim() != "untested"
-                    && effective_op.trim() != "duplicates"
-                    && effective_op.trim() != "dead_tails"
-                {
-                    anyhow::bail!(
-                        "target is supported only for untested, duplicates, and dead_tails"
-                    );
+                let (mode, mut result) = command.execute(&env, c)?;
+                if mode == state_bridge::QueryMode::Sql {
+                    *operation = OperationKind::Sql;
                 }
-                if let Some(target) = p.target.as_deref() {
-                    anyhow::ensure!(
-                        selector.is_none_or(|s| s == target)
-                            && p.query.as_deref().is_none_or(|s| s == target)
-                            && path.is_none_or(|s| s == target),
-                        "target conflicts with selector, query, or path"
-                    );
-                }
-                let mut result = if effective_op.trim() == "duplicates" {
-                    c.duplicates_paged(
-                        effective_selector,
-                        path,
-                        p.level.as_deref(),
-                        p.min_lines,
-                        &page,
-                    )?
-                } else {
-                    c.query_with_path_options(
-                        effective_op,
-                        effective_selector,
-                        path,
-                        &traversal::GraphQueryOptions {
-                            lint: state_bridge::lint_if_enabled(adapter, &lint),
-                            depth: p.depth,
-                            direction: traversal::ImpactDirection::parse_optional(
-                                p.direction.as_deref(),
-                            )?,
-                            coverage: CoverageOptions {
-                                include_coverage: p.include_coverage,
-                            },
-                            page: &page,
-                        },
-                    )?
-                };
                 if is_inspect && format == OutputFormat::Markdown && page.detail == Detail::Full {
                     c.attach_inspect_document_contents(&mut result)?;
                 }
@@ -679,7 +650,7 @@ pub(super) async fn code_map_analyze(server: &Server, p: Analyze) -> CallToolRes
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "code_map_analyze",
+            title: ToolId::CodeMapAnalyze.as_str(),
             explain: None,
             discovery: None,
         },
@@ -688,23 +659,16 @@ pub(super) async fn code_map_analyze(server: &Server, p: Analyze) -> CallToolRes
             let lint = server.lint(adapter)?;
             server.read_with_adapter(adapter, |c| {
                 let options = p.page.resolve(policy, None)?;
-                let (mode, result) = state_bridge::dispatch_analyze(
-                    c,
-                    &server.root,
-                    adapter,
-                    &lint,
-                    server.state_db(),
-                    Some(&server.db),
-                    &state_bridge::AnalyzeDispatchInput {
-                        target,
-                        mode: p.mode.as_deref(),
-                        to: p.to.as_deref(),
-                        base: p.base.as_deref(),
-                        include_cycles: p.include_cycles,
-                        lint: p.lint,
-                        page: &options,
-                    },
-                )?;
+                let command = CodeCommand::Analyze(state_bridge::AnalyzeDispatchInput {
+                    target,
+                    mode: p.mode.as_deref(),
+                    to: p.to.as_deref(),
+                    base: p.base.as_deref(),
+                    include_cycles: p.include_cycles,
+                    lint: p.lint,
+                    page: &options,
+                });
+                let (mode, result) = command.execute(&code_env(server, adapter, &lint), c)?;
                 if mode == state_bridge::QueryMode::Sql {
                     *operation = OperationKind::Sql;
                 }
@@ -724,7 +688,7 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "code_map_lint",
+            title: ToolId::CodeMapLint.as_str(),
             explain: None,
             discovery: None,
         },
@@ -741,53 +705,30 @@ fn run_lint_tool(
     policy: &ResponsePolicy,
     p: &Lint,
 ) -> anyhow::Result<Value> {
-    let target = p.target()?.map(str::trim).filter(|s| !s.is_empty());
     let page = p.page.resolve(policy, None)?;
     let lint = server.lint(adapter)?;
-    let gated = state_bridge::lint_domain::GatedCategories::resolve(
-        &adapter.modules,
-        p.categories.as_deref(),
-    )?;
+    let command = CodeCommand::Lint(state_bridge::CodeLint {
+        target: p.target()?.map(str::trim).filter(|s| !s.is_empty()),
+        categories: p.categories.as_deref(),
+        rule_ids: p.rules.as_deref().unwrap_or_default(),
+        severity: p.severity,
+        action: if p.list_rules {
+            state_bridge::LintAction::ListRules
+        } else {
+            state_bridge::LintAction::Run
+        },
+        no_baseline: p.no_baseline,
+        diff: state_bridge::LintDiffSelector {
+            staged: p.staged,
+            changed: p.changed,
+            base: p.base.as_deref(),
+        },
+        allow_file: None,
+        one_shot: false,
+        page: &page,
+    });
     server.read_with_adapter(adapter, |c| {
-        let rule_ids: Option<Vec<String>> = p.rules.as_ref().map(|list| {
-            list.iter()
-                .map(|r| r.trim().to_owned())
-                .filter(|r| !r.is_empty())
-                .collect()
-        });
-        anyhow::ensure!(
-            !(p.list_rules && p.no_baseline),
-            "no_baseline cannot be combined with list_rules"
-        );
-        if p.list_rules {
-            let catalog = acdd_index::db::lint::rule_catalog(
-                Some(c),
-                Some(&lint),
-                gated.categories.as_deref(),
-                rule_ids.as_deref().filter(|r| !r.is_empty()),
-                p.severity,
-            )?;
-            let mut catalog = serde_json::to_value(&catalog)?;
-            gated.annotate(&mut catalog);
-            return Ok(catalog);
-        }
-        let req = acdd_index::db::lint::LintRequest {
-            target,
-            paths: None,
-            categories: gated.categories.as_deref(),
-            rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
-            minimum_severity: p.severity,
-            architecture: Some(&lint),
-            workspace_root: Some(&server.root),
-            page: &page,
-        };
-        let diff = acdd_index::db::lint::LintDiffContext {
-            no_baseline: p.no_baseline,
-            ..Default::default()
-        };
-        let mut report = c.run_lint_with_diff(&req, Some(&diff))?;
-        gated.annotate(&mut report);
-        Ok(report)
+        Ok(command.execute(&code_env(server, adapter, &lint), c)?.1)
     })
 }
 
@@ -812,7 +753,7 @@ pub(super) async fn ast_grep_search(server: &Server, p: Ast) -> CallToolResult {
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "ast_grep_search",
+            title: ToolId::AstGrepSearch.as_str(),
             explain: None,
             discovery: Some(DiscoveryKind::Ast),
         },
@@ -867,7 +808,7 @@ pub(super) async fn get_doc(server: &Server, p: GetDoc) -> CallToolResult {
             output_format: format,
             uri_options,
             operation: OperationKind::Navigation,
-            title: "get_doc",
+            title: ToolId::GetDoc.as_str(),
             explain: None,
             discovery: None,
         },
@@ -907,7 +848,7 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
                 &ResponsePolicy::default(),
                 format,
                 OperationKind::Guide,
-                "acdd_guide",
+                ToolId::AcddGuide.as_str(),
                 None,
             ),
             Err(err) => response::result_for(
@@ -915,7 +856,7 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
                 &ResponsePolicy::default(),
                 format,
                 OperationKind::Guide,
-                "acdd_guide",
+                ToolId::AcddGuide.as_str(),
                 None,
             ),
         };
@@ -926,7 +867,7 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
             output_format: format,
             uri_options: PageUriOptions::default(),
             operation: OperationKind::Guide,
-            title: "acdd_guide",
+            title: ToolId::AcddGuide.as_str(),
             explain: None,
             discovery: None,
         },
@@ -945,4 +886,18 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
         },
     )
     .await
+}
+
+fn code_env<'a>(
+    server: &'a Server,
+    adapter: &'a scanner::Adapter,
+    lint: &'a acdd_index::lint_config::LintConfig,
+) -> state_bridge::CodeEnv<'a> {
+    state_bridge::CodeEnv {
+        root: &server.root,
+        adapter,
+        lint,
+        state_db: server.state_db(),
+        code_db: Some(&server.db),
+    }
 }

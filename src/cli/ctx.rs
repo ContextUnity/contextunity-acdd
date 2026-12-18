@@ -54,4 +54,15 @@ impl CliCodeCtx<'_> {
     pub(super) fn record_query_mode(&self, mode: QueryMode) {
         self.query_mode.set(Some(mode));
     }
+
+    /// Workspace facts for executing shared code commands.
+    pub(super) fn code_env(&self) -> crate::state_bridge::CodeEnv<'_> {
+        crate::state_bridge::CodeEnv {
+            root: self.root,
+            adapter: self.adapter,
+            lint: self.services.lint(),
+            state_db: self.state_db,
+            code_db: Some(self.db),
+        }
+    }
 }

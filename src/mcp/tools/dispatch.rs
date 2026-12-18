@@ -9,7 +9,7 @@ use acdd_core::contracts::schema::AdditionalPropertiesDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{DomainToolDef, DomainToolOutput, DomainToolReq};
 use acdd_core::response::ResponsePolicy;
-use acdd_core::subsystems::SubsystemId;
+use acdd_core::subsystems::{SubsystemId, ToolId};
 use acdd_index::scanner;
 use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::Value;
@@ -137,71 +137,75 @@ fn find_suggestions<'a>(rejected: &[String], allowed: &[&'a str]) -> Vec<(String
     suggestions
 }
 
-const ARGUMENT_REDIRECTS: &[(&str, &str, &str)] = &[
+const ARGUMENT_REDIRECTS: &[(ToolId, &str, &str)] = &[
     (
-        "code_map_overview",
+        ToolId::CodeMapOverview,
         "path",
         "acdd_read(path=..., mode=\"outline\") or code_map_analyze(target=...)",
     ),
     (
-        "code_map_overview",
+        ToolId::CodeMapOverview,
         "file_path",
         "acdd_read(path=..., mode=\"outline\") or code_map_analyze(target=...)",
     ),
     (
-        "code_map_overview",
+        ToolId::CodeMapOverview,
         "target",
         "code_map_analyze(target=...) or acdd_search(path=...)",
     ),
     (
-        "acdd_search",
+        ToolId::AcddSearch,
         "selector",
         "'pattern' (or code_map_inspect(selector=...))",
     ),
     (
-        "acdd_search",
+        ToolId::AcddSearch,
         "symbol",
         "'pattern' (or code_map_inspect(selector=...))",
     ),
-    ("acdd_search", "target", "'path'"),
-    ("code_map_inspect", "target", "'selector' or 'path'"),
+    (ToolId::AcddSearch, "target", "'path'"),
+    (ToolId::CodeMapInspect, "target", "'selector' or 'path'"),
     (
-        "code_map_inspect",
+        ToolId::CodeMapInspect,
         "query",
         "'selector' (or acdd_search(pattern=...))",
     ),
-    ("code_map_explain", "target", "'selector' or 'path'"),
-    ("code_map_impact", "target", "'selector' or 'changes'"),
+    (ToolId::CodeMapExplain, "target", "'selector' or 'path'"),
+    (ToolId::CodeMapImpact, "target", "'selector' or 'changes'"),
     (
-        "code_map_analyze",
+        ToolId::CodeMapAnalyze,
         "sql",
         "'target' (or code_map_query(sql=...))",
     ),
     (
-        "code_map_analyze",
+        ToolId::CodeMapAnalyze,
         "query",
         "'target' (or code_map_query(sql=...))",
     ),
-    ("acdd_read", "target", "'path' or 'selector'"),
-    ("acdd_read", "search", "'pattern' with mode=\"search\""),
-    ("ast_grep_search", "target", "'path'"),
-    ("acdd_search", "target", "'component' or 'path'"),
-    ("get_doc", "query", "acdd_search(query=..., scope=\"docs\")"),
+    (ToolId::AcddRead, "target", "'path' or 'selector'"),
+    (ToolId::AcddRead, "search", "'pattern' with mode=\"search\""),
+    (ToolId::AstGrepSearch, "target", "'path'"),
+    (ToolId::AcddSearch, "target", "'component' or 'path'"),
     (
-        "get_doc",
+        ToolId::GetDoc,
+        "query",
+        "acdd_search(query=..., scope=\"docs\")",
+    ),
+    (
+        ToolId::GetDoc,
         "pattern",
         "acdd_search(query=..., scope=\"docs\")",
     ),
     (
-        "get_doc",
+        ToolId::GetDoc,
         "title",
         "'section' (or acdd_search(query=..., scope=\"docs\"))",
     ),
-    ("get_doc", "heading", "'section'"),
-    ("acdd_blackboard", "message", "'payload'"),
-    ("acdd_blackboard", "body", "'payload'"),
-    ("acdd_blackboard", "content", "'payload'"),
-    ("acdd_blackboard", "text", "'payload'"),
+    (ToolId::GetDoc, "heading", "'section'"),
+    (ToolId::AcddBlackboard, "message", "'payload'"),
+    (ToolId::AcddBlackboard, "body", "'payload'"),
+    (ToolId::AcddBlackboard, "content", "'payload'"),
+    (ToolId::AcddBlackboard, "text", "'payload'"),
 ];
 
 fn resolve_cursor_redirect(allowed: &[&str]) -> Option<&'static str> {
@@ -233,7 +237,7 @@ fn find_argument_redirects(
         .filter_map(|field| {
             let hint = ARGUMENT_REDIRECTS
                 .iter()
-                .find(|(tool, arg, _)| *tool == tool_name && *arg == field.as_str())
+                .find(|(tool, arg, _)| tool.as_str() == tool_name && *arg == field.as_str())
                 .map(|(_, _, hint)| *hint)
                 .or_else(|| match field.as_str() {
                     "cursor" => resolve_cursor_redirect(allowed),
@@ -349,7 +353,7 @@ fn invalid_format_policy(
     server: &Server,
     request: &rmcp::model::CallToolRequestParams,
 ) -> ResponsePolicy {
-    let primary_adapter = server.load_adapter(&server.root);
+    let primary_adapter = server.adapter_for(&server.root);
     let fallback_policy = primary_adapter
         .as_ref()
         .map(|adapter| adapter.response.clone())
@@ -369,13 +373,13 @@ fn invalid_format_policy(
     }
 
     server
-        .load_adapter(&target_root)
+        .adapter_for(&target_root)
         .map(|adapter| adapter.response)
         .unwrap_or(fallback_policy)
 }
 
 fn active_tool_count(server: &Server) -> usize {
-    let adapter = server.load_adapter(&server.root).unwrap_or_default();
+    let adapter = server.adapter_for(&server.root).unwrap_or_default();
     let static_tools = Server::tool_router().list_all();
     let active_static = acdd_core::subsystems::filter_subsystem_tools(
         static_tools.iter().map(|tool| tool.name.as_ref()),
@@ -407,7 +411,7 @@ pub(super) fn get_info(server: &Server) -> rmcp::model::ServerConfig {
 }
 
 pub(super) fn get_tool(server: &Server, name: &str) -> Option<rmcp::model::Tool> {
-    let adapter = server.load_adapter(&server.root).ok()?;
+    let adapter = server.adapter_for(&server.root).ok()?;
     if acdd_core::subsystems::disabled_tool_error(name, &adapter.modules).is_some() {
         return None;
     }
@@ -428,7 +432,7 @@ pub(super) async fn list_tools(
 ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
     let server = server.clone();
     let tools = tokio::task::spawn_blocking(move || -> Result<Vec<Tool>, rmcp::ErrorData> {
-        let adapter = server.load_adapter(&server.root).map_err(|error| {
+        let adapter = server.adapter_for(&server.root).map_err(|error| {
             rmcp::ErrorData::internal_error(
                 format!("workspace module configuration is invalid: {error}"),
                 None,
@@ -524,7 +528,7 @@ fn prepare_tool_call_blocking(
     {
         return PreparedCall::failed(server_prep, error, output_format, operation, tool_name_prep);
     }
-    let primary_adapter = server_prep.load_adapter(&server_prep.root);
+    let primary_adapter = server_prep.adapter_for(&server_prep.root);
     let (target_root, target_db) = match server_prep
         .resolve_target_root_and_db_with_adapter(requested_worktree, primary_adapter.as_ref().ok())
     {
@@ -542,7 +546,7 @@ fn prepare_tool_call_blocking(
     let adapter_result = if requested_worktree.is_none() || target_root == server_prep.root {
         primary_adapter
     } else {
-        server_prep.load_adapter(&target_root)
+        server_prep.adapter_for(&target_root)
     };
     let (adapter, loaded_adapter) = match adapter_result {
         Ok(adapter) => {
@@ -745,7 +749,7 @@ fn removed_state_action_redirect(
     tool_name: &str,
     arguments: Option<&serde_json::Map<String, Value>>,
 ) -> Option<&'static str> {
-    if tool_name != "acdd_state" {
+    if tool_name != ToolId::AcddState.as_str() {
         return None;
     }
     match arguments
@@ -917,7 +921,7 @@ pub(super) async fn call_tool(
         Ok(result) => Ok(result),
         Err(error) => {
             let err_msg = error.to_string();
-            let enhanced = if tool_name == "acdd_read" {
+            let enhanced = if tool_name == ToolId::AcddRead.as_str() {
                 let allowed = allowed_fields_for_tool(&tool_name);
                 format!(
                     "{err_msg}\nValid supported parameters for '{tool_name}': {}",

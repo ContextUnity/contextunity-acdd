@@ -1,6 +1,6 @@
 //! Repository common-dir/worktree layout resolution and managed worktree lifecycle.
 
-use super::exec::{run_git_checked, run_git_raw, run_git_stdout};
+use super::exec::{run_git_checked, run_git_output, run_git_stdout};
 use acdd_core::contracts::ids::CommitOid;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::atomic::atomic_write;
@@ -339,7 +339,7 @@ pub(crate) fn is_branch_merged_into_ref(
     } else {
         format!("refs/heads/{branch_ref}")
     };
-    let exists = run_git_raw(
+    let exists = run_git_output(
         &primary,
         &["show-ref", "--verify", "--quiet", &full_ref],
         None,
@@ -349,7 +349,7 @@ pub(crate) fn is_branch_merged_into_ref(
     if !exists.status.success() {
         return Ok(false);
     }
-    let out = run_git_raw(
+    let out = run_git_output(
         &primary,
         &["merge-base", "--is-ancestor", &full_ref, target_ref],
         None,
@@ -388,7 +388,7 @@ pub fn remove_worktree_and_branch(
             run_git_checked(&primary, &args, None, None, ErrorCode::ExternalGitDrift)?;
         }
         #[expect(clippy::let_underscore_must_use, reason = "prune retried later")]
-        let _ = run_git_raw(&primary, &["worktree", "prune"], None, &[], None);
+        let _ = run_git_output(&primary, &["worktree", "prune"], None, &[], None);
     }
 
     if let Some(raw_branch) = branch {
@@ -406,7 +406,7 @@ pub fn remove_worktree_and_branch(
             ));
         }
         let full_ref = format!("refs/heads/{short}");
-        let exists = run_git_raw(
+        let exists = run_git_output(
             &primary,
             &["show-ref", "--verify", "--quiet", &full_ref],
             None,

@@ -291,14 +291,25 @@ fn mcp_enforces_page_row_and_time_budgets() {
             .contains(expected),
         "{rejection}"
     );
-    let rejection = m.text("code_map_analyze", json!({"target":"WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<100000000) SELECT max(x) FROM seq"})).expect_err("tool should reject input");
-    let expected: &str = "2-second SQLite budget";
+    let runaway = "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<100000000) SELECT max(x) FROM seq";
+    let rejection = m
+        .text("code_map_analyze", json!({ "target": runaway }))
+        .expect_err("tool should reject input");
+    let mcp_message = rejection
+        .tool_message()
+        .expect("expected MCP tool rejection");
+    let hint = mcp_message
+        .lines()
+        .find(|line| line.contains("2-second SQLite budget"))
+        .unwrap_or_else(|| panic!("MCP budget hint missing: {mcp_message}"))
+        .trim();
+    // Live CLI process: same SQL through `CodeCommand::Query` exits non-zero with the MCP hint.
+    let cli = crate::cli::run_cli_subprocess(m.workspace(), &["query", "sql", runaway]);
+    let stderr = String::from_utf8_lossy(&cli.stderr);
+    assert!(!cli.status.success(), "CLI must exit non-zero: {stderr}");
     assert!(
-        rejection
-            .tool_message()
-            .expect("expected MCP tool rejection")
-            .contains(expected),
-        "{rejection}"
+        stderr.contains(hint),
+        "CLI hint must match MCP {hint:?}: {stderr}"
     );
     m.finish().expect("server must finish successfully");
 }

@@ -2,6 +2,7 @@ use super::core::{OperationKind, OutputFormat};
 use super::discovery::{self, DiscoveryKind};
 use super::presentation::{compact, is_noop_freshness, render_for_operation};
 use super::presentation_page_tails::trim_page_tails;
+use acdd_core::subsystems::ToolId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -50,7 +51,7 @@ pub(crate) enum BoundedPresentation {
 }
 
 pub(crate) fn render_with_acdd_read_hints(value: &Value, opts: PresentationOptions<'_>) -> String {
-    if opts.title == "acdd_read" && opts.output_format == OutputFormat::Markdown {
+    if opts.title == ToolId::AcddRead.as_str() && opts.output_format == OutputFormat::Markdown {
         let parsed = value
             .is_object()
             .then(|| serde_json::from_value::<AcddReadEnvelopeDto>(value.clone()).ok())
@@ -127,7 +128,7 @@ pub(crate) fn present_value_bounded(
     if let Some(snapshot) = &saved_generations {
         snapshot.restore(&mut value);
     }
-    if opts.title == "acdd_read" {
+    if opts.title == ToolId::AcddRead.as_str() {
         return present_acdd_read_trimmed(&mut value, opts, budget, measure_bytes);
     }
 

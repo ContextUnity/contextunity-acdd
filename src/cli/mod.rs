@@ -20,7 +20,7 @@ use crate::{
     state_bridge::InvocationSettings,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::subsystems::SubsystemId;
+use acdd_core::subsystems::{PresentationKey, SubsystemId, ToolId};
 use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -29,15 +29,17 @@ use std::path::{Path, PathBuf};
 
 fn guide_title(mcp: bool) -> &'static str {
     if mcp {
-        "acdd_guide"
+        ToolId::AcddGuide.as_str()
     } else {
         "acdd guide"
     }
 }
 
 fn command_presentation(command: &Command) -> (OperationKind, &'static str, Option<bool>) {
+    use PresentationKey as P;
+    use ToolId as T;
     match command {
-        Command::Init { .. } => (OperationKind::General, "acdd_init", None),
+        Command::Init { .. } => (OperationKind::General, P::Init.as_str(), None),
         Command::Start { .. }
         | Command::Draft { .. }
         | Command::Status { .. }
@@ -53,47 +55,57 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         | Command::Clear { .. }
         | Command::Snapshot { .. }
         | Command::Run { .. }
-        | Command::Tool { .. } => (OperationKind::Task, "acdd_state", None),
-        Command::Claim { .. } => (OperationKind::Task, "acdd_claim", None),
-        Command::Verify { .. } => (OperationKind::Task, "acdd_verify", None),
-        Command::Submit { .. } => (OperationKind::Task, "acdd_submit", None),
-        Command::Blackboard { .. } => (OperationKind::Task, "acdd_blackboard", None),
+        | Command::Tool { .. } => (OperationKind::Task, T::AcddState.as_str(), None),
+        Command::Claim { .. } => (OperationKind::Task, T::AcddClaim.as_str(), None),
+        Command::Verify { .. } => (OperationKind::Task, T::AcddVerify.as_str(), None),
+        Command::Submit { .. } => (OperationKind::Task, T::AcddSubmit.as_str(), None),
+        Command::Blackboard { .. } => (OperationKind::Task, T::AcddBlackboard.as_str(), None),
         Command::Swarm { command } => match command {
-            SwarmCommand::Claim { .. } => (OperationKind::Task, "acdd_swarm", None),
+            SwarmCommand::Claim { .. } => (OperationKind::Task, P::Swarm.as_str(), None),
             SwarmCommand::Pulse { .. } | SwarmCommand::Wait { .. } => {
-                (OperationKind::Task, "acdd_swarm", Some(true))
+                (OperationKind::Task, P::Swarm.as_str(), Some(true))
             }
         },
-        Command::Read { .. } => (OperationKind::Navigation, "acdd_read", None),
+        Command::Read { .. } => (OperationKind::Navigation, T::AcddRead.as_str(), None),
         Command::Guide { mcp, .. } => (OperationKind::Guide, guide_title(*mcp), None),
-        Command::Ast { .. } => (OperationKind::Navigation, "ast_grep_search", None),
-        Command::Search(_) => (OperationKind::Navigation, "acdd_search", None),
-        Command::Lint(_) => (OperationKind::Navigation, "code_map_lint", None),
+        Command::Ast { .. } => (OperationKind::Navigation, T::AstGrepSearch.as_str(), None),
+        Command::Search(_) => (OperationKind::Navigation, T::AcddSearch.as_str(), None),
+        Command::Lint(_) => (OperationKind::Navigation, T::CodeMapLint.as_str(), None),
         Command::Query {
             command: QueryCommand::Sql { .. },
-        } => (OperationKind::Sql, "code_map_query", None),
+        } => (OperationKind::Sql, T::CodeMapQuery.as_str(), None),
         Command::Query { command } => match command {
-            QueryCommand::Run { .. } => (OperationKind::Navigation, "code_map_query", None),
-            QueryCommand::Analyze { .. } => (OperationKind::Navigation, "code_map_analyze", None),
-            QueryCommand::Overview { .. } => (OperationKind::Navigation, "code_map_overview", None),
-            QueryCommand::Inspect { .. } => {
-                (OperationKind::Navigation, "code_map_inspect", Some(false))
+            QueryCommand::Run { .. } => (OperationKind::Navigation, T::CodeMapQuery.as_str(), None),
+            QueryCommand::Analyze { .. } => {
+                (OperationKind::Navigation, T::CodeMapAnalyze.as_str(), None)
             }
-            QueryCommand::Search { .. } => (OperationKind::Navigation, "code_map_search", None),
-            QueryCommand::Tests { .. } => (OperationKind::Navigation, "code_map_tests", None),
-            QueryCommand::Impact { .. } => (OperationKind::Navigation, "code_map_impact", None),
-            QueryCommand::Explain { .. } => {
-                (OperationKind::Navigation, "code_map_explain", Some(true))
+            QueryCommand::Overview { .. } => {
+                (OperationKind::Navigation, T::CodeMapOverview.as_str(), None)
             }
+            QueryCommand::Inspect { .. } => (
+                OperationKind::Navigation,
+                T::CodeMapInspect.as_str(),
+                Some(false),
+            ),
+            QueryCommand::Search { .. } => (OperationKind::Navigation, P::Search.as_str(), None),
+            QueryCommand::Tests { .. } => (OperationKind::Navigation, P::Tests.as_str(), None),
+            QueryCommand::Impact { .. } => {
+                (OperationKind::Navigation, T::CodeMapImpact.as_str(), None)
+            }
+            QueryCommand::Explain { .. } => (
+                OperationKind::Navigation,
+                T::CodeMapExplain.as_str(),
+                Some(true),
+            ),
             QueryCommand::Remove { .. } => {
-                (OperationKind::Navigation, "code_map_prove_removal", None)
+                (OperationKind::Navigation, P::ProveRemoval.as_str(), None)
             }
             QueryCommand::Sql { .. } => unreachable!(),
         },
         Command::Docs { command } => match command {
             DocsCommand::Check => (OperationKind::General, "docs check", None),
-            DocsCommand::Search { .. } => (OperationKind::Navigation, "search_docs", None),
-            DocsCommand::Get { .. } => (OperationKind::Navigation, "get_doc", None),
+            DocsCommand::Search { .. } => (OperationKind::Navigation, P::SearchDocs.as_str(), None),
+            DocsCommand::Get { .. } => (OperationKind::Navigation, T::GetDoc.as_str(), None),
         },
         Command::Build { .. } => (OperationKind::General, "build result", None),
         Command::Scan { .. } => (OperationKind::General, "scan result", None),
@@ -101,7 +113,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Validate { .. } => (OperationKind::Task, "validate result", None),
         Command::Reload => (OperationKind::General, "reload result", None),
         Command::Serve => (OperationKind::General, "server", None),
-        Command::Exec { .. } => (OperationKind::Task, "acdd_exec", None),
+        Command::Exec { .. } => (OperationKind::Task, P::Exec.as_str(), None),
     }
 }
 
@@ -178,7 +190,10 @@ fn exit_on_cli_error(error: anyhow::Error) -> Result<()> {
         eprintln!("{error:#}");
         std::process::exit(acdd_err.exit_code());
     }
-    Err(error)
+    match crate::state_bridge::budget_exhaustion_hint(&error) {
+        Some(hint) => Err(anyhow::anyhow!("{hint}")),
+        None => Err(error),
+    }
 }
 
 /// Parses CLI arguments from the process environment and executes the selected command.
@@ -347,7 +362,7 @@ impl Cli {
             let formatted = format::render_for_operation(
                 &result,
                 OutputFormat::from(self.format),
-                "acdd_init",
+                PresentationKey::Init.as_str(),
                 None,
                 OperationKind::General,
             );
@@ -644,7 +659,7 @@ impl Cli {
                 discovery,
             );
         }
-        let lint_errors = (title == "code_map_lint")
+        let lint_errors = (title == ToolId::CodeMapLint.as_str())
             .then(|| result.pointer("/summary/errors").and_then(Value::as_u64))
             .flatten()
             .filter(|&e| e > 0);
@@ -738,7 +753,7 @@ fn format_cli_result(
     mut result: Value,
     opts: format::PresentationOptions<'_>,
 ) -> Result<String> {
-    if opts.title == "acdd_read" {
+    if opts.title == ToolId::AcddRead.as_str() {
         let debug_snapshot = adapter.debug.then(|| result.clone());
         let budget = adapter
             .response
@@ -774,6 +789,7 @@ fn format_cli_result(
 mod tests {
     use super::Cli;
     use acdd_core::errors::{AcddError, ErrorCode};
+    use acdd_core::subsystems::ToolId;
     use clap::Parser;
 
     #[test]
@@ -1034,7 +1050,7 @@ mod tests {
         let md = crate::format::render_for_operation(
             &lint_val,
             crate::format::OutputFormat::Markdown,
-            "code_map_lint",
+            ToolId::CodeMapLint.as_str(),
             None,
             crate::format::OperationKind::Navigation,
         );

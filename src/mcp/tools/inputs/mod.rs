@@ -650,6 +650,7 @@ impl GetDoc {
 }
 #[derive(Default, Deserialize, JsonSchema)]
 /// Unified architectural, graph hygiene, syntax, and documentation lint query.
+#[expect(clippy::struct_excessive_bools, reason = "independent MCP lint flags")]
 pub struct Lint {
     /// Relative file, directory, or glob target (aliases: path, file_path); omit for full workspace.
     pub target: Option<String>,
@@ -669,6 +670,14 @@ pub struct Lint {
     /// List every callable above the complexity limit without Git baseline suppression (full debt listing).
     #[serde(default)]
     pub no_baseline: bool,
+    /// Lint only staged changes (`git diff --cached`); conflicts with `changed` and `base`.
+    #[serde(default)]
+    pub staged: bool,
+    /// Lint only working-tree changes against `HEAD`, including untracked files; conflicts with `staged` and `base`.
+    #[serde(default)]
+    pub changed: bool,
+    /// Lint only changes against the given Git revision or ref; conflicts with `staged` and `changed`.
+    pub base: Option<String>,
     #[serde(flatten)]
     /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,

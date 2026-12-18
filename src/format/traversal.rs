@@ -1,6 +1,7 @@
 use super::core::render_markdown_fields;
 use super::fields::{line_number, page_items, scalar_text, text_field, u64_field};
 use super::text::{escape_label, escape_text, inline_code};
+use acdd_core::subsystems::{PresentationKey, ToolId};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -13,29 +14,32 @@ pub(super) enum TraversalKind {
 }
 
 pub(super) fn kind_for(title: &str, value: &Value) -> Option<TraversalKind> {
-    match title {
-        "code_map_impact" => Some(TraversalKind::Impact),
-        "code_map_explain" => Some(TraversalKind::Explain),
-        "code_map_tests" => Some(TraversalKind::Tests),
-        "code_map_query" if value.get("incoming").is_some() || value.get("outgoing").is_some() => {
+    use {PresentationKey as K, ToolId as T};
+    match PresentationKey::parse(title)? {
+        K::Tool(T::CodeMapImpact) => Some(TraversalKind::Impact),
+        K::Tool(T::CodeMapExplain) => Some(TraversalKind::Explain),
+        K::Tests => Some(TraversalKind::Tests),
+        K::Tool(T::CodeMapQuery)
+            if value.get("incoming").is_some() || value.get("outgoing").is_some() =>
+        {
             Some(TraversalKind::Explain)
         }
-        "code_map_query"
+        K::Tool(T::CodeMapQuery)
             if value.get("discovery_method").is_some() && value.get("nodes").is_some() =>
         {
             Some(TraversalKind::Tests)
         }
-        "code_map_query"
+        K::Tool(T::CodeMapQuery)
             if value.get("direction").is_some()
                 && value.get("depth").is_some()
                 && value.get("nodes").is_some() =>
         {
             Some(TraversalKind::Impact)
         }
-        "code_map_query" if text_field(value, "operation") == Some("dead_tails") => {
+        K::Tool(T::CodeMapQuery) if text_field(value, "operation") == Some("dead_tails") => {
             Some(TraversalKind::DeadTails)
         }
-        "code_map_query"
+        K::Tool(T::CodeMapQuery)
             if value
                 .get("items")
                 .and_then(Value::as_array)
