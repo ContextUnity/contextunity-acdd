@@ -1,3 +1,4 @@
+use super::super::context::absent_workspace_method;
 use super::context::PhaseContext;
 use super::inferred::{RefQuery, ReferenceState};
 use super::relation_edges;
@@ -8,6 +9,7 @@ use crate::models::{
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
     Node, ReceiverHint, Reference,
 };
+use acdd_core::contracts::facts::UnresolvedReason;
 use std::borrow::Cow;
 
 pub(super) fn finalize_and_emit<'a, 'file, 'res>(
@@ -135,19 +137,20 @@ fn disambiguate_candidates<'a, 'file, 'res>(
     }
 }
 
-fn builtin_origin_and_evidence<'a, 'file, 'res>(
+/// Origin of a builtin callee; every builtin is a `LanguageBuiltin` whose subject is its origin.
+fn builtin_origin<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     q: &RefQuery<'a, '_>,
     is_builtin: bool,
-) -> Option<(Cow<'res, str>, Cow<'static, str>)> {
+) -> Option<Cow<'res, str>> {
     if !is_builtin {
         return None;
     }
-    if let Some((origin, evidence)) = ctx
+    if let Some(origin) = ctx
         .profile
-        .and_then(|profile| profile.linker().builtin_evidence(q.first, q.expression))
+        .and_then(|profile| profile.linker().builtin_callee_origin(q.first))
     {
-        return Some((Cow::Borrowed(origin), evidence.into()));
+        return Some(Cow::Borrowed(origin));
     }
     if let Some(origin) =
         q.active_profile
@@ -158,8 +161,7 @@ fn builtin_origin_and_evidence<'a, 'file, 'res>(
                     .template_builtin(q.expression, extension.syntax_rules())
             })
     {
-        let evidence = format!("{origin} {}", q.expression);
-        return Some((Cow::Owned(origin), evidence.into()));
+        return Some(Cow::Owned(origin));
     }
     if let Some(origin) = ctx
         .language_context
@@ -187,24 +189,45 @@ fn builtin_origin_and_evidence<'a, 'file, 'res>(
                 })
         })
     {
-        let evidence = format!("{origin} built-in: {}", q.expression);
-        return Some((Cow::Owned(origin), evidence.into()));
+        return Some(Cow::Owned(origin));
     }
-    if let Some(origin) = q.active_profile.and_then(|profile| {
-        profile.linker().platform_builtin_origin(
-            profile,
-            q.first,
-            ctx.input
-                .semantic_context
-                .autoimport_evidence(ctx.path, q.first),
-        )
-    }) {
-        return Some((
-            Cow::Borrowed(origin),
-            format!("{origin} built-in: {}", q.expression).into(),
-        ));
-    }
-    None
+    q.active_profile
+        .and_then(|profile| {
+            profile.linker().platform_builtin_origin(
+                profile,
+                q.first,
+                ctx.input
+                    .semantic_context
+                    .autoimport_evidence(ctx.path, q.first),
+            )
+        })
+        .map(Cow::Borrowed)
+}
+
+/// Resolution status before external-origin reclassification, from candidate count and source proof.
+fn candidate_base_status(
+    state: &ReferenceState<'_>,
+    candidate_count: usize,
+    is_builtin: bool,
+    source_present: bool,
+    source_heuristic: bool,
+) -> &'static str {
+    let ambiguous_receiver = matches!(state.typed_receiver, Some(ReceiverType::Ambiguous))
+        || matches!(
+            &state.receiver_member,
+            Some(LanguageMemberResult::Ambiguous)
+        );
+    let proven = (candidate_count == 1 || is_builtin) && source_present && !source_heuristic;
+    let status = if ambiguous_receiver {
+        CoverageStatus::Ambiguous
+    } else if proven {
+        CoverageStatus::Resolved
+    } else if candidate_count == 0 || !source_present || source_heuristic {
+        CoverageStatus::Unresolved
+    } else {
+        CoverageStatus::Ambiguous
+    };
+    status.as_str()
 }
 
 fn determine_external_origin_and_evidence<'a, 'file, 'res>(
@@ -215,25 +238,19 @@ fn determine_external_origin_and_evidence<'a, 'file, 'res>(
     is_builtin: bool,
     source_present: bool,
     source_heuristic: bool,
-) -> (&'static str, Cow<'static, str>)
+) -> (&'static str, UnresolvedReason, Cow<'static, str>)
 where
     'a: 'file,
     'file: 'res,
 {
-    let base_status = if matches!(state.typed_receiver, Some(ReceiverType::Ambiguous))
-        || matches!(
-            &state.receiver_member,
-            Some(LanguageMemberResult::Ambiguous)
-        ) {
-        CoverageStatus::Ambiguous.as_str()
-    } else if (candidates.len() == 1 || is_builtin) && source_present && !source_heuristic {
-        CoverageStatus::Resolved.as_str()
-    } else if candidates.is_empty() || !source_present || source_heuristic {
-        CoverageStatus::Unresolved.as_str()
-    } else {
-        CoverageStatus::Ambiguous.as_str()
-    };
-    let builtin_classified = builtin_origin_and_evidence(ctx, q, is_builtin);
+    let base_status = candidate_base_status(
+        state,
+        candidates.len(),
+        is_builtin,
+        source_present,
+        source_heuristic,
+    );
+    let builtin_classified = builtin_origin(ctx, q, is_builtin);
     let external_import = ctx.profile.is_some_and(|profile| {
         profile.linker().external_annotation(
             profile,
@@ -248,16 +265,21 @@ where
         state,
         candidates,
         base_status,
-        builtin_classified
-            .as_ref()
-            .map(|(origin, _)| origin.as_ref()),
+        builtin_classified.as_deref(),
         external_import,
     );
     let framework_provider = match &state.receiver_member {
         Some(LanguageMemberResult::External { provider, .. }) => *provider,
         _ => None,
     };
-    let status = if external_origin.is_some() {
+    let no_workspace_method = external_origin.is_none()
+        && base_status == CoverageStatus::Unresolved.as_str()
+        && candidates.is_empty()
+        && !is_builtin
+        && !state.shadowed
+        && !q.tail.is_empty()
+        && absent_workspace_method(ctx.input.by_name, q.r);
+    let status = if external_origin.is_some() || no_workspace_method {
         CoverageStatus::External.as_str()
     } else {
         base_status
@@ -268,84 +290,56 @@ where
         }
         _ => None,
     };
-    let evidence: Cow<'static, str> = if let Some(stub_path) = stub_target {
-        format!(
-            "type-stub declaration at {stub_path}; runtime implementation not statically indexed"
-        )
-        .into()
-    } else if let Some((_, builtin_evidence)) = builtin_classified {
-        builtin_evidence
-    } else if let Some((module, import_line)) = external_origin {
-        external_import_evidence(ctx, q, &module, import_line, framework_provider)
-    } else if let Some(ReceiverType::Local(receiver)) = state.typed_receiver {
-        format!(
-            "parameter receiver type {}; {} statically inferred candidates",
-            receiver.qualname,
-            candidates.len()
-        )
-        .into()
-    } else if matches!(state.typed_receiver, Some(ReceiverType::Ambiguous)) {
-        "parameter receiver type has ambiguous declarations".into()
-    } else if is_builtin {
-        format!("standard library or built-in callee: {}", q.expression).into()
-    } else {
-        format!(
-            "{} lexically justified candidates; implementor resolved={}, heuristic={source_heuristic}",
-            candidates.len(),
-            source_present
-        )
-        .into()
-    };
-    (status, evidence)
+    let (reason, subject): (UnresolvedReason, Cow<'static, str>) =
+        if !CoverageStatus::carries_reason(status) {
+            (UnresolvedReason::Unclassified, "".into())
+        } else if let Some(stub_path) = stub_target {
+            (UnresolvedReason::AnalysisGap, stub_path.to_owned().into())
+        } else if let Some(origin) = builtin_classified {
+            (
+                UnresolvedReason::LanguageBuiltin,
+                origin.into_owned().into(),
+            )
+        } else if let Some((module, _)) = external_origin {
+            external_import_reason(ctx, &module, framework_provider)
+        } else if no_workspace_method {
+            (UnresolvedReason::NoWorkspaceMethod, "".into())
+        } else if let Some(ReceiverType::Local(receiver)) = state.typed_receiver {
+            (
+                UnresolvedReason::NoVerifiedMethod,
+                receiver.qualname.to_string().into(),
+            )
+        } else if matches!(state.typed_receiver, Some(ReceiverType::Ambiguous)) {
+            (UnresolvedReason::AnalysisGap, "".into())
+        } else if is_builtin {
+            (UnresolvedReason::LanguageBuiltin, "".into())
+        } else if candidates.is_empty() {
+            (UnresolvedReason::NoLexicalCandidate, "".into())
+        } else {
+            (UnresolvedReason::NoVerifiedMethod, "".into())
+        };
+    (status, reason, subject)
 }
 
-/// Evidence for a reference resolved through an external import of `module`.
-fn external_import_evidence(
+/// Typed reason and module subject for a reference resolved through an external import of `module`.
+fn external_import_reason(
     ctx: &PhaseContext<'_, '_, '_>,
-    q: &RefQuery<'_, '_>,
     module: &str,
-    import_line: usize,
     framework_provider: Option<&str>,
-) -> Cow<'static, str> {
-    if let Some(provider) = framework_provider {
-        let diagnostic_marker = if ctx
-            .profile
-            .is_some_and(|profile| profile.linker().framework_magic_diagnostic(profile, module))
-        {
-            "; diagnostic_reason=framework_magic"
+) -> (UnresolvedReason, Cow<'static, str>) {
+    let profile = ctx.profile;
+    let reason = if framework_provider.is_some() {
+        if profile.is_some_and(|p| p.linker().framework_magic_diagnostic(p, module)) {
+            UnresolvedReason::FrameworkMagic
         } else {
-            ""
-        };
-        return format!(
-            "{} {provider}.{} via external import {module} at line {import_line}{diagnostic_marker}",
-            ctx.language_linker.framework_member_label(),
-            q.tail
-        )
-        .into();
-    }
-    if let Some(evidence) = ctx.profile.and_then(|profile| {
-        profile
-            .linker()
-            .external_builtin_evidence(profile, module, q.expression)
-    }) {
-        return evidence.into();
-    }
-    let is_call = q.r.kind == EdgeKind::Calls.as_str();
-    let (subject, target) = if is_call {
-        ("call", "callable target unverified")
+            UnresolvedReason::FrameworkMember
+        }
+    } else if profile.is_some_and(|p| p.linker().is_external_builtin_module(p, module)) {
+        UnresolvedReason::LanguageBuiltin
     } else {
-        ("reference", "target unverified")
+        UnresolvedReason::ExternalImportCall
     };
-    let at_line = if ctx
-        .profile
-        .is_some_and(|profile| profile.linker().preserves_external_import_line())
-        && import_line > 0
-    {
-        format!(" at line {import_line}")
-    } else {
-        String::new()
-    };
-    format!("{subject} through external import {module}{at_line}; {target}").into()
+    (reason, module.to_owned().into())
 }
 
 /// Source node and heuristic flag of an edge; `implements` edges let the language linker rebind
@@ -414,7 +408,7 @@ fn emit_resolution_outcome<'a, 'file, 'res>(
         && state.imported.is_none()
         && !state.lexical_head_declared
         && ctx.builtin_in_scope(q.expression, r);
-    let (status, evidence) = determine_external_origin_and_evidence(
+    let (status, reason, evidence) = determine_external_origin_and_evidence(
         ctx,
         q,
         state,
@@ -430,7 +424,7 @@ fn emit_resolution_outcome<'a, 'file, 'res>(
         && !state.receiver_name
         && status == CoverageStatus::Unresolved.as_str();
     if !unbound_write {
-        graph.reference_coverage(ctx.path, r, status, evidence);
+        graph.reference_coverage_reason(ctx.path, r, status, reason, evidence);
     }
     let (Some(source), [candidate]) = (source, candidates) else {
         return;

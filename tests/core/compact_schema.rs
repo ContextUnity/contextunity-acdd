@@ -90,7 +90,7 @@ fn canonical_graph_tables_store_numeric_keys_and_first_class_owners() -> Result<
         [stable_hash64("fn:b")],
     )?;
     conn.execute(
-        "INSERT INTO resolution_coverage VALUES((SELECT path_id FROM path_dictionary WHERE path='src/a.rs'),1,1,'resolved',1)",
+        "INSERT INTO resolution_coverage VALUES((SELECT path_id FROM path_dictionary WHERE path='src/a.rs'),1,1,'resolved',1,0)",
         [],
     )?;
     let owner: String = conn.query_row(

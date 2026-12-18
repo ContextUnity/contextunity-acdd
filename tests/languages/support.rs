@@ -253,3 +253,46 @@ impl ColdObservations<DeltaRows> {
         );
     }
 }
+
+/// Authority outcome of a coverage row from its `status` and compact `evidence` subject.
+///
+/// A workspace-absent method is `external` with an empty subject (reason `NoWorkspaceMethod`);
+/// it claims no provider, so it reads as `unresolved`. Provider-backed externals keep a subject.
+pub(crate) fn outcome<'a>(status: &'a str, evidence: &str) -> &'a str {
+    if status == "external" && evidence.is_empty() {
+        "unresolved"
+    } else {
+        status
+    }
+}
+
+/// Whether a row (`status`, compact `evidence` subject) has the authority outcome `expected`.
+pub(crate) fn has_outcome(status: &str, evidence: &str, expected: &str) -> bool {
+    outcome(status, evidence) == expected
+}
+
+/// SQL expression reading the authority outcome of a persisted coverage row aliased `alias`.
+///
+/// Rows typed `UnresolvedReason::NoWorkspaceMethod` are stored `external` without a provider claim
+/// and read as `unresolved`.
+pub(crate) fn outcome_sql(alias: &str) -> String {
+    let reason = acdd_core::contracts::facts::UnresolvedReason::NoWorkspaceMethod.id();
+    format!("CASE WHEN {alias}.reason_id={reason} THEN 'unresolved' ELSE {alias}.status END")
+}
+
+/// Typed unresolved reason persisted for the coverage row at `path` (`line` when given) of `expression`.
+pub(crate) fn persisted_reason(
+    conn: &Connection,
+    path: &str,
+    line: Option<i64>,
+    expression: &str,
+) -> acdd_core::contracts::facts::UnresolvedReason {
+    let id = conn
+        .query_row(
+            "SELECT c.reason_id FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path=?1 AND (?2 IS NULL OR c.line=?2) AND x.expression=?3",
+            rusqlite::params![path, line, expression],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|_| panic!("missing coverage {path}:{line:?} {expression}"));
+    acdd_core::contracts::facts::UnresolvedReason::from_id(id)
+}

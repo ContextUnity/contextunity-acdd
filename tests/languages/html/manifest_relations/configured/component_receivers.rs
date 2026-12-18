@@ -80,7 +80,7 @@ fn configured_component_and_receiver_rules_follow_effective_rules_and_delta() {
                 .coverage()
                 .iter()
                 .filter(|coverage| coverage.path == path && coverage.expression == expression)
-                .map(|coverage| coverage.status.as_str())
+                .map(|coverage| coverage.outcome())
                 .collect();
             assert!(!statuses.is_empty(), "coverage {path}:{expression}");
             if path == "app.ts" && expression == "CardView" {
@@ -175,7 +175,7 @@ fn configured_component_and_receiver_rules_follow_effective_rules_and_delta() {
                 .coverage()
                 .iter()
                 .filter(|coverage| coverage.path == path && coverage.expression == "$signal")
-                .map(|coverage| coverage.status.as_str())
+                .map(|coverage| coverage.outcome())
                 .collect();
             assert!(
                 !statuses.is_empty() && statuses.iter().all(|status| *status == "unresolved"),

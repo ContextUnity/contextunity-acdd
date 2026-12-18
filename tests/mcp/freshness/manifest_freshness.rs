@@ -1,4 +1,5 @@
 use super::*;
+use acdd_core::contracts::facts::UnresolvedReason;
 
 fn discovery_package_fixture() -> anyhow::Result<(Workspace, Workspace, McpTestHarness)> {
     let linked_packages = Workspace::with_files(&[(
@@ -134,30 +135,31 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
             .read(|reader| {
                 let ev = reader.query_with_path_options(
                     "sql",
-                    Some("SELECT (SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) AS ev FROM resolution_coverage WHERE (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='novel_library'"),
+                    Some("SELECT status,reason_id,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) AS ev FROM resolution_coverage WHERE (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='novel_library'"),
                     None,
                     &opts,
                 )?;
                 Ok(json!({
-                    "evidence": ev["rows"]["items"][0]["ev"],
+                    "row": ev["rows"]["items"][0].clone(),
                     "manifest_digest": reader.manifest_digest()?,
                 }))
             })
             .unwrap()
     };
     let before = evidence();
-    assert!(!before["evidence"].as_str().unwrap().contains("manifest"));
+    let typed = json!({"status": "external", "reason_id": UnresolvedReason::MissingIndexedImport.id(), "ev": "novel_library"});
+    assert_eq!(before["row"], typed);
     ws.write("requirements-dev.txt", "novel_library>=1\n");
     invalidate_mcp_connection_cache(&server.db).unwrap();
     let after = evidence();
-    assert!(after["evidence"].as_str().unwrap().contains("manifest"));
+    assert_eq!(after["row"], typed);
     assert_ne!(before["manifest_digest"], after["manifest_digest"]);
     assert_eq!(after["freshness"]["refresh"], "rebuild");
     fs::remove_file(ws.path("requirements-dev.txt")).unwrap();
     invalidate_mcp_connection_cache(&server.db).unwrap();
     let removed = evidence();
     assert_eq!(removed["manifest_digest"], before["manifest_digest"]);
-    assert!(!removed["evidence"].as_str().unwrap().contains("manifest"));
+    assert_eq!(removed["row"], typed);
 }
 
 #[test]

@@ -381,10 +381,6 @@ impl ReferenceLinker for PythonLinker {
         )
     }
 
-    fn framework_member_label(&self) -> &'static str {
-        "finite Python framework member"
-    }
-
     fn external_member_policy<'a>(
         &self,
         owner: &Node,
@@ -434,11 +430,8 @@ impl ReferenceLinker for PythonLinker {
         super::resolution::dynamic_type_aliases(Some(profile), references, by_id, interner, module)
     }
 
-    fn builtin_evidence(&self, _first: &str, expression: &str) -> Option<(&'static str, String)> {
-        Some((
-            "Python standard library",
-            format!("Python standard library built-in: {expression}"),
-        ))
+    fn builtin_callee_origin(&self, _first: &str) -> Option<&'static str> {
+        Some("Python standard library")
     }
 
     fn builtin_origin(&self) -> Option<&'static str> {

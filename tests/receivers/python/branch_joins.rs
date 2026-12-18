@@ -120,11 +120,8 @@ fn branch_join_transfer_matrix() {
                     .find(|coverage| coverage.expression == "uncertain.execute")
                     .unwrap();
                 assert_eq!(coverage.status, "unresolved");
-                assert!(
-                    coverage.evidence.contains("incomplete"),
-                    "{}",
-                    coverage.evidence
-                );
+                // An incomplete join keeps only its known receiver types as the subject.
+                assert_eq!(coverage.evidence, "branch_join_paths.Alpha");
             }
             // python_branch_join_enforces_the_eight_candidate_bound
             Case::PythonBranchJoinEnforcesTheEightCandidateBound => {
@@ -180,14 +177,8 @@ fn branch_join_transfer_matrix() {
                             "overflow must not emit a prefix: {possible:?}"
                         );
                         assert_eq!(coverage.status, "unresolved");
-                        assert!(
-                            coverage.evidence.contains("Unknown/Incomplete")
-                                && coverage
-                                    .evidence
-                                    .contains("no truncated target set emitted"),
-                            "{}",
-                            coverage.evidence
-                        );
+                        // Overflow is an analysis gap whose subject carries no truncated target set.
+                        assert_eq!(coverage.evidence, "");
                     }
                 }
             }

@@ -131,7 +131,8 @@ CREATE TABLE IF NOT EXISTS resolution_coverage (
     expression_id INTEGER NOT NULL REFERENCES coverage_expressions(expression_id),
     status TEXT NOT NULL,
     evidence_id INTEGER NOT NULL REFERENCES coverage_evidence(evidence_id),
-    PRIMARY KEY (path_id, line, expression_id, status, evidence_id)
+    reason_id INTEGER NOT NULL,
+    PRIMARY KEY (path_id, line, expression_id, status, evidence_id, reason_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS coverage_owner_language (

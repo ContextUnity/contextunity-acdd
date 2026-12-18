@@ -48,10 +48,7 @@ class Worker:
                 let info = persisted_coverage(&db, "app.py", "logger.info");
                 assert_eq!(info.len(), 1, "{info:?}");
                 assert_eq!(info[0].0, "external", "{info:?}");
-                assert_eq!(
-                    info[0].1, "builtin:logging.Logger built-in: logger.info",
-                    "{info:?}"
-                );
+                assert_eq!(info[0].1, "builtin:logging.Logger", "{info:?}");
                 let mapping = persisted_coverage(&db, "app.py", "row.get");
                 assert_eq!(mapping.len(), 1, "{mapping:?}");
                 assert_eq!(mapping[0].0, "external", "{mapping:?}");
@@ -122,10 +119,7 @@ fn logging_factory_matrix() {
                         .find(|coverage| coverage.expression == expression)
                         .unwrap();
                     assert_eq!(coverage.status, "external", "{expression}");
-                    assert_eq!(
-                        coverage.evidence,
-                        format!("builtin:logging.Logger built-in: {expression}")
-                    );
+                    assert_eq!(coverage.evidence, "builtin:logging.Logger", "{expression}");
                 }
                 let annotated_source = "from typing import Callable\nimport logging\ndef f(logger: logging.Logger | None, cb: Callable[[logging.Logger], None]): pass\nlog = logging.getLogger('app')\nlog.info('ok')\n";
                 let annotated_facts =
@@ -143,7 +137,7 @@ fn logging_factory_matrix() {
                     cov.status, "external",
                     "compound annotation poisoned logging"
                 );
-                assert_eq!(cov.evidence, "builtin:logging.Logger built-in: log.info");
+                assert_eq!(cov.evidence, "builtin:logging.Logger");
             }
             // logging_factory_local_providers_and_mutation_boundaries_preserve_contracts
             Case::LoggingFactoryLocalProvidersAndMutationBoundariesPreserveContracts => {
@@ -184,7 +178,7 @@ fn logging_factory_matrix() {
         let facts = ast::extract("logging_boundary.py", "python", source).unwrap();
         let graph = linker::link(&BTreeMap::from([("logging_boundary.py".to_owned(), facts)]));
         let coverage = graph.coverage.iter().find(|coverage| coverage.expression == "logger.info").unwrap();
-        assert_eq!(coverage.status, "unresolved", "{source}");
+        assert_eq!(outcome(coverage), "unresolved", "{source}");
     }
                 let logger_src = concat!(
                     "import logging\n",
@@ -203,10 +197,10 @@ fn logging_factory_matrix() {
                     logger_facts,
                 )]));
                 for (expr, expected_status, evidence_needle) in [
-                    ("logger.info", "external", "builtin:logging.Logger"),
+                    ("logger.info", "external", "logging.Logger"),
                     ("logger.process", "unresolved", ""),
-                    ("aliased.debug", "external", "builtin:logging.Logger"),
-                    ("log.info", "external", "builtin:logging.Logger"),
+                    ("aliased.debug", "external", "logging.Logger"),
+                    ("log.info", "external", "logging.Logger"),
                     ("log.process", "unresolved", ""),
                 ] {
                     let cov = logger_graph
@@ -310,16 +304,12 @@ assert_eq!(
         "external"
     );
     for expression in ["result.execute", "factory().execute"] {
-        assert_eq!(
-            graph
-                .coverage
-                .iter()
-                .find(|coverage| coverage.expression == expression)
-                .unwrap()
-                .status,
-            "unresolved",
-            "{expression}"
-        );
+        let row = graph
+            .coverage
+            .iter()
+            .find(|coverage| coverage.expression == expression)
+            .unwrap();
+        assert_eq!(outcome(row), "unresolved", "{expression}");
     }
             }
             Case::NestedPythonCallsFollowOnlyUniqueCallableReturns => {

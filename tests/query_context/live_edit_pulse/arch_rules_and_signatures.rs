@@ -1257,3 +1257,58 @@ fn live_signature_diff_follows_configured_file_roles() {
         report.findings
     );
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn live_edit_pulse_external_findings_keep_import_modules_and_skip_workspace_absent_methods() {
+    let policy = WorkspacePathPolicy::default();
+    let ws = Workspace::with_files(&[("pkg/mod.py", "def idle():\n    return 1\n")]);
+    ws.seed_git().unwrap();
+    ws.build();
+    ws.write(
+        "pkg/mod.py",
+        "import requests\n\ndef idle(value):\n    requests.get('x')\n    value.run()\n",
+    );
+    let forbid = |id: &str, symbol: &str| {
+        rule(
+            id,
+            LintSeverity::Error,
+            ArchRuleKind::ForbidDependency,
+            Some(zone_paths(&["pkg/mod.py"])),
+            Some(ZoneSelector {
+                external_symbols: vec![symbol.into()],
+                ..Default::default()
+            }),
+        )
+    };
+    let arch = ArchitectureConfig {
+        rules: vec![
+            forbid("NO-REQUESTS", "requests"),
+            forbid("NO-RUN", "value.run"),
+        ],
+        ..Default::default()
+    };
+    let conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let report = evaluate_edit_pulse(
+        Some(conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &["pkg/mod.py".into()],
+            architecture: Some(&arch),
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
+    .unwrap();
+    let fired = |id: &str| {
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == "rule" && f.message.contains(id))
+    };
+    assert!(fired("NO-REQUESTS"), "{:?}", report.findings);
+    assert!(!fired("NO-RUN"), "{:?}", report.findings);
+}

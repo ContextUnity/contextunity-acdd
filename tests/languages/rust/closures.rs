@@ -594,7 +594,8 @@ fn range_and_closure_map_fail_closed_boundaries() {
     ] {
         let entry = cov(expr);
         assert_eq!(
-            entry.status, expected,
+            crate::support::outcome(&entry.status, &entry.evidence),
+            expected,
             "expression {expr} expected status {expected}: {entry:#?}"
         );
     }
@@ -631,7 +632,12 @@ fn link_and_assert_case(case: &Case<'_>) -> crate::languages::harness::LinkedCat
             .get(ordinal)
             .unwrap_or_else(|| panic!("{}: missing {expression}[{ordinal}]", case.case_id));
         if !status.is_empty() {
-            assert_eq!(row.status == status, equal, "{}: {row:#?}", case.case_id);
+            assert_eq!(
+                crate::support::has_outcome(&row.status, &row.evidence, status),
+                equal,
+                "{}: {row:#?}",
+                case.case_id
+            );
         }
         assert!(
             row.evidence.contains(required),

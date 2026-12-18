@@ -233,7 +233,7 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
                 },
             ),
         ] {
-            let statuses: Vec<String> = conn.prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='app/Configured.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?1 ORDER BY line").unwrap().query_map([expression], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            let statuses: Vec<String> = conn.prepare(&format!("SELECT {} FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='app/Configured.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?1 ORDER BY line", crate::support::outcome_sql("resolution_coverage"))).unwrap().query_map([expression], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
             assert!(!statuses.is_empty(), "{expression}: retained raw identity");
             assert!(
                 statuses.iter().all(|status| status == expected),
@@ -278,7 +278,7 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
             ("store.abort", "unresolved"),
             ("t", "unresolved"),
         ] {
-            let statuses: Vec<String> = conn.prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='app/ResultGuards.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?1 ORDER BY line").unwrap().query_map([expression], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            let statuses: Vec<String> = conn.prepare(&format!("SELECT {} FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='app/ResultGuards.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?1 ORDER BY line", crate::support::outcome_sql("resolution_coverage"))).unwrap().query_map([expression], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
             assert!(!statuses.is_empty(), "guard identity {expression}");
             assert!(
                 statuses.iter().all(|status| status == expected),
@@ -337,7 +337,7 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
     // Reuse the configured provider and exact target/uncertainty observations.
     let consumer_status = |conn: &rusqlite::Connection, path: &str, expected: &str| {
         let statuses: Vec<String> = conn
-            .prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='uiStore.toggleSidebar'")
+            .prepare(&format!("SELECT {} FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='uiStore.toggleSidebar'", crate::support::outcome_sql("resolution_coverage")))
             .unwrap()
             .query_map([path], |row| row.get(0))
             .unwrap()
@@ -523,7 +523,7 @@ operation={kind="factory_members",callee={kind="global",name="defineStore"},argu
     let parity = observe_parity(&w, &cold_references);
     {
         let conn = &parity.incremental_connection;
-        let statuses: Vec<String> = conn.prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='app/Configured.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='uiStore.toggleSidebar'").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        let statuses: Vec<String> = conn.prepare(&format!("SELECT {} FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='app/Configured.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='uiStore.toggleSidebar'", crate::support::outcome_sql("resolution_coverage"))).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(
             statuses,
             ["ambiguous"],

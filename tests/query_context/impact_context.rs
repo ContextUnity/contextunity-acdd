@@ -243,7 +243,7 @@ fn removal_assessment_names_each_indexed_blocker_without_changing_verdict() -> R
     assert_eq!(isolated["nodes"]["total"], 1);
     assert_eq!(isolated["nodes"]["items"][0]["distance"], 0);
     assert_eq!(isolated["nodes"]["items"][0]["is_seed"], true);
-    conn.execute("INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id) VALUES(4,1,1,'unresolved',1)",[])?;
+    conn.execute("INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES(4,1,1,'unresolved',1,0)",[])?;
     conn.execute(
         "INSERT INTO errors(path,line,message) VALUES('other.py',1,'syntax error')",
         [],
@@ -294,7 +294,7 @@ fn removal_assessment_names_each_indexed_blocker_without_changing_verdict() -> R
 
     // Target-scoped unresolved reference blocks removal
     conn.execute(
-        "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id) VALUES(5,1,2,'unresolved',1)",
+        "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES(5,1,2,'unresolved',1,0)",
         [],
     )?;
     let blocked_target = traversal::removal_paged_with_path(

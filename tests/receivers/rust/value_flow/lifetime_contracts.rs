@@ -53,16 +53,15 @@ fn rust_lifetime_only_nominals_preserve_imported_receiver_contracts() {
             assert!(
                 graph.coverage.iter().any(|row| row.expression == expression
                     && row.status == "external"
-                    && row.evidence.contains("tree_sitter::Node at line 1")),
+                    && row.evidence == "tree_sitter::Node"),
                 "{graph:#?}"
             );
         }
         for expression in ["generic.kind", "counted.kind"] {
             assert!(
-                graph
-                    .coverage
-                    .iter()
-                    .any(|row| row.expression == expression && row.status == "unresolved"),
+                graph.coverage.iter().any(|row| row.expression == expression
+                    && row.status == "external"
+                    && row.evidence.is_empty()),
                 "{graph:#?}"
             );
         }
@@ -96,10 +95,7 @@ fn rust_lifetime_nominal_factory_contracts_survive_cache_and_delta() {
     let expected = coverage(&initial);
     assert_eq!(expected.len(), 1);
     assert_eq!(expected[0].0, "external");
-    assert!(
-        expected[0].1.contains("tree_sitter::Node at line 1"),
-        "{expected:?}"
-    );
+    assert!(expected[0].1 == "tree_sitter::Node", "{expected:?}");
     commitments::verify(&initial).unwrap();
     drop(initial);
     workspace.write(

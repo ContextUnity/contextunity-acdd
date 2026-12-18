@@ -1,4 +1,5 @@
 use crate::common::Workspace;
+use acdd_core::contracts::facts::UnresolvedReason;
 use acdd_index::db::{commitments, reader};
 
 fn assert_factory_delta(
@@ -8,7 +9,10 @@ fn assert_factory_delta(
     after: &str,
     source: &str,
     expression: &str,
-    expected_initial: (&str, Option<&str>),
+    (expected_initial, expected_after): (
+        (&str, UnresolvedReason, Option<&str>),
+        (&str, UnresolvedReason),
+    ),
 ) {
     let workspace = Workspace::new();
     workspace.write(provider, before);
@@ -16,15 +20,19 @@ fn assert_factory_delta(
     workspace.build();
     let initial = workspace.open();
     let status = |conn: &rusqlite::Connection| -> Vec<String> {
-        let mut statement = conn.prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2 ORDER BY status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id)").unwrap();
+        let mut statement = conn.prepare("SELECT status||':'||reason_id FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2 ORDER BY status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id)").unwrap();
         statement
             .query_map([consumer, expression], |row| row.get(0))
             .unwrap()
             .map(Result::unwrap)
             .collect()
     };
-    assert_eq!(status(&initial), [expected_initial.0]);
-    if let Some(origin) = expected_initial.1 {
+    let tag = |(status, reason): (&str, UnresolvedReason)| format!("{status}:{}", reason.id());
+    assert_eq!(
+        status(&initial),
+        [tag((expected_initial.0, expected_initial.1))]
+    );
+    if let Some(origin) = expected_initial.2 {
         let evidence: String = initial
             .query_row(
                 "SELECT (SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2",
@@ -39,7 +47,11 @@ fn assert_factory_delta(
     workspace.delta(&[provider]);
     let delta = workspace.open();
     commitments::verify(&delta).unwrap();
-    assert_eq!(status(&delta), ["unresolved"]);
+    assert_eq!(
+        status(&delta),
+        [tag(expected_after)],
+        "{provider} {expression}"
+    );
     let cold_db = workspace.path("cold.sqlite");
     workspace.build_to(&cold_db);
     let cold = reader::open(&cold_db, workspace.root()).unwrap();
@@ -79,7 +91,7 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             "class Client:\n    def execute(self): return 1\ndef make_client():\n    return 0\n",
             "from provider import make_client\nclient = make_client()\nclient.execute()\n",
             "client.execute",
-            ("resolved", None),
+            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::ShadowedBinding)),
         ),
         (
             "literal_factory_changes",
@@ -89,7 +101,7 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             "def make():\n    return []\n",
             "from provider import make\nvalue = make()\nvalue.get('key')\n",
             "value.get",
-            ("external", Some("Python standard library")),
+            (("external", UnresolvedReason::LanguageBuiltin, Some("Python standard library")), ("unresolved", UnresolvedReason::NoVerifiedMethod)),
         ),
         (
             "constructor_field_contract_changes",
@@ -99,7 +111,7 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             "class Client:\n    def execute(self): return 1\nclass Other: pass\nclass Wrapper:\n    def __init__(self):\n        client = Other()\n        self.client = client\n",
             "from provider import Wrapper\nwrapper = Wrapper()\nwrapper.client.execute()\n",
             "wrapper.client.execute",
-            ("resolved", None),
+            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::NoVerifiedMethod)),
         ),
         (
             "declared_builtin_shadowing",
@@ -109,7 +121,7 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             "def make_text() -> str:\n    str = 0\n    return ''\n",
             "from provider import make_text\ntext = make_text()\ntext.upper()\n",
             "text.upper",
-            ("external", Some("Python standard library")),
+            (("external", UnresolvedReason::LanguageBuiltin, Some("Python standard library")), ("external", UnresolvedReason::NoWorkspaceMethod)),
         ),
         (
             "scoped_factory_import_changes",
@@ -119,7 +131,7 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             "class Client:\n    def execute(self): return 1\nclass Other: pass\ndef make_client():\n    from provider import Other as Product\n    return Product()\n",
             "from provider import make_client\nclient = make_client()\nclient.execute()\n",
             "client.execute",
-            ("resolved", None),
+            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::NoVerifiedMethod)),
         ),
         (
             "factory_scope_name_limits",
@@ -129,21 +141,13 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             limit_after.as_str(),
             "from provider import make_client\nclient = make_client()\nclient.execute()\n",
             "client.execute",
-            ("resolved", None),
+            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::ShadowedBinding)),
         ),
     ];
 
-    for (_case_name, provider, consumer, before, after, source, expression, expected_initial) in
-        cases
-    {
+    for (_case_name, provider, consumer, before, after, source, expression, expected) in cases {
         assert_factory_delta(
-            provider,
-            consumer,
-            before,
-            after,
-            source,
-            expression,
-            expected_initial,
+            provider, consumer, before, after, source, expression, expected,
         );
     }
 }
@@ -154,7 +158,7 @@ fn typescript_factory_contract_changes_relink_consumers_like_cold_builds() {
     assert_factory_delta("provider.ts", "consumer.ts",
         "export class Client { execute() { return 1; } } export function makeClient() { return new Client(); }",
         "export class Client { execute() { return 1; } } export function makeClient() { return 0; }",
-        "import { makeClient } from './provider'; const client = makeClient(); client.execute();", "client.execute", ("resolved", None));
+        "import { makeClient } from './provider'; const client = makeClient(); client.execute();", "client.execute", (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::ShadowedBinding)));
 }
 
 #[cfg(feature = "lang-rust")]
@@ -167,7 +171,7 @@ fn rust_factory_contract_changes_relink_consumers_like_cold_builds() {
         "pub struct Client; pub struct Other; impl Client { pub fn execute(&self) {} } pub fn make() -> Other { Other }",
         "use crate::provider::make; fn run() { let client = make(); client.execute(); }",
         "client.execute",
-        ("resolved", None),
+        (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::NoVerifiedMethod)),
     );
 }
 
@@ -181,7 +185,7 @@ fn rust_tuple_field_contract_changes_relink_nominal_consumers_like_cold_builds()
         "pub struct Client; pub struct Other; pub struct Holder(pub Other); impl Client { pub fn execute(&self) {} }",
         "use crate::provider::Holder; fn run(holder: &Holder) { holder.0.execute(); }",
         "holder.0.execute",
-        ("resolved", None),
+        (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::NoVerifiedMethod)),
     );
 }
 

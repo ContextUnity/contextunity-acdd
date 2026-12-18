@@ -308,7 +308,7 @@ fn persisted_wrapper_payload_identity() {
                 status,
                 origin,
             } => {
-                let (observed, evidence): (String, String) = db.query_row("SELECT c.status, v.evidence FROM resolution_coverage c JOIN coverage_expressions x USING(expression_id) JOIN coverage_evidence v USING(evidence_id) JOIN nodes n ON n.path_id=c.path_id AND c.line BETWEEN n.line AND n.end_line WHERE n.name=?1 AND x.expression=?2", [function.as_str(), expression], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+                let (observed, evidence): (String, String) = db.query_row(&format!("SELECT {}, v.evidence FROM resolution_coverage c JOIN coverage_expressions x USING(expression_id) JOIN coverage_evidence v USING(evidence_id) JOIN nodes n ON n.path_id=c.path_id AND c.line BETWEEN n.line AND n.end_line WHERE n.name=?1 AND x.expression=?2", crate::support::outcome_sql("c")), [function.as_str(), expression], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
                 assert_eq!(
                     observed, status,
                     "{case_id}: {function}: {expression}: {evidence}"

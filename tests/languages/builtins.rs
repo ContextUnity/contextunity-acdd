@@ -197,7 +197,7 @@ fn rust_stdlib_provenance_and_shadowing() {
             "use std::sync::Arc as Shared;\nfn run() { let _value = Shared::new(1); }",
             "Shared::new",
             "external",
-            Some("std.sync.Arc at line 1"),
+            Some("std.sync.Arc"),
             false,
         ),
         (
@@ -205,7 +205,7 @@ fn rust_stdlib_provenance_and_shadowing() {
             "use std::path::PathBuf;\nfn run() { let _path = PathBuf::from(\"file\"); }",
             "PathBuf::from",
             "external",
-            Some("std.path.PathBuf at line 1"),
+            Some("std.path.PathBuf"),
             false,
         ),
         (

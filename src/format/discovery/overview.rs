@@ -465,7 +465,8 @@ fn render_diagnostic_reason_counts(
         "ambiguous_candidates" => "Ambiguous candidates",
         "shadowed_binding" => "Shadowed binding",
         "unknown" => "Unknown reason",
-        _ => "Recorded reason",
+        other => acdd_core::contracts::facts::UnresolvedReason::parse(other)
+            .map_or("Recorded reason", |reason| reason.label()),
     };
     let mut non_ext_lines = Vec::new();
     let mut external_rows = Vec::new();

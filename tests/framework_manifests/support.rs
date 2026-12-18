@@ -185,7 +185,7 @@ pub(super) fn coverage_for_expression(
     expression: &str,
     line: Option<usize>,
 ) -> Vec<(String, String)> {
-    conn.prepare_cached("SELECT status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2 AND (?3 IS NULL OR line=?3)")
+    conn.prepare_cached(&format!("SELECT {},(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2 AND (?3 IS NULL OR line=?3)", crate::support::outcome_sql("resolution_coverage")))
         .unwrap().query_map(params![path,expression,line], |row| Ok((row.get(0)?,row.get(1)?))).unwrap().map(Result::unwrap).collect()
 }
 
@@ -257,10 +257,13 @@ pub(super) fn edge_dst_ids(
 
 pub(super) fn coverage_status(conn: &Connection, path: &str, expression: &str) -> String {
     conn.query_row(
-        "SELECT c.status FROM resolution_coverage c \
-         JOIN path_dictionary p ON p.path_id=c.path_id \
-         JOIN coverage_expressions x ON x.expression_id=c.expression_id \
-         WHERE p.path=?1 AND x.expression=?2",
+        &format!(
+            "SELECT {} FROM resolution_coverage c \
+             JOIN path_dictionary p ON p.path_id=c.path_id \
+             JOIN coverage_expressions x ON x.expression_id=c.expression_id \
+             WHERE p.path=?1 AND x.expression=?2",
+            crate::support::outcome_sql("c")
+        ),
         params![path, expression],
         |row| row.get(0),
     )
@@ -290,12 +293,13 @@ pub(super) fn coverage_statuses(
     line: usize,
     expression_pattern: &str,
 ) -> Vec<String> {
-    conn.prepare_cached(
-        "SELECT DISTINCT c.status FROM resolution_coverage c \
+    conn.prepare_cached(&format!(
+        "SELECT DISTINCT {} FROM resolution_coverage c \
          JOIN path_dictionary p ON p.path_id=c.path_id \
          JOIN coverage_expressions x ON x.expression_id=c.expression_id \
-         WHERE p.path=?1 AND c.line=?2 AND x.expression LIKE ?3 ORDER BY c.status",
-    )
+         WHERE p.path=?1 AND c.line=?2 AND x.expression LIKE ?3 ORDER BY 1",
+        crate::support::outcome_sql("c")
+    ))
     .unwrap()
     .query_map(params![path, line, expression_pattern], |r| r.get(0))
     .unwrap()
@@ -308,12 +312,13 @@ pub(super) fn coverage_statuses_for_path(
     path: &str,
     expression: &str,
 ) -> Vec<String> {
-    conn.prepare_cached(
-        "SELECT DISTINCT c.status FROM resolution_coverage c \
+    conn.prepare_cached(&format!(
+        "SELECT DISTINCT {} FROM resolution_coverage c \
          JOIN path_dictionary p ON p.path_id=c.path_id \
          JOIN coverage_expressions x ON x.expression_id=c.expression_id \
-         WHERE p.path=?1 AND x.expression=?2 ORDER BY c.status",
-    )
+         WHERE p.path=?1 AND x.expression=?2 ORDER BY 1",
+        crate::support::outcome_sql("c")
+    ))
     .unwrap()
     .query_map(params![path, expression], |row| row.get(0))
     .unwrap()

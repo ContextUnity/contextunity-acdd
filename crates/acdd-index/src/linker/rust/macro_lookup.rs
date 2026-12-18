@@ -1,6 +1,7 @@
 use super::resolution::macro_analysis_gap;
 use crate::languages::LanguageProfile;
 use crate::models::{compact_graph::CompactGraph, Node, Reference};
+use acdd_core::contracts::facts::UnresolvedReason;
 
 fn find_macro_in_module<'a>(
     mod_node: &'a Node,
@@ -247,16 +248,13 @@ pub(super) fn resolve_local_macro_call<'a>(
             &reference.expression,
         )
     {
-        graph.reference_coverage(
-            path,
-            reference,
-            "external",
-            format!(
-                "{pack}: declarative macro {provider}::{}",
-                reference.expression
-            )
-            .into(),
-        );
+        // A pack that is its own provider is the standard library; others are external crates.
+        let reason = if provider == pack {
+            UnresolvedReason::LanguageBuiltin
+        } else {
+            UnresolvedReason::ExternalImportCall
+        };
+        graph.reference_coverage_reason(path, reference, "external", reason, provider.into());
         return true;
     }
     false

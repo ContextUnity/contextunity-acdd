@@ -117,7 +117,8 @@ fn platform_global_contract_matrix() {
                 .find(|row| row.expression == expression)
                 .unwrap_or_else(|| panic!("missing {expression}: {graph:#?}"));
             assert_eq!(
-                coverage.status, status,
+                crate::support::outcome(&coverage.status, &coverage.evidence),
+                status,
                 "{path}: {expression}: {coverage:#?}"
             );
             if let Some(origin) = origin {
@@ -192,10 +193,7 @@ fn javascript_named_node_builtin_call_keeps_import_origin_and_shadow_boundary() 
     };
     let imported = coverage(2);
     assert_eq!(imported.0, "external", "named Node import: {imported:?}");
-    assert!(
-        imported.1.contains("builtin:node import node:test"),
-        "named Node import: {imported:?}"
-    );
+    assert!(imported.1 == "node:test", "named Node import: {imported:?}");
     let shadowed = coverage(3);
     assert_eq!(
         shadowed.0, "unresolved",
@@ -260,7 +258,11 @@ fn platform_member_contract_matrix() {
             .iter()
             .find(|coverage| coverage.expression == expression)
             .unwrap();
-        assert_eq!(coverage.status, expected, "{source}: {expression}");
+        assert_eq!(
+            crate::support::outcome(&coverage.status, &coverage.evidence),
+            expected,
+            "{source}: {expression}"
+        );
         if expected == "external" {
             assert!(coverage.evidence.contains("JavaScript/Web platform"));
         }
@@ -338,7 +340,11 @@ fn conversion_globals_are_external_with_local_precedence() {
             graph.coverage.iter().any(|coverage| {
                 coverage.path == shadowed_path
                     && coverage.expression == "Boolean"
-                    && coverage.status == "unresolved"
+                    && crate::support::has_outcome(
+                        &coverage.status,
+                        &coverage.evidence,
+                        "unresolved",
+                    )
             }),
             "{language} shadowed unknown Boolean parameter"
         );
@@ -370,7 +376,7 @@ fn commonjs_and_dom_dispatch_preserves_callback_provenance_in_both_orders() {
                     .collect();
                 assert!(!rows.is_empty(), "{path}: {source}");
                 assert!(
-                    rows.iter().all(|row| row.status == expected),
+                    rows.iter().all(|row| crate::support::has_outcome(&row.status, &row.evidence, expected)),
                     "{path}: {source}: {rows:#?}"
                 );
             }
@@ -480,7 +486,8 @@ fn typed_array_callback_inherits_unique_element_provider() {
             graph
                 .coverage
                 .iter()
-                .any(|row| row.expression == "item.work" && row.status == expected),
+                .any(|row| row.expression == "item.work"
+                    && crate::support::has_outcome(&row.status, &row.evidence, expected)),
             "{array_type} {prefix}: {graph:#?}"
         );
         assert_eq!(
@@ -496,7 +503,8 @@ fn typed_array_callback_inherits_unique_element_provider() {
             graph
                 .coverage
                 .iter()
-                .any(|row| row.expression == "item.missing" && row.status == "unresolved"),
+                .any(|row| row.expression == "item.missing"
+                    && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
             "{array_type} {prefix}: {graph:#?}"
         );
     }
@@ -509,7 +517,8 @@ fn typed_array_callback_inherits_unique_element_provider() {
             graph
                 .coverage
                 .iter()
-                .any(|row| row.expression == "item.work" && row.status == "unresolved"),
+                .any(|row| row.expression == "item.work"
+                    && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
             "{mutation}: {graph:#?}"
         );
     }
@@ -519,7 +528,8 @@ fn typed_array_callback_inherits_unique_element_provider() {
         graph
             .coverage
             .iter()
-            .any(|row| row.expression == "item.work" && row.status == "unresolved"),
+            .any(|row| row.expression == "item.work"
+                && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
         "spaced member access: {graph:#?}"
     );
     for (path, source) in [
@@ -553,7 +563,7 @@ fn typed_array_callback_inherits_unique_element_provider() {
             graph
                 .coverage
                 .iter()
-                .any(|row| row.expression == "item.work" && row.status == "unresolved"),
+                .any(|row| row.expression == "item.work" && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
             "{path}: Unicode grammar trivia must preserve array callback rebound facts: {graph:#?}"
         );
         assert!(
@@ -570,7 +580,8 @@ fn typed_array_callback_inherits_unique_element_provider() {
         graph
             .coverage
             .iter()
-            .any(|row| row.expression == "item.work" && row.status == "unresolved"),
+            .any(|row| row.expression == "item.work"
+                && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
         "spaced member access with a local Array binding: {graph:#?}"
     );
 }

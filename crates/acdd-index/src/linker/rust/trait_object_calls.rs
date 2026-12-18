@@ -2,6 +2,7 @@ use super::macro_lookup::resolve_local_macro_call;
 use crate::languages::LanguageProfile;
 use crate::linker::value_flow::SemanticResolver;
 use crate::models::{compact_graph::CompactGraph, Node, ReceiverHint, Reference};
+use acdd_core::contracts::facts::UnresolvedReason;
 
 fn emit_rust_const_match(
     graph: &mut CompactGraph,
@@ -300,19 +301,17 @@ pub(in crate::linker) fn trait_object_call<'a>(
         !implementors.is_empty()
             && implementors.len() <= crate::linker::value_flow::types::MAX_CANDIDATE_BRANCH_JOINS
     });
-    graph.push_coverage(
+    graph.push_coverage_reason(
         path,
         reference.line,
-        "trait_object_dispatch",
+        acdd_core::contracts::facts::TRAIT_OBJECT_DISPATCH_MARKER,
         if bounded_resolved {
             "resolved"
         } else {
             "unresolved"
         },
-        format!(
-            "analysis gap: Rust trait-object call through {} may dispatch to multiple implementations; concrete runtime target is unknown",
-            receiver
-        ),
+        UnresolvedReason::AnalysisGap,
+        receiver,
     );
     if let Some((declaration, implementors)) = dispatched {
         graph.reference_edge(

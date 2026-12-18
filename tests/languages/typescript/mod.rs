@@ -17,7 +17,7 @@ fn persisted_coverage(
     expression: &str,
 ) -> (String, String) {
     conn.query_row(
-        "SELECT status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (?2 IS NULL OR line=?2) AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?3",
+        &format!("SELECT {},(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (?2 IS NULL OR line=?2) AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?3", crate::support::outcome_sql("resolution_coverage")),
         (path, line, expression), |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap()
 }
@@ -27,7 +27,7 @@ fn persisted_coverage_rows(
     path: &str,
     expression: &str,
 ) -> Vec<(String, String)> {
-    let mut stmt = conn.prepare("SELECT status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2").unwrap();
+    let mut stmt = conn.prepare(&format!("SELECT {},(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2", crate::support::outcome_sql("resolution_coverage"))).unwrap();
     let rows = stmt
         .query_map(rusqlite::params![path, expression], |row| {
             Ok((row.get(0)?, row.get(1)?))

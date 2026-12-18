@@ -84,9 +84,9 @@ function use() { const receiver = new Legacy(); receiver.run(); }
         let graph = linked(path, "javascript", source);
         for &(expression, statuses, kind, name, count) in expectations {
             assert!(
-                graph
-                    .coverage(expression)
-                    .any(|row| statuses.split('|').any(|status| row.status == status)),
+                graph.coverage(expression).any(|row| statuses
+                    .split('|')
+                    .any(|status| crate::support::has_outcome(&row.status, &row.evidence, status))),
                 "{path}:{expression}: {graph:#?}"
             );
             let targets = graph.call_targets(expression);
@@ -164,9 +164,8 @@ function branch(flag) { if (flag) return { count: 0 }; return { count: 1, inc() 
         }
         for line in [8, 10, 11] {
             assert!(
-                graph
-                    .coverage("this.count")
-                    .any(|row| row.line == line && row.status == "unresolved"),
+                graph.coverage("this.count").any(|row| row.line == line
+                    && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
                 "line {line}: {graph:#?}"
             );
         }
@@ -191,9 +190,8 @@ function branch(flag) { if (flag) return { count: 0 }; return { count: 1, inc() 
             "returned-object method is unresolved: {graph:#?}"
         );
         assert!(
-            graph
-                .coverage("nav.count")
-                .any(|row| row.line == 9 && row.status == "unresolved"),
+            graph.coverage("nav.count").any(|row| row.line == 9
+                && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
             "field must not become callable: {graph:#?}"
         );
         let persisted: i64 = query_scalar(
@@ -280,7 +278,7 @@ function branch(flag) { if (flag) return { count: 0 }; return { count: 1, inc() 
         assert!(
             graph.coverage.iter().any(|row| row.path == "consumer.ts"
                 && row.expression == "missing.work"
-                && row.status == "unresolved"),
+                && crate::support::has_outcome(&row.status, &row.evidence, "unresolved")),
             "{graph:#?}"
         );
 
@@ -327,7 +325,12 @@ function branch(flag) { if (flag) return { count: 0 }; return { count: 1, inc() 
                     .filter(|row| row.path == path && row.line == 2 && row.expression == expression)
                     .collect();
                 assert!(
-                    !rows.is_empty() && rows.iter().all(|row| row.status == "unresolved"),
+                    !rows.is_empty()
+                        && rows.iter().all(|row| crate::support::has_outcome(
+                            &row.status,
+                            &row.evidence,
+                            "unresolved"
+                        )),
                     "{path}: {expression}: {graph:#?}"
                 );
                 assert!(

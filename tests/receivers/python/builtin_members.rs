@@ -70,15 +70,12 @@ for expression in [
             "{expression}: {coverage:#?}"
         );
     }
-    assert_eq!(
-        graph
-            .coverage
-            .iter()
-            .find(|coverage| coverage.expression == "text.append")
-            .unwrap()
-            .status,
-        "unresolved"
-    );
+    let append = graph
+        .coverage
+        .iter()
+        .find(|coverage| coverage.expression == "text.append")
+        .unwrap();
+    assert_eq!(outcome(append), "unresolved");
             }
             Case::PythonBuiltinTypeMembersRequireUnshadowedTypeNames => {
 for (line, expression, expected) in [
@@ -92,12 +89,12 @@ for (line, expression, expected) in [
             .iter()
             .find(|coverage| coverage.line == line && coverage.expression == expression)
             .unwrap();
-        assert_eq!(coverage.status, expected, "{expression} at {line}");
+        assert_eq!(outcome(coverage), expected, "{expression} at {line}");
         if expected == "external" {
             assert!(
                 coverage
                     .evidence
-                    .contains("Python standard library built-in"),
+                    .contains("Python standard library"),
                 "{}",
                 coverage.evidence
             );
@@ -123,7 +120,7 @@ for (line, expression, expected) in [
             assert!(
                 coverage
                     .evidence
-                    .contains("Python standard library built-in"),
+                    .contains("Python standard library"),
                 "{}",
                 coverage.evidence
             );

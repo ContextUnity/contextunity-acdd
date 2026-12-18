@@ -179,13 +179,9 @@ fn typed_local_and_imported_receivers_resolve_actual_methods() {
 fn typed_external_receivers_retain_actual_import_provenance() {
     let (_, graph) = linked(&[("consumer.py", "python", "import pytest\nfrom unknown_vendor import Client as Service\ndef run(monkeypatch: pytest.MonkeyPatch, client: Service):\n    monkeypatch.setattr('name', 1)\n    return client.get()\n")]);
     assert_eq!(call(&graph, "monkeypatch.setattr").status, "external");
-    assert!(call(&graph, "monkeypatch.setattr")
-        .evidence
-        .contains("external import pytest"));
+    assert_eq!(call(&graph, "monkeypatch.setattr").evidence, "pytest");
     assert_eq!(call(&graph, "client.get").status, "external");
-    assert!(call(&graph, "client.get")
-        .evidence
-        .contains("external import unknown_vendor"));
+    assert_eq!(call(&graph, "client.get").evidence, "unknown_vendor");
     assert!(!graph
         .edges
         .iter()
@@ -251,10 +247,8 @@ fn local_annotation_bindings_override_external_imports() {
     let (facts, graph) = linked(&[("consumer.py", "python", "from unknown_vendor import Worker\nclass Worker:\n    def get(self): return 1\ndef run(client: Worker): return client.get()\n")]);
     assert_inferred(&facts, &graph, "client.get", "get");
     let (_, graph) = linked(&[("consumer.py", "python", "from unknown_vendor import Worker\ndef outer(Worker):\n    def run(client: Worker): return client.get()\n    return run\n")]);
-    assert_eq!(call(&graph, "client.get").status, "unresolved");
-    assert!(!call(&graph, "client.get")
-        .evidence
-        .contains("external import"));
+    assert_eq!(call(&graph, "client.get").status, "external");
+    assert_eq!(call(&graph, "client.get").evidence, "");
 }
 
 #[cfg(feature = "lang-python")]

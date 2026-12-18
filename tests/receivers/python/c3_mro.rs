@@ -79,16 +79,13 @@ fn annotated_python_receivers_follow_declared_inheritance_and_protocol_members()
             .find(|coverage| coverage.line == line && coverage.expression == expression)
             .unwrap();
         assert_eq!(
-            coverage.status, expected,
+            outcome(coverage),
+            expected,
             "{expression} at {line}: {}",
             coverage.evidence
         );
         if expression == "request.GET.get" {
-            assert!(
-                coverage.evidence.contains("django.http.HttpRequest"),
-                "{}",
-                coverage.evidence
-            );
+            assert!(coverage.evidence == "django.http", "{}", coverage.evidence);
         }
     }
     assert!(graph.edges.iter().any(|edge| edge.kind == "calls"
@@ -106,10 +103,7 @@ fn annotated_python_receivers_follow_declared_inheritance_and_protocol_members()
         assert_eq!(coverage.len(), 1, "{expression}: {coverage:?}");
         assert_eq!(coverage[0].0, expected, "{expression}: {coverage:?}");
         if expression == "request.GET.get" {
-            assert!(
-                coverage[0].1.contains("django.http.HttpRequest"),
-                "{coverage:?}"
-            );
+            assert_eq!(coverage[0].1, "django.http", "{coverage:?}");
         }
     }
     assert!(persisted_edge(

@@ -100,7 +100,7 @@ fn classic_require_rebindings_do_not_change_independent_module_imports() {
         assert!(
             graph.coverage.iter().any(|coverage| coverage.line == 2
                 && coverage.expression == "fs.readFile"
-                && coverage.status == "unresolved"),
+                && crate::support::has_outcome(&coverage.status, &coverage.evidence, "unresolved")),
             "{graph:#?}"
         );
         assert!(

@@ -155,8 +155,8 @@ fn linker_borrows_arena_keys_and_reuses_qualified_lookup_storage() {
             }));
             assert!(graph.coverage.iter().any(|coverage| {
                 coverage.expression == "hidden"
-                    && coverage.evidence
-                        == "callee is shadowed by a parameter or local binding of unknown callable identity"
+                    && coverage.status == "unresolved"
+                    && coverage.evidence.is_empty()
             }));
         } else {
             assert!(facts["buf.py"]

@@ -168,18 +168,27 @@ fn npm_lockfile_imports_record_manifest_external_origin_in_build() {
     let runtime = coverage_for_expression(&conn, "consumer.ts", "createVNode", None);
     let axios = coverage_for_expression(&conn, "consumer.ts", "default", None);
     let local = coverage_for_expression(&conn, "consumer.ts", "default", Some(3));
-    for (symbol, rows) in [("createVNode", &runtime), ("default", &axios)] {
+    for (rows, subject, line) in [
+        (&runtime, "@vue.runtime-core", 1),
+        (&axios, "axios", 2),
+        (&local, "local-link", 3),
+    ] {
         assert!(
-            rows.iter().any(|(status, evidence)| status == "external"
-                && evidence.contains("external dependency (manifest: package-lock.json)")),
-            "{symbol}: {rows:?}"
+            rows.iter()
+                .any(|(status, evidence)| status == "external" && evidence == subject),
+            "{subject}: {rows:?}"
+        );
+        assert_eq!(
+            crate::support::persisted_reason(
+                &conn,
+                "consumer.ts",
+                Some(line),
+                if line == 1 { "createVNode" } else { "default" }
+            ),
+            acdd_core::contracts::facts::UnresolvedReason::MissingIndexedImport,
+            "{subject}"
         );
     }
-    assert!(
-        local.iter().any(|(status, evidence)| status == "external"
-            && evidence.starts_with("external dependency;")),
-        "local: {local:?}"
-    );
 }
 
 #[cfg(feature = "lang-python")]

@@ -195,55 +195,71 @@ service EventService {
 }
 "#,
     )]);
-    let rows: Vec<(String, String, String)> = {
+    let rows: Vec<(String, String, String, i64)> = {
         let mut stmt = conn
             .prepare(
-                "SELECT x.expression, c.status, COALESCE(v.evidence, '') FROM resolution_coverage c \
+                "SELECT x.expression, c.status, COALESCE(v.evidence, ''), c.reason_id FROM resolution_coverage c \
                  JOIN coverage_expressions x ON x.expression_id = c.expression_id \
                  LEFT JOIN coverage_evidence v ON v.evidence_id = c.evidence_id \
                  JOIN path_dictionary p ON p.path_id = c.path_id \
                  WHERE p.path = 'protos/events.proto'",
             )
             .unwrap();
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap()
     };
-    for (expr, expected_status, evidence_needle) in [
+    use acdd_core::contracts::facts::UnresolvedReason as Reason;
+    for (expr, expected_status, expected_reason, subject) in [
         (
             "google/protobuf/timestamp.proto",
             "external",
-            "standard library",
+            Reason::MissingIndexedImport,
+            "google.protobuf.timestamp",
         ),
         (
             "google/protobuf/empty.proto",
             "external",
-            "standard library",
+            Reason::MissingIndexedImport,
+            "google.protobuf.empty",
         ),
-        ("custom/missing.proto", "external", "external dependency"),
+        (
+            "custom/missing.proto",
+            "external",
+            Reason::MissingIndexedImport,
+            "custom.missing",
+        ),
         (
             "google.protobuf.Timestamp",
             "resolved",
-            "standard library or built-in",
+            Reason::Unclassified,
+            "",
         ),
         (
             "google.protobuf.Empty",
             "resolved",
-            "standard library or built-in",
+            Reason::Unclassified,
+            "",
         ),
-        ("custom.Missing", "unresolved", ""),
+        (
+            "custom.Missing",
+            "unresolved",
+            Reason::NoLexicalCandidate,
+            "",
+        ),
     ] {
         let found = rows
             .iter()
-            .find(|(e, _, _)| e == expr)
+            .find(|(e, ..)| e == expr)
             .unwrap_or_else(|| panic!("missing coverage row for {expr}: {rows:?}"));
         assert_eq!(found.1, expected_status, "{expr}: {found:?}");
-        assert!(
-            found.2.contains(evidence_needle),
-            "{expr}: expected evidence containing {evidence_needle:?}, got {:?}",
-            found.2
+        assert_eq!(
+            Reason::from_id(found.3),
+            expected_reason,
+            "{expr}: {found:?}"
         );
+        assert_eq!(found.2, subject, "{expr}: {found:?}");
     }
     let proto = acdd_index::languages::require("proto").unwrap();
     assert!(proto.is_stdlib("google/protobuf/timestamp.proto"));

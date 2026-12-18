@@ -2,6 +2,7 @@ use super::tags::{CoverageStatus, EdgeConfidence, EdgeKind, LanguageId, NodeKind
 use super::types::{
     Coverage as PublicCoverage, Edge as PublicEdge, Graph as PublicGraph, Reference,
 };
+use acdd_core::contracts::facts::UnresolvedReason;
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -275,6 +276,7 @@ pub struct CompactCoverage {
     pub line: usize,
     pub expression: String,
     pub status: CompactTag,
+    pub reason: UnresolvedReason,
     pub evidence: Arc<str>,
 }
 
@@ -310,13 +312,22 @@ pub(crate) fn compare_edges(a: &CompactEdge, b: &CompactEdge) -> std::cmp::Order
 }
 
 pub(crate) fn compare_coverage(a: &CompactCoverage, b: &CompactCoverage) -> std::cmp::Ordering {
-    (&a.path, a.line, &a.expression, &a.status, &a.evidence).cmp(&(
-        &b.path,
-        b.line,
-        &b.expression,
-        &b.status,
-        &b.evidence,
-    ))
+    (
+        &a.path,
+        a.line,
+        &a.expression,
+        &a.status,
+        &a.evidence,
+        a.reason,
+    )
+        .cmp(&(
+            &b.path,
+            b.line,
+            &b.expression,
+            &b.status,
+            &b.evidence,
+            b.reason,
+        ))
 }
 
 impl CompactGraph {
@@ -430,13 +441,51 @@ impl CompactGraph {
         S: Into<CompactTag>,
         E: SharedStr,
     {
+        self.push_coverage_reason(
+            path,
+            line,
+            expression,
+            status,
+            UnresolvedReason::Unclassified,
+            evidence,
+        );
+    }
+
+    /// Pushes a coverage row whose `evidence` is the compact subject of `reason`.
+    ///
+    /// Only unresolved and external outcomes carry a reason; an unresolved row always has a typed one.
+    pub(crate) fn push_coverage_reason<P, S, E>(
+        &mut self,
+        path: &str,
+        line: usize,
+        expression: P,
+        status: S,
+        reason: UnresolvedReason,
+        evidence: E,
+    ) where
+        P: Into<String>,
+        S: Into<CompactTag>,
+        E: SharedStr,
+    {
+        let status = status.into();
+        debug_assert!(
+            !CoverageStatus::carries_reason(status.as_str())
+                || reason != UnresolvedReason::Unclassified,
+            "unresolved/external coverage at {path}:{line} needs a typed UnresolvedReason"
+        );
+        let reason = if CoverageStatus::carries_reason(status.as_str()) {
+            reason
+        } else {
+            UnresolvedReason::Unclassified
+        };
         let path = self.shared_path(path);
         let evidence = shared_from_pool(&mut self.evidence_pool, evidence);
         self.coverage.push(CompactCoverage {
             path,
             line,
             expression: expression.into(),
-            status: status.into(),
+            status,
+            reason,
             evidence,
         });
     }
@@ -459,6 +508,25 @@ impl CompactGraph {
         ) {
             edge.confidence(confidence);
         }
+    }
+
+    /// Records `reference` coverage classified by `reason`, with only its compact `subject` as evidence.
+    pub fn reference_coverage_reason<S: Into<CompactTag>>(
+        &mut self,
+        path: &str,
+        reference: &Reference,
+        status: S,
+        reason: UnresolvedReason,
+        subject: Cow<'static, str>,
+    ) {
+        self.push_coverage_reason(
+            path,
+            reference.line,
+            reference.expression.clone(),
+            status,
+            reason,
+            subject,
+        );
     }
 
     pub fn reference_coverage<S: Into<CompactTag>>(

@@ -1,3 +1,4 @@
+use acdd_core::contracts::facts::UnresolvedReason;
 use acdd_index::models::{types::Coverage, Facts, Graph, Node};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ pub(super) struct CoverageObservation {
     pub(super) expression: String,
     pub(super) status: String,
     pub(super) evidence: String,
+    pub(super) reason: UnresolvedReason,
 }
 
 /// Owns disk-backed profile fixtures and returns persisted observations.
@@ -122,12 +124,12 @@ pub(crate) fn calls_in(connection: &Connection) -> Vec<CallObservation> {
 pub(crate) fn coverage_in(connection: &Connection) -> Vec<CoverageObservation> {
     let mut statement = connection
         .prepare(
-            "SELECT path.path,coverage.line,expression.expression,coverage.status,evidence.evidence \
+            "SELECT path.path,coverage.line,expression.expression,coverage.status,evidence.evidence,coverage.reason_id \
              FROM resolution_coverage coverage \
              JOIN path_dictionary path ON path.path_id=coverage.path_id \
              JOIN coverage_expressions expression ON expression.expression_id=coverage.expression_id \
              JOIN coverage_evidence evidence ON evidence.evidence_id=coverage.evidence_id \
-             ORDER BY path.path,coverage.line,expression.expression,coverage.status,evidence.evidence",
+             ORDER BY path.path,coverage.line,expression.expression,coverage.status,evidence.evidence,coverage.reason_id",
         )
         .unwrap();
     statement
@@ -138,6 +140,7 @@ pub(crate) fn coverage_in(connection: &Connection) -> Vec<CoverageObservation> {
                 expression: row.get(2)?,
                 status: row.get(3)?,
                 evidence: row.get(4)?,
+                reason: UnresolvedReason::from_id(row.get(5)?),
             })
         })
         .unwrap()
@@ -225,7 +228,7 @@ impl LinkedCatalog {
             .coverage
             .iter()
             .find(|row| row.path == path && row.line == line && row.expression == expression)
-            .map(|row| row.status.as_str())
+            .map(|row| super::support::outcome(&row.status, &row.evidence))
             .unwrap_or_else(|| panic!("missing coverage {path}:{line} {expression}"))
     }
 
@@ -261,7 +264,7 @@ impl LinkedCatalog {
             .coverage
             .iter()
             .find(|row| row.path == path && row.expression == expression)
-            .map(|row| row.status.as_str())
+            .map(|row| super::support::outcome(&row.status, &row.evidence))
             .unwrap_or_else(|| panic!("missing coverage {path} {expression}"))
     }
 }
@@ -280,7 +283,7 @@ impl LinkedFacts {
             .coverage
             .iter()
             .filter(|row| row.expression == expression)
-            .map(|row| row.status.as_str())
+            .map(|row| super::support::outcome(&row.status, &row.evidence))
             .collect()
     }
 
@@ -428,5 +431,16 @@ pub(super) fn assert_persisted_cold_parity(workspace: &PersistedWorkspaceHarness
             query_strings(&cold, sql, []),
             "{sql}"
         );
+    }
+}
+
+impl CoverageObservation {
+    /// Authority outcome: a `NoWorkspaceMethod` row claims no provider and reads as `unresolved`.
+    pub(super) fn outcome(&self) -> &str {
+        if self.reason == UnresolvedReason::NoWorkspaceMethod {
+            "unresolved"
+        } else {
+            &self.status
+        }
     }
 }

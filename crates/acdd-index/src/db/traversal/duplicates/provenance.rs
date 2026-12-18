@@ -2,6 +2,7 @@ use crate::models::{
     details::NodeDetailKey,
     tags::{CoverageStatus, EdgeKind, NodeKind},
 };
+use acdd_core::contracts::facts::UnresolvedReason;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -73,25 +74,17 @@ fn is_prelude_mapper_trait(name: &str) -> bool {
     )
 }
 
-fn parse_external_import_target(evidence: &str) -> Option<String> {
-    let rest = evidence.strip_prefix("reference through external import ")?;
-    let head = rest.split(';').next()?.trim();
-    let target = match head.rsplit_once(" at line ") {
-        Some((prefix, line_part))
-            if !line_part.is_empty() && line_part.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            prefix.trim()
-        }
-        _ => head,
-    };
-    let normalized = target.replace('.', "::");
+/// The external import module named by an external-import coverage `subject`, as a `::` path.
+fn external_import_target(subject: &str) -> Option<String> {
+    let normalized = subject.trim().replace('.', "::");
     let trimmed = normalized.trim_start_matches("::");
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn has_positive_standard_trait_provenance(
     base_trait: &str,
-    evidence: &str,
+    reason: UnresolvedReason,
+    subject: &str,
     path_shadowed: bool,
 ) -> bool {
     if path_shadowed
@@ -101,7 +94,10 @@ fn has_positive_standard_trait_provenance(
     {
         return false;
     }
-    if let Some(import_target) = parse_external_import_target(evidence) {
+    let import_target = (reason == UnresolvedReason::ExternalImportCall)
+        .then(|| external_import_target(subject))
+        .flatten();
+    if let Some(import_target) = import_target {
         if !is_std_root(&import_target) {
             return false;
         }
@@ -114,12 +110,7 @@ fn has_positive_standard_trait_provenance(
         }
         return strip_std_root(&import_target).is_some_and(is_standard_mapper_qualified);
     }
-    if is_prelude_mapper_trait(base_trait) {
-        return evidence
-            .split_once("standard library prelude:")
-            .is_some_and(|(_, tail)| tail.trim() == base_trait);
-    }
-    false
+    is_prelude_mapper_trait(base_trait) && reason == UnresolvedReason::LanguageBuiltin
 }
 
 pub(super) fn load_shadowed_paths(conn: &Connection) -> Result<HashSet<i64>> {
@@ -127,7 +118,7 @@ pub(super) fn load_shadowed_paths(conn: &Connection) -> Result<HashSet<i64>> {
         "SELECT DISTINCT rc.path_id
          FROM resolution_coverage rc
          JOIN coverage_expressions ce ON ce.expression_id = rc.expression_id
-         WHERE ce.expression = 'macro_expansion_not_analyzed'
+         WHERE ce.expression = '{macro_gap}'
          UNION
          SELECT DISTINCT e.path_id
          FROM edges e
@@ -155,6 +146,7 @@ pub(super) fn load_shadowed_paths(conn: &Connection) -> Result<HashSet<i64>> {
                OR d.symbol LIKE '%::std' OR d.symbol LIKE '%::core' OR d.symbol LIKE '%::alloc'
                OR d.symbol LIKE '%.std' OR d.symbol LIKE '%.core' OR d.symbol LIKE '%.alloc'
            )",
+        macro_gap = acdd_core::contracts::facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER,
         calls = EdgeKind::Calls.as_str(),
         module = NodeKind::Module.as_str(),
         module_decl = NodeKind::ModuleDeclaration.as_str(),
@@ -179,7 +171,8 @@ pub(super) fn load_standard_mapper_method_ids(
                 json_extract(owner.details, '$.{impl_trait}'),
                 COALESCE(rc.status, ''),
                 COALESCE(ce.expression, ''),
-                COALESCE(ev.evidence, '')
+                COALESCE(ev.evidence, ''),
+                COALESCE(rc.reason_id, 0)
          FROM nodes m
          JOIN edges e_own ON e_own.dst_hash = m.node_hash AND e_own.kind = '{contains}'
          JOIN nodes owner ON owner.node_hash = e_own.src_hash AND owner.kind = '{impl_kind}'
@@ -211,11 +204,12 @@ pub(super) fn load_standard_mapper_method_ids(
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
+            UnresolvedReason::from_id(row.get::<_, i64>(6)?),
         ))
     })?;
     let mut approved = HashSet::new();
     for entry in rows {
-        let (method_id, owner_path_id, raw_trait, status, expression, evidence) = entry?;
+        let (method_id, owner_path_id, raw_trait, status, expression, subject, reason) = entry?;
         let Some(base_trait) = strip_trait_generics(&raw_trait) else {
             continue;
         };
@@ -232,7 +226,7 @@ pub(super) fn load_standard_mapper_method_ids(
         if expr_base != base_trait {
             continue;
         }
-        if has_positive_standard_trait_provenance(base_trait, &evidence, path_shadowed) {
+        if has_positive_standard_trait_provenance(base_trait, reason, &subject, path_shadowed) {
             approved.insert(method_id);
         }
     }

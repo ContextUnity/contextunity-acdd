@@ -14,6 +14,7 @@ use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
 };
+use acdd_core::contracts::facts;
 use acdd_core::response::{CoverageOptions, Detail, QueryOptions, SourceOptions, MAX_PAGE_SIZE};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
@@ -265,14 +266,19 @@ fn with_analysis_gaps(
         .context("invalid selected end line")?;
     result["analysis_gaps"] = paging::query(
         conn,
-        "SELECT p.path,c.line,x.expression AS reason,v.evidence,?4 AS scope_symbol \
+        &format!(
+            "SELECT p.path,c.line,x.expression AS reason,v.evidence,?4 AS scope_symbol \
          FROM resolution_coverage c \
          JOIN path_dictionary p ON p.path_id=c.path_id \
          JOIN coverage_expressions x ON x.expression_id=c.expression_id \
          JOIN coverage_evidence v ON v.evidence_id=c.evidence_id \
          WHERE c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) \
-           AND c.line BETWEEN ?2 AND ?3 AND v.evidence LIKE 'analysis gap:%' \
+           AND c.line BETWEEN ?2 AND ?3 \
+           AND x.expression IN ('{}','{}') \
          ORDER BY c.line,x.expression,v.evidence",
+            facts::TRAIT_OBJECT_DISPATCH_MARKER,
+            facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER
+        ),
         &[&path, &start, &end, &scope_symbol],
         options,
     )?;

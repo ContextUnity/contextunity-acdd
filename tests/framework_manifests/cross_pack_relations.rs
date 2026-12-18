@@ -81,12 +81,13 @@ fn declarative_framework_rules_reach_persisted_receivers_routes_and_dependencies
     }
     let inherited = coverage_status_and_evidence(&conn, "app.py", "self.deliver");
     assert_eq!(inherited.0, "external", "{inherited:?}");
-    assert!(
-        inherited
-            .1
-            .contains("resolved member django.custom.Base.deliver")
-            && inherited.1.contains("via external import django.custom"),
+    assert_eq!(
+        inherited.1, "django.custom",
         "project receiver must preserve its exact provider identity: {inherited:?}"
+    );
+    assert_eq!(
+        crate::support::persisted_reason(&conn, "app.py", None, "self.deliver"),
+        acdd_core::contracts::facts::UnresolvedReason::FrameworkMagic,
     );
     let grid_spec_receivers: Vec<(String, String, String)> = {
         let mut statement = conn
@@ -102,25 +103,25 @@ fn declarative_framework_rules_reach_persisted_receivers_routes_and_dependencies
     };
     assert_eq!(grid_spec_receivers.len(), 2, "{grid_spec_receivers:?}");
     assert!(
-        grid_spec_receivers.iter().all(|(_, status, evidence)| {
-            status == "external" && evidence.starts_with("finite Python framework member ")
-        }),
+        grid_spec_receivers.iter().all(|(_, status, _)| status == "external"),
         "verified GridView dataclass fields must resolve as external members: {grid_spec_receivers:?}"
     );
-    assert!(
-        grid_spec_receivers.iter().any(|(expression, _, evidence)| {
-            expression == "self.config"
-                && evidence.contains("grid_view_spec.types.spec.GridViewSpec.config")
-        }),
-        "GridViewSpec field provenance must be exact: {grid_spec_receivers:?}"
-    );
-    assert!(
-        grid_spec_receivers.iter().any(|(expression, _, evidence)| {
-            expression == "self.type"
-                && evidence.contains("grid_view_spec.types.block_base.GridViewBlockBase.type")
-        }),
-        "GridViewBlockBase field provenance must be exact: {grid_spec_receivers:?}"
-    );
+    for (expression, module) in [
+        ("self.config", "grid_view_spec.types.spec"),
+        ("self.type", "grid_view_spec.types.block_base"),
+    ] {
+        assert!(
+            grid_spec_receivers
+                .iter()
+                .any(|(candidate, _, evidence)| candidate == expression && evidence == module),
+            "GridView field provenance must be the exact provider module: {grid_spec_receivers:?}"
+        );
+        assert_eq!(
+            crate::support::persisted_reason(&conn, "grid_spec.py", None, expression),
+            acdd_core::contracts::facts::UnresolvedReason::FrameworkMagic,
+            "{expression}"
+        );
+    }
     assert_eq!(GRIDVIEW_RECEIVER_CASES.len(), 28);
     for &(class_name, provider, member) in GRIDVIEW_RECEIVER_CASES {
         let source_path = format!("grid_receivers/{class_name}.py");
@@ -130,7 +131,7 @@ fn declarative_framework_rules_reach_persisted_receivers_routes_and_dependencies
             "{class_name}.{member} must resolve as a verified framework member: {known:?}"
         );
         assert!(
-            known.1.contains(&format!("{provider}.{member}")),
+            provider.starts_with(&format!("{}.", known.1)),
             "{class_name}.{member} must retain exact provider provenance: {known:?}"
         );
         let missing_status = coverage_status(

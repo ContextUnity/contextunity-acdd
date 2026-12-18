@@ -76,7 +76,7 @@ fn persisted_import_identity() {
         external, 8,
         "four unmatched absolute imports and their calls are classified as external"
     );
-    let unverified_external: i64 = count(&conn, "SELECT count(*) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='unverified.py' AND status='external' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id) IN ('value','Path') AND (SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) LIKE '%no indexed provider%'");
+    let unverified_external: i64 = count(&conn, &format!("SELECT count(*) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='unverified.py' AND status='external' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id) IN ('value','Path') AND reason_id={}", acdd_core::contracts::facts::UnresolvedReason::MissingIndexedImport.id()));
     assert_eq!(unverified_external, 2);
     #[cfg(feature = "lang-typescript")]
     {

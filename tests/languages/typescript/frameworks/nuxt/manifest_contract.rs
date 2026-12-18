@@ -187,7 +187,7 @@ fn run_nuxt_vue_pinia_contract(renamed: bool) {
             }
         };
         let coverage = |path: &str, expression: &str| -> Vec<(String, String)> {
-            conn.prepare("SELECT c.status,v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path=?1 AND x.expression=?2 ORDER BY c.line,c.status").unwrap().query_map(params![project_path(path),rewrite(expression)], |row| Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+            conn.prepare(&format!("SELECT {},v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path=?1 AND x.expression=?2 ORDER BY c.line,c.status", crate::support::outcome_sql("c"))).unwrap().query_map(params![project_path(path),rewrite(expression)], |row| Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
         };
         edge(
             "control.ts",

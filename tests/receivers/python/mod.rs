@@ -48,15 +48,16 @@ fn persisted_coverage(
     expression: &str,
 ) -> Vec<(String, String)> {
     let mut statement = db
-        .prepare(
-            "SELECT coverage.status, evidence.evidence \
+        .prepare(&format!(
+            "SELECT CASE WHEN coverage.reason_id={} THEN 'unresolved' ELSE coverage.status END, evidence.evidence \
              FROM resolution_coverage AS coverage \
              JOIN path_dictionary AS paths ON paths.path_id = coverage.path_id \
              JOIN coverage_expressions AS expressions ON expressions.expression_id = coverage.expression_id \
              JOIN coverage_evidence AS evidence ON evidence.evidence_id = coverage.evidence_id \
              WHERE paths.path = ?1 AND expressions.expression = ?2 \
              ORDER BY coverage.line, coverage.status",
-        )
+            acdd_core::contracts::facts::UnresolvedReason::NoWorkspaceMethod.id()
+        ))
         .unwrap();
     statement
         .query_map([path, expression], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -123,3 +124,13 @@ mod external_api;
 mod factories;
 mod fields;
 mod return_boundaries;
+
+/// Authority outcome of a linked row: an `external` row with an empty compact subject is typed
+/// `NoWorkspaceMethod` (no provider claim) and reads as `unresolved`.
+fn outcome(coverage: &acdd_index::models::types::Coverage) -> &str {
+    if coverage.status == "external" && coverage.evidence.is_empty() {
+        "unresolved"
+    } else {
+        &coverage.status
+    }
+}

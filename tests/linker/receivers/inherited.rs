@@ -18,13 +18,16 @@ fn linked(files: &[(&str, &str)]) -> (BTreeMap<String, acdd_index::models::Facts
     (facts, graph)
 }
 
-fn status<'a>(graph: &'a Graph, expression: &str) -> &'a str {
-    &graph
+fn cov<'a>(graph: &'a Graph, expression: &str) -> &'a acdd_index::models::types::Coverage {
+    graph
         .coverage
         .iter()
         .find(|coverage| coverage.expression == expression)
         .unwrap()
-        .status
+}
+
+fn status<'a>(graph: &'a Graph, expression: &str) -> &'a str {
+    &cov(graph, expression).status
 }
 
 #[test]
@@ -72,36 +75,34 @@ fn imported_base_and_overrides_preserve_real_method_identity() {
 #[test]
 fn verified_framework_bases_supply_only_known_members_without_edges() {
     let (_, graph) = linked(&[("commands.py", "from django.core.management.base import BaseCommand\nfrom unittest import TestCase\nclass Command(BaseCommand):\n    def handle(self):\n        self.stdout.write('ok')\n        self.made_up()\nclass Case(TestCase):\n    def test_run(self): self.assertEqual(1, 1)\n")]);
-    for expression in ["self.stdout.write", "self.assertEqual"] {
+    for (expression, module) in [
+        ("self.stdout.write", "django.core.management.base"),
+        ("self.assertEqual", "unittest"),
+    ] {
         assert_eq!(status(&graph, expression), "external");
-        let evidence = &graph
-            .coverage
-            .iter()
-            .find(|coverage| coverage.expression == expression)
-            .unwrap()
-            .evidence;
-        assert!(
-            evidence.starts_with("call through external import ")
-                || evidence.contains("via external import ")
-        );
+        assert_eq!(cov(&graph, expression).evidence, module);
         assert!(!graph
             .edges
             .iter()
             .any(|edge| edge.kind == "calls" && edge.evidence == expression));
     }
     assert_eq!(status(&graph, "self.made_up"), "unresolved");
+    assert_eq!(cov(&graph, "self.made_up").evidence, "");
 }
 
 #[test]
 fn django_manager_requires_verified_lineage_and_no_override() {
     let (_, graph) = linked(&[("models.py", "from django.db import models\nclass Record(models.Model): pass\nclass Custom(models.Model):\n    objects = factory()\nclass Plain: pass\ndef run():\n    Record.objects.filter(active=True)\n    Custom.objects.get(id=1)\n    Plain.objects.all()\n    Record.objects.made_up()\n")]);
     assert_eq!(status(&graph, "Record.objects.filter"), "external");
+    assert_eq!(cov(&graph, "Record.objects.filter").evidence, "django.db");
+    // No workspace callable declares these methods: typed `NoWorkspaceMethod` (external, empty subject).
     for expression in [
         "Custom.objects.get",
         "Plain.objects.all",
         "Record.objects.made_up",
     ] {
-        assert_eq!(status(&graph, expression), "unresolved");
+        assert_eq!(status(&graph, expression), "external");
+        assert_eq!(cov(&graph, expression).evidence, "");
     }
 }
 
@@ -154,16 +155,17 @@ fn computed_receivers_require_proven_classes_and_unshadowed_super() {
         .coverage
         .iter()
         .any(|coverage| coverage.expression == "super().work" && coverage.status == "unresolved"));
-    assert!(
-        graph.coverage.iter().any(
-            |coverage| coverage.expression == "FilePath(__file__).resolve"
+    // Import-backed call keeps its module subject; the shadowed parameter call targets a method no
+    // workspace callable declares (`NoWorkspaceMethod`, empty subject).
+    for subject in ["Python standard library", ""] {
+        assert!(
+            graph.coverage.iter().any(|coverage| coverage.expression
+                == "FilePath(__file__).resolve"
                 && coverage.status == "external"
-        ),
-        "{graph:#?}"
-    );
-    assert!(graph.coverage.iter().any(|coverage| coverage.expression
-        == "FilePath(__file__).resolve"
-        && coverage.status == "unresolved"));
+                && coverage.evidence == subject),
+            "{subject}: {graph:#?}"
+        );
+    }
     assert_eq!(status(&graph, "paths.Path(__file__).read_text"), "external");
     assert_eq!(status(&graph, "factory().work"), "unresolved");
     assert_eq!(status(&graph, "'hello'.upper"), "resolved");
@@ -184,7 +186,9 @@ fn rebound_local_base_and_annotations_do_not_prove_receiver_identity() {
 #[test]
 fn a_later_external_factory_alias_does_not_reuse_path_constructor_proof() {
     let (_, graph) = linked(&[("aliases.py", "from pathlib import Path\nfrom unknown import factory as Path\ndef run(): Path(__file__).resolve()\n")]);
-    assert_eq!(status(&graph, "Path(__file__).resolve"), "unresolved");
+    // `resolve` is declared nowhere in the workspace: typed `NoWorkspaceMethod`, never `pathlib`.
+    assert_eq!(status(&graph, "Path(__file__).resolve"), "external");
+    assert_eq!(cov(&graph, "Path(__file__).resolve").evidence, "");
     assert!(!graph
         .edges
         .iter()
@@ -203,9 +207,7 @@ fn a_later_import_shadows_a_local_base_annotation_and_constructor() {
             .iter()
             .any(|coverage| coverage.expression == "client.work"
                 && coverage.status == "external"
-                && coverage
-                    .evidence
-                    .contains("external import vendor at line 3")),
+                && coverage.evidence == "vendor"),
         "{graph:#?}"
     );
     for expression in ["self.work", "client.work", "Base().work"] {

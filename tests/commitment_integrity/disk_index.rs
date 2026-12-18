@@ -140,6 +140,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     #[derive(Clone, Copy, Debug)]
     enum SchemaMutation {
         UnsupportedSchemaVersion,
+        PreviousSchemaVersion,
         LegacyIndexSemantics,
         ForeignCompiledCapability,
     }
@@ -150,6 +151,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     ];
     let schema_mutations = [
         SchemaMutation::UnsupportedSchemaVersion,
+        SchemaMutation::PreviousSchemaVersion,
         SchemaMutation::LegacyIndexSemantics,
         SchemaMutation::ForeignCompiledCapability,
     ];
@@ -166,7 +168,10 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     let schema_sql = |mutation| {
         match mutation {
         SchemaMutation::UnsupportedSchemaVersion => {
-            "UPDATE metadata SET value='16' WHERE key='schema_version'"
+            "UPDATE metadata SET value='17' WHERE key='schema_version'"
+        }
+        SchemaMutation::PreviousSchemaVersion => {
+            "UPDATE metadata SET value='15' WHERE key='schema_version'"
         }
         SchemaMutation::LegacyIndexSemantics => {
             "UPDATE metadata SET value='15' WHERE key='schema_version'; UPDATE metadata SET value='old-v15-semantics' WHERE key='index_semantics_version'"
@@ -182,6 +187,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     };
     let schema_label = |mutation| match mutation {
         SchemaMutation::UnsupportedSchemaVersion => "unsupported schema version",
+        SchemaMutation::PreviousSchemaVersion => "previous schema version",
         SchemaMutation::LegacyIndexSemantics => "legacy index semantics",
         SchemaMutation::ForeignCompiledCapability => "foreign compiled capability",
     };

@@ -455,6 +455,7 @@ mod tests {
                     line: 3,
                     expression: format!("call_{status}_λ'\0"),
                     status: status.into(),
+                    reason: Default::default(),
                     evidence: format!("evidence {status}").into(),
                 });
             }

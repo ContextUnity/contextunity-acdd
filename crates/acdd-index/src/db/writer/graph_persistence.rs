@@ -743,9 +743,9 @@ pub(super) fn persist_graph_prepared(
         CoverageDictionaryCache::prefill_expressions(tx, graph, materialize_edges)?;
     let dictionaries = evidence_dictionary_ms + phase.elapsed().as_secs_f64() * 1000.;
     let phase = Instant::now();
-    let mut coverage_batch = MultiValueBatch::<5, BorrowedSqlValue<'_>>::new(
+    let mut coverage_batch = MultiValueBatch::<6, BorrowedSqlValue<'_>>::new(
         tx,
-        "INSERT OR IGNORE INTO resolution_coverage(path_id,line,expression_id,status,evidence_id) VALUES",
+        "INSERT OR IGNORE INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES",
     )?;
     let mut owner_language_batch = MultiValueBatch::<6, BorrowedSqlValue<'_>>::new(
         tx,
@@ -792,6 +792,7 @@ pub(super) fn persist_graph_prepared(
             BorrowedSqlValue::Integer(expression_id),
             BorrowedSqlValue::Text(c.status.as_str()),
             BorrowedSqlValue::Integer(evidence_id),
+            BorrowedSqlValue::Integer(c.reason.id()),
         ])?;
         if let Some(language) = coverage.owner_language(c) {
             owner_language_batch.push([

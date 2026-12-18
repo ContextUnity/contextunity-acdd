@@ -797,20 +797,31 @@ fn trait_object_dispatch_stays_bounded_and_marks_analysis_gaps() {
                     "dyn Work/{implementors}: expected {expected} bounded candidates, got {possible:#?}"
                 ));
         }
-        let expected_status = if implementors <= 8 {
-            "resolved"
+        // A bounded dispatch marker is resolved (reasonless); an overflowing one is an analysis gap.
+        let (expected_status, expected_reason) = if implementors <= 8 {
+            (
+                "resolved",
+                acdd_core::contracts::facts::UnresolvedReason::Unclassified,
+            )
         } else {
-            "unresolved"
+            (
+                "unresolved",
+                acdd_core::contracts::facts::UnresolvedReason::AnalysisGap,
+            )
         };
         let has_dispatch_gap: bool = dyn_conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM resolution_coverage r \
                      JOIN coverage_expressions x ON x.expression_id=r.expression_id \
-                     JOIN coverage_evidence v ON v.evidence_id=r.evidence_id \
                      WHERE x.expression='trait_object_dispatch' AND r.status=?3 \
-                     AND v.evidence LIKE 'analysis gap:%' \
+                     AND r.reason_id=?4 \
                      AND r.line BETWEEN ?1 AND ?2)",
-                rusqlite::params![caller_line, caller_end_line, expected_status],
+                rusqlite::params![
+                    caller_line,
+                    caller_end_line,
+                    expected_status,
+                    expected_reason.id()
+                ],
                 |row| row.get(0),
             )
             .unwrap();

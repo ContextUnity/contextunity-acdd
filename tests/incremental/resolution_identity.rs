@@ -297,11 +297,13 @@ fn python_branch_join_alternative_edits_and_deletions_match_cold_graphs() {
     );
     let overflow_diagnostic = rows(
         &overflow_conn,
-        "SELECT v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path='branch.py' AND x.expression='receiver.execute' ORDER BY c.line",
+        "SELECT c.status || ':' || c.reason_id || ':' || v.evidence FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id WHERE p.path='branch.py' AND x.expression='receiver.execute' ORDER BY c.line",
     );
     assert_eq!(overflow_diagnostic.len(), 1, "{overflow_diagnostic:?}");
-    assert!(overflow_diagnostic[0].contains("Unknown/Incomplete"));
-    assert!(overflow_diagnostic[0].contains("no truncated target set emitted"));
+    let analysis_gap = acdd_core::contracts::facts::UnresolvedReason::AnalysisGap.id();
+    assert!(overflow_diagnostic[0].starts_with(&format!("unresolved:{analysis_gap}:")));
+    // Overflow emits no truncated target set: the subject is empty.
+    assert!(overflow_diagnostic[0].ends_with(':'));
     drop(overflow_conn);
     assert_cold_equivalent(&w);
 }

@@ -576,10 +576,10 @@ fn commitment_references_and_coverage_dictionary_matrix() {
          INSERT INTO coverage_expressions(expression)
          SELECT 'item_'||printf('%02d',x) FROM n ORDER BY x DESC;
          INSERT OR IGNORE INTO coverage_evidence(evidence) VALUES('λz'),('a'),(''),(char(0)||'suffix');
-         INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id)
+         INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id)
          SELECT p.path_id,x.expression_id%2,x.expression_id,
              CASE e.evidence_id%4 WHEN 0 THEN 'resolved' WHEN 1 THEN 'external'
-                 WHEN 2 THEN 'unresolved' ELSE 'ambiguous' END,e.evidence_id
+                 WHEN 2 THEN 'unresolved' ELSE 'ambiguous' END,e.evidence_id,e.evidence_id%4
          FROM path_dictionary p CROSS JOIN coverage_expressions x CROSS JOIN coverage_evidence e
          WHERE p.path LIKE 'src/owner_%';",
     )
@@ -624,7 +624,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         "INSERT INTO resolution_coverage VALUES(?1,7,
          (SELECT expression_id FROM coverage_expressions WHERE expression='λ.receiver'),
          'custom-status',
-         (SELECT evidence_id FROM coverage_evidence WHERE evidence='line λ: resolved'))",
+         (SELECT evidence_id FROM coverage_evidence WHERE evidence='line λ: resolved'),3)",
         params![owner],
     )
     .unwrap();
@@ -633,6 +633,15 @@ fn commitment_references_and_coverage_dictionary_matrix() {
     assert_eq!(leaf_before.len(), 32);
 
     verify(&conn).expect("dictionary-backed Unicode evidence verifies");
+
+    for (reason, tampered) in [(4, true), (3, false)] {
+        conn.execute(
+            "UPDATE resolution_coverage SET reason_id=?1 WHERE line=7",
+            [reason],
+        )
+        .unwrap();
+        assert_eq!(verify(&conn).is_err(), tampered, "reason_id {reason}");
+    }
 
     conn.execute(
         "UPDATE coverage_evidence SET evidence='line λ: changed' WHERE evidence='line λ: resolved'",
@@ -670,7 +679,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         )
         .unwrap();
     conn.execute(
-        "INSERT INTO resolution_coverage VALUES(?1,1,?2,'resolved',1)",
+        "INSERT INTO resolution_coverage VALUES(?1,1,?2,'resolved',1,0)",
         params![owner, expression],
     )
     .unwrap();
@@ -686,7 +695,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         conn.execute_batch("SAVEPOINT missing_coverage_dictionary;")
             .unwrap();
         conn.execute(
-            "INSERT INTO resolution_coverage VALUES(?1,2,?2,'resolved',?3)",
+            "INSERT INTO resolution_coverage VALUES(?1,2,?2,'resolved',?3,0)",
             params![path_id, expression_id, evidence_id],
         )
         .unwrap();
@@ -764,8 +773,8 @@ fn parallel_owner_sealing_matches_serial_encoding_and_thread_counts() {
     transaction
         .execute_batch(
             "INSERT INTO coverage_expressions(expression) VALUES('item_00');
-         INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id)
-         SELECT p.path_id, 0, x.expression_id, 'resolved', 1
+         INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id)
+         SELECT p.path_id, 0, x.expression_id, 'resolved', 1, 0
          FROM path_dictionary p
          CROSS JOIN coverage_expressions x
          WHERE p.path LIKE 'src/owner_%';",

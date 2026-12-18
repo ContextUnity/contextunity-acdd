@@ -160,12 +160,9 @@ fn run_cargo_crates() {
             authorized: true,
             allow_absent: false,
             evidence: if provider == "rusqlite::Connection" {
-                &[
-                    "rusqlite::Connection",
-                    "receiver origin statically inferred",
-                ]
+                &["rusqlite::Connection"]
             } else {
-                &["tree_sitter::Parser", "receiver origin statically inferred"]
+                &["tree_sitter::Parser"]
             },
         });
     }
@@ -180,7 +177,11 @@ fn run_cargo_crates() {
                 .find(|row| row.expression == case.expression);
             if case.allow_absent {
                 assert!(
-                    row.is_none_or(|row| row.status == "unresolved"),
+                    row.is_none_or(|row| crate::support::has_outcome(
+                        &row.status,
+                        &row.evidence,
+                        "unresolved"
+                    )),
                     "{} at {path}: {row:#?}",
                     case.case_id
                 );
@@ -189,7 +190,7 @@ fn run_cargo_crates() {
                     panic!("{} at {path}: missing {}", case.case_id, case.expression)
                 });
                 assert_eq!(
-                    row.status == "external",
+                    crate::support::has_outcome(&row.status, &row.evidence, "external"),
                     case.authorized,
                     "{} at {path}: {row:#?}",
                     case.case_id
@@ -347,7 +348,7 @@ fn rayon_authority_follows_dependency_prelude_and_module_scope() {
             .coverage
             .iter()
             .filter(|row| row.path == "src/lib.rs" && row.expression.ends_with(".count"))
-            .map(|row| (row.expression.clone(), row.status.clone()))
+            .map(|row| (row.expression.clone(), crate::support::outcome(&row.status, &row.evidence).to_owned()))
             .collect();
         let entry = catalog.coverage_status("src/lib.rs", "items.par_iter");
         assert_eq!(
@@ -430,7 +431,12 @@ fn rayon_authority_follows_dependency_prelude_and_module_scope() {
                 .filter(|row| {
                     row.expression.contains(".par_iter") || row.expression.ends_with(".count")
                 })
-                .map(|row| (row.expression.clone(), row.status.clone()))
+                .map(|row| {
+                    (
+                        row.expression.clone(),
+                        crate::support::outcome(&row.status, &row.evidence).to_owned(),
+                    )
+                })
                 .collect();
             assert_eq!(statuses.len(), 4, "{case}, layout={layout}: {statuses:?}");
             for (expression, status) in statuses {

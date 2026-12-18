@@ -1,6 +1,7 @@
 #![cfg(feature = "lang-python")]
 
 use crate::common::Workspace;
+use acdd_core::contracts::facts::UnresolvedReason;
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
 use rusqlite::{params, Connection};
 
@@ -12,22 +13,95 @@ fn options(limit: usize) -> QueryOptions {
 fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
     let workspace = Workspace::new();
     workspace.write("pkg/a.py", "def a(): pass\n");
-    workspace.write("pkg/b.py", "def b(): pass\n");
+    workspace.write("pkg/b.py", "from pkg.a import a\n\ndef b():\n    a()\n");
     workspace.write("outside.py", "def outside(): pass\n");
     workspace.build();
     let conn = Connection::open(workspace.db()).unwrap();
+    // Resolved and ambiguous outcomes are reasonless: a resolved single-candidate call carries id 0.
+    let (resolved, reasoned): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE reason_id != 0) FROM resolution_coverage WHERE status IN ('resolved','ambiguous')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(resolved > 0);
+    assert_eq!(reasoned, 0);
     let cases = [
-        ("pkg/a.py", 1, "dynamic", "unresolved", "computed receiver or dynamic callee; callable identity is unknown"),
-        ("pkg/a.py", 2, "shadowed", "unresolved", "callee is shadowed by a parameter or local binding of unknown callable identity"),
-        ("pkg/a.py", 3, "imported", "unresolved", "no indexed provider for absolute import imported; external dependency or missing source remains unverified"),
-        ("pkg/a.py", 4, "call", "unresolved", "0 lexically justified candidates; implementor resolved=true, heuristic=false"),
-        ("pkg/a.py", 5, "alias", "unresolved", "import pkg.a: 1 modules, 0 alias targets"),
-        ("pkg/a.py", 6, "external.call", "unresolved", "call through external import json; callable target unverified"),
-        ("pkg/b.py", 1, "call", "unresolved", "0 lexically justified candidates; implementor resolved=true, heuristic=false"),
-        ("pkg/b.py", 2, "ambiguous", "ambiguous", "2 lexically justified candidates; implementor resolved=true, heuristic=false"),
-        ("outside.py", 1, "outside", "unresolved", "0 lexically justified candidates; implementor resolved=true, heuristic=false"),
+        (
+            "pkg/a.py",
+            1,
+            "dynamic",
+            "unresolved",
+            UnresolvedReason::DynamicCallee,
+            "dynamic",
+        ),
+        (
+            "pkg/a.py",
+            2,
+            "shadowed",
+            "unresolved",
+            UnresolvedReason::ShadowedBinding,
+            "shadowed",
+        ),
+        (
+            "pkg/a.py",
+            3,
+            "imported",
+            "unresolved",
+            UnresolvedReason::MissingIndexedImport,
+            "imported",
+        ),
+        (
+            "pkg/a.py",
+            4,
+            "call",
+            "unresolved",
+            UnresolvedReason::NoLexicalCandidate,
+            "call",
+        ),
+        (
+            "pkg/a.py",
+            5,
+            "alias",
+            "unresolved",
+            UnresolvedReason::AliasTargetMissing,
+            "pkg.a",
+        ),
+        (
+            "pkg/a.py",
+            6,
+            "external.call",
+            "unresolved",
+            UnresolvedReason::ExternalImportCall,
+            "json",
+        ),
+        (
+            "pkg/b.py",
+            1,
+            "call",
+            "unresolved",
+            UnresolvedReason::NoLexicalCandidate,
+            "call",
+        ),
+        (
+            "pkg/b.py",
+            2,
+            "ambiguous",
+            "ambiguous",
+            UnresolvedReason::Unclassified,
+            "ambiguous",
+        ),
+        (
+            "outside.py",
+            1,
+            "outside",
+            "unresolved",
+            UnresolvedReason::NoLexicalCandidate,
+            "outside",
+        ),
     ];
-    for (path, line, expression, status, evidence) in cases {
+    for (path, line, expression, status, reason, evidence) in cases {
         conn.execute(
             "INSERT OR IGNORE INTO coverage_expressions(expression) VALUES(?1)",
             [expression],
@@ -39,8 +113,8 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id) VALUES((SELECT path_id FROM path_dictionary WHERE path=?1),?2,(SELECT expression_id FROM coverage_expressions WHERE expression=?3),?4,(SELECT evidence_id FROM coverage_evidence WHERE evidence=?5))",
-            params![path, line, expression, status, evidence],
+            "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES((SELECT path_id FROM path_dictionary WHERE path=?1),?2,(SELECT expression_id FROM coverage_expressions WHERE expression=?3),?4,(SELECT evidence_id FROM coverage_evidence WHERE evidence=?5),?6)",
+            params![path, line, expression, status, evidence, reason.id()],
         )
         .unwrap();
     }
@@ -80,6 +154,9 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
     ] {
         assert!(causes.iter().any(|cause| cause["cause"] == expected));
     }
+    assert!(!causes
+        .iter()
+        .any(|cause| cause["cause"] == "no_verified_method"));
     assert!(summary["cause_note"]
         .as_str()
         .unwrap()
@@ -96,8 +173,28 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
         full_result["resolution"]["items"][0]["cause"],
         "dynamic_callee"
     );
-    assert!(full_result["resolution"]["items"][0]["evidence"]
-        .as_str()
-        .unwrap()
-        .contains("dynamic callee"));
+    assert_eq!(full_result["resolution"]["items"][0]["evidence"], "dynamic");
+}
+
+#[test]
+fn unresolved_reason_ids_and_wire_names_round_trip_append_only() {
+    for (index, reason) in UnresolvedReason::ALL.iter().copied().enumerate() {
+        assert_eq!(reason.id(), i64::try_from(index).unwrap());
+        assert_eq!(UnresolvedReason::from_id(reason.id()), reason);
+        assert_eq!(UnresolvedReason::parse(reason.as_str()), Some(reason));
+        assert!(!reason.label().is_empty());
+    }
+    assert_eq!(UnresolvedReason::default(), UnresolvedReason::Unclassified);
+    assert_eq!(UnresolvedReason::Unclassified.id(), 0);
+    for unknown in [
+        -1,
+        i64::try_from(UnresolvedReason::ALL.len()).unwrap(),
+        i64::MAX,
+    ] {
+        assert_eq!(
+            UnresolvedReason::from_id(unknown),
+            UnresolvedReason::Unclassified
+        );
+    }
+    assert_eq!(UnresolvedReason::parse("not_a_reason"), None);
 }

@@ -5,6 +5,7 @@ use crate::linker::{
     resolution::input::ResolutionInput,
     traits::{ReferenceExtension, ReferenceExtensionFactory},
 };
+use acdd_core::contracts::facts::UnresolvedReason;
 
 pub(crate) struct WorkspaceReferences<'a> {
     templates: html::templates::TemplateRegistry<'a>,
@@ -158,11 +159,12 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
                     format!("template target: {}", target.path).into(),
                 );
             } else {
-                graph.reference_coverage(
+                graph.reference_coverage_reason(
                     path,
                     reference,
                     "unresolved",
-                    format!("template '{}' not found", reference.expression).into(),
+                    UnresolvedReason::NoLexicalCandidate,
+                    reference.expression.clone().into(),
                 );
             }
         }
@@ -206,10 +208,11 @@ fn emit_template_load_edges(
                 .library
                 .as_deref()
                 .unwrap_or("builtin:configured_template");
-            graph.reference_coverage(
+            graph.reference_coverage_reason(
                 path,
                 load,
                 "external",
+                UnresolvedReason::LanguageBuiltin,
                 format!("{label}{} {}", rule.provenance(), load.expression).into(),
             );
             continue;
@@ -238,7 +241,7 @@ fn emit_template_load_edges(
                     format!("template library: {}{provenance}", module.path).into(),
                 );
             }
-            outcome => graph.reference_coverage(
+            outcome => graph.reference_coverage_reason(
                 path,
                 load,
                 if matches!(outcome, html::templates::Match::Ambiguous) {
@@ -246,11 +249,8 @@ fn emit_template_load_edges(
                 } else {
                     "unresolved"
                 },
-                format!(
-                    "template library {} has no unique registered provider",
-                    load.expression
-                )
-                .into(),
+                UnresolvedReason::MissingIndexedImport,
+                load.expression.clone().into(),
             ),
         }
     }

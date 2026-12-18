@@ -63,12 +63,12 @@ fn starlette_and_fastapi_pack_relations_are_exact() {
             ["MOUNT /mounted"]
         );
         for (line, expression, provider) in [
-            (3, "self.render", "starlette.responses.JSONResponse"),
-            (5, "self.render", "starlette.responses.HTMLResponse"),
+            (3, "self.render", "starlette.responses"),
+            (5, "self.render", "starlette.responses"),
         ] {
             let (status, evidence) = persisted_coverage(&conn, "responses.py", line, expression);
             assert_eq!(status, "external", "{evidence}");
-            assert!(evidence.contains(provider), "{evidence}");
+            assert_eq!(evidence, provider);
         }
         assert_eq!(
             persisted_coverage(&conn, "responses.py", 6, "self.unconfigured").0,

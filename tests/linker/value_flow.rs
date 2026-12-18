@@ -459,8 +459,6 @@ fn ordinary_typescript_class_call_is_not_a_constructor() {
 fn local_binding_mutates_stay_distinct_from_shadowed_calls_across_languages() {
     use acdd_index::{ast, models::Reference};
 
-    const SHADOWED_CALLEE: &str =
-        "callee is shadowed by a parameter or local binding of unknown callable identity";
     let cases = [
         (
             "lib.rs",
@@ -522,7 +520,7 @@ fn local_binding_mutates_stay_distinct_from_shadowed_calls_across_languages() {
         );
         assert!(
             graph.coverage.iter().any(|r| {
-                r.expression == "run" && r.status == "unresolved" && r.evidence == SHADOWED_CALLEE
+                r.expression == "run" && r.status == "unresolved" && r.evidence.is_empty()
             }) && !graph
                 .coverage
                 .iter()

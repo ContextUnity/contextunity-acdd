@@ -529,6 +529,7 @@ fn project_coverage_domains<'a>(
         let evidence = coverage.evidence.as_ref();
         let hasher = row_hasher(&mut coverage_hashers, "resolution_coverage", owner);
         encode_coverage_fields(hasher, owner, line, [expression, status, evidence]);
+        hasher.encode_int(coverage.reason.id());
 
         let html_language = prepared.owner_language(coverage);
         if let Some(language) = html_language {
