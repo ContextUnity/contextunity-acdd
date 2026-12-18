@@ -1,9 +1,9 @@
+use crate::ast::syntax::ScopeBindings;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support::c_family;
 use crate::languages::types::{
     call, CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
 };
-use crate::ast::syntax::ScopeBindings;
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 struct CProfile;

@@ -1,105 +1,47 @@
 //! Detects weakened test assertions and added skip markers against the baseline revision.
 
+use super::assertion_stats::AssertionStats;
 use super::baseline_source::BaselineSource;
+use super::weakened_helpers::helper_credit;
 use crate::db::lint::types::{LintIndexData, LintViolation};
 use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
-
-#[derive(Default)]
-struct AssertionStats {
-    total: usize,
-    strict: usize,
-    skips: usize,
-    line: Option<usize>,
-}
-
-const SKIP_TOKENS: &[&str] = &["@pytest.mark.skip", "@unittest.skip", ".skip(", "t.Skip("];
-const STRICT_ASSERT_TOKENS: &[&str] = &[
-    "assert_eq!",
-    "assert_ne!",
-    "assert_matches!",
-    "debug_assert_eq!",
-    "debug_assert_ne!",
-    "assertEqual",
-    "assertNotEqual",
-    "toEqual(",
-    "toStrictEqual(",
-    "toBe(",
-    "require.Equal",
-    "assert.Equal",
-];
-const ASSERT_TOKENS: &[&str] = &[
-    "assert!",
-    "debug_assert!",
-    "expect(",
-    "assertTrue",
-    "assertFalse",
-    "assertRaises",
-    "self.assert",
-    "pytest.raises",
-    "assert ",
-    "assert.",
-    "require.",
-    "t.Error",
-    "t.Fatal",
-    "should.",
-];
-
-impl AssertionStats {
-    fn from_source(src: &str) -> Self {
-        let mut stats = Self::default();
-        for (idx, raw) in src.lines().enumerate() {
-            let line_no = idx + 1;
-            let trimmed = raw.trim();
-            if trimmed.is_empty()
-                || ["//", "#", "/*", "*", "--"]
-                    .iter()
-                    .any(|p| trimmed.starts_with(p))
-            {
-                if trimmed.starts_with("#[ignore") {
-                    stats.skips += 1;
-                    stats.line.get_or_insert(line_no);
-                }
-                continue;
-            }
-            if SKIP_TOKENS.iter().any(|t| trimmed.contains(t)) {
-                stats.skips += 1;
-                stats.line.get_or_insert(line_no);
-            }
-            let is_strict = STRICT_ASSERT_TOKENS.iter().any(|t| trimmed.contains(t));
-            if is_strict {
-                stats.strict += 1;
-                stats.line.get_or_insert(line_no);
-            }
-            if is_strict || ASSERT_TOKENS.iter().any(|t| trimmed.contains(t)) {
-                stats.total += 1;
-                stats.line.get_or_insert(line_no);
-            }
-        }
-        stats
-    }
-}
+use anyhow::Result;
+use rusqlite::Connection;
 
 /// Reports each changed test file of `paths` whose `current` source has fewer assertions or more skip markers than
 /// its `baseline` revision.
+///
+/// Raw counts that drop credit both sides with the assertions of the shared test helpers each source calls (see
+/// `helper_credit`); skip markers stay strict.
 pub(in crate::db::lint) fn collect_weakened_assertion_violations(
-    index: &LintIndexData,
+    conn: &Connection,
+    index: &mut LintIndexData,
     paths: &[&str],
     baseline: &BaselineSource<'_>,
     current: impl Fn(&str) -> Option<String>,
     violations: &mut Vec<LintViolation>,
-) {
+) -> Result<()> {
     let label = baseline.label();
     let tests: Vec<&str> = paths
         .iter()
         .copied()
         .filter(|rel| index.is_file_test(rel))
         .collect();
+    if !tests.is_empty() {
+        index.ensure_nodes(conn)?;
+        index.ensure_edges(conn)?;
+    }
+    let index = &*index;
     baseline.read(&tests, |rel, baseline_src| {
         let (Some(baseline_src), Some(current_src)) = (baseline_src, current(rel)) else {
             return;
         };
-        let base = AssertionStats::from_source(baseline_src);
-        let curr = AssertionStats::from_source(&current_src);
+        let mut base = AssertionStats::from_source(baseline_src);
+        let mut curr = AssertionStats::from_source(&current_src);
+        if curr.total < base.total || curr.strict < base.strict {
+            base.add_scaled(&helper_credit(index, rel, baseline_src, &current), 1);
+            curr.add_scaled(&helper_credit(index, rel, &current_src, &current), 1);
+        }
         let mut reasons = Vec::new();
         if curr.total < base.total {
             reasons.push(format!("assertions {} -> {}", base.total, curr.total));
@@ -147,4 +89,5 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
             escalated: false,
         });
     });
+    Ok(())
 }

@@ -1,11 +1,13 @@
 use crate::ast::syntax::parse_island;
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
-use crate::languages::profile::language_profile::{LanguageProfile, TreeExtractArgs, TreeExtractor};
+use crate::languages::profile::language_profile::{
+    LanguageProfile, TreeExtractArgs, TreeExtractor,
+};
+use crate::languages::programming::typescript;
 use crate::languages::types::{
     with_warm_parser, AstSearchCapabilities, ImportPath, LanguageFamily,
 };
-use crate::languages::programming::typescript;
 use crate::models::{Facts, Node, ReceiverHint};
 use crate::semantic::types::model::ValueFlowFacts;
 use acdd_core::contracts::facts::FileRole;
@@ -314,9 +316,9 @@ fn enrich_vue_module_flows(
         macro_calls.clear();
     }
     if typed_slots_invalid
-        || !macro_calls
-            .iter()
-            .any(|fact| fact.role == crate::semantic::types::framework_facts::ComponentMacroRole::Slots)
+        || !macro_calls.iter().any(|fact| {
+            fact.role == crate::semantic::types::framework_facts::ComponentMacroRole::Slots
+        })
     {
         typed_slots.clear();
     }
@@ -427,7 +429,10 @@ fn collect_binding_typed_prop_fields<'a>(
     field_path_counts: &HashMap<(usize, &str), usize>,
     typed_prop_fields: &mut BTreeMap<
         (&'a str, &'a str),
-        (&'a str, &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin),
+        (
+            &'a str,
+            &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+        ),
     >,
 ) {
     for (member_path, position) in properties {
@@ -456,7 +461,13 @@ fn collect_typed_prop_fields<'a>(
     duplicate_typed_props: &HashSet<String>,
     macro_calls: &'a [crate::semantic::types::framework_facts::ComponentMacroFact],
     setup_reassignments: &HashSet<String>,
-) -> BTreeMap<(&'a str, &'a str), (&'a str, &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin)> {
+) -> BTreeMap<
+    (&'a str, &'a str),
+    (
+        &'a str,
+        &'a crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+    ),
+> {
     // Synthetic type-literal fields carry a line and name, but no column or
     // parent path. Reject a repeated name on the same line rather than
     // assigning one indexed field to two different nested property paths.
@@ -531,7 +542,13 @@ fn annotate_vue_template_reference(
     nodes: &[Node],
     nodes_by_id: &HashMap<&str, &Node>,
     script_setup_bindings: &std::collections::BTreeSet<String>,
-    typed_prop_fields: &BTreeMap<(&str, &str), (&str, &crate::semantic::types::framework_facts::ExtractionRuleOrigin)>,
+    typed_prop_fields: &BTreeMap<
+        (&str, &str),
+        (
+            &str,
+            &crate::semantic::types::framework_facts::ExtractionRuleOrigin,
+        ),
+    >,
 ) {
     if script_setup_bindings.contains(reference.expression.as_str()) {
         reference.receiver_hint = Some(ReceiverHint::VueSetupBinding);

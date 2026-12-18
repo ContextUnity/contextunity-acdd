@@ -126,18 +126,21 @@ fn design_depth_lints_matrix() {
     // 1. Clean fixture: acyclic modules, deep module, <= 15 source files + non-source docs, test-only cycles.
     let clean = Workspace::new();
     clean.write(
-        "pkg/deep.py",
+        "pkg/src/deep.py",
         "def public_entry():\n    return _h1() + _h2()\n\ndef _h1():\n    return 1\n\ndef _h2():\n    return 2\n",
     );
     clean.write(
-        "pkg/caller.py",
-        "from pkg.deep import public_entry\n\ndef run():\n    return public_entry()\n",
+        "app/src/caller.py",
+        "from pkg.src.deep import public_entry\n\ndef run():\n    return public_entry()\n",
     );
     for i in 0..13 {
-        clean.write(format!("pkg/extra_{i:02}.py"), "def ok():\n    return 1\n");
+        clean.write(
+            format!("pkg/src/extra_{i:02}.py"),
+            "def ok():\n    return 1\n",
+        );
     }
     for i in 0..5 {
-        clean.write(format!("pkg/note_{i:02}.md"), "# Doc\n");
+        clean.write(format!("pkg/src/note_{i:02}.md"), "# Doc\n");
     }
     clean.write(
         "tests/test_cycle.py",
@@ -302,7 +305,7 @@ fn design_depth_lints_matrix() {
     // 3. Disablement by exact id + threshold override + allow-baseline suppression.
     let disabled_cfg = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
-        "settings:\n  arch.design_depth.tangle:\n    enabled: false\n  arch.design_depth.shallow_module:\n    enabled: false\n  arch.design_depth.wide_directory:\n    max_entries: 16\n  arch.design_depth.field_leak:\n    enabled: false\n",
+        "settings:\n  arch.design_depth.tangle:\n    enabled: false\n  arch.design_depth.shallow_module:\n    enabled: false\n  arch.design_depth.wide_directory:\n    max_entries: 16\n  arch.design_depth.field_leak:\n    enabled: false\n  arch.design_depth.over_wide_visibility:\n    enabled: false\n",
     )])
     .unwrap();
     let disabled_res = run_lint_with_diff(

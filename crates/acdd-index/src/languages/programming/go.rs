@@ -1,10 +1,10 @@
+use crate::ast::syntax::{field, text};
 use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
     call, module_stem, parse_package_declaration, CallForm, DeclarationRole, ImportPath,
     LanguageFamily, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
-use crate::ast::syntax::{field, text};
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 

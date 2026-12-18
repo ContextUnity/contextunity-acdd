@@ -172,8 +172,7 @@ impl Evaluator {
                     }
                 };
                 let weakened = hygiene::weakened_assertions::collect_weakened_assertion_violations;
-                weakened(cx.index, &paths, &cx.baseline, current, out);
-                Ok(())
+                weakened(conn, cx.index, &paths, &cx.baseline, current, out)
             }
             Self::Tangle => design_depth::tangle(conn, cx.index, arch, out),
             Self::ShallowModule => design_depth::shallow_module(conn, cx.index, arch, out),
