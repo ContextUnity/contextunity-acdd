@@ -23,7 +23,6 @@ use std::{
 pub(crate) type ManifestSnapshots = BTreeMap<String, sha2::digest::Output<Sha256>>;
 
 /// A manifest's UTF-8 contents at a canonical workspace-relative path.
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug)]
 pub struct ManifestSource<'a> {
     /// A dependency filename or `.acdd/frameworks/<identity>.{toml,yaml,yml}`.
@@ -33,7 +32,6 @@ pub struct ManifestSource<'a> {
 }
 
 /// An explicit manifest inventory isolated to one workspace.
-#[cfg(any(test, feature = "test-support"))]
 pub struct WorkspaceManifestSources<'a> {
     /// Empty for the primary workspace; otherwise an opaque linked-workspace name.
     pub name: &'a str,
@@ -73,6 +71,10 @@ pub struct DependencyRegistry {
     pub(in crate::languages) module_prefixes:
         HashMap<LanguageFamily, HashMap<String, Vec<ModulePrefix>>>,
     pub(crate) own_packages: HashMap<String, HashSet<String>>,
+    /// The manifest named for each manifest scope per language family: the latest non-lockfile origin, and
+    /// whether any manifest of the scope failed to parse.
+    pub(in crate::languages) scope_manifests:
+        HashMap<LanguageFamily, HashMap<String, (String, bool)>>,
     /// Declared package name of each manifest scope per language family.
     pub(in crate::languages) package_names: HashMap<LanguageFamily, HashMap<String, String>>,
     pub(crate) workspaces: HashSet<String>,
@@ -363,8 +365,19 @@ impl DependencyRegistry {
         family: LanguageFamily,
         scope: &str,
         origin: &str,
+        malformed: bool,
         dependencies: &[String],
     ) {
+        let (named, broken) = self
+            .scope_manifests
+            .entry(family)
+            .or_default()
+            .entry(scope.to_owned())
+            .or_insert_with(|| (origin.to_owned(), false));
+        *broken |= malformed;
+        if !preferred_manifest(origin, named) {
+            origin.clone_into(named);
+        }
         let origins = self
             .scoped_origins
             .entry(family)

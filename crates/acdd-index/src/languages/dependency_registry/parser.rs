@@ -45,6 +45,8 @@ pub(crate) struct ParsedManifest {
     pub(crate) rust_info: Option<RustManifestInfo>,
     /// True for workspace/path-config manifests (e.g. `tsconfig*.json`, `pnpm-workspace.yaml`).
     pub(crate) skip_dependency_recording: bool,
+    /// True when the manifest failed to parse, so its declarations are unknown.
+    pub(crate) malformed: bool,
 }
 
 impl ParsedManifest {
@@ -57,7 +59,13 @@ impl ParsedManifest {
             entrypoints: Vec::new(),
             rust_info: None,
             skip_dependency_recording: false,
+            malformed: false,
         }
+    }
+
+    /// Marks a manifest that failed to parse.
+    pub(crate) fn mark_malformed(&mut self) {
+        self.malformed = true;
     }
 
     pub(crate) fn push_own_package(&mut self, name: &str) {

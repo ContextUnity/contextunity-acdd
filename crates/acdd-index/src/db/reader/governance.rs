@@ -193,6 +193,17 @@ pub struct LintCounts {
     pub warnings: usize,
 }
 
+impl LintCounts {
+    /// Count one finding as an error or a warning.
+    pub(crate) fn record(&mut self, is_error: bool) {
+        if is_error {
+            self.errors += 1;
+        } else {
+            self.warnings += 1;
+        }
+    }
+}
+
 /// Compact pre-edit governance summary for a workspace-relative file path.
 ///
 /// `arch_rules` lists only rules whose source side (`from:`, `owner_paths`, `zones`) governs the file.

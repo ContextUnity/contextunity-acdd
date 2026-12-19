@@ -53,6 +53,8 @@ pub(super) enum Evaluator {
     FieldLeak,
     PassThrough,
     TestOnlyParam,
+    UnresolvedImports,
+    ParallelHelpers,
     Duplicates,
     DeadTails,
     Cycles,
@@ -79,6 +81,8 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::DesignDepthPassThrough => E::PassThrough,
         R::DesignDepthOverWideVisibility => E::DeadTails,
         R::DesignDepthTestOnlyParam => E::TestOnlyParam,
+        R::UnresolvedImport => E::UnresolvedImports,
+        R::DuplicatesParallelHelper => E::ParallelHelpers,
         R::DuplicatesExact | R::DuplicatesBlock | R::DuplicatesSimilar | R::DuplicatesReuseHint => {
             E::Duplicates
         }
@@ -186,6 +190,15 @@ impl Evaluator {
             Self::FieldLeak => design_depth::field_leak(conn, cx.index, arch, out),
             Self::PassThrough => design_depth::pass_through(conn, cx.index, arch, out),
             Self::TestOnlyParam => design_depth::test_only_param(conn, cx.index, arch, out),
+            Self::UnresolvedImports => {
+                let root = cx.sources.root();
+                hygiene::unresolved_imports::collect_unresolved_import_violations(
+                    conn, cx.index, arch, root, out,
+                )
+            }
+            Self::ParallelHelpers => hygiene::parallel_helpers::collect_parallel_helper_violations(
+                conn, cx.index, cx.diff, arch, out,
+            ),
             Self::Duplicates => cx.collect_duplicates(enabled, out),
             Self::DeadTails => {
                 let deferred = cx.diff.map_or(&[][..], |d| d.deferred_public_seams);
@@ -296,7 +309,7 @@ pub(super) fn run(
 pub(super) fn preload_dependency_registry(cx: &Cx<'_>, passes: &[Pass]) {
     let root = cx.sources.root();
     let first = passes.iter().find_map(|p| match p.evaluator {
-        Evaluator::TypeHomonym | Evaluator::Duplicates => Some(root),
+        Evaluator::TypeHomonym | Evaluator::Duplicates | Evaluator::UnresolvedImports => Some(root),
         Evaluator::PassThrough => Some(None),
         _ => None,
     });

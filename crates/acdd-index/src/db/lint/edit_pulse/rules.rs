@@ -17,8 +17,7 @@ use super::super::catalog::rules::{
     selector_has_internal_criteria, LoadedRule,
 };
 use super::super::types::{
-    external_module_subject, is_external_symbol_reason, is_test_line, ExternalOccurrence,
-    IndexedNode, NodeLintDetails,
+    is_external_symbol_reason, is_test_line, ExternalOccurrence, IndexedNode, NodeLintDetails,
 };
 use super::types::{
     severity_priority, EditPulseFinding, EditPulseLinkFn, LiveCodeFile, PRIORITY_WARN_RULE,
@@ -468,13 +467,13 @@ fn evaluate_live_external_coverage(
             continue;
         }
         let line = cov.line.max(1);
-        let ext = ExternalOccurrence {
-            path: cov_path.to_owned(),
-            line: Some(line),
-            symbol: cov.expression.clone(),
-            module_symbol: external_module_subject(cov.reason, &cov.evidence)
-                .filter(|m| m != &cov.expression),
-        };
+        let ext = ExternalOccurrence::from_coverage(
+            cov_path.to_owned(),
+            line,
+            cov.expression.clone(),
+            cov.reason,
+            &cov.evidence,
+        );
         let src_lang = lang_by_path.get(cov_path).copied();
         let cov_in_tests = live_by_path
             .get(cov_path)

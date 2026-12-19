@@ -315,10 +315,7 @@ impl LintReportCache {
             .collect();
         for v in &report.violations {
             if let Some(c) = counts.get_mut(&v.path) {
-                match v.severity {
-                    LintSeverity::Error => c.errors += 1,
-                    _ => c.warnings += 1,
-                }
+                c.record(matches!(v.severity, LintSeverity::Error));
             }
         }
         Some(counts)

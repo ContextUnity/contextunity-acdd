@@ -172,16 +172,21 @@ impl<'a> ScopeTraversal<'_, 'a> {
             .profile
             .test_role(node, source, context.file)
             .or_else(|| {
-                signature.filter(|_| is_callable_kind).and_then(|(s, syntax)| {
-                    s.test_role(
-                        (
-                            &name,
-                            self.scopes.last().map(String::as_str),
-                            context.file.file_role.is_test(),
-                        ),
-                        s.marks_test(crate::ast::declarations::decorators(node, syntax), source),
-                    )
-                })
+                signature
+                    .filter(|_| is_callable_kind)
+                    .and_then(|(s, syntax)| {
+                        s.test_role(
+                            (
+                                &name,
+                                self.scopes.last().map(String::as_str),
+                                context.file.file_role.is_test(),
+                            ),
+                            s.marks_test(
+                                crate::ast::declarations::decorators(node, syntax),
+                                source,
+                            ),
+                        )
+                    })
             });
         let is_callable_value = context.syntax.as_deref().map_or(is_callable_kind, |s| {
             s.has_flag(

@@ -11,7 +11,7 @@ pub(in crate::db::lint) fn is_source_language(lang: &str) -> bool {
     })
 }
 
-pub(super) fn is_node_excluded(index: &LintIndexData, node: &IndexedNode) -> bool {
+pub(in crate::db::lint) fn is_node_excluded(index: &LintIndexData, node: &IndexedNode) -> bool {
     node.is_test
         || node.generated
         || index.is_test_location(&node.path, node.line)

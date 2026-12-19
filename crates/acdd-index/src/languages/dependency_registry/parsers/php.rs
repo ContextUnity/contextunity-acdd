@@ -14,6 +14,7 @@ impl ManifestParser for PhpParser {
     fn parse(&self, _filename: &str, content: &str) -> ParsedManifest {
         let mut parsed = ParsedManifest::new(Ecosystem::Php);
         let Ok(root) = serde_json::from_str::<serde_json::Value>(content) else {
+            parsed.mark_malformed();
             return parsed;
         };
         if let Some(name) = root

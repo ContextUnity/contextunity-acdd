@@ -19,7 +19,11 @@ use crate::languages::{
 };
 use crate::models::{Facts, Node, Reference};
 use anyhow::Result;
-use std::{collections::HashMap as StdHashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap as StdHashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 use tree_sitter::{Node as Syntax, Parser};
 
 /// Static capability flags declared by a [`LanguageProfile`].
@@ -719,14 +723,7 @@ impl DependencyRegistry {
         let declared = self
             .packages
             .get(&profile.family())
-            .is_some_and(|packages| {
-                if packages.contains(module) {
-                    return true;
-                }
-                module.char_indices().any(|(index, character)| {
-                    matches!(character, '.' | '/' | ':') && packages.contains(&module[..index])
-                })
-            });
+            .is_some_and(|packages| declares_module(packages, module));
         Some(if declared {
             "external dependency (manifest)"
         } else {
@@ -770,4 +767,36 @@ impl DependencyRegistry {
             directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
         }
     }
+}
+
+impl DependencyRegistry {
+    /// The manifest naming no package of `module`, judged only on the nearest manifest scope of `family` for `path`
+    /// (no ancestor fallback): its origin, or `"no manifest"` when none exists. `None` when the manifest declares
+    /// `module` or failed to parse.
+    pub fn undeclared_by_nearest_manifest(
+        &self,
+        family: crate::languages::types::LanguageFamily,
+        module: &str,
+        path: &str,
+    ) -> Option<&str> {
+        let manifests = self.scope_manifests.get(&family);
+        let Some((scope, (origin, malformed))) =
+            crate::languages::dependency_registry::ancestry::nearest_ancestor_directory(
+                path,
+                |dir| manifests?.get_key_value(dir),
+            )
+        else {
+            return Some("no manifest");
+        };
+        let packages = self.scoped_packages.get(&family)?.get(scope)?;
+        (!malformed && !declares_module(packages, module)).then_some(origin.as_str())
+    }
+}
+
+/// Whether `packages` names `module` or the package prefix of a dotted, slashed, or `::`-separated `module`.
+fn declares_module(packages: &HashSet<String>, module: &str) -> bool {
+    packages.contains(module)
+        || module.char_indices().any(|(index, character)| {
+            matches!(character, '.' | '/' | ':') && packages.contains(&module[..index])
+        })
 }

@@ -125,6 +125,7 @@ fn collect_package_exports_entrypoints(
 
 fn parse_package_json(content: &str, parsed: &mut ParsedManifest) {
     let Ok(root) = serde_json::from_str::<serde_json::Value>(content) else {
+        parsed.mark_malformed();
         return;
     };
     if let Some(name) = root.get("name").and_then(serde_json::Value::as_str) {
