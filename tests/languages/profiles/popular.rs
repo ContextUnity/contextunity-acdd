@@ -127,23 +127,24 @@ class Worker : public Base {
 ];
 
 type CoverageRow = (i64, &'static str, &'static str, &'static str);
+/// Rows are `(line, expression, status, "<reason label>:<evidence subject>")`.
 fn expected_coverage(language: &str) -> Vec<CoverageRow> {
-    let resolved = "1 lexically justified candidates; implementor resolved=true, heuristic=false";
-    let shadowed =
-        "callee is shadowed by a parameter or local binding of unknown callable identity";
-    let dynamic = "computed receiver or dynamic callee; callable identity is unknown";
+    let resolved = "Unclassified:";
+    let shadowed = "Shadowed binding:";
+    let dynamic = "Dynamic callee:";
+    let no_method = "Method not declared in workspace:";
     match language {
         "java" => vec![
             (
                 1,
                 "missing.Library",
                 "external",
-                "external dependency; no indexed provider for missing.Library",
+                "Import has no indexed provider:missing.Library",
             ),
             (4, "Base", "resolved", resolved),
             (4, "Face", "resolved", resolved),
             (7, "helper", "resolved", resolved),
-            (8, "client.run", "unresolved", shadowed),
+            (8, "client.run", "external", no_method),
             (9, "helper", "resolved", resolved),
         ],
         "csharp" => vec![
@@ -151,12 +152,12 @@ fn expected_coverage(language: &str) -> Vec<CoverageRow> {
                 1,
                 "Missing.Library",
                 "external",
-                "external dependency; no indexed provider for Missing.Library",
+                "Import has no indexed provider:Missing.Library",
             ),
             (4, "Base", "resolved", resolved),
             (4, "Face", "resolved", resolved),
             (7, "helper", "resolved", resolved),
-            (8, "client.run", "unresolved", shadowed),
+            (8, "client.run", "external", no_method),
             (9, "helper", "unresolved", shadowed),
         ],
         "kotlin" => vec![
@@ -164,12 +165,12 @@ fn expected_coverage(language: &str) -> Vec<CoverageRow> {
                 1,
                 "missing.Library",
                 "external",
-                "external dependency; no indexed provider for missing.Library",
+                "Import has no indexed provider:missing.Library",
             ),
             (4, "Base", "resolved", resolved),
             (4, "Face", "resolved", resolved),
             (7, "helper", "resolved", resolved),
-            (8, "client.run", "unresolved", shadowed),
+            (8, "client.run", "external", no_method),
             (9, "helper", "unresolved", shadowed),
         ],
         "php" => vec![
@@ -177,12 +178,12 @@ fn expected_coverage(language: &str) -> Vec<CoverageRow> {
                 2,
                 "Missing\\Library",
                 "external",
-                "external dependency; no indexed provider for Missing.Library",
+                "Import has no indexed provider:Missing.Library",
             ),
             (5, "Base", "resolved", resolved),
             (5, "Face", "resolved", resolved),
             (8, "helper", "resolved", resolved),
-            (9, "$client.run", "unresolved", shadowed),
+            (9, "$client.run", "external", no_method),
             (10, "$helper", "unresolved", dynamic),
         ],
         "ruby" => vec![
@@ -190,19 +191,19 @@ fn expected_coverage(language: &str) -> Vec<CoverageRow> {
                 1,
                 "missing/library",
                 "external",
-                "external dependency; no indexed provider for missing.library",
+                "Import has no indexed provider:missing.library",
             ),
             (4, "Base", "resolved", resolved),
             (10, "helper", "resolved", resolved),
-            (13, "client.run", "unresolved", shadowed),
-            (16, "helper.call", "unresolved", shadowed),
+            (13, "client.run", "external", no_method),
+            (16, "helper.call", "external", no_method),
         ],
         "c" => vec![
             (
                 1,
                 "<missing.h>",
                 "external",
-                "external dependency; no indexed provider for missing.h",
+                "Import has no indexed provider:missing.h",
             ),
             (4, "helper", "resolved", resolved),
             (5, "client->run", "unresolved", dynamic),
@@ -213,11 +214,11 @@ fn expected_coverage(language: &str) -> Vec<CoverageRow> {
                 1,
                 "<missing.hpp>",
                 "external",
-                "external dependency; no indexed provider for missing.hpp",
+                "Import has no indexed provider:missing.hpp",
             ),
             (3, "Base", "resolved", resolved),
             (6, "helper", "resolved", resolved),
-            (7, "client.run", "unresolved", shadowed),
+            (7, "client.run", "external", no_method),
             (8, "helper", "unresolved", shadowed),
         ],
         _ => unreachable!("fixture language is unsupported"),
@@ -282,9 +283,9 @@ fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
         assert_eq!(relation_count, relations, "{language}");
 
         let coverage: Vec<(i64, String, String, String)> = conn
-            .prepare("SELECT c.line, e.expression, c.status, v.evidence FROM resolution_coverage c JOIN coverage_expressions e ON e.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id JOIN path_dictionary p ON p.path_id=c.path_id WHERE p.path=?1 ORDER BY c.line, e.expression, c.status, v.evidence")
+            .prepare("SELECT c.line, e.expression, c.status, v.evidence, c.reason_id FROM resolution_coverage c JOIN coverage_expressions e ON e.expression_id=c.expression_id JOIN coverage_evidence v ON v.evidence_id=c.evidence_id JOIN path_dictionary p ON p.path_id=c.path_id WHERE p.path=?1 ORDER BY c.line, e.expression, c.status, v.evidence")
             .unwrap()
-            .query_map([path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .query_map([path], |r| { let reason = acdd_core::contracts::facts::UnresolvedReason::from_id(r.get(4)?).label(); let evidence: String = r.get(3)?; Ok((r.get(0)?, r.get(1)?, r.get(2)?, format!("{reason}:{evidence}"))) })
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();

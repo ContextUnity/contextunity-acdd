@@ -121,7 +121,11 @@ cargo test --workspace --all-targets -- --test-threads="$full_test_threads" &
 linux_pid=$!
 
 macos_rc=0
-macos_out="$(./scripts/test-macos-ssh.sh 2>&1)" || macos_rc=$?
+if [ "${SKIP_MACOS_SSH:-0}" = "1" ]; then
+    macos_out="skipped via SKIP_MACOS_SSH=1"
+else
+    macos_out="$(./scripts/test-macos-ssh.sh 2>&1)" || macos_rc=$?
+fi
 
 linux_rc=0
 wait "$linux_pid" || linux_rc=$?

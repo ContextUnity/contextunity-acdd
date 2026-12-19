@@ -306,6 +306,13 @@ pub struct RoadmapTaskEntry {
     pub active_gates: Vec<RoadmapActiveGateEntry>,
 }
 
+impl RoadmapTaskEntry {
+    /// Records the tasks in the same wave whose scopes overlap.
+    pub(crate) fn set_scope_overlaps(&mut self, overlaps: Vec<String>) {
+        self.scope_overlaps = overlaps;
+    }
+}
+
 /// Spec entry in `RoadmapResp` (`in_progress`, `waves`, or `archived`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RoadmapSpecEntry {
@@ -361,6 +368,14 @@ pub struct RoadmapSpecEntry {
     /// Task drill-down entries (populated when `spec_id` is requested or `include_tasks` is true).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<RoadmapTaskEntry>,
+}
+
+impl RoadmapSpecEntry {
+    /// Records the overlapping specs; the entry is parallel-safe exactly when none overlap.
+    pub(crate) fn set_scope_overlaps(&mut self, overlaps: Vec<String>) {
+        self.parallel_safe = overlaps.is_empty();
+        self.scope_overlaps = overlaps;
+    }
 }
 
 /// Topological wave of planned specs ordered by critical-path priority.

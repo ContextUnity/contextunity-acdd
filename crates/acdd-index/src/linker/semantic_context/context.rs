@@ -932,3 +932,22 @@ impl<'a> Context<'a> {
         }
     }
 }
+
+impl<'a> CallableCandidates<'a> {
+    const MAX_NODES: usize = 8;
+
+    /// Merges another candidate set, capping at `MAX_NODES` and flagging overflow as incomplete.
+    pub(super) fn absorb(&mut self, other: &CallableCandidates<'a>) {
+        self.incomplete |= other.incomplete;
+        for node in &other.nodes {
+            if self.nodes.iter().any(|previous| previous.id == node.id) {
+                continue;
+            }
+            if self.nodes.len() < Self::MAX_NODES {
+                self.nodes.push(node);
+            } else {
+                self.incomplete = true;
+            }
+        }
+    }
+}

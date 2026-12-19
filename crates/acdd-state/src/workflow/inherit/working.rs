@@ -29,7 +29,38 @@ pub(super) struct WorkingSwarm {
     pub(super) supervisor: Option<SwarmSupervisorDef>,
 }
 
+impl WorkingSwarm {
+    /// Applies a raw swarm patch (`over`, `gates`, `max_concurrency`, `supervisor`) in place.
+    fn patch(&mut self, raw_sw: RawSwarmDef) -> Result<(), AcddError> {
+        if let PatchField::Set(o) = raw_sw.over {
+            self.over = o;
+        }
+        match raw_sw.gates {
+            PatchField::Unset => {}
+            PatchField::Clear => self.gates.clear(),
+            PatchField::Set(items) => apply_gates_patch(&mut self.gates, items)?,
+        }
+        raw_sw
+            .max_concurrency
+            .apply_to_option(&mut self.max_concurrency, |v| *v);
+        raw_sw
+            .supervisor
+            .apply_to_option(&mut self.supervisor, Clone::clone);
+        Ok(())
+    }
+}
+
 impl WorkingGate {
+    /// Nested gate lists owned by this gate: plain children and swarm children.
+    pub(super) fn nested_gate_lists_mut(&mut self) -> impl Iterator<Item = &mut [WorkingGate]> {
+        [
+            Some(self.children.as_mut_slice()),
+            self.swarm_children.as_mut().map(|s| s.gates.as_mut_slice()),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     pub(super) fn child_gates_mut(&mut self) -> &mut Vec<WorkingGate> {
         if let Some(ref mut sw) = self.swarm_children {
             &mut sw.gates
@@ -399,21 +430,7 @@ impl WorkingGate {
             self.swarm_children = Some(build_working_swarm_from_raw(&self.gate.id, raw_sw)?);
             return Ok(());
         };
-        if let PatchField::Set(o) = raw_sw.over {
-            sw.over = o;
-        }
-        match raw_sw.gates {
-            PatchField::Unset => {}
-            PatchField::Clear => sw.gates.clear(),
-            PatchField::Set(items) => apply_gates_patch(&mut sw.gates, items)?,
-        }
-        raw_sw
-            .max_concurrency
-            .apply_to_option(&mut sw.max_concurrency, |v| *v);
-        raw_sw
-            .supervisor
-            .apply_to_option(&mut sw.supervisor, Clone::clone);
-        Ok(())
+        sw.patch(raw_sw)
     }
 
     fn expand_template(
@@ -477,9 +494,8 @@ pub(super) fn expand_gate_list(
         if let Some(tpl_name) = gate.gate.use_template.clone() {
             gate.expand_template(tpl_name, templates, stack)?;
         }
-        expand_gate_list(&mut gate.children, templates, stack)?;
-        if let Some(s) = &mut gate.swarm_children {
-            expand_gate_list(&mut s.gates, templates, stack)?;
+        for nested in gate.nested_gate_lists_mut() {
+            expand_gate_list(nested, templates, stack)?;
         }
     }
     Ok(())

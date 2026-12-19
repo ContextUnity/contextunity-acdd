@@ -649,9 +649,6 @@ impl ValueFlowFacts {
     pub fn offset_lines(&mut self, offset: usize) {
         if let Some(framework) = self.framework.as_mut() {
             framework.offset_fact_positions(offset);
-            if let Some(position) = &mut framework.return_position {
-                position.line = position.line.saturating_add(offset);
-            }
         }
         for position in self
             .bindings
@@ -726,4 +723,252 @@ pub struct ExportBinding {
     #[serde(default)]
     /// Whether star applies.
     pub star: bool,
+}
+impl FrameworkFact {
+    pub(in crate::semantic) fn symbol_attachment(&self) -> Option<&SymbolAttachmentFact> {
+        if let Self::SymbolAttachment(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn symbol_attachment_mut(
+        &mut self,
+    ) -> Option<&mut SymbolAttachmentFact> {
+        if let Self::SymbolAttachment(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn factory_result(&self) -> Option<&FactoryResultFact> {
+        if let Self::FactoryResult(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn named_binding(&self) -> Option<&NamedBindingFact> {
+        if let Self::NamedBinding(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn named_binding_mut(&mut self) -> Option<&mut NamedBindingFact> {
+        if let Self::NamedBinding(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn endpoint_request(&self) -> Option<&EndpointRequestFact> {
+        if let Self::EndpointRequest(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn component_configuration(
+        &self,
+    ) -> Option<&ComponentConfigurationFact> {
+        if let Self::ComponentConfiguration(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn rule_origin(&self) -> Option<&ExtractionRuleOrigin> {
+        if let Self::RuleOrigin(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn component_macro(&self) -> Option<&ComponentMacroFact> {
+        if let Self::ComponentMacro(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn collection_element(&self) -> Option<&CollectionElementFact> {
+        if let Self::CollectionElement(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn vue_slot(&self) -> Option<&VueSlotFact> {
+        if let Self::VueSlot(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn template_context(&self) -> Option<&TemplateContextFact> {
+        if let Self::TemplateContext(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn type_only_import(&self) -> Option<&TypeOnlyImportFact> {
+        if let Self::TypeOnlyImport(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+    pub(in crate::semantic) fn annotation_reference(&self) -> Option<&AnnotationReferenceFact> {
+        if let Self::AnnotationReference(fact) = self {
+            Some(fact)
+        } else {
+            None
+        }
+    }
+}
+
+impl FrameworkScopeFacts {
+    /// Records the declared type alias unless one is already recorded.
+    pub fn set_alias_type_if_none(&mut self, alias_type: Option<TypeExpr>) {
+        if self.alias_type.is_none() {
+            self.alias_type = alias_type;
+        }
+    }
+
+    /// Records the latest return source position.
+    pub fn set_return_position(&mut self, position: SourcePosition) {
+        self.return_position = Some(position);
+    }
+
+    pub fn push(&mut self, fact: impl Into<FrameworkFact>) {
+        self.facts.push(fact.into());
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.object_ownership.is_none()
+            && !self.fact_limit_exceeded
+            && self.async_return_type.is_none()
+            && self.return_value.is_none()
+            && self.return_position.is_none()
+            && self.alias_type.is_none()
+            && self
+                .callable_signature
+                .as_ref()
+                .is_none_or(CallableSignature::is_empty)
+            && self.facts.is_empty()
+    }
+
+    pub(super) fn offset_fact_positions(&mut self, offset: usize) {
+        if let Some(position) = &mut self.return_position {
+            position.offset_line(offset);
+        }
+        let offset_position = |position: &mut SourcePosition| {
+            position.offset_line(offset);
+        };
+        for fact in &mut self.facts {
+            match fact {
+                FrameworkFact::SymbolAttachment(fact) => offset_position(&mut fact.position),
+                FrameworkFact::FactoryResult(fact) => {
+                    offset_position(&mut fact.position);
+                    for member in &mut fact.members {
+                        offset_position(&mut member.position);
+                    }
+                }
+                FrameworkFact::NamedBinding(fact) => offset_position(&mut fact.position),
+                FrameworkFact::EndpointRequest(fact) => offset_position(&mut fact.position),
+                FrameworkFact::ComponentMacro(fact) => offset_position(&mut fact.position),
+                FrameworkFact::CollectionElement(fact) => offset_position(&mut fact.position),
+                FrameworkFact::VueSlot(fact) => offset_position(&mut fact.position),
+                FrameworkFact::TemplateContext(fact) => offset_position(&mut fact.position),
+                FrameworkFact::TypeOnlyImport(fact) => offset_position(&mut fact.position),
+                FrameworkFact::AnnotationReference(fact) => offset_position(&mut fact.position),
+                FrameworkFact::ComponentConfiguration(_) | FrameworkFact::RuleOrigin(_) => {}
+            }
+        }
+    }
+
+    pub fn symbol_attachments(&self) -> impl Iterator<Item = &SymbolAttachmentFact> + Clone {
+        self.facts
+            .iter()
+            .filter_map(FrameworkFact::symbol_attachment)
+    }
+    pub fn symbol_attachments_mut(&mut self) -> impl Iterator<Item = &mut SymbolAttachmentFact> {
+        self.facts
+            .iter_mut()
+            .filter_map(FrameworkFact::symbol_attachment_mut)
+    }
+
+    pub fn factory_results(&self) -> impl Iterator<Item = &FactoryResultFact> + Clone {
+        self.facts.iter().filter_map(FrameworkFact::factory_result)
+    }
+
+    pub fn named_bindings(&self) -> impl Iterator<Item = &NamedBindingFact> + Clone {
+        self.facts.iter().filter_map(FrameworkFact::named_binding)
+    }
+    pub fn named_bindings_mut(&mut self) -> impl Iterator<Item = &mut NamedBindingFact> {
+        self.facts
+            .iter_mut()
+            .filter_map(FrameworkFact::named_binding_mut)
+    }
+
+    pub fn endpoint_requests(&self) -> impl Iterator<Item = &EndpointRequestFact> + Clone {
+        self.facts
+            .iter()
+            .filter_map(FrameworkFact::endpoint_request)
+    }
+
+    pub fn component_configurations(
+        &self,
+    ) -> impl Iterator<Item = &ComponentConfigurationFact> + Clone {
+        self.facts
+            .iter()
+            .filter_map(FrameworkFact::component_configuration)
+    }
+
+    pub fn rule_origins(&self) -> impl Iterator<Item = &ExtractionRuleOrigin> + Clone {
+        self.facts.iter().filter_map(FrameworkFact::rule_origin)
+    }
+
+    pub fn component_macros(&self) -> impl Iterator<Item = &ComponentMacroFact> + Clone {
+        self.facts.iter().filter_map(FrameworkFact::component_macro)
+    }
+
+    pub fn collection_elements(&self) -> impl Iterator<Item = &CollectionElementFact> + Clone {
+        self.facts
+            .iter()
+            .filter_map(FrameworkFact::collection_element)
+    }
+
+    pub fn vue_slots(&self) -> impl Iterator<Item = &VueSlotFact> + Clone {
+        self.facts.iter().filter_map(FrameworkFact::vue_slot)
+    }
+
+    pub fn template_contexts(&self) -> impl Iterator<Item = &TemplateContextFact> + Clone {
+        self.facts
+            .iter()
+            .filter_map(FrameworkFact::template_context)
+    }
+    pub fn template_contexts_mut(&mut self) -> impl Iterator<Item = &mut TemplateContextFact> {
+        self.facts.iter_mut().filter_map(|fact| {
+            if let FrameworkFact::TemplateContext(value) = fact {
+                Some(value)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn type_only_imports(&self) -> impl Iterator<Item = &TypeOnlyImportFact> + Clone {
+        self.facts
+            .iter()
+            .filter_map(FrameworkFact::type_only_import)
+    }
+
+    pub fn annotation_references(&self) -> impl Iterator<Item = &AnnotationReferenceFact> + Clone {
+        self.facts
+            .iter()
+            .filter_map(FrameworkFact::annotation_reference)
+    }
 }

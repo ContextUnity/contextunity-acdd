@@ -208,7 +208,10 @@ fn finish_python_actions(
     actions: Vec<PythonAction<'_>>,
     lexical: &routes::RouteContext,
     handler: &'static (dyn DeferredRouteHandler + Sync),
-    (root_summary, publish): (&mut Option<crate::ast::syntax::ScopeBindings>, PublishDeferred<'_>),
+    (root_summary, publish): (
+        &mut Option<crate::ast::syntax::ScopeBindings>,
+        PublishDeferred<'_>,
+    ),
 ) {
     let base = (facts.nodes.len(), facts.edges.len(), facts.references.len());
     let mut node_batches = Vec::new();

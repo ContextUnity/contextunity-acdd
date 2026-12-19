@@ -73,12 +73,10 @@ impl SpecConfig {
         )?;
         for (col_key, ext_item) in ext.items {
             if let Some(local_item) = self.items.get_mut(&col_key) {
-                local_item.item = local_item.item.take().or(ext_item.item);
-                local_item.fields = merge_fields_schema(
-                    ext_item.fields,
-                    local_item.fields.take(),
-                    &format!("specs.{name}.items.{col_key}.fields"),
-                )?;
+                let context = format!("specs.{name}.items.{col_key}.fields");
+                local_item.absorb_external(ext_item, |ext, local| {
+                    merge_fields_schema(ext, local, &context)
+                })?;
             } else {
                 self.items.insert(col_key, ext_item);
             }

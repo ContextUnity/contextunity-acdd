@@ -403,7 +403,7 @@ fn apply_reconciled_seq_orders(
     let mut updates = Vec::new();
     for (new_seq, nid) in (0u32..).zip(ordered_ids) {
         if let Some(&idx) = added_idx.get(nid.as_str()) {
-            added_nodes[idx].seq_order = new_seq;
+            added_nodes[idx].set_seq_order(new_seq);
         } else if existing_seq.get(nid.as_str()).copied() != Some(new_seq) {
             updates.push((nid, new_seq));
         }

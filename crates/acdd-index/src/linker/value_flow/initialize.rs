@@ -2,8 +2,8 @@ use super::lookup::{finalize_binding_target, resolve_type, ValueFlowIndex};
 use super::scope_init::{field_owner, initialize_scope};
 use super::types::{
     duplicate_position, flow_dependent, node_position, same_fields, same_target, Binding,
-    BindingEvent, BindingList, Definitions, Epochs, InitializedScope, NamedNodes, ReadEpochs,
-    ReadTrace, Scope, ScopeFacts, SemanticLimits, SemanticResolver, TypeTarget,
+    BindingEvent, Definitions, Epochs, InitializedScope, NamedNodes, ReadEpochs, ReadTrace, Scope,
+    ScopeFacts, SemanticLimits, SemanticResolver, TypeTarget,
 };
 
 use crate::interner::{LinkerInterner, SymbolId};
@@ -268,7 +268,6 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &impl SemanticResolver<'a>,
         definitions: &Definitions<'a>,
     ) -> HashMap<&'a str, Vec<(BindingEvent<'raw, 'a>, usize)>> {
-        use hashbrown::hash_map::Entry;
         let mut ordered = HashMap::with_capacity(owners.len());
         for owner in owners {
             let facts = &raw[owner.id.as_str()];
@@ -303,33 +302,15 @@ impl<'a> ValueFlowIndex<'a> {
                         && matches!(binding.value, ValueExpr::Scoped { .. }),
                     immutable_initializer: binding.immutable_initializer,
                 };
-                let event_index = match self
+                let event_index = self
                     .scopes
                     .get_mut(owner.id.as_str())
                     .expect("scope indexed")
-                    .bindings
-                    .entry(binding.name)
-                {
-                    Entry::Vacant(entry) => {
-                        entry.insert(BindingList::One(write));
-                        0
-                    }
-                    Entry::Occupied(mut entry) => {
-                        let writes = entry.get_mut();
-                        if matches!(binding.value, ValueExpr::CallbackParam { .. })
-                            && writes.len() == 1
-                            && writes[0].position == write.position
-                            && matches!(writes[0].target, TypeTarget::Unknown)
-                        {
-                            writes[0] = write;
-                            0
-                        } else {
-                            let event_index = writes.len();
-                            writes.push(write);
-                            event_index
-                        }
-                    }
-                };
+                    .record_write(
+                        binding.name,
+                        write,
+                        matches!(binding.value, ValueExpr::CallbackParam { .. }),
+                    );
                 events.push((binding, event_index));
             }
             ordered.insert(owner.id.as_str(), events);

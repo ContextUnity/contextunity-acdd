@@ -340,7 +340,9 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
             "arch.design_depth.field_leak",
             "arch.design_depth.pass_through",
             "arch.design_depth.test_only_param",
-            "arch.design_depth.over_wide_visibility"
+            "arch.design_depth.over_wide_visibility",
+            "arch.unresolved_import",
+            "duplicates.parallel_helper"
         ])
     );
 

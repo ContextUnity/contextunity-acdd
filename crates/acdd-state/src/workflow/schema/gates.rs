@@ -436,9 +436,7 @@ impl GateDef {
             child.neutralize_commit();
         }
         if let Some(sw) = &mut self.swarm {
-            for task_gate in &mut sw.gates {
-                task_gate.neutralize_commit();
-            }
+            sw.for_each_gate_mut(GateDef::neutralize_commit);
         }
     }
 

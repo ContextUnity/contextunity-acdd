@@ -119,6 +119,20 @@ impl SpecItemConfig {
     pub fn effective_item_token<'a>(&'a self, collection_key: &'a str) -> &'a str {
         self.item.as_deref().unwrap_or(collection_key)
     }
+
+    /// Keeps the local item token (and merges fields via `merge`), filling gaps from an external declaration.
+    pub fn absorb_external(
+        &mut self,
+        ext: SpecItemConfig,
+        merge: impl FnOnce(
+            Option<SchemaDef>,
+            Option<SchemaDef>,
+        ) -> std::result::Result<Option<SchemaDef>, AcddError>,
+    ) -> std::result::Result<(), AcddError> {
+        self.item = self.item.take().or(ext.item);
+        self.fields = merge(ext.fields, self.fields.take())?;
+        Ok(())
+    }
 }
 
 /// Configuration for a spec collection under `specs:` in `acdd.yaml`.

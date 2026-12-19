@@ -45,3 +45,10 @@ pub(super) struct DeadTailsGraph {
     pub(super) node_names: HashSet<String>,
     pub(super) module_names: HashSet<String>,
 }
+
+impl DeadTailsNode {
+    /// Marks the node as living in test context.
+    pub(super) fn mark_test_ctx(&mut self) {
+        self.is_test_ctx = true;
+    }
+}

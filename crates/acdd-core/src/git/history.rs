@@ -22,6 +22,12 @@ pub struct GitLogCommit {
     pub changes: Vec<GitLogFileChange>,
 }
 
+impl GitLogCommit {
+    fn push_change(&mut self, change: GitLogFileChange) {
+        self.changes.push(change);
+    }
+}
+
 /// Pinned bounded Git history snapshot returned by [`collect_bounded_log_name_status`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitLogSnapshot {
@@ -166,7 +172,7 @@ fn parse_log_name_status_z(bytes: &[u8]) -> Result<Vec<GitLogCommit>> {
         }
         let change = parse_name_status_entry(status, &mut iter)?;
         if let Some(commit) = current.as_mut() {
-            commit.changes.push(change);
+            commit.push_change(change);
         }
     }
     if let Some(commit) = current {

@@ -588,7 +588,7 @@ fn append_gate_children(
         }
     }
     if activate_entry && active_children == 0 {
-        state.nodes[container_idx].status = NodeStatus::Completed;
+        state.nodes[container_idx].complete();
         return Ok(false);
     }
     Ok(activate_entry)

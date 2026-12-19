@@ -487,6 +487,39 @@ pub(super) struct Scope<'a> {
     pub(super) module: bool,
 }
 
+impl<'a> Scope<'a> {
+    /// Records a binding write and returns its event index; a callback-parameter write replaces a lone unknown write at the same position.
+    pub(super) fn record_write(
+        &mut self,
+        name: &'a str,
+        write: Binding<'a>,
+        replaces_unknown_callback: bool,
+    ) -> usize {
+        use hashbrown::hash_map::Entry;
+        match self.bindings.entry(name) {
+            Entry::Vacant(entry) => {
+                entry.insert(BindingList::One(write));
+                0
+            }
+            Entry::Occupied(mut entry) => {
+                let writes = entry.get_mut();
+                if replaces_unknown_callback
+                    && writes.len() == 1
+                    && writes[0].position == write.position
+                    && matches!(writes[0].target, TypeTarget::Unknown)
+                {
+                    writes[0] = write;
+                    0
+                } else {
+                    let event_index = writes.len();
+                    writes.push(write);
+                    event_index
+                }
+            }
+        }
+    }
+}
+
 pub(super) enum ScopeFacts<'a> {
     Borrowed(&'a ValueFlowFacts),
     Decoded(Box<ValueFlowFacts>),

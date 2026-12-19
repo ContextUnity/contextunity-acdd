@@ -485,6 +485,17 @@ pub(super) struct ImportTargetKinds {
     pub(super) unknown: bool,
 }
 
+impl ImportTargetKinds {
+    /// Records one import edge's `target_kind` classification.
+    fn record(&mut self, target_kind: &str) {
+        match target_kind {
+            "module" => self.module = true,
+            "unknown" | "" => self.unknown = true,
+            _ => self.non_module = true,
+        }
+    }
+}
+
 struct ProviderImports {
     imported_names: BTreeSet<String>,
     qualified_aliases: BTreeSet<String>,
@@ -598,12 +609,10 @@ pub(super) fn module_exposes_provider_contract(
     for (line, expression, target_kind) in
         session.load_import_edges_for_owner_pair(owner, upstream)?
     {
-        let targets = import_edges.entry((line, expression)).or_default();
-        match target_kind.as_str() {
-            "module" => targets.module = true,
-            "unknown" | "" => targets.unknown = true,
-            _ => targets.non_module = true,
-        }
+        import_edges
+            .entry((line, expression))
+            .or_default()
+            .record(&target_kind);
     }
     if import_edges.is_empty() {
         return Ok(true);
