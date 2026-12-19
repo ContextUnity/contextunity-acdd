@@ -5,10 +5,41 @@ use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
     LanguageFamily, MetricsGrammarSpec, SyntaxContext, SyntaxGrammarSpec,
 };
+use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct CSharp;
 static CSHARP: CSharp = CSharp;
+
+static SIG: SignatureSpec = SignatureSpec {
+    parameter_list: &[Pick::Field("parameters")],
+    parameter_kinds: &["parameter"],
+    param_name: &[Pick::Field("name")],
+    param_type: &[Pick::Field("type")],
+    return_type: &[Pick::Field("returns")],
+    modifiers: &["modifier"],
+    visibility_words: &[
+        ("public", true),
+        ("private", false),
+        ("protected", false),
+        ("internal", false),
+    ],
+    default_public: false,
+    test_markers: &[
+        "Fact",
+        "Theory",
+        "Test",
+        "TestCase",
+        "TestMethod",
+        "DataTestMethod",
+        "FactAttribute",
+        "TheoryAttribute",
+        "TestAttribute",
+        "TestCaseAttribute",
+        "TestMethodAttribute",
+    ],
+    ..SignatureSpec::DEFAULT
+};
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[
@@ -71,6 +102,9 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     type_wrappers: &["generic_name"],
     metrics: Some(&CSHARP_METRICS),
     bindings: Some(&CSHARP_BINDINGS),
+    decorator_kinds: &["attribute"],
+    decorator_containers: &["attribute_list"],
+    signature: Some(&SIG),
     ..SyntaxGrammarSpec::DEFAULT
 };
 

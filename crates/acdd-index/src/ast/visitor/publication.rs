@@ -39,9 +39,31 @@ pub(super) struct VisitState<'a, 'flow> {
     pub(super) prepared_root_bindings: Option<ScopeBindings>,
     pub(super) prepared_scope_bindings: HashMap<usize, ScopeBindings>,
     pub(super) projections: HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
+    pub(super) section_marks: crate::languages::types::SectionMarks,
 }
 
 impl VisitState<'_, '_> {
+    /// `metadata` extended with the signature facts that `spec` declares for `node`.
+    pub(super) fn with_signature(
+        &mut self,
+        metadata: crate::languages::SymbolMetadata,
+        spec: &crate::languages::types::SignatureSpec,
+        (node, source, syntax): (Syntax<'_>, &str, &CompiledSyntaxGrammar),
+        is_callable: bool,
+    ) -> crate::languages::SymbolMetadata {
+        let is_decorator = |n: Syntax<'_>| {
+            syntax.has_flag(n.kind_id(), crate::languages::types::KindFlag::Decorator)
+        };
+        let facts = spec.extract(
+            node,
+            source,
+            &is_decorator,
+            is_callable,
+            &mut self.section_marks,
+        );
+        crate::ast::declarations::with_signature(metadata, facts, (node, source, syntax))
+    }
+
     /// Allocates the unique node id for a declaration and records its syntax-node symbol.
     pub(super) fn register_declaration(
         &mut self,

@@ -6,6 +6,7 @@ use crate::languages::types::{
     CallForm, DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata,
     SyntaxContext, SyntaxGrammarSpec,
 };
+use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 
@@ -24,6 +25,16 @@ fn kind(kind: &str) -> Option<&'static str> {
 
 struct Go;
 static GO: Go = Go;
+
+static SIG: SignatureSpec = SignatureSpec {
+    parameter_list: &[Pick::Field("parameters")],
+    parameter_kinds: &["parameter_declaration", "variadic_parameter_declaration"],
+    param_name: &[Pick::Field("name")],
+    param_type: &[Pick::Field("type")],
+    return_type: &[Pick::Field("result")],
+    test_prefixes: &["Test"],
+    ..SignatureSpec::DEFAULT
+};
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[
@@ -67,6 +78,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     signature_bodies: &["block"],
     metrics: Some(&GO_METRICS),
     bindings: Some(&GO_BINDINGS),
+    signature: Some(&SIG),
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -319,11 +331,6 @@ impl LanguageProfile for Go {
         _file: &FileContext,
     ) -> SymbolMetadata {
         let is_public = Some(name.chars().next().is_some_and(char::is_uppercase));
-        let return_type = field(node, source, "result").map(|ty| {
-            crate::semantic::types::primitives::TypeExpr::Named {
-                name: ty.trim().to_owned(),
-            }
-        });
         if node.kind() == "method_declaration" {
             let receiver = field(node, source, "receiver").map(str::to_owned);
             let param = node
@@ -342,14 +349,12 @@ impl LanguageProfile for Go {
                 is_method: Some(true),
                 is_static: Some(false),
                 is_public,
-                return_type,
                 ..Default::default()
             };
         }
         SymbolMetadata {
             receiver: field(node, source, "receiver").map(str::to_owned),
             is_public,
-            return_type,
             ..Default::default()
         }
     }

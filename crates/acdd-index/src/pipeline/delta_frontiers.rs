@@ -144,8 +144,7 @@ pub(super) fn compute_delta_frontiers<'a>(
         inventory
             .iter()
             .filter(|(path, file)| {
-                languages::by_id(&file.language)
-                    .is_some_and(|p| p.macro_projection_id().is_some())
+                languages::by_id(&file.language).is_some_and(|p| p.macro_projection_id().is_some())
                     && !facts.contains_key(**path)
                     && macro_workspaces.contains(languages::workspace_path(path).0)
             })
@@ -438,8 +437,7 @@ fn renders_templates(lang: &str) -> bool {
 }
 
 fn template_family(include_dependents: bool) -> Option<languages::LanguageFamily> {
-    let profile =
-        languages::profiles().find(|p| p.flags().has(ProfileFlags::TEMPLATE_LANGUAGE))?;
+    let profile = languages::profiles().find(|p| p.flags().has(ProfileFlags::TEMPLATE_LANGUAGE))?;
     if include_dependents {
         Some(profile.family())
     } else {

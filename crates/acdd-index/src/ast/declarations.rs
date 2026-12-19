@@ -229,6 +229,13 @@ pub(crate) fn decorators<'a>(node: Syntax<'a>, syntax: &CompiledSyntaxGrammar) -
         let mut c = node.walk();
         result.extend(node.named_children(&mut c).filter(is_decorator));
     }
+    let mut c = node.walk();
+    for wrapper in node
+        .named_children(&mut c)
+        .filter(|n| syntax.has_flag(n.kind_id(), KindFlag::DecoratorContainer))
+    {
+        wrapped_decorators(wrapper, syntax, &mut result);
+    }
     if syntax.has_flag(node.kind_id(), KindFlag::DecoratorSiblingOwner) {
         let mut previous = node.prev_named_sibling();
         while let Some(decorator) = previous.filter(is_decorator) {
@@ -237,4 +244,45 @@ pub(crate) fn decorators<'a>(node: Syntax<'a>, syntax: &CompiledSyntaxGrammar) -
         }
     }
     result
+}
+
+/// Decorators inside a wrapper child of the declaration (modifier or attribute lists), nested wrappers included.
+fn wrapped_decorators<'a>(
+    wrapper: Syntax<'a>,
+    syntax: &CompiledSyntaxGrammar,
+    out: &mut Vec<Syntax<'a>>,
+) {
+    let mut c = wrapper.walk();
+    for child in wrapper.named_children(&mut c) {
+        if syntax.has_flag(child.kind_id(), KindFlag::Decorator) {
+            out.push(child);
+        } else if syntax.has_flag(child.kind_id(), KindFlag::DecoratorContainer) {
+            wrapped_decorators(child, syntax, out);
+        }
+    }
+}
+
+/// Metadata extended with the signature facts a profile's grammar data declares for the symbol.
+pub(crate) fn with_signature(
+    metadata: crate::languages::SymbolMetadata,
+    facts: crate::languages::types::SignatureFacts,
+    (node, source, syntax): (Syntax<'_>, &str, &CompiledSyntaxGrammar),
+) -> crate::languages::SymbolMetadata {
+    crate::languages::SymbolMetadata {
+        params: facts.params,
+        param_types: facts.param_types,
+        decorators: decorators(node, syntax)
+            .into_iter()
+            .map(|decorator| text(decorator, source).trim().to_owned())
+            .collect(),
+        is_public: facts.is_public.or(metadata.is_public),
+        return_type: facts
+            .returned
+            .as_ref()
+            .map_or(metadata.return_type, |name| {
+                Some(TypeExpr::Named { name: name.clone() })
+            }),
+        return_annotation: facts.returned.or(metadata.return_annotation),
+        ..metadata
+    }
 }

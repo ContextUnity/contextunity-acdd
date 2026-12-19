@@ -7,8 +7,11 @@ use std::{
 };
 pub(crate) use tree_sitter::Node as Syntax;
 mod grammar;
+mod signature_facts;
 mod syntax_roles;
 pub use grammar::*;
+pub use signature_facts::{Pick, SignatureSpec};
+pub(crate) use signature_facts::{SectionMarks, SignatureFacts};
 pub(crate) use syntax_roles::KindFlag;
 pub use syntax_roles::{BindingGrammarSpec, BindingLhsRule, BindingRule, MetricsGrammarSpec};
 mod path_any;

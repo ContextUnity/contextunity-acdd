@@ -188,7 +188,8 @@ pub fn extract_typed_with_registry(
             file_role,
         )?;
         profile.finish(&mut typed.facts);
-    } else if let Some(extract_fn) = languages::profile::embedded_extractor(profile, source, false) {
+    } else if let Some(extract_fn) = languages::profile::embedded_extractor(profile, source, false)
+    {
         extract_fn(
             path,
             source,

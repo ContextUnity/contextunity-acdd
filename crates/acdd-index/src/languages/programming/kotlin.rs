@@ -6,10 +6,34 @@ use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
     LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
+use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct Kotlin;
 static KOTLIN: Kotlin = Kotlin;
+
+static SIG: SignatureSpec = SignatureSpec {
+    parameter_list: &[Pick::Kind(&["function_value_parameters"])],
+    parameter_kinds: &["parameter"],
+    param_name: &[Pick::Kind(&["simple_identifier"])],
+    param_type: &[Pick::Kind(&[
+        "user_type",
+        "nullable_type",
+        "function_type",
+        "not_nullable_type",
+        "parenthesized_type",
+    ])],
+    return_type: &[Pick::After(":")],
+    modifiers: &["modifiers"],
+    visibility_words: &[
+        ("public", true),
+        ("private", false),
+        ("protected", false),
+        ("internal", false),
+    ],
+    test_markers: &["Test", "ParameterizedTest"],
+    ..SignatureSpec::DEFAULT
+};
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[
@@ -57,6 +81,9 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     signature_bodies: &["function_body"],
     metrics: Some(&KOTLIN_METRICS),
     bindings: Some(&KOTLIN_BINDINGS),
+    decorator_kinds: &["annotation"],
+    decorator_containers: &["modifiers"],
+    signature: Some(&SIG),
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -164,25 +191,12 @@ impl LanguageProfile for Kotlin {
     }
     fn metadata(
         &self,
-        node: Syntax<'_>,
-        source: &str,
+        _node: Syntax<'_>,
+        _source: &str,
         _name: &str,
         _file: &crate::languages::context::FileContext,
     ) -> SymbolMetadata {
-        // `fun f(): T` — the type node that follows the `:` after the parameter list.
-        let mut cursor = node.walk();
-        let mut after_colon = false;
-        let return_type = node.children(&mut cursor).find_map(|child| {
-            let found = after_colon && child.is_named();
-            after_colon = !found && (after_colon || child.kind() == ":");
-            found.then(|| crate::semantic::types::primitives::TypeExpr::Named {
-                name: text(child, source).trim().to_owned(),
-            })
-        });
-        SymbolMetadata {
-            return_type: return_type.filter(|_| node.kind() == "function_declaration"),
-            ..SymbolMetadata::exported()
-        }
+        SymbolMetadata::exported()
     }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(&SPEC)

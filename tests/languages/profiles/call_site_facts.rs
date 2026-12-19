@@ -110,6 +110,336 @@ const CALLABLE_FACTS: &[(&str, &str, &str, &str, &str)] = &[
         "params",
         r#"["{ a }","b"]"#,
     ),
+    // Tier-2 signature, visibility, annotation, and test-role facts come from profile-declared grammar data.
+    (
+        "app/a.go",
+        "package a\ntype S struct{}\nfunc (s *S) F(a int, b, c string) {}\n",
+        "F",
+        "params",
+        r#"["a","b","c"]"#,
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/A.java",
+        "class A { public void f(int a, String... rest) {} }\n",
+        "f",
+        "params",
+        r#"["a","rest"]"#,
+    ),
+    #[cfg(feature = "lang-csharp")]
+    (
+        "app/b.cs",
+        "class A { void F(int a, string b) {} }\n",
+        "F",
+        "params",
+        r#"["a","b"]"#,
+    ),
+    (
+        "app/b.kt",
+        "class A { fun f(a: Int, b: String) {} }\n",
+        "f",
+        "params",
+        r#"["a","b"]"#,
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "app/b.php",
+        "<?php\nclass A { function f(?Foo $a, int ...$rest) {} }\n",
+        "f",
+        "params",
+        r#"["$a","$rest"]"#,
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "app/b.rb",
+        "class A\n  def f(x, *r, k: 1, &blk)\n  end\nend\n",
+        "f",
+        "params",
+        r#"["x","r","k","blk"]"#,
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "app/c.rb",
+        "class A\n  def f a, b\n  end\nend\n",
+        "f",
+        "params",
+        r#"["a","b"]"#,
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/B.java",
+        "class A { void f() {} }\n",
+        "f",
+        "is_public",
+        "",
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/C.java",
+        "class A { public void f() {} }\n",
+        "f",
+        "is_public",
+        "true",
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/D.java",
+        "class A { private void f() {} }\n",
+        "f",
+        "is_public",
+        "",
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/E.java",
+        "interface A { void f(); }\n",
+        "f",
+        "is_public",
+        "true",
+    ),
+    (
+        "app/d.kt",
+        "class A { fun f() {} }\n",
+        "f",
+        "is_public",
+        "true",
+    ),
+    (
+        "app/e.kt",
+        "class A { private fun f() {} }\n",
+        "f",
+        "is_public",
+        "",
+    ),
+    #[cfg(feature = "lang-csharp")]
+    (
+        "app/d.cs",
+        "class A { void F() {} }\n",
+        "F",
+        "is_public",
+        "",
+    ),
+    #[cfg(feature = "lang-csharp")]
+    (
+        "app/e.cs",
+        "class A { public void F() {} }\n",
+        "F",
+        "is_public",
+        "true",
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "app/d.php",
+        "<?php\nclass A { function f() {} }\n",
+        "f",
+        "is_public",
+        "true",
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "app/e.php",
+        "<?php\nclass A { private function f() {} }\n",
+        "f",
+        "is_public",
+        "",
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "app/d.rb",
+        "class A\n  def f\n  end\n  private\n  def g\n  end\nend\n",
+        "f",
+        "is_public",
+        "true",
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "app/e.rb",
+        "class A\n  def f\n  end\n  private\n  def g\n  end\nend\n",
+        "g",
+        "is_public",
+        "",
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "app/f.rb",
+        "class A\n  private\n  def g\n  end\n  public\n  def h\n  end\nend\n",
+        "h",
+        "is_public",
+        "true",
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/F.java",
+        "class A { @Deprecated(since = \"1\") public void f() {} }\n",
+        "f",
+        "decorators",
+        r#"["@Deprecated(since = \"1\")"]"#,
+    ),
+    #[cfg(feature = "lang-csharp")]
+    (
+        "app/f.cs",
+        "class A { [Fact] public void F() {} }\n",
+        "F",
+        "decorators",
+        r#"["Fact"]"#,
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "app/f.php",
+        "<?php\nclass A { #[Test] public function f() {} }\n",
+        "f",
+        "decorators",
+        r##"["Test"]"##,
+    ),
+    (
+        "app/s.ts",
+        "class S {\n  @Get('x')\n  m() {}\n}\n",
+        "m",
+        "decorators",
+        r#"["@Get('x')"]"#,
+    ),
+    (
+        "app/s2.ts",
+        "@Injectable()\nclass S {}\n",
+        "S",
+        "decorators",
+        r#"["@Injectable()"]"#,
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/G.java",
+        "class A { @Test void f() {} }\n",
+        "f",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/G2.java",
+        "class A { @org.junit.jupiter.api.Test void f() {} }\n",
+        "f",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/G3.java",
+        "class A { @Test.Other void f() {} }\n",
+        "f",
+        "test_role",
+        "",
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/G4.java",
+        "class A { @Test$Helper void f() {} }\n",
+        "f",
+        "test_role",
+        "",
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/G5.java",
+        "class A { @org . junit . Test void f() {} }\n",
+        "f",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/G6.java",
+        "class A { @org./* gap */junit.Test void f() {} }\n",
+        "f",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "app/f.rb",
+        "class A\n  def f\n  end\n  private\n  def g\n  end\n  public\n  def h\n  end\nend\n",
+        "h",
+        "is_public",
+        "true",
+    ),
+    #[cfg(feature = "lang-csharp")]
+    (
+        "app/g.cs",
+        "class A { [Fact] void F() {} }\n",
+        "F",
+        "test_role",
+        r#""test_case""#,
+    ),
+    (
+        "app/g.kt",
+        "class A { @Test fun f() {} }\n",
+        "f",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "tests/FooTest.php",
+        "<?php\nclass FooTest { public function testBar() {} }\n",
+        "testBar",
+        "test_role",
+        r#""test_case""#,
+    ),
+    // The class convention is independent of the path, and a test-prefixed name outside a `*Test` class is no test.
+    #[cfg(feature = "lang-php")]
+    (
+        "app/FooTest.php",
+        "<?php\nclass FooTest { public function testBar() {} }\n",
+        "testBar",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "tests/Helper.php",
+        "<?php\nclass Helper { public function testBar() {} }\n",
+        "testBar",
+        "test_role",
+        "",
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "tests/free.php",
+        "<?php\nfunction testBar() {}\n",
+        "testBar",
+        "test_role",
+        "",
+    ),
+    #[cfg(feature = "lang-csharp")]
+    (
+        "app/h.cs",
+        "class A { [FactAttribute] void F() {} }\n",
+        "F",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "test/a_test.rb",
+        "class T\n  def test_x\n  end\nend\n",
+        "test_x",
+        "test_role",
+        r#""test_case""#,
+    ),
+    (
+        "app/a_test.go",
+        "package a\nfunc TestX(t *testing.T) {}\n",
+        "TestX",
+        "test_role",
+        r#""test_case""#,
+    ),
+    #[cfg(feature = "lang-ruby")]
+    (
+        "app/h.rb",
+        "class T\n  def test_x\n  end\nend\n",
+        "test_x",
+        "test_role",
+        "",
+    ),
 ];
 
 /// `(path, source, FTS query, expected hits)`; return types come from typed facts, never signature text.
@@ -151,6 +481,27 @@ const RETURN_TYPES: &[(&str, &str, &str, i64)] = &[
         1,
     ),
     ("app/b.py", "def f():\n    return 1\n", "returns", 0),
+    #[cfg(feature = "lang-java")]
+    (
+        "app/R.java",
+        "class A { String f(int a) { return \"\"; } }\n",
+        "returns AND string",
+        1,
+    ),
+    #[cfg(feature = "lang-csharp")]
+    (
+        "app/r.cs",
+        "class A { public string F(int a) { return \"\"; } }\n",
+        "returns AND string",
+        1,
+    ),
+    #[cfg(feature = "lang-php")]
+    (
+        "app/r.php",
+        "<?php\nfunction f(?Foo $a): ?Foo { return $a; }\n",
+        "returns AND foo",
+        1,
+    ),
 ];
 
 #[test]
@@ -158,7 +509,7 @@ fn callable_facts_matrix() {
     let facts = |conn: &rusqlite::Connection, callable: &str| -> serde_json::Value {
         let details: String = conn
             .query_row(
-                "SELECT details FROM nodes WHERE name = ?1 AND kind IN ('function', 'method')",
+                "SELECT details FROM nodes WHERE name = ?1 AND kind IN ('function', 'method', 'class')",
                 [callable],
                 |row| row.get(0),
             )

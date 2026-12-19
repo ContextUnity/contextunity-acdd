@@ -92,6 +92,7 @@ impl<'src> SinglePassExtractor<'src> {
             prepared_root_bindings,
             prepared_scope_bindings,
             projections: HashMap::new(),
+            section_marks: HashMap::new(),
         };
         let mut scope_traversal = ScopeTraversal {
             frames: Vec::new(),
@@ -153,9 +154,8 @@ impl<'src> SinglePassExtractor<'src> {
                 String,
                 crate::semantic::types::model::ValueFlowFacts,
             >| {
-                if let Some(publication) = deferred_publications
-                    .get_mut(index)
-                    .and_then(Option::take)
+                if let Some(publication) =
+                    deferred_publications.get_mut(index).and_then(Option::take)
                 {
                     state.projections = std::mem::take(projections);
                     publication.publish(&context, &mut state, facts);
@@ -276,7 +276,13 @@ impl<'a> ScopeTraversal<'_, 'a> {
             routes: context.route_context,
         };
         if let Some(hook) = self.hook.as_deref_mut() {
-            if hook.on_exit_route(&ctx, facts, state.symbols, &extraction, context.deferred_visit) {
+            if hook.on_exit_route(
+                &ctx,
+                facts,
+                state.symbols,
+                &extraction,
+                context.deferred_visit,
+            ) {
                 return;
             }
         }

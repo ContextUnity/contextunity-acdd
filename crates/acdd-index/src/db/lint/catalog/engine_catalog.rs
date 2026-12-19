@@ -25,7 +25,7 @@ pub(in crate::db::lint) fn builtin_engine_entries(
             invariant: rule.invariant().map(str::to_owned),
             source: Some("<embedded>".to_owned()),
             selectors: None,
-            description: Some(decl.description.to_owned()),
+            description: Some(super::language_support::describe(decl.id, decl.description)),
             fix: Some(decl.fix.to_owned()),
             settings: rule.effective(),
         });
