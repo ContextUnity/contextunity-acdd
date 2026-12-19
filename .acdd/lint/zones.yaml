@@ -64,6 +64,8 @@ settings:
     severity: error
   duplicates.reuse_hint:
     severity: error
+  arch.unresolved_import:
+    severity: error
   dead_tails.unreachable:
     severity: error
   dead_tails.phantom_tested:

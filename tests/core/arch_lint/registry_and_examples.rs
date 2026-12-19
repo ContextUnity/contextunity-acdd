@@ -306,6 +306,13 @@ fn embedded_examples_follow_resolved_settings_or_report_not_applicable_matrix() 
         ("arch.design_depth.tangle", "max_members: 2", true),
         ("arch.design_depth.pass_through", "max_lines: 3", true),
         ("arch.design_depth.pass_through", "max_lines: 1", false),
+        ("duplicates.parallel_helper", "min_callees: 8", true),
+        ("duplicates.parallel_helper", "min_callees: 1000000", false),
+        (
+            "duplicates.parallel_helper",
+            "min_similar_percent: 90",
+            false,
+        ),
     ];
     for (rule, options, applicable) in rows {
         let yaml = format!("zones:\n  core: [\"src/**\"]\nsettings:\n  {rule}:\n    {options}\n");
@@ -718,5 +725,175 @@ fn family_passes_with_every_member_disabled_do_not_run() {
             "{prefix} family disabled: {:?}",
             disabled.err()
         );
+    }
+}
+
+/// `duplicates.parallel_helper` and `imports.unresolved` report per run scope: every pair without a diff, the changed
+/// callable with one, the earlier file when targeted; floors, test-only code, and manifest-less languages stay silent.
+#[cfg(feature = "lang-python")]
+#[test]
+fn parallel_helper_and_unresolved_import_report_by_scope_floor_and_manifest_matrix() {
+    let util: String = (0..10)
+        .map(|i| format!("def f{i}():\n    return {i}\n"))
+        .collect();
+    let caller = |name: &str, calls: &[usize]| {
+        let names: Vec<String> = calls.iter().map(|i| format!("f{i}")).collect();
+        let body: Vec<String> = names.iter().map(|n| format!("{n}()")).collect();
+        let imports = names.join(", ");
+        format!(
+            "from app.util import {imports}\ndef {name}():\n    return {}\n",
+            body.join(" + ")
+        )
+    };
+    let (owner, helper) = (
+        caller("owner", &[0, 1, 2, 3, 4]),
+        caller("helper", &[0, 1, 2, 3, 5]),
+    );
+    let small = caller("helper", &[0, 1, 2, 5]);
+    let rows: [(
+        &str,
+        Vec<(&str, &str)>,
+        Option<&str>,
+        Option<Vec<&str>>,
+        &str,
+        &[(&str, &str)],
+    ); 8] = [
+        (
+            "duplicates.parallel_helper",
+            vec![
+                ("app/util.py", util.as_str()),
+                ("app/a.py", owner.as_str()),
+                ("app/b.py", helper.as_str()),
+            ],
+            None,
+            None,
+            "non-diff reports each pair once",
+            &[("app/b.py", "calls 4 of the 5 callees 'app.a.owner'")],
+        ),
+        (
+            "duplicates.parallel_helper",
+            vec![
+                ("app/util.py", util.as_str()),
+                ("app/a.py", owner.as_str()),
+                ("app/b.py", helper.as_str()),
+            ],
+            None,
+            Some(vec!["app/b.py"]),
+            "diff reports the changed callable",
+            &[("app/b.py", "reuse that owner")],
+        ),
+        (
+            "duplicates.parallel_helper",
+            vec![
+                ("app/util.py", util.as_str()),
+                ("app/a.py", owner.as_str()),
+                ("app/b.py", helper.as_str()),
+            ],
+            Some("app/a.py"),
+            None,
+            "targeted earlier file keeps its out-of-scope later owner",
+            &[("app/a.py", "'app.b.helper'")],
+        ),
+        (
+            "duplicates.parallel_helper",
+            vec![
+                ("app/util.py", util.as_str()),
+                ("app/a.py", owner.as_str()),
+                ("app/b.py", small.as_str()),
+            ],
+            None,
+            None,
+            "below min_callees",
+            &[],
+        ),
+        (
+            "duplicates.parallel_helper",
+            vec![
+                ("app/util.py", util.as_str()),
+                ("tests/test_a.py", owner.as_str()),
+                ("tests/test_b.py", helper.as_str()),
+            ],
+            None,
+            None,
+            "test-only callables",
+            &[],
+        ),
+        (
+            "arch.unresolved_import",
+            vec![(
+                "app/main.py",
+                "import requests\ndef f():\n    return requests.get('x')\n",
+            )],
+            None,
+            None,
+            "no manifest",
+            &[("app/main.py", "no manifest")],
+        ),
+        (
+            "arch.unresolved_import",
+            vec![(
+                "src/main.cpp",
+                "#include \"gone.h\"\nint main() {\n    return gone();\n}\n",
+            )],
+            None,
+            None,
+            "manifest-less language",
+            &[],
+        ),
+        (
+            "arch.unresolved_import",
+            vec![
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"a\"\ndependencies = [\"flask\"]\n",
+                ),
+                (
+                    "app/main.py",
+                    "import requests\ndef f():\n    return requests.get('x')\n",
+                ),
+            ],
+            None,
+            None,
+            "names the manifest",
+            &[("app/main.py", "pyproject.toml")],
+        ),
+    ];
+    for (rule, files, target, diff, label, expected) in rows {
+        let ws = Workspace::new();
+        ws.write("acdd.yaml", "roots: [.]\n");
+        ws.write_all(&files);
+        ws.build();
+        let conn = ws.open();
+        let diff_paths: Vec<String> = diff.iter().flatten().map(|p| (*p).to_owned()).collect();
+        let context = acdd_index::db::lint::LintDiffContext {
+            diff_paths: &diff_paths,
+            ..Default::default()
+        };
+        let ids = [rule.to_owned()];
+        let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
+            "t.yaml",
+            &format!("settings:\n  {rule}:\n    enabled: true\n"),
+        )])
+        .unwrap();
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+            .target(target)
+            .categories(LintCategory::ALL)
+            .rule_ids(&ids)
+            .arch(&arch)
+            .run_with_diff(Some(&context))
+            .unwrap();
+        let found: Vec<(&str, &str)> = res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| (v["path"].as_str().unwrap(), v["message"].as_str().unwrap()))
+            .collect();
+        assert_eq!(found.len(), expected.len(), "{label}: {found:?}");
+        for ((path, message), (want_path, needle)) in found.iter().zip(expected) {
+            assert!(
+                path == want_path && message.contains(needle),
+                "{label}: {found:?}"
+            );
+        }
     }
 }

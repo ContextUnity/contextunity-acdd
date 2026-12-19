@@ -46,6 +46,10 @@ pub(in crate::db::lint) fn embedded_examples(
         }
         R::DesignDepthTestOnlyParam => Ok(test_only_param()),
         R::DesignDepthOverWideVisibility => Ok(over_wide_visibility()),
+        R::UnresolvedImport => Ok(unresolved_import()),
+        R::DuplicatesParallelHelper => in_range(&rule, RuleOption::MinCallees, 1..=MAX_GENERATED)
+            .and_then(|min| in_range(&rule, RuleOption::MinSimilarPercent, 21..=80).map(|_| min))
+            .map(|min| parallel_helper(min.max(5))),
         R::SyntaxCognitiveComplexityExceeded => Ok(cognitive_complexity(&rule)),
         _ => return None,
     };
@@ -615,5 +619,111 @@ fn over_wide_visibility() -> Fixtures {
                 ],
             ),
         ],
+    ]
+}
+
+/// Imports no workspace file, standard library, or manifest explains fail; relative, workspace, and
+/// standard-library imports pass (Go's `fmt` is a standard-library root).
+fn unresolved_import() -> Fixtures {
+    let row = |name: &str, files: &[(&str, &str)]| {
+        let files = files.iter().map(|(path, code)| fixture_file(path, code));
+        multi_fixture(name, files.collect())
+    };
+    let py_app = (
+        "app/main.py",
+        "import requests\ndef fetch():\n    return requests.get('x')\n",
+    );
+    let ts_app = ("pkg/src/app.ts", "import { chunk } from 'lodash';\nexport function split(xs: number[]) {\n  return chunk(xs, 2);\n}\n");
+    let pyproject = |deps: &str| format!("[project]\nname = \"app\"\ndependencies = [{deps}]\n");
+    let package = |deps: &str| format!("{{\"dependencies\": {{{deps}}}}}");
+    let (flask, requests) = (pyproject("\"flask\""), pyproject("\"requests>=2\""));
+    let (empty, lodash) = (package(""), package("\"lodash\": \"4\""));
+    [
+        vec![
+            row("python_undeclared_in_pyproject", &[("pyproject.toml", &flask), py_app]),
+            row("typescript_nested_manifest_decides", &[("package.json", &lodash), ("pkg/package.json", &empty), ts_app]),
+            single_fixture(
+                "python_undeclared_package",
+                "app/main.py",
+                "import requests\ndef fetch():\n    return requests.get('x')\n",
+            ),
+            single_fixture(
+                "typescript_undeclared_package",
+                "src/app.ts",
+                "import { chunk } from 'lodash';\nexport function split(xs: number[]) {\n  return chunk(xs, 2);\n}\n",
+            ),
+        ],
+        vec![
+            row("python_declared_in_pyproject", &[("pyproject.toml", &requests), py_app]),
+            row("python_malformed_manifest", &[("pyproject.toml", "[project"), py_app]),
+            row("python_dynamic_import", &[("app/main.py", "import importlib\ndef load(name):\n    return importlib.import_module('requests')\n")]),
+            row("typescript_nested_manifest_declares", &[("package.json", &empty), ("pkg/package.json", &lodash), ts_app]),
+            row("rust_standard_library", &[("src/lib.rs", "use std::fs;\npub fn read() {\n    let _ = fs::read_dir(\".\");\n}\n")]),
+            row("cpp_standard_header", &[("src/main.cpp", "#include <stdio.h>\nint main() {\n    return puts(\"x\");\n}\n")]),
+            multi_fixture("python_standard_library_and_workspace", vec![
+                fixture_file("app/util.py", "def helper():\n    return 1\n"),
+                fixture_file("app/main.py", "import os\nfrom app.util import helper\ndef run():\n    return os.getcwd() + str(helper())\n"),
+            ]),
+            multi_fixture("typescript_relative_workspace_import", vec![
+                fixture_file("src/util.ts", "export function helper() {\n  return 1;\n}\n"),
+                fixture_file("src/app.ts", "import { helper } from './util';\nexport function run() {\n  return helper();\n}\n"),
+            ]),
+            single_fixture(
+                "go_standard_library",
+                "main.go",
+                "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(1)\n}\n",
+            ),
+        ],
+        Vec::new(),
+    ]
+}
+
+/// A callable and a second one calling all but one of the same `n` workspace callables fail; one sharing a single
+/// callee passes. Python and TypeScript rows hold the same shape.
+fn parallel_helper(n: usize) -> Fixtures {
+    let util = |item: &dyn Fn(usize) -> String| (0..2 * n).map(item).collect::<String>();
+    let python_util = util(&|i| format!("def f{i}():\n    return {i}\n"));
+    let ts_util = util(&|i| format!("export function f{i}() {{\n  return {i};\n}}\n"));
+    let owner: Vec<usize> = (0..n).collect();
+    let similar: Vec<usize> = (0..n - 1).chain([n]).collect();
+    let distinct: Vec<usize> = [0].into_iter().chain(n..2 * n - 1).collect();
+    let join = |calls: &[usize], suffix: &str, separator: &str| {
+        let names: Vec<String> = calls.iter().map(|i| format!("f{i}{suffix}")).collect();
+        names.join(separator)
+    };
+    let python = |name: &str, calls: &[usize]| {
+        let (imports, body) = (join(calls, "", ", "), join(calls, "()", " + "));
+        let code = format!("from app.util import {imports}\ndef {name}():\n    return {body}\n");
+        fixture_file(&format!("app/{name}.py"), &code)
+    };
+    let typescript = |name: &str, calls: &[usize]| {
+        let (imports, body) = (join(calls, "", ", "), join(calls, "()", " + "));
+        let code = format!("import {{ {imports} }} from './util';\nexport function {name}() {{\n  return {body};\n}}\n");
+        fixture_file(&format!("src/{name}.ts"), &code)
+    };
+    let rows = |label: &str, helper: &[usize]| {
+        vec![
+            multi_fixture(
+                &format!("python_{label}"),
+                vec![
+                    fixture_file("app/util.py", &python_util),
+                    python("owner", &owner),
+                    python("helper", helper),
+                ],
+            ),
+            multi_fixture(
+                &format!("typescript_{label}"),
+                vec![
+                    fixture_file("src/util.ts", &ts_util),
+                    typescript("owner", &owner),
+                    typescript("helper", helper),
+                ],
+            ),
+        ]
+    };
+    [
+        rows("all_but_one_callee_shared", &similar),
+        rows("one_callee_shared", &distinct),
+        Vec::new(),
     ]
 }

@@ -8,9 +8,14 @@ use acdd_lint::BuiltinRuleId;
 enum RequiredFact {
     Mutations,
     Signatures,
+    EcosystemManifest,
 }
 
 const REQUIRED: &[(BuiltinRuleId, RequiredFact)] = &[
+    (
+        BuiltinRuleId::UnresolvedImport,
+        RequiredFact::EcosystemManifest,
+    ),
     (BuiltinRuleId::DesignDepthFieldLeak, RequiredFact::Mutations),
     (
         BuiltinRuleId::DesignDepthPassThrough,
@@ -28,6 +33,9 @@ fn supports(profile: &dyn LanguageProfile, fact: RequiredFact) -> bool {
     let mutations = profile_owners(profile.id()).mutation_shape.is_some();
     match fact {
         RequiredFact::Mutations => mutations,
+        RequiredFact::EcosystemManifest => {
+            crate::languages::types::Ecosystem::from_family(profile.family().0).is_some()
+        }
         RequiredFact::Signatures => {
             mutations
                 || profile

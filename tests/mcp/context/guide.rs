@@ -717,6 +717,8 @@ fn rule_catalog_and_docs_check_matrix() {
         "duplicates.block",
         "duplicates.similar",
         "duplicates.reuse_hint",
+        "duplicates.parallel_helper",
+        "arch.unresolved_import",
         "docs.stored_error",
         "docs.broken_symbol_claim",
         "docs.stale_symbol_range",

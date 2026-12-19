@@ -39,10 +39,12 @@ closed_lint_enum! {
         DesignDepthPassThrough => "arch.design_depth.pass_through",
         DesignDepthTestOnlyParam => "arch.design_depth.test_only_param",
         DesignDepthOverWideVisibility => "arch.design_depth.over_wide_visibility",
+        UnresolvedImport => "arch.unresolved_import",
         DuplicatesExact => "duplicates.exact",
         DuplicatesBlock => "duplicates.block",
         DuplicatesSimilar => "duplicates.similar",
         DuplicatesReuseHint => "duplicates.reuse_hint",
+        DuplicatesParallelHelper => "duplicates.parallel_helper",
         DeadTailsUnreachable => "dead_tails.unreachable",
         DeadTailsPhantomTested => "dead_tails.phantom_tested",
         DeadTailsDanglingCall => "dead_tails.dangling_call",
@@ -90,6 +92,7 @@ closed_lint_enum! {
         MaxLines => "max_lines",
         MinLines => "min_lines",
         MinSimilarPercent => "min_similar_percent",
+        MinCallees => "min_callees",
         Zones => "zones",
     }
 }
@@ -199,6 +202,10 @@ pub const DUPLICATE_MIN_LINES: usize = 5;
 pub const DUPLICATE_SIMILAR_PERCENT: usize = 80;
 /// Statement similarity percentage at which a cross-file candidate becomes a `duplicates.reuse_hint` (default).
 pub const DUPLICATE_HINT_PERCENT: usize = 45;
+/// Minimum callee count of a callable considered by `duplicates.parallel_helper` (`min_callees` default).
+const PARALLEL_HELPER_MIN_CALLEES: usize = 4;
+/// Share of the larger callee set two callables must have in common for `duplicates.parallel_helper` (default).
+const PARALLEL_HELPER_PERCENT: usize = 80;
 /// Default upper bound of a count option.
 const MAX_COUNT: usize = 1_000_000;
 /// Upper bound of cognitive complexity options (eval fixtures are generated at the configured score).
@@ -259,6 +266,7 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
     },
     rule("arch.design_depth.test_only_param", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable parameter is only ever passed from test callers.", "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait."),
     rule("arch.design_depth.over_wide_visibility", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Public item whose every consumer sits inside its own package source root.", "Narrow the item to `pub(crate)`, `pub(super)`, or private."),
+    rule("arch.unresolved_import", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Import resolves to no workspace symbol, is no standard-library module, and names no dependency of the nearest manifest.", "Declare the package in the nearest manifest, fix the import path, or remove the import."),
     rule("duplicates.exact", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Identical normalized AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
     rule("duplicates.block", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract a shared canonical helper or parameterize the differences."),
     RuleDecl {
@@ -268,6 +276,10 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
     RuleDecl {
         options: &[count(RuleOption::MinSimilarPercent, OptionKind::Percent(DUPLICATE_HINT_PERCENT))],
         ..rule("duplicates.reuse_hint", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing.")
+    },
+    RuleDecl {
+        options: &[count(RuleOption::MinCallees, OptionKind::Count(PARALLEL_HELPER_MIN_CALLEES)), count(RuleOption::MinSimilarPercent, OptionKind::Percent(PARALLEL_HELPER_PERCENT))],
+        ..rule("duplicates.parallel_helper", Duplicates, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable whose callee set strongly overlaps an existing owner's callee set.", "Reuse or extend the existing owner instead of adding a parallel helper over the same callees.")
     },
     rule("dead_tails.unreachable", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
     rule("dead_tails.phantom_tested", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a production caller."),

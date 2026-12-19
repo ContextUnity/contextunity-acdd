@@ -14,6 +14,7 @@ impl ManifestParser for CargoParser {
     fn parse(&self, _filename: &str, content: &str) -> ParsedManifest {
         let mut parsed = ParsedManifest::new(Ecosystem::Rust);
         let Ok(root) = toml::from_str::<toml::Table>(content) else {
+            parsed.mark_malformed();
             return parsed;
         };
 

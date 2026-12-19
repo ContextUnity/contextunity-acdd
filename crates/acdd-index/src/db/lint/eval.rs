@@ -10,7 +10,9 @@ use super::registry;
 use super::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 use crate::db::schema::SCHEMA_DDL;
 use crate::db::writer::graph_persistence::prepare_dependencies;
-use crate::languages::dependency_registry::DependencyRegistry;
+use crate::languages::dependency_registry::{
+    is_dependency_manifest_filename, DependencyRegistry, ManifestSource, WorkspaceManifestSources,
+};
 use crate::models::details::NodeDetailKey;
 use crate::models::FileEntry;
 use crate::models::{compact_graph::CompactGraph, stable_hash64};
@@ -263,12 +265,24 @@ fn eval_single_fixture(
         catalog.insert(norm, facts);
     }
 
-    let graph = (cx.link_fn)(&catalog, None, None, &DependencyRegistry::default());
+    let manifests: Vec<ManifestSource<'_>> = (in_memory_sources.iter())
+        .filter(|(path, _)| {
+            is_dependency_manifest_filename(path.rsplit('/').next().unwrap_or(path))
+        })
+        .map(|(path, source)| ManifestSource { path, source })
+        .collect();
+    let workspace = WorkspaceManifestSources {
+        name: "",
+        manifests: &manifests,
+    };
+    let registry = DependencyRegistry::try_collect_from_sources([workspace])?;
+    let graph = (cx.link_fn)(&catalog, None, None, &registry);
     let mut conn = Connection::open_in_memory()?;
     populate_eval_db(&mut conn, &file_langs, &catalog, &graph)?;
 
     let scope = LintScope::from_request(&conn, None, None)?;
     let mut index = LintIndexData::load_base(&conn, scope)?;
+    index.preset_dependency_registry(registry);
     let arch = cx.arch;
     let sources = ArchSourceProvider::InMemory(&in_memory_sources);
     let mut violations = Vec::new();

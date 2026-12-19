@@ -482,14 +482,24 @@ fn expand_module_reexport_edge(
             }
         }
     }
-    let parent = &mut exports[edge.export_idx];
-    let hashes_changed = hashes
-        .into_iter()
-        .fold(false, |c, h| c | parent.target_hashes.insert(h));
-    let paths_changed = paths
-        .into_iter()
-        .fold(false, |c, p| c | parent.target_paths.insert(p));
-    hashes_changed || paths_changed
+    exports[edge.export_idx].absorb(hashes, paths)
+}
+
+impl ModuleExport {
+    /// Merge resolved targets; returns whether anything new was added.
+    fn absorb(
+        &mut self,
+        hashes: impl IntoIterator<Item = i64>,
+        paths: impl IntoIterator<Item = String>,
+    ) -> bool {
+        let hashes_changed = hashes
+            .into_iter()
+            .fold(false, |c, h| c | self.target_hashes.insert(h));
+        let paths_changed = paths
+            .into_iter()
+            .fold(false, |c, p| c | self.target_paths.insert(p));
+        hashes_changed || paths_changed
+    }
 }
 
 pub(super) fn expand_reexport_targets(
@@ -502,10 +512,9 @@ pub(super) fn expand_reexport_targets(
     let mut star_modules: HashMap<usize, Vec<i64>> = HashMap::new();
     for edge in reexport_edges {
         let exp = &mut exports[edge.export_idx];
-        exp.target_paths.insert(edge.dst_path.clone());
-        if !edge.dst_is_module {
-            exp.target_hashes.insert(edge.dst_hash);
-        } else if exp.star {
+        let hash = (!edge.dst_is_module).then_some(edge.dst_hash);
+        exp.absorb(hash, [edge.dst_path.clone()]);
+        if edge.dst_is_module && exp.star {
             star_modules
                 .entry(edge.export_idx)
                 .or_default()

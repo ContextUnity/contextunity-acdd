@@ -132,6 +132,7 @@ fn parse_pyproject_poetry_table(poetry: &toml::Table, parsed: &mut ParsedManifes
 
 fn parse_pyproject_toml(source: &str, parsed: &mut ParsedManifest) {
     let Ok(root) = toml::from_str::<toml::Table>(source) else {
+        parsed.mark_malformed();
         return;
     };
     if let Some(project) = root.get("project").and_then(toml::Value::as_table) {
@@ -160,6 +161,7 @@ fn parse_pyproject_toml(source: &str, parsed: &mut ParsedManifest) {
 
 fn parse_pipfile(source: &str, parsed: &mut ParsedManifest) {
     let Ok(root) = toml::from_str::<toml::Table>(source) else {
+        parsed.mark_malformed();
         return;
     };
     collect_toml_table_keys(root.get("packages").and_then(toml::Value::as_table), parsed);

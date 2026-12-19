@@ -323,9 +323,32 @@ pub(super) struct ExternalOccurrence {
     pub(super) line: Option<usize>,
     pub(super) symbol: String,
     pub(super) module_symbol: Option<String>,
+    /// The module of an import with no indexed provider, also when it equals `symbol`; `None` for other rows.
+    pub(super) import_module: Option<String>,
 }
 
 impl ExternalOccurrence {
+    /// The occurrence a persisted external coverage row records.
+    pub(super) fn from_coverage(
+        path: String,
+        line: usize,
+        symbol: String,
+        reason: UnresolvedReason,
+        evidence: &str,
+    ) -> Self {
+        let module = external_module_subject(reason, evidence);
+        let import_module = module
+            .clone()
+            .filter(|_| reason == UnresolvedReason::MissingIndexedImport);
+        Self {
+            path,
+            line: Some(line),
+            module_symbol: module.filter(|m| m != &symbol),
+            import_module,
+            symbol,
+        }
+    }
+
     pub(super) fn matches_prefix(&self, prefix: &str) -> bool {
         acdd_lint::external_symbol_matches_prefix(&self.symbol, prefix)
             || self
@@ -437,6 +460,11 @@ impl LintIndexData {
         self.dependency_registry
             .get_or_init(|| workspace_dependency_registry(conn, workspace_root))
             .as_ref()
+    }
+
+    /// Presets the registry collected from in-memory manifests when no workspace root exists to collect from.
+    pub(super) fn preset_dependency_registry(&self, registry: DependencyRegistry) {
+        self.dependency_registry.get_or_init(|| Some(registry));
     }
 
     pub(super) fn file_language(&self, path: &str) -> Option<&str> {
@@ -628,17 +656,12 @@ impl LintIndexData {
                     if !is_external_symbol_reason(reason) {
                         continue;
                     }
-                    let line_usize = crate::models::sql_usize(line, 1);
-                    let module_symbol =
-                        external_module_subject(reason, &evidence).filter(|m| m != &symbol);
+                    let line = crate::models::sql_usize(line, 1);
                     seen_in_coverage.insert((path.clone(), symbol.clone()));
                     by_path.entry(path.clone()).or_default().push(list.len());
-                    list.push(ExternalOccurrence {
-                        path,
-                        line: Some(line_usize),
-                        symbol,
-                        module_symbol,
-                    });
+                    list.push(ExternalOccurrence::from_coverage(
+                        path, line, symbol, reason, &evidence,
+                    ));
                 }
             }
             {
@@ -660,6 +683,7 @@ impl LintIndexData {
                             line: None,
                             symbol,
                             module_symbol: None,
+                            import_module: None,
                         });
                     }
                 }
