@@ -55,27 +55,36 @@ pub(super) fn prepare_archive_link_rewrites(
     });
 
     let candidate_docs =
-        collect_archive_candidate_docs(worktree, spec_dir, norm_spec, norm_archive);
+        collect_archive_candidate_docs(worktree, spec_dir, archive_dir, norm_spec, norm_archive);
 
     let mut updated_docs = Vec::new();
-    for doc_rel in candidate_docs {
+    for doc in candidate_docs {
         let Ok(original) =
-            acdd_core::fs::confined_io::read_confined_utf8(worktree, Path::new(&doc_rel))
+            acdd_core::fs::confined_io::read_confined_utf8(worktree, Path::new(&doc.relpath))
         else {
             continue;
         };
-        let doc_dir = doc_rel.rfind('/').map_or("", |i| &doc_rel[..i]);
+        let doc_dir = doc.relpath.rfind('/').map_or("", |i| &doc.relpath[..i]);
         let updated = process_markdown_links(&original, |line_no, path_part| {
             let rewritten = resolve_relative_path(doc_dir, path_part)
                 .filter(|r| r == norm_spec)
                 .map(|_| relative_path_between(doc_dir, norm_archive));
-            let effective = rewritten.as_deref().unwrap_or(path_part);
-            links.check(&doc_rel, line_no, doc_dir, effective, false, &mut errors);
+            if doc.check_all_links || rewritten.is_some() {
+                let effective = rewritten.as_deref().unwrap_or(path_part);
+                links.check(
+                    &doc.relpath,
+                    line_no,
+                    doc_dir,
+                    effective,
+                    doc.is_archive,
+                    &mut errors,
+                );
+            }
             rewritten
         });
         if updated != original {
             updated_docs.push(RewrittenDoc {
-                relpath: doc_rel,
+                relpath: doc.relpath,
                 original,
                 updated,
             });
@@ -97,38 +106,106 @@ pub(super) fn prepare_archive_link_rewrites(
     })
 }
 
-fn collect_archive_candidate_docs(
+struct CandidateDoc {
+    relpath: String,
+    is_archive: bool,
+    check_all_links: bool,
+}
+
+fn collect_markdown_in_dir(
     worktree: &Path,
-    spec_dir: &str,
+    dir: &str,
     norm_spec: &str,
     norm_archive: &str,
 ) -> Vec<String> {
-    let mut candidate_docs = Vec::new();
-    if fs::symlink_metadata(worktree.join("ROADMAP.md")).is_ok_and(|m| m.is_file()) {
-        candidate_docs.push("ROADMAP.md".to_owned());
-    }
-    let spec_dir_abs = if spec_dir.is_empty() {
+    let dir_abs = if dir.is_empty() {
         worktree.to_path_buf()
     } else {
-        worktree.join(spec_dir)
+        worktree.join(dir)
     };
-    if let Ok(entries) = fs::read_dir(&spec_dir_abs) {
-        let mut siblings: Vec<String> = entries
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.ends_with(".md"))
-            .map(|n| {
-                if spec_dir.is_empty() {
-                    n
-                } else {
-                    format!("{spec_dir}/{n}")
-                }
-            })
-            .filter(|rel| rel != norm_spec && rel != norm_archive)
-            .collect();
-        siblings.sort();
-        candidate_docs.extend(siblings);
+    let Ok(entries) = fs::read_dir(&dir_abs) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".md"))
+        .map(|n| {
+            if dir.is_empty() {
+                n
+            } else {
+                format!("{dir}/{n}")
+            }
+        })
+        .filter(|rel| rel != norm_spec && rel != norm_archive)
+        .collect();
+    files.sort();
+    files
+}
+
+fn collect_tracked_markdown_docs(
+    worktree: &Path,
+    norm_spec: &str,
+    norm_archive: &str,
+) -> Vec<String> {
+    let Ok(output) =
+        super::exec::run_git_output(worktree, &["ls-files", "-z", "--", "*.md"], None, &[], None)
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let mut files: Vec<String> = output
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| std::str::from_utf8(entry).ok())
+        .filter(|rel| {
+            *rel != norm_spec
+                && *rel != norm_archive
+                && !rel.starts_with(".acdd/")
+                && !rel.starts_with("website/")
+        })
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    files
+}
+
+fn collect_archive_candidate_docs(
+    worktree: &Path,
+    spec_dir: &str,
+    archive_dir: &str,
+    norm_spec: &str,
+    norm_archive: &str,
+) -> Vec<CandidateDoc> {
+    let mut candidate_docs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_doc = |relpath: String, is_archive: bool, check_all_links: bool| {
+        if seen.insert(relpath.clone()) {
+            candidate_docs.push(CandidateDoc {
+                relpath,
+                is_archive,
+                check_all_links,
+            });
+        }
+    };
+    if fs::symlink_metadata(worktree.join("ROADMAP.md")).is_ok_and(|m| m.is_file()) {
+        push_doc("ROADMAP.md".to_owned(), false, true);
+    }
+    for rel in collect_markdown_in_dir(worktree, spec_dir, norm_spec, norm_archive) {
+        push_doc(rel, false, true);
+    }
+    if archive_dir != spec_dir {
+        for rel in collect_markdown_in_dir(worktree, archive_dir, norm_spec, norm_archive) {
+            push_doc(rel, true, true);
+        }
+    }
+    for rel in collect_tracked_markdown_docs(worktree, norm_spec, norm_archive) {
+        let is_archive = rel.contains("/archive/") || rel.starts_with("archive/");
+        push_doc(rel, is_archive, false);
     }
     candidate_docs
 }

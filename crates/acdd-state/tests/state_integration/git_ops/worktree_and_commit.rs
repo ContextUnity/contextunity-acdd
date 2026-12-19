@@ -462,8 +462,33 @@ fn scoped_commit_plumbing_and_archive_matrix() {
         "# Dirty Out Of Scope"
     );
 
-    // 5. Archive commit moves spec to archive/ cleanly even with pre-commit hook present.
-    let archive_md = "# Archived Spec\n";
+    // 5. Archive commit moves spec to archive/ cleanly even with pre-commit hook present,
+    // and rewrites incoming links in archive/ siblings and tracked docs/ files.
+    fs::create_dir_all(repo.join("docs/milestones/archive")).expect("mkdir archive");
+    fs::create_dir_all(repo.join("docs/adr")).expect("mkdir adr");
+    fs::write(
+        repo.join("docs/milestones/archive/AR-008.md"),
+        "Follow-up [AC-002](../AC-002.md) and old [code](../../../src/deleted.rs).\n",
+    )
+    .expect("archived sibling");
+    fs::write(
+        repo.join("docs/adr/0001.md"),
+        "Tracked reference [AC-002](../milestones/AC-002.md).\n",
+    )
+    .expect("tracked adr");
+    git_ok(
+        &repo,
+        &[
+            "add",
+            "docs/milestones/archive/AR-008.md",
+            "docs/adr/0001.md",
+        ],
+    );
+    git_ok(
+        &repo,
+        &["commit", "--no-verify", "-m", "seed archive link refs"],
+    );
+    let archive_md = "# Archived Spec\nSee [AR-008](archive/AR-008.md).\n";
     let arch_resp = archive_spec_with_git(&ArchiveCommitReq {
         worktree: repo.clone(),
         run_id,
@@ -479,7 +504,29 @@ fn scoped_commit_plumbing_and_archive_matrix() {
         commit_message: "archive AC-002".to_owned(),
     })
     .expect("archive success");
-    assert!(arch_resp.committed_oid.is_some());
+    let arch_oid = arch_resp.committed_oid.expect("archive commit oid");
     assert!(!repo.join("docs/milestones/AC-002.md").exists());
     assert!(repo.join("docs/milestones/archive/AC-002.md").is_file());
+    assert!(git_ok(
+        &repo,
+        &[
+            "show",
+            &format!("{arch_oid}:docs/milestones/archive/AC-002.md")
+        ]
+    )
+    .contains("[AR-008](AR-008.md)"));
+    assert_eq!(
+        git_ok(
+            &repo,
+            &[
+                "show",
+                &format!("{arch_oid}:docs/milestones/archive/AR-008.md")
+            ]
+        ),
+        "Follow-up [AC-002](AC-002.md) and old [code](../../../src/deleted.rs)."
+    );
+    assert_eq!(
+        git_ok(&repo, &["show", &format!("{arch_oid}:docs/adr/0001.md")]),
+        "Tracked reference [AC-002](../milestones/archive/AC-002.md)."
+    );
 }

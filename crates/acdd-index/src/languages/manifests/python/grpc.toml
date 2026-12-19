@@ -1,0 +1,35 @@
+[[syntax_rules]]
+id = "servicer-context"
+language = "python"
+activation = [{ kind = "package", name = "grpcio" }]
+operation = { kind = "receiver_type", receiver = { name = "grpc.ServicerContext", module = "grpc", export = "ServicerContext", members = ["set_code", "set_details", "abort", "abort_with_status", "invocation_metadata", "peer", "peer_identities", "peer_identity_key", "auth_context", "set_trailing_metadata", "send_initial_metadata", "is_active", "time_remaining", "add_callback", "cancel", "cancelled", "done"], properties = {}, callback_callees = [], generic = false } }
+
+[[syntax_rules]]
+id = "aio-servicer-context"
+language = "python"
+activation = [{ kind = "package", name = "grpcio" }]
+operation = { kind = "receiver_type", receiver = { name = "grpc.aio.ServicerContext", module = "grpc.aio", export = "ServicerContext", members = ["set_code", "set_details", "abort", "abort_with_status", "invocation_metadata", "peer", "peer_identities", "peer_identity_key", "auth_context", "set_trailing_metadata", "send_initial_metadata", "is_active", "time_remaining", "add_callback", "cancel", "cancelled", "done", "read", "write"], properties = {}, callback_callees = [], generic = true } }
+
+[[syntax_rules]]
+id = "channel"
+language = "python"
+activation = [{ kind = "package", name = "grpcio" }]
+operation = { kind = "receiver_type", receiver = { name = "grpc.Channel", module = "grpc", export = "Channel", members = ["unary_unary", "unary_stream", "stream_unary", "stream_stream", "close", "subscribe", "unsubscribe"], properties = {}, callback_callees = [], generic = false } }
+
+[[syntax_rules]]
+id = "aio-channel"
+language = "python"
+activation = [{ kind = "package", name = "grpcio" }]
+operation = { kind = "receiver_type", receiver = { name = "grpc.aio.Channel", module = "grpc.aio", export = "Channel", members = ["unary_unary", "unary_stream", "stream_unary", "stream_stream", "close", "channel_ready", "get_state", "wait_for_state_change"], properties = {}, callback_callees = [], generic = false } }
+
+[[syntax_rules]]
+id = "server"
+language = "python"
+activation = [{ kind = "package", name = "grpcio" }]
+operation = { kind = "receiver_type", receiver = { name = "grpc.Server", module = "grpc", export = "Server", members = ["add_generic_rpc_handlers", "add_insecure_port", "add_secure_port", "start", "stop", "wait_for_termination"], properties = {}, callback_callees = [], generic = false } }
+
+[[syntax_rules]]
+id = "aio-server"
+language = "python"
+activation = [{ kind = "package", name = "grpcio" }]
+operation = { kind = "receiver_type", receiver = { name = "grpc.aio.Server", module = "grpc.aio", export = "Server", members = ["add_generic_rpc_handlers", "add_insecure_port", "add_secure_port", "start", "stop", "wait_for_termination"], properties = {}, callback_callees = [], generic = false } }

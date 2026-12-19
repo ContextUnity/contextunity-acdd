@@ -3,3 +3,8 @@ id = "on"
 language = "python"
 activation = [{ kind = "package", name = "textual" }]
 operation = { kind = "decorated_registration", modules = ["textual"], constructor = "on", member = "on", name_keyword = "name", provider = "textual", imported_decorator = true, category = "event_handler" }
+
+[[class_hierarchy_receivers]]
+bases = ["textual.app.App", "textual.widget.Widget", "textual.screen.Screen", "textual.containers.Container"]
+provider = "textual.app.App"
+members = ["query_one", "query", "mount", "remove", "push_screen", "pop_screen", "switch_screen", "exit", "notify", "call_later", "set_interval", "set_timer", "run_worker", "refresh", "compose", "on_mount", "on_unmount", "action_quit", "__init__"]

@@ -278,7 +278,7 @@ pub(crate) fn dispatch_analyze(
         .unwrap_or_default();
     #[cfg(not(feature = "lint"))]
     if input.lint {
-        return Err(lint_not_compiled().into());
+        return Err(crate::state_bridge::lint_not_compiled().into());
     }
     #[cfg(feature = "lint")]
     if input.lint {
