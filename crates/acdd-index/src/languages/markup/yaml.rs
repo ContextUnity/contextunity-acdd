@@ -12,6 +12,9 @@ impl LanguageProfile for Yaml {
     fn id(&self) -> &'static str {
         "yaml"
     }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        crate::languages::profile::language_profile::ProfileFlags::CONFIG_DATA
+    }
     fn extensions(&self) -> &'static [&'static str] {
         &["yaml", "yml"]
     }

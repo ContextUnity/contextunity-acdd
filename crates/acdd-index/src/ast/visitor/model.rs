@@ -36,19 +36,9 @@ pub(super) struct VisitedNode<'a, 'anc> {
 pub(super) struct ScopeTraversal<'scope, 'a> {
     pub(super) frames: Vec<ScopeFrame<'a>>,
     pub(super) scopes: &'scope mut Vec<String>,
-    #[cfg(feature = "lang-python")]
-    pub(super) deferred: Vec<PythonAction<'a>>,
-}
-
-#[cfg(feature = "lang-python")]
-pub(super) enum PythonAction<'tree> {
-    Candidate(crate::languages::programming::python::DeferredEvent<'tree>),
-    Orm {
-        node: Syntax<'tree>,
-        owner: std::sync::Arc<str>,
-        frontiers: (usize, usize, usize),
-    },
-    Publication(Box<ScopePublication<'tree>>),
+    pub(super) hook:
+        Option<&'scope mut (dyn crate::languages::profile::language_profile::VisitHook<'a> + 'a)>,
+    pub(super) deferred_publications: Vec<ScopePublication<'a>>,
 }
 
 pub(super) struct ScopeFrame<'a> {
@@ -101,7 +91,7 @@ impl<'a> ScopeFrame<'a> {
             bindings: collect_bindings_kind
                 .filter(|_| {
                     prepared_bindings.is_none()
-                        && !(context.deferred_python
+                        && !(context.deferred_visit
                             && (root.id() == context.root_id
                                 || binding_scope_kind(context.syntax.as_deref(), root.kind_id())))
                 })
@@ -282,10 +272,9 @@ impl<'a> ScopeFrame<'a> {
             flow.object_ownership = Some(ownership);
         }
         flow.offset_lines(context.offset);
-        #[cfg(feature = "lang-html")]
         if let Some(framework) = flow.framework.as_mut() {
             for template in framework.template_contexts_mut() {
-                template.target_path = crate::languages::markup::html::local_template_target(
+                template.target_path = crate::languages::profile::resolve_template_target(
                     context.path,
                     &template.target,
                     context.language_context,

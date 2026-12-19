@@ -178,10 +178,10 @@ pub(super) fn valid_type(expression: &TypeExpr, limits: SemanticLimits, depth: u
                 && args.len() <= limits.facts_per_scope
                 && args.iter().all(|arg| valid_type(arg, limits, depth + 1))
         }
-        TypeExpr::RustRange { item } | TypeExpr::RustArray { item } => {
+        TypeExpr::Range { item } | TypeExpr::Array { item } => {
             valid_type(item, limits, depth + 1)
         }
-        TypeExpr::RustCallArguments { args } => {
+        TypeExpr::CallArguments { args } => {
             args.len() <= limits.facts_per_scope
                 && args.iter().all(|arg| valid_type(arg, limits, depth + 1))
         }

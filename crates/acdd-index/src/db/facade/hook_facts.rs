@@ -74,7 +74,8 @@ impl CodeMapReader {
         let mut code_files = Vec::new();
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
-            let is_doc = row.get::<_, Option<String>>(1)?.as_deref() == Some("markdown");
+            let is_doc = row.get::<_, Option<String>>(1)?.as_deref()
+                == Some(crate::models::tags::LanguageId::Markdown.as_str());
             let is_file: bool = row.get(4)?;
             #[cfg(feature = "lint")]
             if is_file && !is_doc {

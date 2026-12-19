@@ -41,8 +41,8 @@ fn intern_component_environment_rule(
     else {
         return;
     };
-    if let Some(scope) = dependency_registry
-        .nearest_manifest_scope_for_path(languages::LanguageFamily("javascript"), path)
+    if let Some(scope) = languages::profile::callable_provider_family()
+        .and_then(|family| dependency_registry.nearest_manifest_scope_for_path(family, path))
     {
         let scope_key = (scope.to_owned(), rule.pack.clone(), rule.id.clone());
         if component_name_scopes.insert(scope_key) {
@@ -220,10 +220,7 @@ pub(in crate::linker) fn intern_workspace_and_flow_symbols<'a>(
 ) {
     for path in all.keys_facts() {
         interner.intern_path(languages::workspace_path(path).0);
-        for family in [
-            languages::LanguageFamily("javascript"),
-            languages::LanguageFamily("python"),
-        ] {
+        for family in languages::profile::manifest_scope_families() {
             if let Some(scope) = dependency_registry.nearest_manifest_scope_for_path(family, path) {
                 interner.intern_path(scope);
             }

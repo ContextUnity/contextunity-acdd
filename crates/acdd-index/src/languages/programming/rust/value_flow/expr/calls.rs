@@ -424,7 +424,7 @@ fn extract_generic_call_args<'a>(
         .filter(|arguments| (1..=4).contains(&arguments.named_child_count()))
         .map(|arguments| {
             let mut cursor = arguments.walk();
-            TypeExpr::RustCallArguments {
+            TypeExpr::CallArguments {
                 args: arguments
                     .named_children(&mut cursor)
                     .map(|argument| type_expr(argument, source))

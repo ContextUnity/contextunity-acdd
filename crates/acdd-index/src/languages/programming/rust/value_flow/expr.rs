@@ -182,7 +182,7 @@ fn combine(
         "float_literal" => literal_suffix_expr(node, source, &["f64", "f32"]),
         "range_expression" => range_element_type(node, source).map_or(ValueExpr::Unknown, |item| {
             ValueExpr::Annotated {
-                type_expr: TypeExpr::RustRange {
+                type_expr: TypeExpr::Range {
                     item: Box::new(item),
                 },
             }

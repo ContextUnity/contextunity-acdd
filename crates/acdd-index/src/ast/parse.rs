@@ -5,7 +5,7 @@ use super::visitor;
 use crate::languages::{
     context::{FileContext, LanguageContext},
     dependency_registry::DependencyRegistry,
-    profile::language_profile::{LanguageProfile, TreeExtractor},
+    profile::language_profile::{EmbeddedExtractor, LanguageProfile},
     routes, types,
 };
 use crate::models::{tags::NodeKind, Facts};
@@ -65,7 +65,10 @@ pub(crate) fn extract_tree(
         facts,
         None,
     );
-    if profile.id() == "python" {
+    if profile
+        .flags()
+        .has(crate::languages::profile::language_profile::ProfileFlags::DIRECT_MODULE_MARKERS)
+    {
         clear_direct_module_markers(facts);
     }
     facts.semantic.mark_complete();
@@ -112,26 +115,6 @@ pub(crate) fn extract_tree_with_language_context(
     .visit(ctx.root, &mut Vec::new(), ctx.owner, facts)
 }
 
-fn parser_slot(profile_id: &'static str, path: &str) -> &'static str {
-    match profile_id {
-        "python" => "python",
-        "rust" => "rust",
-        "html" => "html",
-        "javascript" => "javascript",
-        "vue" | "typescript" if path.ends_with(".tsx") => "typescript-tsx",
-        "vue" | "typescript"
-            if path.ends_with(".js")
-                || path.ends_with(".jsx")
-                || path.ends_with(".mjs")
-                || path.ends_with(".cjs") =>
-        {
-            "javascript"
-        }
-        "vue" | "typescript" => "typescript",
-        active_profile => active_profile,
-    }
-}
-
 fn validate_profile(profile: &dyn LanguageProfile) -> Result<()> {
     anyhow::ensure!(
         crate::models::tags::LanguageId::parse(profile.id()).is_some(),
@@ -147,7 +130,7 @@ pub(super) fn parse_tree(profile: &dyn LanguageProfile, path: &str, source: &str
     if let Some(spec) = profile.syntax_grammar_spec_for_language(&grammar) {
         spec.compile_cached(&grammar)?;
     }
-    types::with_warm_parser(parser_slot(profile.id(), path), grammar, |parser| {
+    types::with_warm_parser(profile.parser_slot(path), grammar, |parser| {
         parser.parse(source, None)
     })?
     .context("Tree-sitter parse cancelled")
@@ -213,44 +196,17 @@ pub fn parse_file(
     facts: &mut Facts,
 ) -> Result<()> {
     validate_profile(profile)?;
-    match profile.id() {
-        #[cfg(feature = "lang-html")]
-        "html" => parse_embedded_file(
-            path,
-            source,
-            module,
-            facts,
-            crate::languages::markup::html::extract_typed_with_context,
-        ),
-        #[cfg(feature = "lang-vue")]
-        "vue" if source.contains("<script") || source.contains("<template") => parse_embedded_file(
-            path,
-            source,
-            module,
-            facts,
-            crate::languages::markup::vue::extract_typed,
-        ),
-        _ if !profile.has_grammar() => profile.extract_file(path, source, module, facts),
-        _ => {
-            let tree = parse_tree(profile, path, source)?;
-            extract_tree(profile, tree.root_node(), path, source, module, facts);
-            Ok(())
-        }
+    if let Some(extract_fn) = crate::languages::profile::embedded_extractor(profile, source, true) {
+        parse_embedded_file(path, source, module, facts, extract_fn)
+    } else if !profile.has_grammar() {
+        profile.extract_file(path, source, module, facts)
+    } else {
+        let tree = parse_tree(profile, path, source)?;
+        extract_tree(profile, tree.root_node(), path, source, module, facts);
+        Ok(())
     }
 }
 
-#[cfg(any(feature = "lang-html", feature = "lang-vue"))]
-type EmbeddedExtractor = fn(
-    &str,
-    &str,
-    &str,
-    &mut TypedFacts,
-    &Arc<LanguageContext>,
-    FileRole,
-    TreeExtractor,
-) -> Result<()>;
-
-#[cfg(any(feature = "lang-html", feature = "lang-vue"))]
 fn parse_embedded_file(
     path: &str,
     source: &str,

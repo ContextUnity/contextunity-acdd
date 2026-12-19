@@ -207,14 +207,20 @@ pub(crate) fn configured_callable_provider_paths<'a>(
     catalog: impl IntoIterator<Item = (&'a str, &'a str)>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
 ) -> std::collections::BTreeSet<String> {
-    let directories = collect_callable_provider_directories(changed, dependencies);
+    let Some(family) = languages::profile::callable_provider_family() else {
+        return std::collections::BTreeSet::new();
+    };
+    let directories = collect_callable_provider_directories(changed, dependencies, family);
     if directories.is_empty() {
         return std::collections::BTreeSet::new();
     }
     catalog
         .into_iter()
         .filter_map(|(path, language)| {
-            if language != "typescript" {
+            if !languages::by_id(language).is_some_and(|p| {
+                p.flags()
+                    .has(languages::profile::language_profile::ProfileFlags::CALLABLE_PROVIDERS)
+            }) {
                 return None;
             }
             let (directory, _) = path.rsplit_once('/').unwrap_or(("", path));
@@ -223,10 +229,8 @@ pub(crate) fn configured_callable_provider_paths<'a>(
                 .iter()
                 .any(|(scope, extension)| {
                     path.ends_with(extension)
-                        && dependencies.nearest_manifest_scope_for_path(
-                            languages::LanguageFamily("javascript"),
-                            path,
-                        ) == Some(scope.as_str())
+                        && dependencies.nearest_manifest_scope_for_path(family, path)
+                            == Some(scope.as_str())
                 })
                 .then(|| path.to_owned())
         })
@@ -236,13 +240,12 @@ pub(crate) fn configured_callable_provider_paths<'a>(
 fn collect_callable_provider_directories(
     changed: &std::collections::BTreeSet<String>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
+    family: languages::LanguageFamily,
 ) -> std::collections::BTreeMap<String, std::collections::BTreeSet<(String, String)>> {
     let mut directories =
         std::collections::BTreeMap::<String, std::collections::BTreeSet<(String, String)>>::new();
     for path in changed {
-        let Some(scope) = dependencies
-            .nearest_manifest_scope_for_path(languages::LanguageFamily("javascript"), path)
-        else {
+        let Some(scope) = dependencies.nearest_manifest_scope_for_path(family, path) else {
             continue;
         };
         for rule in &dependencies.language_context_for_path(path).syntax_rules {
@@ -783,22 +786,22 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         let mut import_states: HashMap<
             &'static str,
             &'_ (dyn languages::import_context::LanguageImportState + '_),
-        > = HashMap::from([
-            (
-                "javascript",
-                &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
-            ),
-            (
-                "typescript",
-                &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
-            ),
-            (
-                "vue",
-                &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
-            ),
-        ]);
-        #[cfg(feature = "lang-rust")]
-        import_states.insert("rust", &rust_forwarding);
+        > = HashMap::new();
+        for profile in languages::profiles() {
+            match languages::profile::profile_owners(profile.id()).import_state {
+                Some(languages::profile::ImportStateSlot::CommonJs) => {
+                    import_states.insert(
+                        profile.id(),
+                        &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
+                    );
+                }
+                #[cfg(feature = "lang-rust")]
+                Some(languages::profile::ImportStateSlot::RustForwarding) => {
+                    import_states.insert(profile.id(), &rust_forwarding);
+                }
+                None => {}
+            }
+        }
         let semantic_context = semantic_context::Context::build(
             all,
             interner,

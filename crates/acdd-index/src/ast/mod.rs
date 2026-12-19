@@ -32,28 +32,6 @@ pub fn extract(path: &str, language: &str, source: &str) -> Result<Facts> {
     Ok(extract_typed(path, language, source)?.into_public())
 }
 
-fn is_trivial_source(source: &str, language: &str) -> bool {
-    let trimmed = source.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    match language {
-        "python" => trimmed.lines().all(|l| {
-            let s = l.trim();
-            s.is_empty() || (s.starts_with('#') && !s.starts_with("# type:"))
-        }),
-        "rust" => trimmed.lines().all(|l| {
-            let s = l.trim();
-            s.is_empty() || (s.starts_with("//") && !s.starts_with("//!") && !s.starts_with("///"))
-        }),
-        "javascript" | "typescript" => trimmed.lines().all(|l| {
-            let s = l.trim();
-            s.is_empty() || (s.starts_with("//") && !s.starts_with("///"))
-        }),
-        _ => false,
-    }
-}
-
 /// Extracts typed AST facts and framework rules for a live (unindexed) source file; the built-in file-role
 /// conventions mark its nodes as test code because no persisted role exists for it.
 pub fn extract_typed(path: &str, language: &str, source: &str) -> Result<TypedFacts> {
@@ -84,35 +62,6 @@ pub(crate) fn extract_typed_with_role(
     Ok(typed)
 }
 
-fn match_manifest_entrypoint_callable<'a>(
-    python: bool,
-    target: &'a str,
-    language: &str,
-    relative: &str,
-) -> Option<Option<&'a str>> {
-    if python && language == "python" {
-        let (module, callable) = target.split_once(':')?;
-        let is_ident =
-            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
-        if !module.split('.').all(is_ident) || !is_ident(callable) {
-            return None;
-        }
-        let module_path = module.replace('.', "/");
-        let source_path = relative.strip_prefix("src/").unwrap_or(relative);
-        if source_path != format!("{module_path}.py")
-            && source_path != format!("{module_path}/__init__.py")
-        {
-            return None;
-        }
-        return Some(Some(callable));
-    }
-    if !python && matches!(language, "typescript" | "javascript") {
-        let target = target.strip_prefix("./").unwrap_or(target);
-        return (target == relative && !target.split('/').any(|part| part == "..")).then_some(None);
-    }
-    None
-}
-
 fn is_direct_module_callable(facts: &Facts, callable: &str) -> bool {
     let Some(module) = facts
         .nodes
@@ -134,6 +83,7 @@ fn is_direct_module_callable(facts: &Facts, callable: &str) -> bool {
 }
 
 fn manifest_entrypoint_candidates(
+    profile: &dyn languages::LanguageProfile,
     path: &str,
     language: &str,
     registry: &languages::dependency_registry::DependencyRegistry,
@@ -148,7 +98,7 @@ fn manifest_entrypoint_candidates(
         };
         let Some(relative) = relative else { continue };
         let Some(callable) =
-            match_manifest_entrypoint_callable(entry.python, &entry.target, language, relative)
+            profile.match_manifest_entrypoint(entry.python, &entry.target, relative)
         else {
             continue;
         };
@@ -170,7 +120,10 @@ fn manifest_entrypoint_candidates(
         };
         facts.push_node(registration);
     }
-    if language == LanguageId::Python.as_str() {
+    if profile
+        .flags()
+        .has(languages::profile::language_profile::ProfileFlags::DIRECT_MODULE_MARKERS)
+    {
         clear_direct_module_markers(facts);
     }
 }
@@ -214,28 +167,29 @@ pub fn extract_typed_with_registry(
         facts,
         flows: FlowStore::default(),
     };
-    if is_trivial_source(source, language) {
+    if profile.is_trivial_source(source) {
         profile.finish(&mut typed.facts);
         languages::file_providers(&mut typed.facts, &language_context);
         typed.facts.semantic.mark_complete();
         compact_node_details(&mut typed.facts, path);
         return Ok(typed);
     }
-    match language {
-        "python" | "rust" | "typescript" | "javascript" => {
-            parse_file_typed(
-                profile,
-                path,
-                source,
-                &module,
-                &mut typed,
-                &language_context,
-                file_role,
-            )?;
-            profile.finish(&mut typed.facts);
-        }
-        #[cfg(feature = "lang-html")]
-        "html" => languages::markup::html::extract_typed_with_context(
+    if profile
+        .flags()
+        .has(languages::profile::language_profile::ProfileFlags::TYPED_PARSE)
+    {
+        parse_file_typed(
+            profile,
+            path,
+            source,
+            &module,
+            &mut typed,
+            &language_context,
+            file_role,
+        )?;
+        profile.finish(&mut typed.facts);
+    } else if let Some(extract_fn) = languages::profile::embedded_extractor(profile, source, false) {
+        extract_fn(
             path,
             source,
             &module,
@@ -243,27 +197,16 @@ pub fn extract_typed_with_registry(
             &language_context,
             file_role,
             extract_tree_with_language_context,
-        )?,
-        #[cfg(feature = "lang-vue")]
-        "vue" => languages::markup::vue::extract_typed(
-            path,
-            source,
-            &module,
-            &mut typed,
-            &language_context,
-            file_role,
-            extract_tree_with_language_context,
-        )?,
-        _ => {
-            parse_file(profile, path, source, &module, &mut typed.facts)?;
-            profile.finish(&mut typed.facts);
-            for (index, node) in typed.facts.nodes.iter_mut().enumerate() {
-                typed.flows.ingest(node);
-                typed.facts.semantic.ingest(index, node);
-            }
+        )?;
+    } else {
+        parse_file(profile, path, source, &module, &mut typed.facts)?;
+        profile.finish(&mut typed.facts);
+        for (index, node) in typed.facts.nodes.iter_mut().enumerate() {
+            typed.flows.ingest(node);
+            typed.facts.semantic.ingest(index, node);
         }
     }
-    manifest_entrypoint_candidates(path, language, registry, &mut typed.facts);
+    manifest_entrypoint_candidates(profile, path, language, registry, &mut typed.facts);
     languages::file_providers(&mut typed.facts, &language_context);
     // Only generated declarations retain a parser-owned JSON flow projection.
     // Body scopes publish directly into their canonical native store.

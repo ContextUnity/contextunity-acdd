@@ -379,3 +379,128 @@ fn slot(parameter: Syntax<'_>, name: Option<&String>, source: &str) -> Option<St
         .or_else(|| name.cloned())
         .filter(|slot| slot != "this")
 }
+
+fn relate_class_heritage(
+    ctx: &crate::languages::types::SyntaxContext<'_, '_>,
+    heritage: Syntax<'_>,
+    facts: &mut crate::models::Facts,
+) {
+    let (source, id, line) = (ctx.source, ctx.owner, ctx.line());
+    let mut h = heritage.walk();
+    let clauses: Vec<_> = heritage.named_children(&mut h).collect();
+    let has_clauses = clauses
+        .iter()
+        .any(|c| c.kind() == "extends_clause" || c.kind() == "implements_clause");
+    for clause in clauses {
+        let kind = match clause.kind() {
+            "extends_clause" => "inherits",
+            "implements_clause" => "implements",
+            _ if !has_clauses => {
+                crate::ast::relations::reference(
+                    facts,
+                    id,
+                    crate::ast::relations::type_name(
+                        clause,
+                        source,
+                        super::grammar::TS_SPEC.type_wrappers,
+                    ),
+                    "inherits",
+                    line,
+                );
+                continue;
+            }
+            _ => continue,
+        };
+        let mut t = clause.walk();
+        for target in clause
+            .named_children(&mut t)
+            .filter(|n| n.kind() != "type_arguments")
+        {
+            crate::ast::relations::reference(
+                facts,
+                id,
+                crate::ast::relations::type_name(
+                    target,
+                    source,
+                    super::grammar::TS_SPEC.type_wrappers,
+                ),
+                kind,
+                line,
+            );
+        }
+    }
+}
+
+pub(super) fn relate_type_heritage(
+    ctx: &crate::languages::types::SyntaxContext<'_, '_>,
+    facts: &mut crate::models::Facts,
+) {
+    let mut c = ctx.node.walk();
+    for child in ctx.node.named_children(&mut c) {
+        match child.kind() {
+            "class_heritage" => relate_class_heritage(ctx, child, facts),
+            "extends_type_clause" => {
+                let mut t = child.walk();
+                for target in child.named_children(&mut t) {
+                    let name = crate::ast::relations::type_name(
+                        target,
+                        ctx.source,
+                        super::grammar::TS_SPEC.type_wrappers,
+                    );
+                    crate::ast::relations::reference(facts, ctx.owner, name, "inherits", ctx.line());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn relate_signature_types(
+    ctx: &crate::languages::types::SyntaxContext<'_, '_>,
+    facts: &mut crate::models::Facts,
+    syntax: &crate::languages::types::CompiledSyntaxGrammar,
+    reserved_words: &[&str],
+) {
+    let mut record_type = |ty| {
+        crate::ast::relations::type_references_with_value_queries(
+            facts,
+            ctx.owner,
+            ty,
+            ctx.source,
+            (ctx.line(), ctx.offset),
+            syntax,
+            reserved_words,
+        );
+    };
+    match ctx.kind() {
+        "function_declaration"
+        | "function_signature"
+        | "method_definition"
+        | "method_signature"
+        | "arrow_function"
+        | "function" => {
+            if let Some(params) = ctx.node.child_by_field_name("parameters") {
+                let mut c = params.walk();
+                for param in params.named_children(&mut c) {
+                    if let Some(ty) = param.child_by_field_name("type") {
+                        record_type(ty);
+                    }
+                }
+            }
+            if let Some(ret) = ctx.node.child_by_field_name("return_type") {
+                record_type(ret);
+            }
+        }
+        "property_signature" | "field_definition" => {
+            if let Some(ty) = ctx.node.child_by_field_name("type") {
+                record_type(ty);
+            }
+        }
+        "type_alias_declaration" => {
+            if let Some(val) = ctx.node.child_by_field_name("value") {
+                record_type(val);
+            }
+        }
+        _ => {}
+    }
+}

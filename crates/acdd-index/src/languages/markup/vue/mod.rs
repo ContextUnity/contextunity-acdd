@@ -27,6 +27,26 @@ impl LanguageProfile for Vue {
     fn id(&self) -> &'static str {
         "vue"
     }
+    fn parser_slot(&self, path: &str) -> &'static str {
+        typescript::TYPESCRIPT.parser_slot(path)
+    }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        use crate::languages::profile::language_profile::ProfileFlags as F;
+        F::UNICODE_ESCAPES | F::IMPORT_FRONTIER
+    }
+    fn diagnostic_scope(&self) -> &'static str {
+        "embedded JavaScript/TypeScript scripts; template and style syntax are not checked"
+    }
+    fn init_module_details(
+        &self,
+        node: crate::ast::syntax::Syntax<'_>,
+        source: &str,
+        offset: usize,
+        file: &crate::languages::context::FileContext,
+        module: &mut Node,
+    ) {
+        typescript::TYPESCRIPT.init_module_details(node, source, offset, file, module);
+    }
     fn ast_search_capabilities(&self) -> AstSearchCapabilities {
         typescript::TYPESCRIPT.ast_search_capabilities()
     }

@@ -580,59 +580,258 @@ rules:
     severity: error
     kind: ast_pattern
     from:
-      paths:
-        - "crates/acdd-index/src/db/lint/**"
+      paths: &shared_lang_free_paths
+        - "crates/acdd-index/src/ast/**"
+        - "crates/acdd-index/src/pipeline/**"
+        - "crates/acdd-index/src/db/**"
+        - "crates/acdd-index/src/models/details.rs"
+        - "crates/acdd-index/src/semantic/**"
+        - "crates/acdd-index/src/typed_facts/**"
+        - "crates/acdd-index/src/linker/*.rs"
+        - "crates/acdd-index/src/linker/facts/**"
+        - "crates/acdd-index/src/linker/framework/**"
+        - "crates/acdd-index/src/linker/model/**"
         - "crates/acdd-index/src/linker/resolution/**"
         - "crates/acdd-index/src/linker/semantic_context/**"
-      exclude_paths:
-        - "crates/acdd-index/src/db/lint/hygiene/unused_public_api/**"
-        - "crates/acdd-index/src/db/lint/arch/**"
+        - "crates/acdd-index/src/linker/value_flow/**"
+      exclude_paths: &shared_lang_free_excludes
+        - "**/tests.rs"
+        - "**/tests/**"
+        - "**/test_*.rs"
       languages: ["rust"]
     ast_pattern: "\"rust\""
-    message: "Universal lint and linker modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"rust\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"rust\""
 
   - id: ARCH-NO-HARDCODED-LANG-PYTHON-IN-GENERIC
     severity: error
     kind: ast_pattern
     from:
-      paths:
-        - "crates/acdd-index/src/db/lint/**"
-        - "crates/acdd-index/src/linker/resolution/**"
-        - "crates/acdd-index/src/linker/semantic_context/**"
-      exclude_paths:
-        - "crates/acdd-index/src/db/lint/arch/**"
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
       languages: ["rust"]
     ast_pattern: "\"python\""
-    message: "Universal lint and linker modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"python\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"python\""
 
   - id: ARCH-NO-HARDCODED-LANG-TS-IN-GENERIC
     severity: error
     kind: ast_pattern
     from:
-      paths:
-        - "crates/acdd-index/src/db/lint/**"
-        - "crates/acdd-index/src/linker/resolution/**"
-        - "crates/acdd-index/src/linker/semantic_context/**"
-      exclude_paths:
-        - "crates/acdd-index/src/db/lint/arch/**"
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
       languages: ["rust"]
     ast_pattern: "\"typescript\""
-    message: "Universal lint and linker modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"typescript\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"typescript\""
 
   - id: ARCH-NO-HARDCODED-LANG-JS-IN-GENERIC
     severity: error
     kind: ast_pattern
     from:
-      paths:
-        - "crates/acdd-index/src/db/lint/**"
-        - "crates/acdd-index/src/linker/resolution/**"
-        - "crates/acdd-index/src/linker/semantic_context/**"
-      exclude_paths:
-        - "crates/acdd-index/src/db/lint/arch/**"
-        - "crates/acdd-index/src/db/lint/syntax.rs"
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
       languages: ["rust"]
     ast_pattern: "\"javascript\""
-    message: "Universal lint and linker modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"javascript\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"javascript\""
+
+  - id: ARCH-NO-HARDCODED-LANG-VUE-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"vue\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"vue\""
+
+  - id: ARCH-NO-HARDCODED-LANG-HTML-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"html\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"html\""
+
+  - id: ARCH-NO-HARDCODED-LANG-GO-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"go\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"go\""
+
+  - id: ARCH-NO-HARDCODED-LANG-JAVA-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"java\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"java\""
+
+  - id: ARCH-NO-HARDCODED-LANG-KOTLIN-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"kotlin\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"kotlin\""
+
+  - id: ARCH-NO-HARDCODED-LANG-CSHARP-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"csharp\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"csharp\""
+
+  - id: ARCH-NO-HARDCODED-LANG-PHP-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"php\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"php\""
+
+  - id: ARCH-NO-HARDCODED-LANG-RUBY-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"ruby\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"ruby\""
+
+  - id: ARCH-NO-HARDCODED-LANG-C-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"c\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"c\""
+
+  - id: ARCH-NO-HARDCODED-LANG-CPP-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"cpp\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"cpp\""
+
+  - id: ARCH-NO-HARDCODED-LANG-SQL-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      # Omit db/traversal/ because GraphQueryOp::Sql parses the CLI `query sql` operation homonym.
+      paths:
+        - "crates/acdd-index/src/ast/**"
+        - "crates/acdd-index/src/pipeline/**"
+        - "crates/acdd-index/src/db/*.rs"
+        - "crates/acdd-index/src/db/analyze/**"
+        - "crates/acdd-index/src/db/commitments/**"
+        - "crates/acdd-index/src/db/facade/**"
+        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-index/src/db/reader/**"
+        - "crates/acdd-index/src/db/symbols/**"
+        - "crates/acdd-index/src/db/writer/**"
+        - "crates/acdd-index/src/models/details.rs"
+        - "crates/acdd-index/src/semantic/**"
+        - "crates/acdd-index/src/typed_facts/**"
+        - "crates/acdd-index/src/linker/*.rs"
+        - "crates/acdd-index/src/linker/facts/**"
+        - "crates/acdd-index/src/linker/framework/**"
+        - "crates/acdd-index/src/linker/model/**"
+        - "crates/acdd-index/src/linker/resolution/**"
+        - "crates/acdd-index/src/linker/semantic_context/**"
+        - "crates/acdd-index/src/linker/value_flow/**"
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"sql\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"sql\""
+
+  - id: ARCH-NO-HARDCODED-LANG-PROTO-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"proto\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"proto\""
+
+  - id: ARCH-NO-HARDCODED-LANG-YAML-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"yaml\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"yaml\""
+
+  - id: ARCH-NO-HARDCODED-LANG-TOML-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"toml\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"toml\""
+
+  - id: ARCH-NO-HARDCODED-LANG-BASH-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"bash\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"bash\""
+
+  - id: ARCH-NO-HARDCODED-LANG-CSS-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"css\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"css\""
+
+  - id: ARCH-NO-HARDCODED-LANG-JSON-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"json\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"json\""
+
+  - id: ARCH-NO-HARDCODED-LANG-MARKDOWN-IN-GENERIC
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: *shared_lang_free_paths
+      exclude_paths: *shared_lang_free_excludes
+      languages: ["rust"]
+    ast_pattern: "\"markdown\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"markdown\""
 
   - id: ARCH-NO-HARDCODED-COLLECTION-MILESTONES
     severity: error

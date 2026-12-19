@@ -353,14 +353,14 @@ impl<'a> Contracts<'a> {
         match ty {
             TypeExpr::Unknown => json!({"kind": "unknown"}),
             TypeExpr::Path { .. } => json!({"opaque_type": ty}),
-            TypeExpr::RustRange { item } => {
-                json!({"rust_range": self.type_contract(owner, item, stack, depth + 1)})
+            TypeExpr::Range { item } => {
+                json!({"range": self.type_contract(owner, item, stack, depth + 1)})
             }
-            TypeExpr::RustArray { item } => {
-                json!({"rust_array": self.type_contract(owner, item, stack, depth + 1)})
+            TypeExpr::Array { item } => {
+                json!({"array": self.type_contract(owner, item, stack, depth + 1)})
             }
-            TypeExpr::RustCallArguments { args } => {
-                json!({"rust_call_arguments": args.iter().map(|arg| self.type_contract(owner, arg, stack, depth + 1)).collect::<Vec<_>>()})
+            TypeExpr::CallArguments { args } => {
+                json!({"call_arguments": args.iter().map(|arg| self.type_contract(owner, arg, stack, depth + 1)).collect::<Vec<_>>()})
             }
             TypeExpr::Applied { base, args } => json!({"applied": base, "args": args.iter()
                 .map(|arg| self.type_contract(owner, arg, stack, depth + 1)).collect::<Vec<_>>()}),

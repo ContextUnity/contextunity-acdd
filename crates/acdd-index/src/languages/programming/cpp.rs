@@ -264,6 +264,10 @@ impl LanguageProfile for Cpp {
     fn id(&self) -> &'static str {
         "cpp"
     }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        use crate::languages::profile::language_profile::ProfileFlags as F;
+        F::UNICODE_ESCAPES | F::OUT_OF_LINE_METHODS
+    }
     #[rustfmt::skip]
     fn reserved_words(&self) -> &'static [&'static str] {
         &[

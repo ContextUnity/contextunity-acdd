@@ -141,7 +141,23 @@ type FileHtmlCoverageOwners<'a> = (
     Vec<(usize, usize)>,
 );
 
-fn extract_html_coverage_owners(file_facts: &TypedFacts) -> FileHtmlCoverageOwners<'_> {
+fn inline_script_language_of(file_facts: &TypedFacts) -> Option<(&'static str, &'static str)> {
+    file_facts
+        .nodes
+        .iter()
+        .find(|node| node.kind == crate::models::tags::NodeKind::Module)
+        .and_then(|node| {
+            let host = node.language.as_str();
+            let script = crate::languages::by_id(host)?.inline_script_language()?;
+            Some((host, script))
+        })
+}
+
+fn extract_html_coverage_owners<'a>(
+    file_facts: &'a TypedFacts,
+    host_language: &'static str,
+    script_language: &'static str,
+) -> FileHtmlCoverageOwners<'a> {
     let node_languages: hashbrown::HashMap<_, _> = file_facts
         .nodes
         .iter()
@@ -152,7 +168,7 @@ fn extract_html_coverage_owners(file_facts: &TypedFacts) -> FileHtmlCoverageOwne
         .iter()
         .filter(|node| {
             node.kind == crate::models::tags::NodeKind::IslandScope
-                && node.language == crate::models::tags::LanguageId::Javascript
+                && node.language.as_str() == script_language
         })
         .map(|node| (node.line, node.end_line))
         .collect();
@@ -169,12 +185,13 @@ fn extract_html_coverage_owners(file_facts: &TypedFacts) -> FileHtmlCoverageOwne
         }
     }
     owners.retain(|(line, _), language| {
-        let whole_line_js = islands
+        let whole_line_script = islands
             .iter()
             .any(|(first, last)| first <= line && line <= last);
         match language {
-            Some("javascript") => !whole_line_js,
-            Some("html") | None => whole_line_js,
+            Some(lang) if *lang == script_language => !whole_line_script,
+            Some(lang) if *lang == host_language => whole_line_script,
+            None => whole_line_script,
             _ => false,
         }
     });
@@ -220,13 +237,12 @@ impl<'a> PreparedCoverage<'a> {
                     .file_languages
                     .insert(path.as_str(), module.language.as_str());
             }
-            if !file_facts.nodes.iter().any(|node| {
-                node.kind == crate::models::tags::NodeKind::Module
-                    && node.language == crate::models::tags::LanguageId::Html
-            }) {
+            let Some((host_language, script_language)) = inline_script_language_of(file_facts)
+            else {
                 continue;
-            }
-            let (owners, islands) = extract_html_coverage_owners(file_facts);
+            };
+            let (owners, islands) =
+                extract_html_coverage_owners(file_facts, host_language, script_language);
             if !owners.is_empty() {
                 prepared.html_owners.insert(path.as_str(), owners);
             }
@@ -245,10 +261,11 @@ impl<'a> PreparedCoverage<'a> {
         &self,
         row: &crate::models::compact_graph::CompactCoverage,
     ) -> Option<&'a str> {
+        let host = self.file_language(row.path.as_ref());
         self.html_owners
             .get(row.path.as_ref())
             .and_then(|owners| owners.get(&(row.line, row.expression.as_str())))
-            .map(|language| language.unwrap_or("html"))
+            .map(|language| language.or(host).unwrap_or(""))
     }
 
     pub(super) fn language<'b>(
@@ -263,13 +280,17 @@ impl<'a> PreparedCoverage<'a> {
             .file_language(row.path.as_ref())
             .or_else(|| fallback.filter(|lang| !lang.is_empty()));
         if let Some(islands) = self.html_islands.get(row.path.as_ref()) {
+            let script = base.and_then(|lang| {
+                crate::languages::by_id(lang)
+                    .and_then(crate::languages::LanguageProfile::inline_script_language)
+            });
             if islands
                 .iter()
                 .any(|(first, last)| *first <= row.line && row.line <= *last)
             {
-                Some("javascript")
+                script.or(base)
             } else {
-                base.or(Some("html"))
+                base
             }
         } else {
             base

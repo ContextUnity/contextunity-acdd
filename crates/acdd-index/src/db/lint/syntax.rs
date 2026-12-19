@@ -61,12 +61,13 @@ pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> 
     ensure!(source_files > 0, "lint target has no indexed source files with a compiled language profile; excluded, unsupported, and documentation files are not syntax-checked");
     let mut languages = rows(conn, &format!("SELECT f.language,count(*) files FROM files f WHERE {scope} AND {supported} GROUP BY f.language ORDER BY f.language"), params, profiles.len())?;
     for language in &mut languages {
-        language["diagnostic_scope"] = json!(match language["language"].as_str() {
-            Some("vue") => "embedded JavaScript/TypeScript scripts; template and style syntax are not checked",
-            Some("html") if crate::languages::by_id("javascript").is_some() => "HTML grammar and executable inline JavaScript; styles and template expressions are not checked",
-            Some("html") => "HTML grammar only; inline JavaScript requires the JavaScript profile",
-            _ => "stored Tree-sitter syntax diagnostics",
-        });
+        let scope = language["language"]
+            .as_str()
+            .and_then(crate::languages::by_id)
+            .map_or("stored Tree-sitter syntax diagnostics", |profile| {
+                profile.diagnostic_scope()
+            });
+        language["diagnostic_scope"] = json!(scope);
     }
     let message = if options.detail == Detail::Full {
         "e.message"

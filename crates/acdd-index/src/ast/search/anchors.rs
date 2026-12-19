@@ -4,14 +4,18 @@ use crate::languages::{AstSearchCapabilities, LanguageProfile};
 use tree_sitter::Node as Syntax;
 
 pub(super) fn source_satisfies_anchors(
-    language_id: &str,
+    profile: &dyn LanguageProfile,
     anchors: &[String],
     source: &str,
 ) -> bool {
     if anchors.is_empty() {
         return true;
     }
-    if supports_unicode_identifier_escapes(language_id) && source.contains("\\u") {
+    if profile
+        .flags()
+        .has(crate::languages::profile::language_profile::ProfileFlags::UNICODE_ESCAPES)
+        && source.contains("\\u")
+    {
         return true;
     }
     anchors
@@ -131,24 +135,4 @@ pub(super) fn extract_required_anchors(
     );
     anchors.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
     anchors
-}
-
-/// Whether identifiers of the language may be spelled with `\u` escapes.
-fn supports_unicode_identifier_escapes(language_id: &str) -> bool {
-    matches!(
-        language_id,
-        "javascript"
-            | "typescript"
-            | "tsx"
-            | "vue"
-            | "java"
-            | "kotlin"
-            | "csharp"
-            | "rust"
-            | "python"
-            | "go"
-            | "c"
-            | "cpp"
-            | "php"
-    )
 }

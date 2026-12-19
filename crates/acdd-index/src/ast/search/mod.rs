@@ -515,7 +515,7 @@ pub fn search_matchers_in_source(
             .find(|(cached, _)| *cached == *active)
             .expect("variant prepared above")
             .1;
-        if source_satisfies_anchors(matcher.profile.id(), &variant.required_anchors, source) {
+        if source_satisfies_anchors(matcher.profile, &variant.required_anchors, source) {
             active_indices.push(idx);
         } else {
             pages[idx] = Some(SearchPage::empty());
@@ -654,7 +654,7 @@ impl PreparedAstMatcher {
             .find(|(cached, _)| *cached == grammar)
             .expect("variant prepared above")
             .1;
-        if !source_satisfies_anchors(self.profile.id(), &variant.required_anchors, source) {
+        if !source_satisfies_anchors(self.profile, &variant.required_anchors, source) {
             return Ok(SearchPage::empty());
         }
         if !budget.prepare_parser(&mut self.parser) {

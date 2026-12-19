@@ -388,7 +388,10 @@ fn fixture_file_facts(
     zones: &BTreeSet<String>,
 ) -> Result<(String, TypedFacts)> {
     let profile = crate::languages::for_path(Path::new(norm)).map(|p| p.id());
-    let Some(language) = is_doc.then_some("markdown").or(profile) else {
+    let Some(language) = is_doc
+        .then_some(crate::models::tags::LanguageId::Markdown.as_str())
+        .or(profile)
+    else {
         return Ok(("unknown".to_owned(), TypedFacts::default()));
     };
     let file = FileEntry {

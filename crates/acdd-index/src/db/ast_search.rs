@@ -83,7 +83,10 @@ fn try_pattern_diagnostic(error: anyhow::Error) -> Result<Value> {
 }
 
 fn is_config_data_language(language: &str) -> bool {
-    matches!(language, "yaml" | "json" | "toml")
+    crate::languages::by_id(language).is_some_and(|p| {
+        p.flags()
+            .has(crate::languages::profile::language_profile::ProfileFlags::CONFIG_DATA)
+    })
 }
 
 fn infer_directory_ast_languages(

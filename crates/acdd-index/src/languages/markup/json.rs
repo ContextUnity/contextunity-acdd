@@ -50,6 +50,9 @@ impl LanguageProfile for Json {
     fn id(&self) -> &'static str {
         "json"
     }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        crate::languages::profile::language_profile::ProfileFlags::CONFIG_DATA
+    }
 
     fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
         &crate::languages::types::NO_PATH

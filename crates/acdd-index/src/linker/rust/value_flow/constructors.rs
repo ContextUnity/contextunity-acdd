@@ -67,7 +67,7 @@ pub(in crate::linker) fn deserializer_result<'a>(
         return None;
     }
     let payload = match payload {
-        TypeExpr::RustCallArguments { args } => match (member, args.as_slice()) {
+        TypeExpr::CallArguments { args } => match (member, args.as_slice()) {
             ("from_reader", [_, payload]) => payload,
             ("from_str" | "from_slice" | "from_value", [payload]) => payload,
             _ => &TypeExpr::Unknown,

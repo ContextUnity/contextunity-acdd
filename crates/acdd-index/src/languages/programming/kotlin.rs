@@ -108,6 +108,9 @@ impl LanguageProfile for Kotlin {
     fn id(&self) -> &'static str {
         "kotlin"
     }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        crate::languages::profile::language_profile::ProfileFlags::UNICODE_ESCAPES
+    }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &["pom.xml", "build.gradle", "build.gradle.kts"]
     }

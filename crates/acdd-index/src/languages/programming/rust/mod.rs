@@ -30,6 +30,7 @@ pub(super) const RUST_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
         ..crate::languages::types::DOTTED
     };
 
+use callable_args::{extract_scoped_identifier_reference, extract_struct_expression_calls};
 mod callable_args;
 mod cargo;
 pub(crate) mod cli_registration;
@@ -230,6 +231,29 @@ pub(crate) static RUST: Rust = Rust;
 impl LanguageProfile for Rust {
     fn id(&self) -> &'static str {
         "rust"
+    }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        use crate::languages::profile::language_profile::ProfileFlags as F;
+        F::UNICODE_ESCAPES | F::TYPED_PARSE | F::IMPORT_FRONTIER
+    }
+    fn is_trivial_source(&self, source: &str) -> bool {
+        crate::languages::profile::language_profile::is_comment_only_source(
+            source,
+            "//",
+            &["//!", "///"],
+        )
+    }
+    fn macro_projection_id(&self) -> Option<&'static str> {
+        Some(self.id())
+    }
+    fn visibility_restriction_admits(
+        &self,
+        restriction: &str,
+        owner_module: &str,
+        owner_path: &str,
+        probe_qualname: &str,
+    ) -> bool {
+        visibility::restriction_admits(restriction, owner_module, owner_path, probe_qualname)
     }
     fn test_vocabulary(&self) -> Option<&'static TestVocabulary> {
         Some(&grammar::TEST_VOCABULARY)
@@ -874,29 +898,6 @@ impl LanguageProfile for Rust {
     }
 }
 
-fn extract_struct_expression_calls(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    if let Some(name) = ctx.node.child_by_field_name("name") {
-        let text = relations::type_name(name, ctx.source, grammar::RUST_SPEC.type_wrappers);
-        let clean = text.split('<').next().unwrap_or(text).trim();
-        relations::reference(facts, ctx.owner, clean, "references", ctx.line());
-    }
-    let Some(body) = ctx.node.child_by_field_name("body") else {
-        return;
-    };
-    let mut cursor = body.walk();
-    for child in body.named_children(&mut cursor) {
-        // `S { f: val }` carries the value; shorthand `S { f }` is itself the value.
-        let value = match child.kind() {
-            "field_initializer" => child.child_by_field_name("value"),
-            "shorthand_field_initializer" => child.named_child(0),
-            _ => None,
-        };
-        if let Some(value) = value {
-            emit_callable_arg(value, ctx, facts, false);
-        }
-    }
-}
-
 fn extract_call_expression(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     registrations::emission::extract_route_builder_calls(ctx, facts);
     let Some(callee) = ctx
@@ -937,56 +938,6 @@ fn extract_call_expression(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         dynamic: false,
         receiver_hint,
     });
-}
-
-fn extract_scoped_identifier_reference(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    if let Some(parent) = ctx.parent() {
-        if matches!(
-            parent.kind(),
-            "scoped_identifier" | "scoped_type_identifier"
-        ) || (parent.kind() == "call_expression"
-            && parent
-                .child_by_field_name("function")
-                .is_some_and(|f| f.id() == ctx.node.id()))
-            || (parent.kind() == "generic_function"
-                && parent
-                    .child_by_field_name("function")
-                    .is_some_and(|f| f.id() == ctx.node.id()))
-            || (parent.kind() == "struct_expression"
-                && parent
-                    .child_by_field_name("name")
-                    .is_some_and(|n| n.id() == ctx.node.id()))
-            || (parent.kind() == "macro_invocation"
-                && parent
-                    .child_by_field_name("macro")
-                    .is_some_and(|m| m.id() == ctx.node.id()))
-        {
-            return;
-        }
-    }
-    let mut anc = ctx.parent();
-    while let Some(node) = anc {
-        match node.kind() {
-            "use_declaration"
-            | "attribute_item"
-            | "meta_item"
-            | "type_arguments"
-            | "visibility_modifier" => return,
-            "function_item" | "source_file" | "impl_item" | "trait_item" | "mod_item" => break,
-            _ => anc = node.parent(),
-        }
-    }
-    let raw = patterns::path_without_generics(ctx.node, ctx.source);
-    let raw = raw.as_str();
-    if raw.is_empty()
-        || raw.starts_with("Self::")
-        || raw.starts_with("std::")
-        || raw.starts_with("core::")
-        || raw.starts_with("alloc::")
-    {
-        return;
-    }
-    relations::reference(facts, ctx.owner, raw, "references", ctx.line());
 }
 
 /// Language profiles provided by this module.

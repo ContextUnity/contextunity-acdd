@@ -11,7 +11,10 @@ use crate::db::{
         pipeline_session::{PipelineDbSession, TempFrontierTables},
     },
 };
-use crate::languages::{self, dependency_registry::DependencyRegistry, module_name};
+use crate::languages::{
+    self, dependency_registry::DependencyRegistry, module_name,
+    profile::language_profile::ProfileFlags,
+};
 use crate::linker;
 use crate::models::{details::carries_macro_projection_state, stable_hash64, FileEntry};
 use crate::scanner;
@@ -141,7 +144,8 @@ pub(super) fn compute_delta_frontiers<'a>(
         inventory
             .iter()
             .filter(|(path, file)| {
-                file.language == "rust"
+                languages::by_id(&file.language)
+                    .is_some_and(|p| p.macro_projection_id().is_some())
                     && !facts.contains_key(**path)
                     && macro_workspaces.contains(languages::workspace_path(path).0)
             })
@@ -421,6 +425,28 @@ fn collect_changed_resolution_names(
     Ok(names)
 }
 
+fn has_profile_flag(lang: &str, flag: ProfileFlags) -> bool {
+    languages::by_id(lang).is_some_and(|p| p.flags().has(flag))
+}
+
+fn is_template_language(lang: &str) -> bool {
+    has_profile_flag(lang, ProfileFlags::TEMPLATE_LANGUAGE)
+}
+
+fn renders_templates(lang: &str) -> bool {
+    has_profile_flag(lang, ProfileFlags::RENDERS_TEMPLATES)
+}
+
+fn template_family(include_dependents: bool) -> Option<languages::LanguageFamily> {
+    let profile =
+        languages::profiles().find(|p| p.flags().has(ProfileFlags::TEMPLATE_LANGUAGE))?;
+    if include_dependents {
+        Some(profile.family())
+    } else {
+        profile.template_provider_family()
+    }
+}
+
 fn seed_initial_affected_owners(
     admission: &DeltaAdmission,
     facts: &BTreeMap<String, TypedFacts>,
@@ -436,15 +462,14 @@ fn seed_initial_affected_owners(
     if !changed_resolution.is_empty() {
         affected.extend(admitted.load_dependency_owners_for_changed_resolution()?);
     }
-    #[cfg(feature = "lang-html")]
-    {
+    if let Some(family) = template_family(false) {
         let html_targets: BTreeMap<_, Vec<_>> = modified
             .iter()
             .filter(|path| {
                 inventory
                     .get(path.as_str())
                     .or_else(|| previous.get(path.as_str()))
-                    .is_some_and(|file| file.language == "html")
+                    .is_some_and(|file| is_template_language(&file.language))
             })
             .fold(BTreeMap::new(), |mut targets, path| {
                 targets
@@ -454,11 +479,10 @@ fn seed_initial_affected_owners(
                 targets
             });
         if !html_targets.is_empty() {
-            let family = languages::LanguageFamily("python");
             for (owner, symbol, hash) in
                 admitted.load_html_render_owners(html_targets.keys().copied())?
             {
-                let Some(target) = languages::markup::html::local_template_target(
+                let Some(target) = languages::profile::resolve_template_target(
                     &owner,
                     &symbol,
                     &admission.dependencies.language_context_for_path(&owner),
@@ -467,7 +491,7 @@ fn seed_initial_affected_owners(
                 };
                 if inventory
                     .get(owner.as_str())
-                    .is_some_and(|file| file.language == "python")
+                    .is_some_and(|file| renders_templates(&file.language))
                     && html_targets
                         .get(&hash)
                         .is_some_and(|paths| paths.contains(&target.as_str()))
@@ -481,21 +505,24 @@ fn seed_initial_affected_owners(
     if !names.is_empty() {
         affected.extend(admitted.load_shared_owners_for_names(names)?);
     }
-    let changed_rust_paths: BTreeSet<_> = changed_resolution
+    let changed_macro_paths: BTreeSet<_> = changed_resolution
         .iter()
         .filter(|path| {
             inventory
                 .get(path.as_str())
                 .or_else(|| previous.get(path.as_str()))
-                .is_some_and(|file| file.language == "rust")
+                .is_some_and(|file| {
+                    languages::by_id(&file.language)
+                        .is_some_and(|p| p.macro_projection_id().is_some())
+                })
         })
         .cloned()
         .collect();
     let changed_impl_methods =
-        changed_rust_impl_methods(admitted, &changed_rust_paths, facts, old_modified_facts)?;
+        changed_rust_impl_methods(admitted, &changed_macro_paths, facts, old_modified_facts)?;
     affected.extend(persisted_possible_call_owners(
         admitted,
-        &changed_rust_paths,
+        &changed_macro_paths,
     )?);
     affected.extend(unchanged_trait_dispatch_owners(
         admitted,
@@ -513,12 +540,7 @@ fn expand_import_frontier(
     affected: &mut BTreeSet<String>,
 ) -> Result<usize> {
     let mut loaded_fact_files = 0;
-    let is_supported = |lang: &str| {
-        matches!(
-            lang,
-            "python" | "javascript" | "typescript" | "vue" | "rust"
-        )
-    };
+    let is_supported = |lang: &str| has_profile_flag(lang, ProfileFlags::IMPORT_FRONTIER);
     let mut import_frontier: BTreeSet<_> = changed_resolution
         .iter()
         .filter(|path| {
@@ -559,7 +581,6 @@ fn expand_import_frontier(
     Ok(loaded_fact_files)
 }
 
-#[cfg(feature = "lang-html")]
 fn is_scoped_html_pair(
     owner: &str,
     target: &str,
@@ -571,7 +592,6 @@ fn is_scoped_html_pair(
             == dependencies.nearest_manifest_scope_for_path(family, target)
 }
 
-#[cfg(feature = "lang-html")]
 fn initial_html_frontier(
     affected: &BTreeSet<String>,
     inventory: &BTreeMap<&str, &FileEntry>,
@@ -581,7 +601,7 @@ fn initial_html_frontier(
         .filter(|path| {
             inventory
                 .get(path.as_str())
-                .is_some_and(|file| file.language == "html")
+                .is_some_and(|file| is_template_language(&file.language))
         })
         .cloned()
         .collect();
@@ -589,21 +609,20 @@ fn initial_html_frontier(
     (frontier, visited)
 }
 
-#[cfg(feature = "lang-html")]
 fn collect_python_template_targets(
     provider: &str,
     provider_facts: &TypedFacts,
     dependencies: &DependencyRegistry,
     inventory: &BTreeMap<&str, &FileEntry>,
+    family: languages::LanguageFamily,
     affected: &mut BTreeSet<String>,
 ) {
-    let family = languages::LanguageFamily("python");
     let scope = dependencies.nearest_manifest_scope_for_path(family, provider);
     let workspace = config::workspace_path(provider).0;
     for node in provider_facts
         .nodes
         .iter()
-        .filter(|node| node.language == crate::models::tags::LanguageId::Python)
+        .filter(|node| renders_templates(node.language.as_str()))
     {
         let Some(flow) = provider_facts.flows.get(node) else {
             continue;
@@ -614,7 +633,7 @@ fn collect_python_template_targets(
             };
             if inventory
                 .get(target.as_str())
-                .is_some_and(|file| file.language == "html")
+                .is_some_and(|file| is_template_language(&file.language))
                 && config::workspace_path(&target).0 == workspace
                 && dependencies.nearest_manifest_scope_for_path(family, &target) == scope
             {
@@ -624,12 +643,12 @@ fn collect_python_template_targets(
     }
 }
 
-#[cfg(feature = "lang-html")]
 fn seed_html_targets_from_modified_python(
     admission: &DeltaAdmission,
     facts: &BTreeMap<String, TypedFacts>,
     inventory: &BTreeMap<&str, &FileEntry>,
     previous: &BTreeMap<&str, &FileEntry>,
+    family: languages::LanguageFamily,
     affected: &mut BTreeSet<String>,
 ) -> Result<()> {
     let modified_python: Vec<_> = admission
@@ -639,7 +658,7 @@ fn seed_html_targets_from_modified_python(
             inventory
                 .get(path.as_str())
                 .or_else(|| previous.get(path.as_str()))
-                .is_some_and(|file| file.language == "python")
+                .is_some_and(|file| renders_templates(&file.language))
         })
         .map(String::as_str)
         .collect();
@@ -649,7 +668,7 @@ fn seed_html_targets_from_modified_python(
     for target in admission.admitted.load_rendered_targets(&modified_python)? {
         if inventory
             .get(target.as_str())
-            .is_some_and(|file| file.language == "html")
+            .is_some_and(|file| is_template_language(&file.language))
         {
             affected.insert(target);
         }
@@ -661,6 +680,7 @@ fn seed_html_targets_from_modified_python(
                 provider_facts,
                 &admission.dependencies,
                 inventory,
+                family,
                 affected,
             );
         }
@@ -668,7 +688,6 @@ fn seed_html_targets_from_modified_python(
     Ok(())
 }
 
-#[cfg(feature = "lang-html")]
 fn collect_local_html_includes(
     owner: &str,
     facts: &BTreeMap<String, TypedFacts>,
@@ -685,14 +704,13 @@ fn collect_local_html_includes(
         .filter(|reference| reference.kind == "includes")
     {
         if let Some(target) =
-            languages::markup::html::local_template_target(owner, &reference.expression, &context)
+            languages::profile::resolve_template_target(owner, &reference.expression, &context)
         {
             record_target(owner, target);
         }
     }
 }
 
-#[cfg(feature = "lang-html")]
 fn expand_html_include_targets(
     admission: &DeltaAdmission,
     facts: &BTreeMap<String, TypedFacts>,
@@ -700,10 +718,14 @@ fn expand_html_include_targets(
     previous: &BTreeMap<&str, &FileEntry>,
     affected: &mut BTreeSet<String>,
 ) -> Result<()> {
+    let Some(family) = template_family(false) else {
+        return Ok(());
+    };
     let admitted = &admission.admitted;
     let dependencies = &admission.dependencies;
-    let family = languages::LanguageFamily("python");
-    seed_html_targets_from_modified_python(admission, facts, inventory, previous, affected)?;
+    seed_html_targets_from_modified_python(
+        admission, facts, inventory, previous, family, affected,
+    )?;
     let (mut frontier, mut visited) = initial_html_frontier(affected, inventory);
     for _ in 0..16 {
         if frontier.is_empty() {
@@ -714,7 +736,7 @@ fn expand_html_include_targets(
         let mut record_target = |owner: &str, target: String| {
             if inventory
                 .get(target.as_str())
-                .is_some_and(|file| file.language == "html")
+                .is_some_and(|file| is_template_language(&file.language))
                 && is_scoped_html_pair(owner, &target, dependencies, family)
                 && visited.insert(target.clone())
             {
@@ -733,17 +755,18 @@ fn expand_html_include_targets(
     Ok(())
 }
 
-#[cfg(feature = "lang-html")]
 fn expand_html_include_dependents(
     admission: &DeltaAdmission,
     inventory: &BTreeMap<&str, &FileEntry>,
     affected: &BTreeSet<String>,
     load_owners: &mut BTreeSet<String>,
 ) -> Result<()> {
+    let Some(family) = template_family(true) else {
+        return Ok(());
+    };
     let admitted = &admission.admitted;
     let dependencies = &admission.dependencies;
     let modified = &admission.modified;
-    let family = languages::LanguageFamily("javascript");
     let (mut frontier, mut visited) = initial_html_frontier(affected, inventory);
     for _ in 0..16 {
         if frontier.is_empty() {
@@ -759,7 +782,7 @@ fn expand_html_include_dependents(
             let Some(owner_file) = inventory.get(owner.as_str()) else {
                 continue;
             };
-            if owner_file.language != "html"
+            if !is_template_language(&owner_file.language)
                 || !targets.get(&hash).is_some_and(|paths| {
                     paths
                         .iter()
@@ -787,6 +810,9 @@ fn expand_changed_loader_root_templates(
     inventory: &BTreeMap<&str, &FileEntry>,
     affected: &mut BTreeSet<String>,
 ) -> Result<()> {
+    let Some(family) = template_family(false) else {
+        return Ok(());
+    };
     let modified = &admission.modified;
     let old_loader_roots = admission.admitted.load_modified_template_loader_roots()?;
     let new_loader_roots = facts
@@ -806,7 +832,6 @@ fn expand_changed_loader_root_templates(
         .filter(|(provider, _)| modified.contains(provider))
         .map(|(provider, directory)| (provider.as_str(), directory.as_str()))
         .chain(new_loader_roots);
-    let family = languages::LanguageFamily("python");
     let dependencies = &admission.dependencies;
     for (provider, directory) in changed_roots {
         let Some(scope) = dependencies.nearest_manifest_scope_for_path(family, provider) else {
@@ -816,7 +841,7 @@ fn expand_changed_loader_root_templates(
             inventory
                 .iter()
                 .filter(|(path, file)| {
-                    file.language == "html"
+                    is_template_language(&file.language)
                         && path
                             .strip_prefix(directory)
                             .is_some_and(|suffix| suffix.starts_with('/'))
@@ -840,7 +865,7 @@ fn add_affected_template_loader_owners(
         .filter(|path| {
             inventory
                 .get(path.as_str())
-                .is_some_and(|file| file.language == "html")
+                .is_some_and(|file| is_template_language(&file.language))
         })
         .flat_map(|path| {
             std::iter::successors(path.rsplit_once('/').map(|(dir, _)| dir), |dir| {
@@ -875,11 +900,12 @@ fn expand_template_and_named_frontiers(
         inventory
             .get(path.as_str())
             .or_else(|| previous.get(path.as_str()))
-            .is_some_and(|file| matches!(file.language.as_str(), "html" | "python"))
+            .is_some_and(|file| {
+                is_template_language(&file.language) || renders_templates(&file.language)
+            })
     });
     if template_inputs_changed {
         expand_changed_loader_root_templates(admission, facts, inventory, affected)?;
-        #[cfg(feature = "lang-html")]
         expand_html_include_targets(admission, facts, inventory, previous, affected)?;
     }
     affected.extend(semantic_fact_owners(admitted, facts, affected, inventory)?);
@@ -902,7 +928,6 @@ fn expand_template_and_named_frontiers(
         .collect();
     if template_inputs_changed {
         add_affected_template_loader_owners(admission, inventory, affected, &mut load_owners)?;
-        #[cfg(feature = "lang-html")]
         expand_html_include_dependents(admission, inventory, affected, &mut load_owners)?;
     }
     Ok(TemplateFrontierOutputs {
