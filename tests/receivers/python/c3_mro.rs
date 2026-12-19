@@ -159,3 +159,43 @@ class Runner:
         })
         .open()
 }
+
+#[test]
+fn python_mro_skips_marker_bases_resolves_type_checking_else_and_inherits_stdlib_members() {
+    let base_py = "from abc import ABC\nclass StoreBase(ABC):\n    def tenant_connection(self): pass\nclass StoreProto:\n    def tenant_connection(self): ...\n";
+    let mixin_py = "from abc import ABC\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from base import StoreProto as OpBase\nelse:\n    from base import StoreBase as OpBase\nclass MixinA(OpBase, ABC):\n    def write_item(self): pass\nclass Store(MixinA, StoreBase):\n    pass\n";
+    let consumer_py = "import ast\nimport logging\nfrom mixin import Store\nclass CustomLogger(logging.LoggerAdapter[logging.Logger]):\n    pass\nclass Collector(ast.NodeVisitor):\n    def walk(self, node):\n        self.generic_visit(node)\ndef run(store: Store, logger: CustomLogger):\n    store.tenant_connection()\n    store.write_item()\n    logger.warning('hi')\n    logger.invented_method()\n";
+    let (_workspace, db) = build_workspace(&[
+        ("base.py", base_py),
+        ("mixin.py", mixin_py),
+        ("consumer.py", consumer_py),
+    ]);
+    assert_eq!(
+        persisted_coverage(&db, "consumer.py", "store.tenant_connection")[0].0,
+        "resolved"
+    );
+    assert!(persisted_edge(
+        &db,
+        "consumer.py",
+        "calls",
+        "store.tenant_connection",
+        "base.py",
+        "base.StoreBase.tenant_connection"
+    ));
+    assert_eq!(
+        persisted_coverage(&db, "consumer.py", "store.write_item")[0].0,
+        "resolved"
+    );
+    assert_eq!(
+        persisted_coverage(&db, "consumer.py", "logger.warning")[0].0,
+        "external"
+    );
+    assert_eq!(
+        persisted_coverage(&db, "consumer.py", "self.generic_visit")[0].0,
+        "external"
+    );
+    assert_eq!(
+        persisted_coverage(&db, "consumer.py", "logger.invented_method")[0].0,
+        "unresolved"
+    );
+}

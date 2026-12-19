@@ -241,8 +241,20 @@ fn resolve_python_base_in_scope<'a>(
         return Some(Base::Unknown);
     }
     if !imports.is_empty() {
-        let [import] = imports else {
-            return Some(Base::Unknown);
+        let import = match imports {
+            [single] => *single,
+            many => {
+                let mut runtime = many.iter().copied().filter(|import| {
+                    !matches!(
+                        import.receiver_hint,
+                        Some(crate::models::ReceiverHint::TypeOnlyImport)
+                    )
+                });
+                match (runtime.next(), runtime.next()) {
+                    (Some(single), None) => single,
+                    _ => return Some(Base::Unknown),
+                }
+            }
         };
         if import.line > class.line {
             return Some(Base::Unknown);

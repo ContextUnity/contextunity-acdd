@@ -681,12 +681,14 @@ mod tests {
     /// get none, so another language's root file beside them never becomes their module.
     #[test]
     fn ancestor_candidates_come_from_the_leaf_profile_path_syntax() {
-        for (leaf, expected, absent) in [
+        let cases: Vec<(&str, &[&str], &[&str])> = vec![
+            #[cfg(feature = "lang-rust")]
             (
                 "a/b/leaf.rs",
-                &["a/b.rs", "a/b/mod.rs", "a/mod.rs", "mod.rs"][..],
-                &["a/b/__init__.py", "a/b/go.mod"][..],
+                &["a/b.rs", "a/b/mod.rs", "a/mod.rs", "mod.rs"],
+                &["a/b/__init__.py", "a/b/go.mod"],
             ),
+            #[cfg(feature = "lang-python")]
             (
                 "a/b/leaf.py",
                 &["a/b/__init__.py", "a/__init__.py"],
@@ -694,7 +696,8 @@ mod tests {
             ),
             ("a/b/Leaf.java", &[], &["a/b/mod.rs", "a/b/__init__.py"]),
             ("a/b/leaf.go", &[], &["a/b/mod.rs", "a/b/go.mod", "mod.rs"]),
-        ] {
+        ];
+        for (leaf, expected, absent) in cases {
             let got = ancestor_module_candidates(leaf);
             for want in expected {
                 assert!(got.iter().any(|c| c == want), "{leaf}: {want} in {got:?}");

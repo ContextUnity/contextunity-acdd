@@ -19,7 +19,7 @@ fn builtin_member_provenance_matrix() {
         // python_builtin_type_members_require_unshadowed_type_names
         SourceCase { kind: Case::PythonBuiltinTypeMembersRequireUnshadowedTypeNames, path: "builtin_type_members.py", source: "def standard():\n    dict.fromkeys(('a',))\n    str.maketrans('a', 'b')\ndef shadow(dict, str):\n    dict.fromkeys(('a',))\n    str.maketrans('a', 'b')\n" },
         // python_namespace_builtins_require_unshadowed_names
-        SourceCase { kind: Case::PythonNamespaceBuiltinsRequireUnshadowedNames, path: "namespace_builtins.py", source: "def standard():\n    globals()\n    locals()\n    input()\ndef shadow(globals, locals, input):\n    globals()\n    locals()\n    input()\n" },
+        SourceCase { kind: Case::PythonNamespaceBuiltinsRequireUnshadowedNames, path: "namespace_builtins.py", source: "def standard():\n    globals()\n    locals()\n    input()\n    anext(x)\n    BaseExceptionGroup('e', [])\ndef shadow(globals, locals, input):\n    globals()\n    locals()\n    input()\n" },
     ] {
         let source = row.source;
         let facts = ast::extract(row.path, "python", source).unwrap();
@@ -36,6 +36,8 @@ let profile = acdd_index::languages::by_id("python").unwrap();
         ("tuple", "count"),
         ("int", "bit_length"),
         ("float", "hex"),
+        ("ast.NodeVisitor", "generic_visit"),
+        ("http.server.BaseHTTPRequestHandler", "send_response"),
     ] {
         assert!(profile.builtin_member(receiver, member), "{receiver}.{member}");
     }
@@ -106,9 +108,11 @@ for (line, expression, expected) in [
         (2, "globals", "external"),
         (3, "locals", "external"),
         (4, "input", "external"),
-        (6, "globals", "unresolved"),
-        (7, "locals", "unresolved"),
-        (8, "input", "unresolved"),
+        (5, "anext", "external"),
+        (6, "BaseExceptionGroup", "external"),
+        (8, "globals", "unresolved"),
+        (9, "locals", "unresolved"),
+        (10, "input", "unresolved"),
     ] {
         let coverage = graph
             .coverage

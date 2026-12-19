@@ -46,7 +46,9 @@ pub(super) fn is_builtin(symbol: &str) -> bool {
             | "repr"
             | "open"
             | "iter"
+            | "aiter"
             | "next"
+            | "anext"
             | "any"
             | "all"
             | "min"
@@ -91,7 +93,9 @@ pub(super) fn is_builtin(symbol: &str) -> bool {
             | "eval"
             | "exec"
             | "BaseException"
+            | "BaseExceptionGroup"
             | "Exception"
+            | "ExceptionGroup"
             | "ArithmeticError"
             | "BufferError"
             | "LookupError"
@@ -378,6 +382,18 @@ pub(super) fn builtin_member(receiver: &str, member: &str) -> bool {
         "LoggerAdapter" | "logging.LoggerAdapter" => {
             is_logger_member(member) || member == "process"
         }
+        "ast.NodeVisitor" | "ast.NodeTransformer" => matches!(member, "visit" | "generic_visit"),
+        "http.server.BaseHTTPRequestHandler" => matches!(
+            member,
+            "send_response"
+                | "send_response_only"
+                | "send_header"
+                | "end_headers"
+                | "send_error"
+                | "log_message"
+                | "log_request"
+                | "log_error"
+        ),
         "sqlite3.Connection" => matches!(
             member,
             "execute"

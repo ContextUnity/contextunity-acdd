@@ -66,10 +66,27 @@ fn is_stub_or_overload(node: &Node) -> bool {
             .unwrap_or(false)
 }
 
+type ExternalBase<'a> = (String, &'a str, usize);
+
+/// Marker and structural Python bases whose runtime MRO entries do not shadow concrete mixin methods.
+fn is_non_shadowing_marker_base(key: &str) -> bool {
+    matches!(
+        key,
+        "abc.ABC"
+            | "typing.Protocol"
+            | "typing_extensions.Protocol"
+            | "typing.Generic"
+            | "typing_extensions.Generic"
+            | "builtins.object"
+    )
+}
+
 /// Precomputes Python C3 order and member lookup before generic reference linking.
 pub(crate) struct PythonMembers<'a> {
     members: HashMap<&'a str, HashMap<&'a str, PythonReceiverMember<'a>>>,
     supers: HashMap<&'a str, HashMap<&'a str, PythonReceiverMember<'a>>>,
+    external_bases: HashMap<&'a str, Vec<ExternalBase<'a>>>,
+    super_external_bases: HashMap<&'a str, Vec<ExternalBase<'a>>>,
     implementors: HashMap<&'a str, Vec<&'a Node>>,
 }
 
@@ -235,6 +252,8 @@ impl<'a> PythonMembers<'a> {
             return Self {
                 members: HashMap::new(),
                 supers: HashMap::new(),
+                external_bases: HashMap::new(),
+                super_external_bases: HashMap::new(),
                 implementors: HashMap::new(),
             };
         }
@@ -297,6 +316,8 @@ impl<'a> PythonMembers<'a> {
         Self {
             members: own,
             supers: HashMap::new(),
+            external_bases: HashMap::new(),
+            super_external_bases: HashMap::new(),
             implementors: HashMap::new(),
         }
         .finish(&classes, &class_ids, &orders, &mut framework_receiver)
@@ -343,8 +364,12 @@ impl<'a> PythonMembers<'a> {
             &'a str,
             &'a crate::languages::manifests::ClassHierarchyReceiverRule,
         )>,
-    ) -> HashMap<&'a str, PythonReceiverMember<'a>> {
+    ) -> (
+        HashMap<&'a str, PythonReceiverMember<'a>>,
+        Vec<ExternalBase<'a>>,
+    ) {
         let mut inherited = HashMap::new();
+        let mut external_bases = Vec::new();
         for base in order.iter().skip(usize::from(super_call)) {
             match base {
                 Base::Local(base_id) => {
@@ -355,6 +380,9 @@ impl<'a> PythonMembers<'a> {
                     }
                 }
                 Base::External(key, origin, line) => {
+                    if is_non_shadowing_marker_base(key) {
+                        continue;
+                    }
                     if let Some((provider, pack, rule)) = framework_receiver(class_path, key) {
                         Self::insert_framework_receiver_members(
                             &mut inherited,
@@ -365,13 +393,14 @@ impl<'a> PythonMembers<'a> {
                             rule,
                         );
                     }
+                    external_bases.push((key.clone(), *origin, *line));
                     // An unindexed base can override any later base's members.
                     break;
                 }
                 Base::Unknown => break,
             }
         }
-        inherited
+        (inherited, external_bases)
     }
 
     fn insert_framework_receiver_members(
@@ -400,6 +429,47 @@ impl<'a> PythonMembers<'a> {
         }
     }
 
+    fn record_class_order(
+        &mut self,
+        id: &'a str,
+        class_node: &'a Node,
+        order: &[Base<'a>],
+        own: &HashMap<&'a str, HashMap<&'a str, PythonReceiverMember<'a>>>,
+        framework_receiver: &mut impl FnMut(
+            &str,
+            &str,
+        ) -> Option<(
+            &'a str,
+            &'a str,
+            &'a crate::languages::manifests::ClassHierarchyReceiverRule,
+        )>,
+    ) {
+        if !is_stub_or_overload(class_node) && !has_protocol_or_abc_base(class_node) {
+            for base_id in order.iter().skip(1).filter_map(|base| match base {
+                Base::Local(base_id) => Some(*base_id),
+                _ => None,
+            }) {
+                self.implementors
+                    .entry(base_id)
+                    .or_default()
+                    .push(class_node);
+            }
+        }
+        let path = class_node.path.as_str();
+        let (inherited, ext_bases) =
+            Self::inherit_members_for_order(order, path, false, own, framework_receiver);
+        self.members.insert(id, inherited);
+        if !ext_bases.is_empty() {
+            self.external_bases.insert(id, ext_bases);
+        }
+        let (super_inherited, super_ext_bases) =
+            Self::inherit_members_for_order(order, path, true, own, framework_receiver);
+        self.supers.insert(id, super_inherited);
+        if !super_ext_bases.is_empty() {
+            self.super_external_bases.insert(id, super_ext_bases);
+        }
+    }
+
     fn finish(
         mut self,
         classes: &HashMap<&'a str, &'a Node>,
@@ -416,35 +486,14 @@ impl<'a> PythonMembers<'a> {
     ) -> Self {
         let own = std::mem::take(&mut self.members);
         for &id in class_ids {
-            let Some(Some(order)) = orders.get(id) else {
-                if let Some(members) = own.get(id) {
-                    self.members.insert(id, members.clone());
+            match orders.get(id).and_then(Option::as_deref) {
+                Some(order) => {
+                    self.record_class_order(id, classes[id], order, &own, framework_receiver);
                 }
-                continue;
-            };
-            let class_node = classes[id];
-            if !is_stub_or_overload(class_node) && !has_protocol_or_abc_base(class_node) {
-                for base in order.iter().skip(1) {
-                    if let Base::Local(base_id) = base {
-                        self.implementors
-                            .entry(base_id)
-                            .or_default()
-                            .push(class_node);
+                None => {
+                    if let Some(members) = own.get(id) {
+                        self.members.insert(id, members.clone());
                     }
-                }
-            }
-            for super_call in [false, true] {
-                let inherited = Self::inherit_members_for_order(
-                    order,
-                    classes[id].path.as_str(),
-                    super_call,
-                    &own,
-                    framework_receiver,
-                );
-                if super_call {
-                    self.supers.insert(id, inherited);
-                } else {
-                    self.members.insert(id, inherited);
                 }
             }
         }
@@ -483,6 +532,20 @@ impl<'a> PythonMembers<'a> {
             .and_then(|members| members.get(member))
         {
             return *result;
+        }
+        let ext_map = if super_call {
+            &self.super_external_bases
+        } else {
+            &self.external_bases
+        };
+        if let Some(bases) = ext_map.get(class.id.as_str()) {
+            if let Some(profile) = crate::languages::by_id("python") {
+                for (key, origin, line) in bases {
+                    if profile.builtin_member(key, member) {
+                        return PythonReceiverMember::External(origin, *line, Some(origin), None);
+                    }
+                }
+            }
         }
         PythonReceiverMember::Unknown
     }

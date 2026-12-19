@@ -3,3 +3,25 @@ id = "command"
 language = "python"
 activation = [{ kind = "package", name = "typer" }]
 operation = { kind = "decorated_registration", modules = ["typer"], constructor = "Typer", member = "command", name_keyword = "name", provider = "typer", category = "cli_command" }
+
+[[class_hierarchy_receivers]]
+bases = ["typer.Typer", "typer.main.Typer"]
+provider = "typer.Typer"
+members = ["command", "callback", "add_typer"]
+
+[[syntax_rules]]
+id = "typer-app"
+language = "python"
+activation = [{ kind = "package", name = "typer" }]
+operation = { kind = "receiver_type", receiver = { name = "typer.Typer", module = "typer", export = "Typer", members = ["command", "callback", "add_typer"], properties = {}, callback_callees = ["Typer", "typer.Typer"], generic = false } }
+
+[[class_hierarchy_receivers]]
+bases = ["typer.testing.CliRunner"]
+provider = "typer.testing.CliRunner"
+members = ["invoke"]
+
+[[syntax_rules]]
+id = "cli-runner"
+language = "python"
+activation = [{ kind = "package", name = "typer" }]
+operation = { kind = "receiver_type", receiver = { name = "typer.testing.CliRunner", module = "typer.testing", export = "CliRunner", members = ["invoke"], properties = {}, callback_callees = ["CliRunner", "typer.testing.CliRunner"], generic = false } }
