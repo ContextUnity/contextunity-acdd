@@ -5,8 +5,8 @@ use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::support::c_family;
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
-    SyntaxGrammarSpec,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
+    LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
@@ -137,7 +137,63 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "arguments",
     )],
     callee_wrappers: &[("template_function", "name")],
+    pattern_wrappers: &["translation_unit"],
+    expression_wrappers: &["expression_statement"],
+    signature_bodies: &["compound_statement"],
+    metrics: Some(&CPP_METRICS),
+    bindings: Some(&CPP_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static CPP_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["function_definition"],
+    statement_containers: &["compound_statement", "case_statement", "declaration_list"],
+    control_clauses: &["else_clause", "catch_clause"],
+    ignored_stmts: &["case_statement"],
+    case_headers: &["case_statement"],
+    branch_and_nest: &[
+        "for_statement",
+        "while_statement",
+        "do_statement",
+        "switch_statement",
+        "catch_clause",
+        "conditional_expression",
+    ],
+    if_branches: &["if_statement"],
+    else_clause: Some("else_clause"),
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||", "and", "or"],
+    labeled_jumps: &["break_statement", "continue_statement"],
+    call_excludes: &["call_expression"],
+    member_excludes: &["field_expression"],
+    ident_normalize: Some("identifier"),
+    string_skeletons: &["string_literal", "raw_string_literal", "char_literal"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static CPP_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("parameter_declaration", BindingRule::Parameter),
+        ("optional_parameter_declaration", BindingRule::Parameter),
+        ("pointer_declarator", BindingRule::Field("declarator")),
+        ("reference_declarator", BindingRule::Field("declarator")),
+        ("array_declarator", BindingRule::Field("declarator")),
+        ("function_declarator", BindingRule::Field("declarator")),
+        ("init_declarator", BindingRule::Field("declarator")),
+        ("parenthesized_declarator", BindingRule::FirstChild),
+        ("parameter_list", BindingRule::Container),
+    ],
+    lhs: &[
+        ("assignment_expression", BindingLhsRule::Field("left")),
+        (
+            "init_declarator",
+            BindingLhsRule::Declarator {
+                fallback_ident: false,
+            },
+        ),
+    ],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 fn function_declarator(mut node: Syntax<'_>) -> Option<Syntax<'_>> {
@@ -329,7 +385,13 @@ impl LanguageProfile for Cpp {
             relations::reference(facts, ctx.owner, class_name, "references", ctx.line());
         }
         if let Some(bases) = syntax::child(ctx.node, &["base_class_clause"]) {
-            ctx.type_references(facts, bases, "inherits", &["access_specifier", "virtual"]);
+            ctx.type_references(
+                facts,
+                bases,
+                "inherits",
+                &["access_specifier", "virtual"],
+                SPEC.type_wrappers,
+            );
         }
     }
     fn metadata(

@@ -564,11 +564,63 @@ mod tests {
                 conditionals: &["bogus_kind"],
                 ..SyntaxGrammarSpec::DEFAULT
             },
+            SyntaxGrammarSpec {
+                pattern_wrappers: &["bogus_kind"],
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                expression_wrappers: &["bogus_kind"],
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                module_scopes: &["bogus_kind"],
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                non_boundary_scopes: &["bogus_kind"],
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                route_candidates: Some(&["bogus_kind"]),
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                metrics: Some(&super::types::MetricsGrammarSpec {
+                    nested_decls: &["bogus_kind"],
+                    ..super::types::MetricsGrammarSpec::DEFAULT
+                }),
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                bindings: Some(&super::types::BindingGrammarSpec {
+                    rules: &[("bogus_kind", super::types::BindingRule::Ident)],
+                    ..super::types::BindingGrammarSpec::DEFAULT
+                }),
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                bindings: Some(&super::types::BindingGrammarSpec {
+                    callable_scopes: &["bogus_kind"],
+                    ..super::types::BindingGrammarSpec::DEFAULT
+                }),
+                ..SyntaxGrammarSpec::DEFAULT
+            },
+            SyntaxGrammarSpec {
+                metrics: Some(&super::types::MetricsGrammarSpec {
+                    logical_ops: &["bogus_kind"],
+                    ..super::types::MetricsGrammarSpec::DEFAULT
+                }),
+                ..SyntaxGrammarSpec::DEFAULT
+            },
         ];
         for (idx, invalid) in invalid_cases.iter().enumerate() {
+            let err = invalid
+                .compile(&grammar)
+                .err()
+                .unwrap_or_else(|| panic!("invalid spec case {idx} must fail closed"));
             assert!(
-                invalid.compile(&grammar).is_err(),
-                "invalid spec case {idx} must fail closed"
+                err.to_string().contains("bogus_kind"),
+                "invalid spec case {idx} error must name 'bogus_kind', got: {err}"
             );
         }
     }

@@ -2,8 +2,9 @@ use crate::ast::syntax::{field, text};
 use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
-    call, module_stem, parse_package_declaration, CallForm, DeclarationRole, ImportPath,
-    LanguageFamily, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    call, module_stem, parse_package_declaration, BindingGrammarSpec, BindingLhsRule, BindingRule,
+    CallForm, DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata,
+    SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
@@ -60,7 +61,45 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "function",
         "arguments",
     )],
+    pattern_wrappers: &["source_file"],
+    expression_wrappers: &["expression_statement"],
+    module_scopes: &["source_file"],
+    signature_bodies: &["block"],
+    metrics: Some(&GO_METRICS),
+    bindings: Some(&GO_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static GO_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["function_declaration", "method_declaration"],
+    statement_containers: &["block"],
+    ignored_stmts: &["empty_statement"],
+    branch_and_nest: &["for_statement"],
+    if_branches: &["if_statement"],
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||"],
+    labeled_jumps: &["break_statement", "continue_statement"],
+    call_excludes: &["call_expression"],
+    ident_normalize: Some("identifier"),
+    string_skeletons: &["interpreted_string_literal", "raw_string_literal"],
+    number_skeletons: &["int_literal", "float_literal"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static GO_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("parameter_declaration", BindingRule::Parameter),
+        ("variadic_parameter_declaration", BindingRule::Parameter),
+        ("parameter_list", BindingRule::Container),
+        ("expression_list", BindingRule::Container),
+    ],
+    lhs: &[
+        ("assignment_statement", BindingLhsRule::Field("left")),
+        ("short_var_declaration", BindingLhsRule::Field("left")),
+    ],
+    callable_scopes: &["func_literal"],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 impl LanguageProfile for Go {
@@ -175,6 +214,15 @@ impl LanguageProfile for Go {
     }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(&SPEC)
+    }
+    fn ast_search_capabilities(&self) -> crate::languages::types::AstSearchCapabilities {
+        crate::languages::types::AstSearchCapabilities {
+            fragment_probe: Some(crate::languages::types::AstSearchProbe {
+                prefix: "package __acdd\nfunc __acdd_probe() { ",
+                suffix: " }",
+            }),
+            ..crate::languages::types::AstSearchCapabilities::default()
+        }
     }
     fn node_prefix(&self, _kind: &str) -> &'static str {
         "go"

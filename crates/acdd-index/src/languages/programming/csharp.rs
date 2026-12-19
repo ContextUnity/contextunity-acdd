@@ -2,7 +2,8 @@ use crate::ast::syntax::{field, text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support::{self as syntax};
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
+    LanguageFamily, MetricsGrammarSpec, SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
@@ -64,7 +65,59 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("invocation_expression", "function", "arguments"),
         crate::languages::types::CallSyntax::new("object_creation_expression", "type", "arguments"),
     ],
+    pattern_wrappers: &["compilation_unit"],
+    expression_wrappers: &["expression_statement"],
+    signature_bodies: &["block"],
+    type_wrappers: &["generic_name"],
+    metrics: Some(&CSHARP_METRICS),
+    bindings: Some(&CSHARP_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static CSHARP_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["method_declaration", "class_declaration"],
+    statement_containers: &["block", "switch_body", "declaration_list"],
+    control_clauses: &["catch_clause", "finally_clause"],
+    ignored_stmts: &["empty_statement"],
+    branch_and_nest: &[
+        "for_statement",
+        "foreach_statement",
+        "while_statement",
+        "do_statement",
+        "switch_statement",
+        "switch_expression",
+        "catch_clause",
+        "conditional_expression",
+    ],
+    if_branches: &["if_statement"],
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||"],
+    labeled_jumps: &["break_statement", "continue_statement"],
+    opaque_paths: &["qualified_name"],
+    call_excludes: &["invocation_expression"],
+    member_excludes: &["member_access_expression"],
+    ident_normalize: Some("identifier"),
+    string_skeletons: &["string_literal", "raw_string_literal"],
+    number_skeletons: &["integer_literal"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static CSHARP_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("parameter", BindingRule::Parameter),
+        ("parameter_list", BindingRule::Container),
+    ],
+    lhs: &[
+        ("assignment_expression", BindingLhsRule::Field("left")),
+        (
+            "variable_declarator",
+            BindingLhsRule::Declarator {
+                fallback_ident: true,
+            },
+        ),
+    ],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 impl LanguageProfile for CSharp {
@@ -182,7 +235,7 @@ impl LanguageProfile for CSharp {
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(bases) = syntax::child(ctx.node, &["base_list"]) {
-            ctx.type_references(facts, bases, "bases", &[]);
+            ctx.type_references(facts, bases, "bases", &[], SPEC.type_wrappers);
         }
     }
 }

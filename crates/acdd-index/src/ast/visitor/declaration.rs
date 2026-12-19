@@ -48,7 +48,9 @@ pub(super) fn build_declaration_details(
     if !doc.is_empty() {
         details.insert("doc".into(), json!(doc));
     }
-    if let Some(signature) = declaration_signature_if_informative(node, source) {
+    if let Some(signature) =
+        declaration_signature_if_informative(node, source, context.syntax.as_deref())
+    {
         details.insert("signature".into(), json!(signature));
     }
     if let Some(test_role) = test_role {
@@ -152,15 +154,24 @@ impl<'a> ScopeTraversal<'_, 'a> {
             metadata
         };
         let test_role = context.profile.test_role(node, source, context.file);
-        let prototype_owner = (language == "javascript"
-            && matches!(node_kind, "function_expression" | "arrow_function")
+        let is_callable_kind = context
+            .syntax
+            .as_deref()
+            .and_then(|s| s.classify(node.kind_id()))
+            .map_or(is_callable, |k| k.is_callable_scope());
+        let is_callable_value = context.syntax.as_deref().map_or(is_callable_kind, |s| {
+            s.has_flag(
+                node.kind_id(),
+                crate::languages::types::KindFlag::CallableValue,
+            )
+        });
+        let prototype_owner =
+            (language == "javascript" && is_callable_value && metadata.is_method == Some(true))
+                .then(|| metadata.receiver_type.clone())
+                .flatten();
+        let out_of_line_owner = (matches!(language, "cpp" | "go")
+            && is_callable_kind
             && metadata.is_method == Some(true))
-        .then(|| metadata.receiver_type.clone())
-        .flatten();
-        let out_of_line_owner = (matches!(
-            (language, node_kind),
-            ("cpp", "function_definition") | ("go", "method_declaration")
-        ) && metadata.is_method == Some(true))
         .then(|| {
             metadata
                 .receiver_type
@@ -219,7 +230,8 @@ impl<'a> ScopeTraversal<'_, 'a> {
                 &context.file.state,
                 node_kind,
                 ancestors,
-            ),
+            )
+            .with_syntax(context.syntax.as_deref()),
             facts,
         );
         frame.reserved_flow_slot = true;
@@ -251,7 +263,8 @@ pub(super) fn emit_node_references<'a>(
         node_kind,
         event.ancestors,
     )
-    .with_owner_receiver(owner_receiver);
+    .with_owner_receiver(owner_receiver)
+    .with_syntax(context.syntax.as_deref());
     if context
         .syntax
         .as_ref()
@@ -283,7 +296,11 @@ pub(super) fn emit_node_references<'a>(
             receiver_hint: None,
         });
     }
-    if matches!(node_kind, "call" | "call_expression") {
+    if context
+        .syntax
+        .as_deref()
+        .is_some_and(|s| s.call_syntax(node_kind).is_some())
+    {
         routes::dependency_injection(&ctx, context.rule_ir, facts);
     }
     if context
@@ -293,7 +310,13 @@ pub(super) fn emit_node_references<'a>(
     {
         if let Some(shape) = crate::languages::mutation_shape(context.profile) {
             let span = relations::RelationSpan::from_ctx(&ctx);
-            mutation::mutation(span, facts, shape, (places, event.ancestors));
+            mutation::mutation(
+                span,
+                facts,
+                shape,
+                context.syntax.as_deref(),
+                (places, event.ancestors),
+            );
         }
         context.profile.extract_mutations(&ctx, facts);
     }

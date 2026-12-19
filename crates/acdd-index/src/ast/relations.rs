@@ -1,5 +1,6 @@
 use super::places::ELEMENT_SEGMENT;
 use super::syntax::{text, Syntax};
+use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::models::{Facts, Reference};
 
 #[derive(Clone, Copy)]
@@ -51,11 +52,8 @@ pub(crate) fn reference(facts: &mut Facts, owner: &str, expression: &str, kind: 
     });
 }
 
-pub(crate) fn type_name<'a>(node: Syntax<'_>, source: &'a str) -> &'a str {
-    if matches!(
-        node.kind(),
-        "generic_type" | "generic_function" | "subscript"
-    ) {
+pub(crate) fn type_name<'a>(node: Syntax<'_>, source: &'a str, type_wrappers: &[&str]) -> &'a str {
+    if type_wrappers.contains(&node.kind()) {
         node.child_by_field_name("name")
             .or_else(|| node.child_by_field_name("value"))
             .or_else(|| node.child_by_field_name("function"))
@@ -72,6 +70,7 @@ pub(crate) fn type_references_at(
     type_node: Syntax<'_>,
     source: &str,
     line_offset: usize,
+    syntax: &CompiledSyntaxGrammar,
     reserved_words: &[&str],
 ) {
     type_references_impl(
@@ -79,8 +78,8 @@ pub(crate) fn type_references_at(
         owner,
         type_node,
         source,
-        line_offset,
-        None,
+        (line_offset, None),
+        syntax,
         reserved_words,
     );
 }
@@ -90,8 +89,8 @@ pub(crate) fn type_references_with_value_queries(
     owner: &str,
     type_node: Syntax<'_>,
     source: &str,
-    line: usize,
-    line_offset: usize,
+    (line, line_offset): (usize, usize),
+    syntax: &CompiledSyntaxGrammar,
     reserved_words: &[&str],
 ) {
     type_references_impl(
@@ -99,8 +98,8 @@ pub(crate) fn type_references_with_value_queries(
         owner,
         type_node,
         source,
-        line_offset,
-        Some(line),
+        (line_offset, Some(line)),
+        syntax,
         reserved_words,
     );
 }
@@ -127,8 +126,8 @@ fn type_references_impl(
     owner: &str,
     type_node: Syntax<'_>,
     source: &str,
-    line_offset: usize,
-    legacy_line: Option<usize>,
+    (line_offset, legacy_line): (usize, Option<usize>),
+    syntax: &CompiledSyntaxGrammar,
     reserved_words: &[&str],
 ) {
     let mut stack = vec![(type_node, false)];
@@ -139,38 +138,42 @@ fn type_references_impl(
             .filter(|_| !value_query)
             .unwrap_or(position.row + line_offset + 1);
         let column = exact_position.then_some(position.column);
-        match n.kind() {
-            "scoped_type_identifier" | "attribute" => {
-                push_type_reference(facts, owner, text(n, source), line, column);
+        let entry = syntax.classify(n.kind_id());
+        if entry.is_some_and(|k| k.has_flag(KindFlag::QualifiedTypeRef)) {
+            push_type_reference(facts, owner, text(n, source), line, column);
+        } else if entry.is_some_and(|k| k.has_flag(KindFlag::SimpleTypeRef)) {
+            let name = text(n, source);
+            if !name.starts_with('\'')
+                && name != "_"
+                && !reserved_words.contains(&name)
+                && !is_declaring_type_parameter(n, source, name, syntax)
+            {
+                push_type_reference(facts, owner, name, line, column);
             }
-            "type_identifier" | "identifier" => {
-                let name = text(n, source);
-                if !name.starts_with('\'')
-                    && name != "_"
-                    && !reserved_words.contains(&name)
-                    && !is_declaring_type_parameter(n, source, name)
-                {
-                    push_type_reference(facts, owner, name, line, column);
-                }
-            }
-            _ => {
-                let direct_query =
-                    n.kind() == "type_query" && !n.has_error() && n.named_child_count() == 1;
-                let mut cursor = n.walk();
-                for child in n.named_children(&mut cursor) {
-                    stack.push((child, direct_query && child.kind() == "identifier"));
-                }
+        } else {
+            let direct_query = entry.is_some_and(|k| k.has_flag(KindFlag::TypeQuery))
+                && !n.has_error()
+                && n.named_child_count() == 1;
+            let mut cursor = n.walk();
+            for child in n.named_children(&mut cursor) {
+                let is_simple = syntax.has_flag(child.kind_id(), KindFlag::SimpleTypeRef);
+                stack.push((child, direct_query && is_simple));
             }
         }
     }
 }
 
-fn ancestor_declares_type_param(ancestor: Syntax<'_>, source: &str, name: &str) -> bool {
+fn ancestor_declares_type_param(
+    ancestor: Syntax<'_>,
+    source: &str,
+    name: &str,
+    syntax: &CompiledSyntaxGrammar,
+) -> bool {
     if let Some(params) = ancestor.child_by_field_name("type_parameters") {
         let mut cursor = params.walk();
         let matched = params
             .named_children(&mut cursor)
-            .filter(|param| param.kind() == "type_parameter")
+            .filter(|param| syntax.has_flag(param.kind_id(), KindFlag::TypeParameter))
             .any(|param| {
                 param
                     .child_by_field_name("name")
@@ -182,17 +185,22 @@ fn ancestor_declares_type_param(ancestor: Syntax<'_>, source: &str, name: &str) 
             return true;
         }
     }
-    ancestor.kind() == "infer_type"
+    syntax.has_flag(ancestor.kind_id(), KindFlag::InferType)
         && ancestor
             .child_by_field_name("type_parameter")
             .or_else(|| ancestor.named_child(0))
             .is_some_and(|param| text(param, source) == name)
 }
 
-fn is_declaring_type_parameter(node: Syntax<'_>, source: &str, name: &str) -> bool {
+fn is_declaring_type_parameter(
+    node: Syntax<'_>,
+    source: &str,
+    name: &str,
+    syntax: &CompiledSyntaxGrammar,
+) -> bool {
     let mut current = node.parent();
     while let Some(ancestor) = current {
-        if ancestor_declares_type_param(ancestor, source, name) {
+        if ancestor_declares_type_param(ancestor, source, name, syntax) {
             return true;
         }
         current = ancestor.parent();
@@ -211,6 +219,7 @@ pub(crate) fn strip_receiver<'e>(expression: &'e str, receiver: &str) -> Option<
 pub(crate) fn member_access(
     span: RelationSpan<'_, '_>,
     facts: &mut Facts,
+    syntax: &CompiledSyntaxGrammar,
     member_kinds: &[&str],
     ambient_receivers: &[&str],
 ) {
@@ -234,28 +243,20 @@ pub(crate) fn member_access(
         return;
     }
     if let Some(parent) = span.parent() {
-        if matches!(
-            parent.kind(),
-            "assignment"
-                | "augmented_assignment"
-                | "assignment_expr"
-                | "compound_assignment_expr"
-                | "assignment_expression"
-                | "augmented_assignment_expression"
-                | "update_expression"
-        ) && (parent.child_by_field_name("left") == Some(node)
-            || parent.child_by_field_name("argument") == Some(node))
+        if syntax.has_flag(parent.kind_id(), KindFlag::AssignmentParent)
+            && (parent.child_by_field_name("left") == Some(node)
+                || parent.child_by_field_name("argument") == Some(node))
         {
             return;
         }
-        if matches!(parent.kind(), "call" | "call_expression")
+        if syntax.call_syntax(parent.kind()).is_some()
             && parent.child_by_field_name("function") == Some(node)
         {
             return;
         }
     }
     if let Some(field) = node.child_by_field_name("field") {
-        if field.kind() == "integer_literal" {
+        if syntax.has_flag(field.kind_id(), KindFlag::NumberSkeleton) {
             return;
         }
     }

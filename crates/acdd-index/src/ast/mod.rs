@@ -562,7 +562,14 @@ mod legacy_hook_tests {
                     profile: &Legacy,
                     language_context: &language_context,
                     rule_ir,
-                    route_context: routes::RouteContext::build(root, source, &language_context),
+                    route_context: routes::RouteContext::build(
+                        root,
+                        source,
+                        &language_context,
+                        Legacy
+                            .syntax_grammar_spec()
+                            .and_then(|spec| spec.compile_cached(&root.language()).ok()),
+                    ),
                     file: Legacy.prepare(root, source),
                     module: "typed",
                     offset,

@@ -2,8 +2,8 @@
 
 use super::{mutations, string_forms};
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportKind, SyntaxGrammarSpec, TestVocabulary, Visibility,
-    C_STYLE_COMMENTS,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportKind,
+    MetricsGrammarSpec, SyntaxGrammarSpec, TestVocabulary, Visibility, C_STYLE_COMMENTS,
 };
 
 /// Iterator, collection, and slice methods whose first argument is a per-element callback.
@@ -49,6 +49,80 @@ pub(super) static TEST_VOCABULARY: TestVocabulary = TestVocabulary {
     ],
     assertions: &["assert!", "debug_assert!"],
     callable_keyword: "fn",
+};
+
+static RUST_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &[
+        "function_item",
+        "struct_item",
+        "enum_item",
+        "impl_item",
+        "trait_item",
+        "mod_item",
+    ],
+    statement_containers: &["block", "declaration_list", "match_block"],
+    control_clauses: &["else_clause"],
+    ignored_stmts: &[
+        "empty_statement",
+        "match_arm",
+        "visibility_modifier",
+        "attribute_item",
+        "inner_attribute_item",
+    ],
+    branch_and_nest: &[
+        "for_expression",
+        "while_expression",
+        "loop_expression",
+        "match_expression",
+    ],
+    if_branches: &["if_expression"],
+    else_clause: Some("else_clause"),
+    closures: &["closure_expression"],
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||"],
+    labeled_jumps: &["break_expression", "continue_expression"],
+    jump_labels: &["label"],
+    opaque_paths: &[
+        "scoped_identifier",
+        "scoped_type_identifier",
+        "use_declaration",
+        "use_as_clause",
+        "use_list",
+    ],
+    call_excludes: &["call_expression", "macro_invocation"],
+    member_excludes: &["field_expression"],
+    ident_normalize: Some("identifier"),
+    string_skeletons: &["char_literal"],
+    number_skeletons: &["integer_literal", "float_literal"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static RUST_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("shorthand_field_identifier", BindingRule::Ident),
+        ("parameter", BindingRule::Parameter),
+        ("tuple_struct_pattern", BindingRule::PatternSkipType),
+        ("struct_pattern", BindingRule::PatternSkipType),
+        ("field_pattern", BindingRule::PatternSkipTypeInner),
+        ("ref_pattern", BindingRule::PatternSkipType),
+        ("captured_pattern", BindingRule::PatternSkipType),
+        ("or_pattern", BindingRule::PatternSkipTypeInner),
+        ("parameters", BindingRule::Container),
+        ("tuple_pattern", BindingRule::Container),
+        ("slice_pattern", BindingRule::Container),
+        ("reference_pattern", BindingRule::Container),
+        ("match_pattern", BindingRule::Container),
+        ("mut_pattern", BindingRule::Container),
+    ],
+    lhs: &[(
+        "let_declaration",
+        BindingLhsRule::Declarator {
+            fallback_ident: false,
+        },
+    )],
+    callable_scopes: &["closure_expression"],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
@@ -103,6 +177,16 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "arguments",
     )],
     callee_wrappers: &[("generic_function", "function")],
+    pattern_wrappers: &["source_file"],
+    expression_wrappers: &["expression_statement"],
+    module_scopes: &["source_file"],
+    non_boundary_scopes: &["struct_item", "enum_item"],
+    type_scopes_are_boundaries: true,
+    signature_bodies: &["block"],
+    type_wrappers: &["generic_type", "generic_function"],
+    assignment_parents: &["assignment_expression", "compound_assignment_expr"],
+    metrics: Some(&RUST_METRICS),
+    bindings: Some(&RUST_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
 };
 /// Prelude trait methods that are standard conversion mappers; of `Iterator`, only the `map` adapter.

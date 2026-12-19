@@ -1,4 +1,5 @@
 use crate::ast::syntax::text;
+use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::languages::{AstSearchCapabilities, LanguageProfile};
 use tree_sitter::Node as Syntax;
 
@@ -40,12 +41,16 @@ pub(super) fn extract_required_anchors(
         return Vec::new();
     };
     let capabilities = profile.ast_search_capabilities();
+    let syntax = profile
+        .syntax_grammar_spec_for_language(&root.language())
+        .and_then(|spec| spec.compile_cached(&root.language()).ok());
     let mut anchors = Vec::new();
 
     struct AnchorWalkContext<'a> {
         source: &'a str,
         reserved_words: &'a [&'a str],
         capabilities: &'a AstSearchCapabilities,
+        syntax: Option<&'a CompiledSyntaxGrammar>,
     }
 
     fn walk(
@@ -59,7 +64,16 @@ pub(super) fn extract_required_anchors(
             return;
         }
         let kind = node.kind();
-        if kind.contains("comment") || is_literal_container_kind(kind) {
+        let kind_id = node.kind_id();
+        let is_comment = |id| {
+            ctx.syntax
+                .is_some_and(|s| s.has_flag(id, KindFlag::Comment))
+        };
+        let is_literal = ctx.syntax.is_some_and(|s| {
+            s.has_flag(kind_id, KindFlag::StringSkeleton)
+                || s.has_flag(kind_id, KindFlag::SearchLiteral)
+        });
+        if is_comment(kind_id) || is_literal {
             return;
         }
         let token = text(node, ctx.source);
@@ -82,14 +96,14 @@ pub(super) fn extract_required_anchors(
                         .contains(&child.kind())
                         && child
                             .named_children(&mut child.walk())
-                            .all(|nested| nested.kind().contains("comment"))
+                            .all(|nested| is_comment(nested.kind_id()))
                 }));
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if declaration_prefix_end.is_some_and(|end| child.start_byte() >= end) {
                 break;
             }
-            if child.kind().contains("comment")
+            if is_comment(child.kind_id())
                 || (omit_declaration_body
                     && ctx
                         .capabilities
@@ -106,6 +120,7 @@ pub(super) fn extract_required_anchors(
         source,
         reserved_words: profile.reserved_words(),
         capabilities: &capabilities,
+        syntax: syntax.as_deref(),
     };
     walk(
         &walk_ctx,
@@ -136,13 +151,4 @@ fn supports_unicode_identifier_escapes(language_id: &str) -> bool {
             | "cpp"
             | "php"
     )
-}
-
-/// Whether a syntax node kind holds literal text (strings, characters, regexes, templates).
-fn is_literal_container_kind(kind: &str) -> bool {
-    kind.contains("string")
-        || kind.contains("char")
-        || kind.contains("regex")
-        || kind.contains("template")
-        || kind.contains("heredoc")
 }

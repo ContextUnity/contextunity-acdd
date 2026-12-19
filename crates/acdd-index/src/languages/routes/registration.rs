@@ -169,8 +169,12 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
 }
 
 #[cfg(feature = "lang-python")]
-pub(crate) fn declaration_candidate(ctx: &SyntaxContext<'_, '_>, rule_ir: &RuleIRHandle) -> bool {
-    declarations::decorators(ctx.node)
+pub(crate) fn declaration_candidate(
+    ctx: &SyntaxContext<'_, '_>,
+    syntax: &crate::languages::types::CompiledSyntaxGrammar,
+    rule_ir: &RuleIRHandle,
+) -> bool {
+    declarations::decorators(ctx.node, syntax)
         .into_iter()
         .any(|decorator| {
             let Some(call) = decorator
@@ -198,12 +202,13 @@ pub(crate) fn declaration_candidate(ctx: &SyntaxContext<'_, '_>, rule_ir: &RuleI
 
 pub(crate) fn declaration_with_context(
     ctx: &SyntaxContext<'_, '_>,
+    syntax: &crate::languages::types::CompiledSyntaxGrammar,
     facts: &mut Facts,
     rule_ir: &RuleIRHandle,
     route_context: &RouteContext,
 ) {
     let (node, source, owner, offset) = (ctx.node, ctx.source, ctx.owner, ctx.offset);
-    for decorator in declarations::decorators(node) {
+    for decorator in declarations::decorators(node, syntax) {
         let Some(call) = decorator
             .named_child(0)
             .filter(|n| matches!(n.kind(), "call" | "call_expression"))

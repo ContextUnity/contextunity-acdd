@@ -1,15 +1,22 @@
 use super::relations::{reference, RelationSpan};
 use super::syntax::{field, text};
+use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::models::{details::NodeDetailKey, Facts};
 use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use serde_json::json;
 use tree_sitter::Node as Syntax;
 
-fn declaration_signature(node: Syntax<'_>, source: &str) -> String {
+fn declaration_signature(
+    node: Syntax<'_>,
+    source: &str,
+    syntax: Option<&CompiledSyntaxGrammar>,
+) -> String {
     let mut c = node.walk();
     let body_node = node.child_by_field_name("body").or_else(|| {
-        node.named_children(&mut c)
-            .find(|ch| matches!(ch.kind(), "message_body" | "enum_body"))
+        syntax.and_then(|syntax| {
+            node.named_children(&mut c)
+                .find(|ch| syntax.has_flag(ch.kind_id(), KindFlag::SignatureBody))
+        })
     });
     let end = body_node.map_or(node.end_byte(), |b| b.start_byte());
     source[node.start_byte()..end]
@@ -21,7 +28,10 @@ fn declaration_signature(node: Syntax<'_>, source: &str) -> String {
         .collect()
 }
 
-fn declaration_signature_is_informative(node: Syntax<'_>) -> bool {
+fn declaration_signature_is_informative(
+    node: Syntax<'_>,
+    syntax: Option<&CompiledSyntaxGrammar>,
+) -> bool {
     let parameters = node
         .child_by_field_name("parameters")
         .or_else(|| node.child_by_field_name("formal_parameters"));
@@ -36,16 +46,17 @@ fn declaration_signature_is_informative(node: Syntax<'_>) -> bool {
     let Some(body) = node.child_by_field_name("body") else {
         return true;
     };
-    if !matches!(
-        body.kind(),
-        "block" | "statement_block" | "function_body" | "compound_statement"
-    ) {
+    let Some(syntax) = syntax else {
+        return true;
+    };
+    if !syntax.has_flag(body.kind_id(), KindFlag::SignatureBody) {
         return true;
     }
     let mut cursor = body.walk();
     let informative = body.named_children(&mut cursor).any(|child| {
-        !child.kind().contains("comment")
-            && !matches!(child.kind(), "pass_statement" | "empty_statement")
+        !syntax
+            .classify(child.kind_id())
+            .is_some_and(|k| k.is_comment() || k.has_flag(KindFlag::IgnoredStmt))
     });
     informative
 }
@@ -53,8 +64,10 @@ fn declaration_signature_is_informative(node: Syntax<'_>) -> bool {
 pub(super) fn declaration_signature_if_informative(
     node: Syntax<'_>,
     source: &str,
+    syntax: Option<&CompiledSyntaxGrammar>,
 ) -> Option<String> {
-    declaration_signature_is_informative(node).then(|| declaration_signature(node, source))
+    declaration_signature_is_informative(node, syntax)
+        .then(|| declaration_signature(node, source, syntax))
 }
 
 /// Projects a language profile's `SymbolMetadata` onto declaration node details.
@@ -131,26 +144,27 @@ pub(super) fn symbol_metadata_details(
 }
 
 /// Extracts doc comments preceding the syntax node.
-pub(crate) fn doc_comment(node: Syntax<'_>, source: &str) -> String {
+pub(crate) fn doc_comment(
+    node: Syntax<'_>,
+    source: &str,
+    syntax: Option<&CompiledSyntaxGrammar>,
+) -> String {
     let mut anchor = node;
-    while let Some(parent) = anchor.parent() {
-        if matches!(
-            parent.kind(),
-            "export_statement"
-                | "variable_declarator"
-                | "lexical_declaration"
-                | "variable_declaration"
-                | "decorated_definition"
-        ) {
-            anchor = parent;
-        } else {
-            break;
+    if let Some(syntax) = syntax {
+        while let Some(parent) = anchor.parent() {
+            if syntax.has_flag(parent.kind_id(), KindFlag::DocWrapper) {
+                anchor = parent;
+            } else {
+                break;
+            }
         }
     }
     let mut comments = Vec::new();
     let mut previous = anchor.prev_named_sibling();
     while let Some(n) = previous {
-        if !n.kind().contains("comment") {
+        let is_comment =
+            syntax.is_some_and(|s| s.classify(n.kind_id()).is_some_and(|k| k.is_comment()));
+        if !is_comment {
             break;
         }
         comments.push(text(n, source));
@@ -161,9 +175,13 @@ pub(crate) fn doc_comment(node: Syntax<'_>, source: &str) -> String {
 }
 
 /// Extracts symbol name from a syntax node.
-pub(crate) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+pub(crate) fn symbol_name<'a>(
+    node: Syntax<'_>,
+    source: &'a str,
+    name_parents: &[&str],
+) -> Option<&'a str> {
     let inferred = node.parent().and_then(|p| {
-        if matches!(p.kind(), "variable_declarator" | "pair" | "assignment") {
+        if name_parents.contains(&p.kind()) {
             field(p, source, "name")
                 .or_else(|| field(p, source, "left"))
                 .or_else(|| field(p, source, "key"))
@@ -176,9 +194,13 @@ pub(crate) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a s
         .or(inferred)
 }
 
-pub(crate) fn decorator_references(span: RelationSpan<'_, '_>, facts: &mut Facts) {
+pub(crate) fn decorator_references(
+    span: RelationSpan<'_, '_>,
+    syntax: &CompiledSyntaxGrammar,
+    facts: &mut Facts,
+) {
     let (node, source, id, offset) = (span.node, span.source, span.owner, span.offset);
-    for decorator in decorators(node) {
+    for decorator in decorators(node, syntax) {
         if let Some(expr) = decorator.named_child(0) {
             let name = expr.child_by_field_name("function").unwrap_or(expr);
             reference(
@@ -192,26 +214,24 @@ pub(crate) fn decorator_references(span: RelationSpan<'_, '_>, facts: &mut Facts
     }
 }
 
-pub(crate) fn decorators(node: Syntax<'_>) -> Vec<Syntax<'_>> {
+pub(crate) fn decorators<'a>(node: Syntax<'a>, syntax: &CompiledSyntaxGrammar) -> Vec<Syntax<'a>> {
     let container = node
         .parent()
-        .filter(|p| matches!(p.kind(), "decorated_definition" | "export_statement"))
+        .filter(|p| syntax.has_flag(p.kind_id(), KindFlag::DecoratorContainer))
         .unwrap_or(node);
+    let is_decorator = |n: &Syntax<'_>| syntax.has_flag(n.kind_id(), KindFlag::Decorator);
     let mut c = container.walk();
     let mut result: Vec<_> = container
         .named_children(&mut c)
-        .filter(|n| n.kind() == "decorator")
+        .filter(is_decorator)
         .collect();
     if container != node {
         let mut c = node.walk();
-        result.extend(
-            node.named_children(&mut c)
-                .filter(|n| n.kind() == "decorator"),
-        );
+        result.extend(node.named_children(&mut c).filter(is_decorator));
     }
-    if node.kind() == "method_definition" {
+    if syntax.has_flag(node.kind_id(), KindFlag::DecoratorSiblingOwner) {
         let mut previous = node.prev_named_sibling();
-        while let Some(decorator) = previous.filter(|n| n.kind() == "decorator") {
+        while let Some(decorator) = previous.filter(is_decorator) {
             result.push(decorator);
             previous = decorator.prev_named_sibling();
         }

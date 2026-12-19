@@ -30,6 +30,15 @@ impl LanguageProfile for Vue {
     fn ast_search_capabilities(&self) -> AstSearchCapabilities {
         typescript::TYPESCRIPT.ast_search_capabilities()
     }
+    fn syntax_grammar_spec(&self) -> Option<&'static crate::languages::types::SyntaxGrammarSpec> {
+        typescript::TYPESCRIPT.syntax_grammar_spec()
+    }
+    fn syntax_grammar_spec_for_language(
+        &self,
+        language: &tree_sitter::Language,
+    ) -> Option<&'static crate::languages::types::SyntaxGrammarSpec> {
+        Some(typescript::grammar::spec_for_language(language))
+    }
     fn reserved_words(&self) -> &'static [&'static str] {
         typescript::TYPESCRIPT.reserved_words()
     }

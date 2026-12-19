@@ -1,13 +1,18 @@
 use super::syntax::{text, ScopeBindings, Syntax};
 use super::walk::{advance_cursor, walk_in_order, BitStack};
+use crate::languages::types::{BindingLhsRule, BindingRule, CompiledSyntaxGrammar, KindFlag};
 use std::collections::HashSet;
 
-#[cfg(feature = "lang-rust")]
-pub(crate) fn rust_pattern_bindings<'tree>(
+pub(crate) fn walk_pattern_skip_type<'tree>(
     pattern: Syntax<'tree>,
+    syntax: &CompiledSyntaxGrammar,
     mut emit: impl FnMut(Syntax<'tree>),
 ) {
-    if matches!(pattern.kind(), "identifier" | "shorthand_field_identifier") {
+    if syntax
+        .classify(pattern.kind_id())
+        .and_then(|k| k.binding_rule())
+        == Some(BindingRule::Ident)
+    {
         emit(pattern);
         return;
     }
@@ -17,21 +22,19 @@ pub(crate) fn rust_pattern_bindings<'tree>(
         let descend = if cursor.field_name() == Some("type") {
             false
         } else {
-            match node.kind() {
-                "identifier" | "shorthand_field_identifier" => {
+            match syntax
+                .classify(node.kind_id())
+                .and_then(|k| k.binding_rule())
+            {
+                Some(BindingRule::Ident) => {
                     emit(node);
                     false
                 }
-                "tuple_struct_pattern"
-                | "struct_pattern"
-                | "field_pattern"
-                | "tuple_pattern"
-                | "slice_pattern"
-                | "reference_pattern"
-                | "ref_pattern"
-                | "mut_pattern"
-                | "captured_pattern"
-                | "or_pattern" => true,
+                Some(
+                    BindingRule::PatternSkipType
+                    | BindingRule::PatternSkipTypeInner
+                    | BindingRule::Container,
+                ) => true,
                 _ => false,
             }
         };
@@ -43,133 +46,112 @@ pub(crate) fn rust_pattern_bindings<'tree>(
 
 pub(crate) struct BindingCollector<'source, 'tree> {
     source: &'source str,
+    syntax: Option<std::sync::Arc<CompiledSyntaxGrammar>>,
     body: Option<Syntax<'tree>>,
     states: BitStack,
     params: HashSet<&'source str>,
     names: HashSet<&'source str>,
 }
 
-fn collect_parameter_bindings<'a>(node: Syntax<'_>, source: &'a str, out: &mut HashSet<&'a str>) {
+fn find_ident_child<'tree>(
+    node: Syntax<'tree>,
+    syntax: &CompiledSyntaxGrammar,
+) -> Option<Syntax<'tree>> {
+    let mut c = node.walk();
+    let found = node.named_children(&mut c).find(|child| {
+        syntax
+            .classify(child.kind_id())
+            .and_then(|k| k.binding_rule())
+            == Some(BindingRule::Ident)
+    });
+    found
+}
+
+fn collect_parameter_bindings<'a>(
+    node: Syntax<'_>,
+    source: &'a str,
+    syntax: &CompiledSyntaxGrammar,
+    out: &mut HashSet<&'a str>,
+) {
     let mut found = false;
     for field in ["name", "pattern", "declarator"] {
         let mut c = node.walk();
         for child in node.children_by_field_name(field, &mut c) {
             found = true;
-            binding_names(child, source, out);
+            binding_names(child, source, Some(syntax), out);
         }
     }
     if found {
         return;
     }
-    let mut c = node.walk();
-    if let Some(child) = node.named_children(&mut c).find(|child| {
-        matches!(
-            child.kind(),
-            "identifier" | "simple_identifier" | "variable_name"
-        )
-    }) {
+    if let Some(child) = find_ident_child(node, syntax) {
         out.insert(text(child, source));
-    };
+    }
 }
 
-pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut HashSet<&'a str>) {
-    match node.kind() {
-        #[cfg(feature = "lang-rust")]
-        "tuple_struct_pattern" | "struct_pattern" | "ref_pattern" | "captured_pattern" => {
-            rust_pattern_bindings(node, |binding| {
+pub(crate) fn binding_names<'a>(
+    node: Syntax<'_>,
+    source: &'a str,
+    syntax: Option<&CompiledSyntaxGrammar>,
+    out: &mut HashSet<&'a str>,
+) {
+    let Some(syntax) = syntax else {
+        return;
+    };
+    let Some(rule) = syntax
+        .classify(node.kind_id())
+        .and_then(|k| k.binding_rule())
+    else {
+        return;
+    };
+    match rule {
+        BindingRule::PatternSkipType => {
+            walk_pattern_skip_type(node, syntax, |binding| {
                 out.insert(text(binding, source));
             });
         }
-        "identifier"
-        | "shorthand_property_identifier_pattern"
-        | "simple_identifier"
-        | "variable_name" => {
+        BindingRule::Ident => {
             out.insert(text(node, source));
         }
-        "default_parameter"
-        | "typed_default_parameter"
-        | "required_parameter"
-        | "optional_parameter"
-        | "parameter"
-        | "formal_parameter"
-        | "spread_parameter"
-        | "catch_formal_parameter"
-        | "class_parameter"
-        | "simple_parameter"
-        | "variadic_parameter"
-        | "property_promotion_parameter"
-        | "keyword_parameter"
-        | "splat_parameter"
-        | "hash_splat_parameter"
-        | "block_parameter"
-        | "parameter_declaration"
-        | "optional_parameter_declaration"
-        | "variadic_parameter_declaration" => collect_parameter_bindings(node, source, out),
-        "pointer_declarator"
-        | "reference_declarator"
-        | "array_declarator"
-        | "function_declarator"
-        | "init_declarator" => {
-            if let Some(inner) = node.child_by_field_name("declarator") {
-                binding_names(inner, source, out);
+        BindingRule::Parameter => collect_parameter_bindings(node, source, syntax, out),
+        BindingRule::Field(field_name) => {
+            if let Some(inner) = node.child_by_field_name(field_name) {
+                binding_names(inner, source, Some(syntax), out);
             }
         }
-        "parenthesized_declarator" => {
+        BindingRule::FirstChild => {
             if let Some(inner) = node.named_child(0) {
-                binding_names(inner, source, out);
+                binding_names(inner, source, Some(syntax), out);
             }
         }
-        "assignment_pattern" | "object_assignment_pattern" => {
-            if let Some(n) = node.child_by_field_name("left") {
-                binding_names(n, source, out);
-            }
-        }
-        "pair_pattern" => {
-            if let Some(n) = node.child_by_field_name("value") {
-                binding_names(n, source, out);
-            }
-        }
-        "typed_parameter" => {
-            if let Some(n) = node
+        BindingRule::FirstNonTypeChild => {
+            if let Some(inner) = node
                 .named_child(0)
                 .filter(|&n| Some(n) != node.child_by_field_name("type"))
             {
-                binding_names(n, source, out);
+                binding_names(inner, source, Some(syntax), out);
             }
         }
-        "parameters"
-        | "method_parameters"
-        | "block_parameters"
-        | "function_value_parameters"
-        | "lambda_parameters"
-        | "as_pattern_target"
-        | "formal_parameters"
-        | "parameter_list"
-        | "tuple_pattern"
-        | "list_pattern"
-        | "pattern_list"
-        | "expression_list"
-        | "array_pattern"
-        | "object_pattern"
-        | "rest_pattern"
-        | "list_splat_pattern"
-        | "dictionary_splat_pattern"
-        | "slice_pattern"
-        | "reference_pattern"
-        | "match_pattern"
-        | "mut_pattern" => {
+        BindingRule::PatternSkipTypeInner => {}
+        BindingRule::Container => {
             let mut c = node.walk();
             for child in node.named_children(&mut c) {
-                binding_names(child, source, out);
+                binding_names(child, source, Some(syntax), out);
             }
         }
-        _ => {}
     }
 }
 
 /// The identifiers a callable's parameters bind, sorted; property keys and default values bind nothing.
-pub(crate) fn callable_param_bindings(node: Syntax<'_>, source: &str) -> Vec<String> {
-    let names = collect_callable_param_names(node, source, node.kind());
+pub(crate) fn callable_param_bindings(
+    node: Syntax<'_>,
+    source: &str,
+    syntax: Option<&CompiledSyntaxGrammar>,
+) -> Vec<String> {
+    let Some(syntax) = syntax else {
+        return Vec::new();
+    };
+    let names = collect_callable_param_names(node, source, syntax);
     let mut names: Vec<String> = names.into_iter().map(str::to_owned).collect();
     names.sort_unstable();
     names
@@ -178,44 +160,57 @@ pub(crate) fn callable_param_bindings(node: Syntax<'_>, source: &str) -> Vec<Str
 fn collect_callable_param_names<'source>(
     node: Syntax<'_>,
     source: &'source str,
-    kind: &str,
+    syntax: &CompiledSyntaxGrammar,
 ) -> HashSet<&'source str> {
     let mut param_names = HashSet::new();
     for field in ["parameters", "parameter"] {
         if let Some(parameters) = node.child_by_field_name(field) {
-            binding_names(parameters, source, &mut param_names);
+            binding_names(parameters, source, Some(syntax), &mut param_names);
         }
     }
     let mut decl = node.child_by_field_name("declarator");
     while let Some(current) = decl {
         if let Some(parameters) = current.child_by_field_name("parameters") {
-            binding_names(parameters, source, &mut param_names);
+            binding_names(parameters, source, Some(syntax), &mut param_names);
             break;
         }
         decl = current.child_by_field_name("declarator");
     }
-    if kind == "function_declaration" {
-        let mut c = node.walk();
-        for child in node
-            .named_children(&mut c)
-            .filter(|n| n.kind() == "function_value_parameters")
-        {
-            binding_names(child, source, &mut param_names);
-        }
+    let mut c = node.walk();
+    for child in node
+        .named_children(&mut c)
+        .filter(|n| syntax.has_flag(n.kind_id(), KindFlag::ParamListChild))
+    {
+        binding_names(child, source, Some(syntax), &mut param_names);
     }
     param_names
 }
 
 impl<'source, 'tree> BindingCollector<'source, 'tree> {
-    pub(crate) fn new_with_kind(node: Syntax<'tree>, source: &'source str, kind: &str) -> Self {
-        let is_callable = callable_scope_kind(kind);
-        let is_module = matches!(
-            kind,
-            "module" | "program" | "source_file" | "class_definition" | "document" | "stylesheet"
-        );
+    pub(crate) fn new_with_syntax(
+        node: Syntax<'tree>,
+        source: &'source str,
+        syntax: Option<std::sync::Arc<CompiledSyntaxGrammar>>,
+    ) -> Self {
+        let Some(syntax_ref) = syntax.as_deref() else {
+            return Self {
+                source,
+                syntax: None,
+                body: None,
+                states: BitStack::new(),
+                params: Default::default(),
+                names: Default::default(),
+            };
+        };
+        let entry = syntax_ref.classify(node.kind_id());
+        let is_callable = entry.is_some_and(|k| k.is_callable_scope());
+        let is_module = entry.is_some_and(|k| {
+            k.has_flag(KindFlag::ModuleScope) || k.has_flag(KindFlag::ClassBindingScope)
+        });
         if !is_callable && !is_module {
             return Self {
                 source,
+                syntax,
                 body: None,
                 states: BitStack::new(),
                 params: Default::default(),
@@ -223,7 +218,7 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
             };
         }
         let params = if is_callable {
-            collect_callable_param_names(node, source, kind)
+            collect_callable_param_names(node, source, syntax_ref)
         } else {
             HashSet::new()
         };
@@ -232,6 +227,7 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
             .or_else(|| is_module.then_some(node));
         Self {
             source,
+            syntax,
             body,
             states: BitStack::new(),
             params,
@@ -239,69 +235,49 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
         }
     }
 
-    pub(crate) fn enter_with_kind(&mut self, n: Syntax<'tree>, kind: &str) {
+    pub(crate) fn enter(&mut self, n: Syntax<'tree>) {
+        let Some(syntax) = self.syntax.as_deref() else {
+            self.states.push(false);
+            return;
+        };
         let source = self.source;
+        let kind_id = n.kind_id();
         let active = self.body == Some(n)
-            || (self.states.last().unwrap_or(false) && !binding_scope_kind(kind));
+            || (self.states.last().unwrap_or(false) && !binding_scope_kind(Some(syntax), kind_id));
         self.states.push(active);
         if !active {
             return;
         }
-        let lhs = match kind {
-            "assignment"
-            | "augmented_assignment"
-            | "assignment_expression"
-            | "augmented_assignment_expression"
-            | "assignment_statement"
-            | "for_statement"
-            | "for_in_statement"
-            | "for_in_clause"
-            | "short_var_declaration" => n.child_by_field_name("left"),
-            "as_pattern" => n.child_by_field_name("alias"),
-            "variable_declarator" | "let_declaration" | "named_expression" | "init_declarator" => n
+        let Some(lhs_rule) = syntax.classify(kind_id).and_then(|k| k.binding_lhs()) else {
+            return;
+        };
+        let lhs = match lhs_rule {
+            BindingLhsRule::Field(field_name) => n.child_by_field_name(field_name),
+            BindingLhsRule::Declarator { fallback_ident } => n
                 .child_by_field_name("name")
                 .or_else(|| n.child_by_field_name("pattern"))
                 .or_else(|| n.child_by_field_name("declarator"))
                 .or_else(|| {
-                    if kind != "variable_declarator" {
-                        return None;
-                    }
-                    let mut c = n.walk();
-                    let found = n.named_children(&mut c).find(|child| {
-                        matches!(
-                            child.kind(),
-                            "identifier" | "simple_identifier" | "variable_name"
-                        )
-                    });
-                    found
+                    fallback_ident
+                        .then(|| find_ident_child(n, syntax))
+                        .flatten()
                 }),
-            "variable_declaration" => {
+            BindingLhsRule::FirstIdent => find_ident_child(n, syntax),
+            BindingLhsRule::AllChildren => {
                 let mut c = n.walk();
-                let found = n
-                    .named_children(&mut c)
-                    .find(|child| matches!(child.kind(), "simple_identifier" | "identifier"));
-                found
+                for child in n.named_children(&mut c) {
+                    binding_names(child, source, Some(syntax), &mut self.names);
+                }
+                None
             }
-            _ => None,
         };
         if let Some(lhs) = lhs {
             let callable = n
                 .child_by_field_name("value")
                 .or_else(|| n.child_by_field_name("right"))
-                .is_some_and(|n| {
-                    matches!(
-                        n.kind(),
-                        "arrow_function" | "function_expression" | "lambda"
-                    )
-                });
+                .is_some_and(|rhs| syntax.has_flag(rhs.kind_id(), KindFlag::CallableValue));
             if !callable {
-                binding_names(lhs, source, &mut self.names);
-            }
-        }
-        if kind == "delete_statement" {
-            let mut c = n.walk();
-            for child in n.named_children(&mut c) {
-                binding_names(child, source, &mut self.names);
+                binding_names(lhs, source, Some(syntax), &mut self.names);
             }
         }
     }
@@ -325,39 +301,20 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
     }
 }
 
-fn callable_scope_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "function_definition"
-            | "lambda"
-            | "function_declaration"
-            | "function_item"
-            | "function_signature_item"
-            | "arrow_function"
-            | "function_expression"
-            | "generator_function_declaration"
-            | "generator_function"
-            | "method_definition"
-            | "method_declaration"
-            | "method"
-            | "singleton_method"
-            | "constructor_declaration"
-            | "local_function_statement"
-            | "closure_expression"
-            | "func_literal"
-    )
+pub(crate) fn binding_scope_kind(syntax: Option<&CompiledSyntaxGrammar>, kind_id: u16) -> bool {
+    syntax.is_some_and(|s| s.classify(kind_id).is_some_and(|k| k.is_binding_scope()))
 }
 
-pub(crate) fn binding_scope_kind(kind: &str) -> bool {
-    kind == "class_definition" || callable_scope_kind(kind)
-}
-
-/// Extracts scope bindings for a syntax node.
-pub(crate) fn scope_bindings(node: Syntax<'_>, source: &str) -> ScopeBindings {
-    let mut collector = BindingCollector::new_with_kind(node, source, node.kind());
+/// Extracts scope bindings for a syntax node using its profile's compiled grammar table.
+pub(crate) fn scope_bindings(
+    node: Syntax<'_>,
+    source: &str,
+    syntax: Option<std::sync::Arc<CompiledSyntaxGrammar>>,
+) -> ScopeBindings {
+    let mut collector = BindingCollector::new_with_syntax(node, source, syntax);
     walk_in_order(node, false, &mut |node, entering| {
         if entering {
-            collector.enter_with_kind(node, node.kind());
+            collector.enter(node);
         } else {
             collector.exit();
         }

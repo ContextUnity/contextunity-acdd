@@ -82,7 +82,11 @@ pub(crate) fn extract_tree_with_language_context(
         .rule_ir
         .bind(&ctx.root.language(), ctx.language_context);
     let route_context = if ctx.profile.route_extraction_enabled() {
-        routes::RouteContext::prepare(ctx.root, ctx.source, ctx.language_context)
+        let syntax = ctx
+            .profile
+            .syntax_grammar_spec_for_language(&ctx.root.language())
+            .and_then(|spec| spec.compile_cached(&ctx.root.language()).ok());
+        routes::RouteContext::prepare(ctx.root, ctx.source, ctx.language_context, syntax)
     } else {
         routes::RouteContext::default()
     };
@@ -140,7 +144,7 @@ fn validate_profile(profile: &dyn LanguageProfile) -> Result<()> {
 pub(super) fn parse_tree(profile: &dyn LanguageProfile, path: &str, source: &str) -> Result<Tree> {
     validate_profile(profile)?;
     let grammar = profile.grammar(path);
-    if let Some(spec) = profile.syntax_grammar_spec() {
+    if let Some(spec) = profile.syntax_grammar_spec_for_language(&grammar) {
         spec.compile_cached(&grammar)?;
     }
     types::with_warm_parser(parser_slot(profile.id(), path), grammar, |parser| {

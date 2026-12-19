@@ -102,9 +102,12 @@ impl<'a> ScopeFrame<'a> {
                 .filter(|_| {
                     prepared_bindings.is_none()
                         && !(context.deferred_python
-                            && (root.id() == context.root_id || binding_scope_kind(root.kind())))
+                            && (root.id() == context.root_id
+                                || binding_scope_kind(context.syntax.as_deref(), root.kind_id())))
                 })
-                .map(|kind| BindingCollector::new_with_kind(root, context.source, kind)),
+                .map(|_| {
+                    BindingCollector::new_with_syntax(root, context.source, context.syntax.clone())
+                }),
             prepared_bindings,
             analysis: context
                 .profile
@@ -161,7 +164,7 @@ impl<'a> ScopeFrame<'a> {
 
     pub(super) fn enter(&mut self, node: Syntax<'a>, node_kind: &str, is_boundary: bool) {
         if let Some(bindings) = &mut self.bindings {
-            bindings.enter_with_kind(node, node_kind);
+            bindings.enter(node);
         }
         if let Some(analysis) = &mut self.analysis {
             analysis.visit(ScopeEvent::Enter(node, node_kind));
@@ -170,8 +173,18 @@ impl<'a> ScopeFrame<'a> {
             self.suspended_at = Some(node.id());
         }
     }
-    pub(super) fn observe_module_event(&mut self, node: Syntax<'a>, entering: bool) {
-        if self.root.kind() == "module" {
+    pub(super) fn observe_module_event(
+        &mut self,
+        node: Syntax<'a>,
+        syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
+        entering: bool,
+    ) {
+        if syntax.is_some_and(|s| {
+            s.has_flag(
+                self.root.kind_id(),
+                crate::languages::types::KindFlag::ModuleScope,
+            )
+        }) {
             if let Some(analysis) = &mut self.analysis {
                 analysis.visit(ScopeEvent::Module(node, entering));
             }
@@ -244,8 +257,14 @@ impl<'a> ScopeFrame<'a> {
             if self.name.is_none() {
                 module_outputs = analysis.module_exports(&bindings);
             }
-            let (flow, aliases) = analysis.finish(self.root.kind() == "module");
-            if let Some(aliases) = aliases.filter(|_| self.root.kind() == "module") {
+            let is_module = context.syntax.as_deref().is_some_and(|s| {
+                s.has_flag(
+                    self.root.kind_id(),
+                    crate::languages::types::KindFlag::ModuleScope,
+                )
+            });
+            let (flow, aliases) = analysis.finish(is_module);
+            if let Some(aliases) = aliases.filter(|_| is_module) {
                 bindings.rebindings.retain(|name| !aliases.contains(name));
             }
             flow
@@ -300,7 +319,12 @@ impl<'a> ScopeFrame<'a> {
 }
 
 pub(super) fn syntax_doc(context: &VisitContext<'_>, node: Syntax<'_>) -> String {
-    let doc = context.profile.doc_comment(node, context.source);
+    let doc = context
+        .profile
+        .body_doc_comment(node, context.source)
+        .unwrap_or_else(|| {
+            crate::ast::declarations::doc_comment(node, context.source, context.syntax.as_deref())
+        });
     if !doc.is_empty() {
         return doc;
     }

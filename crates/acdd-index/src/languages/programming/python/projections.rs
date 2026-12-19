@@ -698,11 +698,16 @@ pub(super) fn candidate(ctx: &SyntaxContext<'_, '_>, rules: &LanguageContext) ->
     match node.kind() {
         "function_definition" => {
             !prepared.function_semantic.is_empty()
-                && declarations::decorators(node)
-                    .into_iter()
-                    .filter_map(|decorator| decorator.named_child(0))
-                    .filter(|call| call.kind() == "call")
-                    .any(|call| semantic_candidate(call, &prepared.function_semantic))
+                && declarations::decorators(
+                    node,
+                    &super::PYTHON_SPEC
+                        .compile_cached(&node.language())
+                        .expect("Python syntax spec"),
+                )
+                .into_iter()
+                .filter_map(|decorator| decorator.named_child(0))
+                .filter(|call| call.kind() == "call")
+                .any(|call| semantic_candidate(call, &prepared.function_semantic))
         }
         "call" => {
             semantic_candidate(node, &prepared.call_semantic)
@@ -803,7 +808,7 @@ pub(super) fn extract_with_frontier(
         _ => &[],
     };
     let decorated_calls = if kind == "function_definition" && !semantic.is_empty() {
-        declarations::decorators(ctx.node)
+        declarations::decorators(ctx.node, ctx.syntax.expect("Python syntax spec"))
             .into_iter()
             .filter_map(|decorator| {
                 decorator

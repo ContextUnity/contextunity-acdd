@@ -343,7 +343,7 @@ pub(super) fn relate_impl_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         }
     }
     if let Some(tr) = ctx.node.child_by_field_name("trait") {
-        let tr_text = relations::type_name(tr, ctx.source);
+        let tr_text = relations::type_name(tr, ctx.source, super::grammar::RUST_SPEC.type_wrappers);
         let clean = tr_text.split('<').next().unwrap_or(tr_text).trim();
         relations::reference(facts, ctx.owner, clean, "implements", ctx.line());
     }

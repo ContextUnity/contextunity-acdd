@@ -4,8 +4,9 @@ use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support;
 use crate::languages::support as syntax;
 use crate::languages::types::{
-    module_stem, relative_namespace, CallForm, DeclarationRole, ImportPath, LanguageFamily,
-    SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    module_stem, relative_namespace, BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm,
+    DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext,
+    SyntaxGrammarSpec,
 };
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
@@ -43,6 +44,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "enum_declaration",
         "function_definition",
         "method_declaration",
+        "arrow_function",
     ],
     imports: &[
         "namespace_use_clause",
@@ -80,7 +82,80 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         ),
         crate::languages::types::CallSyntax::new("member_call_expression", "name", "arguments"),
     ],
+    pattern_wrappers: &["program"],
+    module_scopes: &["program"],
+    expression_wrappers: &["expression_statement"],
+    signature_bodies: &["compound_statement"],
+    search_literal_kinds: &[
+        "heredoc",
+        "heredoc_body",
+        "encapsed_string",
+        "nowdoc_string",
+    ],
+    metrics: Some(&PHP_METRICS),
+    bindings: Some(&PHP_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static PHP_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &[
+        "function_definition",
+        "method_declaration",
+        "class_declaration",
+    ],
+    statement_containers: &[
+        "compound_statement",
+        "case_statement",
+        "match_block",
+        "declaration_list",
+    ],
+    control_clauses: &["else_clause", "catch_clause", "finally_clause"],
+    ignored_stmts: &["empty_statement", "case_statement"],
+    case_headers: &["case_statement"],
+    branch_and_nest: &[
+        "for_statement",
+        "foreach_statement",
+        "while_statement",
+        "do_statement",
+        "switch_statement",
+        "match_expression",
+        "catch_clause",
+        "conditional_expression",
+    ],
+    if_branches: &["if_statement"],
+    else_clause: Some("else_clause"),
+    closures: &["arrow_function"],
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||", "and", "or"],
+    labeled_jumps: &["break_statement", "continue_statement"],
+    opaque_paths: &[
+        "qualified_name",
+        "use_declaration",
+        "use_as_clause",
+        "use_list",
+    ],
+    call_excludes: &["function_call_expression"],
+    string_skeletons: &["string"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static PHP_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("variable_name", BindingRule::Ident),
+        ("simple_parameter", BindingRule::Parameter),
+        ("variadic_parameter", BindingRule::Parameter),
+        ("property_promotion_parameter", BindingRule::Parameter),
+        ("formal_parameters", BindingRule::Container),
+    ],
+    lhs: &[
+        ("assignment_expression", BindingLhsRule::Field("left")),
+        (
+            "augmented_assignment_expression",
+            BindingLhsRule::Field("left"),
+        ),
+    ],
+    callable_scopes: &["arrow_function"],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 impl LanguageProfile for Php {
@@ -323,10 +398,10 @@ impl LanguageProfile for Php {
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(base) = syntax::child(ctx.node, &["base_clause"]) {
-            ctx.type_references(facts, base, "inherits", &[]);
+            ctx.type_references(facts, base, "inherits", &[], SPEC.type_wrappers);
         }
         if let Some(base) = syntax::child(ctx.node, &["class_interface_clause"]) {
-            ctx.type_references(facts, base, "implements", &[]);
+            ctx.type_references(facts, base, "implements", &[], SPEC.type_wrappers);
         }
     }
 }

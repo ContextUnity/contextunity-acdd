@@ -217,7 +217,16 @@ fn unwrap_pattern_node<'tree>(
     mut node: Syntax<'tree>,
     profile: &dyn LanguageProfile,
 ) -> Option<Syntax<'tree>> {
-    while node.named_child_count() == 1 && profile.pattern_wrapper(node.kind()) {
+    while node.named_child_count() == 1 {
+        let kind = node.kind();
+        let is_wrapper = profile
+            .syntax_grammar_spec_for_language(&node.language())
+            .is_some_and(|spec| {
+                spec.pattern_wrappers.contains(&kind) || spec.expression_wrappers.contains(&kind)
+            });
+        if !is_wrapper {
+            break;
+        }
         node = node.named_child(0)?;
     }
     Some(node)

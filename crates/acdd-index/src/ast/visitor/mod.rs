@@ -1,8 +1,10 @@
-use super::bindings::binding_scope_kind;
 use super::places::PlaceScopes;
 use super::syntax::ScopeBindings;
 use super::walk::walk_in_order_with_ancestors;
-use crate::languages::{routes, types::SyntaxContext};
+use crate::languages::{
+    routes,
+    types::{DeclarationRole, KindFlag, SyntaxContext},
+};
 use crate::models::{details::NodeDetailKey, Diagnostic, Facts};
 #[cfg(feature = "lang-typescript")]
 use serde_json::json;
@@ -25,13 +27,15 @@ impl<'src> SinglePassExtractor<'src> {
     fn init_python_class_bindings<'tree>(
         &mut self,
         node: Syntax<'tree>,
+        syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
         deferred_python: bool,
     ) -> Option<routes::PythonClassBindings<'tree, 'tree>>
     where
         'src: 'tree,
     {
         let has_class = self.profile.id() == "python" && self.source.contains("class");
-        if !has_class || node.kind() != "module" || node.has_error() || deferred_python {
+        let is_module = syntax.is_some_and(|s| s.has_flag(node.kind_id(), KindFlag::ModuleScope));
+        if !has_class || !is_module || node.has_error() || deferred_python {
             return None;
         }
         let registration = crate::languages::programming::python::has_class_registration_import();
@@ -86,12 +90,25 @@ impl<'src> SinglePassExtractor<'src> {
         owner: &str,
         facts: &mut Facts,
     ) -> ScopeBindings {
+        let syntax = self
+            .profile
+            .syntax_grammar_spec_for_language(&node.language())
+            .map(|spec| {
+                spec.compile_cached(&node.language())
+                    .expect("syntax spec validated before parsing")
+            });
         let deferred_python = self.profile.id() == "python" && self.route_context.uses_main_walk();
         let mut summary_builder = deferred_python.then(|| {
-            routes::RouteContextBuilder::for_main_walk(node, self.source, self.language_context)
+            routes::RouteContextBuilder::for_main_walk(
+                node,
+                self.source,
+                self.language_context,
+                syntax.clone(),
+            )
         });
         #[cfg(feature = "lang-python")]
-        let mut class_bindings = self.init_python_class_bindings(node, deferred_python);
+        let mut class_bindings =
+            self.init_python_class_bindings(node, syntax.as_deref(), deferred_python);
         let prepared_root_bindings = self
             .file
             .take_root_bindings()
@@ -113,10 +130,7 @@ impl<'src> SinglePassExtractor<'src> {
             rule_ir: &self.rule_ir,
             route_context: &self.route_context,
             deferred_python,
-            syntax: self.profile.syntax_grammar_spec().map(|spec| {
-                spec.compile_cached(&node.language())
-                    .expect("syntax spec validated before parsing")
-            }),
+            syntax,
             file: &self.file,
             module: self.module,
             offset: self.offset,
@@ -211,22 +225,27 @@ impl<'a> ScopeTraversal<'_, 'a> {
         facts: &mut Facts,
     ) {
         let node = event.node;
+        let is_export_exit = context.syntax.as_deref().is_some_and(|s| {
+            s.classify(node.kind_id())
+                .is_some_and(|k| k.is_scope() && !k.has_flag(KindFlag::ModuleScope))
+        });
         if context.language == "python"
             && self
                 .frames
                 .first()
                 .is_some_and(|root| root.suspended_at == Some(node.id()))
-            && module_export_exit_kind(event.kind)
+            && is_export_exit
         {
             if let Some(root) = self.frames.first_mut() {
-                root.observe_module_event(node, false);
+                root.observe_module_event(node, context.syntax.as_deref(), false);
             }
         }
-        if route_candidate(
-            context.route_extraction_enabled,
-            context.language,
-            event.kind,
-        ) {
+        if context.route_extraction_enabled
+            && context
+                .syntax
+                .as_deref()
+                .is_none_or(|s| s.allows_route_candidate(node.kind_id()))
+        {
             self.extract_exit_routes(context, state, event, owner, facts);
         }
         self.exit_traversal_frames(context.language, node);
@@ -270,7 +289,8 @@ impl<'a> ScopeTraversal<'_, 'a> {
             &context.file.state,
             event.kind,
             event.ancestors,
-        );
+        )
+        .with_syntax(context.syntax.as_deref());
         #[cfg(feature = "lang-python")]
         if context.deferred_python {
             if let Some(event) = crate::languages::programming::python::prepare_deferred_event(
@@ -287,7 +307,11 @@ impl<'a> ScopeTraversal<'_, 'a> {
         #[cfg(feature = "lang-python")]
         if context.language == "python"
             && context.route_context.defer_python_orm()
-            && event.kind == "class_definition"
+            && context.syntax.as_deref().is_some_and(|s| {
+                s.classify(event.node.kind_id())
+                    .and_then(|k| k.declaration_role())
+                    == Some(DeclarationRole::Class)
+            })
             && event.node.child_by_field_name("superclasses").is_some()
         {
             self.deferred.push(PythonAction::Orm {
@@ -414,7 +438,10 @@ impl<'a> ScopeTraversal<'_, 'a> {
             return;
         }
         let (node, node_kind) = (event.node, event.kind);
-        let is_boundary = scope_boundary_kind(context.language, node_kind);
+        let is_boundary = context
+            .syntax
+            .as_deref()
+            .is_some_and(|s| s.is_scope_boundary(node.kind_id()));
         let syntax_kind = context
             .syntax
             .as_ref()
@@ -431,10 +458,10 @@ impl<'a> ScopeTraversal<'_, 'a> {
                 .frames
                 .first()
                 .is_some_and(|root| root.suspended_at.is_none())
-            && module_export_enter_kind(node_kind)
+            && syntax_kind.is_some_and(|k| k.has_flag(KindFlag::ModuleExportEnter))
         {
             if let Some(root) = self.frames.first_mut() {
-                root.observe_module_event(node, true);
+                root.observe_module_event(node, context.syntax.as_deref(), true);
             }
         }
         let module_root = node.id() == context.root_id;
@@ -494,32 +521,6 @@ fn record_syntax_diagnostic<'a>(context: &VisitContext<'a>, node: Syntax<'a>, fa
         });
     }
 }
-fn route_candidate(enabled: bool, language: &str, node_kind: &str) -> bool {
-    if !enabled {
-        return false;
-    }
-    match language {
-        "python" => matches!(
-            node_kind,
-            "function_definition"
-                | "class_definition"
-                | "call"
-                | "assignment"
-                | "delete_statement"
-                | "augmented_assignment"
-        ),
-        "javascript" | "typescript" | "vue" => matches!(
-            node_kind,
-            "method_definition"
-                | "method_declaration"
-                | "call_expression"
-                | "object"
-                | "member_expression"
-        ),
-        _ => true,
-    }
-}
-
 #[cfg(feature = "lang-python")]
 fn finish_python_actions(
     context: &VisitContext<'_>,
@@ -547,7 +548,8 @@ fn finish_python_actions(
                     &owner,
                     context.offset,
                     &context.file.state,
-                );
+                )
+                .with_syntax(context.syntax.as_deref());
                 crate::languages::programming::python::finish_default_table(
                     &ctx,
                     facts,
@@ -566,7 +568,8 @@ fn finish_python_actions(
                     &event.owner,
                     context.offset,
                     &context.file.state,
-                );
+                )
+                .with_syntax(context.syntax.as_deref());
                 let extraction = crate::languages::RuleExtraction {
                     rules: context.language_context,
                     rule_ir: context.rule_ir,
@@ -590,56 +593,6 @@ fn finish_python_actions(
     }
     facts.remap_deferred_nodes(base.0, &node_batches);
     facts.restore_append_order(base, node_batches, edge_batches, reference_batches);
-}
-
-fn module_export_enter_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "function_definition"
-            | "class_definition"
-            | "lambda"
-            | "assignment"
-            | "augmented_assignment"
-            | "delete_statement"
-            | "import_statement"
-            | "import_from_statement"
-            | "for_statement"
-            | "named_expression"
-            | "as_pattern"
-    )
-}
-
-fn module_export_exit_kind(kind: &str) -> bool {
-    matches!(kind, "function_definition" | "class_definition" | "lambda")
-}
-
-fn scope_boundary_kind(language: &str, kind: &str) -> bool {
-    match language {
-        "python" => matches!(kind, "function_definition" | "class_definition" | "lambda"),
-        "rust" => matches!(
-            kind,
-            "function_item"
-                | "function_signature_item"
-                | "closure_expression"
-                | "impl_item"
-                | "trait_item"
-                | "mod_item"
-        ),
-        "javascript" | "typescript" | "vue" => matches!(
-            kind,
-            "function_declaration"
-                | "function_expression"
-                | "generator_function_declaration"
-                | "generator_function"
-                | "generator_function_expression"
-                | "arrow_function"
-                | "method_definition"
-                | "method_declaration"
-                | "class_declaration"
-                | "class"
-        ),
-        _ => binding_scope_kind(kind),
-    }
 }
 
 #[cfg(all(test, feature = "lang-python"))]

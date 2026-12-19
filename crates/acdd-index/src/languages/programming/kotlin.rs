@@ -3,8 +3,8 @@ use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
-    SyntaxGrammarSpec,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
+    LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
@@ -52,7 +52,40 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "while_statement",
         "try_expression",
     ],
+    pattern_wrappers: &["source_file"],
+    module_scopes: &["source_file"],
+    signature_bodies: &["function_body"],
+    metrics: Some(&KOTLIN_METRICS),
+    bindings: Some(&KOTLIN_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static KOTLIN_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["function_declaration", "class_declaration"],
+    statement_containers: &["function_body"],
+    ignored_stmts: &["when_entry", "visibility_modifier"],
+    branch_and_nest: &["for_statement", "while_statement", "do_while_statement"],
+    if_branches: &["if_expression"],
+    call_excludes: &["call_expression"],
+    ident_normalize: Some("identifier"),
+    string_skeletons: &["string_literal"],
+    number_skeletons: &["integer_literal"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static KOTLIN_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("simple_identifier", BindingRule::Ident),
+        ("parameter", BindingRule::Parameter),
+        ("class_parameter", BindingRule::Parameter),
+        ("function_value_parameters", BindingRule::Container),
+    ],
+    lhs: &[
+        ("assignment", BindingLhsRule::Field("left")),
+        ("variable_declaration", BindingLhsRule::FirstIdent),
+    ],
+    param_list_children: &["function_value_parameters"],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 impl LanguageProfile for Kotlin {

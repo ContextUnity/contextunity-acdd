@@ -47,7 +47,11 @@ pub(crate) fn prepare_deferred_event<'tree>(
     }
     let frontiers = (facts.nodes.len(), facts.edges.len(), facts.references.len());
     let declaration = matches!(kind, "function_definition" | "class_definition")
-        && routes::registration::declaration_candidate(ctx, rule_ir);
+        && routes::registration::declaration_candidate(
+            ctx,
+            ctx.syntax.expect("Python syntax spec"),
+            rule_ir,
+        );
     let registration_guards = std::cell::RefCell::new(Vec::new());
     if kind == "call" {
         // This admission precedes prefix proof in the existing extractor. Keep
@@ -110,7 +114,13 @@ pub(crate) fn finish_deferred_event(
         syntax_operations::default_table::extract_default_table(ctx, facts, rules, lexical);
     }
     if event.declaration {
-        routes::registration::declaration_with_context(ctx, facts, rule_ir, lexical);
+        routes::registration::declaration_with_context(
+            ctx,
+            ctx.syntax.expect("Python syntax spec"),
+            facts,
+            rule_ir,
+            lexical,
+        );
     }
     if !event.registration_guards.is_empty() {
         routes::registration::registration_with_context_filtered(
@@ -163,36 +173,10 @@ use metadata::collect_python_ancestor_info;
 use module_exports::direct_module_assignment;
 pub(crate) use syntax_operations::receiver_registration::extract_class_method_registrations;
 
+pub(super) use syntax_operations::grammar::PYTHON_SPEC;
+
 struct Python;
 static PYTHON: Python = Python;
-static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
-    declarations: &[
-        ("function_definition", "function"),
-        ("lambda", "function"),
-        ("class_definition", "class"),
-        ("type_alias_statement", "type"),
-        ("assignment", "variable"),
-    ],
-    references: &["call", "string"],
-    scopes: &[
-        "module",
-        "function_definition",
-        "lambda",
-        "class_definition",
-    ],
-    imports: &["import_from_statement", "import_statement"],
-    comments: &["comment"],
-    mutations: mutations::KINDS,
-    string_literals: Some(&lexical::LITERALS),
-    call_syntax: &[crate::languages::types::CallSyntax::new(
-        "call",
-        "function",
-        "arguments",
-    )],
-    keyword_argument: Some(("keyword_argument", "name")),
-    lone_arguments: &["generator_expression"],
-    ..SyntaxGrammarSpec::DEFAULT
-};
 
 /// Python annotations: bracketed generics and `A | B` unions.
 const PYTHON_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
@@ -221,7 +205,11 @@ impl LanguageProfile for Python {
     }
 
     fn bindings(&self, node: Syntax<'_>, source: &str) -> ScopeBindings {
-        crate::ast::bindings::scope_bindings(node, source)
+        crate::ast::bindings::scope_bindings(
+            node,
+            source,
+            PYTHON_SPEC.compile_cached(&node.language()).ok(),
+        )
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
         builtins::builtin_member(receiver, member)
@@ -478,18 +466,13 @@ impl LanguageProfile for Python {
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {
         common::normalize_python_import(owner, module)
     }
-    fn doc_comment(&self, node: Syntax<'_>, source: &str) -> String {
-        if let Some(first) = node
+    fn body_doc_comment(&self, node: Syntax<'_>, source: &str) -> Option<String> {
+        let first = node
             .child_by_field_name("body")
-            .and_then(|b| b.named_child(0))
-        {
-            if first.kind() == "expression_statement"
-                && first.named_child(0).is_some_and(|n| n.kind() == "string")
-            {
-                return text(first, source).into();
-            }
-        }
-        crate::ast::declarations::doc_comment(node, source)
+            .and_then(|b| b.named_child(0))?;
+        (first.kind() == "expression_statement"
+            && first.named_child(0).is_some_and(|n| n.kind() == "string"))
+        .then(|| text(first, source).into())
     }
     #[rustfmt::skip]
     fn reserved_words(&self) -> &'static [&'static str] {
@@ -623,12 +606,13 @@ impl LanguageProfile for Python {
                 relations::reference(
                     facts,
                     ctx.owner,
-                    relations::type_name(base, ctx.source),
+                    relations::type_name(base, ctx.source, PYTHON_SPEC.type_wrappers),
                     "inherits",
                     ctx.line(),
                 );
             }
         }
+        let syntax = ctx.syntax.expect("Python syntax spec");
         if ctx.node.kind() == "function_definition" {
             if let Some(parameters) = ctx.node.child_by_field_name("parameters") {
                 let mut c = parameters.walk();
@@ -640,6 +624,7 @@ impl LanguageProfile for Python {
                             ty,
                             ctx.source,
                             ctx.offset,
+                            syntax,
                             self.reserved_words(),
                         );
                     }
@@ -652,16 +637,23 @@ impl LanguageProfile for Python {
                     ret,
                     ctx.source,
                     ctx.offset,
+                    syntax,
                     self.reserved_words(),
                 );
             }
         }
-        declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
+        declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), syntax, facts);
         decorated_registration::decorator_candidates(ctx, facts);
     }
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let span = relations::RelationSpan::from_ctx(ctx);
-        relations::member_access(span, facts, &["attribute"], &[]);
+        relations::member_access(
+            span,
+            facts,
+            ctx.syntax.expect("Python syntax spec"),
+            &["attribute"],
+            &[],
+        );
     }
     fn extract_routes(
         &self,
@@ -712,7 +704,13 @@ impl LanguageProfile for Python {
             );
         }
         if matches!(ctx.node.kind(), "function_definition" | "class_definition") {
-            routes::registration::declaration_with_context(ctx, facts, rule_ir, route_context);
+            routes::registration::declaration_with_context(
+                ctx,
+                ctx.syntax.expect("Python syntax spec"),
+                facts,
+                rule_ir,
+                route_context,
+            );
         }
         if ctx.node.kind() == "call" {
             routes::registration::registration_with_context_filtered(

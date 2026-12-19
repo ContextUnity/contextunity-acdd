@@ -98,7 +98,10 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
             }
             _ => {
                 let mut bound_names = Vec::new();
-                crate::ast::bindings::rust_pattern_bindings(pat, |id_node| {
+                let syntax = super::super::grammar::RUST_SPEC
+                    .compile_cached(&pat.language())
+                    .expect("Rust syntax spec");
+                crate::ast::bindings::walk_pattern_skip_type(pat, &syntax, |id_node| {
                     bound_names.push(text(id_node, self.source).to_owned());
                 });
                 for name in bound_names {

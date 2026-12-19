@@ -37,7 +37,7 @@ use commonjs::{
 pub(crate) use commonjs::{commonjs_bindings, commonjs_default_callable};
 mod builtins;
 mod deferred;
-mod grammar;
+pub(in crate::languages) mod grammar;
 mod metadata;
 pub(in crate::languages) mod mutations;
 mod runner_detection;
@@ -163,6 +163,12 @@ impl LanguageProfile for TypeScript {
         } else {
             &grammar::TS_SPEC
         })
+    }
+    fn syntax_grammar_spec_for_language(
+        &self,
+        language: &tree_sitter::Language,
+    ) -> Option<&'static SyntaxGrammarSpec> {
+        Some(grammar::spec_for_language(language))
     }
     fn scope_analysis<'source, 'tree>(
         &self,
@@ -306,7 +312,11 @@ impl LanguageProfile for TypeScript {
         if node.kind() == "field_definition" {
             return field(node, source, "property");
         }
-        syntax_symbol_name(node, source)
+        syntax_symbol_name(
+            node,
+            source,
+            grammar::spec_for(self.javascript).name_parents,
+        )
     }
     fn node_prefix(&self, _kind: &str) -> &'static str {
         "ts"
@@ -534,8 +544,9 @@ impl LanguageProfile for TypeScript {
 
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         relate_type_heritage(ctx, facts);
-        declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
-        relate_signature_types(ctx, facts, self.reserved_words());
+        let syntax = ctx.syntax.expect("TS/JS syntax spec");
+        declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), syntax, facts);
+        relate_signature_types(ctx, facts, syntax, self.reserved_words());
     }
 
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -558,7 +569,13 @@ impl LanguageProfile for TypeScript {
         let span = relations::RelationSpan::from_ctx(ctx);
         mark_static_ts_field(ctx, facts);
         let before = facts.references.len();
-        relations::member_access(span, facts, &["member_expression"], AMBIENT_RECEIVERS);
+        relations::member_access(
+            span,
+            facts,
+            ctx.syntax.expect("TS/JS syntax spec"),
+            &["member_expression"],
+            AMBIENT_RECEIVERS,
+        );
         if let Some(reference) = facts.references.get_mut(before) {
             reference.set_column(ctx.node.start_position().column);
         }
@@ -581,7 +598,13 @@ impl LanguageProfile for TypeScript {
         } = *extraction;
         extract_projections(ctx, rules);
         if matches!(ctx.node.kind(), "method_definition" | "method_declaration") {
-            routes::registration::declaration_with_context(ctx, facts, rule_ir, route_context);
+            routes::registration::declaration_with_context(
+                ctx,
+                ctx.syntax.expect("TS/JS syntax spec"),
+                facts,
+                rule_ir,
+                route_context,
+            );
         }
         if matches!(ctx.node.kind(), "call_expression" | "object") {
             routes::registration::registration_with_context(
@@ -716,7 +739,7 @@ fn relate_class_heritage(ctx: &SyntaxContext<'_, '_>, heritage: Syntax<'_>, fact
                 relations::reference(
                     facts,
                     id,
-                    relations::type_name(clause, source),
+                    relations::type_name(clause, source, grammar::TS_SPEC.type_wrappers),
                     "inherits",
                     line,
                 );
@@ -729,7 +752,13 @@ fn relate_class_heritage(ctx: &SyntaxContext<'_, '_>, heritage: Syntax<'_>, fact
             .named_children(&mut t)
             .filter(|n| n.kind() != "type_arguments")
         {
-            relations::reference(facts, id, relations::type_name(target, source), kind, line);
+            relations::reference(
+                facts,
+                id,
+                relations::type_name(target, source, grammar::TS_SPEC.type_wrappers),
+                kind,
+                line,
+            );
         }
     }
 }
@@ -894,7 +923,8 @@ fn relate_type_heritage(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
             "extends_type_clause" => {
                 let mut t = child.walk();
                 for target in child.named_children(&mut t) {
-                    let name = relations::type_name(target, ctx.source);
+                    let name =
+                        relations::type_name(target, ctx.source, grammar::TS_SPEC.type_wrappers);
                     relations::reference(facts, ctx.owner, name, "inherits", ctx.line());
                 }
             }
@@ -903,15 +933,20 @@ fn relate_type_heritage(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     }
 }
 
-fn relate_signature_types(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, reserved_words: &[&str]) {
+fn relate_signature_types(
+    ctx: &SyntaxContext<'_, '_>,
+    facts: &mut Facts,
+    syntax: &crate::languages::types::CompiledSyntaxGrammar,
+    reserved_words: &[&str],
+) {
     let mut record_type = |ty| {
         relations::type_references_with_value_queries(
             facts,
             ctx.owner,
             ty,
             ctx.source,
-            ctx.line(),
-            ctx.offset,
+            (ctx.line(), ctx.offset),
+            syntax,
             reserved_words,
         );
     };

@@ -27,11 +27,25 @@ impl LanguageProfile for Yaml {
     fn node_prefix(&self, _kind: &str) -> &'static str {
         "variable"
     }
-    fn pattern_wrapper(&self, kind: &str) -> bool {
-        matches!(
-            kind,
-            "stream" | "document" | "block_node" | "block_mapping" | "flow_node"
-        )
+    fn syntax_grammar_spec(&self) -> Option<&'static crate::languages::types::SyntaxGrammarSpec> {
+        static SPEC: crate::languages::types::SyntaxGrammarSpec =
+            crate::languages::types::SyntaxGrammarSpec {
+                declarations: &[
+                    ("block_mapping_pair", "variable"),
+                    ("flow_pair", "variable"),
+                ],
+                pattern_wrappers: &[
+                    "stream",
+                    "document",
+                    "block_node",
+                    "block_mapping",
+                    "flow_node",
+                ],
+                comments: &["comment"],
+                search_literal_kinds: &["string_scalar"],
+                ..crate::languages::types::SyntaxGrammarSpec::DEFAULT
+            };
+        Some(&SPEC)
     }
     fn normalize_import(&self, _owner: &str, _module: &str) -> Option<ImportPath> {
         None

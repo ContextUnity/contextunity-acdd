@@ -231,10 +231,14 @@ fn is_callback_callee_shadowed(call: Syntax<'_>, source: &str, local: &str) -> b
                     | "function_expression"
                     | "arrow_function"
                     | "method_definition"
-            ) && scope_bindings(ancestor, source)
-                .all
-                .iter()
-                .any(|binding| binding == local))
+            ) && scope_bindings(
+                ancestor,
+                source,
+                Some(super::grammar::syntax_for_language(&ancestor.language())),
+            )
+            .all
+            .iter()
+            .any(|binding| binding == local))
         {
             return true;
         }

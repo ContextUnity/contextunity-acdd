@@ -25,10 +25,14 @@ fn decorator_binds_at_module(
             return false;
         }
         if node.kind() == "class_definition" {
-            if scope_bindings(node, source)
-                .all
-                .iter()
-                .any(|bound| bound == receiver)
+            if scope_bindings(
+                node,
+                source,
+                super::PYTHON_SPEC.compile_cached(&node.language()).ok(),
+            )
+            .all
+            .iter()
+            .any(|bound| bound == receiver)
             {
                 return false;
             }
@@ -139,7 +143,8 @@ pub(super) fn decorator_candidates(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
     if ctx.node.kind() != "function_definition" {
         return;
     }
-    let decorators = declarations::decorators(ctx.node);
+    let syntax = ctx.syntax.expect("Python syntax spec");
+    let decorators = declarations::decorators(ctx.node, syntax);
     if decorators.is_empty() {
         return;
     }

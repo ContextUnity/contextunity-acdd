@@ -19,8 +19,11 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     references: &["call_expression"],
     call_forms: &[("call_expression", CallForm::Direct)],
     scopes: &["stylesheet", "rule_set"],
+    pattern_wrappers: &["stylesheet"],
+    module_scopes: &["stylesheet"],
     imports: &["import_statement"],
     comments: &["comment"],
+    search_literal_kinds: &["string_value"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -108,7 +111,7 @@ impl LanguageProfile for Css {
                 named_child(node, "keyframes_name").map(|n| text(n, source).trim())
             }
             "declaration" => named_child(node, "property_name").map(|n| text(n, source).trim()),
-            _ => symbol_name(node, source),
+            _ => symbol_name(node, source, SPEC.name_parents),
         }
     }
 

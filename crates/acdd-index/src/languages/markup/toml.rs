@@ -43,8 +43,20 @@ impl LanguageProfile for Toml {
     fn normalize_import(&self, _owner: &str, _module: &str) -> Option<ImportPath> {
         None
     }
-    fn pattern_wrapper(&self, kind: &str) -> bool {
-        kind == "document"
+    fn syntax_grammar_spec(&self) -> Option<&'static crate::languages::types::SyntaxGrammarSpec> {
+        static SPEC: crate::languages::types::SyntaxGrammarSpec =
+            crate::languages::types::SyntaxGrammarSpec {
+                declarations: &[
+                    ("table", "namespace"),
+                    ("table_array_element", "namespace"),
+                    ("pair", "variable"),
+                ],
+                pattern_wrappers: &["document"],
+                comments: &["comment"],
+                search_literal_kinds: &["string"],
+                ..crate::languages::types::SyntaxGrammarSpec::DEFAULT
+            };
+        Some(&SPEC)
     }
     fn bindings(&self, _node: Syntax<'_>, _source: &str) -> ScopeBindings {
         ScopeBindings::default()

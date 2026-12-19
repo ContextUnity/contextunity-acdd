@@ -116,6 +116,15 @@ fn config_ast_search_finds_inner_pairs_and_key_captures() {
     }
     assert!(ast_search("key: 1\n", "settings.yaml", "yaml", "key: [").is_err());
     assert!(ast_search("key = 1\n", "settings.toml", "toml", "key = [").is_err());
+    // Quoted JSON/YAML string values must not produce mandatory search anchors.
+    let json_anchors = ast::search::PreparedAstMatcher::new("json", r#"{"key": "alphaword"}"#)
+        .unwrap()
+        .required_anchors("data.json")
+        .unwrap();
+    assert!(
+        !json_anchors.iter().any(|a| a.contains("alphaword")),
+        "JSON string literal leaked into required anchors: {json_anchors:?}"
+    );
 }
 
 #[test]
