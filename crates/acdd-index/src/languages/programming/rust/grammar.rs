@@ -51,5 +51,11 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     visibility_modifiers: &[("visibility_modifier", Visibility::Public)],
     mutations: mutations::KINDS,
     string_literals: Some(&string_forms::LITERALS),
+    call_syntax: &[crate::languages::types::CallSyntax::new(
+        "call_expression",
+        "function",
+        "arguments",
+    )],
+    callee_wrappers: &[("generic_function", "function")],
     ..SyntaxGrammarSpec::DEFAULT
 };

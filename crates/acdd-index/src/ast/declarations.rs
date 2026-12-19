@@ -71,7 +71,15 @@ pub(super) fn symbol_metadata_details(
             NodeDetailKey::PARAMS,
             (!metadata.params.is_empty()).then(|| json!(metadata.params)),
         ),
+        (
+            NodeDetailKey::PARAM_BINDINGS,
+            (!metadata.param_bindings.is_empty()).then(|| json!(metadata.param_bindings)),
+        ),
         ("default_export", flag(metadata.default_export)),
+        (
+            NodeDetailKey::RETURN_TYPE,
+            text(&metadata.return_type.as_ref().map(|ty| ty.declared_text())),
+        ),
         (
             "decorators",
             (!metadata.decorators.is_empty()).then(|| json!(metadata.decorators)),

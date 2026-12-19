@@ -1,41 +1,43 @@
 //! Language-agnostic universal design-depth evaluators (`pass_through` and `test_only_param`).
 
 use super::super::types::{
-    manifest_package_scope, ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData,
-    LintViolation,
+    manifest_package_scope, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
 use super::common::{is_node_excluded, is_source_language, push_violation};
-use crate::db::source::VerifiedSourceCache;
+use crate::ast::fingerprints::CallSite;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use rusqlite::Connection;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 struct CallableSigInfo {
     cognitive_complexity: usize,
     params: Vec<String>,
-    /// Extracted per-callee argument counts of the callable's own calls (straight-line callables only).
-    call_arity: HashMap<String, usize>,
+    /// Identifiers the parameters bind, from the profile's AST binding owner; empty when it publishes none.
+    param_bindings: Vec<String>,
+    /// Calls of the callable's body, from the extraction walk.
+    sites: Vec<CallSite>,
+    /// Lines of body calls the extraction walk matched but could not record.
+    unrecorded_lines: Vec<usize>,
+    /// The callable made more calls than the extraction cap records, so its sites are not evidence.
+    sites_unknown: bool,
 }
 
-struct CallArgs {
-    positional_count: usize,
-    keyword_names: HashSet<String>,
-}
-
-impl CallArgs {
-    fn passes(&self, idx: usize, name: &str) -> bool {
-        idx < self.positional_count || self.keyword_names.contains(name)
-    }
+/// The typed detail `key` of a callable, or its default when absent or malformed.
+fn typed<T: serde::de::DeserializeOwned + Default>(details: &Value, key: &str) -> T {
+    details
+        .get(key)
+        .and_then(|value| T::deserialize(value).ok())
+        .unwrap_or_default()
 }
 
 fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
     let mut out = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
-        "SELECT node_hash, details FROM nodes WHERE is_test = 0 AND generated = 0 AND kind IN ('function', 'method')",
+        "SELECT node_hash, details FROM nodes WHERE generated = 0 AND kind IN ('function', 'method')",
     ) else {
         return out;
     };
@@ -49,35 +51,15 @@ fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
                     .get("cognitive_complexity")
                     .and_then(Value::as_u64)
                     .map_or(0, crate::models::json_usize);
-                let params = details
-                    .get(NodeDetailKey::PARAMS)
-                    .and_then(Value::as_array)
-                    .map(|names| {
-                        names
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let call_arity = details
-                    .get(NodeDetailKey::CALL_ARITY)
-                    .and_then(Value::as_object)
-                    .map(|calls| {
-                        calls
-                            .iter()
-                            .filter_map(|(name, n)| {
-                                Some((name.clone(), crate::models::json_usize(n.as_u64()?)))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 out.insert(
                     hash,
                     CallableSigInfo {
                         cognitive_complexity: cc,
-                        params,
-                        call_arity,
+                        params: typed(&details, NodeDetailKey::PARAMS),
+                        param_bindings: typed(&details, NodeDetailKey::PARAM_BINDINGS),
+                        sites: typed(&details, NodeDetailKey::CALL_SITES),
+                        unrecorded_lines: typed(&details, NodeDetailKey::CALL_SITES_UNRECORDED),
+                        sites_unknown: details.get(NodeDetailKey::CALL_SITES_TRUNCATED).is_some(),
                     },
                 );
             }
@@ -86,98 +68,30 @@ fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
     out
 }
 
-/// Scan balanced `(...)` starting at `open_idx`, returning `(close_idx, top_level_comma_slices)`.
-fn scan_paren_args(text: &str, open_idx: usize) -> Option<(usize, Vec<&str>)> {
-    let mut depth = 0usize;
-    let mut bracket_depth = 0usize;
-    let mut start = open_idx + 1;
-    let mut parts = Vec::new();
-    let mut in_str: Option<char> = None;
-    let mut escape = false;
-    for (offset, ch) in text[open_idx..].char_indices() {
-        let abs = open_idx + offset;
-        if let Some(q) = in_str {
-            let closes = !escape && ch == q;
-            escape = !escape && ch == '\\';
-            if closes {
-                in_str = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' | '`' => in_str = Some(ch),
-            '[' | '{' | '<' => bracket_depth += 1,
-            ']' | '}' | '>' => bracket_depth = bracket_depth.saturating_sub(1),
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    if start < abs {
-                        parts.push(&text[start..abs]);
-                    }
-                    return Some((abs, parts));
-                }
-            }
-            ',' if depth == 1 && bracket_depth == 0 => {
-                parts.push(&text[start..abs]);
-                start = abs + 1;
-            }
-            _ => {}
-        }
-    }
-    None
+/// The `(path, line)` spots where the resolved edge `pair` was observed.
+fn pair_spots(index: &LintIndexData, pair: (i64, i64)) -> &[(String, usize)] {
+    index
+        .call_occurrences
+        .as_ref()
+        .and_then(|occurrences| occurrences.get(&pair))
+        .map_or(&[][..], Vec::as_slice)
 }
 
-fn find_call_open_paren(line: &str, callee_name: &str) -> Option<usize> {
-    let mut from = 0usize;
-    while let Some(found) = line[from..].find(callee_name) {
-        let abs = from + found;
-        let before_ok = abs == 0
-            || !line[..abs]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let after = &line[abs + callee_name.len()..];
-        let trimmed = after.trim_start();
-        if before_ok && trimmed.starts_with('(') {
-            return Some(abs + callee_name.len() + (after.len() - trimmed.len()));
-        }
-        from = abs + callee_name.len();
-    }
-    None
-}
-
-fn parse_call_args_on_line(
-    source: &str,
-    line_1based: usize,
-    callee_name: &str,
-) -> Option<CallArgs> {
-    let line_str = source.lines().nth(line_1based.saturating_sub(1))?;
-    let open_idx = find_call_open_paren(line_str, callee_name)?;
-    let (_, args) = scan_paren_args(line_str, open_idx)?;
-    let mut positional_count = 0usize;
-    let mut keyword_names = HashSet::new();
-    for arg in args {
-        let trimmed = arg.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some((lhs, rhs)) = trimmed.split_once('=') {
-            let kw = lhs.trim();
-            if !rhs.starts_with('=')
-                && !lhs.ends_with(['!', '<', '>'])
-                && !kw.is_empty()
-                && kw.chars().all(|c| c.is_alphanumeric() || c == '_')
-            {
-                keyword_names.insert(kw.to_owned());
-                continue;
-            }
-        }
-        positional_count += 1;
-    }
-    Some(CallArgs {
-        positional_count,
-        keyword_names,
+/// The calls `caller` makes to `callee` at each `(path, line)` spot where the resolved edge was observed. A
+/// spot holding a call the extraction walk could not record is `None`: its call may be the one reaching
+/// `callee`, so no site there is evidence. A spot with several same-name sites cannot tell which one reaches
+/// `callee`, so both consumers treat it as ambiguous evidence that proves nothing.
+fn pair_sites<'a>(
+    index: &'a LintIndexData,
+    caller: &'a CallableSigInfo,
+    pair: (i64, i64),
+    callee: &'a str,
+) -> impl Iterator<Item = (&'a str, usize, Option<Vec<&'a CallSite>>)> {
+    pair_spots(index, pair).iter().map(move |(path, line)| {
+        let sites = caller.sites.iter();
+        let sites = sites.filter(|site| site.line == *line && site.callee == callee);
+        let recorded = !caller.unrecorded_lines.contains(line);
+        (path.as_str(), *line, recorded.then(|| sites.collect()))
     })
 }
 
@@ -269,7 +183,10 @@ pub(crate) fn collect_pass_through_violations(
             || info.cognitive_complexity > 0
             || info.params.is_empty()
             || adapts_other_package(nodes, registry, node, call)
-            || fixes_delegate_argument(nodes, info, call)
+            || info.sites_unknown
+            || !nodes
+                .get(&call.dst_hash)
+                .is_some_and(|callee| forwards_only_params(index, info, node.hash, callee))
         {
             continue;
         }
@@ -281,49 +198,6 @@ pub(crate) fn collect_pass_through_violations(
             format!("pass-through callable '{}' forwards parameters in {span} lines with a single delegation call", node.qualname),
             "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.",
         );
-    }
-}
-
-struct CallSiteReader<'a> {
-    conn: &'a Connection,
-    index: &'a LintIndexData,
-    sources: ArchSourceProvider<'a>,
-    cache: BTreeMap<String, Option<String>>,
-    verified: VerifiedSourceCache,
-}
-
-impl<'a> CallSiteReader<'a> {
-    fn new(
-        conn: &'a Connection,
-        index: &'a LintIndexData,
-        sources: ArchSourceProvider<'a>,
-    ) -> Self {
-        Self {
-            conn,
-            index,
-            sources,
-            cache: BTreeMap::new(),
-            verified: VerifiedSourceCache::new(),
-        }
-    }
-
-    fn read_call_args(&mut self, path: &str, line: usize, callee_name: &str) -> Option<CallArgs> {
-        let can_read = !matches!(self.sources, ArchSourceProvider::Disk(None));
-        let src = self
-            .cache
-            .entry(path.to_owned())
-            .or_insert_with(|| {
-                can_read
-                    .then(|| {
-                        self.sources
-                            .read_source(self.conn, &mut self.verified, self.index, path)
-                            .ok()
-                            .map(|c| c.into_owned())
-                    })
-                    .flatten()
-            })
-            .as_deref()?;
-        parse_call_args_on_line(src, line, callee_name)
     }
 }
 
@@ -343,17 +217,35 @@ fn adapts_other_package(
     wrapper_pkg.is_some() && callee_pkg.is_some() && wrapper_pkg != callee_pkg
 }
 
-/// Whether the wrapper's extracted delegation call passes more arguments than the wrapper receives, so it
-/// supplies a fixed value of its own. Forwarding into a delegate's omitted optional parameters fixes nothing.
-fn fixes_delegate_argument(
-    nodes: &HashMap<i64, IndexedNode>,
+/// Whether every argument of the wrapper's delegation call is one of the wrapper's own parameters, proven by
+/// at least one recorded site, each unambiguous. Missing, unrecorded, or ambiguous (same-line, same-name)
+/// evidence proves nothing, and an argument that is not a parameter fixes the delegate (forwarding into its
+/// defaults does not). Parameters forward the identifiers their patterns bind, or their own names when the
+/// profile publishes no bindings.
+fn forwards_only_params(
+    index: &LintIndexData,
     wrapper: &CallableSigInfo,
-    call: &IndexedEdge,
+    wrapper_hash: i64,
+    callee: &IndexedNode,
 ) -> bool {
-    nodes
-        .get(&call.dst_hash)
-        .and_then(|callee| wrapper.call_arity.get(&callee.name))
-        .is_some_and(|&arity| arity > wrapper.params.len())
+    let bound = if wrapper.param_bindings.is_empty() {
+        &wrapper.params
+    } else {
+        &wrapper.param_bindings
+    };
+    let mut proven = false;
+    for (_, _, sites) in pair_sites(index, wrapper, (wrapper_hash, callee.hash), &callee.name) {
+        let forwards = |site: &CallSite| {
+            let mut args = site.args.iter().chain(site.keywords.iter().map(|kw| &kw.1));
+            args.all(|arg| arg.as_ref().is_some_and(|arg| bound.contains(arg)))
+        };
+        match sites.as_deref() {
+            Some([]) => {}
+            Some([site]) if forwards(site) => proven = true,
+            _ => return false,
+        }
+    }
+    proven
 }
 
 /// Whether a production call reaches an exported callee from a different manifest package, which
@@ -389,23 +281,37 @@ fn is_test_call(
         || nodes.get(&edge.src_hash).is_some_and(|s| s.is_test)
 }
 
-fn collect_node_call_args(
-    index: &LintIndexData,
+/// The call sites reaching `callee` from production and from test callers; `None` when a caller's sites are
+/// unknown (cap exceeded) or either side has none, so no parameter can be proven test-only.
+fn partition_call_sites<'a>(
+    index: &'a LintIndexData,
     nodes: &HashMap<i64, IndexedNode>,
-    call_edges: &[&IndexedEdge],
-    callee_name: &str,
-    reader: &mut CallSiteReader<'_>,
-) -> Option<(Vec<CallArgs>, Vec<CallArgs>)> {
-    let (mut prod_args, mut test_args) = (Vec::new(), Vec::new());
-    for edge in call_edges {
-        let parsed = reader.read_call_args(&edge.path, edge.line, callee_name)?;
-        if is_test_call(index, nodes, edge) {
-            test_args.push(parsed);
-        } else {
-            prod_args.push(parsed);
+    sig_info: &'a HashMap<i64, CallableSigInfo>,
+    callers: &HashSet<i64>,
+    callee: &'a IndexedNode,
+) -> Option<(Vec<&'a CallSite>, Vec<&'a CallSite>)> {
+    let (mut prod, mut test) = (Vec::new(), Vec::new());
+    for &caller in callers {
+        let caller_is_test = nodes.get(&caller).is_some_and(|c| c.is_test);
+        let Some(info) = sig_info.get(&caller).filter(|c| !c.sites_unknown) else {
+            // An unrecorded test caller only loses its own sites; an unrecorded production one could pass anything.
+            if caller_is_test {
+                continue;
+            }
+            return None;
+        };
+        for (path, line, sites) in pair_sites(index, info, (caller, callee.hash), &callee.name) {
+            // Ambiguous or unrecorded test-side evidence is dropped (failing toward silence); production sites only
+            // suppress, and an unrecorded production call could pass anything.
+            match (caller_is_test || index.is_test_location(path, line), sites) {
+                (false, Some(sites)) => prod.extend(sites),
+                (false, None) => return None,
+                (true, Some(sites)) if sites.len() == 1 => test.extend(sites),
+                (true, _) => {}
+            }
         }
     }
-    (!prod_args.is_empty() && !test_args.is_empty()).then_some((prod_args, test_args))
+    (!prod.is_empty() && !test.is_empty()).then_some((prod, test))
 }
 
 pub(crate) fn collect_test_only_param_violations(
@@ -414,34 +320,33 @@ pub(crate) fn collect_test_only_param_violations(
     nodes: &HashMap<i64, IndexedNode>,
     edges: &[IndexedEdge],
     cfg: &ArchitectureConfig,
-    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) {
     let sig_info = load_callable_sig_info(conn);
-    let mut incoming: HashMap<i64, Vec<&IndexedEdge>> = HashMap::new();
+    let mut incoming: HashMap<i64, HashSet<i64>> = HashMap::new();
     for edge in edges {
         if matches!(edge.kind, EdgeKind::Calls | EdgeKind::PossibleCalls)
             && edge.src_hash != edge.dst_hash
         {
-            incoming.entry(edge.dst_hash).or_default().push(edge);
+            incoming
+                .entry(edge.dst_hash)
+                .or_default()
+                .insert(edge.src_hash);
         }
     }
-    let mut reader = CallSiteReader::new(conn, index, sources);
     for node in sorted_prod_callables(index, nodes) {
         let Some(info) = sig_info.get(&node.hash).filter(|i| !i.params.is_empty()) else {
             continue;
         };
-        let Some(call_edges) = incoming.get(&node.hash) else {
-            continue;
-        };
-        let Some((prod_args, test_args)) =
-            collect_node_call_args(index, nodes, call_edges, &node.name, &mut reader)
+        let Some((prod_sites, test_sites)) = incoming
+            .get(&node.hash)
+            .and_then(|callers| partition_call_sites(index, nodes, &sig_info, callers, node))
         else {
             continue;
         };
         for (idx, param_name) in info.params.iter().enumerate() {
-            if test_args.iter().any(|a| a.passes(idx, param_name))
-                && !prod_args.iter().any(|a| a.passes(idx, param_name))
+            if test_sites.iter().any(|a| a.passes(idx, param_name))
+                && !prod_sites.iter().any(|a| a.passes(idx, param_name))
             {
                 push_violation(
                     violations,

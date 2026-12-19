@@ -502,6 +502,9 @@ pub struct SymbolMetadata {
     pub param_types: BTreeMap<String, String>,
     /// Ordered parameter identifiers excluding the receiver; empty when the language has none.
     pub params: Vec<String>,
+    /// Identifiers the parameters bind, read from the AST (never property keys or default values); empty when
+    /// the profile publishes none.
+    pub param_bindings: Vec<String>,
     /// Explicit receiver parameter identifier (such as `self` or `cls`).
     pub receiver_name: Option<String>,
     /// Normalized decorator or attribute expressions attached to the symbol.

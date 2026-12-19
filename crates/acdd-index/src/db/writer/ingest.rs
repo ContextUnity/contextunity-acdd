@@ -8,7 +8,6 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, types::Value as SqlValue, Connection};
 use serde_json::Value;
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -881,79 +880,25 @@ fn write_type_tokens(search: &mut String, prefix: &str, text: &str) {
     }
 }
 
-fn signature_return_annotation<'a>(signature: &'a str, language: &str) -> Option<&'a str> {
-    let mut depth = 0usize;
-    let close_offset = signature.char_indices().find_map(|(offset, ch)| match ch {
-        '(' => {
-            depth += 1;
-            None
-        }
-        ')' if depth > 0 => {
-            depth -= 1;
-            (depth == 0).then_some(offset)
-        }
-        _ => None,
-    })?;
-    let tail = signature[close_offset + 1..].trim_start();
-    let annotation = tail.strip_prefix("->").or_else(|| {
-        (language == "typescript" || language == "javascript")
-            .then(|| tail.strip_prefix(':'))
-            .flatten()
-    })?;
-    let trimmed = annotation
-        .split_once(" where ")
-        .map_or(annotation, |(result, _)| result)
-        .trim()
-        .trim_end_matches(':')
-        .trim();
-    (!trimmed.is_empty()).then_some(trimmed)
-}
-
-fn declared_return_type<'a>(node: &'a Node, facts: &TypedFacts) -> Option<Cow<'a, str>> {
-    if let Some(signature) = node
-        .detail_get(NodeDetailKey::SIGNATURE)
+/// The callable's declared return type: the typed signature fact its profile published at extraction
+/// (`Promise<Widget>`, a Rust async fn's `Widget`) first, else its typed flow return (the async payload when
+/// the direct return is `Unknown`).
+fn declared_return_type(node: &Node, facts: &TypedFacts) -> Option<String> {
+    use crate::semantic::types::primitives::TypeExpr;
+    if let Some(declared) = node
+        .detail_get(NodeDetailKey::RETURN_TYPE)
         .and_then(Value::as_str)
     {
-        if let Some(annotation) = signature_return_annotation(signature, node.language.as_str()) {
-            return Some(Cow::Borrowed(annotation));
-        }
+        return Some(declared.to_owned());
     }
     let flow = facts.flows.get(node)?;
     let ty = flow
         .return_type
         .as_ref()
+        .filter(|ty| !matches!(ty, TypeExpr::Unknown))
         .or(flow.async_return_type.as_ref())?;
-    let mut output = String::new();
-    write_return_type(&mut output, ty);
-    (!output.is_empty()).then_some(Cow::Owned(output))
-}
-
-fn write_return_type(output: &mut String, ty: &crate::semantic::types::primitives::TypeExpr) {
-    use crate::semantic::types::primitives::TypeExpr;
-    match ty {
-        TypeExpr::Named { name } | TypeExpr::Applied { base: name, .. } => {
-            output.push_str(name);
-        }
-        TypeExpr::RustRange { item } | TypeExpr::RustArray { item } => {
-            write_return_type(output, item)
-        }
-        TypeExpr::RustCallArguments { args } => {
-            for arg in args {
-                write_return_type(output, arg);
-            }
-        }
-        TypeExpr::Unknown => {}
-    }
-    if let TypeExpr::Applied { args, .. } = ty {
-        output.push('<');
-        for (index, arg) in args.iter().enumerate() {
-            if index > 0 {
-                output.push_str(", ");
-            }
-            write_return_type(output, arg);
-        }
-        output.push('>');
-    }
+    let output = ty.declared_text();
+    (!output.is_empty()).then_some(output)
 }
 
 struct SearchRow {

@@ -18,6 +18,7 @@ Accepted decisions live here as owner-approved ADR files with stable IDs, govern
 14. [ADR 0014: Universal Specs in acdd.yaml, Named Items, and Workflows (.acdd/workflows/)](0014-declarative-spec-schemas-and-items.md)
 15. [ADR 0015: Retrospective Memory Pipeline and Diff-Aware Gate Context](0015-retrospective-memory-and-diff-aware-context.md)
 16. [ADR 0016: Lint Contract Crate and Five-Crate DAG](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md)
+17. [ADR 0017: Call-Site Facts from Profile-Declared Syntax](0017-call-site-facts-from-profile-declared-syntax.md)
 
 ## Group II: Indexing, Storage & Concurrency
 

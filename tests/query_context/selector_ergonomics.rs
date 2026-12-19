@@ -500,6 +500,26 @@ fn builtin_universal_rule_pack_matrix() {
          def test_compute():\n    return compute(1, test_hook=lambda: 9)\n\n\
          def test_shared():\n    return shared(2, hook=lambda: 1)\n",
     );
+    // Same-name callees: the same-line test call is ambiguous evidence, the multiline one reaches only
+    // `other.measure`. Capped callers: a capped production caller withholds `tally`, a capped test caller
+    // drops only its own sites, so `score`'s usable test site still reports.
+    ws.write("app/calc.py", "def measure(x, flag=None):\n    return x + 1\n");
+    ws.write("app/other.py", "def measure(x, flag=None):\n    return x\n");
+    let calls = |call: &str| format!("    {call}\n").repeat(129);
+    ws.write(
+        "app/main.py",
+        format!("from app import calc, other\n\ndef prod():\n    return calc.measure(1) + other.measure(2)\n\n\
+         def tally(x, mark=None):\n    return x\n\ndef score(x, tag=None):\n    return x\n\n\
+         def use_score():\n    return score(1)\n\ndef busy():\n{}", calls("tally(1)")).as_str(),
+    );
+    ws.write(
+        "tests/test_measure.py",
+        format!("from app import calc, other\nfrom app.main import score, tally\n\n\
+         def test_ambiguous():\n    assert calc.measure(1) + other.measure(1, 3)\n\n\
+         def test_multiline():\n    return other.measure(\n        1,\n        flag=4,\n    )\n\n\
+         def test_tally():\n    return tally(1, mark=2)\n\ndef test_score():\n    return score(1, tag=2)\n\n\
+         def test_many():\n{}", calls("score(1)")).as_str(),
+    );
     // Generated directory (16 generated files -> excluded from wide_directory)
     for i in 0..16 {
         ws.write(
@@ -555,6 +575,21 @@ fn builtin_universal_rule_pack_matrix() {
         }),
         "shared parameter passed in prod+test must not be flagged: {items:?}"
     );
+    let test_only: Vec<(&str, &str)> = items
+        .iter()
+        .filter(|v| v["rule_id"] == "arch.design_depth.test_only_param")
+        .filter_map(|v| Some((v["target"].as_str()?, v["message"].as_str()?)))
+        .filter(|(target, _)| ["flag", "mark", "tag"].contains(target))
+        .collect();
+    let reported = |target: &str, callee: &str| {
+        test_only
+            .iter()
+            .filter(|(t, m)| *t == target && m.contains(&format!("'{callee}'")))
+            .count()
+    };
+    assert_eq!(test_only.len(), 2, "{test_only:?}");
+    assert_eq!(reported("flag", "app.other.measure"), 1, "{test_only:?}");
+    assert_eq!(reported("tag", "app.main.score"), 1, "{test_only:?}");
     // Generated dir & stub file must not trigger wide_directory or shallow_module
     assert!(
         !rule_ids.contains(&"arch.design_depth.wide_directory"),

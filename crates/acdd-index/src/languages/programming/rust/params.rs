@@ -41,12 +41,9 @@ pub(super) fn parameters(
             continue;
         };
         let pattern_text = text(pattern, source).trim();
-        let name = pattern_text
-            .strip_prefix("mut ")
-            .or_else(|| pattern_text.strip_prefix("ref "))
-            .unwrap_or(pattern_text)
-            .trim();
-        names.push(name.to_owned());
+        // The slot keeps the whole pattern (`ref mut x`); type annotations key on the bound name alone.
+        let name = pattern_text.rsplit(' ').next().unwrap_or(pattern_text);
+        names.push(pattern_text.to_owned());
         let simple = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
         if simple
             && !matches!(

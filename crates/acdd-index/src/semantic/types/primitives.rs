@@ -72,6 +72,34 @@ pub enum TypeExpr {
     Unknown,
 }
 
+impl TypeExpr {
+    /// The type as declared (`Promise<Widget>`); empty when unknown.
+    pub(crate) fn declared_text(&self) -> String {
+        let mut output = String::new();
+        self.write_declared(&mut output);
+        output
+    }
+
+    fn write_declared(&self, output: &mut String) {
+        match self {
+            Self::Named { name } | Self::Applied { base: name, .. } => output.push_str(name),
+            Self::RustRange { item } | Self::RustArray { item } => item.write_declared(output),
+            Self::RustCallArguments { args } => args.iter().for_each(|a| a.write_declared(output)),
+            Self::Unknown => {}
+        }
+        if let Self::Applied { args, .. } = self {
+            output.push('<');
+            for (index, arg) in args.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                arg.write_declared(output);
+            }
+            output.push('>');
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 /// A member exposed by an object expression.

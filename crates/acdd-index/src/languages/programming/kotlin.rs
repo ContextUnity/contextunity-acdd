@@ -3,7 +3,8 @@ use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
+    CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
+    SyntaxGrammarSpec,
 };
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
@@ -108,6 +109,28 @@ impl LanguageProfile for Kotlin {
             return Some("method");
         }
         self.symbol_kind(node.kind())
+    }
+    fn metadata(
+        &self,
+        node: Syntax<'_>,
+        source: &str,
+        _name: &str,
+        _file: &crate::languages::context::FileContext,
+    ) -> SymbolMetadata {
+        // `fun f(): T` — the type node that follows the `:` after the parameter list.
+        let mut cursor = node.walk();
+        let mut after_colon = false;
+        let return_type = node.children(&mut cursor).find_map(|child| {
+            let found = after_colon && child.is_named();
+            after_colon = !found && (after_colon || child.kind() == ":");
+            found.then(|| crate::semantic::types::primitives::TypeExpr::Named {
+                name: text(child, source).trim().to_owned(),
+            })
+        });
+        SymbolMetadata {
+            return_type: return_type.filter(|_| node.kind() == "function_declaration"),
+            ..SymbolMetadata::exported()
+        }
     }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(&SPEC)

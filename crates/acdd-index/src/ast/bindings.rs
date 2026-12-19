@@ -167,6 +167,14 @@ pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut Has
     }
 }
 
+/// The identifiers a callable's parameters bind, sorted; property keys and default values bind nothing.
+pub(crate) fn callable_param_bindings(node: Syntax<'_>, source: &str) -> Vec<String> {
+    let names = collect_callable_param_names(node, source, node.kind());
+    let mut names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+    names.sort_unstable();
+    names
+}
+
 fn collect_callable_param_names<'source>(
     node: Syntax<'_>,
     source: &'source str,

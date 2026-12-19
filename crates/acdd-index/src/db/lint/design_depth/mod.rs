@@ -4,7 +4,7 @@ pub(crate) mod common;
 pub(crate) mod universal;
 
 use super::types::{
-    ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintScope, LintViolation,
+    IndexedEdge, IndexedNode, LintIndexData, LintScope, LintViolation,
 };
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::details::NodeDetailKey;
@@ -179,6 +179,7 @@ pub(super) fn pass_through(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
+    index.ensure_call_occurrences(conn)?;
     with_graph(conn, index, |index, nodes, edges| {
         universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
     })
@@ -189,13 +190,11 @@ pub(super) fn test_only_param(
     conn: &Connection,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
-    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
+    index.ensure_call_occurrences(conn)?;
     with_graph(conn, index, |index, nodes, edges| {
-        universal::collect_test_only_param_violations(
-            conn, index, nodes, edges, cfg, sources, violations,
-        );
+        universal::collect_test_only_param_violations(conn, index, nodes, edges, cfg, violations);
     })
 }
 

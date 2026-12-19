@@ -63,6 +63,8 @@ checks documentation links, invariant claims, diagnostics, and cold/delta
 parity. The [MCP documentation query contract](../reference/mcp-tools.md#documentation-queries)
 defines the candidate and verified-edge response distinction.
 
+Callable bodies carry `call_sites` facts (callee, line, per-argument forwarded identifier, keyword arguments) recorded in the shared walk from each profile's `SyntaxGrammarSpec::call_syntax` tables; `pass_through` and `test_only_param` join them to `edge_occurrences` lines and never re-read source ([ADR 0017](../adr/0017-call-site-facts-from-profile-declared-syntax.md)).
+
 A root workspace owns the index under its `.acdd` directory by default. Linked workspaces add files to that same index when enabled and available. Each linked workspace has its own roots and ignore settings. A source root is an inventory boundary; it does not by itself declare an import prefix. Use the actual package and module structure when interpreting imports.
 
 `build` creates a full index. `delta` updates it from changed and deleted files. `scan` reports admitted files without creating an index. The MCP server checks indexed ownership, source inventory, adapter configuration, and file changes before serving database-backed requests. When the indexed state is stale, it updates affected files or rebuilds as needed. CLI readers use the index already on disk; run `build` or `delta` after editing source before relying on CLI results.

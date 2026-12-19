@@ -55,6 +55,11 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "expression_switch_statement",
         "type_switch_statement",
     ],
+    call_syntax: &[crate::languages::types::CallSyntax::new(
+        "call_expression",
+        "function",
+        "arguments",
+    )],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -242,6 +247,11 @@ impl LanguageProfile for Go {
         _file: &FileContext,
     ) -> SymbolMetadata {
         let is_public = Some(name.chars().next().is_some_and(char::is_uppercase));
+        let return_type = field(node, source, "result").map(|ty| {
+            crate::semantic::types::primitives::TypeExpr::Named {
+                name: ty.trim().to_owned(),
+            }
+        });
         if node.kind() == "method_declaration" {
             let receiver = field(node, source, "receiver").map(str::to_owned);
             let param = node
@@ -260,12 +270,14 @@ impl LanguageProfile for Go {
                 is_method: Some(true),
                 is_static: Some(false),
                 is_public,
+                return_type,
                 ..Default::default()
             };
         }
         SymbolMetadata {
             receiver: field(node, source, "receiver").map(str::to_owned),
             is_public,
+            return_type,
             ..Default::default()
         }
     }
