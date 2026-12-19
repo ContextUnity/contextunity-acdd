@@ -1,0 +1,134 @@
+//! Python syntax-grammar specification, complexity/fingerprint metrics, and binding rules.
+
+use super::super::{lexical, mutations};
+use crate::languages::types::{
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallSyntax, MetricsGrammarSpec,
+    SyntaxGrammarSpec,
+};
+
+static PYTHON_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["function_definition", "class_definition"],
+    statement_containers: &["block"],
+    control_clauses: &[
+        "else_clause",
+        "elif_clause",
+        "except_clause",
+        "finally_clause",
+    ],
+    ignored_stmts: &["pass_statement", "case_clause", "decorator"],
+    branch_and_nest: &[
+        "for_statement",
+        "while_statement",
+        "match_statement",
+        "except_clause",
+        "conditional_expression",
+    ],
+    if_branches: &["if_statement"],
+    else_clause: Some("else_clause"),
+    elif_clause: Some("elif_clause"),
+    closures: &["lambda"],
+    logical_binary: &["boolean_operator"],
+    logical_ops: &["and", "or"],
+    labeled_jumps: &["break_statement", "continue_statement"],
+    opaque_paths: &["import_statement", "import_from_statement"],
+    call_excludes: &["call"],
+    member_excludes: &["attribute"],
+    ident_normalize: Some("identifier"),
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static PYTHON_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("default_parameter", BindingRule::Parameter),
+        ("typed_default_parameter", BindingRule::Parameter),
+        ("typed_parameter", BindingRule::FirstNonTypeChild),
+        ("parameters", BindingRule::Container),
+        ("lambda_parameters", BindingRule::Container),
+        ("as_pattern_target", BindingRule::Container),
+        ("tuple_pattern", BindingRule::Container),
+        ("list_pattern", BindingRule::Container),
+        ("pattern_list", BindingRule::Container),
+        ("expression_list", BindingRule::Container),
+        ("list_splat_pattern", BindingRule::Container),
+        ("dictionary_splat_pattern", BindingRule::Container),
+    ],
+    lhs: &[
+        ("assignment", BindingLhsRule::Field("left")),
+        ("augmented_assignment", BindingLhsRule::Field("left")),
+        ("for_statement", BindingLhsRule::Field("left")),
+        ("for_in_clause", BindingLhsRule::Field("left")),
+        ("as_pattern", BindingLhsRule::Field("alias")),
+        (
+            "named_expression",
+            BindingLhsRule::Declarator {
+                fallback_ident: false,
+            },
+        ),
+        ("delete_statement", BindingLhsRule::AllChildren),
+    ],
+    callable_values: &["lambda"],
+    class_binding_scopes: &["class_definition"],
+    ..BindingGrammarSpec::DEFAULT
+};
+
+pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    declarations: &[
+        ("function_definition", "function"),
+        ("lambda", "function"),
+        ("class_definition", "class"),
+        ("type_alias_statement", "type"),
+        ("assignment", "variable"),
+    ],
+    references: &["call", "string"],
+    scopes: &[
+        "module",
+        "function_definition",
+        "lambda",
+        "class_definition",
+    ],
+    imports: &["import_from_statement", "import_statement"],
+    comments: &["comment"],
+    mutations: mutations::KINDS,
+    string_literals: Some(&lexical::LITERALS),
+    call_syntax: &[CallSyntax::new("call", "function", "arguments")],
+    keyword_argument: Some(("keyword_argument", "name")),
+    lone_arguments: &["generator_expression"],
+    pattern_wrappers: &["module"],
+    expression_wrappers: &["expression_statement"],
+    module_scopes: &["module"],
+    type_scopes_are_boundaries: true,
+    route_candidates: Some(&[
+        "function_definition",
+        "class_definition",
+        "call",
+        "assignment",
+        "delete_statement",
+        "augmented_assignment",
+    ]),
+    module_export_enter: &[
+        "function_definition",
+        "class_definition",
+        "lambda",
+        "assignment",
+        "augmented_assignment",
+        "delete_statement",
+        "import_statement",
+        "import_from_statement",
+        "for_statement",
+        "named_expression",
+        "as_pattern",
+    ],
+    signature_bodies: &["block"],
+    doc_wrappers: &["decorated_definition"],
+    name_parents: &["assignment"],
+    decorator_kind: Some("decorator"),
+    decorator_containers: &["decorated_definition"],
+    type_wrappers: &["generic_type", "subscript"],
+    qualified_type_refs: &["attribute"],
+    simple_type_refs: &["identifier"],
+    assignment_parents: &["assignment", "augmented_assignment"],
+    metrics: Some(&PYTHON_METRICS),
+    bindings: Some(&PYTHON_BINDINGS),
+    ..SyntaxGrammarSpec::DEFAULT
+};

@@ -1,13 +1,35 @@
 use crate::ast::syntax::{field, text};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec,
+    BindingGrammarSpec, BindingRule, CallForm, DeclarationRole, ImportPath, MetricsGrammarSpec,
+    SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 
 struct Bash;
 static BASH: Bash = Bash;
+
+static BASH_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["function_definition"],
+    statement_containers: &["compound_statement"],
+    control_clauses: &["else_clause", "elif_clause"],
+    branch_and_nest: &["for_statement", "while_statement", "ternary_expression"],
+    if_branches: &["if_statement"],
+    else_clause: Some("else_clause"),
+    elif_clause: Some("elif_clause"),
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||"],
+    string_skeletons: &["string", "raw_string"],
+    number_skeletons: &["number"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static BASH_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[("variable_name", BindingRule::Ident)],
+    callable_scopes: &["function_definition"],
+    ..BindingGrammarSpec::DEFAULT
+};
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[
@@ -26,6 +48,17 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "for_statement",
         "while_statement",
     ],
+    pattern_wrappers: &["program"],
+    module_scopes: &["program"],
+    search_literal_kinds: &[
+        "string",
+        "raw_string",
+        "ansi_c_string",
+        "heredoc_body",
+        "regex",
+    ],
+    metrics: Some(&BASH_METRICS),
+    bindings: Some(&BASH_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
 };
 

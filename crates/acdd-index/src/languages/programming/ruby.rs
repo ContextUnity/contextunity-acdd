@@ -2,8 +2,9 @@ use crate::ast::syntax::{field, text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
-    module_stem, relative_namespace, CallForm, DeclarationRole, ImportPath, LanguageFamily,
-    SyntaxContext, SyntaxGrammarSpec,
+    module_stem, relative_namespace, BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm,
+    DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SyntaxContext,
+    SyntaxGrammarSpec,
 };
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
@@ -50,7 +51,39 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "method",
         "arguments",
     )],
+    pattern_wrappers: &["program"],
+    module_scopes: &["program"],
+    search_literal_kinds: &["regex", "heredoc_body", "character"],
+    metrics: Some(&RUBY_METRICS),
+    bindings: Some(&RUBY_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static RUBY_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["method", "singleton_method", "class", "module"],
+    statement_containers: &["block"],
+    ignored_stmts: &["empty_statement"],
+    branch_and_nest: &["rescue"],
+    closures: &["lambda"],
+    call_excludes: &["call"],
+    ident_normalize: Some("identifier"),
+    string_skeletons: &["string"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static RUBY_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("optional_parameter", BindingRule::Parameter),
+        ("keyword_parameter", BindingRule::Parameter),
+        ("splat_parameter", BindingRule::Parameter),
+        ("hash_splat_parameter", BindingRule::Parameter),
+        ("block_parameter", BindingRule::Parameter),
+        ("method_parameters", BindingRule::Container),
+        ("block_parameters", BindingRule::Container),
+    ],
+    lhs: &[("assignment", BindingLhsRule::Field("left"))],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 impl LanguageProfile for Ruby {
@@ -284,7 +317,7 @@ impl LanguageProfile for Ruby {
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(base) = ctx.node.child_by_field_name("superclass") {
-            ctx.type_references(facts, base, "inherits", &[]);
+            ctx.type_references(facts, base, "inherits", &[], SPEC.type_wrappers);
         }
     }
 }

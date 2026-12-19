@@ -18,10 +18,14 @@ pub(crate) fn lexical_binding_owner<'tree>(
         template_loaders::type_parameter_names(scope, source)
             .iter()
             .any(|bound| bound == name)
-            || scope_bindings(scope, source)
-                .all
-                .iter()
-                .any(|bound| bound == name)
+            || scope_bindings(
+                scope,
+                source,
+                super::PYTHON_SPEC.compile_cached(&scope.language()).ok(),
+            )
+            .all
+            .iter()
+            .any(|bound| bound == name)
             || scope
                 .child_by_field_name("body")
                 .is_some_and(|body| template_loaders::binding_count(body, source, name) != 0)

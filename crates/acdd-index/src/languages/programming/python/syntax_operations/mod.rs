@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tree_sitter::Node;
 
 pub(super) mod default_table;
+pub(super) mod grammar;
 mod prepared_state;
 pub(super) mod receiver_registration;
 pub(super) mod reverse_route;

@@ -3,8 +3,8 @@ use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
-    SyntaxGrammarSpec,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
+    LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::{Facts, Node, Reference};
 use tree_sitter::Node as Syntax;
@@ -64,7 +64,58 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("method_invocation", "name", "arguments"),
         crate::languages::types::CallSyntax::new("object_creation_expression", "type", "arguments"),
     ],
+    pattern_wrappers: &["program"],
+    module_scopes: &["program"],
+    expression_wrappers: &["expression_statement"],
+    signature_bodies: &["block"],
+    type_wrappers: &["generic_type"],
+    metrics: Some(&JAVA_METRICS),
+    bindings: Some(&JAVA_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static JAVA_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &["method_declaration", "class_declaration"],
+    statement_containers: &["block"],
+    control_clauses: &["catch_clause", "finally_clause"],
+    branch_and_nest: &[
+        "for_statement",
+        "enhanced_for_statement",
+        "while_statement",
+        "do_statement",
+        "switch_expression",
+        "catch_clause",
+        "ternary_expression",
+    ],
+    if_branches: &["if_statement"],
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||"],
+    labeled_jumps: &["break_statement", "continue_statement"],
+    opaque_paths: &["scoped_type_identifier"],
+    call_excludes: &["method_invocation"],
+    ident_normalize: Some("identifier"),
+    string_skeletons: &["string_literal"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static JAVA_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("formal_parameter", BindingRule::Parameter),
+        ("spread_parameter", BindingRule::Parameter),
+        ("catch_formal_parameter", BindingRule::Parameter),
+        ("formal_parameters", BindingRule::Container),
+    ],
+    lhs: &[
+        ("assignment_expression", BindingLhsRule::Field("left")),
+        (
+            "variable_declarator",
+            BindingLhsRule::Declarator {
+                fallback_ident: true,
+            },
+        ),
+    ],
+    ..BindingGrammarSpec::DEFAULT
 };
 
 /// JUnit-style test vocabulary, shared with Kotlin.
@@ -224,19 +275,19 @@ impl LanguageProfile for Java {
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(base) = ctx.node.child_by_field_name("superclass") {
-            ctx.type_references(facts, base, "inherits", &[]);
+            ctx.type_references(facts, base, "inherits", &[], SPEC.type_wrappers);
         }
         if let Some(interfaces) = ctx
             .node
             .child_by_field_name("interfaces")
             .and_then(|n| syntax::child(n, &["type_list"]))
         {
-            ctx.type_references(facts, interfaces, "implements", &[]);
+            ctx.type_references(facts, interfaces, "implements", &[], SPEC.type_wrappers);
         }
         if let Some(interfaces) = syntax::child(ctx.node, &["extends_interfaces"])
             .and_then(|n| syntax::child(n, &["type_list"]))
         {
-            ctx.type_references(facts, interfaces, "inherits", &[]);
+            ctx.type_references(facts, interfaces, "inherits", &[], SPEC.type_wrappers);
         }
     }
     fn metadata(

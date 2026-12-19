@@ -5,11 +5,13 @@ use budget::SearchBudget;
 use pattern::{prepare_search_pattern, PatternMode, PatternSearchDiagnostic, PreparedPattern};
 
 use super::syntax::text;
+use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::languages::{self, AstSearchCapabilities, LanguageProfile};
 use anchors::{extract_required_anchors, source_satisfies_anchors};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::ops::Range;
+use std::sync::Arc;
 use tree_sitter::{Node as Syntax, Parser, Tree};
 
 /// Maximum number of AST matches accepted in a search page or offset window.
@@ -17,6 +19,7 @@ pub const SEARCH_MATCH_HORIZON: usize = 10_000;
 
 struct StructuralMatchOptions<'a> {
     capabilities: &'a AstSearchCapabilities,
+    syntax: Option<&'a CompiledSyntaxGrammar>,
     declaration_root: bool,
     declaration_prefix_end: Option<usize>,
 }
@@ -54,6 +57,11 @@ fn structural_match(
     if pattern.child_count() == 0 {
         return token == text(target, source);
     }
+    let is_comment = |n: Syntax<'_>| {
+        options
+            .syntax
+            .is_some_and(|s| s.has_flag(n.kind_id(), KindFlag::Comment))
+    };
     let omit_declaration_body = options
         .capabilities
         .declaration_kinds
@@ -64,9 +72,7 @@ fn structural_match(
                     .capabilities
                     .declaration_body_kinds
                     .contains(&child.kind())
-                    && child
-                        .named_children(&mut child.walk())
-                        .all(|nested| nested.kind().contains("comment"))
+                    && child.named_children(&mut child.walk()).all(is_comment)
             }));
     let mut pc = pattern.walk();
     let p: Vec<_> = pattern
@@ -77,7 +83,7 @@ fn structural_match(
                 .is_none_or(|end| n.start_byte() < end)
         })
         .filter(|n| {
-            !n.kind().contains("comment")
+            !is_comment(*n)
                 && !(omit_declaration_body
                     && options
                         .capabilities
@@ -89,7 +95,7 @@ fn structural_match(
     let mut t: Vec<_> = target
         .children(&mut tc)
         .filter(|n| {
-            !n.kind().contains("comment")
+            !is_comment(*n)
                 && !(omit_declaration_body
                     && options
                         .capabilities
@@ -106,7 +112,7 @@ fn structural_match(
         sources: (&str, &str),
         caps: &mut serde_json::Map<String, serde_json::Value>,
         budget: &mut SearchBudget,
-        capabilities: &AstSearchCapabilities,
+        options: (&AstSearchCapabilities, Option<&CompiledSyntaxGrammar>),
     ) -> bool {
         let (p_rest, t) = slices;
         let (ps, ts) = sources;
@@ -126,15 +132,7 @@ fn structural_match(
                 }
                 branch.insert(name.into(), json!(value));
             }
-            if sequence(
-                p_rest,
-                &t[count..],
-                ps,
-                ts,
-                &mut branch,
-                budget,
-                capabilities,
-            ) {
+            if sequence(p_rest, &t[count..], ps, ts, &mut branch, budget, options) {
                 *caps = branch;
                 return true;
             }
@@ -149,7 +147,7 @@ fn structural_match(
         ts: &str,
         caps: &mut serde_json::Map<String, serde_json::Value>,
         budget: &mut SearchBudget,
-        capabilities: &AstSearchCapabilities,
+        options: (&AstSearchCapabilities, Option<&CompiledSyntaxGrammar>),
     ) -> bool {
         if !budget.step() {
             return false;
@@ -158,14 +156,7 @@ fn structural_match(
             return t.is_empty();
         }
         if let Some(name) = text(p[0], ps).strip_prefix("__ACDD_MANY_") {
-            return match_wildcard_sequence(
-                name,
-                (&p[1..], t),
-                (ps, ts),
-                caps,
-                budget,
-                capabilities,
-            );
+            return match_wildcard_sequence(name, (&p[1..], t), (ps, ts), caps, budget, options);
         }
         if t.is_empty()
             || !structural_match(
@@ -176,7 +167,8 @@ fn structural_match(
                 caps,
                 budget,
                 StructuralMatchOptions {
-                    capabilities,
+                    capabilities: options.0,
+                    syntax: options.1,
                     declaration_root: false,
                     declaration_prefix_end: None,
                 },
@@ -184,9 +176,17 @@ fn structural_match(
         {
             return false;
         }
-        sequence(&p[1..], &t[1..], ps, ts, caps, budget, capabilities)
+        sequence(&p[1..], &t[1..], ps, ts, caps, budget, options)
     }
-    sequence(&p, &t, ps, source, captures, budget, options.capabilities)
+    sequence(
+        &p,
+        &t,
+        ps,
+        source,
+        captures,
+        budget,
+        (options.capabilities, options.syntax),
+    )
 }
 
 /// A page of AST matches together with the traversal and work-limit status.
@@ -341,6 +341,7 @@ struct TreeWalk<'v> {
     variant: &'v PreparedVariant,
     pattern: Syntax<'v>,
     capabilities: AstSearchCapabilities,
+    syntax: Option<Arc<CompiledSyntaxGrammar>>,
     budget: SearchBudget,
     matches: Vec<serde_json::Value>,
     spans: Vec<Range<usize>>,
@@ -354,10 +355,15 @@ impl<'v> TreeWalk<'v> {
         variant: &'v PreparedVariant,
         budget: SearchBudget,
     ) -> Result<Self> {
+        let pattern = (variant.prepared.node(profile)).context("search pattern root is empty")?;
+        let syntax = profile
+            .syntax_grammar_spec_for_language(&pattern.language())
+            .and_then(|spec| spec.compile_cached(&pattern.language()).ok());
         Ok(Self {
             variant,
-            pattern: (variant.prepared.node(profile)).context("search pattern root is empty")?,
+            pattern,
             capabilities: profile.ast_search_capabilities(),
+            syntax,
             budget,
             matches: Vec::new(),
             spans: Vec::new(),
@@ -382,6 +388,7 @@ impl<'v> TreeWalk<'v> {
             &mut self.budget,
             StructuralMatchOptions {
                 capabilities: &self.capabilities,
+                syntax: self.syntax.as_deref(),
                 declaration_root: self.variant.prepared.mode == PatternMode::Declaration,
                 declaration_prefix_end: self.variant.prepared.declaration_prefix_end,
             },

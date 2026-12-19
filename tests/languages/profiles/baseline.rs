@@ -362,6 +362,110 @@ fn current_commitment_domains_are_stable_across_repeated_real_builds() {
     let repeated = workspace.open();
     acdd_index::db::commitments::verify(&repeated).unwrap();
     assert_eq!(actual, domain_commitments(&repeated));
+
+    // Exact dd221198 complexity & statement-fingerprint parity checks (W4 #2238/#2241).
+    let fp_map = |lang: &str, path: &str, src: &str| {
+        let mut facts = ExtractorHarness::for_lang(lang).at_path(path).extract(src);
+        let fps = facts.take_fingerprints();
+        (facts, fps)
+    };
+    let complexity = |facts: &acdd_index::models::Facts, name: &str| {
+        let node = facts.nodes.iter().find(|n| n.name == name).unwrap();
+        node.detail_get(acdd_index::models::details::NodeDetailKey::COGNITIVE_COMPLEXITY)
+            .and_then(|v| v.as_u64())
+    };
+    let skels = |fps: &[acdd_index::models::CallableFingerprints], name: &str| {
+        fps.iter()
+            .find(|fp| fp.node_id.ends_with(&format!(":{name}")))
+            .map(|fp| {
+                fp.statements
+                    .iter()
+                    .map(|s| (s.hash, s.skeleton_hash))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    #[cfg(feature = "lang-kotlin")]
+    {
+        let (facts, fps) = fp_map(
+            "kotlin",
+            "k.kt",
+            "fun k(a: Int): Int {\n  do { println(a) } while (a > 0)\n  return 1\n}\nfun w(a: Int): Int {\n  val local = a + 1\n  when (local) {\n    1 -> println(\"one\")\n    else -> println(\"other\")\n  }\n  return local\n}\nfun w2(b: Int): Int {\n  val other = b + 1\n  when (other) {\n    1 -> println(\"one\")\n    else -> println(\"other\")\n  }\n  return other\n}\n",
+        );
+        assert_eq!(complexity(&facts, "k"), Some(1));
+        assert_eq!(
+            skels(&fps, "k"),
+            vec![(0x815cef22308e669d, 0x399a5bf5d3f41708)]
+        );
+        assert_eq!(complexity(&facts, "w"), None);
+        assert_eq!(
+            skels(&fps, "w"),
+            vec![(0xf4330c2779dce6be, 0xb5194597ee6a3c56)]
+        );
+        assert_eq!(
+            skels(&fps, "w2"),
+            vec![(0x47a5448c1fad9dbe, 0xd512d4e069735710)]
+        );
+    }
+    #[cfg(feature = "lang-go")]
+    {
+        let (_, fps) = fp_map(
+            "go",
+            "raw.go",
+            "package p\nfunc a() string { s := \"hello\"; return s }\nfunc b() string { s := `hello`; return s }\n",
+        );
+        assert_eq!(
+            skels(&fps, "a").iter().map(|p| p.1).collect::<Vec<_>>(),
+            skels(&fps, "b").iter().map(|p| p.1).collect::<Vec<_>>()
+        );
+    }
+    #[cfg(feature = "lang-python")]
+    {
+        let (facts, fps) = fp_map(
+            "python",
+            "p.py",
+            "def m(x):\n    match x:\n        case 1:\n            y = x + 1\n            return y\n        case _:\n            return 0\n\ndef m2(z):\n    match z:\n        case 1:\n            q = z + 1\n            return q\n        case _:\n            return 0\n",
+        );
+        assert_eq!(complexity(&facts, "m"), Some(1));
+        assert_eq!(skels(&fps, "m").len(), 4);
+        assert_eq!(skels(&fps, "m"), skels(&fps, "m2"));
+    }
+    #[cfg(feature = "lang-typescript")]
+    {
+        let (facts, fps) = fp_map(
+            "javascript",
+            "j.js",
+            "function s(a) {\n  switch (a) {\n    case 1:\n      return a + 1;\n    default:\n      console.log(a);\n      return 0;\n  }\n}\nfunction s2(b) {\n  switch (b) {\n    case 1:\n      return b + 1;\n    default:\n      console.log(b);\n      return 0;\n  }\n}\n",
+        );
+        assert_eq!(complexity(&facts, "s"), Some(1));
+        assert_eq!(skels(&fps, "s").len(), 3);
+        assert_eq!(
+            skels(&fps, "s").iter().map(|p| p.1).collect::<Vec<_>>(),
+            skels(&fps, "s2").iter().map(|p| p.1).collect::<Vec<_>>()
+        );
+    }
+    #[cfg(feature = "lang-ruby")]
+    {
+        let (facts, fps) = fp_map(
+            "ruby",
+            "r.rb",
+            "def rb(items)\n  items.each do |i|\n    puts i\n    puts i + 1\n  end\n  [1].map { |v| v + 1 }\nend\n",
+        );
+        assert_eq!(complexity(&facts, "rb"), None);
+        assert_eq!(skels(&fps, "rb").len(), 2);
+    }
+    #[cfg(feature = "lang-cpp")]
+    {
+        let (facts, fps) = fp_map(
+            "cpp",
+            "a.cpp",
+            "int g(int a, int b, int c) {\n  if (a and b or c) { return 1; }\n  return 0;\n}\nnamespace sample { int value = 3; }\nint h(int x) {\n  int local = sample::value + x;\n  if (local > 2 and x < 9) { local = sample::value; }\n  return local;\n}\nint h2(int y) {\n  int other = sample::value + y;\n  if (other > 2 and y < 9) { other = sample::value; }\n  return other;\n}\n",
+        );
+        assert_eq!(complexity(&facts, "g"), Some(3));
+        assert_eq!(complexity(&facts, "h"), Some(2));
+        assert_eq!(skels(&fps, "h").len(), 4);
+        assert_eq!(skels(&fps, "h"), skels(&fps, "h2"));
+    }
 }
 
 #[test]
@@ -518,6 +622,18 @@ impl LanguageProfile for DeclarativeProfile {
         acdd_index::ast::parse::parse_file(self, path, source, module, facts)
     }
 }
+static SYNTAX_BINDINGS: acdd_index::languages::BindingGrammarSpec =
+    acdd_index::languages::BindingGrammarSpec {
+        rules: &[
+            ("identifier", acdd_index::languages::BindingRule::Ident),
+            ("parameters", acdd_index::languages::BindingRule::Container),
+        ],
+        lhs: &[(
+            "assignment",
+            acdd_index::languages::BindingLhsRule::Field("left"),
+        )],
+        ..acdd_index::languages::BindingGrammarSpec::DEFAULT
+    };
 static SYNTAX: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declarations: &[("function_definition", "function")],
     references: &["call"],
@@ -525,6 +641,7 @@ static SYNTAX: SyntaxGrammarSpec = SyntaxGrammarSpec {
     imports: &["import_statement"],
     member_access: &["attribute"],
     comments: &["comment"],
+    bindings: Some(&SYNTAX_BINDINGS),
     ..SyntaxGrammarSpec::DEFAULT
 };
 static INVALID: [SyntaxGrammarSpec; 6] = [

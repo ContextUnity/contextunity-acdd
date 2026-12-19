@@ -12,7 +12,7 @@ pub(super) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a s
         }
         return (name.kind() == "identifier").then(|| text(name, source));
     }
-    syntax_symbol_name(node, source)
+    syntax_symbol_name(node, source, super::PYTHON_SPEC.name_parents)
 }
 
 pub(super) fn module_scope(node: Syntax<'_>) -> bool {

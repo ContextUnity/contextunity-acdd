@@ -389,7 +389,10 @@ impl<'a> FileAnalyzer<'a> {
             frame.bind(s.to_owned(), rules);
             return;
         }
-        crate::ast::bindings::rust_pattern_bindings(pat, |id| {
+        let syntax = super::grammar::RUST_SPEC
+            .compile_cached(&pat.language())
+            .expect("Rust syntax spec");
+        crate::ast::bindings::walk_pattern_skip_type(pat, &syntax, |id| {
             frame.bind(text(id, self.src).to_owned(), Vec::new());
         });
     }

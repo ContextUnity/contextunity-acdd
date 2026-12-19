@@ -1,3 +1,6 @@
+use super::syntax_roles::{
+    BindingGrammarSpec, BindingLhsRule, BindingRule, KindFlag, MetricsGrammarSpec,
+};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 /// Typed declaration role mapped onto [`crate::models::tags::NodeKind`].
@@ -188,6 +191,7 @@ pub struct RawTagSpec {
 }
 
 /// [`RawTagSpec`] with validated kind and field ids.
+#[derive(Debug)]
 pub(crate) struct CompiledRawTag {
     pub(crate) call: u16,
     pub(crate) callee: u16,
@@ -301,6 +305,52 @@ pub struct SyntaxGrammarSpec {
     pub mutations: &'static [&'static str],
     /// String-literal forms decoded by the canonical AST literal decoder.
     pub string_literals: Option<&'static StringLiteralSpec>,
+    /// Pattern wrapper kinds (module/program/file roots) unwrapped in AST search.
+    pub pattern_wrappers: &'static [&'static str],
+    /// Expression wrapper kinds unwrapped in AST search, kept separate from [`Self::pattern_wrappers`].
+    pub expression_wrappers: &'static [&'static str],
+    /// Root module-scope kinds.
+    pub module_scopes: &'static [&'static str],
+    /// Scopes that do not suspend outer frame traversal.
+    pub non_boundary_scopes: &'static [&'static str],
+    /// Whether non-module scopes act as traversal boundaries (otherwise only binding scopes do).
+    pub type_scopes_are_boundaries: bool,
+    /// Optional exit-route candidate kinds; `None` checks every node when route extraction is enabled.
+    pub route_candidates: Option<&'static [&'static str]>,
+    /// Module-level export-tracking entry kinds (e.g. Python lazy exports).
+    pub module_export_enter: &'static [&'static str],
+    /// Body kinds recognized by signature extraction and informativity checks.
+    pub signature_bodies: &'static [&'static str],
+    /// Ancestor wrapper kinds climbed when attaching doc comments.
+    pub doc_wrappers: &'static [&'static str],
+    /// Parent kinds whose `name`/`left`/`key` field names an anonymous declaration child.
+    pub name_parents: &'static [&'static str],
+    /// Decorator node kind, when the grammar has one.
+    pub decorator_kind: Option<&'static str>,
+    /// Container kinds whose child decorators attach to the inner declaration.
+    pub decorator_containers: &'static [&'static str],
+    /// Declaration kind whose preceding sibling decorators attach to it.
+    pub decorator_sibling_owner: Option<&'static str>,
+    /// Generic/subscript wrapper kinds unwrapped by `relations::type_name`.
+    pub type_wrappers: &'static [&'static str],
+    /// Qualified type-reference kinds emitted verbatim.
+    pub qualified_type_refs: &'static [&'static str],
+    /// Simple type-reference identifier kinds.
+    pub simple_type_refs: &'static [&'static str],
+    /// Type-query wrapper kind (e.g. TS `typeof x`).
+    pub type_query_kind: Option<&'static str>,
+    /// Type-parameter declaration kind.
+    pub type_parameter_kind: Option<&'static str>,
+    /// Conditional `infer` type-parameter kind.
+    pub infer_type_kind: Option<&'static str>,
+    /// Parent kinds whose LHS/argument suppresses `member_access` read references.
+    pub assignment_parents: &'static [&'static str],
+    /// Optional complexity and statement-fingerprinting roles.
+    pub metrics: Option<&'static MetricsGrammarSpec>,
+    /// Optional binding-extraction rules.
+    pub bindings: Option<&'static BindingGrammarSpec>,
+    /// Non-`StringSkeleton` literal container kinds excluded from AST-search anchors (e.g. regex, heredoc).
+    pub search_literal_kinds: &'static [&'static str],
 }
 
 impl SyntaxGrammarSpec {
@@ -328,12 +378,39 @@ impl SyntaxGrammarSpec {
         visibility_modifiers: &[],
         mutations: &[],
         string_literals: None,
+        pattern_wrappers: &[],
+        expression_wrappers: &[],
+        module_scopes: &[],
+        non_boundary_scopes: &[],
+        type_scopes_are_boundaries: false,
+        route_candidates: None,
+        module_export_enter: &[],
+        signature_bodies: &[],
+        doc_wrappers: &[],
+        name_parents: &[],
+        decorator_kind: None,
+        decorator_containers: &[],
+        decorator_sibling_owner: None,
+        type_wrappers: &[],
+        qualified_type_refs: &[],
+        simple_type_refs: &[],
+        type_query_kind: None,
+        type_parameter_kind: None,
+        infer_type_kind: None,
+        assignment_parents: &[],
+        metrics: None,
+        bindings: None,
+        search_literal_kinds: &[],
     };
 }
 
+#[derive(Debug)]
 pub(crate) struct CompiledSyntaxGrammar {
     kinds: Vec<Option<CompiledSyntaxKind>>,
     has_value_flow_selectors: bool,
+    type_scopes_are_boundaries: bool,
+    filter_route_candidates: bool,
+    logical_ops: &'static [&'static str],
     string_literals: Option<&'static StringLiteralSpec>,
     raw_tag: Option<CompiledRawTag>,
     call_syntax: &'static [CallSyntax],
@@ -352,7 +429,7 @@ pub(crate) enum StringRole {
     Interpolation,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CompiledSyntaxKind {
     declaration: Option<&'static str>,
     declaration_role: Option<DeclarationRole>,
@@ -360,97 +437,98 @@ pub(crate) struct CompiledSyntaxKind {
     call_form: Option<CallForm>,
     visibility: Option<Visibility>,
     string_role: Option<StringRole>,
-    flags: u16,
+    binding_rule: Option<BindingRule>,
+    binding_lhs: Option<BindingLhsRule>,
+    flags: u64,
 }
 
 impl CompiledSyntaxKind {
-    const REFERENCE: u16 = 1 << 0;
-    const SCOPE: u16 = 1 << 1;
-    const IMPORT: u16 = 1 << 2;
-    const MEMBER_ACCESS: u16 = 1 << 3;
-    const COMMENT: u16 = 1 << 4;
-    const TYPED_BINDING: u16 = 1 << 5;
-    const CONSTRUCTOR: u16 = 1 << 6;
-    const MEMBER_CALL: u16 = 1 << 7;
-    const HERITAGE: u16 = 1 << 8;
-    const CONDITIONAL: u16 = 1 << 9;
-    const ASSIGNMENT: u16 = 1 << 10;
-    const MUTATION: u16 = 1 << 11;
-
-    fn has(self, flag: u16) -> bool {
-        self.flags & flag != 0
+    pub(super) fn or_flag(&mut self, flag: KindFlag) {
+        self.flags |= flag as u64;
     }
-
+    pub(super) fn set_binding_rule(&mut self, rule: BindingRule) {
+        self.binding_rule = Some(rule);
+    }
+    pub(super) fn set_binding_lhs(&mut self, lhs: BindingLhsRule) {
+        self.binding_lhs = Some(lhs);
+    }
+    pub(crate) fn has_flag(self, flag: KindFlag) -> bool {
+        self.flags & (flag as u64) != 0
+    }
     pub(crate) fn declaration(self) -> Option<&'static str> {
         self.declaration
     }
-
     pub(crate) fn declaration_role(self) -> Option<DeclarationRole> {
         self.declaration_role
     }
-
     #[cfg(test)]
     pub(crate) fn import_kind(self) -> Option<ImportKind> {
         self.import_kind
     }
-
     #[cfg(test)]
     pub(crate) fn call_form(self) -> Option<CallForm> {
         self.call_form
     }
-
     #[cfg(test)]
     pub(crate) fn visibility(self) -> Option<Visibility> {
         self.visibility
     }
-
+    pub(crate) fn binding_rule(self) -> Option<BindingRule> {
+        self.binding_rule
+    }
+    pub(crate) fn binding_lhs(self) -> Option<BindingLhsRule> {
+        self.binding_lhs
+    }
     pub(crate) fn is_reference(self) -> bool {
-        self.has(Self::REFERENCE)
+        self.has_flag(KindFlag::Reference)
     }
-
     pub(crate) fn is_scope(self) -> bool {
-        self.has(Self::SCOPE)
+        self.has_flag(KindFlag::Scope)
     }
-
     pub(crate) fn is_import(self) -> bool {
-        self.has(Self::IMPORT)
+        self.has_flag(KindFlag::Import)
     }
-
     pub(crate) fn is_member_access(self) -> bool {
-        self.has(Self::MEMBER_ACCESS)
+        self.has_flag(KindFlag::MemberAccess)
     }
-
     pub(crate) fn is_comment(self) -> bool {
-        self.has(Self::COMMENT)
+        self.has_flag(KindFlag::Comment)
     }
-
     pub(crate) fn is_typed_binding(self) -> bool {
-        self.has(Self::TYPED_BINDING)
+        self.has_flag(KindFlag::TypedBinding)
     }
-
     pub(crate) fn is_assignment(self) -> bool {
-        self.has(Self::ASSIGNMENT)
+        self.has_flag(KindFlag::Assignment)
     }
-
     pub(crate) fn is_constructor(self) -> bool {
-        self.has(Self::CONSTRUCTOR)
+        self.has_flag(KindFlag::Constructor)
     }
-
     pub(crate) fn is_member_call(self) -> bool {
-        self.has(Self::MEMBER_CALL)
+        self.has_flag(KindFlag::MemberCall)
     }
-
     #[cfg(test)]
     pub(crate) fn is_heritage(self) -> bool {
-        self.has(Self::HERITAGE)
+        self.has_flag(KindFlag::Heritage)
     }
-
     pub(crate) fn is_conditional(self) -> bool {
-        self.has(Self::CONDITIONAL)
+        self.has_flag(KindFlag::Conditional)
     }
-
     pub(crate) fn is_mutation(self) -> bool {
-        self.has(Self::MUTATION)
+        self.has_flag(KindFlag::Mutation)
+    }
+    pub(crate) fn is_callable_scope(self) -> bool {
+        self.is_scope()
+            && (matches!(
+                self.declaration_role,
+                Some(
+                    DeclarationRole::Function
+                        | DeclarationRole::Method
+                        | DeclarationRole::Constructor
+                )
+            ) || self.has_flag(KindFlag::AnonymousCallableScope))
+    }
+    pub(crate) fn is_binding_scope(self) -> bool {
+        self.is_callable_scope() || self.has_flag(KindFlag::ClassBindingScope)
     }
 }
 
@@ -530,6 +608,33 @@ impl CompiledSyntaxGrammar {
         self.has_value_flow_selectors
     }
 
+    pub(crate) fn is_scope_boundary(&self, kind_id: u16) -> bool {
+        self.classify(kind_id).is_some_and(|k| {
+            if self.type_scopes_are_boundaries {
+                k.is_scope()
+                    && !k.has_flag(KindFlag::ModuleScope)
+                    && !k.has_flag(KindFlag::NonBoundaryScope)
+            } else {
+                k.is_binding_scope()
+            }
+        })
+    }
+
+    pub(crate) fn allows_route_candidate(&self, kind_id: u16) -> bool {
+        !self.filter_route_candidates
+            || self
+                .classify(kind_id)
+                .is_some_and(|k| k.has_flag(KindFlag::RouteCandidate))
+    }
+
+    pub(crate) fn has_flag(&self, kind_id: u16, flag: KindFlag) -> bool {
+        self.classify(kind_id).is_some_and(|k| k.has_flag(flag))
+    }
+
+    pub(crate) fn logical_ops(&self) -> &'static [&'static str] {
+        self.logical_ops
+    }
+
     /// The string-literal or string-test role of `kind_id`, when the profile declares one.
     pub(crate) fn string_role(&self, kind_id: u16) -> Option<StringRole> {
         self.kinds
@@ -581,6 +686,91 @@ thread_local! {
     static SYNTAX_GRAMMAR_CACHE: RefCell<HashMap<SyntaxGrammarCacheKey, Arc<CompiledSyntaxGrammar>>> = RefCell::new(HashMap::new());
 }
 
+fn set_flag(
+    compiled: &mut [Option<CompiledSyntaxKind>],
+    kind: &dyn Fn(&str) -> anyhow::Result<u16>,
+    names: &[&str],
+    flag: KindFlag,
+) -> anyhow::Result<()> {
+    for name in names {
+        compiled[usize::from(kind(name)?)]
+            .get_or_insert_default()
+            .or_flag(flag);
+    }
+    Ok(())
+}
+
+fn compile_metrics(
+    compiled: &mut [Option<CompiledSyntaxKind>],
+    kind: &dyn Fn(&str) -> anyhow::Result<u16>,
+    m: &MetricsGrammarSpec,
+) -> anyhow::Result<()> {
+    for (names, flag) in [
+        (m.nested_decls, KindFlag::NestedDecl),
+        (m.statement_containers, KindFlag::StatementContainer),
+        (m.control_clauses, KindFlag::ControlClause),
+        (m.ignored_stmts, KindFlag::IgnoredStmt),
+        (m.case_headers, KindFlag::CaseHeader),
+        (m.branch_and_nest, KindFlag::BranchAndNest),
+        (m.if_branches, KindFlag::IfBranch),
+        (m.else_clause.as_slice(), KindFlag::ElseClause),
+        (m.elif_clause.as_slice(), KindFlag::ElifClause),
+        (m.closures, KindFlag::Closure),
+        (m.logical_binary, KindFlag::LogicalBinary),
+        (m.labeled_jumps, KindFlag::LabeledJump),
+        (m.jump_labels, KindFlag::JumpLabel),
+        (m.opaque_paths, KindFlag::OpaquePath),
+        (m.call_excludes, KindFlag::CallExclude),
+        (m.member_excludes, KindFlag::MemberExclude),
+        (m.ident_normalize.as_slice(), KindFlag::IdentNormalize),
+        (m.string_skeletons, KindFlag::StringSkeleton),
+        (m.number_skeletons, KindFlag::NumberSkeleton),
+    ] {
+        set_flag(compiled, kind, names, flag)?;
+    }
+    Ok(())
+}
+
+fn compile_bindings(
+    compiled: &mut [Option<CompiledSyntaxKind>],
+    kind: &dyn Fn(&str) -> anyhow::Result<u16>,
+    b: &BindingGrammarSpec,
+) -> anyhow::Result<()> {
+    for &(name, rule) in b.rules {
+        compiled[usize::from(kind(name)?)]
+            .get_or_insert_default()
+            .set_binding_rule(rule);
+    }
+    for &(name, lhs) in b.lhs {
+        compiled[usize::from(kind(name)?)]
+            .get_or_insert_default()
+            .set_binding_lhs(lhs);
+    }
+    set_flag(
+        compiled,
+        kind,
+        b.param_list_children,
+        KindFlag::ParamListChild,
+    )?;
+    set_flag(compiled, kind, b.callable_values, KindFlag::CallableValue)?;
+    set_flag(
+        compiled,
+        kind,
+        b.class_binding_scopes,
+        KindFlag::ClassBindingScope,
+    )?;
+    for name in b.callable_scopes {
+        let id = kind(name)?;
+        let entry = compiled[usize::from(id)].get_or_insert_default();
+        anyhow::ensure!(
+            entry.is_scope(),
+            "SyntaxGrammarSpec callable_scopes kind '{name}' must also appear in scopes"
+        );
+        entry.or_flag(KindFlag::AnonymousCallableScope);
+    }
+    Ok(())
+}
+
 impl SyntaxGrammarSpec {
     pub(crate) fn compile(
         &self,
@@ -619,38 +809,74 @@ impl SyntaxGrammarSpec {
             register_decl(name, role.as_str(), Some(*role))?;
         }
         for (names, flag) in [
-            (self.references, CompiledSyntaxKind::REFERENCE),
-            (self.scopes, CompiledSyntaxKind::SCOPE),
-            (self.imports, CompiledSyntaxKind::IMPORT),
-            (self.member_access, CompiledSyntaxKind::MEMBER_ACCESS),
-            (self.comments, CompiledSyntaxKind::COMMENT),
-            (self.typed_bindings, CompiledSyntaxKind::TYPED_BINDING),
-            (self.assignments, CompiledSyntaxKind::ASSIGNMENT),
-            (self.constructors, CompiledSyntaxKind::CONSTRUCTOR),
-            (self.member_calls, CompiledSyntaxKind::MEMBER_CALL),
-            (self.heritage, CompiledSyntaxKind::HERITAGE),
-            (self.conditionals, CompiledSyntaxKind::CONDITIONAL),
-            (self.mutations, CompiledSyntaxKind::MUTATION),
+            (self.references, KindFlag::Reference),
+            (self.scopes, KindFlag::Scope),
+            (self.imports, KindFlag::Import),
+            (self.member_access, KindFlag::MemberAccess),
+            (self.comments, KindFlag::Comment),
+            (self.typed_bindings, KindFlag::TypedBinding),
+            (self.assignments, KindFlag::Assignment),
+            (self.constructors, KindFlag::Constructor),
+            (self.member_calls, KindFlag::MemberCall),
+            (self.heritage, KindFlag::Heritage),
+            (self.conditionals, KindFlag::Conditional),
+            (self.mutations, KindFlag::Mutation),
+            (self.module_scopes, KindFlag::ModuleScope),
+            (self.non_boundary_scopes, KindFlag::NonBoundaryScope),
+            (
+                self.route_candidates.unwrap_or(&[]),
+                KindFlag::RouteCandidate,
+            ),
+            (self.module_export_enter, KindFlag::ModuleExportEnter),
+            (self.signature_bodies, KindFlag::SignatureBody),
+            (self.doc_wrappers, KindFlag::DocWrapper),
+            (self.name_parents, KindFlag::NameParent),
+            (self.decorator_kind.as_slice(), KindFlag::Decorator),
+            (self.decorator_containers, KindFlag::DecoratorContainer),
+            (
+                self.decorator_sibling_owner.as_slice(),
+                KindFlag::DecoratorSiblingOwner,
+            ),
+            (self.type_wrappers, KindFlag::TypeWrapper),
+            (self.qualified_type_refs, KindFlag::QualifiedTypeRef),
+            (self.simple_type_refs, KindFlag::SimpleTypeRef),
+            (self.type_query_kind.as_slice(), KindFlag::TypeQuery),
+            (self.type_parameter_kind.as_slice(), KindFlag::TypeParameter),
+            (self.infer_type_kind.as_slice(), KindFlag::InferType),
+            (self.assignment_parents, KindFlag::AssignmentParent),
+            (self.search_literal_kinds, KindFlag::SearchLiteral),
         ] {
-            for name in names {
-                compiled_kinds[usize::from(kind(name)?)]
-                    .get_or_insert_default()
-                    .flags |= flag;
+            set_flag(&mut compiled_kinds, &kind, names, flag)?;
+        }
+        for name in self.pattern_wrappers.iter().chain(self.expression_wrappers) {
+            kind(name)?;
+        }
+        if let Some(metrics) = self.metrics {
+            compile_metrics(&mut compiled_kinds, &kind, metrics)?;
+            for op in metrics.logical_ops {
+                let id = grammar.id_for_node_kind(op, false);
+                anyhow::ensure!(
+                    grammar.node_kind_for_id(id) == Some(op) && !grammar.node_kind_is_named(id),
+                    "SyntaxGrammarSpec names unknown anonymous logical operator '{op}'"
+                );
             }
+        }
+        if let Some(bindings) = self.bindings {
+            compile_bindings(&mut compiled_kinds, &kind, bindings)?;
         }
         for (name, form) in self.import_forms {
             let compiled = compiled_kinds[usize::from(kind(name)?)].get_or_insert_default();
-            compiled.flags |= CompiledSyntaxKind::IMPORT;
+            compiled.flags |= KindFlag::Import as u64;
             compiled.import_kind = Some(*form);
         }
         for (name, form) in self.call_forms {
             let compiled = compiled_kinds[usize::from(kind(name)?)].get_or_insert_default();
-            compiled.flags |= CompiledSyntaxKind::REFERENCE;
+            compiled.flags |= KindFlag::Reference as u64;
             compiled.call_form = Some(*form);
             if *form == CallForm::Constructor {
-                compiled.flags |= CompiledSyntaxKind::CONSTRUCTOR;
+                compiled.flags |= KindFlag::Constructor as u64;
             } else if *form == CallForm::Member {
-                compiled.flags |= CompiledSyntaxKind::MEMBER_CALL;
+                compiled.flags |= KindFlag::MemberCall as u64;
             }
         }
         for call in self.call_syntax {
@@ -669,22 +895,34 @@ impl SyntaxGrammarSpec {
                 .call_forms
                 .iter()
                 .any(|(_, form)| matches!(form, CallForm::Constructor | CallForm::Member));
-        let mut assign_role = |id: u16, role: StringRole, name: &str| -> anyhow::Result<()> {
-            let compiled = compiled_kinds[usize::from(id)].get_or_insert_default();
-            anyhow::ensure!(
-                compiled.string_role.is_none(),
-                "SyntaxGrammarSpec repeats string kind '{name}'"
-            );
-            compiled.string_role = Some(role);
-            Ok(())
-        };
         let raw_tag = match self.string_literals {
-            Some(literals) => literals.compile(grammar, &kind, &mut assign_role)?,
+            Some(literals) => {
+                set_flag(
+                    &mut compiled_kinds,
+                    &kind,
+                    literals.kinds,
+                    KindFlag::StringSkeleton,
+                )?;
+                let mut assign_role =
+                    |id: u16, role: StringRole, name: &str| -> anyhow::Result<()> {
+                        let compiled = compiled_kinds[usize::from(id)].get_or_insert_default();
+                        anyhow::ensure!(
+                            compiled.string_role.is_none(),
+                            "SyntaxGrammarSpec repeats string kind '{name}'"
+                        );
+                        compiled.string_role = Some(role);
+                        Ok(())
+                    };
+                literals.compile(grammar, &kind, &mut assign_role)?
+            }
             None => None,
         };
         Ok(CompiledSyntaxGrammar {
             kinds: compiled_kinds,
             has_value_flow_selectors,
+            type_scopes_are_boundaries: self.type_scopes_are_boundaries,
+            filter_route_candidates: self.route_candidates.is_some(),
+            logical_ops: self.metrics.map_or(&[], |m| m.logical_ops),
             string_literals: self.string_literals,
             raw_tag,
             call_syntax: self.call_syntax,

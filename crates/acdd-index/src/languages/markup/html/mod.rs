@@ -289,8 +289,15 @@ impl LanguageProfile for Html {
     fn node_prefix(&self, _kind: &str) -> &'static str {
         "html"
     }
-    fn pattern_wrapper(&self, kind: &str) -> bool {
-        kind == "document"
+    fn syntax_grammar_spec(&self) -> Option<&'static crate::languages::types::SyntaxGrammarSpec> {
+        static SPEC: crate::languages::types::SyntaxGrammarSpec =
+            crate::languages::types::SyntaxGrammarSpec {
+                imports: &["start_tag", "self_closing_tag"],
+                pattern_wrappers: &["document"],
+                comments: &["comment"],
+                ..crate::languages::types::SyntaxGrammarSpec::DEFAULT
+            };
+        Some(&SPEC)
     }
     fn ast_search_capabilities(&self) -> AstSearchCapabilities {
         AstSearchCapabilities {

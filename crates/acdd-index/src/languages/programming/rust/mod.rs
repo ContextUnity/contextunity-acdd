@@ -334,7 +334,7 @@ impl LanguageProfile for Rust {
         cargo::rust_module_name(path)
     }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-        impl_type_name(node, source).or_else(|| symbol_name(node, source))
+        impl_type_name(node, source).or_else(|| symbol_name(node, source, &[]))
     }
     fn declared_name<'a>(
         &self,
@@ -344,7 +344,7 @@ impl LanguageProfile for Rust {
     ) -> Option<&'a str> {
         impl_type_name(node, source)
             .map(|ty| visibility::local_type_name(ty, scope))
-            .or_else(|| symbol_name(node, source))
+            .or_else(|| symbol_name(node, source, &[]))
     }
     fn value_binding_applies(&self, reference: &Reference) -> bool {
         if reference.kind == "implements" {
@@ -743,7 +743,9 @@ impl LanguageProfile for Rust {
             } else {
                 Default::default()
             };
-        let param_bindings = crate::ast::bindings::callable_param_bindings(node, source);
+        let syntax = grammar::RUST_SPEC.compile_cached(&node.language()).ok();
+        let param_bindings =
+            crate::ast::bindings::callable_param_bindings(node, source, syntax.as_deref());
         if node.kind() == "enum_variant" {
             let enum_public = node
                 .parent()
@@ -822,7 +824,13 @@ impl LanguageProfile for Rust {
                 }
             }
         }
-        relations::member_access(span, facts, &["field_expression"], &[]);
+        relations::member_access(
+            span,
+            facts,
+            ctx.syntax.expect("Rust syntax spec"),
+            &["field_expression"],
+            &[],
+        );
     }
     fn test_attribute(&self, node: Syntax<'_>, source: &str) -> bool {
         macros::attributes::is_test_attribute(node, source)
@@ -868,7 +876,7 @@ impl LanguageProfile for Rust {
 
 fn extract_struct_expression_calls(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if let Some(name) = ctx.node.child_by_field_name("name") {
-        let text = relations::type_name(name, ctx.source);
+        let text = relations::type_name(name, ctx.source, grammar::RUST_SPEC.type_wrappers);
         let clean = text.split('<').next().unwrap_or(text).trim();
         relations::reference(facts, ctx.owner, clean, "references", ctx.line());
     }

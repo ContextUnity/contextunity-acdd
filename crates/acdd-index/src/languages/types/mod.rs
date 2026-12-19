@@ -7,7 +7,10 @@ use std::{
 };
 pub(crate) use tree_sitter::Node as Syntax;
 mod grammar;
+mod syntax_roles;
 pub use grammar::*;
+pub(crate) use syntax_roles::KindFlag;
+pub use syntax_roles::{BindingGrammarSpec, BindingLhsRule, BindingRule, MetricsGrammarSpec};
 mod path_any;
 mod path_syntax;
 mod relative_roots;
@@ -578,6 +581,7 @@ pub struct SyntaxContext<'a, 'tree> {
     pub(crate) node_kind: Option<&'static str>,
     pub(crate) ancestors: Option<&'a [Syntax<'tree>]>,
     pub(crate) owner_receiver: Option<&'a str>,
+    pub(crate) syntax: Option<&'a grammar::CompiledSyntaxGrammar>,
 }
 impl<'a, 'tree> SyntaxContext<'a, 'tree> {
     #[inline]
@@ -597,6 +601,7 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
             node_kind: None,
             ancestors: None,
             owner_receiver: None,
+            syntax: None,
         }
     }
 
@@ -611,20 +616,24 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
         ancestors: &'a [Syntax<'tree>],
     ) -> Self {
         Self {
-            node,
-            source,
-            owner,
-            offset,
-            file_state,
             node_kind: Some(node_kind),
             ancestors: Some(ancestors),
-            owner_receiver: None,
+            ..Self::new(node, source, owner, offset, file_state)
         }
     }
 
     #[inline]
     pub(crate) fn with_owner_receiver(mut self, owner_receiver: Option<&'a str>) -> Self {
         self.owner_receiver = owner_receiver;
+        self
+    }
+
+    #[inline]
+    pub(crate) fn with_syntax(
+        mut self,
+        syntax: Option<&'a grammar::CompiledSyntaxGrammar>,
+    ) -> Self {
+        self.syntax = syntax;
         self
     }
 
@@ -838,6 +847,7 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
         container: Syntax<'_>,
         kind: &str,
         ignored: &[&str],
+        type_wrappers: &[&str],
     ) {
         let mut cursor = container.walk();
         for node in container
@@ -847,7 +857,7 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
             crate::ast::relations::reference(
                 facts,
                 self.owner,
-                crate::ast::relations::type_name(node, self.source),
+                crate::ast::relations::type_name(node, self.source, type_wrappers),
                 kind,
                 self.line(),
             );

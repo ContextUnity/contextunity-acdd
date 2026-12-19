@@ -1,6 +1,6 @@
 //! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and call sites.
 
-use crate::languages::CompiledSyntaxGrammar;
+use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::models::{
     stable_hash64, CallableFingerprints, Node, NodeDetailKey, StatementFingerprint,
 };
@@ -22,80 +22,6 @@ impl CallSite {
         idx < self.args.len() || self.keywords.iter().any(|(keyword, _)| keyword == name)
     }
 }
-
-const NESTED_DECLS: &[&str] = &[
-    "function_item",
-    "function_definition",
-    "function_declaration",
-    "generator_function_declaration",
-    "method_definition",
-    "method_declaration",
-    "class_definition",
-    "class_declaration",
-    "struct_item",
-    "enum_item",
-    "impl_item",
-    "trait_item",
-    "mod_item",
-];
-const STATEMENT_CONTAINERS: &[&str] = &[
-    "block",
-    "statement_block",
-    "compound_statement",
-    "function_body",
-    "suite",
-    "declaration_list",
-    "match_block",
-    "switch_body",
-    "case_block",
-    "case_statement",
-    "switch_case",
-    "default_clause",
-];
-const CONTROL_CLAUSES: &[&str] = &[
-    "else_clause",
-    "elif_clause",
-    "catch_clause",
-    "except_clause",
-    "finally_clause",
-];
-const IGNORED_STMTS: &[&str] = &[
-    "empty_statement",
-    "pass_statement",
-    "match_arm",
-    "switch_case",
-    "default_clause",
-    "case_statement",
-    "case_clause",
-    "when_entry",
-    "visibility_modifier",
-    "attribute_item",
-    "inner_attribute_item",
-    "decorator",
-];
-const BRANCH_AND_NEST_KINDS: &[&str] = &[
-    "for_expression",
-    "for_statement",
-    "for_in_statement",
-    "for_of_statement",
-    "for_range_statement",
-    "while_expression",
-    "while_statement",
-    "loop_expression",
-    "do_statement",
-    "do_while_statement",
-    "foreach_statement",
-    "enhanced_for_statement",
-    "match_expression",
-    "match_statement",
-    "switch_statement",
-    "switch_expression",
-    "catch_clause",
-    "except_clause",
-    "rescue",
-    "conditional_expression",
-    "ternary_expression",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ControlFlowEffect {
@@ -185,7 +111,12 @@ impl CallableMetricsTracker {
                     .push(node.start_position().row + offset + 1);
             }
         }
-        if is_nested_or_comment(kind) {
+        let Some(syntax) = syntax else {
+            return;
+        };
+        let kind_id = node.kind_id();
+        let flag = |f| syntax.has_flag(kind_id, f);
+        if is_nested_or_comment(syntax, kind_id) {
             self.stack.push(MetricsNodeFrame {
                 node_id,
                 ..MetricsNodeFrame::EMPTY
@@ -198,7 +129,7 @@ impl CallableMetricsTracker {
             .copied()
             .unwrap_or(MetricsNodeFrame::EMPTY);
         let (effect, logical_op) =
-            control_flow_effect(node, kind, parent.is_else_clause, parent.logical_op);
+            control_flow_effect(node, syntax, parent.is_else_clause, parent.logical_op);
         let pushed_nest = matches!(
             effect,
             ControlFlowEffect::BranchAndNest | ControlFlowEffect::NestOnly
@@ -216,16 +147,14 @@ impl CallableMetricsTracker {
             ControlFlowEffect::NestOnly => CallableMetricsTracker::push_nest(self),
             ControlFlowEffect::None => {}
         }
-        let is_stmt_container = STATEMENT_CONTAINERS.contains(&kind);
-        let case_value_id = if matches!(kind, "case_statement" | "switch_case" | "default_clause") {
-            node.child_by_field_name("value").map(|n| n.id())
-        } else {
-            None
-        };
+        let is_stmt_container = flag(KindFlag::StatementContainer);
+        let case_value_id = flag(KindFlag::CaseHeader)
+            .then(|| node.child_by_field_name("value").map(|n| n.id()))
+            .flatten();
         self.stack.push(MetricsNodeFrame {
             node_id,
             pushed_nest,
-            is_else_clause: kind == "else_clause",
+            is_else_clause: flag(KindFlag::ElseClause),
             logical_op,
             is_stmt_container,
             case_value_id,
@@ -233,12 +162,13 @@ impl CallableMetricsTracker {
         if parent.is_stmt_container
             && parent.case_value_id != Some(node_id)
             && !is_stmt_container
-            && !IGNORED_STMTS.contains(&kind)
-            && !CONTROL_CLAUSES.contains(&kind)
+            && !flag(KindFlag::IgnoredStmt)
+            && !flag(KindFlag::ControlClause)
         {
             let token_count = normalize_statement_into(
                 node,
                 source,
+                syntax,
                 reserved_words,
                 &mut self.scratch,
                 &mut self.skeleton_scratch,
@@ -409,21 +339,20 @@ fn call_site(
     Some(site)
 }
 
-fn is_nested_or_comment(kind: &str) -> bool {
-    NESTED_DECLS.contains(&kind) || kind.contains("comment")
+fn is_nested_or_comment(syntax: &CompiledSyntaxGrammar, kind_id: u16) -> bool {
+    syntax
+        .classify(kind_id)
+        .is_some_and(|k| k.has_flag(KindFlag::NestedDecl) || k.is_comment())
 }
 
-fn logical_operator_token(node: Syntax<'_>, kind: &str) -> Option<&'static str> {
-    if !matches!(kind, "binary_expression" | "boolean_operator") {
+fn logical_operator_token(
+    node: Syntax<'_>,
+    syntax: &CompiledSyntaxGrammar,
+) -> Option<&'static str> {
+    if !syntax.has_flag(node.kind_id(), KindFlag::LogicalBinary) {
         return None;
     }
-    let as_logic = |k: &str| match k {
-        "&&" => Some("&&"),
-        "||" => Some("||"),
-        "and" => Some("and"),
-        "or" => Some("or"),
-        _ => None,
-    };
+    let as_logic = |k: &str| syntax.logical_ops().iter().copied().find(|&op| op == k);
     if let Some(op) = node.child_by_field_name("operator") {
         return as_logic(op.kind());
     }
@@ -437,85 +366,78 @@ fn logical_operator_token(node: Syntax<'_>, kind: &str) -> Option<&'static str> 
 
 fn control_flow_effect(
     node: Syntax<'_>,
-    kind: &str,
+    syntax: &CompiledSyntaxGrammar,
     parent_is_else_clause: bool,
     parent_logical_op: Option<&'static str>,
 ) -> (ControlFlowEffect, Option<&'static str>) {
-    match kind {
-        "if_expression" | "if_statement" => (
-            if parent_is_else_clause {
-                ControlFlowEffect::FlatIncrement
-            } else {
-                ControlFlowEffect::BranchAndNest
-            },
-            None,
-        ),
-        "else_clause" => {
-            let mut c = node.walk();
-            let effect = if node
-                .named_children(&mut c)
-                .any(|n| matches!(n.kind(), "if_expression" | "if_statement"))
-            {
-                ControlFlowEffect::None
-            } else {
-                ControlFlowEffect::FlatIncrement
-            };
-            (effect, None)
-        }
-        "elif_clause" => (ControlFlowEffect::FlatIncrement, None),
-        _ if BRANCH_AND_NEST_KINDS.contains(&kind) => (ControlFlowEffect::BranchAndNest, None),
-        "closure_expression"
-        | "lambda"
-        | "arrow_function"
-        | "function_expression"
-        | "generator_function_expression"
-        | "generator_function" => (ControlFlowEffect::NestOnly, None),
-        "binary_expression" | "boolean_operator" => match logical_operator_token(node, kind) {
+    let Some(entry) = syntax.classify(node.kind_id()) else {
+        return (ControlFlowEffect::None, None);
+    };
+    let flag = |f| entry.has_flag(f);
+    if flag(KindFlag::IfBranch) {
+        let effect = if parent_is_else_clause {
+            ControlFlowEffect::FlatIncrement
+        } else {
+            ControlFlowEffect::BranchAndNest
+        };
+        (effect, None)
+    } else if flag(KindFlag::ElseClause) {
+        let mut c = node.walk();
+        let wraps_if = node
+            .named_children(&mut c)
+            .any(|n| syntax.has_flag(n.kind_id(), KindFlag::IfBranch));
+        let effect = if wraps_if {
+            ControlFlowEffect::None
+        } else {
+            ControlFlowEffect::FlatIncrement
+        };
+        (effect, None)
+    } else if flag(KindFlag::ElifClause) {
+        (ControlFlowEffect::FlatIncrement, None)
+    } else if flag(KindFlag::BranchAndNest) {
+        (ControlFlowEffect::BranchAndNest, None)
+    } else if flag(KindFlag::Closure) {
+        (ControlFlowEffect::NestOnly, None)
+    } else if flag(KindFlag::LogicalBinary) {
+        match logical_operator_token(node, syntax) {
             op @ Some(_) if parent_logical_op != op => (ControlFlowEffect::FlatIncrement, op),
             op => (ControlFlowEffect::None, op),
-        },
-        "break_expression" | "continue_expression" | "break_statement" | "continue_statement" => {
-            let mut c = node.walk();
-            let labeled = node.child_by_field_name("label").is_some()
-                || node
-                    .named_children(&mut c)
-                    .any(|n| matches!(n.kind(), "label" | "loop_label"));
-            let effect = if labeled {
-                ControlFlowEffect::FlatIncrement
-            } else {
-                ControlFlowEffect::None
-            };
-            (effect, None)
         }
-        _ => (ControlFlowEffect::None, None),
+    } else if flag(KindFlag::LabeledJump) {
+        let mut c = node.walk();
+        let labeled = node.child_by_field_name("label").is_some()
+            || node
+                .named_children(&mut c)
+                .any(|n| syntax.has_flag(n.kind_id(), KindFlag::JumpLabel));
+        let effect = if labeled {
+            ControlFlowEffect::FlatIncrement
+        } else {
+            ControlFlowEffect::None
+        };
+        (effect, None)
+    } else {
+        (ControlFlowEffect::None, None)
     }
 }
 
-fn normalization_parent_rule(node: Syntax<'_>, kind: &str) -> (bool, Option<usize>) {
-    if matches!(
-        kind,
-        "scoped_identifier"
-            | "scoped_type_identifier"
-            | "qualified_name"
-            | "use_declaration"
-            | "use_as_clause"
-            | "use_list"
-            | "import_statement"
-            | "import_from_statement"
-    ) {
+fn normalization_parent_rule(
+    node: Syntax<'_>,
+    syntax: &CompiledSyntaxGrammar,
+) -> (bool, Option<usize>) {
+    let Some(entry) = syntax.classify(node.kind_id()) else {
+        return (false, None);
+    };
+    if entry.has_flag(KindFlag::OpaquePath) {
         return (true, None);
     }
-    if matches!(
-        kind,
-        "call_expression" | "call" | "invocation_expression" | "macro_invocation"
-    ) {
+    if entry.has_flag(KindFlag::CallExclude) {
         let excluded = node
             .child_by_field_name("function")
             .or_else(|| node.child_by_field_name("macro"))
             .map(|f| f.id());
         return (false, excluded);
     }
-    if matches!(kind, "attribute" | "member_expression" | "field_expression") {
+    if entry.has_flag(KindFlag::MemberExclude) {
         let excluded = node
             .child_by_field_name("attribute")
             .or_else(|| node.child_by_field_name("property"))
@@ -527,13 +449,14 @@ fn normalization_parent_rule(node: Syntax<'_>, kind: &str) -> (bool, Option<usiz
 }
 
 fn is_normalizable_local_ident(
-    kind: &str,
+    kind_id: u16,
     node_id: usize,
     raw: &str,
     parent_rule: (bool, Option<usize>),
+    syntax: &CompiledSyntaxGrammar,
     reserved_words: &[&str],
 ) -> bool {
-    kind == "identifier"
+    syntax.has_flag(kind_id, KindFlag::IdentNormalize)
         && !parent_rule.0
         && parent_rule.1 != Some(node_id)
         && raw != "_"
@@ -579,26 +502,18 @@ impl<'a> IdentSlots<'a> {
     }
 }
 
-fn literal_skeleton_placeholder(kind: &str) -> Option<&'static str> {
-    if kind == "string_literal"
-        || kind == "raw_string_literal"
-        || kind == "char_literal"
-        || kind == "string"
-        || kind == "template_string"
-        || kind == "interpreted_string_literal"
-        || kind == "raw_string"
-    {
-        return Some("$str");
+fn literal_skeleton_placeholder(
+    kind_id: u16,
+    syntax: &CompiledSyntaxGrammar,
+) -> Option<&'static str> {
+    let entry = syntax.classify(kind_id)?;
+    if entry.has_flag(KindFlag::StringSkeleton) {
+        Some("$str")
+    } else if entry.has_flag(KindFlag::NumberSkeleton) {
+        Some("$num")
+    } else {
+        None
     }
-    if kind == "integer_literal"
-        || kind == "float_literal"
-        || kind == "number"
-        || kind == "numeric_literal"
-        || kind == "int_literal"
-    {
-        return Some("$num");
-    }
-    None
 }
 
 fn push_skeleton_token(skeleton_out: &mut String, token: &str) {
@@ -609,18 +524,25 @@ fn push_skeleton_token(skeleton_out: &mut String, token: &str) {
 }
 
 fn push_normalized_token<'a>(
-    out: &mut String,
-    skeleton_out: Option<&mut String>,
-    kind: &str,
+    (out, skeleton_out): (&mut String, Option<&mut String>),
+    kind_id: u16,
     node_id: usize,
     part: &'a str,
     parent_rule: (bool, Option<usize>),
+    syntax: &CompiledSyntaxGrammar,
     ident_slots: &mut IdentSlots<'a>,
 ) {
     if !out.is_empty() {
         out.push(' ');
     }
-    if is_normalizable_local_ident(kind, node_id, part, parent_rule, ident_slots.reserved_words) {
+    if is_normalizable_local_ident(
+        kind_id,
+        node_id,
+        part,
+        parent_rule,
+        syntax,
+        ident_slots.reserved_words,
+    ) {
         let slot = ident_slots.slot_for(part);
         let token = format!("$v{slot}");
         out.push_str(&token);
@@ -641,12 +563,12 @@ fn push_normalized_token<'a>(
 /// Appends one leaf's tokens to the normalized stream and, unless masked, the
 /// skeleton stream; returns whether the leaf counts as a content token.
 fn push_leaf_tokens<'a>(
-    out: &mut String,
-    mut skeleton_out: Option<&mut String>,
+    (out, mut skeleton_out): (&mut String, Option<&mut String>),
     raw: &'a str,
-    kind: &str,
+    kind_id: u16,
     node_id: usize,
     parent_rule: (bool, Option<usize>),
+    syntax: &CompiledSyntaxGrammar,
     ident_slots: &mut IdentSlots<'a>,
 ) -> bool {
     if raw.is_empty() {
@@ -661,12 +583,12 @@ fn push_leaf_tokens<'a>(
     }
     for part in raw.split_whitespace() {
         push_normalized_token(
-            out,
-            skeleton_out.as_deref_mut(),
-            kind,
+            (out, skeleton_out.as_deref_mut()),
+            kind_id,
             node_id,
             part,
             parent_rule,
+            syntax,
             ident_slots,
         );
     }
@@ -676,6 +598,7 @@ fn push_leaf_tokens<'a>(
 fn normalize_statement_into<'a>(
     stmt: Syntax<'_>,
     source: &'a str,
+    syntax: &CompiledSyntaxGrammar,
     reserved_words: &'a [&'a str],
     out: &mut String,
     skeleton_out: &mut String,
@@ -692,16 +615,19 @@ fn normalize_statement_into<'a>(
     loop {
         let node = cursor.node();
         let node_id = node.id();
-        let kind = node.kind();
-        let skip = kind.contains("comment")
+        let kind_id = node.kind_id();
+        let entry = syntax.classify(kind_id);
+        let skip = entry.is_some_and(|k| k.is_comment())
             || (node_id != stmt_id
-                && (STATEMENT_CONTAINERS.contains(&kind)
-                    || CONTROL_CLAUSES.contains(&kind)
-                    || NESTED_DECLS.contains(&kind)));
+                && entry.is_some_and(|k| {
+                    k.has_flag(KindFlag::StatementContainer)
+                        || k.has_flag(KindFlag::ControlClause)
+                        || k.has_flag(KindFlag::NestedDecl)
+                }));
         if !skip {
             if inside_masked_literal_depth > 0 {
                 inside_masked_literal_depth += 1;
-            } else if let Some(placeholder) = literal_skeleton_placeholder(kind) {
+            } else if let Some(placeholder) = literal_skeleton_placeholder(kind_id, syntax) {
                 push_skeleton_token(skeleton_out, placeholder);
                 inside_masked_literal_depth = 1;
             }
@@ -709,17 +635,17 @@ fn normalize_statement_into<'a>(
                 let parent_rule = parents.last().copied().unwrap_or((false, None));
                 let skeleton = (inside_masked_literal_depth == 0).then_some(&mut *skeleton_out);
                 token_count += usize::from(push_leaf_tokens(
-                    out,
-                    skeleton,
+                    (out, skeleton),
                     source[node.byte_range()].trim(),
-                    kind,
+                    kind_id,
                     node_id,
                     parent_rule,
+                    syntax,
                     &mut ident_slots,
                 ));
             }
             if cursor.goto_first_child() {
-                parents.push(normalization_parent_rule(node, kind));
+                parents.push(normalization_parent_rule(node, syntax));
                 continue;
             }
             inside_masked_literal_depth = inside_masked_literal_depth.saturating_sub(1);

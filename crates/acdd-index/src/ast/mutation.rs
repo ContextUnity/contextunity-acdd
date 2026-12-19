@@ -77,10 +77,11 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
     span: RelationSpan<'_, '_>,
     facts: &mut Facts,
     shape: &MutationShape,
+    syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
     (mut places, ancestors): (PlaceScopes<'_, F>, &[Syntax<'_>]),
 ) {
     let node = span.node;
-    places.record(&shape.places, (node, ancestors), span.source);
+    places.record(&shape.places, syntax, (node, ancestors), span.source);
     let written = |place: Option<Place>| place.and_then(|place| places.path(place));
     let is_field = shape.fields.contains(&node.kind());
     let is_assign =

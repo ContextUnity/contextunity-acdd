@@ -5,7 +5,9 @@ use crate::ast::walk::walk_in_order;
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
 use crate::languages::manifests::framework::RoutePrefixRule;
+use crate::languages::types::CompiledSyntaxGrammar;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use tree_sitter::Node as Syntax;
 
 /// Per-file route prefixes discovered from framework constructors and class decorators.
@@ -24,6 +26,7 @@ pub struct RouteContext {
 #[derive(Debug, Default)]
 pub(crate) struct LexicalBindings {
     pub(super) root: usize,
+    pub(super) syntax: Option<Arc<CompiledSyntaxGrammar>>,
     #[cfg(feature = "lang-python")]
     pub(super) python_module: bool,
     pub(super) scopes: HashMap<usize, HashSet<String>>,
@@ -78,7 +81,7 @@ impl LexicalBindings {
         }
         let mut parent = node.parent();
         while let Some(scope) = parent {
-            if binding_scope_kind(scope.kind())
+            if binding_scope_kind(self.syntax.as_deref(), scope.kind_id())
                 && self
                     .scopes
                     .get(&scope.id())
@@ -259,7 +262,12 @@ impl RouteContext {
             .and_then(|id| self.lexical.python_writes.get(id))
             .map_or(0, |w| w.count(name))
     }
-    pub(crate) fn prepare(root: Syntax<'_>, source: &str, rules: &LanguageContext) -> Self {
+    pub(crate) fn prepare(
+        root: Syntax<'_>,
+        source: &str,
+        rules: &LanguageContext,
+        syntax: Option<Arc<CompiledSyntaxGrammar>>,
+    ) -> Self {
         #[cfg(feature = "lang-python")]
         if root.kind() == "module"
             && *root.language() == tree_sitter_python::language()
@@ -269,13 +277,17 @@ impl RouteContext {
             return if python_summary_candidates(source, rules) {
                 Self {
                     main_walk: true,
+                    lexical: LexicalBindings {
+                        syntax,
+                        ..LexicalBindings::default()
+                    },
                     ..Self::default()
                 }
             } else {
-                Self::build_with_python_admission(root, source, rules, Some(false))
+                Self::build_with_python_admission(root, source, rules, syntax, Some(false))
             };
         }
-        Self::build(root, source, rules)
+        Self::build(root, source, rules, syntax)
     }
 
     pub(crate) fn uses_main_walk(&self) -> bool {
@@ -333,10 +345,14 @@ impl RouteContext {
                         .push((parent, prefix));
                 }
                 RoutePrefixRule::ClassDecorator { callee, argument } if is_class => {
-                    if let Some(prefix) = controller_prefix(node, source, callee, *argument) {
-                        bindings
-                            .controllers
-                            .insert(node.id(), prefix.map(str::to_owned));
+                    if let Some(syntax) = self.lexical.syntax.as_deref() {
+                        if let Some(prefix) =
+                            controller_prefix(node, source, syntax, callee, *argument)
+                        {
+                            bindings
+                                .controllers
+                                .insert(node.id(), prefix.map(str::to_owned));
+                        }
                     }
                 }
                 _ => {}
@@ -381,22 +397,29 @@ impl RouteContext {
         }
     }
 
-    pub(crate) fn build(root: Syntax<'_>, source: &str, rules: &LanguageContext) -> Self {
-        Self::build_with_python_admission(root, source, rules, None)
+    pub(crate) fn build(
+        root: Syntax<'_>,
+        source: &str,
+        rules: &LanguageContext,
+        syntax: Option<Arc<CompiledSyntaxGrammar>>,
+    ) -> Self {
+        Self::build_with_python_admission(root, source, rules, syntax, None)
     }
 
     fn build_with_python_admission(
         root: Syntax<'_>,
         source: &str,
         rules: &LanguageContext,
+        syntax: Option<Arc<CompiledSyntaxGrammar>>,
         python_admission: Option<bool>,
     ) -> Self {
-        let mut builder = match python_admission {
-            None => RouteContextBuilder::new(root, source, rules),
-            Some(admitted) => {
-                RouteContextBuilder::new_with_python_admission(root, source, rules, Some(admitted))
-            }
-        };
+        let mut builder = RouteContextBuilder::new_with_python_admission(
+            root,
+            source,
+            rules,
+            syntax,
+            python_admission,
+        );
         if builder.active {
             walk_in_order(root, false, &mut |node, entering| {
                 let kind = if entering { node.kind() } else { "" };
@@ -578,23 +601,21 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
         }
     }
 
-    pub(crate) fn new(root: Syntax<'tree>, source: &'source str, rules: &LanguageContext) -> Self {
-        Self::new_with_python_admission(root, source, rules, None)
-    }
-
     /// Reuses the Python admission already established by RouteContext::prepare.
     pub(crate) fn for_main_walk(
         root: Syntax<'tree>,
         source: &'source str,
         rules: &LanguageContext,
+        syntax: Option<Arc<CompiledSyntaxGrammar>>,
     ) -> Self {
-        Self::new_with_python_admission(root, source, rules, Some(true))
+        Self::new_with_python_admission(root, source, rules, syntax, Some(true))
     }
 
     fn new_with_python_admission(
         root: Syntax<'tree>,
         source: &'source str,
         rules: &LanguageContext,
+        syntax: Option<Arc<CompiledSyntaxGrammar>>,
         python_admission: Option<bool>,
     ) -> Self {
         let mut tree_root = root;
@@ -605,6 +626,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
             root: root.id(),
             lexical: LexicalBindings {
                 root: tree_root.id(),
+                syntax,
                 #[cfg(feature = "lang-python")]
                 python_module: tree_root.kind() == "module",
                 ..LexicalBindings::default()
@@ -712,16 +734,21 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
     }
 
     fn enter_node(&mut self, node: Syntax<'tree>, kind: &str) {
-        let scope = node == self.root || binding_scope_kind(kind);
+        let syntax = self.context.lexical.syntax.as_deref();
+        let scope = node == self.root || binding_scope_kind(syntax, node.kind_id());
         if let Some((_, collector)) = self.collectors.last_mut() {
-            collector.enter_with_kind(node, kind);
+            collector.enter(node);
             if scope {
                 collector.exit();
             }
         }
         if scope {
-            let mut collector = BindingCollector::new_with_kind(node, self.source, kind);
-            collector.enter_with_kind(node, kind);
+            let mut collector = BindingCollector::new_with_syntax(
+                node,
+                self.source,
+                self.context.lexical.syntax.clone(),
+            );
+            collector.enter(node);
             self.collectors.push((node, collector));
         }
         #[cfg(feature = "lang-python")]
@@ -859,119 +886,99 @@ pub(super) fn literal<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> 
         return None;
     }
     let value = text(node, source);
-    let quote = value.as_bytes().first().copied()?;
-    if !matches!(quote, b'\'' | b'"') || value.len() < 2 || value.as_bytes().last() != Some(&quote)
-    {
-        return None;
-    }
-    Some(&value[1..value.len() - 1])
+    let bytes = value.as_bytes();
+    let quote = bytes.first().copied()?;
+    (matches!(quote, b'\'' | b'"') && value.len() >= 2 && bytes.last() == Some(&quote))
+        .then(|| &value[1..value.len() - 1])
 }
-
 pub(super) fn callee<'source>(node: Syntax<'_>, source: &'source str) -> Option<&'source str> {
     node.child_by_field_name("function")
-        .map(|function| &source[function.byte_range()])
+        .map(|f| &source[f.byte_range()])
 }
-
 pub(super) fn callee_matches(actual: &str, configured: &str) -> bool {
     actual == configured || (configured.starts_with('.') && actual.ends_with(configured))
 }
-
-pub(super) fn positional_argument<'tree>(
-    node: Syntax<'tree>,
+pub(super) fn positional_argument<'t>(
+    node: Syntax<'t>,
     source: &str,
-    index: usize,
-) -> Option<Syntax<'tree>> {
-    let arguments = node.child_by_field_name("arguments")?;
-    let mut cursor = arguments.walk();
-    let result = arguments
+    idx: usize,
+) -> Option<Syntax<'t>> {
+    let args = node.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let result = args
         .named_children(&mut cursor)
         .filter(|child| !matches!(child.kind(), "keyword_argument" | "comment"))
-        .nth(index)
-        .filter(|argument| !text(*argument, source).is_empty());
+        .nth(idx)
+        .filter(|arg| !text(*arg, source).is_empty());
     result
 }
-
-pub(super) fn positional_arguments<'tree>(node: Syntax<'tree>) -> Vec<Syntax<'tree>> {
-    let Some(arguments) = node.child_by_field_name("arguments") else {
+pub(super) fn positional_arguments<'t>(node: Syntax<'t>) -> Vec<Syntax<'t>> {
+    let Some(args) = node.child_by_field_name("arguments") else {
         return Vec::new();
     };
-    let mut cursor = arguments.walk();
-    arguments
-        .named_children(&mut cursor)
+    let mut cursor = args.walk();
+    args.named_children(&mut cursor)
         .filter(|child| !matches!(child.kind(), "keyword_argument" | "comment"))
         .collect()
 }
-
-pub(super) fn router_prefix<'source>(
+pub(super) fn router_prefix<'s>(
     value: Syntax<'_>,
-    source: &'source str,
+    source: &'s str,
     configured: &str,
     keyword: &str,
-) -> Option<Option<&'source str>> {
+) -> Option<Option<&'s str>> {
     if !matches!(value.kind(), "call" | "call_expression")
         || !callee_matches(callee(value, source)?, configured)
     {
         return None;
     }
-    let Some(arguments) = value.child_by_field_name("arguments") else {
+    let Some(args) = value.child_by_field_name("arguments") else {
         return Some(None);
     };
-    let mut cursor = arguments.walk();
-    for argument in arguments.named_children(&mut cursor) {
-        if argument.kind() == "keyword_argument"
-            && argument
+    let mut cursor = args.walk();
+    for arg in args.named_children(&mut cursor) {
+        if arg.kind() == "keyword_argument"
+            && arg
                 .child_by_field_name("name")
-                .is_some_and(|name| text(name, source) == keyword)
+                .is_some_and(|n| text(n, source) == keyword)
         {
             return Some(
-                argument
-                    .child_by_field_name("value")
-                    .and_then(|value| literal(value, source)),
+                arg.child_by_field_name("value")
+                    .and_then(|v| literal(v, source)),
             );
         }
     }
     Some(Some(""))
 }
-
-pub(super) fn controller_prefix<'source>(
+pub(super) fn controller_prefix<'s>(
     node: Syntax<'_>,
-    source: &'source str,
+    source: &'s str,
+    syntax: &CompiledSyntaxGrammar,
     configured: &str,
     argument: usize,
-) -> Option<Option<&'source str>> {
-    let mut matches = declarations::decorators(node)
+) -> Option<Option<&'s str>> {
+    let mut matches = declarations::decorators(node, syntax)
         .into_iter()
-        .filter_map(|decorator| {
-            let call = decorator
+        .filter_map(|dec| {
+            let call = dec
                 .named_child(0)
-                .filter(|child| matches!(child.kind(), "call" | "call_expression"))?;
-            if !callee_matches(callee(call, source)?, configured) {
-                return None;
-            }
-            Some(match positional_argument(call, source, argument) {
-                Some(value) => literal(value, source),
-                None => Some(""),
+                .filter(|c| matches!(c.kind(), "call" | "call_expression"))?;
+            callee_matches(callee(call, source)?, configured).then(|| {
+                positional_argument(call, source, argument).map_or(Some(""), |v| literal(v, source))
             })
         });
     let first = matches.next()?;
-    Some(if matches.next().is_some() {
-        None
-    } else {
-        first
-    })
+    Some(matches.next().is_none().then_some(first).flatten())
 }
-
 pub(crate) fn prefixed_path(prefix: Option<&str>, path: &str) -> String {
-    let Some(prefix) = prefix.filter(|prefix| !prefix.is_empty()) else {
+    let Some(prefix) = prefix.filter(|p| !p.is_empty()) else {
         return path.to_owned();
     };
-    let leading_slash = prefix.starts_with('/') || path.starts_with('/');
-    let trailing_slash = path.ends_with('/');
     let mut joined = format!("{}/{}", prefix.trim_matches('/'), path.trim_matches('/'));
-    if leading_slash {
+    if prefix.starts_with('/') || path.starts_with('/') {
         joined.insert(0, '/');
     }
-    if trailing_slash && !joined.ends_with('/') {
+    if path.ends_with('/') && !joined.ends_with('/') {
         joined.push('/');
     }
     joined

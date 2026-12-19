@@ -8,7 +8,10 @@ use super::prototypes::prototype_assignment;
 use super::types::kind;
 use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
-use crate::languages::types::{RawTagSpec, StringLiteralSpec, SyntaxGrammarSpec};
+use crate::languages::types::{
+    BindingGrammarSpec, BindingLhsRule, BindingRule, MetricsGrammarSpec, RawTagSpec,
+    StringLiteralSpec, SyntaxGrammarSpec,
+};
 
 fn is_value_pair(node: Syntax<'_>, node_kind: &str) -> bool {
     node_kind == "pair"
@@ -115,6 +118,141 @@ pub(super) fn ts_symbol_with_parent(
     kind(node_kind)
 }
 
+static JS_TS_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
+    nested_decls: &[
+        "function_declaration",
+        "generator_function_declaration",
+        "method_definition",
+        "class_declaration",
+    ],
+    statement_containers: &["statement_block", "switch_body", "switch_case"],
+    control_clauses: &["else_clause", "catch_clause", "finally_clause"],
+    ignored_stmts: &["empty_statement", "switch_case", "decorator"],
+    case_headers: &["switch_case"],
+    branch_and_nest: &[
+        "for_statement",
+        "for_in_statement",
+        "while_statement",
+        "do_statement",
+        "switch_statement",
+        "catch_clause",
+        "ternary_expression",
+    ],
+    if_branches: &["if_statement"],
+    else_clause: Some("else_clause"),
+    closures: &[
+        "arrow_function",
+        "function_expression",
+        "generator_function",
+    ],
+    logical_binary: &["binary_expression"],
+    logical_ops: &["&&", "||"],
+    labeled_jumps: &["break_statement", "continue_statement"],
+    opaque_paths: &["import_statement"],
+    call_excludes: &["call_expression"],
+    member_excludes: &["member_expression"],
+    ident_normalize: Some("identifier"),
+    number_skeletons: &["number"],
+    ..MetricsGrammarSpec::DEFAULT
+};
+
+static TS_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("shorthand_property_identifier_pattern", BindingRule::Ident),
+        ("required_parameter", BindingRule::Parameter),
+        ("optional_parameter", BindingRule::Parameter),
+        ("assignment_pattern", BindingRule::Field("left")),
+        ("object_assignment_pattern", BindingRule::Field("left")),
+        ("pair_pattern", BindingRule::Field("value")),
+        ("formal_parameters", BindingRule::Container),
+        ("array_pattern", BindingRule::Container),
+        ("object_pattern", BindingRule::Container),
+        ("rest_pattern", BindingRule::Container),
+    ],
+    lhs: JS_TS_BINDING_LHS,
+    callable_values: JS_TS_CALLABLE_VALUES,
+    ..BindingGrammarSpec::DEFAULT
+};
+
+static JS_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
+    rules: &[
+        ("identifier", BindingRule::Ident),
+        ("shorthand_property_identifier_pattern", BindingRule::Ident),
+        ("assignment_pattern", BindingRule::Field("left")),
+        ("object_assignment_pattern", BindingRule::Field("left")),
+        ("pair_pattern", BindingRule::Field("value")),
+        ("formal_parameters", BindingRule::Container),
+        ("array_pattern", BindingRule::Container),
+        ("object_pattern", BindingRule::Container),
+        ("rest_pattern", BindingRule::Container),
+    ],
+    lhs: JS_TS_BINDING_LHS,
+    callable_values: JS_TS_CALLABLE_VALUES,
+    ..BindingGrammarSpec::DEFAULT
+};
+
+const JS_TS_BINDING_LHS: &[(&str, BindingLhsRule)] = &[
+    ("assignment_expression", BindingLhsRule::Field("left")),
+    (
+        "augmented_assignment_expression",
+        BindingLhsRule::Field("left"),
+    ),
+    ("for_in_statement", BindingLhsRule::Field("left")),
+    (
+        "variable_declarator",
+        BindingLhsRule::Declarator {
+            fallback_ident: true,
+        },
+    ),
+];
+const JS_TS_CALLABLE_VALUES: &[&str] = &["arrow_function", "function_expression"];
+
+const JS_TS_ROUTE_CANDIDATES: &[&str] = &[
+    "method_definition",
+    "call_expression",
+    "object",
+    "member_expression",
+];
+const JS_TS_DOC_WRAPPERS: &[&str] = &[
+    "export_statement",
+    "variable_declarator",
+    "lexical_declaration",
+    "variable_declaration",
+];
+const JS_TS_NAME_PARENTS: &[&str] = &["variable_declarator", "pair"];
+const JS_TS_ASSIGNMENT_PARENTS: &[&str] = &[
+    "assignment_expression",
+    "augmented_assignment_expression",
+    "update_expression",
+];
+
+pub(super) fn spec_for(javascript: bool) -> &'static SyntaxGrammarSpec {
+    if javascript {
+        &JS_SPEC
+    } else {
+        &TS_SPEC
+    }
+}
+
+pub(in crate::languages) fn spec_for_language(
+    language: &tree_sitter::Language,
+) -> &'static SyntaxGrammarSpec {
+    if *language == tree_sitter_javascript::language() {
+        &JS_SPEC
+    } else {
+        &TS_SPEC
+    }
+}
+
+pub(super) fn syntax_for_language(
+    language: &tree_sitter::Language,
+) -> std::sync::Arc<crate::languages::types::CompiledSyntaxGrammar> {
+    spec_for_language(language)
+        .compile_cached(language)
+        .expect("JS/TS syntax spec")
+}
+
 pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declarations: &[
         ("function_declaration", "function"),
@@ -167,6 +305,26 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("call_expression", "function", "arguments"),
         crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
     ],
+    pattern_wrappers: &["program"],
+    expression_wrappers: &["expression_statement"],
+    module_scopes: &["program"],
+    type_scopes_are_boundaries: true,
+    route_candidates: Some(JS_TS_ROUTE_CANDIDATES),
+    signature_bodies: &["statement_block"],
+    doc_wrappers: JS_TS_DOC_WRAPPERS,
+    name_parents: JS_TS_NAME_PARENTS,
+    decorator_kind: Some("decorator"),
+    decorator_containers: &["export_statement"],
+    decorator_sibling_owner: Some("method_definition"),
+    type_wrappers: &["generic_type"],
+    simple_type_refs: &["type_identifier", "identifier"],
+    type_query_kind: Some("type_query"),
+    type_parameter_kind: Some("type_parameter"),
+    infer_type_kind: Some("infer_type"),
+    assignment_parents: JS_TS_ASSIGNMENT_PARENTS,
+    metrics: Some(&JS_TS_METRICS),
+    bindings: Some(&TS_BINDINGS),
+    search_literal_kinds: &["regex"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -217,6 +375,21 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("call_expression", "function", "arguments"),
         crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
     ],
+    pattern_wrappers: &["program"],
+    expression_wrappers: &["expression_statement"],
+    module_scopes: &["program"],
+    type_scopes_are_boundaries: true,
+    route_candidates: Some(JS_TS_ROUTE_CANDIDATES),
+    signature_bodies: &["statement_block"],
+    doc_wrappers: JS_TS_DOC_WRAPPERS,
+    name_parents: JS_TS_NAME_PARENTS,
+    decorator_kind: Some("decorator"),
+    decorator_containers: &["export_statement"],
+    decorator_sibling_owner: Some("method_definition"),
+    assignment_parents: JS_TS_ASSIGNMENT_PARENTS,
+    metrics: Some(&JS_TS_METRICS),
+    bindings: Some(&JS_BINDINGS),
+    search_literal_kinds: &["regex"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

@@ -12,8 +12,11 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[("pair", DeclarationRole::Field)],
     references: &["pair"],
     scopes: &["document"],
+    pattern_wrappers: &["document"],
+    module_scopes: &["document"],
     imports: &["pair"],
     comments: &["comment"],
+    search_literal_kinds: &["string"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -84,7 +87,7 @@ impl LanguageProfile for Json {
         if node.kind() == "pair" {
             return pair_key(node, source);
         }
-        symbol_name(node, source)
+        symbol_name(node, source, SPEC.name_parents)
     }
 
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {

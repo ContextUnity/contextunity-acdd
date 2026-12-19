@@ -1,6 +1,8 @@
 use crate::ast::syntax::{field, text};
 use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::types::{relative_namespace, ImportPath, LanguageFamily, SyntaxContext};
+use crate::languages::types::{
+    relative_namespace, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
+};
 use crate::models::{Facts, Reference};
 use tree_sitter::{Language, Node as Syntax};
 
@@ -43,9 +45,26 @@ fn is_proto_primitive(name: &str) -> bool {
     )
 }
 
+static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    declarations: &[
+        ("message", "class"),
+        ("service", "service"),
+        ("rpc", "function"),
+        ("enum", "enum"),
+    ],
+    imports: &["import"],
+    comments: &["comment"],
+    signature_bodies: &["message_body", "enum_body"],
+    pattern_wrappers: &["source_file"],
+    ..SyntaxGrammarSpec::DEFAULT
+};
+
 struct Proto;
 static PROTO: Proto = Proto;
 impl LanguageProfile for Proto {
+    fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
+        Some(&SPEC)
+    }
     fn id(&self) -> &'static str {
         "proto"
     }

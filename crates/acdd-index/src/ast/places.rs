@@ -549,6 +549,7 @@ impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
     pub(crate) fn record(
         &mut self,
         vocab: &PlaceVocab,
+        syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
         (node, ancestors): (Syntax<'_>, &[Syntax<'_>]),
         source: &str,
     ) {
@@ -563,7 +564,13 @@ impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
             });
             let value = binder.value.map(|f| holder?.child_by_field_name(f));
             if binder.delayed || value.is_none_or(|value| value.is_some()) {
-                self.bind(vocab, binder, (node, ancestors), (value.flatten(), source));
+                self.bind(
+                    vocab,
+                    syntax,
+                    binder,
+                    (node, ancestors),
+                    (value.flatten(), source),
+                );
             }
         }
     }
@@ -573,6 +580,7 @@ impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
     fn bind(
         &mut self,
         vocab: &PlaceVocab,
+        syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
         binder: &Binder,
         (node, ancestors): (Syntax<'_>, &[Syntax<'_>]),
         (value, source): (Option<Syntax<'_>>, &str),
@@ -595,7 +603,7 @@ impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
             let from = value.map_or(pattern.start_byte(), |value| value.end_byte());
             for (part, alias) in vocab.aliased(pattern, origin, &binder.role) {
                 let mut names = HashSet::new();
-                binding_names(part, source, &mut names);
+                binding_names(part, source, syntax, &mut names);
                 if vocab.roots.contains(&part.kind()) {
                     names.insert(text(part, source));
                 }

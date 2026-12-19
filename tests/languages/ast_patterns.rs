@@ -6,7 +6,8 @@ use acdd_index::{ast, languages};
     feature = "lang-typescript",
     feature = "lang-html",
     feature = "lang-vue",
-    feature = "lang-toml"
+    feature = "lang-toml",
+    feature = "lang-go"
 ))]
 #[test]
 fn ast_pattern_capabilities() {
@@ -67,6 +68,14 @@ fn ast_pattern_capabilities() {
             assert!(capabilities.declaration_body_kinds.contains(&kind));
         }
     }
+
+    #[cfg(feature = "lang-go")]
+    cases.push((
+        "go",
+        "main.go",
+        "package main\nfunc run() { x := foo(1); _ = x }\n",
+        "foo($A)",
+    ));
 
     #[cfg(feature = "lang-python")]
     {
@@ -329,5 +338,35 @@ fn ast_pattern_capabilities() {
         if let Some((name, value)) = case.capture {
             assert_eq!(matches[0]["captures"][name], value, "{}", case.case_id);
         }
+    }
+
+    // Search literal containers (regex, heredoc) are excluded from required anchors independently of fingerprints.
+    #[cfg(feature = "lang-typescript")]
+    for (lang, path, pat, excluded) in [
+        ("javascript", "r.js", "const m = /alphaword/;", "alphaword"),
+        ("typescript", "r.ts", "const m = /alphaword/;", "alphaword"),
+    ] {
+        let anchors = ast::search::PreparedAstMatcher::new(lang, pat)
+            .unwrap()
+            .required_anchors(path)
+            .unwrap();
+        assert!(
+            !anchors.iter().any(|a| a.contains(excluded)),
+            "{lang} regex literal leaked '{excluded}' into required anchors: {anchors:?}"
+        );
+    }
+    #[cfg(feature = "lang-ruby")]
+    for (pat, excluded) in [
+        ("m = /betaword/", "betaword"),
+        ("s = <<~EOF\ngammaword\nEOF\n", "gammaword"),
+    ] {
+        let anchors = ast::search::PreparedAstMatcher::new("ruby", pat)
+            .unwrap()
+            .required_anchors("r.rb")
+            .unwrap();
+        assert!(
+            !anchors.iter().any(|a| a.contains(excluded)),
+            "ruby literal container leaked '{excluded}' into required anchors: {anchors:?}"
+        );
     }
 }

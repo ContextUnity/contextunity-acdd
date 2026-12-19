@@ -93,10 +93,337 @@ fn automatic_registry_has_unique_languages_and_extensions() {
             );
             if profile.has_grammar() {
                 profile.create_parser(&path).unwrap();
+                // Compile and validate every declared node kind against this exact grammar (TS and TSX separately).
+                let mut facts = acdd_index::models::Facts::default();
+                ast::parse::parse_file(profile, &path, "", "sample", &mut facts).unwrap_or_else(
+                    |err| {
+                        panic!(
+                            "profile '{}' grammar '{}' failed: {err}",
+                            profile.id(),
+                            path
+                        )
+                    },
+                );
+                if let Some(spec) = profile.syntax_grammar_spec() {
+                    let grammar = profile.grammar(&path);
+                    for (group, names) in [
+                        ("pattern_wrappers", spec.pattern_wrappers),
+                        ("expression_wrappers", spec.expression_wrappers),
+                    ] {
+                        for name in names {
+                            let id = grammar.id_for_node_kind(name, true);
+                            assert!(
+                                grammar.node_kind_for_id(id) == Some(*name)
+                                    && grammar.node_kind_is_named(id),
+                                "profile '{}' ({path}) declares unknown {group} kind '{name}'",
+                                profile.id()
+                            );
+                        }
+                    }
+                    for name in spec.pattern_wrappers {
+                        assert!(
+                            !spec.expression_wrappers.contains(name),
+                            "profile '{}' duplicates '{name}' in pattern_wrappers and expression_wrappers",
+                            profile.id()
+                        );
+                    }
+                    // Also note: all other spec groups (metrics, bindings, logical_ops, callable_scopes)
+                    // are validated fail-closed inside SyntaxGrammarSpec::compile() exercised by parse_file above.
+                    if let Some(bindings) = spec.bindings {
+                        for name in bindings.callable_scopes {
+                            assert!(
+                                spec.scopes.contains(name),
+                                "profile '{}' callable_scopes kind '{name}' missing from scopes",
+                                profile.id()
+                            );
+                        }
+                    }
+                }
             } else {
                 assert!(profile.create_parser(&path).is_err());
             }
         }
+    }
+
+    // Languages without metrics/binding capability tables emit no complexity or fingerprint details.
+    for (lang, path, src) in [
+        ("json", "data.json", "{\"a\": 1}"),
+        ("yaml", "cfg.yaml", "a: 1\n"),
+    ] {
+        if acdd_index::languages::by_id(lang).is_none() {
+            continue;
+        }
+        let mut facts = ExtractorHarness::for_lang(lang).at_path(path).extract(src);
+        assert!(
+            facts.take_fingerprints().is_empty(),
+            "{lang} without metrics table must emit no fingerprints"
+        );
+        for node in &facts.nodes {
+            assert!(
+                node.detail_get(acdd_index::models::details::NodeDetailKey::COGNITIVE_COMPLEXITY)
+                    .is_none(),
+                "{lang} without metrics table must emit no complexity on {}",
+                node.id
+            );
+        }
+    }
+
+    // Bash restores base dd221198 metrics parity (complexity, nesting, statement skeletons).
+    #[cfg(feature = "lang-bash")]
+    {
+        let mut facts = ExtractorHarness::for_lang("bash")
+            .at_path("branch.sh")
+            .extract("f() { if [ -n \"$1\" ] && [ -n \"$2\" ]; then for x in 1 2; do echo \"$x\"; done; elif [ -z \"$1\" ]; then echo empty; else echo other; fi; }\n");
+        let f = facts.nodes.iter().find(|n| n.name == "f").expect("bash f");
+        assert!(
+            f.detail_get(acdd_index::models::details::NodeDetailKey::COGNITIVE_COMPLEXITY)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                >= 4,
+            "bash f must retain branching complexity: {f:?}"
+        );
+        assert!(
+            !facts.take_fingerprints().is_empty(),
+            "bash f must emit statement fingerprints"
+        );
+    }
+
+    // Same grammar node-kind name ("function_definition") drives distinct emitted behavior across profiles:
+    // Python tracks it via ModuleExportEnter (scopes module export/lazy tracking and emits LAZY_EXPORTS); C/C++ do not.
+    #[cfg(all(feature = "lang-python", feature = "lang-c", feature = "lang-cpp"))]
+    {
+        let py_facts = ExtractorHarness::for_lang("python")
+            .at_path("pkg/__init__.py")
+            .extract("__all__ = ['ItemA', 'ItemB']\nimport importlib\ndef __getattr__(name):\n    if name in __all__:\n        return importlib.import_module(f'.{name}', __name__)\n    raise AttributeError(name)\n");
+        let c_facts = ExtractorHarness::for_lang("c")
+            .at_path("a.c")
+            .extract("int c_fn(void) { int x = 1; return x; }\n");
+        let cpp_facts = ExtractorHarness::for_lang("cpp")
+            .at_path("a.cpp")
+            .extract("int cpp_fn() { int x = 1; return x; }\n");
+        let mod_has_lazy = |facts: &acdd_index::models::Facts| {
+            facts
+                .nodes
+                .iter()
+                .find(|n| n.kind == acdd_index::models::tags::NodeKind::Module)
+                .and_then(|m| m.details.get("lazy_exports"))
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| arr.iter().any(|v| v["name"].as_str() == Some("ItemA")))
+        };
+        assert!(
+            mod_has_lazy(&py_facts),
+            "Python function_definition must participate in module export/lazy tracking"
+        );
+        assert!(
+            !mod_has_lazy(&c_facts) && !mod_has_lazy(&cpp_facts),
+            "C/C++ function_definition must not trigger Python module export/lazy tracking"
+        );
+        assert!(
+            c_facts
+                .nodes
+                .iter()
+                .find(|n| n.name == "c_fn")
+                .expect("c_fn")
+                .binding_names()
+                .any(|b| b == "x")
+                && cpp_facts
+                    .nodes
+                    .iter()
+                    .find(|n| n.name == "cpp_fn")
+                    .expect("cpp_fn")
+                    .binding_names()
+                    .any(|b| b == "x"),
+            "C/C++ function_definition binds local x"
+        );
+    }
+
+    // Go short_var_declaration and assignment-only expression_list bind identifiers,
+    // and func_literal (in scopes + callable_scopes) isolates inner bindings.
+    #[cfg(feature = "lang-go")]
+    {
+        let facts = ExtractorHarness::for_lang("go")
+            .at_path("bindings.go")
+            .extract("package p\nfunc f() {\n  x := 1\n  a, b = pair()\n  fn := func(inner int) { y := inner; _ = y }\n  _ = x; _ = a; _ = b; _ = fn\n}\n");
+        let f = facts
+            .nodes
+            .iter()
+            .find(|n| n.name == "f")
+            .expect("function f");
+        let bound: Vec<&str> = f.binding_names().collect();
+        for expected in ["a", "b", "fn", "x"] {
+            assert!(
+                bound.contains(&expected),
+                "Go function f missing binding '{expected}': {bound:?}"
+            );
+        }
+        let rebound: Vec<&str> = f.rebinding_names().collect();
+        for expected in ["a", "b", "x"] {
+            assert!(
+                rebound.contains(&expected),
+                "Go function f missing rebinder '{expected}': {rebound:?}"
+            );
+        }
+        assert!(
+            !bound.contains(&"inner") && !bound.contains(&"y"),
+            "Go func_literal must act as a callable binding boundary: {bound:?}"
+        );
+    }
+
+    // PHP arrow_function (in scopes + callable_scopes) isolates inner parameters.
+    #[cfg(feature = "lang-php")]
+    {
+        let facts = ExtractorHarness::for_lang("php")
+            .at_path("arrow.php")
+            .extract("<?php\nfunction outer() { $f = fn($inner) => $inner; }\n");
+        let outer = facts
+            .nodes
+            .iter()
+            .find(|n| n.name == "outer")
+            .expect("PHP outer");
+        let bound: Vec<&str> = outer.binding_names().collect();
+        assert!(
+            bound.contains(&"$f") && !bound.contains(&"$inner"),
+            "PHP arrow_function must isolate $inner from outer bindings: {bound:?}"
+        );
+    }
+
+    // Kotlin lambda_literal is not in scopes/callable_scopes and must not isolate inner bindings.
+    // Tested at module scope because Kotlin function_declaration has no `body` field in tree-sitter-kotlin-0.3.8.
+    #[cfg(feature = "lang-kotlin")]
+    {
+        let facts = ExtractorHarness::for_lang("kotlin")
+            .at_path("lambda.kt")
+            .extract("val f = { x: Int -> val y = x; y }\n");
+        let module = facts
+            .nodes
+            .iter()
+            .find(|n| n.kind == acdd_index::models::tags::NodeKind::Module)
+            .expect("Kotlin module");
+        let bound: Vec<&str> = module.binding_names().collect();
+        assert!(
+            bound.contains(&"f") && bound.contains(&"y"),
+            "Kotlin lambda_literal must not act as a callable binding boundary: {bound:?}"
+        );
+    }
+
+    // Restored baseline metrics parity (Java ternary, Kotlin do-while).
+    #[cfg(feature = "lang-java")]
+    {
+        let facts = ExtractorHarness::for_lang("java")
+            .at_path("Ternary.java")
+            .extract("class T { int f(int x) { return x > 0 ? 1 : 0; } }\n");
+        let f = facts.nodes.iter().find(|n| n.name == "f").expect("Java f");
+        assert!(
+            f.detail_get(acdd_index::models::details::NodeDetailKey::COGNITIVE_COMPLEXITY)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                >= 1,
+            "Java ternary_expression must contribute cognitive complexity: {f:?}"
+        );
+    }
+    #[cfg(feature = "lang-kotlin")]
+    {
+        let facts = ExtractorHarness::for_lang("kotlin")
+            .at_path("DoWhile.kt")
+            .extract("fun f(x: Int) { var i = x; do { i -= 1 } while (i > 0) }\n");
+        let f = facts
+            .nodes
+            .iter()
+            .find(|n| n.name == "f")
+            .expect("Kotlin f");
+        assert!(
+            f.detail_get(acdd_index::models::details::NodeDetailKey::COGNITIVE_COMPLEXITY)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                >= 1,
+            "Kotlin do_while_statement must contribute cognitive complexity: {f:?}"
+        );
+        // Kotlin when_expression is not a branch/nest in dd221198 base parity.
+        let when_facts = ExtractorHarness::for_lang("kotlin")
+            .at_path("When.kt")
+            .extract("fun kw(alpha: Int): Int { return when (alpha) { 1 -> 2; else -> 3 } }\n");
+        let kw = when_facts
+            .nodes
+            .iter()
+            .find(|n| n.name == "kw")
+            .expect("Kotlin kw");
+        assert_eq!(
+            kw.detail_get(acdd_index::models::details::NodeDetailKey::COGNITIVE_COMPLEXITY)
+                .and_then(|v| v.as_u64()),
+            None,
+            "Kotlin when_expression must match base parity (0 complexity): {kw:?}"
+        );
+    }
+
+    // C++ alternative logical tokens `and` / `or` increment cognitive complexity.
+    #[cfg(feature = "lang-cpp")]
+    {
+        let facts = ExtractorHarness::for_lang("cpp")
+            .at_path("logic.cpp")
+            .extract("int f(int a, int b, int c) { return (a and b) or c; }\n");
+        let f = facts.nodes.iter().find(|n| n.name == "f").expect("cpp f");
+        assert!(
+            f.detail_get(acdd_index::models::details::NodeDetailKey::COGNITIVE_COMPLEXITY)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                >= 2,
+            "C++ and/or tokens must contribute cognitive complexity: {f:?}"
+        );
+    }
+
+    // Vue embedded script variants route through their exact TS/JS spec in both parse and AST search.
+    #[cfg(feature = "lang-vue")]
+    {
+        let vue = acdd_index::languages::require("vue").unwrap();
+        let deadline = || std::time::Instant::now() + std::time::Duration::from_secs(30);
+        for (path, search_path, script, src) in [
+            (
+                "Comp.vue",
+                "Comp.vue",
+                "export function a(x: number): number { return x; }",
+                "<script lang=\"ts\">export function a(x: number): number { return x; }</script>\n",
+            ),
+            (
+                "Plain.vue",
+                "Plain.js",
+                "export function b() { return 2; }",
+                "<script>export function b() { return 2; }</script>\n",
+            ),
+        ] {
+            let mut facts = acdd_index::models::Facts::default();
+            ast::parse::parse_file(vue, path, src, path, &mut facts)
+                .unwrap_or_else(|e| panic!("Vue {path} failed: {e}"));
+            assert!(
+                facts.errors.is_empty(),
+                "Vue {path} errors: {:?}",
+                facts.errors
+            );
+            let hits = ast::search::PreparedAstMatcher::new("vue", script)
+                .unwrap()
+                .search_page(script, search_path, 0, 5, deadline())
+                .unwrap()
+                .items;
+            assert!(!hits.is_empty(), "Vue AST search failed for {search_path}");
+        }
+        // Verify JS grammar branch (.js) is distinct from TS grammar branch (.vue) on search.
+        let ts_only = "export interface Foo { a: number }";
+        let ts_hits = ast::search::PreparedAstMatcher::new("vue", ts_only)
+            .unwrap()
+            .search_page(ts_only, "Comp.vue", 0, 5, deadline())
+            .unwrap()
+            .items;
+        assert!(!ts_hits.is_empty(), "Vue TS branch must match interface");
+        let js_err = ast::search::PreparedAstMatcher::new("vue", ts_only)
+            .unwrap()
+            .search_page(ts_only, "Plain.js", 0, 5, deadline())
+            .map(|p| p.items)
+            .expect_err("Vue JS branch (.js) must reject TS-only interface");
+        assert!(
+            js_err
+                .to_string()
+                .contains("AST pattern is unsupported for vue"),
+            "unexpected Vue JS error: {js_err}"
+        );
     }
 }
 

@@ -2,7 +2,7 @@
 
 use crate::ast::{
     bindings::scope_bindings,
-    declarations::{doc_comment, symbol_name},
+    declarations::symbol_name,
     scope_analysis::ScopeAnalysis,
     syntax::{field, text, ScopeBindings},
 };
@@ -87,6 +87,13 @@ pub trait LanguageProfile: Send + Sync {
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         None
     }
+    /// Returns the syntax grammar spec for a specific tree-sitter grammar (e.g. Vue serving TS/TSX/JS).
+    fn syntax_grammar_spec_for_language(
+        &self,
+        _language: &tree_sitter::Language,
+    ) -> Option<&'static SyntaxGrammarSpec> {
+        self.syntax_grammar_spec()
+    }
     /// Creates incremental language body state consumed by the shared DFS.
     fn scope_analysis<'source, 'tree>(
         &self,
@@ -169,13 +176,16 @@ pub trait LanguageProfile: Send + Sync {
     fn builtin_generic(&self, _receiver: &str) -> bool {
         false
     }
-    /// Extracts documentation text attached to a syntax node.
-    fn doc_comment(&self, node: Syntax<'_>, source: &str) -> String {
-        doc_comment(node, source)
+    /// Extracts a language-specific body docstring without consulting comment syntax.
+    fn body_doc_comment(&self, _node: Syntax<'_>, _source: &str) -> Option<String> {
+        None
     }
     /// Extracts a symbol name borrowed from the source text.
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-        symbol_name(node, source)
+        let name_parents = self
+            .syntax_grammar_spec()
+            .map_or(&[][..], |s| s.name_parents);
+        symbol_name(node, source, name_parents)
     }
     /// The name a declaration contributes to qualified names, written in the file at `path`
     /// inside `module` and its lexical scopes: one declaration has one name however it is spelled.
@@ -287,7 +297,10 @@ pub trait LanguageProfile: Send + Sync {
     }
     /// Extracts local scope bindings from a syntax node.
     fn bindings(&self, node: Syntax<'_>, source: &str) -> ScopeBindings {
-        scope_bindings(node, source)
+        let syntax = self
+            .syntax_grammar_spec_for_language(&node.language())
+            .and_then(|s| s.compile_cached(&node.language()).ok());
+        scope_bindings(node, source, syntax)
     }
     /// Extracts bounded local value-flow facts from a syntax node.
     fn value_flow(
@@ -454,12 +467,11 @@ pub trait LanguageProfile: Send + Sync {
     fn ast_search_capabilities(&self) -> AstSearchCapabilities {
         AstSearchCapabilities::default()
     }
-    /// Reports whether a syntax kind only wraps a searchable pattern.
+    /// Reports whether a syntax kind only wraps a searchable pattern or expression.
     fn pattern_wrapper(&self, kind: &str) -> bool {
-        matches!(
-            kind,
-            "module" | "program" | "source_file" | "expression_statement"
-        )
+        self.syntax_grammar_spec().is_some_and(|spec| {
+            spec.pattern_wrappers.contains(&kind) || spec.expression_wrappers.contains(&kind)
+        })
     }
     /// Extracts symbols and references from a source file into bounded facts.
     ///
