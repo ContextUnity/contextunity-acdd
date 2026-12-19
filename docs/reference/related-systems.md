@@ -70,3 +70,16 @@ This page tracks related agentic development systems, specifications, and archit
 - **Repository:** [nesaminua/claude-code-lsp-enforcement-kit](https://github.com/nesaminua/claude-code-lsp-enforcement-kit)
 - **Focus:** Physical `PreToolUse` / `PostToolUse` hook enforcement for Claude Code that intercepts `Grep`, `Glob`, `Bash(grep/rg)`, and full-file `Read` calls on code symbols and blocks with parameterized LSP MCP suggestions (`cclsp`, `Serena`).
 - **Overlap & inspiration for ACDD:** Directly inspired ACDD's planned `acdd hook pre-tool` and `acdd init --hooks` (`UX-006`) — enforcing ACDD-first navigation (including `lean-ctx` guards and pre-write `scope:`/`protected_paths` enforcement) directly against the read-only SQLite code map in one Rust binary without Node.js scripts or casing regex heuristics.
+
+## Agent Evaluation, Simulation & Guardrails
+
+### Future AGI
+
+- **Repository:** [future-agi/future-agi](https://github.com/future-agi/future-agi)
+- **Focus:** Open-source (Apache-2.0) end-to-end LLMOps platform combining OpenTelemetry-native tracing, evaluation/simulation/optimization tooling, versioned datasets and CI experiments, and an AI Gateway with real-time guardrails (note: some self-improving features are enterprise-gated and self-hosted defaults include telemetry unless disabled).
+- **Overlap & ideas to watch:**
+  - Closing the `failure trace -> versioned golden dataset -> experiment -> CI` loop so past rejections and `RETRO-*` defects drive regression checks for workflow prompts, skills, and lint rules (see [Golden Evals, Reflective Instruction Optimization & Adversarial Simulation](../plans/golden-evals-and-adversarial-simulation.md)).
+  - Composite evaluation rubrics pairing hard deterministic checks with structured judge criteria.
+  - Telemetry invariants adopted in `AC-007` (content-off by default with exception redaction, `null != 0`, leaf-only token accounting, loaded instruction hashes).
+  - Scripted adversarial tool-call sequences to stress-test `acdd hook pre-tool` and workflow guardrails.
+- **How ACDD differs:** ACDD stays a local-first, deterministic Rust engineering engine — no Python/React/Docker control plane, voice simulator, LLM provider gateway, phone-home telemetry, or LLM-as-a-judge checks inside `acdd hook pre-tool` (sub-20ms design budget) or `acdd lint`.

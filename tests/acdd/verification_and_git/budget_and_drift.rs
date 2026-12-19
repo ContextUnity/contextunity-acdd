@@ -130,6 +130,12 @@ fn drift_fixture() -> Drift {
             "cited_symbols": ["base"],
             "global_negative_boundaries": ["none"],
             "blackboard_decision_id": "bb-01",
+            "rejected_alternatives": [{
+                "option": "duplicate helper",
+                "steelman_strength": "keeps change local",
+                "killer_evidence": "INV-SINGLE-OWNER",
+                "revisit_when": "owners diverge"
+            }],
             "tasks": {
                 "t1": {
                     "layer": "core",

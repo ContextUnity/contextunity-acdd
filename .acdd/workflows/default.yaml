@@ -78,7 +78,7 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gemini-4-neon-high
-    guidance: "Audit blueprint architectural seams, canonical owners, layer boundaries, task DAG, directory scopes, and max_net_loc budgets; on re-review, verify prior findings delta rather than repeating full-repo scans. Require quantified baseline and target outcomes for refactor/optimization/consolidation tasks and audit the whole goal across the full scope, rejecting vague or partial plans. Reject a task slice whose edge-case catalog is generic or names no regression seam per item, whose max_net_loc was not re-estimated against the live code (inline #[cfg(test)] and embedded examples count), or whose write scope overlaps another open task's reserved scope without a recorded decision."
+    guidance: "Audit blueprint architectural seams, canonical owners, layer boundaries, task DAG, directory scopes, and max_net_loc budgets; on re-review, verify prior findings delta rather than repeating full-repo scans. Record `steelman_audit` per `contract-planning` and `milestone.blueprint_review`. Require quantified baseline and target outcomes for refactor/optimization/consolidation tasks and audit the whole goal across the full scope, rejecting vague or partial plans. Reject a task slice whose edge-case catalog is generic or names no regression seam per item, whose max_net_loc was not re-estimated against the live code (inline #[cfg(test)] and embedded examples count), or whose write scope overlaps another open task's reserved scope without a recorded decision."
   impl_reviewer:
     mode: subagent
     reuse:
@@ -88,14 +88,14 @@ agents:
     models:
       - gemini-4-neon-medium
       - gemini-4-neon-high
-    guidance: "Audit implementation correctness, ACs 1:1, edge cases, test quality, and admitted scope. Closed list: slice edge-case catalog + ACs. Perform a whole-task, scope-wide completeness and gap audit (whole goal and ACs met across the full admitted scope, not just diff lines; reject cosmetic or partial workarounds). Reject only (A) real defects on realistic inputs or (B) proportional hardening (incl. review-fix test bloat, copied fixtures, sleeps, subprocess tests for pure logic); defer (C) synthetic inputs, wording pedantry, cosmetic style nitpicks, and micro-optimisations."
+    guidance: "Audit implementation correctness, ACs 1:1, edge cases, test quality, and admitted scope. Closed list: slice edge-case catalog + ACs. Perform a whole-task, scope-wide completeness and gap audit (whole goal and ACs met across the full admitted scope, not just diff lines; reject cosmetic or partial workarounds). Reject only (A) real defects on realistic inputs or (B) proportional hardening (incl. review-fix test bloat, copied fixtures, sleeps, subprocess tests for pure logic), citing concrete file/symbol/AC/invariant proof for every rejection (no taste-only rejects); defer (C) synthetic inputs, wording pedantry, cosmetic style nitpicks, and micro-optimisations."
   arch_reviewer:
     mode: subagent
     reuse: never
     models:
       - gemini-4-neon-xhigh
       - gpt-6.2-sol
-    guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect). Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer; audit whole-task, scope-wide completeness (goal fully met across the scope, not diff lines only); record (C) items as `deferred` notes."
+    guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect). Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer with concrete file/symbol/ADR/invariant proof for every rejection; audit whole-task, scope-wide completeness (goal fully met across the scope, not diff lines only); record (C) items as `deferred` notes."
   integration_reviewer:
     mode: subagent
     models:

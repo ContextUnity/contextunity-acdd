@@ -684,6 +684,12 @@ fn blueprint_behavior_contract_matrix() {
             "cited_symbols": ["code.yaml"],
             "global_negative_boundaries": ["no shims"],
             "blackboard_decision_id": "1",
+            "rejected_alternatives": [{
+                "option": "prose-only guidance",
+                "steelman_strength": "no schema change or rebuild",
+                "killer_evidence": "INV-BLUEPRINT-BEHAVIOR-CONTRACT: prose guidance can be skipped silently",
+                "revisit_when": "schema churn exceeds review savings"
+            }],
             "tasks": { "T1": serde_json::Value::Object(slice) }
         })
     };
@@ -776,6 +782,33 @@ fn blueprint_behavior_contract_matrix() {
         }
     }
 
+    let mut empty_alt_bp = make_blueprint(vec![], &[]);
+    empty_alt_bp["rejected_alternatives"] = json!([]);
+    let alt_err = evaluate_submit(
+        &syn_snap,
+        &mprof,
+        &obs,
+        &SubmitInput {
+            node_cursor: syn_cur.clone(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("arch-1").unwrap(),
+            claim_revision: Some(syn_rev),
+            expected_execution_digest: None,
+            rejection_findings: None,
+            custom_evidence: Some(empty_alt_bp),
+            verified_invariants: Vec::new(),
+            snapshot_commit: None,
+            summary: Some("empty rejected_alternatives".to_owned()),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(alt_err.code, ErrorCode::WorkflowSchemaInvalid);
+    assert!(
+        alt_err.message.contains("rejected_alternatives"),
+        "{}",
+        alt_err.message
+    );
+
     let valid_bp = make_blueprint(vec![], &[]);
     let SubmitEvaluation::Apply(syn_pass) = evaluate_submit(
         &syn_snap,
@@ -823,7 +856,8 @@ fn blueprint_behavior_contract_matrix() {
             json!({
                 "decision": "pass",
                 "summary": "looks good",
-                "contours": base_contours()
+                "contours": base_contours(),
+                "steelman_audit": { "verdict": "pass" }
             }),
             Some("spec_audit"),
         ),
@@ -833,7 +867,8 @@ fn blueprint_behavior_contract_matrix() {
                 "decision": "pass",
                 "summary": "looks good",
                 "contours": base_contours(),
-                "spec_audit": {}
+                "spec_audit": {},
+                "steelman_audit": { "verdict": "pass" }
             }),
             Some("spec_audit.verdict"),
         ),
@@ -843,7 +878,8 @@ fn blueprint_behavior_contract_matrix() {
                 "decision": "pass",
                 "summary": "looks good",
                 "contours": base_contours(),
-                "spec_audit": { "verdict": "fail" }
+                "spec_audit": { "verdict": "fail" },
+                "steelman_audit": { "verdict": "pass" }
             }),
             Some("spec_audit.verdict"),
         ),
@@ -857,7 +893,8 @@ fn blueprint_behavior_contract_matrix() {
                     "architecture": { "applicable": true, "evidence": "ok" },
                     "project_isolation": { "applicable": true, "evidence": "ok" }
                 },
-                "spec_audit": { "verdict": "pass" }
+                "spec_audit": { "verdict": "pass" },
+                "steelman_audit": { "verdict": "pass" }
             }),
             Some("administration"),
         ),
@@ -867,9 +904,31 @@ fn blueprint_behavior_contract_matrix() {
                 "decision": "pass",
                 "summary": "blueprint and spec audited",
                 "contours": base_contours(),
-                "spec_audit": { "verdict": "pass", "notes": "observable ACs only" }
+                "spec_audit": { "verdict": "pass", "notes": "observable ACs only" },
+                "steelman_audit": { "verdict": "pass", "notes": "rejected alternative grounded" }
             }),
             None,
+        ),
+        (
+            "missing_steelman_audit",
+            json!({
+                "decision": "pass",
+                "summary": "looks good",
+                "contours": base_contours(),
+                "spec_audit": { "verdict": "pass" }
+            }),
+            Some("steelman_audit"),
+        ),
+        (
+            "invalid_steelman_audit_verdict",
+            json!({
+                "decision": "pass",
+                "summary": "looks good",
+                "contours": base_contours(),
+                "spec_audit": { "verdict": "pass" },
+                "steelman_audit": { "verdict": "fail" }
+            }),
+            Some("steelman_audit.verdict"),
         ),
     ];
 

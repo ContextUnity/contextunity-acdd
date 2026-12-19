@@ -19,3 +19,4 @@ The `docs/plans/` directory holds design documents, architectural proposals, res
 
 - [Research Study: Declarative Tree-sitter Queries (.scm) for Language Onboarding](declarative-tree-sitter-queries-study.md) (`doc_type: plan`, `status: planned`).
 - [Built-in Lint Rule Onboarding Workflow](lint-rule-onboarding-workflow.md) (`doc_type: plan`, `status: planned`).
+- [Golden Evals, Reflective Instruction Optimization & Adversarial Simulation](golden-evals-and-adversarial-simulation.md) (`doc_type: plan`, `status: planned`).

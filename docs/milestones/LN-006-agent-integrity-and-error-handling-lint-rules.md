@@ -253,3 +253,4 @@ status: planned
 ```
 
 - **Wave**: `7` | **Budget**: `~300` net prod LOC. Driven by collection schema declarations (never hardcoded to `docs/memories/`); extends `verify_memory_spec_evidence` and `custom_evidence` validation through the same `ClaimGrounder` owner.
+- **Non-goal (deferred):** Secret-leak screening on admitted `docs/memories/*.md` writes is out of scope here (`ClaimGrounder` checks cited files/symbols/commits only) and belongs in a follow-up milestone.
