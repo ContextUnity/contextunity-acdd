@@ -4,6 +4,7 @@ use super::context::{
 };
 use super::return_projection::ReturnProjection;
 use crate::languages::profile::ProfileLinker;
+use crate::languages::types::syntax_for_language;
 
 impl<'a> Context<'a> {
     fn resolve_lexical_factory_result(
@@ -241,11 +242,8 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
                 None => {}
             }
         }
-        let head = callee
-            .split('.')
-            .next()
-            .and_then(|segment| segment.split("::").next())
-            .unwrap_or(callee);
+        let syntax = syntax_for_language(owner.language.as_str());
+        let head = syntax.split_first(callee).map_or(callee, |(head, _)| head);
         let imported_head = self.imported_alias_in_scope(owner, head, at);
         let unshadowed = !matches!(
             self.resolve_symbol(owner, head, at, SymbolRole::Callable),
@@ -254,20 +252,17 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         if !unshadowed {
             return fallback;
         }
-        let external_member = callee
-            .rsplit_once('.')
-            .or_else(|| callee.rsplit_once("::"))
-            .and_then(|(alias, member)| {
-                let imported = if alias == head {
-                    imported_head
-                } else {
-                    self.imported_alias_in_scope(owner, alias, at)
-                };
-                match imported {
-                    Some(Imported::External(module, _, _, _)) => Some((module.as_str(), member)),
-                    _ => None,
-                }
-            });
+        let external_member = syntax.split_last(callee).and_then(|(alias, member)| {
+            let imported = if alias == head {
+                imported_head
+            } else {
+                self.imported_alias_in_scope(owner, alias, at)
+            };
+            match imported {
+                Some(Imported::External(module, _, _, _)) => Some((module.as_str(), member)),
+                _ => None,
+            }
+        });
         let origin = TypeTarget::External {
             module: callee.to_owned(),
             import_line: site.map_or(at.line, |site| site.position.line),

@@ -8,29 +8,18 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;
 
-fn strip_trait_generics(raw: &str) -> Option<&str> {
-    let base = raw
-        .trim()
-        .split('<')
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .trim_start_matches("::");
-    (!base.is_empty()).then_some(base)
-}
-
-/// The path below a standard-library root, using the profile's path separator.
+/// The path below a standard-library root, using the profile's path syntax.
 fn strip_std_root<'a>(profile: &dyn LanguageProfile, path: &'a str) -> Option<&'a str> {
-    let (root, rest) = path.split_once(profile.type_syntax().separator)?;
+    let (root, rest) = profile.type_syntax().split_first(path)?;
     profile.is_stdlib(root).then_some(rest)
 }
 
 /// The external import module named by an external-import coverage `subject`, as a profile path.
 fn external_import_target(profile: &dyn LanguageProfile, subject: &str) -> Option<String> {
-    let separator = profile.type_syntax().separator;
-    let normalized = subject.trim().replace('.', separator);
-    let trimmed = normalized.trim_start_matches(separator);
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    let syntax = profile.type_syntax();
+    let normalized = syntax.from_dotted(subject.trim());
+    let trimmed = syntax.without_generics(&normalized);
+    (!trimmed.is_empty()).then(|| trimmed.into_owned())
 }
 
 fn has_positive_standard_trait_provenance(
@@ -40,12 +29,8 @@ fn has_positive_standard_trait_provenance(
     subject: &str,
     method: &str,
 ) -> bool {
-    let separator = profile.type_syntax().separator;
-    if ["self", "super", "crate"].iter().any(|root| {
-        base_trait
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with(separator))
-    }) {
+    let syntax = profile.type_syntax();
+    if syntax.relative(base_trait).is_some() {
         return false;
     }
     let import_target = (reason == UnresolvedReason::ExternalImportCall)
@@ -59,8 +44,8 @@ fn has_positive_standard_trait_provenance(
         if let Some(std_rel) = strip_std_root(profile, base_trait) {
             return standard(std_rel);
         }
-        if let Some((_, tail)) = base_trait.split_once(separator) {
-            let combined = format!("{import_target}{separator}{tail}");
+        if let Some((_, tail)) = syntax.split_first(base_trait) {
+            let combined = format!("{import_target}{}{tail}", syntax.separator);
             return strip_std_root(profile, &combined).is_some_and(standard);
         }
         return strip_std_root(profile, &import_target).is_some_and(standard);
@@ -118,11 +103,8 @@ pub(super) fn load_shadowed_paths(conn: &Connection) -> Result<HashSet<i64>> {
     })?;
     let shadows_std_root = |name: &str, language: &str| {
         crate::languages::by_id(language).is_some_and(|profile| {
-            external_import_target(profile, name).is_some_and(|path| {
-                path.rsplit(profile.type_syntax().separator)
-                    .next()
-                    .is_some_and(|root| profile.is_stdlib(root))
-            })
+            external_import_target(profile, name)
+                .is_some_and(|path| profile.is_stdlib(profile.type_syntax().last(&path)))
         })
     };
     let mut paths = HashSet::new();
@@ -211,7 +193,7 @@ pub(super) fn load_standard_mapper_method_ids(
         let base_trait = &segments.join(profile.type_syntax().separator);
         if shadowed_paths.contains(&owner_path)
             || status != external_status
-            || strip_trait_generics(&expression) != Some(base_trait)
+            || profile.type_syntax().without_generics(&expression) != base_trait.as_str()
         {
             continue;
         }

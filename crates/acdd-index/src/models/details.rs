@@ -142,7 +142,7 @@ fn has_schema_derive_decorator(dec: &str) -> bool {
         return false;
     };
     inner.split(',').any(|trait_path| {
-        let tail = trait_path.trim().rsplit("::").next().unwrap_or("").trim();
+        let tail = crate::languages::types::last_any(trait_path.trim()).trim();
         WIRE_CLI_DERIVES.contains(&tail)
     })
 }

@@ -194,6 +194,8 @@ fn reuse_hints_respect_owner_visibility() {
         ("pub(crate) fn", "src/a.rs", "src/b.rs", true),
         ("pub(in crate::m) fn", "src/m/x.rs", "src/m/y.rs", true),
         ("pub(in crate::m) fn", "src/m/x.rs", "src/other.rs", false),
+        ("pub(in crate::m) fn", "src/m/x.rs", "src/m.rs", true),
+        ("pub(in crate::m) fn", "src/m/x.rs", "src/m/mod.rs", true),
     ] {
         let ws = Workspace::new();
         ws.write("acdd.yaml", "roots: [.]\n");
@@ -284,6 +286,101 @@ fn reuse_hints_follow_declared_package_dependencies() {
             })
             .collect();
         assert_eq!(queried, expected, "{vis} query: {query}");
+    }
+}
+
+/// Manifest identity scopes reuse hints for every language family, not only Cargo: a probe in another npm or
+/// Python package gets a hint only when its manifest declares the owner's package.
+#[cfg(all(
+    feature = "lang-rust",
+    feature = "lang-typescript",
+    feature = "lang-python"
+))]
+#[test]
+fn reuse_hints_follow_npm_and_python_manifests() {
+    let ts = |own: &str| {
+        format!("export function near(x: number): number {{\n  const a = x + 1;\n  const b = a * 2;\n  {own}\n  return a + b;\n}}\n")
+    };
+    let py = |own: &str| {
+        format!("def near(x):\n    a = x + 1\n    b = a * 2\n    {own}\n    return a + b\n")
+    };
+    let (ts_owner, ts_probe) = (ts("const c = b - 3;"), ts("const c = b * b;"));
+    let (py_owner, py_probe) = (py("c = b - 3"), py("c = b * b"));
+    let npm = |name: &str, dependencies: &str| {
+        format!("{{\"name\":\"{name}\",\"dependencies\":{{{dependencies}}}}}")
+    };
+    let pyproject = |name: &str, dependencies: &str| {
+        format!(
+            "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\ndependencies = [{dependencies}]\n"
+        )
+    };
+    for (label, files, hinted) in [
+        (
+            "npm undeclared",
+            [
+                ("a/package.json", npm("pkg-a", "")),
+                ("b/package.json", npm("pkg-b", "")),
+                ("a/src/near.ts", ts_owner.clone()),
+                ("b/src/probe.ts", ts_probe.clone()),
+            ],
+            false,
+        ),
+        (
+            "npm declared",
+            [
+                ("a/package.json", npm("pkg-a", "")),
+                ("b/package.json", npm("pkg-b", "\"pkg-a\":\"1.0.0\"")),
+                ("a/src/near.ts", ts_owner.clone()),
+                ("b/src/probe.ts", ts_probe.clone()),
+            ],
+            true,
+        ),
+        (
+            "npm same package",
+            [
+                ("a/package.json", npm("pkg-a", "")),
+                ("b/package.json", npm("pkg-b", "")),
+                ("a/src/near.ts", ts_owner),
+                ("a/src/probe.ts", ts_probe),
+            ],
+            true,
+        ),
+        (
+            "python undeclared",
+            [
+                ("a/pyproject.toml", pyproject("pkg-a", "")),
+                ("b/pyproject.toml", pyproject("pkg-b", "")),
+                ("a/src/near.py", py_owner.clone()),
+                ("b/src/probe.py", py_probe.clone()),
+            ],
+            false,
+        ),
+        (
+            "python declared",
+            [
+                ("a/pyproject.toml", pyproject("pkg-a", "")),
+                ("b/pyproject.toml", pyproject("pkg-b", "\"pkg-a\"")),
+                ("a/src/near.py", py_owner),
+                ("b/src/probe.py", py_probe),
+            ],
+            true,
+        ),
+    ] {
+        let ws = Workspace::new();
+        ws.write("acdd.yaml", "roots: [.]\n");
+        ws.write(
+            ".acdd/lint/zones.yaml",
+            "settings:\n  duplicates.similar: { min_lines: 3 }\n",
+        );
+        // A colocated Python manifest sorting first never renames the npm package (python rows overwrite it).
+        ws.write("a/pyproject.toml", &pyproject("a-python", ""));
+        for (path, content) in &files {
+            ws.write(path, content);
+        }
+        ws.build();
+        let res = duplicate_lint(&ws);
+        let hints = duplicate_findings(&res, |rule| rule == "duplicates.reuse_hint");
+        assert_eq!(hints.len(), usize::from(hinted), "{label}: {res}");
     }
 }
 

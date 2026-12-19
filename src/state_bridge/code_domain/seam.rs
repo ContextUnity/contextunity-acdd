@@ -380,48 +380,30 @@ fn seam_check_outcome(
     }
 }
 
+/// Candidate module-root files above `rel_path`, from the declared path syntax of the profile that owns the file;
+/// a profile declaring none (Go, Java) has no candidates, so a foreign language's root file never roots it.
 fn ancestor_module_candidates(rel_path: &str) -> Vec<String> {
+    let syntax = languages::syntax_for_file(rel_path);
+    let root_files: Vec<&str> = syntax
+        .module_root_files
+        .iter()
+        .chain(syntax.package_root_files)
+        .copied()
+        .collect();
     let mut candidates = Vec::new();
     let mut cur = Path::new(rel_path).parent();
     while let Some(dir) = cur {
         let dir_str = dir.to_string_lossy().replace('\\', "/");
         if dir_str.is_empty() || dir_str == "." {
-            for root_file in [
-                "lib.rs",
-                "main.rs",
-                "__init__.py",
-                "index.ts",
-                "index.tsx",
-                "index.js",
-                "index.jsx",
-                "index.mts",
-                "index.cts",
-                "index.mjs",
-                "index.cjs",
-                "index.d.ts",
-            ] {
-                candidates.push(root_file.to_owned());
-            }
+            candidates.extend(root_files.iter().map(|file| (*file).to_owned()));
             break;
         }
-        candidates.push(format!("{dir_str}.rs"));
-        for entry in [
-            "mod.rs",
-            "lib.rs",
-            "main.rs",
-            "__init__.py",
-            "index.ts",
-            "index.tsx",
-            "index.js",
-            "index.jsx",
-            "index.mts",
-            "index.cts",
-            "index.mjs",
-            "index.cjs",
-            "index.d.ts",
-        ] {
-            candidates.push(format!("{dir_str}/{entry}"));
-        }
+        candidates.extend(
+            syntax
+                .sibling_module_extension
+                .map(|ext| format!("{dir_str}.{ext}")),
+        );
+        candidates.extend(root_files.iter().map(|file| format!("{dir_str}/{file}")));
         cur = dir.parent();
     }
     candidates
@@ -665,9 +647,10 @@ fn collect_scoped_reference_tokens(
     live_facts: &BTreeMap<String, Facts>,
 ) -> BTreeSet<String> {
     let mut scoped_tokens = BTreeSet::new();
+    let root_stems = languages::root_file_stems();
     for rel in scoped_code_files {
         if let Some(stem) = Path::new(rel).file_stem().and_then(|s| s.to_str()) {
-            let token = if matches!(stem, "mod" | "lib" | "main" | "index" | "__init__") {
+            let token = if root_stems.contains(&stem) {
                 Path::new(rel)
                     .parent()
                     .and_then(|p| p.file_name())
@@ -688,4 +671,43 @@ fn collect_scoped_reference_tokens(
         }
     }
     scoped_tokens
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ancestor_module_candidates;
+
+    /// Each file's own profile declares its module roots: Rust and Python leaves get theirs, Go and Java leaves
+    /// get none, so another language's root file beside them never becomes their module.
+    #[test]
+    fn ancestor_candidates_come_from_the_leaf_profile_path_syntax() {
+        for (leaf, expected, absent) in [
+            (
+                "a/b/leaf.rs",
+                &["a/b.rs", "a/b/mod.rs", "a/mod.rs", "mod.rs"][..],
+                &["a/b/__init__.py", "a/b/go.mod"][..],
+            ),
+            (
+                "a/b/leaf.py",
+                &["a/b/__init__.py", "a/__init__.py"],
+                &["a/b/mod.rs", "a/b.rs"],
+            ),
+            ("a/b/Leaf.java", &[], &["a/b/mod.rs", "a/b/__init__.py"]),
+            ("a/b/leaf.go", &[], &["a/b/mod.rs", "a/b/go.mod", "mod.rs"]),
+        ] {
+            let got = ancestor_module_candidates(leaf);
+            for want in expected {
+                assert!(got.iter().any(|c| c == want), "{leaf}: {want} in {got:?}");
+            }
+            for unwanted in absent {
+                assert!(
+                    got.iter().all(|c| c != unwanted),
+                    "{leaf}: {unwanted} in {got:?}"
+                );
+            }
+            if expected.is_empty() {
+                assert!(got.is_empty(), "{leaf}: {got:?}");
+            }
+        }
+    }
 }

@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use hashbrown::HashMap;
-use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 pub(super) type Definitions<'a> = HashMap<(&'a str, SourcePosition), Vec<&'a Node>>;
 pub(super) type NamedNodes<'a> = HashMap<(&'a str, &'a str), Vec<&'a Node>>;
@@ -601,13 +601,7 @@ pub(in crate::linker) fn node_position(node: &Node) -> SourcePosition {
     }
 }
 
-pub(in crate::linker) fn import_path(module: &str) -> Cow<'_, str> {
-    if module.contains("::") {
-        Cow::Owned(module.replace("::", "."))
-    } else {
-        Cow::Borrowed(module)
-    }
-}
+pub(in crate::linker) use crate::languages::types::dotted_any as import_path;
 
 pub(super) fn duplicate_position(writes: &[Binding<'_>], index: usize) -> bool {
     let position = writes[index].position;

@@ -1,5 +1,6 @@
 use super::types::{DeadTailsGraph, DeadTailsNode};
 use crate::languages::dependency_registry::DependencyRegistry;
+use crate::languages::types::{syntax_for_file, syntax_for_language};
 use crate::models::{
     details::NodeDetailFlags,
     sql_usize,
@@ -773,14 +774,9 @@ fn wire_reference_expression(
     if is_test_line(tables.test_spans, false, line) || caller.is_some_and(|c| c.is_test_ctx) {
         return;
     }
-    let tail = expr
-        .rsplit("::")
-        .next()
-        .unwrap_or(expr)
-        .rsplit('.')
-        .next()
-        .unwrap_or(expr);
-    let has_scope = expr.contains("::");
+    let syntax = syntax_for_language(caller.map_or("", |node| node.language.as_str()));
+    let tail = syntax.last(expr);
+    let has_scope = syntax.is_scope_qualified(expr);
     let targets = tables
         .by_name
         .get(tail)
@@ -874,8 +870,7 @@ fn seed_unresolved_receiver_methods(
          JOIN coverage_expressions x ON x.expression_id = c.expression_id
          LEFT JOIN files f ON f.path = p.path
          WHERE c.status = '{unresolved}'
-           AND COALESCE(f.is_test, 0) = 0
-           AND x.expression LIKE '%.%'",
+           AND COALESCE(f.is_test, 0) = 0",
         unresolved = CoverageStatus::Unresolved.as_str(),
     ))?;
     let mut rows = stmt.query_map([], |row| {
@@ -892,8 +887,11 @@ fn seed_unresolved_receiver_methods(
         if is_test_line(spans, false, sql_usize(line, 0)) {
             continue;
         }
-        let tail = expr.rsplit('.').next().unwrap_or("");
-        if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        let tail = syntax_for_file(&path).last(&expr);
+        if tail.len() == expr.len()
+            || tail.is_empty()
+            || !tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
             continue;
         }
         if let Some(cands) = method_cands_by_name.get(tail) {

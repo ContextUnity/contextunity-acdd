@@ -8,15 +8,15 @@ use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::db::traversal::dead_tails::DeadTailsNode;
 use crate::languages::dependency_registry::DependencyRegistry;
+use crate::languages::types::{last_any, syntax_for_file, RelativeRoot, TypeSyntax};
 use crate::models::tags::{CoverageStatus, NodeKind};
 use anyhow::Result;
 use emit::{emit_export_violations, emit_item_violations, ModuleExport};
 use facts::{
-    collect_build_script_files, collect_edge_evidence, expand_reexport_targets, export_metas,
-    load_module_exports, load_rust_local_facts, module_members, should_track_public_item,
-    EdgeEvidence, ExportMeta, ReexportEdge,
+    collect_build_script_files, collect_edge_evidence, expand_reexport_targets, load_local_facts,
+    load_module_exports, module_members, should_track_public_item, EdgeEvidence, ReexportEdge,
 };
-use naming::{evidence_tail, pkg_scope_for_path};
+use naming::{export_metas, pkg_scope_for_path, ExportMeta};
 use over_wide::{emit_over_wide_violations, OverWideInputs};
 use rusqlite::Connection;
 use signatures::{load_node_signatures, mark_signature_reachable_types};
@@ -43,6 +43,7 @@ struct DirectRefSite<'a> {
     dst_node: &'a DeadTailsNode,
     dst_parent_type: Option<&'a str>,
     segs: &'a [&'a str],
+    syntax: &'static TypeSyntax,
 }
 
 fn target_segment_matches(
@@ -75,19 +76,17 @@ fn evidence_references_module_prefix(
         }
         let prefix = site.segs[i];
         if i == 0
-            && prefix == "crate"
+            && site.syntax.root_kind(prefix) == Some(RelativeRoot::Package)
             && meta.is_crate_root
             && pkg_scope_for_path(site.caller_path, ctx.dep_registry) == meta.pkg_scope
         {
             return true;
         }
-        if (i == 0 || (i == 1 && site.segs[0].is_empty()))
-            && meta.crate_ident.as_deref() == Some(prefix)
-        {
+        if i == 0 && meta.crate_ident.as_deref() == Some(prefix) {
             return true;
         }
         if i == 0
-            && prefix == "super"
+            && site.syntax.root_kind(prefix) == Some(RelativeRoot::Parent)
             && meta.is_dir_root_mod
             && !meta.exp_dir.is_empty()
             && caller_dir == meta.exp_dir
@@ -202,12 +201,14 @@ fn mark_live_exports_from_direct_refs(
             .filter(|(pq, _)| ctx.type_qualnames.contains(pq))
             .and_then(|(pq, _)| pq.rsplit('.').next());
         segs.clear();
-        segs.extend(evidence.split("::"));
+        let syntax = syntax_for_file(caller_path);
+        segs.extend(syntax.segments(evidence));
         let site = DirectRefSite {
             caller_path,
             dst_node,
             dst_parent_type,
             segs: &segs,
+            syntax,
         };
         let candidates = by_target_hash
             .get(dst_hash)
@@ -266,7 +267,7 @@ fn mark_live_exports_from_module_imports(
         let Some(mod_exp_idxs) = ctx.exports_by_module.get(dst_mod_hash) else {
             continue;
         };
-        let tail = evidence_tail(evidence);
+        let tail = last_any(evidence);
         if mark_named_exports_in_module(ctx.exports, mod_exp_idxs, tail, state) {
             continue;
         }
@@ -304,14 +305,14 @@ fn mark_live_exports(
 fn unresolved_ref_reaches_export(
     ctx: &ExportResolutionCtx<'_>,
     idx: usize,
-    unresolved_by_pair: &HashMap<String, Vec<String>>,
+    unresolved_by_pair: &HashMap<(String, String), Vec<String>>,
     consumer_imported_names: &HashMap<(String, i64), HashSet<String>>,
 ) -> bool {
     let exp = &ctx.exports[idx];
     let meta = &ctx.metas[idx];
     let callers = |head: &str| {
         unresolved_by_pair
-            .get(&format!("{head}::{}", exp.name))
+            .get(&(head.to_owned(), exp.name.clone()))
             .into_iter()
             .flatten()
     };
@@ -331,10 +332,14 @@ fn unresolved_ref_reaches_export(
     meta.crate_ident
         .as_deref()
         .is_some_and(|ident| callers(ident).any(|caller_path| caller_path != &exp.mod_path))
-        || callers("crate").any(|caller_path| {
-            caller_path != &exp.mod_path
-                && pkg_scope_for_path(caller_path, ctx.dep_registry) == meta.pkg_scope
-        })
+        || syntax_for_file(&exp.mod_path)
+            .root_token(RelativeRoot::Package)
+            .is_some_and(|root| {
+                callers(root).any(|caller_path| {
+                    caller_path != &exp.mod_path
+                        && pkg_scope_for_path(caller_path, ctx.dep_registry) == meta.pkg_scope
+                })
+            })
 }
 
 fn apply_unresolved_dependencies(
@@ -356,7 +361,7 @@ fn apply_unresolved_dependencies(
         CoverageStatus::Unresolved.as_str()
     ))?;
     let mut rows = stmt.query([])?;
-    let mut unresolved_by_pair: HashMap<String, Vec<String>> = HashMap::new();
+    let mut unresolved_by_pair: HashMap<(String, String), Vec<String>> = HashMap::new();
     while let Some(row) = rows.next()? {
         let (path, target_hash, symbol): (String, Option<i64>, String) =
             (row.get(0)?, row.get(1)?, row.get(2)?);
@@ -380,13 +385,14 @@ fn apply_unresolved_dependencies(
         if symbol.contains('\n') || symbol.contains('(') {
             continue;
         }
-        let Some((head, tail)) = symbol.rsplit_once("::") else {
+        let syntax = syntax_for_file(&path);
+        let Some((head, tail)) = syntax.split_last(&symbol) else {
             continue;
         };
-        let mod_head = head.rsplit("::").next().unwrap_or(head);
+        let mod_head = syntax.last(head);
         if !mod_head.is_empty() && !tail.is_empty() {
             unresolved_by_pair
-                .entry(format!("{mod_head}::{tail}"))
+                .entry((mod_head.to_owned(), tail.to_owned()))
                 .or_default()
                 .push(path);
         }
@@ -491,7 +497,7 @@ fn propagate_reexport_edge(
     };
     let parent = &ctx.exports[edge.export_idx];
     let parent_targets = state.live_targets_by_export[edge.export_idx].clone();
-    let tail = evidence_tail(&parent.target_expr);
+    let tail = last_any(&parent.target_expr);
     let is_named = |c: usize| !ctx.exports[c].star && ctx.exports[c].name == tail;
     let via_star_child = !child_exps.iter().any(|&c| is_named(c))
         && module_members(ctx.nodes, ctx.qual_to_hashes, edge.dst_hash, tail).is_empty();
@@ -553,8 +559,8 @@ fn mark_deferred_public_seams(
     let matches_any = |qn: &str, p: &str| {
         let pkg = ctx
             .dep_registry
-            .and_then(|r| r.rust_package_for_path(p))
-            .map(|(_, n)| n);
+            .and_then(|r| r.package_for_file(p))
+            .and_then(|(_, _, name)| name);
         seams
             .iter()
             .any(|s| acdd_lint::qualname_matches_seam(qn, pkg, s))
@@ -574,7 +580,7 @@ fn mark_deferred_public_seams(
     }
     for node in ctx.nodes.values() {
         if !live_nodes.contains(&node.hash)
-            && should_track_public_item(node, enum_qualnames, build_script_files, false)
+            && should_track_public_item(node, enum_qualnames, build_script_files)
             && matches_any(&node.qualname, &node.path)
         {
             live_nodes.insert(node.hash);
@@ -634,7 +640,7 @@ pub(super) fn collect_public_surface_violations(
     let (mut exports, paths_needing_lines) = load_module_exports(conn, nodes, &build_script_files)?;
     let nodes_by_id: HashMap<&str, &DeadTailsNode> =
         nodes.values().map(|n| (n.id.as_str(), n)).collect();
-    let local_facts_data = load_rust_local_facts(
+    let local_facts_data = load_local_facts(
         conn,
         &paths_needing_lines,
         &files_with_test_nodes,
@@ -724,7 +730,7 @@ pub(super) fn collect_public_surface_violations(
             nodes,
             &enum_qualnames,
             &ev.live_nodes,
-            |node| should_track_public_item(node, &enum_qualnames, &build_script_files, false),
+            |node| should_track_public_item(node, &enum_qualnames, &build_script_files),
             violations,
         );
     }

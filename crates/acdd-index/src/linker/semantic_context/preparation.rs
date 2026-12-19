@@ -4,6 +4,7 @@ use super::context::{
     Symbol, SymbolId, SymbolRole, TypeTarget,
 };
 use crate::languages::profile::ProfileLinker;
+use crate::languages::types::syntax_for_language;
 use crate::linker::model::types::LinkerIndex;
 use crate::linker::traits::ImportContext;
 
@@ -369,11 +370,8 @@ impl<'a> Context<'a> {
                 && empty_candidates
                 && matches!(target, Imported::Unknown)
             {
-                let symbol_name = reference
-                    .expression
-                    .rsplit_once("::")
-                    .or_else(|| reference.expression.rsplit_once('.'))
-                    .map_or(reference.expression.as_str(), |(_, name)| name);
+                let symbol_name =
+                    syntax_for_language(owner.language.as_str()).last(&reference.expression);
                 pending = Some(PendingExternalImport {
                     owner_id,
                     owner_qual: owner.qualname.as_str(),

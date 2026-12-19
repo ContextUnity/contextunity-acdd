@@ -17,7 +17,15 @@ pub(super) const RUST_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
         generics: &[('<', '>')],
         references: true,
         slice: true,
-        union: None,
+        relative_roots: &[
+            ("crate", crate::languages::types::RelativeRoot::Package),
+            ("self", crate::languages::types::RelativeRoot::Current),
+            ("super", crate::languages::types::RelativeRoot::Parent),
+        ],
+        module_root_files: &["mod.rs"],
+        package_root_files: &["lib.rs", "main.rs"],
+        sibling_module_extension: Some("rs"),
+        ..crate::languages::types::DOTTED
     };
 
 mod callable_args;
@@ -960,7 +968,7 @@ fn extract_scoped_identifier_reference(ctx: &SyntaxContext<'_, '_>, facts: &mut 
         }
     }
     let raw = patterns::path_without_generics(ctx.node, ctx.source);
-    let raw = raw.as_ref();
+    let raw = raw.as_str();
     if raw.is_empty()
         || raw.starts_with("Self::")
         || raw.starts_with("std::")

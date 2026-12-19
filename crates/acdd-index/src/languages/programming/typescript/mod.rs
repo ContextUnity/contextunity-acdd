@@ -100,7 +100,27 @@ pub(crate) struct TypeScript {
 pub(crate) static TYPESCRIPT: TypeScript = TypeScript { javascript: false };
 pub(crate) static JAVASCRIPT: TypeScript = TypeScript { javascript: true };
 
+/// Dotted namespaces; a directory is a module through its `index` file.
+const TYPESCRIPT_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
+    crate::languages::types::TypeSyntax {
+        module_root_files: &[
+            "index.ts",
+            "index.tsx",
+            "index.js",
+            "index.jsx",
+            "index.mts",
+            "index.cts",
+            "index.mjs",
+            "index.cjs",
+            "index.d.ts",
+        ],
+        ..crate::languages::types::DOTTED
+    };
+
 impl LanguageProfile for TypeScript {
+    fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
+        &TYPESCRIPT_TYPE_SYNTAX
+    }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(if self.javascript {
             &grammar::JS_SPEC

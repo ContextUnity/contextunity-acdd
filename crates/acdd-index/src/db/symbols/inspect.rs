@@ -9,6 +9,7 @@ use crate::db::reader::{
     sql::{rows, QueryBudget},
     types as reader_types,
 };
+use crate::languages::types::path_separators;
 use crate::models::{
     details::NodeDetailKey,
     stable_hash64,
@@ -390,10 +391,10 @@ fn resolve_method_receiver_container(
         .filter(|candidate| {
             let qualname = candidate["qualname"].as_str().unwrap_or("");
             let impl_owner = !module_qualname.is_empty() && qualname == module_qualname;
-            let method_owner = [".", "::"]
+            let method_owner = path_separators()
                 .iter()
                 .any(|separator| method_qualname.starts_with(&format!("{qualname}{separator}")));
-            let module_owner = [".", "::"]
+            let module_owner = path_separators()
                 .iter()
                 .any(|separator| qualname == format!("{module_qualname}{separator}{receiver}"));
             impl_owner || method_owner || module_owner

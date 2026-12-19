@@ -1,6 +1,7 @@
 //! Core leaf types and pure helper functions shared across linker subsystems.
 
 use crate::interner::{LinkerInterner, PathId, SymbolId};
+use crate::languages::types::dotted_any;
 use crate::languages::types::{ImportPath, LanguageFamily};
 use crate::models::Node;
 use hashbrown::HashMap;
@@ -147,16 +148,12 @@ pub(crate) enum ReceiverType<'a> {
 }
 
 /// Reference name in dotted lookup form; `None` when it is not a plain path. Separator spelling is
-/// owned by `path-syntax-facts`; type annotations arrive already normalised.
+/// owned by the profile path syntax; type annotations arrive already normalised.
 pub(crate) fn symbol_path_name(raw: &str) -> Option<Cow<'_, str>> {
     let name = raw.trim();
     let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '$');
     if name.is_empty() || !name.chars().all(plain) {
         return None;
     }
-    Some(if name.contains("::") {
-        Cow::Owned(name.replace("::", "."))
-    } else {
-        Cow::Borrowed(name)
-    })
+    Some(dotted_any(name))
 }

@@ -140,11 +140,29 @@ pub(crate) fn crate_namespace(path: &str) -> String {
     }
 }
 
+/// A namespace with its crate-root file (`src.lib`/`src.main`) collapsed into the crate itself, so inline
+/// modules of the root file and out-of-line module files name the same module.
+fn canonical_namespace(namespace: &str) -> std::borrow::Cow<'_, str> {
+    for root in ["src.lib", "src.main"] {
+        let Some(start) = namespace.find(root) else {
+            continue;
+        };
+        let (head, tail) = (&namespace[..start], &namespace[start + root.len()..]);
+        if (head.is_empty() || head.ends_with('.')) && (tail.is_empty() || tail.starts_with('.')) {
+            return format!("{head}src{tail}").into();
+        }
+    }
+    namespace.into()
+}
+
 pub(crate) fn within(requester: &str, scope: &str) -> bool {
-    let requester = module_namespace(requester);
+    let (requester, scope) = (
+        canonical_namespace(module_namespace(requester)),
+        canonical_namespace(scope),
+    );
     requester == scope
         || requester
-            .strip_prefix(scope)
+            .strip_prefix(scope.as_ref())
             .is_some_and(|tail| tail.starts_with('.'))
 }
 
@@ -177,14 +195,7 @@ fn path_namespace(mut rest: &str, module: &str, crate_root: &str) -> Option<Stri
             _ => {}
         }
         if let Some(tail) = rest.strip_prefix("crate::") {
-            // The path names an ancestor of `module`, so anchor it in the namespace of the
-            // root file (`lib`/`main`) that declares inline modules.
-            let anchor = [".lib", ".main"]
-                .into_iter()
-                .map(|entry| format!("{crate_root}{entry}"))
-                .find(|root| within(module, root))
-                .unwrap_or_else(|| crate_root.to_owned());
-            break format!("{anchor}.{}", tail.replace("::", "."));
+            break format!("{crate_root}.{}", tail.replace("::", "."));
         }
         let tail = rest.strip_prefix("self::").unwrap_or(rest);
         break format!("{cur}.{}", tail.replace("::", "."));
@@ -207,7 +218,40 @@ pub(super) fn local_type_name<'a>(
         .join(".");
     let here = module_namespace(&namespace);
     match path_namespace(prefix, here, &crate_namespace(path)) {
-        Some(scope) if scope == here => name,
+        Some(scope) if within(&scope, here) && within(here, &scope) => name,
         _ => ty,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restriction_admits;
+
+    /// A `pub(in crate::x)` restriction admits the module and its descendants whichever way `x` is declared:
+    /// inline in the crate root file, `src/x.rs`, `src/x/mod.rs`, or a child file `src/x/y.rs`.
+    #[test]
+    fn restriction_admits_matrix_across_module_layouts() {
+        let rows = [
+            // (restriction, owner module, owner file, requester module, admitted)
+            ("in crate::x", "src.x.s", "src/x/s.rs", "src.x.y", true),
+            ("in crate::x", "src.x.s", "src/x/s.rs", "src.x", true),
+            ("in crate::x", "src.x.s", "src/x/s.rs", "src.lib.x", true),
+            ("in crate::x", "src.x.s", "src/x/s.rs", "src.other", false),
+            ("in crate::x", "src.lib.x.s", "src/lib.rs", "src.x.y", true),
+            ("in crate::x", "src.lib.x.s", "src/lib.rs", "src.lib.x", true),
+            ("in crate::x", "src.lib.x.s", "src/lib.rs", "src.other", false),
+            ("in crate::x", "src.main.x.s", "src/main.rs", "src.x.y", true),
+            ("crate", "src.lib.x", "src/lib.rs", "src.x.y", true),
+            ("self", "src.lib.x", "src/lib.rs", "src.lib.x.deep", true),
+            ("self", "src.lib.x", "src/lib.rs", "src.x.y", true),
+            ("self", "src.lib.x", "src/lib.rs", "src.other", false),
+        ];
+        for (restriction, module, path, requester, admitted) in rows {
+            assert_eq!(
+                restriction_admits(restriction, module, path, requester),
+                admitted,
+                "{restriction} {module} {requester}"
+            );
+        }
     }
 }

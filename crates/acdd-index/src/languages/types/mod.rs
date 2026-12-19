@@ -8,9 +8,19 @@ use std::{
 pub(crate) use tree_sitter::Node as Syntax;
 mod grammar;
 pub use grammar::*;
+mod path_any;
+mod path_syntax;
+mod relative_roots;
+mod root_files;
 mod type_syntax;
-pub use type_syntax::TypeSyntax;
-pub(crate) use type_syntax::{DOTTED, MAX_VALUE_FLOW_TYPE_DEPTH};
+pub use path_any::{
+    dotted_any, head_any, last_any, path_separators, split_last_any, syntax_for_file,
+    syntax_for_language,
+};
+pub use relative_roots::{token_relative_any, token_relative_globs};
+pub use root_files::{is_root_file, root_file_stems};
+pub use type_syntax::{RelativeRoot, TypeSyntax};
+pub(crate) use type_syntax::{DOTTED, MAX_VALUE_FLOW_TYPE_DEPTH, NO_PATH};
 
 /// Supported language ecosystems for modular dependency manifest parsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
