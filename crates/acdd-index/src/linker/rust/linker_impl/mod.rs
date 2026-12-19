@@ -876,6 +876,15 @@ impl ValueFlowLinker for RustLinker {
             | TypeTarget::RustCollection { item }
             | TypeTarget::RustSlice { item }
             | TypeTarget::RustTypedContainer { item, .. } => Some((**item).clone()),
+            TypeTarget::RustReference { target, .. } => self.collection_item(target),
+            // A map yields its value by key.
+            TypeTarget::RustDeref {
+                wrapper: "HashMap" | "BTreeMap" | "IndexMap",
+                target,
+            } => match target.as_ref() {
+                TypeTarget::RustTuple(pair) => pair.get(1).cloned(),
+                _ => None,
+            },
             _ => None,
         }
     }

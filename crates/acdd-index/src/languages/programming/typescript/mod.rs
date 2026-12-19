@@ -298,11 +298,13 @@ impl LanguageProfile for TypeScript {
         }
     }
     fn receiver(&self, name: &str, owner: &Node) -> bool {
+        // A class owns its static-block writes, where `this` is the class itself.
         name == "this"
-            && owner
-                .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
-                .as_str()
-                == Some("this")
+            && (owner.kind == crate::models::tags::NodeKind::Class
+                || owner
+                    .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
+                    .as_str()
+                    == Some("this"))
     }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &[

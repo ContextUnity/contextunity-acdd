@@ -144,19 +144,19 @@ pub(super) fn resolve_special_type_expr<'a>(
     }
 }
 
+/// The declared type of a parameter in the shape `resolve_type` reads: references wrap the
+/// referent, and generic arguments stay applied so wrapper payloads and elements resolve.
 pub(super) fn stored_type_expr(annotation: &TypeAnnotation) -> Option<TypeExpr> {
     match &annotation.expr {
         TypeExpr::Path {
-            segments,
             reference: true,
             mutable,
             ..
         } => Some(TypeExpr::Applied {
             base: if *mutable { "&mut" } else { "&" }.to_owned(),
-            args: vec![TypeExpr::Named {
-                name: segments.join("."),
-            }],
+            args: vec![applied_path(&annotation.expr)],
         }),
+        TypeExpr::Path { args, .. } if !args.is_empty() => Some(applied_path(&annotation.expr)),
         TypeExpr::Applied { base, .. } if matches!(base.as_str(), "&" | "&mut") => {
             Some(TypeExpr::Applied {
                 base: base.clone(),
@@ -164,5 +164,18 @@ pub(super) fn stored_type_expr(annotation: &TypeAnnotation) -> Option<TypeExpr> 
             })
         }
         _ => None,
+    }
+}
+
+fn applied_path(expr: &TypeExpr) -> TypeExpr {
+    match expr {
+        TypeExpr::Path { segments, args, .. } if args.is_empty() => TypeExpr::Named {
+            name: segments.join("."),
+        },
+        TypeExpr::Path { segments, args, .. } => TypeExpr::Applied {
+            base: segments.join("."),
+            args: args.iter().map(applied_path).collect(),
+        },
+        other => other.clone(),
     }
 }

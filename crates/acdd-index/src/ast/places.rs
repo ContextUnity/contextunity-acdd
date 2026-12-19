@@ -77,6 +77,8 @@ enum Origin {
     Param,
     /// Bound to a value that is not a place of another binding.
     Value,
+    /// Bound to a copy or move of another binding's place: a write reaches no place of it.
+    Owned,
     /// Bound to a place, with the identity its root resolved to where the alias was made.
     Alias(Place, Option<SiteId>),
 }
@@ -86,6 +88,8 @@ struct Site {
     from: usize,
     until: usize,
     origin: Origin,
+    /// The declared type text of a parameter, which a closure parameter may restate.
+    ty: Option<String>,
 }
 
 /// The binding sites one extractor scope frame introduces; they close with the frame.
@@ -231,6 +235,10 @@ pub(crate) struct PlaceVocab {
     pub tuples: &'static [&'static str],
     /// Pattern lists whose items a binder binds as separate patterns (closure parameters).
     pub pattern_lists: &'static [&'static str],
+    /// Methods yielding an owned copy of their receiver's place (`clone`).
+    pub copiers: &'static [&'static str],
+    /// Field naming the declared type of a parameter pattern.
+    pub type_field: &'static str,
     pub binders: &'static [Binder],
 }
 
@@ -257,6 +265,8 @@ impl PlaceVocab {
         payloads: &[],
         tuples: &[],
         pattern_lists: &[],
+        copiers: &[],
+        type_field: "",
         binders: &[],
     };
 
@@ -389,9 +399,9 @@ impl PlaceVocab {
     fn bare<'t>(&self, mut node: Syntax<'t>) -> Option<Syntax<'t>> {
         while self.transparent.contains(&node.kind()) {
             let mut cursor = node.walk();
-            node = node
-                .named_children(&mut cursor)
-                .find(|child| !self.trivia.contains(&child.kind()))?;
+            node = node.named_children(&mut cursor).find(|child| {
+                !self.trivia.contains(&child.kind()) && child.kind() != self.mutable_marker
+            })?;
         }
         Some(node)
     }
@@ -449,6 +459,15 @@ impl PlaceVocab {
         place.segs.push(seg);
         place.borrowed = false;
         Some(place)
+    }
+
+    /// Whether `node` is a call of a copying method on a place.
+    fn copy_of_place(&self, node: Syntax<'_>, source: &str) -> bool {
+        self.method_call(node, source)
+            .is_some_and(|(receiver, method)| {
+                self.copiers.contains(&method)
+                    && (self.place(receiver, source).is_some() || self.copy_of_place(receiver, source))
+            })
     }
 
     /// The place a declared accessor call yields.
@@ -608,17 +627,32 @@ impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
                     names.insert(text(part, source));
                 }
                 let single = names.len() == 1 && vocab.binds_whole(part);
-                let origin = self.origin(&binder.role, alias.filter(|_| single));
+                // A local bound to a place it does not alias holds a copy or a move of it.
+                let copies = single
+                    && binder.role == Role::Local
+                    && value.is_some_and(|value| {
+                        vocab.place(value, source).is_some() || vocab.copy_of_place(value, source)
+                    });
+                let origin = match self.origin(&binder.role, alias.filter(|_| single)) {
+                    Origin::Value if copies => Origin::Owned,
+                    origin => origin,
+                };
+                let ty = (names.len() == 1)
+                    .then(|| part.child_by_field_name(vocab.type_field))
+                    .flatten()
+                    .map(|ty| text(ty, source).to_owned());
                 for name in names {
                     let until = self.until(binder, name, (node, ancestors));
+                    let at = node.start_byte();
+                    let origin = self.restating(&binder.role, (name, ty.as_ref(), at), &origin);
                     let Some(frame) = depth.checked_sub(1).and_then(|i| self.0.get_mut(i)) else {
                         return;
                     };
-                    let origin = origin.clone();
                     let site = Site {
                         from,
                         until,
                         origin,
+                        ty: ty.clone(),
                     };
                     frame
                         .as_mut()
@@ -628,6 +662,25 @@ impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
                         .push(site);
                 }
             }
+        }
+    }
+
+    /// `origin`, except that a closure parameter restating the type of the parameter it shadows
+    /// is that parameter's own binding.
+    fn restating(
+        &self,
+        role: &Role,
+        (name, ty, at): (&str, Option<&String>, usize),
+        origin: &Origin,
+    ) -> Origin {
+        let outer = || self.lookup(name, at).map(|(_, outer)| outer);
+        let restated = *role == Role::Local
+            && ty.is_some()
+            && outer().is_some_and(|o| matches!(o.origin, Origin::Param) && o.ty.as_ref() == ty);
+        if restated {
+            Origin::Param
+        } else {
+            origin.clone()
         }
     }
 
@@ -689,6 +742,9 @@ impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
         // The linker resolves the rendered root name at the write position: it must bind there to
         // the same declaration the alias was made from.
         if spliced && self.lookup(&root, at).map(|(id, _)| id) != id {
+            return None;
+        }
+        if found.is_some_and(|(_, site)| matches!(site.origin, Origin::Owned)) {
             return None;
         }
         if found.is_some_and(|(_, site)| matches!(site.origin, Origin::Value)) {

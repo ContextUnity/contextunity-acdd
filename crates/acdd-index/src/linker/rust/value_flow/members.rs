@@ -666,6 +666,7 @@ fn project_iterator_member<'a>(
 pub(in crate::linker) fn unwrap_payload<'a>(target: &TypeTarget<'a>) -> Option<TypeTarget<'a>> {
     match target {
         TypeTarget::RustWrapper { ok, .. } => Some((**ok).clone()),
+        TypeTarget::RustReference { target, .. } => unwrap_payload(target),
         _ => None,
     }
 }

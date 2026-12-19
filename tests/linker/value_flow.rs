@@ -760,7 +760,7 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
         (
             "lib.rs",
             "rust",
-            "pub struct Acc { pub balance: i64, pub items: Vec<i64>, pub obj: Item, pub list: Vec<Item>, pub map: std::collections::HashMap<i32, i64>, pub v: Vec<i64> }\n\
+            "pub struct Acc { pub balance: i64, pub items: Vec<i64>, pub obj: Item, pub list: Vec<Item>, pub map: std::collections::HashMap<i32, i64>, pub v: Vec<i64>, pub opt: Option<Item>, pub items_by_id: std::collections::HashMap<i32, Item> }\n\
              pub struct Item { pub name: i64 }\n\
              impl Acc { pub fn deposit(&mut self, n: i64) { self.balance += n; } }\n\
              pub struct Other { pub balance: i64 }\n\
@@ -781,25 +781,51 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
              pub fn itermut(a: &mut Acc) { for x in a.v.iter_mut() { *x = 2; } }\n\
              pub fn entry_default(a: &mut Acc) { *a.map.entry(1).or_default() += 1; }\n\
              pub fn entry_insert(a: &mut Acc) { a.map.entry(1).or_insert(2); }\n\
+             pub fn as_mut_store(a: &mut Acc) { a.opt.as_mut().unwrap().name = 1; }\n\
+             pub fn get_mut_store(a: &mut Acc) { a.items_by_id.get_mut(&1).unwrap().name = 1; }\n\
+             pub fn mut_payload(a: &mut Acc) { if let Some(mut row) = a.opt.as_mut() { row.name = 1; } }\n\
+             pub fn mut_iter(a: &mut Acc) { for mut item in a.list.iter_mut() { item.name = 1; } }\n\
+             pub fn map_values(a: &mut Acc) { for it in a.items_by_id.values_mut() { it.name = 1; } }\n\
+             pub fn closure_typed(a: &mut Acc) { let f = |a: &mut Acc| a.balance = 1; f(a); }\n\
+             pub fn owned_copy(a: &mut Acc) { let mut c = a.obj; c.name = 1; }\n\
+             pub fn owned_clone(a: &mut Acc) { let mut c = a.list.clone(); c[0].name = 1; let mut d = a.obj.clone(); d.name = 2; let mut e = a.list.clone().clone(); e[0].name = 3; }\n\
+             pub fn untyped_store(x: &mut External) { x.opt.as_mut().unwrap().name = 1; x.m.get_mut(&1).unwrap().name = 1; }\n\
+             pub fn direct_opt(o: &mut Option<Item>) { o.as_mut().unwrap().name = 1; }\n\
+             pub fn direct_map(m: &mut std::collections::HashMap<i32, Item>) { m.get_mut(&1).unwrap().name = 1; }\n\
+             pub fn direct_payload(o: &mut Option<Item>) { if let Some(mut row) = o.as_mut() { row.name = 1; } }\n\
+             pub fn direct_iter(v: &mut Vec<Item>) { for mut item in v.iter_mut() { item.name = 1; } }\n\
+             pub fn direct_local() { let mut o: Option<Item> = None; o.as_mut().unwrap().name = 1; }\n\
+             pub fn same_line(o: &mut Option<Item>) { o.as_mut().unwrap().name = 1; let mut o: Option<Other> = None; }\n\
              pub fn bare_reads(a: &mut Acc) { let _ = (a.map.get_mut(&1), a.v.iter_mut(), a.map.entry(1)); }\n\
              pub fn read(a: &Acc) -> i64 { a.balance }\n",
             &[
+                ("as_mut_store", "Item.name"),
                 ("before", "Acc.balance"),
                 ("blockshadow", "Acc.items"),
+                ("closure_typed", "Acc.balance"),
                 ("deposit", "Acc.balance"),
+                ("direct_iter", "Item.name"),
+                ("direct_map", "Item.name"),
+                ("direct_opt", "Item.name"),
+                ("direct_payload", "Item.name"),
                 ("entry_default", "Acc.map"),
                 ("entry_insert", "Acc.map"),
                 ("forloop", "Acc.items"),
+                ("get_mut_store", "Item.name"),
                 ("getmut", "Acc.map"),
                 ("iflet", "Acc.items"),
                 ("indexed", "Item.name"),
                 ("itermut", "Acc.v"),
+                ("map_values", "Item.name"),
                 ("matcharm", "Acc.items"),
                 ("method", "Acc.items"),
                 ("multiline", "Item.name"),
+                ("mut_iter", "Item.name"),
+                ("mut_payload", "Item.name"),
                 ("nested", "Item.name"),
                 ("other", "Other.balance"),
                 ("plain", "Acc.balance"),
+                ("same_line", "Item.name"),
             ][..],
         ),
         (
@@ -834,8 +860,10 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
              function method(a: Acc) { a.items.push(1); }\n\
              function shadow(a: Acc) { a = new Other(); a.balance = 1; }\n\
              function untyped(x) { x.balance = 3; }\n\
+             class T { static x = 0; static { this.x = 1; } }\n\
              function read(a: Acc) { return a.balance; }\n",
             &[
+                ("T", "T.x"),
                 ("deposit", "Acc.balance"),
                 ("method", "Acc.items"),
                 ("other", "Other.balance"),
@@ -951,8 +979,16 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
     assert_eq!(from("spaced_turbofish"), ["parse", "query"], "{calls:#?}");
     assert_eq!(from("newline_turbofish"), ["parse", "query"], "{calls:#?}");
     assert_eq!(from("comment_turbofish"), ["parse", "query"], "{calls:#?}");
-    assert_eq!(from("nested_comment_turbofish"), ["parse", "query"], "{calls:#?}");
-    assert_eq!(from("string_const_turbofish"), ["parse", "query"], "{calls:#?}");
+    assert_eq!(
+        from("nested_comment_turbofish"),
+        ["parse", "query"],
+        "{calls:#?}"
+    );
+    assert_eq!(
+        from("string_const_turbofish"),
+        ["parse", "query"],
+        "{calls:#?}"
+    );
     assert!(
         from("combinator_alias")
             .iter()

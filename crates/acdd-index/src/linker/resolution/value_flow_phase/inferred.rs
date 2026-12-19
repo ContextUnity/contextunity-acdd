@@ -1,5 +1,5 @@
 use super::super::context::{chained_member_receiver, emit_inferred};
-use super::context::PhaseContext;
+use super::context::{receiver_scope, PhaseContext};
 use super::members;
 use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::languages::LanguageProfile;
@@ -247,7 +247,19 @@ where
                 .linker()
                 .allows_typed_member_read(state.known_receiver)
         });
-    let chained_write = q.r.kind == EdgeKind::Mutates.as_str() && q.tail.contains('.');
+    // A write through a typed root that wraps its target (`opt.as_mut().unwrap().name`) reaches
+    // the payload even when the tail is a single member.
+    let chained_write = q.r.kind == EdgeKind::Mutates.as_str()
+        && (q.tail.contains('.')
+            || q.owner.is_some_and(|owner| {
+                ctx.input
+                    .value_flow
+                    .lookup(owner, q.first, q.r.position(), None)
+                    .is_some_and(|root| {
+                        ctx.language_linker.value_payload(root).is_some()
+                            || ctx.language_linker.collection_item(root).is_some()
+                    })
+            }));
     if !(matches!(
         q.r.kind.as_str(),
         k if k == EdgeKind::Calls.as_str() || k == EdgeKind::Handles.as_str()
@@ -339,7 +351,16 @@ where
         }
         return false;
     };
-    let resolved_receiver = nested_receiver.as_ref();
+    // A field write through `as_mut().unwrap()` reaches the payload of an optional receiver.
+    let payload = chained_write
+        .then(|| {
+            let nested = nested_receiver.as_ref();
+            ctx.language_linker
+                .value_payload(nested)
+                .or_else(|| ctx.language_linker.collection_item(nested))
+        })
+        .flatten();
+    let resolved_receiver = payload.as_ref().unwrap_or(nested_receiver.as_ref());
     let associated = implicit_receiver.is_some()
         && fields.is_empty()
         && receiver_language_requires_static(owner)
@@ -787,13 +808,13 @@ fn resolve_lexical_fallback<'a, 'file, 'res>(
         )));
     } else if state.known_receiver {
         if let Some(owner) = q.owner {
-            let receiver_scope = ctx
+            let receiver_owner = ctx
                 .linker
                 .member_lookup
                 .receiver_for(owner.language.as_str(), owner)
                 .map(|receiver| receiver.qualname.as_str());
-            let scope = receiver_scope.unwrap_or_else(|| {
-                let scope = owner.qualname.rsplit_once('.').map_or("", |(p, _)| p);
+            let scope = receiver_owner.unwrap_or_else(|| {
+                let scope = receiver_scope(owner).unwrap_or("");
                 ctx.language_linker.member_owner_scope(scope)
             });
             candidates.extend_from_slice(ctx.lookup(qualified(lookup_key, scope, q.tail)));

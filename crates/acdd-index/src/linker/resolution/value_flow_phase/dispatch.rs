@@ -1,6 +1,6 @@
 use super::super::context::{absent_workspace_method, emit_inferred, reference_scope};
 use super::candidates;
-use super::context::PhaseContext;
+use super::context::{receiver_scope, PhaseContext};
 use super::inferred::{self, RefQuery, ReferenceState};
 use super::members;
 use super::parameters::TypedParameters;
@@ -834,7 +834,7 @@ where
     {
         return false;
     }
-    owner.qualname.rsplit_once('.').is_some_and(|(scope, _)| {
+    receiver_scope(owner).is_some_and(|scope| {
         ctx.input.by_qual.get(scope).is_some_and(|nodes| {
             nodes.iter().any(|n| {
                 n.path == *ctx.path
