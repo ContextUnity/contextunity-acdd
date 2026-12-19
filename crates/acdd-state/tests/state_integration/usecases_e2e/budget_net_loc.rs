@@ -66,6 +66,12 @@ fn blueprint_evidence(
         "cited_symbols": ["base"],
         "global_negative_boundaries": ["none"],
         "blackboard_decision_id": bb_id,
+        "rejected_alternatives": [{
+            "option": "duplicate helper",
+            "steelman_strength": "keeps change local",
+            "killer_evidence": "INV-SINGLE-OWNER",
+            "revisit_when": "owners diverge"
+        }],
         "tasks": {
             "t1": {
                 "layer": "core",

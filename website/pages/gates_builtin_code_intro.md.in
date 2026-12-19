@@ -23,9 +23,9 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
 
 1. **`blueprint_synthesis.synthesize`** (`architect`):
    - Receives `milestone.synthesis` guidance, `paths.instructions`, `paths.adrs`, `docs.invariants`, `code.symbols` (repo-wide RRF orientation), and `blackboard` decisions.
-   - Outputs `proof: blueprint` with per-task slices requiring non-empty `consumers`, `edge_cases`, and `reference_patterns`.
+   - Outputs `proof: blueprint` with top-level `rejected_alternatives` (`option`, `steelman_strength`, `killer_evidence`, `revisit_when`) and per-task slices requiring non-empty `consumers`, `edge_cases`, and `reference_patterns`.
 2. **`blueprint_synthesis.review`** (`independent_reviewer`, `independent_from: [synthesize]`):
-   - Audits the blueprint across `claims`, `architecture`, `project_isolation`, and `administration` and outputs `proof: blueprint_review` with a `spec_audit` verdict.
+   - Audits the blueprint across `claims`, `architecture`, `project_isolation`, and `administration` and outputs `proof: blueprint_review` with `spec_audit` and `steelman_audit` verdicts.
    - Saves with `save: readonly { immutable: true }`.
 3. **`<task_ref>.build`** (`builder`):
    - Receives `pre_task_slice`, `unresolved_findings` + `failed_trace_log_tail` (on rework), `dependency_receipts`, `docs.*` lenses, `code.symbols` (scoped + repo-wide `repo_rrf`), `code.tests`, and `code.external_callers`.

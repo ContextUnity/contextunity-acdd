@@ -155,6 +155,7 @@ status: planned
 
 - **Wave**: `1` | **Budget**: `~380` net LOC.
 - **Seam & mutation proof (`AC-2`)**: `tests/acdd/observability.rs` proves incremental tailing resumes from persisted byte offsets without duplicate export, redacts secret fields, and degrades cleanly on collector timeout/refusal.
+- **Telemetry integrity invariants**: Content-off by default (when inputs/outputs are suppressed, also redact exception/stack-trace text, keeping only error code/type); missing usage/timing/cost emits `null` (never `0`); token usage is emitted only on leaf claim/model spans (no double-counting on parent run/coordinator spans); gate spans stamp hashes of loaded `paths.instructions` and `specs.memories` (`loaded != followed`).
 
 ### task: cli-mcp-split-and-read-only-serve
 

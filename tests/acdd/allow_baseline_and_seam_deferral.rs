@@ -537,6 +537,12 @@ scope: [src/lib.rs]
                 "cited_symbols": ["declared_seam", "DeclaredReexport"],
                 "global_negative_boundaries": ["none"],
                 "blackboard_decision_id": "bb-seam",
+                "rejected_alternatives": [{
+                    "option": "inline seam",
+                    "steelman_strength": "single task",
+                    "killer_evidence": "INV-SINGLE-OWNER",
+                    "revisit_when": "single consumer"
+                }],
                 "tasks": {
                     "t1": {
                         "layer": "core",
