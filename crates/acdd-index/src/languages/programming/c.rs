@@ -98,6 +98,9 @@ impl LanguageProfile for CProfile {
     fn id(&self) -> &'static str {
         "c"
     }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        crate::languages::profile::language_profile::ProfileFlags::UNICODE_ESCAPES
+    }
     #[rustfmt::skip]
     fn reserved_words(&self) -> &'static [&'static str] {
         &[

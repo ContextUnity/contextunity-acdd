@@ -54,8 +54,8 @@ pub fn inspect_paged_with_path(
     let mut coverage = paging::query(
         conn,
         &format!(
-            "SELECT {} FROM resolution_coverage c WHERE c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) AND c.line BETWEEN ?2 AND ?3 ORDER BY c.line,c.expression_id,c.status,c.evidence_id",
-            projection::coverage("c", options.detail)
+            "SELECT {} FROM resolution_coverage cov WHERE cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) AND cov.line BETWEEN ?2 AND ?3 ORDER BY cov.line,cov.expression_id,cov.status,cov.evidence_id",
+            projection::coverage("cov", options.detail)
         ),
         scope,
         options,

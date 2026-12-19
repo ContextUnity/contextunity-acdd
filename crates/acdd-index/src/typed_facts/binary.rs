@@ -482,7 +482,7 @@ validated_struct_codec!(crate::semantic::types::model::CallableSignature {
     has_receiver, params, return_type
 } => |value| value.valid().then_some(value));
 
-enum_codec!(crate::semantic::types::primitives::TypeExpr { 0 => Named { name }, 1 => Applied { base, args }, 2 => Unknown, 3 => RustRange { item }, 4 => RustArray { item }, 5 => RustCallArguments { args }, 6 => Path { segments, args, reference, mutable } });
+enum_codec!(crate::semantic::types::primitives::TypeExpr { 0 => Named { name }, 1 => Applied { base, args }, 2 => Unknown, 3 => Range { item }, 4 => Array { item }, 5 => CallArguments { args }, 6 => Path { segments, args, reference, mutable } });
 enum_codec!(crate::semantic::types::model::StaticArgument { 0 => String { value }, 1 => Unknown });
 enum_codec!(crate::semantic::types::model::RustProjection { 0 => GenericCall, 1 => Array, 2 => Tuple, 3 => BranchJoin, 4 => Reference { mutable }, 5 => Dereference, 6 => Vector, 7 => Some, 8 => Ok, 9 => ClosureMap, 10 => ClosureAndThen, 11 => ClosureFilterMap, 12 => ClosureFlatMap, 13 => FlatMapItem, 14 => ClosureMapOr, 15 => ClosureRow, 16 => FilterEntryItem, 17 => IteratorItem, 18 => LocalKey, 19 => ErrorPayload, 20 => Index, 21 => ElementIndex, 22 => RangeSlice, 23 => GetRange, 24 => MapTrim, 25 => MapString, 26 => UnwrapOrStr, 27 => MapOrStr, 28 => MapAsStr, 29 => MapU64, 30 => MapI64, 31 => MapBool, 32 => MapPathStr, 33 => MapPathBuf, 34 => MapCloned, 35 => FilterMapOk, 36 => MapArray, 37 => MapObject, 38 => MapTomlTable, 39 => IdentitySome });
 enum_codec!(crate::semantic::types::model::ValueExpr {
@@ -654,13 +654,13 @@ mod tests {
             name: "Item".into(),
         };
         for expected in [
-            TypeExpr::RustRange {
+            TypeExpr::Range {
                 item: Box::new(item.clone()),
             },
-            TypeExpr::RustArray {
+            TypeExpr::Array {
                 item: Box::new(item.clone()),
             },
-            TypeExpr::RustCallArguments { args: vec![item] },
+            TypeExpr::CallArguments { args: vec![item] },
         ] {
             let mut encoded = Vec::new();
             expected.encode(&mut encoded);

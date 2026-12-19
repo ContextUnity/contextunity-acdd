@@ -69,12 +69,9 @@ pub(super) fn build_declaration_details(
     if has_prototype_owner {
         details.insert("prototype".into(), json!(true));
     }
-    #[cfg(feature = "lang-typescript")]
-    if context.language == "javascript"
-        && crate::languages::programming::typescript::commonjs_default_callable(node, source)
-    {
-        details.insert("commonjs_default_callable".into(), json!(true));
-    }
+    context
+        .profile
+        .decorate_declaration_details(node, source, &mut details);
     let native_semantic = if metadata.param_types.is_empty() {
         None
     } else {
@@ -165,11 +162,16 @@ impl<'a> ScopeTraversal<'_, 'a> {
                 crate::languages::types::KindFlag::CallableValue,
             )
         });
-        let prototype_owner =
-            (language == "javascript" && is_callable_value && metadata.is_method == Some(true))
-                .then(|| metadata.receiver_type.clone())
-                .flatten();
-        let out_of_line_owner = (matches!(language, "cpp" | "go")
+        let flags = crate::languages::by_id(language)
+            .map_or_else(|| context.profile.flags(), |profile| profile.flags());
+        let prototype_owner = (flags
+            .has(crate::languages::profile::language_profile::ProfileFlags::PROTOTYPE_METHODS)
+            && is_callable_value
+            && metadata.is_method == Some(true))
+        .then(|| metadata.receiver_type.clone())
+        .flatten();
+        let out_of_line_owner = (flags
+            .has(crate::languages::profile::language_profile::ProfileFlags::OUT_OF_LINE_METHODS)
             && is_callable_kind
             && metadata.is_method == Some(true))
         .then(|| {

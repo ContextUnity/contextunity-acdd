@@ -260,6 +260,30 @@ impl LanguageProfile for Html {
     fn id(&self) -> &'static str {
         "html"
     }
+    fn inline_script_language(&self) -> Option<&'static str> {
+        Some(crate::models::tags::LanguageId::Javascript.as_str())
+    }
+    fn diagnostic_scope(&self) -> &'static str {
+        if crate::languages::by_id(crate::models::tags::LanguageId::Javascript.as_str()).is_some() {
+            "HTML grammar and executable inline JavaScript; styles and template expressions are not checked"
+        } else {
+            "HTML grammar only; inline JavaScript requires the JavaScript profile"
+        }
+    }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        crate::languages::profile::language_profile::ProfileFlags::TEMPLATE_LANGUAGE
+    }
+    fn template_provider_family(&self) -> Option<LanguageFamily> {
+        Some(LanguageFamily("python"))
+    }
+    fn resolve_template_target(
+        &self,
+        owner: &str,
+        symbol: &str,
+        context: &LanguageContext,
+    ) -> Option<String> {
+        local_template_target(owner, symbol, context)
+    }
     fn family(&self) -> LanguageFamily {
         LanguageFamily("javascript")
     }

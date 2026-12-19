@@ -162,6 +162,9 @@ impl LanguageProfile for Php {
     fn id(&self) -> &'static str {
         "php"
     }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        crate::languages::profile::language_profile::ProfileFlags::UNICODE_ESCAPES
+    }
     #[rustfmt::skip]
     fn reserved_words(&self) -> &'static [&'static str] {
         &[

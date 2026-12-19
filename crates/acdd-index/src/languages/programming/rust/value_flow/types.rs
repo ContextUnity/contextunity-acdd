@@ -105,7 +105,7 @@ fn array_slice_type_expr(
     let fixed_array = node.kind() == "array_type" && node.child_by_field_name("length").is_some();
     let item = type_expr_inner(element, source, generic_names, depth + 1);
     if fixed_array {
-        TypeExpr::RustArray {
+        TypeExpr::Array {
             item: Box::new(item),
         }
     } else {
@@ -307,10 +307,10 @@ pub(super) fn type_expr_has_unknown(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Unknown => true,
         TypeExpr::Named { .. } | TypeExpr::Path { .. } => false,
-        TypeExpr::Applied { args, .. } | TypeExpr::RustCallArguments { args } => {
+        TypeExpr::Applied { args, .. } | TypeExpr::CallArguments { args } => {
             args.iter().any(type_expr_has_unknown)
         }
-        TypeExpr::RustRange { item } | TypeExpr::RustArray { item } => type_expr_has_unknown(item),
+        TypeExpr::Range { item } | TypeExpr::Array { item } => type_expr_has_unknown(item),
     }
 }
 

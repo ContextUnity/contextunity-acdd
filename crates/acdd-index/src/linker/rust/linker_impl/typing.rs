@@ -114,13 +114,13 @@ pub(super) fn resolve_special_type_expr<'a>(
     limits: SemanticLimits,
 ) -> Option<TypeTarget<'a>> {
     match expression {
-        TypeExpr::RustRange { item } => Some(TypeTarget::RustDeref {
+        TypeExpr::Range { item } => Some(TypeTarget::RustDeref {
             wrapper: "Range",
             target: Box::new(TypeTarget::RustIterator {
                 item: Box::new(resolve_type(owner, item, at, resolver, limits)),
             }),
         }),
-        TypeExpr::RustArray { item } => Some(TypeTarget::RustSlice {
+        TypeExpr::Array { item } => Some(TypeTarget::RustSlice {
             item: Box::new(resolve_type(owner, item, at, resolver, limits)),
         }),
         TypeExpr::Applied { base, args } if base == "()" => Some(TypeTarget::RustTuple(

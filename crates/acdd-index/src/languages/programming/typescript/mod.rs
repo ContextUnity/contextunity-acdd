@@ -38,6 +38,7 @@ pub(crate) use commonjs::{commonjs_bindings, commonjs_default_callable};
 mod builtins;
 mod deferred;
 pub(in crate::languages) mod grammar;
+use metadata::{relate_signature_types, relate_type_heritage};
 mod metadata;
 pub(in crate::languages) mod mutations;
 mod runner_detection;
@@ -185,6 +186,87 @@ impl LanguageProfile for TypeScript {
         } else {
             "typescript"
         }
+    }
+    fn parser_slot(&self, path: &str) -> &'static str {
+        if self.javascript {
+            "javascript"
+        } else if path.ends_with(".tsx") {
+            "typescript-tsx"
+        } else if path.ends_with(".js")
+            || path.ends_with(".jsx")
+            || path.ends_with(".mjs")
+            || path.ends_with(".cjs")
+        {
+            "javascript"
+        } else {
+            "typescript"
+        }
+    }
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        use crate::languages::profile::language_profile::ProfileFlags as F;
+        let base = F::UNICODE_ESCAPES | F::TYPED_PARSE | F::IMPORT_FRONTIER;
+        if self.javascript {
+            base | F::PROTOTYPE_METHODS | F::MANIFEST_SCOPES
+        } else {
+            base | F::CALLABLE_PROVIDERS
+        }
+    }
+    fn is_trivial_source(&self, source: &str) -> bool {
+        crate::languages::profile::language_profile::is_comment_only_source(source, "//", &["///"])
+    }
+    fn match_manifest_entrypoint<'a>(
+        &self,
+        python: bool,
+        target: &'a str,
+        relative: &str,
+    ) -> Option<Option<&'a str>> {
+        let target = (!python).then(|| target.strip_prefix("./").unwrap_or(target))?;
+        (target == relative && !target.split('/').any(|part| part == "..")).then_some(None)
+    }
+    fn decorate_declaration_details(
+        &self,
+        node: Syntax<'_>,
+        source: &str,
+        details: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        if self.javascript && commonjs_default_callable(node, source) {
+            details.insert("commonjs_default_callable".into(), serde_json::json!(true));
+        }
+    }
+    fn ignore_syntax_error(&self, source: &str, node: Syntax<'_>) -> bool {
+        if self.javascript {
+            return false;
+        }
+        let line_text = source.lines().nth(node.start_position().row).unwrap_or("");
+        line_text.contains("import(")
+            || line_text.contains("readonly [")
+            || line_text.contains("readonly (")
+    }
+    fn init_module_details(
+        &self,
+        node: Syntax<'_>,
+        source: &str,
+        offset: usize,
+        file: &FileContext,
+        module: &mut Node,
+    ) {
+        let empty = std::collections::HashSet::new();
+        let shadowed = file
+            .state
+            .typescript()
+            .map_or(&empty, |state| &*state.shadowed_require_scopes);
+        module.set_detail(
+            crate::models::details::NodeDetailKey::COMMONJS_BINDINGS,
+            serde_json::json!(commonjs_bindings(node, source, offset, shadowed)),
+        );
+    }
+    fn finalize_visit_projections(
+        &self,
+        facts: &mut Facts,
+        flows: Option<&mut crate::typed_facts::FlowStore>,
+        file: &FileContext,
+    ) {
+        finalize_configured_projections(facts, flows, file);
     }
     fn ast_search_capabilities(&self) -> AstSearchCapabilities {
         AstSearchCapabilities {
@@ -724,45 +806,6 @@ fn extract_require_declarator(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     }
 }
 
-fn relate_class_heritage(ctx: &SyntaxContext<'_, '_>, heritage: Syntax<'_>, facts: &mut Facts) {
-    let (source, id, line) = (ctx.source, ctx.owner, ctx.line());
-    let mut h = heritage.walk();
-    let clauses: Vec<_> = heritage.named_children(&mut h).collect();
-    let has_clauses = clauses
-        .iter()
-        .any(|c| c.kind() == "extends_clause" || c.kind() == "implements_clause");
-    for clause in clauses {
-        let kind = match clause.kind() {
-            "extends_clause" => "inherits",
-            "implements_clause" => "implements",
-            _ if !has_clauses => {
-                relations::reference(
-                    facts,
-                    id,
-                    relations::type_name(clause, source, grammar::TS_SPEC.type_wrappers),
-                    "inherits",
-                    line,
-                );
-                continue;
-            }
-            _ => continue,
-        };
-        let mut t = clause.walk();
-        for target in clause
-            .named_children(&mut t)
-            .filter(|n| n.kind() != "type_arguments")
-        {
-            relations::reference(
-                facts,
-                id,
-                relations::type_name(target, source, grammar::TS_SPEC.type_wrappers),
-                kind,
-                line,
-            );
-        }
-    }
-}
-
 fn normalize_dynamic_call_reference(
     javascript: bool,
     ctx: &SyntaxContext<'_, '_>,
@@ -912,74 +955,6 @@ fn collect_default_exports(root: Syntax<'_>, source: &str, file: &mut FileContex
         {
             collect_clause_default_exports(clause, source, file);
         }
-    }
-}
-
-fn relate_type_heritage(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    let mut c = ctx.node.walk();
-    for child in ctx.node.named_children(&mut c) {
-        match child.kind() {
-            "class_heritage" => relate_class_heritage(ctx, child, facts),
-            "extends_type_clause" => {
-                let mut t = child.walk();
-                for target in child.named_children(&mut t) {
-                    let name =
-                        relations::type_name(target, ctx.source, grammar::TS_SPEC.type_wrappers);
-                    relations::reference(facts, ctx.owner, name, "inherits", ctx.line());
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn relate_signature_types(
-    ctx: &SyntaxContext<'_, '_>,
-    facts: &mut Facts,
-    syntax: &crate::languages::types::CompiledSyntaxGrammar,
-    reserved_words: &[&str],
-) {
-    let mut record_type = |ty| {
-        relations::type_references_with_value_queries(
-            facts,
-            ctx.owner,
-            ty,
-            ctx.source,
-            (ctx.line(), ctx.offset),
-            syntax,
-            reserved_words,
-        );
-    };
-    match ctx.kind() {
-        "function_declaration"
-        | "function_signature"
-        | "method_definition"
-        | "method_signature"
-        | "arrow_function"
-        | "function" => {
-            if let Some(params) = ctx.node.child_by_field_name("parameters") {
-                let mut c = params.walk();
-                for param in params.named_children(&mut c) {
-                    if let Some(ty) = param.child_by_field_name("type") {
-                        record_type(ty);
-                    }
-                }
-            }
-            if let Some(ret) = ctx.node.child_by_field_name("return_type") {
-                record_type(ret);
-            }
-        }
-        "property_signature" | "field_definition" => {
-            if let Some(ty) = ctx.node.child_by_field_name("type") {
-                record_type(ty);
-            }
-        }
-        "type_alias_declaration" => {
-            if let Some(val) = ctx.node.child_by_field_name("value") {
-                record_type(val);
-            }
-        }
-        _ => {}
     }
 }
 

@@ -24,7 +24,7 @@ pub(super) struct VisitContext<'a> {
     pub(super) language_context: &'a LanguageContext,
     pub(super) rule_ir: &'a RuleIRHandle,
     pub(super) route_context: &'a routes::RouteContext,
-    pub(super) deferred_python: bool,
+    pub(super) deferred_visit: bool,
     pub(super) syntax: Option<std::sync::Arc<CompiledSyntaxGrammar>>,
     pub(super) file: &'a FileContext,
     pub(super) module: &'a str,

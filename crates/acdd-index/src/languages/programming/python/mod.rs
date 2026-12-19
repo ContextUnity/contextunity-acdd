@@ -19,15 +19,50 @@ use acdd_core::contracts::facts::TestRole;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Only summary-dependent, necessary candidates from the existing main walk.
-pub(crate) struct DeferredEvent<'tree> {
-    pub(crate) node: Syntax<'tree>,
-    pub(crate) owner: String,
-    pub(crate) frontiers: (usize, usize, usize),
-    reference_frontier: usize,
-    declaration: bool,
-    registration_guards: Vec<Option<String>>,
-    projection: bool,
+pub(crate) use syntax_operations::visit::DeferredEvent;
+
+impl syntax_operations::visit::DeferredRouteHandler for Python {
+    fn prepare<'tree>(
+        &self,
+        ctx: &SyntaxContext<'_, 'tree>,
+        facts: &mut Facts,
+        symbols: &HashMap<usize, String>,
+        rules: &LanguageContext,
+        rule_ir: &crate::languages::RuleIRHandle,
+    ) -> Option<DeferredEvent<'tree>> {
+        prepare_deferred_event(ctx, facts, symbols, rules, rule_ir)
+    }
+
+    fn finish(
+        &self,
+        event: &DeferredEvent<'_>,
+        ctx: &SyntaxContext<'_, '_>,
+        facts: &mut Facts,
+        symbols: &HashMap<usize, String>,
+        extraction: &crate::languages::RuleExtraction<'_>,
+        projections: &mut HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
+    ) {
+        finish_deferred_event(event, ctx, facts, symbols, extraction, projections);
+    }
+}
+
+pub(crate) fn begin_visit<'tree>(
+    root: Syntax<'tree>,
+    source: &'tree str,
+    syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
+    language_context: &LanguageContext,
+    route_context: &mut routes::RouteContext,
+    deferred: bool,
+) -> Box<dyn crate::languages::profile::language_profile::VisitHook<'tree> + 'tree> {
+    Box::new(syntax_operations::visit::PythonVisitHook::new(
+        root,
+        source,
+        syntax,
+        language_context,
+        route_context,
+        deferred,
+        &PYTHON,
+    ))
 }
 
 pub(crate) fn prepare_deferred_event<'tree>(
@@ -171,7 +206,6 @@ use common::type_alias;
 pub(crate) use lexical::lexical_binding_owner;
 use metadata::collect_python_ancestor_info;
 use module_exports::direct_module_assignment;
-pub(crate) use syntax_operations::receiver_registration::extract_class_method_registrations;
 
 pub(super) use syntax_operations::grammar::PYTHON_SPEC;
 
@@ -189,6 +223,67 @@ const PYTHON_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
     };
 
 impl LanguageProfile for Python {
+    fn flags(&self) -> crate::languages::profile::language_profile::ProfileFlags {
+        use crate::languages::profile::language_profile::ProfileFlags as F;
+        F::UNICODE_ESCAPES
+            | F::TYPED_PARSE
+            | F::DIRECT_MODULE_MARKERS
+            | F::SUSPENDED_MODULE_SCOPE
+            | F::IMPORT_FRONTIER
+            | F::MANIFEST_SCOPES
+            | F::RENDERS_TEMPLATES
+    }
+    fn is_trivial_source(&self, source: &str) -> bool {
+        crate::languages::profile::language_profile::is_comment_only_source(
+            source,
+            "#",
+            &["# type:"],
+        )
+    }
+    fn match_manifest_entrypoint<'a>(
+        &self,
+        python: bool,
+        target: &'a str,
+        relative: &str,
+    ) -> Option<Option<&'a str>> {
+        if !python {
+            return None;
+        }
+        let (module, callable) = target.split_once(':')?;
+        let is_ident =
+            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !module.split('.').all(is_ident) || !is_ident(callable) {
+            return None;
+        }
+        let module_path = module.replace('.', "/");
+        let source_path = relative.strip_prefix("src/").unwrap_or(relative);
+        (source_path == format!("{module_path}.py")
+            || source_path == format!("{module_path}/__init__.py"))
+        .then_some(Some(callable))
+    }
+    fn init_module_details(
+        &self,
+        node: Syntax<'_>,
+        source: &str,
+        offset: usize,
+        _file: &FileContext,
+        module: &mut Node,
+    ) {
+        let factories = collect_logging_factories(node, source, offset);
+        if factories
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+        {
+            module.set_detail(
+                crate::models::details::NodeDetailKey::PYTHON_LOGGING_FACTORIES,
+                factories,
+            );
+        }
+        module.set_detail(
+            crate::models::details::NodeDetailKey::LAZY_EXPORTS,
+            serde_json::Value::Null,
+        );
+    }
     fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
         &PYTHON_TYPE_SYNTAX
     }
@@ -766,19 +861,6 @@ impl LanguageProfile for Python {
             ..AstSearchCapabilities::default()
         }
     }
-}
-
-pub(crate) fn has_class_registration_import() -> bool {
-    syntax_operations::receiver_registration::has_class_registration_import()
-}
-
-pub(crate) fn finish_default_table(
-    ctx: &SyntaxContext<'_, '_>,
-    facts: &mut Facts,
-    rules: &LanguageContext,
-    lexical: &routes::RouteContext,
-) {
-    syntax_operations::default_table::extract_default_table(ctx, facts, rules, lexical);
 }
 
 fn call_to_file(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, rules: &LanguageContext) {

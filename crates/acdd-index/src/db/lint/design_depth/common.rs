@@ -4,10 +4,11 @@ use super::super::types::{IndexedNode, LintIndexData, LintViolation};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 
 pub(in crate::db::lint) fn is_source_language(lang: &str) -> bool {
-    !matches!(
-        lang,
-        "markdown" | "toml" | "yaml" | "json" | "text" | "plaintext"
-    )
+    crate::languages::by_id(lang).is_some_and(|profile| {
+        !profile
+            .flags()
+            .has(crate::languages::profile::language_profile::ProfileFlags::CONFIG_DATA)
+    })
 }
 
 pub(super) fn is_node_excluded(index: &LintIndexData, node: &IndexedNode) -> bool {

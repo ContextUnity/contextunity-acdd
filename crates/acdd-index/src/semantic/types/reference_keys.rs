@@ -37,10 +37,10 @@ impl ValueFlowFacts {
                         type_keys(argument, visit, depth + 1);
                     }
                 }
-                TypeExpr::RustRange { item } | TypeExpr::RustArray { item } => {
+                TypeExpr::Range { item } | TypeExpr::Array { item } => {
                     type_keys(item, visit, depth + 1)
                 }
-                TypeExpr::RustCallArguments { args } => {
+                TypeExpr::CallArguments { args } => {
                     for argument in args.iter().take(16) {
                         type_keys(argument, visit, depth + 1);
                     }

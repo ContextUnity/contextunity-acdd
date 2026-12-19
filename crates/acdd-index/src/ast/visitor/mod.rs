@@ -2,87 +2,22 @@ use super::places::PlaceScopes;
 use super::syntax::ScopeBindings;
 use super::walk::walk_in_order_with_ancestors;
 use crate::languages::{
+    profile::language_profile::ProfileFlags,
     routes,
-    types::{DeclarationRole, KindFlag, SyntaxContext},
+    types::{KindFlag, SyntaxContext},
 };
 use crate::models::{details::NodeDetailKey, Diagnostic, Facts};
-#[cfg(feature = "lang-typescript")]
-use serde_json::json;
 use std::collections::HashMap;
-#[cfg(feature = "lang-typescript")]
-use std::collections::HashSet;
 use tree_sitter::Node as Syntax;
 
 mod declaration;
 use declaration::{classify_declaration_kind, emit_node_references};
 pub(super) mod model;
 mod publication;
-#[cfg(feature = "lang-python")]
-use model::PythonAction;
 use model::{ScopeFrame, ScopeTraversal, SinglePassExtractor, VisitedNode};
-use publication::{VisitContext, VisitState};
+use publication::{ScopePublication, VisitContext, VisitState};
 
 impl<'src> SinglePassExtractor<'src> {
-    #[cfg(feature = "lang-python")]
-    fn init_python_class_bindings<'tree>(
-        &mut self,
-        node: Syntax<'tree>,
-        syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
-        deferred_python: bool,
-    ) -> Option<routes::PythonClassBindings<'tree, 'tree>>
-    where
-        'src: 'tree,
-    {
-        let has_class = self.profile.id() == "python" && self.source.contains("class");
-        let is_module = syntax.is_some_and(|s| s.has_flag(node.kind_id(), KindFlag::ModuleScope));
-        if !has_class || !is_module || node.has_error() || deferred_python {
-            return None;
-        }
-        let registration = crate::languages::programming::python::has_class_registration_import();
-        let orm = self.language_context.semantic_rules.iter().any(|rule| {
-            rule.active
-                && matches!(
-                    &rule.rule.operation,
-                    crate::languages::manifests::SemanticOperation::ClassDefaultTable { language, .. }
-                        if language == "python"
-                )
-        });
-        if !(registration || orm) {
-            return None;
-        }
-        self.route_context.set_defer_python_orm();
-        Some(routes::PythonClassBindings::new(
-            node,
-            self.source,
-            registration,
-        ))
-    }
-
-    #[cfg(feature = "lang-python")]
-    fn finalize_python_visit<'a>(
-        context: &VisitContext<'a>,
-        state: &mut VisitState<'_, '_>,
-        facts: &mut Facts,
-        deferred: Vec<PythonAction<'a>>,
-        lexical: Option<routes::RouteContext>,
-        main_guards: Option<crate::languages::programming::python::lexical::MainGuardTracker>,
-    ) {
-        if let Some(lexical) = lexical {
-            finish_python_actions(context, state, facts, deferred, &lexical);
-            crate::languages::programming::python::extract_class_method_registrations(
-                facts, &lexical,
-            );
-        } else if context.language == "python" {
-            crate::languages::programming::python::extract_class_method_registrations(
-                facts,
-                context.route_context,
-            );
-        }
-        if let (Some(tracker), Some(bindings)) = (main_guards, state.root_summary.as_ref()) {
-            tracker.finish(context.module, bindings, facts);
-        }
-    }
-
     pub(super) fn visit(
         &mut self,
         node: Syntax<'_>,
@@ -97,8 +32,12 @@ impl<'src> SinglePassExtractor<'src> {
                 spec.compile_cached(&node.language())
                     .expect("syntax spec validated before parsing")
             });
-        let deferred_python = self.profile.id() == "python" && self.route_context.uses_main_walk();
-        let mut summary_builder = deferred_python.then(|| {
+        let deferred_visit = self
+            .profile
+            .flags()
+            .has(ProfileFlags::SUSPENDED_MODULE_SCOPE)
+            && self.route_context.uses_main_walk();
+        let mut summary_builder = deferred_visit.then(|| {
             routes::RouteContextBuilder::for_main_walk(
                 node,
                 self.source,
@@ -106,15 +45,25 @@ impl<'src> SinglePassExtractor<'src> {
                 syntax.clone(),
             )
         });
-        #[cfg(feature = "lang-python")]
-        let mut class_bindings =
-            self.init_python_class_bindings(node, syntax.as_deref(), deferred_python);
+        let mut hook = crate::languages::profile::begin_visit(
+            self.profile,
+            node,
+            self.source,
+            syntax.as_deref(),
+            self.language_context,
+            &mut self.route_context,
+            deferred_visit,
+        );
         let prepared_root_bindings = self
             .file
             .take_root_bindings()
             .filter(|(root, _)| *root == node.id())
             .map(|(_, bindings)| bindings);
-        let prepared_scope_bindings = if self.profile.id() == "python" {
+        let prepared_scope_bindings = if self
+            .profile
+            .flags()
+            .has(ProfileFlags::SUSPENDED_MODULE_SCOPE)
+        {
             self.route_context.take_python_bindings()
         } else {
             HashMap::new()
@@ -129,7 +78,7 @@ impl<'src> SinglePassExtractor<'src> {
             language_context: self.language_context,
             rule_ir: &self.rule_ir,
             route_context: &self.route_context,
-            deferred_python,
+            deferred_visit,
             syntax,
             file: &self.file,
             module: self.module,
@@ -147,19 +96,13 @@ impl<'src> SinglePassExtractor<'src> {
         let mut scope_traversal = ScopeTraversal {
             frames: Vec::new(),
             scopes,
-            #[cfg(feature = "lang-python")]
-            deferred: Vec::new(),
+            hook: hook.as_deref_mut(),
+            deferred_publications: Vec::new(),
         };
-        #[cfg(feature = "lang-python")]
-        let mut main_guards = (context.language == "python")
-            .then(crate::languages::programming::python::lexical::MainGuardTracker::default);
         walk_in_order_with_ancestors(node, false, &mut |node, ancestors, entering| {
             let node_kind = node.kind();
-            #[cfg(feature = "lang-python")]
-            if entering {
-                if let Some(tracker) = &mut main_guards {
-                    tracker.observe(node, context.source);
-                }
+            if let Some(hook) = scope_traversal.hook.as_deref_mut() {
+                hook.on_visit(node, node_kind, ancestors, context.source, entering);
             }
             if let Some(builder) = &mut summary_builder {
                 let prepared_bindings = builder.observe_with_kind(node, node_kind, entering);
@@ -168,10 +111,6 @@ impl<'src> SinglePassExtractor<'src> {
                         .prepared_scope_bindings
                         .extend(builder.take_bindings(node).map(|b| (node.id(), b)));
                 }
-            }
-            #[cfg(feature = "lang-python")]
-            if let Some(builder) = &mut class_bindings {
-                builder.observe(node, node_kind, ancestors, entering);
             }
             scope_traversal.visit_event(
                 &context,
@@ -186,28 +125,57 @@ impl<'src> SinglePassExtractor<'src> {
                 entering,
             );
         });
-        #[cfg(feature = "lang-python")]
-        {
-            let lexical = summary_builder
-                .map(routes::RouteContextBuilder::finish)
-                .or_else(|| class_bindings.map(routes::PythonClassBindings::finish));
-            Self::finalize_python_visit(
-                &context,
-                &mut state,
-                facts,
-                scope_traversal.deferred,
+        let mut deferred_publications: Vec<Option<ScopePublication<'_>>> = scope_traversal
+            .deferred_publications
+            .into_iter()
+            .map(Some)
+            .collect();
+        if let Some(hook) = hook {
+            let lexical = summary_builder.map(routes::RouteContextBuilder::finish);
+            let symbols = std::mem::take(state.symbols);
+            let mut projections = std::mem::take(&mut state.projections);
+            let root_summary = state.root_summary.take();
+            let finish_args = crate::languages::profile::language_profile::VisitHookFinishArgs {
+                source: context.source,
+                module: context.module,
+                offset: context.offset,
+                file: context.file,
+                syntax: context.syntax.as_deref(),
+                language_context: context.language_context,
+                rule_ir: context.rule_ir,
+                route_context: context.route_context,
+                symbols: &symbols,
+                _marker: std::marker::PhantomData,
+            };
+            let mut publish = |index: usize,
+                               facts: &mut Facts,
+                               projections: &mut HashMap<
+                String,
+                crate::semantic::types::model::ValueFlowFacts,
+            >| {
+                if let Some(publication) = deferred_publications
+                    .get_mut(index)
+                    .and_then(Option::take)
+                {
+                    state.projections = std::mem::take(projections);
+                    publication.publish(&context, &mut state, facts);
+                    *projections = std::mem::take(&mut state.projections);
+                }
+                state.root_summary.take()
+            };
+            state.root_summary = hook.finish(
+                finish_args,
                 lexical,
-                main_guards,
-            );
-        }
-        #[cfg(feature = "lang-typescript")]
-        if matches!(context.language, "typescript" | "javascript") {
-            crate::languages::programming::typescript::finalize_configured_projections(
+                root_summary,
                 facts,
-                state.flows.as_deref_mut(),
-                context.file,
+                &mut projections,
+                &mut publish,
             );
+            *state.symbols = symbols;
+            state.projections = projections;
         }
+        self.profile
+            .finalize_visit_projections(facts, state.flows.as_deref_mut(), context.file);
         state.root_summary.unwrap_or(ScopeBindings {
             all: Vec::new(),
             rebindings: Vec::new(),
@@ -229,7 +197,10 @@ impl<'a> ScopeTraversal<'_, 'a> {
             s.classify(node.kind_id())
                 .is_some_and(|k| k.is_scope() && !k.has_flag(KindFlag::ModuleScope))
         });
-        if context.language == "python"
+        if context
+            .profile
+            .flags()
+            .has(ProfileFlags::SUSPENDED_MODULE_SCOPE)
             && self
                 .frames
                 .first()
@@ -248,19 +219,27 @@ impl<'a> ScopeTraversal<'_, 'a> {
         {
             self.extract_exit_routes(context, state, event, owner, facts);
         }
-        self.exit_traversal_frames(context.language, node);
+        self.exit_traversal_frames(
+            context
+                .profile
+                .flags()
+                .has(ProfileFlags::SUSPENDED_MODULE_SCOPE),
+            node,
+        );
         if let Some(frame) = self.frames.pop_if(|frame| frame.root.id() == node.id()) {
             let named_scope = frame.name.is_some();
-            #[cfg(feature = "lang-python")]
-            if context.deferred_python {
-                self.deferred.push(PythonAction::Publication(Box::new(
-                    frame.prepare_publication(context, state),
-                )));
+            if context.deferred_visit {
+                if let Some(hook) = self.hook.as_deref_mut() {
+                    let index = self.deferred_publications.len();
+                    self.deferred_publications
+                        .push(frame.prepare_publication(context, state));
+                    hook.defer_publication(index);
+                } else {
+                    frame.publish(context, state, facts);
+                }
             } else {
                 frame.publish(context, state, facts);
             }
-            #[cfg(not(feature = "lang-python"))]
-            frame.publish(context, state, facts);
             if named_scope {
                 self.scopes.pop();
             }
@@ -291,40 +270,16 @@ impl<'a> ScopeTraversal<'_, 'a> {
             event.ancestors,
         )
         .with_syntax(context.syntax.as_deref());
-        #[cfg(feature = "lang-python")]
-        if context.deferred_python {
-            if let Some(event) = crate::languages::programming::python::prepare_deferred_event(
-                &ctx,
-                facts,
-                state.symbols,
-                context.language_context,
-                context.rule_ir,
-            ) {
-                self.deferred.push(PythonAction::Candidate(event));
-            }
-            return;
-        }
-        #[cfg(feature = "lang-python")]
-        if context.language == "python"
-            && context.route_context.defer_python_orm()
-            && context.syntax.as_deref().is_some_and(|s| {
-                s.classify(event.node.kind_id())
-                    .and_then(|k| k.declaration_role())
-                    == Some(DeclarationRole::Class)
-            })
-            && event.node.child_by_field_name("superclasses").is_some()
-        {
-            self.deferred.push(PythonAction::Orm {
-                node: event.node,
-                owner: std::sync::Arc::from(node_owner),
-                frontiers: (facts.nodes.len(), facts.edges.len(), facts.references.len()),
-            });
-        }
         let extraction = crate::languages::RuleExtraction {
             rules: context.language_context,
             rule_ir: context.rule_ir,
             routes: context.route_context,
         };
+        if let Some(hook) = self.hook.as_deref_mut() {
+            if hook.on_exit_route(&ctx, facts, state.symbols, &extraction, context.deferred_visit) {
+                return;
+            }
+        }
         state.with_route_sinks(|symbols, projections| {
             context.profile.extract_routes_with_typed_projections(
                 &ctx,
@@ -336,8 +291,8 @@ impl<'a> ScopeTraversal<'_, 'a> {
         });
     }
 
-    fn exit_traversal_frames(&mut self, language: &str, node: Syntax<'a>) {
-        if language == "python" {
+    fn exit_traversal_frames(&mut self, tracks_suspended: bool, node: Syntax<'a>) {
+        if tracks_suspended {
             let mut first_effective_frame = self.frames.len();
             for (index, frame) in self.frames.iter().enumerate().rev() {
                 if frame
@@ -381,43 +336,13 @@ impl<'a> ScopeTraversal<'_, 'a> {
         frame.enter(node, node_kind, is_boundary);
         if let Some(module_index) = facts.nodes.iter().position(|n| n.id == owner) {
             let module = &mut facts.nodes_mut()[module_index];
-            #[cfg(feature = "lang-python")]
-            if context.language == "python" {
-                let factories = crate::languages::programming::python::collect_logging_factories(
-                    node,
-                    context.source,
-                    context.offset,
-                );
-                if factories
-                    .as_array()
-                    .is_some_and(|entries| !entries.is_empty())
-                {
-                    module.set_detail(NodeDetailKey::PYTHON_LOGGING_FACTORIES, factories);
-                }
-            }
-            #[cfg(feature = "lang-typescript")]
-            if matches!(context.language, "javascript" | "typescript" | "vue") {
-                let empty_shadows = HashSet::new();
-                let shadowed = context
-                    .file
-                    .state
-                    .typescript()
-                    .map_or(&empty_shadows, |state| &*state.shadowed_require_scopes);
-                module.set_detail(
-                    NodeDetailKey::COMMONJS_BINDINGS,
-                    json!(
-                        crate::languages::programming::typescript::commonjs_bindings(
-                            node,
-                            context.source,
-                            context.offset,
-                            shadowed,
-                        )
-                    ),
-                );
-            }
-            if context.language == "python" {
-                module.set_detail(NodeDetailKey::LAZY_EXPORTS, serde_json::Value::Null);
-            }
+            context.profile.init_module_details(
+                node,
+                context.source,
+                context.offset,
+                context.file,
+                module,
+            );
             module.set_detail(NodeDetailKey::EXPORTS, serde_json::Value::Null);
             frame.bind_module_node(module_index, module.reserve_scope_slots());
         }
@@ -453,7 +378,10 @@ impl<'a> ScopeTraversal<'_, 'a> {
                 frame.enter(node, node_kind, is_boundary);
             }
         }
-        if context.language == "python"
+        if context
+            .profile
+            .flags()
+            .has(ProfileFlags::SUSPENDED_MODULE_SCOPE)
             && self
                 .frames
                 .first()
@@ -499,17 +427,7 @@ impl<'a> ScopeTraversal<'_, 'a> {
 }
 
 fn record_syntax_diagnostic<'a>(context: &VisitContext<'a>, node: Syntax<'a>, facts: &mut Facts) {
-    let is_ts_grammar_gap = context.language == "typescript" && {
-        let line_text = context
-            .source
-            .lines()
-            .nth(node.start_position().row)
-            .unwrap_or("");
-        line_text.contains("import(")
-            || line_text.contains("readonly [")
-            || line_text.contains("readonly (")
-    };
-    if !is_ts_grammar_gap {
+    if !context.profile.ignore_syntax_error(context.source, node) {
         facts.push_error(Diagnostic {
             path: context.path.into(),
             line: node.start_position().row + context.offset + 1,
@@ -520,79 +438,6 @@ fn record_syntax_diagnostic<'a>(context: &VisitContext<'a>, node: Syntax<'a>, fa
             ),
         });
     }
-}
-#[cfg(feature = "lang-python")]
-fn finish_python_actions(
-    context: &VisitContext<'_>,
-    state: &mut VisitState<'_, '_>,
-    facts: &mut Facts,
-    actions: Vec<PythonAction<'_>>,
-    lexical: &routes::RouteContext,
-) {
-    let base = (facts.nodes.len(), facts.edges.len(), facts.references.len());
-    let mut node_batches = Vec::new();
-    let mut edge_batches = Vec::new();
-    let mut reference_batches = Vec::new();
-    for action in actions {
-        match action {
-            PythonAction::Publication(publication) => (*publication).publish(context, state, facts),
-            PythonAction::Orm {
-                node,
-                owner,
-                frontiers,
-            } => {
-                let before = (facts.nodes.len(), facts.edges.len(), facts.references.len());
-                let ctx = SyntaxContext::new(
-                    node,
-                    context.source,
-                    &owner,
-                    context.offset,
-                    &context.file.state,
-                )
-                .with_syntax(context.syntax.as_deref());
-                crate::languages::programming::python::finish_default_table(
-                    &ctx,
-                    facts,
-                    context.language_context,
-                    lexical,
-                );
-                node_batches.push((frontiers.0, facts.nodes.len() - before.0));
-                edge_batches.push((frontiers.1, facts.edges.len() - before.1));
-                reference_batches.push((frontiers.2, facts.references.len() - before.2));
-            }
-            PythonAction::Candidate(event) => {
-                let before = (facts.nodes.len(), facts.edges.len(), facts.references.len());
-                let ctx = SyntaxContext::new(
-                    event.node,
-                    context.source,
-                    &event.owner,
-                    context.offset,
-                    &context.file.state,
-                )
-                .with_syntax(context.syntax.as_deref());
-                let extraction = crate::languages::RuleExtraction {
-                    rules: context.language_context,
-                    rule_ir: context.rule_ir,
-                    routes: lexical,
-                };
-                state.with_route_sinks(|symbols, projections| {
-                    crate::languages::programming::python::finish_deferred_event(
-                        &event,
-                        &ctx,
-                        facts,
-                        symbols,
-                        &extraction,
-                        projections,
-                    )
-                });
-                node_batches.push((event.frontiers.0, facts.nodes.len() - before.0));
-                edge_batches.push((event.frontiers.1, facts.edges.len() - before.1));
-                reference_batches.push((event.frontiers.2, facts.references.len() - before.2));
-            }
-        }
-    }
-    facts.remap_deferred_nodes(base.0, &node_batches);
-    facts.restore_append_order(base, node_batches, edge_batches, reference_batches);
 }
 
 #[cfg(all(test, feature = "lang-python"))]

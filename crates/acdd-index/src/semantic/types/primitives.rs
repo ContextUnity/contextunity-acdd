@@ -53,18 +53,18 @@ pub enum TypeExpr {
         /// Type arguments in source order.
         args: Vec<TypeExpr>,
     },
-    /// Element type carried by a Rust range expression.
-    RustRange {
+    /// Element type carried by a range expression.
+    Range {
         /// Range element type.
         item: Box<TypeExpr>,
     },
-    /// Element type of a fixed-size Rust array.
-    RustArray {
+    /// Element type of a fixed-size array.
+    Array {
         /// Array element type.
         item: Box<TypeExpr>,
     },
-    /// Explicit type arguments attached to a Rust call.
-    RustCallArguments {
+    /// Explicit type arguments attached to a call.
+    CallArguments {
         /// Explicit type arguments in source order.
         args: Vec<TypeExpr>,
     },
@@ -107,8 +107,8 @@ impl TypeExpr {
         match self {
             Self::Named { name } | Self::Applied { base: name, .. } => output.push_str(name),
             Self::Path { segments, .. } => output.push_str(&segments.join(".")),
-            Self::RustRange { item } | Self::RustArray { item } => item.write_declared(output),
-            Self::RustCallArguments { args } => args.iter().for_each(|a| a.write_declared(output)),
+            Self::Range { item } | Self::Array { item } => item.write_declared(output),
+            Self::CallArguments { args } => args.iter().for_each(|a| a.write_declared(output)),
             Self::Unknown => {}
         }
         if let Self::Applied { args, .. } | Self::Path { args, .. } = self {

@@ -148,12 +148,12 @@ fn populate_exact_file_diagnostics(
         options,
     )?;
     let resolution_sql = if options.detail == Detail::Full {
-        format!("SELECT {},{} cause,c.reason_id AS __reason FROM resolution_coverage c WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", projection::coverage("c", Detail::Full), resolution_cause_sql())
+        format!("SELECT {},{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.status,cov.evidence_id", projection::coverage("cov", Detail::Full), resolution_cause_sql())
     } else {
         format!("SELECT c.line,(SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) AS expression,c.status,{} cause,c.reason_id AS __reason FROM resolution_coverage c WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", resolution_cause_sql())
     };
     let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
-    let external_sql = format!("SELECT {},c.reason_id AS __reason FROM resolution_coverage c WHERE c.status='{external}' AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.evidence_id", projection::coverage("c", options.detail));
+    let external_sql = format!("SELECT {},cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status='{external}' AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.evidence_id", projection::coverage("cov", options.detail));
     let mut external_imports = paging::query(conn, &external_sql, &[&path], options)?;
     let workspace_root = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
     let source = source::verified_source(conn, Path::new(&workspace_root), path)?;

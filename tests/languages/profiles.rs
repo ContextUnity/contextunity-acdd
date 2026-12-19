@@ -490,6 +490,38 @@ fn declarative_grammar_types_and_profile_linker_matrix() {
     assert_eq!(spec.call_forms[0].1, CallForm::Direct);
     assert_eq!(spec.import_forms[0].1, ImportKind::Static);
     assert_eq!(spec.visibility_modifiers[0].1, Visibility::Public);
+
+    // W5 profile capability matrix: parser_slot, diagnostic_scope, inline_script_language, TypeExpr display.
+    #[cfg(feature = "lang-typescript")]
+    for (id, path, slot) in [
+        ("typescript", "a.ts", "typescript"),
+        ("typescript", "a.tsx", "typescript-tsx"),
+        ("typescript", "a.js", "javascript"),
+        ("typescript", "a.jsx", "javascript"),
+        ("typescript", "a.mjs", "javascript"),
+        ("typescript", "a.cjs", "javascript"),
+        ("javascript", "a.js", "javascript"),
+        #[cfg(feature = "lang-vue")]
+        ("vue", "a.vue", "typescript"),
+        #[cfg(feature = "lang-vue")]
+        ("vue", "a.tsx", "typescript-tsx"),
+        #[cfg(feature = "lang-vue")]
+        ("vue", "a.mjs", "javascript"),
+    ] {
+        let profile = acdd_index::languages::require(id).unwrap();
+        assert_eq!(profile.parser_slot(path), slot, "{id} {path}");
+    }
+    #[cfg(feature = "lang-html")]
+    {
+        let html = acdd_index::languages::require("html").unwrap();
+        assert_eq!(html.inline_script_language(), Some("javascript"));
+        assert!(html.diagnostic_scope().contains("HTML grammar"));
+    }
+    #[cfg(feature = "lang-vue")]
+    assert!(acdd_index::languages::require("vue")
+        .unwrap()
+        .diagnostic_scope()
+        .contains("embedded JavaScript/TypeScript"));
 }
 
 #[cfg(feature = "lang-go")]

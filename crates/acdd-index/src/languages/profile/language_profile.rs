@@ -22,6 +22,37 @@ use anyhow::Result;
 use std::{collections::HashMap as StdHashMap, path::Path, sync::Arc};
 use tree_sitter::{Node as Syntax, Parser};
 
+/// Static capability flags declared by a [`LanguageProfile`].
+#[derive(Clone, Copy, Default)]
+pub struct ProfileFlags(u16);
+
+impl ProfileFlags {
+    pub(crate) const NONE: Self = Self(0);
+    pub(crate) const UNICODE_ESCAPES: Self = Self(1 << 0);
+    pub(crate) const CONFIG_DATA: Self = Self(1 << 1);
+    pub(crate) const TYPED_PARSE: Self = Self(1 << 2);
+    pub(crate) const DIRECT_MODULE_MARKERS: Self = Self(1 << 3);
+    pub(crate) const PROTOTYPE_METHODS: Self = Self(1 << 4);
+    pub(crate) const OUT_OF_LINE_METHODS: Self = Self(1 << 5);
+    pub(crate) const SUSPENDED_MODULE_SCOPE: Self = Self(1 << 6);
+    pub(crate) const IMPORT_FRONTIER: Self = Self(1 << 7);
+    pub(crate) const CALLABLE_PROVIDERS: Self = Self(1 << 8);
+    pub(crate) const MANIFEST_SCOPES: Self = Self(1 << 9);
+    pub(crate) const TEMPLATE_LANGUAGE: Self = Self(1 << 10);
+    pub(crate) const RENDERS_TEMPLATES: Self = Self(1 << 11);
+
+    pub(crate) const fn has(self, flag: Self) -> bool {
+        self.0 & flag.0 == flag.0
+    }
+}
+
+impl std::ops::BitOr for ProfileFlags {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
 /// Supplies syntax extraction and normalization rules for one language.
 ///
 /// Profiles are shared as `Send + Sync` statics. Default hooks keep extraction
@@ -62,6 +93,92 @@ pub trait LanguageProfile: Send + Sync {
     fn extensions(&self) -> &'static [&'static str];
     /// Whether this profile supports Tree-sitter parsing and AST search.
     fn has_grammar(&self) -> bool {
+        true
+    }
+    /// Static capability flags declared by this profile.
+    fn flags(&self) -> ProfileFlags {
+        ProfileFlags::NONE
+    }
+    /// Warm-parser cache slot for `path`.
+    fn parser_slot(&self, _path: &str) -> &'static str {
+        self.id()
+    }
+    /// Whether `source` contains no declarations or executable statements.
+    fn is_trivial_source(&self, source: &str) -> bool {
+        source.trim().is_empty()
+    }
+    /// Language id of inline script islands embedded inside this markup profile.
+    fn inline_script_language(&self) -> Option<&'static str> {
+        None
+    }
+    /// Human-readable scope description for stored syntax diagnostics.
+    fn diagnostic_scope(&self) -> &'static str {
+        "stored Tree-sitter syntax diagnostics"
+    }
+    /// Macro projection ruleset id owned by this profile.
+    fn macro_projection_id(&self) -> Option<&'static str> {
+        None
+    }
+    /// Matches a manifest entrypoint target against a workspace-relative path.
+    fn match_manifest_entrypoint<'a>(
+        &self,
+        _python: bool,
+        _target: &'a str,
+        _relative: &str,
+    ) -> Option<Option<&'a str>> {
+        None
+    }
+    /// Adds profile-specific declaration details.
+    fn decorate_declaration_details(
+        &self,
+        _node: Syntax<'_>,
+        _source: &str,
+        _details: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+    }
+    /// Reports whether a parser error node is a known grammar gap to suppress.
+    fn ignore_syntax_error(&self, _source: &str, _node: Syntax<'_>) -> bool {
+        false
+    }
+    /// Populates profile-specific details on the module root node.
+    fn init_module_details(
+        &self,
+        _node: Syntax<'_>,
+        _source: &str,
+        _offset: usize,
+        _file: &FileContext,
+        _module: &mut Node,
+    ) {
+    }
+    /// Finalizes profile-specific projections after visiting a file.
+    fn finalize_visit_projections(
+        &self,
+        _facts: &mut Facts,
+        _flows: Option<&mut crate::typed_facts::FlowStore>,
+        _file: &FileContext,
+    ) {
+    }
+    /// Family used when scoping template provider/include invalidation pairs.
+    fn template_provider_family(&self) -> Option<LanguageFamily> {
+        None
+    }
+    /// Resolves a template reference target relative to `owner`.
+    fn resolve_template_target(
+        &self,
+        _owner: &str,
+        _symbol: &str,
+        _context: &LanguageContext,
+    ) -> Option<String> {
+        None
+    }
+    /// Whether a duplicate candidate's visibility restriction admits `probe_qualname`.
+    fn visibility_restriction_admits(
+        &self,
+        _restriction: &str,
+        _owner_module: &str,
+        _owner_path: &str,
+        _probe_qualname: &str,
+    ) -> bool {
         true
     }
     /// Selects the Tree-sitter grammar for a source path.
@@ -492,22 +609,68 @@ pub trait LanguageProfile: Send + Sync {
     }
 }
 
-/// The crate-private vocabulary behind a profile's shared `mutates` emitter; the profile's
-/// [`SyntaxGrammarSpec::mutations`] kinds route syntax nodes to it.
-pub(crate) fn mutation_shape(
-    profile: &dyn LanguageProfile,
-) -> Option<&'static crate::ast::mutation::MutationShape> {
-    match profile.id() {
-        #[cfg(feature = "lang-python")]
-        "python" => Some(&crate::languages::programming::python::mutations::SHAPE),
-        #[cfg(feature = "lang-rust")]
-        "rust" => Some(&crate::languages::programming::rust::mutations::SHAPE),
-        #[cfg(feature = "lang-typescript")]
-        "typescript" | "javascript" => {
-            Some(&crate::languages::programming::typescript::mutations::SHAPE)
-        }
-        _ => None,
+/// Shared helper for profiles whose trivial files contain only comments matching `prefix`.
+pub(crate) fn is_comment_only_source(source: &str, prefix: &str, keep_prefixes: &[&str]) -> bool {
+    let trimmed = source.trim();
+    trimmed.is_empty()
+        || trimmed.lines().all(|line| {
+            let s = line.trim();
+            s.is_empty()
+                || (s.starts_with(prefix) && keep_prefixes.iter().all(|keep| !s.starts_with(keep)))
+        })
+}
+
+/// Context passed to [`VisitHook::finish`].
+pub(crate) struct VisitHookFinishArgs<'a, 'tree> {
+    pub(crate) source: &'a str,
+    pub(crate) module: &'a str,
+    pub(crate) offset: usize,
+    pub(crate) file: &'a FileContext,
+    pub(crate) syntax: Option<&'a crate::languages::types::CompiledSyntaxGrammar>,
+    pub(crate) language_context: &'a LanguageContext,
+    pub(crate) rule_ir: &'a RuleIRHandle,
+    pub(crate) route_context: &'a RouteContext,
+    pub(crate) symbols: &'a StdHashMap<usize, String>,
+    pub(crate) _marker: std::marker::PhantomData<Syntax<'tree>>,
+}
+
+pub(crate) type PublishDeferred<'a> = &'a mut dyn FnMut(
+    usize,
+    &mut Facts,
+    &mut StdHashMap<String, crate::semantic::types::model::ValueFlowFacts>,
+) -> Option<ScopeBindings>;
+
+/// Opaque per-file visitor extension owned by a language profile.
+pub(crate) trait VisitHook<'tree> {
+    fn on_visit(
+        &mut self,
+        _node: Syntax<'tree>,
+        _kind: &'static str,
+        _ancestors: &[Syntax<'tree>],
+        _source: &str,
+        _entering: bool,
+    ) {
     }
+    fn defer_publication(&mut self, _publication_index: usize) {}
+    fn on_exit_route(
+        &mut self,
+        _ctx: &SyntaxContext<'_, 'tree>,
+        _facts: &mut Facts,
+        _symbols: &StdHashMap<usize, String>,
+        _extraction: &RuleExtraction<'_>,
+        _deferred: bool,
+    ) -> bool {
+        false
+    }
+    fn finish(
+        self: Box<Self>,
+        args: VisitHookFinishArgs<'_, 'tree>,
+        lexical: Option<RouteContext>,
+        root_summary: Option<ScopeBindings>,
+        facts: &mut Facts,
+        projections: &mut StdHashMap<String, crate::semantic::types::model::ValueFlowFacts>,
+        publish: PublishDeferred<'_>,
+    ) -> Option<ScopeBindings>;
 }
 
 /// Request parameters passed to tree extraction callbacks from embedded profiles.
@@ -528,6 +691,17 @@ pub(crate) type TreeExtractor = fn(
     &mut Facts,
     Option<&mut crate::typed_facts::FlowStore>,
 ) -> ScopeBindings;
+
+/// Function pointer invoked by `ast::parse` for embedded-island markup profiles.
+pub(crate) type EmbeddedExtractor = fn(
+    &str,
+    &str,
+    &str,
+    &mut crate::typed_facts::TypedFacts,
+    &Arc<LanguageContext>,
+    acdd_core::contracts::facts::FileRole,
+    TreeExtractor,
+) -> Result<()>;
 
 impl DependencyRegistry {
     /// Classifies an external module without workspace-origin context.

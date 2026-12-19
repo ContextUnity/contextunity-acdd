@@ -116,18 +116,17 @@ pub(super) fn owner_reachable(
     if owner.impl_trait.is_some() {
         return true;
     }
-    #[cfg(feature = "lang-rust")]
-    if let Some(restriction) = owner.restriction.as_deref().filter(|_| {
-        crate::languages::for_path(std::path::Path::new(&owner.path)).is_some_and(|profile| {
-            profile.family() == crate::languages::types::LanguageFamily("rust")
-        })
-    }) {
-        return crate::languages::programming::rust::visibility::restriction_admits(
-            restriction,
-            declaring_module(owner),
-            &owner.path,
-            &probe.qualname,
-        );
+    if let Some(restriction) = owner.restriction.as_deref() {
+        if let Some(profile) = crate::languages::for_path(std::path::Path::new(&owner.path)) {
+            if !profile.visibility_restriction_admits(
+                restriction,
+                declaring_module(owner),
+                &owner.path,
+                &probe.qualname,
+            ) {
+                return false;
+            }
+        }
     }
     let Some(registry) = registry else {
         return true;

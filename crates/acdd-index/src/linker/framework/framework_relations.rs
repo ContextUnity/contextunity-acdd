@@ -120,9 +120,14 @@ fn emit_sql_table_relations(
         let Some(macro_path) = reference.module.as_deref() else {
             continue;
         };
+        let Some(macro_projection_id) = crate::languages::for_path(std::path::Path::new(path))
+            .and_then(crate::languages::LanguageProfile::macro_projection_id)
+        else {
+            continue;
+        };
         if !macro_rules
             .as_ref()
-            .and_then(|rules| rules.prepared_projections("rust"))
+            .and_then(|rules| rules.prepared_projections(macro_projection_id))
             .is_some_and(|rules| rules.macro_tables.contains_key(macro_path))
         {
             continue;
