@@ -1,10 +1,27 @@
-//! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and call arities.
+//! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and call sites.
 
+use crate::languages::CompiledSyntaxGrammar;
 use crate::models::{
     stable_hash64, CallableFingerprints, Node, NodeDetailKey, StatementFingerprint,
 };
-use std::collections::BTreeMap;
 use tree_sitter::Node as Syntax;
+
+/// One call a callable makes in its body, recorded by the shared extraction walk from profile-declared call syntax.
+/// Slots hold the bare identifier an argument passes (`None` for any other expression).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallSite {
+    pub callee: String,
+    pub line: usize,
+    pub args: Vec<Option<String>>,
+    pub keywords: Vec<(String, Option<String>)>,
+}
+
+impl CallSite {
+    /// Whether the call passes the parameter `name` at position `idx`, positionally or by keyword.
+    pub(crate) fn passes(&self, idx: usize, name: &str) -> bool {
+        idx < self.args.len() || self.keywords.iter().any(|(keyword, _)| keyword == name)
+    }
+}
 
 const NESTED_DECLS: &[&str] = &[
     "function_item",
@@ -116,8 +133,12 @@ pub(crate) struct CallableMetricsTracker {
     pub(crate) max_nesting_depth: usize,
     current_depth: usize,
     pub(crate) statements: Vec<StatementFingerprint>,
-    /// Fewest arguments any body call of the callable passes, keyed by the bare callee name.
-    call_arity: BTreeMap<String, usize>,
+    /// Every body call of the callable, from profile-declared call syntax.
+    call_sites: Vec<CallSite>,
+    /// Lines of body calls the declared call syntax matched but no site could record (parse error, name cap).
+    unrecorded_call_lines: Vec<usize>,
+    /// A call beyond [`MAX_CALL_SITES`] was dropped, so the recorded sites are not the callable's evidence.
+    call_sites_capped: bool,
     /// Whether the current top-level child of the callable is its body (or the callable has no body field),
     /// so calls in parameters, annotations, defaults, and return types never count.
     in_body: bool,
@@ -135,6 +156,7 @@ impl CallableMetricsTracker {
         kind: &str,
         root_id: usize,
         (source, offset): (&str, usize),
+        syntax: Option<&CompiledSyntaxGrammar>,
     ) {
         let node_id = node.id();
         if node_id == root_id {
@@ -146,9 +168,21 @@ impl CallableMetricsTracker {
                 .and_then(|callable| callable.child_by_field_name("body"))
                 .is_none_or(|body| body.id() == node_id);
         }
-        if let Some((name, arity)) = call_arity(node, source).filter(|_| self.in_body) {
-            let fewest = self.call_arity.entry(name.to_owned()).or_insert(arity);
-            *fewest = (*fewest).min(arity);
+        // Past the cap the recorded sites are dropped and no further site is built. A declared call that cannot
+        // be recorded keeps its line, so a surviving same-line site never stands in for it.
+        if let Some(syntax) = syntax.filter(|syntax| {
+            self.in_body && !self.call_sites_capped && syntax.call_syntax(kind).is_some()
+        }) {
+            if self.call_sites.len() + self.unrecorded_call_lines.len() >= MAX_CALL_SITES {
+                self.call_sites_capped = true;
+                self.call_sites = Vec::new();
+                self.unrecorded_call_lines = Vec::new();
+            } else if let Some(site) = call_site(node, kind, syntax, (source, offset)) {
+                self.call_sites.push(site);
+            } else {
+                self.unrecorded_call_lines
+                    .push(node.start_position().row + offset + 1);
+            }
         }
         if is_nested_or_comment(kind) {
             self.stack.push(MetricsNodeFrame {
@@ -242,7 +276,9 @@ impl CallableMetricsTracker {
             cognitive_complexity: self.cognitive_complexity,
             max_nesting_depth: self.max_nesting_depth,
             statements: self.statements,
-            call_arity: self.call_arity,
+            call_sites: self.call_sites,
+            call_sites_capped: self.call_sites_capped,
+            unrecorded_call_lines: self.unrecorded_call_lines,
         }
     }
 
@@ -258,18 +294,29 @@ pub(crate) struct CallableMetrics {
     cognitive_complexity: usize,
     max_nesting_depth: usize,
     statements: Vec<StatementFingerprint>,
-    call_arity: BTreeMap<String, usize>,
+    call_sites: Vec<CallSite>,
+    call_sites_capped: bool,
+    unrecorded_call_lines: Vec<usize>,
 }
 
 impl CallableMetrics {
-    /// Publishes the callable's complexity details, typed string-test facts, and statement fingerprints, plus
-    /// the call arities of a straight-line callable (the only shape a pass-through wrapper has).
+    /// Publishes the callable's complexity details, typed string-test facts, statement fingerprints, call
+    /// sites, and the lines of calls no site recorded; a callable that made more calls than the cap publishes
+    /// neither and marks its sites truncated.
     pub(crate) fn publish(self, node: &mut Node) -> Option<CallableFingerprints> {
-        if self.cognitive_complexity == 0 && !self.call_arity.is_empty() {
-            node.set_detail(
-                NodeDetailKey::CALL_ARITY,
-                serde_json::json!(self.call_arity),
-            );
+        if self.call_sites_capped {
+            node.set_detail(NodeDetailKey::CALL_SITES_TRUNCATED, serde_json::json!(true));
+        } else {
+            if !self.unrecorded_call_lines.is_empty() {
+                let lines = serde_json::json!(self.unrecorded_call_lines);
+                node.set_detail(NodeDetailKey::CALL_SITES_UNRECORDED, lines);
+            }
+            if !self.call_sites.is_empty() {
+                node.set_detail(
+                    NodeDetailKey::CALL_SITES,
+                    serde_json::json!(self.call_sites),
+                );
+            }
         }
         if self.cognitive_complexity > 0 {
             node.set_detail(
@@ -290,28 +337,74 @@ impl CallableMetrics {
     }
 }
 
-/// The bare name a call node invokes and how many arguments it passes, read from its callee field and its
-/// `arguments` field; a non-list `arguments` node (a bare generator argument) is one argument.
-fn call_arity<'s>(node: Syntax<'_>, source: &'s str) -> Option<(&'s str, usize)> {
-    let args = node.child_by_field_name("arguments")?;
-    let mut callee = ["function", "name", "method", "constructor"]
-        .into_iter()
-        .find_map(|field| node.child_by_field_name(field))?;
-    if callee.kind() == "generic_function" {
-        callee = callee.child_by_field_name("function")?;
+const MAX_CALL_SITES: usize = 128;
+const MAX_CALL_ARGS: usize = 64;
+/// Byte cap on each name a site persists (callee, keyword, forwarded identifier), bounding the stored payload.
+const MAX_SITE_NAME: usize = 128;
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The call a `kind` node makes, read through the profile's declared call syntax; `None` when the node is not
+/// a declared call, its callee does not end in a name (`(a < b ? f : g)(x)`), its argument list holds a parse
+/// error or exceeds the argument cap, or a callee or keyword name exceeds [`MAX_SITE_NAME`].
+fn call_site(
+    node: Syntax<'_>,
+    kind: &str,
+    syntax: &CompiledSyntaxGrammar,
+    (source, offset): (&str, usize),
+) -> Option<CallSite> {
+    let call = syntax.call_syntax(kind)?;
+    let args = node
+        .child_by_field_name(call.arguments)
+        .filter(|args| !args.has_error() && args.named_child_count() <= MAX_CALL_ARGS)?;
+    let mut callee = node.child_by_field_name(call.callee)?;
+    while let Some(field) = syntax.callee_wrapper(callee.kind()) {
+        callee = callee.child_by_field_name(field)?;
     }
-    let name = super::syntax::text(callee, source)
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-        .find(|segment| !segment.is_empty())?;
-    let arity = if args.kind().contains("argument") {
-        let mut cursor = args.walk();
-        args.named_children(&mut cursor)
-            .filter(|arg| !arg.is_extra())
-            .count()
-    } else {
-        1
+    let mut site = CallSite {
+        callee: super::syntax::text(callee, source)
+            .rsplit(|c: char| !is_identifier_char(c))
+            .next()
+            .filter(|segment| !segment.is_empty() && segment.len() <= MAX_SITE_NAME)?
+            .to_owned(),
+        line: node.start_position().row + offset + 1,
+        args: Vec::new(),
+        keywords: Vec::new(),
     };
-    Some((name, arity))
+    // An over-long identifier is not recorded as forwarded, so it only ever withholds a finding.
+    let forwarded = |arg: Syntax<'_>| {
+        let text = super::syntax::text(arg, source);
+        (arg.named_child_count() == 0
+            && text.len() <= MAX_SITE_NAME
+            && text.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
+            && text.chars().all(is_identifier_char))
+        .then(|| text.to_owned())
+    };
+    if syntax.is_lone_argument(args.kind()) {
+        site.args.push(forwarded(args));
+        return Some(site);
+    }
+    let mut cursor = args.walk();
+    for arg in args
+        .named_children(&mut cursor)
+        .filter(|arg| !arg.is_extra())
+    {
+        match syntax
+            .keyword_argument()
+            .filter(|(kind, _)| *kind == arg.kind())
+        {
+            Some((_, name_field)) => {
+                let name = super::syntax::text(arg.child_by_field_name(name_field)?, source);
+                let value = arg.named_child(arg.named_child_count().saturating_sub(1))?;
+                (name.len() <= MAX_SITE_NAME).then_some(())?;
+                site.keywords.push((name.to_owned(), forwarded(value)));
+            }
+            None => site.args.push(forwarded(arg)),
+        }
+    }
+    Some(site)
 }
 
 fn is_nested_or_comment(kind: &str) -> bool {

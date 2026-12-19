@@ -163,6 +163,10 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     comments: &["comment"],
     mutations: mutations::TS_KINDS,
     string_literals: Some(&STRING_LITERALS),
+    call_syntax: &[
+        crate::languages::types::CallSyntax::new("call_expression", "function", "arguments"),
+        crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
+    ],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -209,6 +213,10 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     comments: &["comment"],
     mutations: mutations::JS_KINDS,
     string_literals: Some(&STRING_LITERALS),
+    call_syntax: &[
+        crate::languages::types::CallSyntax::new("call_expression", "function", "arguments"),
+        crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
+    ],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

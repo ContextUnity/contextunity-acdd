@@ -690,12 +690,17 @@ impl LanguageProfile for Rust {
             decorators.push(text(sibling, source).chars().take(512).collect());
         });
         decorators.reverse();
+        // The declared type, kept where an async fn's flow return is `Unknown`.
+        let return_type = node
+            .child_by_field_name("return_type")
+            .map(|ty| value_flow::type_expr(ty, source));
         let (params, param_types) =
             if matches!(node.kind(), "function_item" | "function_signature_item") {
                 params::parameters(node, source)
             } else {
                 Default::default()
             };
+        let param_bindings = crate::ast::bindings::callable_param_bindings(node, source);
         if node.kind() == "enum_variant" {
             let enum_public = node
                 .parent()
@@ -712,7 +717,9 @@ impl LanguageProfile for Rust {
         }
         let Some(owner) = method_owner(node) else {
             return SymbolMetadata {
+                return_type,
                 params,
+                param_bindings,
                 param_types,
                 decorators,
                 is_async: value_flow::is_async(node, source),
@@ -736,7 +743,9 @@ impl LanguageProfile for Rust {
             DeclaredVisibility::exported(node, source)
         };
         SymbolMetadata {
+            return_type,
             params,
+            param_bindings,
             param_types,
             decorators,
             is_async: is_callable && value_flow::is_async(node, source),

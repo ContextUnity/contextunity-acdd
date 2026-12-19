@@ -140,6 +140,7 @@ impl<'a> ScopeFrame<'a> {
                 node_kind,
                 self.root.id(),
                 (context.source, context.offset),
+                context.syntax.as_deref(),
             );
         }
     }

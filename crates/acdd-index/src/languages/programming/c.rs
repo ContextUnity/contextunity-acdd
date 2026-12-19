@@ -32,6 +32,11 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "do_statement",
         "switch_statement",
     ],
+    call_syntax: &[crate::languages::types::CallSyntax::new(
+        "call_expression",
+        "function",
+        "arguments",
+    )],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

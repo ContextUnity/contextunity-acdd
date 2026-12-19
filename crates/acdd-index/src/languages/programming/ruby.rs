@@ -45,6 +45,11 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     conditionals: &[
         "if", "unless", "while", "until", "for", "case", "when", "rescue",
     ],
+    call_syntax: &[crate::languages::types::CallSyntax::new(
+        "call",
+        "method",
+        "arguments",
+    )],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

@@ -69,9 +69,13 @@ impl<'a> Contracts<'a> {
             .filter(|(_, node)| node.kind != crate::models::tags::NodeKind::Component)
         {
             let mut details = self.details(node, facts.semantic.state(index));
-            // Call arity is a body fact for lints; it never changes how references to the node resolve.
+            // Call sites and their truncated and unrecorded markers are body facts for lints; they never
+            // change how references to the node resolve.
             if let Some(details) = details.as_object_mut() {
-                details.remove(crate::models::details::NodeDetailKey::CALL_ARITY);
+                use crate::models::details::NodeDetailKey;
+                details.remove(NodeDetailKey::CALL_SITES);
+                details.remove(NodeDetailKey::CALL_SITES_TRUNCATED);
+                details.remove(NodeDetailKey::CALL_SITES_UNRECORDED);
             }
             let mut hasher = ResolutionHasher::default();
             serde_json::to_writer(
@@ -758,6 +762,13 @@ mod resolution_digest_tests {
 
         let changed_details = digest(vec![module(2, json!({"exports": ["beta"]}))]);
         assert_ne!(first, changed_details);
+        // Body facts on either side of the call-site cap (128 sites kept, 129 truncated) never relink.
+        for body in [
+            json!({"exports": ["alpha"], "call_sites": [{"callee": "f", "line": 3, "args": [null], "keywords": []}]}),
+            json!({"exports": ["alpha"], "call_sites_truncated": true}),
+        ] {
+            assert_eq!(first, digest(vec![module(2, body)]));
+        }
 
         let origin = json!({"pack":"proof","rule":"projection"});
         let position = json!({"line":2,"column":3});

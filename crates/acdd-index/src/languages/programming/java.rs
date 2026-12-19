@@ -60,6 +60,10 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "try_statement",
         "catch_clause",
     ],
+    call_syntax: &[
+        crate::languages::types::CallSyntax::new("method_invocation", "name", "arguments"),
+        crate::languages::types::CallSyntax::new("object_creation_expression", "type", "arguments"),
+    ],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

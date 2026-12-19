@@ -277,7 +277,13 @@ pub(super) fn metadata_with_documented(
 ) -> SymbolMetadata {
     let (param_types, params) =
         extract_param_types_with_documented(javascript, node, source, file, &documented);
+    let param_bindings = crate::ast::bindings::callable_param_bindings(node, source);
     let is_async = text(node, source).trim_start().starts_with("async ");
+    // The declared annotation, kept whole (`Promise<Widget>`) where the flow return of an async or
+    // Promise-returning callable is `Unknown`.
+    let return_type = node
+        .child_by_field_name("return_type")
+        .map(|ty| value_flow::type_annotations::named_type(ty, source));
     let is_method_node = matches!(node.kind(), "method_definition" | "method_signature");
     let local_object = resolve_local_object(javascript, node, source, file);
     let lexical_this = (node.kind() == "arrow_function")
@@ -306,7 +312,9 @@ pub(super) fn metadata_with_documented(
     let member_is_public = resolve_member_visibility(javascript, node, source, is_method_node);
     let default_export = is_default_exported(&mut node, source, name, file);
     SymbolMetadata {
+        return_type,
         params,
+        param_bindings,
         param_types,
         default_export,
         is_async,
@@ -359,10 +367,8 @@ fn slot(parameter: Syntax<'_>, name: Option<&String>, source: &str) -> Option<St
             .find_map(|field| parameter.child_by_field_name(field))
     });
     let pattern = pattern.map(|p| text(p, source).trim_start_matches("...").trim().to_owned());
-    let slot = if own.is_some() {
-        pattern
-    } else {
-        name.cloned().or(pattern)
-    };
-    slot.filter(|slot| slot != "this")
+    // The parameter's own pattern names the slot; the fallback identifier only stands in when it has none.
+    pattern
+        .or_else(|| name.cloned())
+        .filter(|slot| slot != "this")
 }

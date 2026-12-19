@@ -131,6 +131,12 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "try_statement",
         "catch_clause",
     ],
+    call_syntax: &[crate::languages::types::CallSyntax::new(
+        "call_expression",
+        "function",
+        "arguments",
+    )],
+    callee_wrappers: &[("template_function", "name")],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

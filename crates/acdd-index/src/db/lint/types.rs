@@ -353,6 +353,9 @@ pub(super) fn external_module_subject(reason: UnresolvedReason, subject: &str) -
     (reason.subject_is_module() && !trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// `(path, line)` spots per `(caller, callee)` pair.
+pub(super) type CallOccurrences = HashMap<(i64, i64), Vec<(String, usize)>>;
+
 pub(super) struct LintIndexData {
     pub(super) scope: LintScope,
     pub(super) files: BTreeMap<String, IndexedFile>,
@@ -360,6 +363,8 @@ pub(super) struct LintIndexData {
     pub(super) nodes: Option<HashMap<i64, IndexedNode>>,
     pub(super) nodes_by_path: Option<HashMap<String, Vec<i64>>>,
     pub(super) edges: Option<Vec<IndexedEdge>>,
+    /// Every `(path, line)` a caller reaches a callee through a call, keyed by `(caller, callee)`; edges keep only one.
+    pub(super) call_occurrences: Option<CallOccurrences>,
     pub(super) external_occurrences: Option<Vec<ExternalOccurrence>>,
     pub(super) externals_by_path: Option<HashMap<String, Vec<usize>>>,
     /// Shared by every [`Self::fork`] of one lint run, so all rule lanes read one registry.
@@ -396,6 +401,7 @@ impl LintIndexData {
             nodes: None,
             nodes_by_path: None,
             edges: None,
+            call_occurrences: None,
             external_occurrences: None,
             externals_by_path: None,
             dependency_registry: std::sync::Arc::default(),
@@ -412,6 +418,7 @@ impl LintIndexData {
             nodes: None,
             nodes_by_path: None,
             edges: None,
+            call_occurrences: None,
             external_occurrences: None,
             externals_by_path: None,
             dependency_registry: std::sync::Arc::clone(&self.dependency_registry),
@@ -563,6 +570,32 @@ impl LintIndexData {
             self.edges = Some(list);
         }
         Ok(self.edges.as_deref().expect("edges initialized"))
+    }
+
+    pub(super) fn ensure_call_occurrences(&mut self, conn: &Connection) -> Result<()> {
+        if self.call_occurrences.is_none() {
+            let _budget = QueryBudget::new(conn);
+            let mut map = CallOccurrences::new();
+            let mut stmt = conn.prepare(&format!(
+                "SELECT o.src_hash, o.dst_hash, p.path, o.line
+                 FROM edge_occurrences o
+                 JOIN path_dictionary p ON p.path_id = o.owner_id
+                 WHERE o.kind IN ('{}', '{}')",
+                EdgeKind::Calls.as_str(),
+                EdgeKind::PossibleCalls.as_str(),
+            ))?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let line = crate::models::sql_usize(row.get::<_, i64>(3)?, 1);
+                let spots = map.entry((row.get(0)?, row.get(1)?)).or_default();
+                let spot = (row.get::<_, String>(2)?, line);
+                if !spots.contains(&spot) {
+                    spots.push(spot);
+                }
+            }
+            self.call_occurrences = Some(map);
+        }
+        Ok(())
     }
 
     pub(super) fn ensure_external(&mut self, conn: &Connection) -> Result<&[ExternalOccurrence]> {

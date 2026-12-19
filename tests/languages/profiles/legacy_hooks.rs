@@ -41,6 +41,7 @@ impl DefaultHooks {
             return_type: Some(named("MetadataReturn")),
             param_types: [("input".into(), "InputType".into())].into(),
             params: vec!["input".into()],
+            param_bindings: vec!["input".into()],
             receiver_name: Some("receiver_name".into()),
             receiver_type: Some("ReceiverType".into()),
             receiver: Some("receiver".into()),

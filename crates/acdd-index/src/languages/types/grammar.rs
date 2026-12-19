@@ -236,6 +236,24 @@ fn field_id(grammar: &tree_sitter::Language, name: &str) -> anyhow::Result<u16> 
         .ok_or_else(|| anyhow::anyhow!("SyntaxGrammarSpec names unknown field '{name}'"))
 }
 
+/// Where a call node keeps its callee and its argument list.
+#[derive(Clone, Copy, Debug)]
+pub struct CallSyntax {
+    pub kind: &'static str,
+    pub callee: &'static str,
+    pub arguments: &'static str,
+}
+
+impl CallSyntax {
+    pub const fn new(kind: &'static str, callee: &'static str, arguments: &'static str) -> Self {
+        Self {
+            kind,
+            callee,
+            arguments,
+        }
+    }
+}
+
 /// Declarative syntax categories for profiles using the shared extractor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SyntaxGrammarSpec {
@@ -247,6 +265,14 @@ pub struct SyntaxGrammarSpec {
     pub references: &'static [&'static str],
     /// Typed call syntax kinds paired with [`CallForm`].
     pub call_forms: &'static [(&'static str, CallForm)],
+    /// Call-site syntax: where each call kind keeps its callee and arguments.
+    pub call_syntax: &'static [CallSyntax],
+    /// Keyword-argument kind and its name field, for languages that name arguments at the call site.
+    pub keyword_argument: Option<(&'static str, &'static str)>,
+    /// Callee wrapper kinds paired with the field holding the callee inside (`foo::<T>` wraps `foo`).
+    pub callee_wrappers: &'static [(&'static str, &'static str)],
+    /// Kinds that, standing in the argument field, are one argument rather than a list of them.
+    pub lone_arguments: &'static [&'static str],
     /// Kinds that own lexical binding summaries.
     pub scopes: &'static [&'static str],
     /// Kinds passed to the import hook.
@@ -284,6 +310,10 @@ impl SyntaxGrammarSpec {
         declaration_roles: &[],
         references: &[],
         call_forms: &[],
+        call_syntax: &[],
+        keyword_argument: None,
+        callee_wrappers: &[],
+        lone_arguments: &[],
         scopes: &[],
         imports: &[],
         import_forms: &[],
@@ -306,6 +336,10 @@ pub(crate) struct CompiledSyntaxGrammar {
     has_value_flow_selectors: bool,
     string_literals: Option<&'static StringLiteralSpec>,
     raw_tag: Option<CompiledRawTag>,
+    call_syntax: &'static [CallSyntax],
+    keyword_argument: Option<(&'static str, &'static str)>,
+    callee_wrappers: &'static [(&'static str, &'static str)],
+    lone_arguments: &'static [&'static str],
 }
 
 /// Role of a syntax kind in string literals.
@@ -509,6 +543,28 @@ impl CompiledSyntaxGrammar {
         self.string_literals
     }
 
+    /// The declared call syntax of the node kind `kind`.
+    pub(crate) fn call_syntax(&self, kind: &str) -> Option<&CallSyntax> {
+        self.call_syntax.iter().find(|call| call.kind == kind)
+    }
+
+    /// The declared keyword-argument kind and name field.
+    pub(crate) fn keyword_argument(&self) -> Option<(&'static str, &'static str)> {
+        self.keyword_argument
+    }
+
+    /// The field holding the callee inside a wrapper node of kind `kind` (`None` for any other kind).
+    pub(crate) fn callee_wrapper(&self, kind: &str) -> Option<&'static str> {
+        self.callee_wrappers
+            .iter()
+            .find_map(|(wrapper, field)| (*wrapper == kind).then_some(*field))
+    }
+
+    /// Whether `kind` in the argument field is one argument rather than a list.
+    pub(crate) fn is_lone_argument(&self, kind: &str) -> bool {
+        self.lone_arguments.contains(&kind)
+    }
+
     /// The declared raw template tag.
     pub(crate) fn raw_tag(&self) -> Option<&CompiledRawTag> {
         self.raw_tag.as_ref()
@@ -597,6 +653,9 @@ impl SyntaxGrammarSpec {
                 compiled.flags |= CompiledSyntaxKind::MEMBER_CALL;
             }
         }
+        for call in self.call_syntax {
+            kind(call.kind)?;
+        }
         for (name, visibility) in self.visibility_modifiers {
             let compiled = compiled_kinds[usize::from(kind(name)?)].get_or_insert_default();
             compiled.visibility = Some(*visibility);
@@ -628,6 +687,10 @@ impl SyntaxGrammarSpec {
             has_value_flow_selectors,
             string_literals: self.string_literals,
             raw_tag,
+            call_syntax: self.call_syntax,
+            keyword_argument: self.keyword_argument,
+            callee_wrappers: self.callee_wrappers,
+            lone_arguments: self.lone_arguments,
         })
     }
 

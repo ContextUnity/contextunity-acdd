@@ -184,6 +184,9 @@ static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     comments: &["comment"],
     mutations: mutations::KINDS,
     string_literals: Some(&lexical::LITERALS),
+    call_syntax: &[crate::languages::types::CallSyntax::new("call", "function", "arguments")],
+    keyword_argument: Some(("keyword_argument", "name")),
+    lone_arguments: &["generator_expression"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
