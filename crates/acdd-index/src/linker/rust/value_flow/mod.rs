@@ -39,7 +39,13 @@ pub(in crate::linker) fn local_class<'a>(mut target: &TypeTarget<'a>) -> Option<
 pub(in crate::linker) fn callback_receiver<'a>(
     mut receiver: &TypeTarget<'a>,
     method: &str,
+    arg_index: usize,
 ) -> Option<TypeTarget<'a>> {
+    let valid_arg =
+        arg_index == 0 || (arg_index == 1 && matches!(method, "map_or" | "map_or_else"));
+    if !valid_arg {
+        return None;
+    }
     while matches!(receiver, TypeTarget::RustReference { .. })
         || matches!(receiver, TypeTarget::RustDeref { wrapper, .. } if *wrapper != "LocalKey")
     {
@@ -73,7 +79,8 @@ pub(in crate::linker) fn callback_receiver<'a>(
             })
         }
         TypeTarget::Collection { item, .. }
-            if crate::linker::value_flow::collection_callback(method) =>
+            if crate::languages::programming::rust::grammar::COLLECTION_CALLBACKS
+                .contains(&method) =>
         {
             Some((**item).clone())
         }
@@ -81,7 +88,8 @@ pub(in crate::linker) fn callback_receiver<'a>(
         | TypeTarget::RustCollection { item }
         | TypeTarget::RustSlice { item }
         | TypeTarget::RustTypedContainer { item, .. }
-            if crate::linker::value_flow::collection_callback(method) =>
+            if crate::languages::programming::rust::grammar::COLLECTION_CALLBACKS
+                .contains(&method) =>
         {
             Some((**item).clone())
         }

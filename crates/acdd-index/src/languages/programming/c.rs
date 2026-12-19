@@ -44,6 +44,13 @@ impl LanguageProfile for CProfile {
     fn id(&self) -> &'static str {
         "c"
     }
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "for", "while", "do", "break", "continue", "return", "switch", "case",
+            "default", "struct", "enum", "typedef", "const", "static", "extern", "void",
+        ]
+    }
     fn is_stdlib(&self, module: &str) -> bool {
         c_family::is_stdlib_header(module, &[])
     }

@@ -232,6 +232,25 @@ impl LanguageProfile for Python {
     fn id(&self) -> &'static str {
         "python"
     }
+    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
+        const VOCABULARY: crate::languages::types::TestVocabulary =
+            crate::languages::types::TestVocabulary {
+                comment_prefixes: &["#"],
+                skip_prefixes: &[],
+                skip_markers: &["@pytest.mark.skip", "@unittest.skip"],
+                strict_assertions: &["assertEqual", "assertNotEqual"],
+                assertions: &[
+                    "assertTrue",
+                    "assertFalse",
+                    "assertRaises",
+                    "self.assert",
+                    "pytest.raises",
+                    "assert ",
+                ],
+                callable_keyword: "def",
+            };
+        Some(&VOCABULARY)
+    }
     fn extensions(&self) -> &'static [&'static str] {
         &["py", "pyi"]
     }
@@ -472,9 +491,49 @@ impl LanguageProfile for Python {
         }
         crate::ast::declarations::doc_comment(node, source)
     }
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "elif", "for", "while", "break", "continue", "return", "import", "from",
+            "class", "def", "lambda", "pass", "yield", "raise", "with", "try", "except", "finally",
+            "async", "await", "in", "as", "is", "and", "or", "not", "global", "nonlocal", "assert",
+            "del", "None", "True", "False", "self", "cls", "super",
+        ]
+    }
+    fn normalize_decorator<'a>(&self, raw: &'a str) -> &'a str {
+        let trimmed = raw.trim();
+        trimmed.strip_prefix('@').unwrap_or(trimmed).trim()
+    }
     fn receiver(&self, name: &str, owner: &Node) -> bool {
-        matches!(name, "self" | "cls")
-            && *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == name
+        *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == name
+    }
+    fn attribute_roles(
+        &self,
+        decorators: &[String],
+        bases: Option<&str>,
+    ) -> crate::models::details::AttributeRoles {
+        let mut dataclass = false;
+        let mut pass_through_exempt = false;
+        for decorator in decorators {
+            let name = self.normalize_decorator(decorator);
+            let name = name.split('(').next().unwrap_or(name).trim();
+            let tail = name.rsplit('.').next();
+            dataclass |= tail == Some("dataclass");
+            pass_through_exempt |= matches!(
+                tail,
+                Some("property" | "setter" | "abstractmethod" | "override")
+            );
+        }
+        let model = bases.is_some_and(|bases| {
+            bases
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|token| token == "BaseModel")
+        });
+        crate::models::details::AttributeRoles {
+            wire_schema: dataclass || model,
+            pass_through_exempt,
+            ..Default::default()
+        }
     }
     fn value_flow(
         &self,
@@ -575,12 +634,26 @@ impl LanguageProfile for Python {
                 let mut c = parameters.walk();
                 for param in parameters.named_children(&mut c) {
                     if let Some(ty) = param.child_by_field_name("type") {
-                        relations::type_references_at(facts, ctx.owner, ty, ctx.source, ctx.offset);
+                        relations::type_references_at(
+                            facts,
+                            ctx.owner,
+                            ty,
+                            ctx.source,
+                            ctx.offset,
+                            self.reserved_words(),
+                        );
                     }
                 }
             }
             if let Some(ret) = ctx.node.child_by_field_name("return_type") {
-                relations::type_references_at(facts, ctx.owner, ret, ctx.source, ctx.offset);
+                relations::type_references_at(
+                    facts,
+                    ctx.owner,
+                    ret,
+                    ctx.source,
+                    ctx.offset,
+                    self.reserved_words(),
+                );
             }
         }
         declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
@@ -588,7 +661,7 @@ impl LanguageProfile for Python {
     }
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let span = relations::RelationSpan::from_ctx(ctx);
-        relations::member_access(span, facts, &["attribute"]);
+        relations::member_access(span, facts, &["attribute"], &[]);
     }
     fn extract_routes(
         &self,
@@ -673,7 +746,7 @@ impl LanguageProfile for Python {
     }
     fn finish(&self, facts: &mut Facts) {
         projections::clear();
-        mutation::implicit_fields(facts);
+        mutation::implicit_fields(facts, &[]);
         decorated_registration::registrations(facts);
         syntax_operations::clear_file_context();
     }

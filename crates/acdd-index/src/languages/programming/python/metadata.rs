@@ -15,6 +15,88 @@ fn unquoted(annotation: &str) -> String {
         .to_owned()
 }
 
+enum PythonParam<'a> {
+    Trivia,
+    StopPositional,
+    Named {
+        ident: Syntax<'a>,
+        is_splat: bool,
+        typed_ident: bool,
+    },
+}
+
+fn is_splat_pattern(kind: &str) -> bool {
+    matches!(kind, "list_splat_pattern" | "dictionary_splat_pattern")
+}
+
+fn classify_python_param(parameter: Syntax<'_>) -> PythonParam<'_> {
+    if parameter.is_extra() || matches!(parameter.kind(), "comment" | "positional_separator") {
+        return PythonParam::Trivia;
+    }
+    if parameter.kind() == "keyword_separator" {
+        return PythonParam::StopPositional;
+    }
+    let param_is_splat = is_splat_pattern(parameter.kind());
+    let direct = parameter
+        .child_by_field_name("name")
+        .or_else(|| parameter.named_child(0))
+        .unwrap_or(parameter);
+    let direct_is_splat = is_splat_pattern(direct.kind());
+    let pname = if direct_is_splat {
+        direct.named_child(0)
+    } else {
+        Some(direct)
+    };
+    let Some(ident) = pname.filter(|n| n.kind() == "identifier") else {
+        return PythonParam::StopPositional;
+    };
+    PythonParam::Named {
+        ident,
+        is_splat: param_is_splat || direct_is_splat,
+        typed_ident: !param_is_splat && direct.kind() == "identifier",
+    }
+}
+
+fn extract_python_params(
+    node: Syntax<'_>,
+    source: &str,
+) -> (
+    Vec<String>,
+    std::collections::BTreeMap<String, String>,
+    Option<usize>,
+) {
+    let (mut param_types, mut params) = (std::collections::BTreeMap::new(), Vec::new());
+    let (mut receiver_index, mut positional_open) = (None, true);
+    let Some(parameters) = node.child_by_field_name("parameters") else {
+        return (params, param_types, receiver_index);
+    };
+    let mut cursor = parameters.walk();
+    for parameter in parameters.named_children(&mut cursor) {
+        match classify_python_param(parameter) {
+            PythonParam::Trivia => continue,
+            PythonParam::StopPositional => positional_open = false,
+            PythonParam::Named {
+                ident,
+                is_splat,
+                typed_ident,
+            } => {
+                positional_open &= !is_splat;
+                if positional_open && receiver_index.is_none() {
+                    receiver_index = Some(params.len());
+                }
+                let name = text(ident, source);
+                params.push(name.to_owned());
+                if typed_ident {
+                    if let Some(annotation) = field(parameter, source, "type") {
+                        param_types.insert(name.to_owned(), unquoted(annotation));
+                    }
+                }
+            }
+        }
+    }
+    (params, param_types, receiver_index)
+}
+
 pub(super) fn metadata_from_ancestors(
     node: Syntax<'_>,
     node_kind: &str,
@@ -36,41 +118,15 @@ pub(super) fn metadata_from_ancestors(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let (mut param_types, mut params) = (std::collections::BTreeMap::new(), Vec::new());
-    if let Some(parameters) = node.child_by_field_name("parameters") {
-        let mut cursor = parameters.walk();
-        for parameter in parameters.named_children(&mut cursor) {
-            let direct = parameter
-                .child_by_field_name("name")
-                .or_else(|| parameter.named_child(0))
-                .unwrap_or(parameter);
-            let pname = match direct.kind() {
-                "list_splat_pattern" | "dictionary_splat_pattern" => direct.named_child(0),
-                _ => Some(direct),
-            };
-            let Some(pname) = pname.filter(|n| n.kind() == "identifier") else {
-                continue;
-            };
-            params.push(text(pname, source).to_owned());
-            let Some(annotation) = field(parameter, source, "type") else {
-                continue;
-            };
-            if direct.kind() == "identifier" {
-                param_types.insert(text(pname, source).to_owned(), unquoted(annotation));
-            }
-        }
-    }
-    let is_instance_method = class_owner.is_some()
+    let (mut params, param_types, receiver_index) = extract_python_params(node, source);
+    let is_bound_method = class_owner.is_some()
         && !decorators
             .iter()
             .any(|decorator| is_static_decorator(decorator));
-    let receiver_name = params
-        .first()
-        .filter(|name| is_instance_method && matches!(name.as_str(), "self" | "cls"))
-        .cloned();
-    if receiver_name.is_some() {
-        params.remove(0);
-    }
+    let receiver_name = is_bound_method
+        .then_some(receiver_index)
+        .flatten()
+        .map(|idx| params.remove(idx));
     let receiver_type = class_owner
         .and_then(|owner| field(owner, source, "name"))
         .map(str::to_owned);

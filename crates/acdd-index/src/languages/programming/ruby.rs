@@ -54,6 +54,26 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
 };
 
 impl LanguageProfile for Ruby {
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "elsif", "unless", "for", "while", "until", "break", "next", "return",
+            "def", "end", "class", "module", "begin", "rescue", "ensure", "raise", "yield", "in",
+            "true", "false", "nil", "self", "super",
+        ]
+    }
+    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
+        const VOCABULARY: crate::languages::types::TestVocabulary =
+            crate::languages::types::TestVocabulary {
+                comment_prefixes: &["#"],
+                skip_prefixes: &[],
+                skip_markers: &["skip ", "xit "],
+                strict_assertions: &["assert_equal", ".to eq"],
+                assertions: &["expect(", "assert "],
+                callable_keyword: "def",
+            };
+        Some(&VOCABULARY)
+    }
     fn id(&self) -> &'static str {
         "ruby"
     }

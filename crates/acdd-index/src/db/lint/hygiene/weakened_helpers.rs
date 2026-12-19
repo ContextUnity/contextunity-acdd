@@ -2,6 +2,7 @@
 
 use super::assertion_stats::AssertionStats;
 use crate::db::lint::types::{IndexedNode, LintIndexData};
+use crate::languages::types::TestVocabulary;
 use acdd_core::contracts::facts::{EdgeKind, TestRole};
 use std::collections::{HashMap, HashSet};
 
@@ -17,6 +18,7 @@ pub(super) fn helper_credit(
     rel: &str,
     source: &str,
     current: Current<'_>,
+    vocabulary: &TestVocabulary,
 ) -> AssertionStats {
     let mut credit = AssertionStats::default();
     let own: HashSet<i64> = index
@@ -27,7 +29,7 @@ pub(super) fn helper_credit(
         .flatten()
         .copied()
         .collect();
-    for (callee, calls) in helper_calls(index, &own, rel, source) {
+    for (callee, calls) in helper_calls(index, &own, rel, (source, vocabulary)) {
         let same_file = callee.path == rel;
         let extra = if same_file {
             calls.saturating_sub(1)
@@ -46,7 +48,7 @@ fn helper_calls<'i>(
     index: &'i LintIndexData,
     callers: &HashSet<i64>,
     rel: &str,
-    source: &str,
+    (source, vocabulary): (&str, &TestVocabulary),
 ) -> Vec<(&'i IndexedNode, usize)> {
     let (Some(nodes), Some(edges)) = (&index.nodes, &index.edges) else {
         return Vec::new();
@@ -81,7 +83,7 @@ fn helper_calls<'i>(
     );
     found
         .into_values()
-        .map(|n| (n, call_sites(source, &n.name)))
+        .map(|n| (n, call_sites(source, &n.name, vocabulary.callable_keyword)))
         .filter(|(_, calls)| *calls > 0)
         .collect()
 }
@@ -105,7 +107,11 @@ fn helper_stats(
     current: Current<'_>,
     seen: &mut HashSet<i64>,
 ) -> AssertionStats {
-    let Some(src) = current(&helper.path) else {
+    let (Some(src), Some(vocabulary)) = (
+        current(&helper.path),
+        crate::languages::for_path(std::path::Path::new(&helper.path))
+            .and_then(|p| p.test_vocabulary()),
+    ) else {
         return AssertionStats::default();
     };
     let len = helper.end_line.saturating_sub(helper.line) + 1;
@@ -115,8 +121,9 @@ fn helper_stats(
         .take(len)
         .collect();
     let body = lines.join("\n");
-    let mut stats = AssertionStats::from_source(&body);
-    for (callee, calls) in helper_calls(index, &HashSet::from([helper.hash]), &helper.path, &body) {
+    let mut stats = AssertionStats::from_source(&body, vocabulary);
+    let callers = HashSet::from([helper.hash]);
+    for (callee, calls) in helper_calls(index, &callers, &helper.path, (&body, vocabulary)) {
         if seen.insert(callee.hash) {
             stats.add_scaled(&helper_stats(index, callee, current, seen), calls);
         }
@@ -124,14 +131,16 @@ fn helper_stats(
     stats
 }
 
-/// Occurrences of `name(` in `source` that are calls: not part of a longer identifier and not the `fn` definition.
-fn call_sites(source: &str, name: &str) -> usize {
+/// Occurrences of `name(` in `source` that are calls: not part of a longer identifier and not a definition
+/// introduced by the language's callable `keyword`.
+fn call_sites(source: &str, name: &str, keyword: &str) -> usize {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     source
         .match_indices(&format!("{name}("))
         .filter(|(at, _)| {
             let before = &source[..*at];
-            !before.ends_with(is_ident) && !before.trim_end().ends_with("fn")
+            !before.ends_with(is_ident)
+                && (keyword.is_empty() || !before.trim_end().ends_with(keyword))
         })
         .count()
 }

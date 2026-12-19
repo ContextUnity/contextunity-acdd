@@ -18,7 +18,7 @@ pub(super) fn source_satisfies_anchors(
         .all(|anchor| source.contains(anchor.as_str()))
 }
 
-fn is_valid_literal_anchor(language_id: &str, token: &str) -> bool {
+fn is_valid_literal_anchor(reserved_words: &[&str], token: &str) -> bool {
     !token.is_empty()
         && !token.starts_with("__ACDD_")
         && !token.starts_with("__acdd_")
@@ -26,7 +26,7 @@ fn is_valid_literal_anchor(language_id: &str, token: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && token.bytes().any(|b| b.is_ascii_alphabetic() || b == b'_')
-        && !is_language_keyword(language_id, token)
+        && !reserved_words.contains(&token)
 }
 
 pub(super) fn extract_required_anchors(
@@ -44,7 +44,7 @@ pub(super) fn extract_required_anchors(
 
     struct AnchorWalkContext<'a> {
         source: &'a str,
-        language_id: &'a str,
+        reserved_words: &'a [&'a str],
         capabilities: &'a AstSearchCapabilities,
     }
 
@@ -67,7 +67,7 @@ pub(super) fn extract_required_anchors(
             return;
         }
         if node.child_count() == 0 {
-            if is_valid_literal_anchor(ctx.language_id, token)
+            if is_valid_literal_anchor(ctx.reserved_words, token)
                 && !out.iter().any(|existing| existing == token)
             {
                 out.push(token.to_owned());
@@ -104,7 +104,7 @@ pub(super) fn extract_required_anchors(
 
     let walk_ctx = AnchorWalkContext {
         source,
-        language_id: profile.id(),
+        reserved_words: profile.reserved_words(),
         capabilities: &capabilities,
     };
     walk(
@@ -145,151 +145,4 @@ fn is_literal_container_kind(kind: &str) -> bool {
         || kind.contains("regex")
         || kind.contains("template")
         || kind.contains("heredoc")
-}
-
-/// Whether `token` is a reserved word of the language.
-fn is_language_keyword(language_id: &str, token: &str) -> bool {
-    let common = matches!(
-        token,
-        "if" | "else"
-            | "for"
-            | "while"
-            | "loop"
-            | "break"
-            | "continue"
-            | "return"
-            | "import"
-            | "from"
-            | "export"
-            | "default"
-            | "class"
-            | "struct"
-            | "enum"
-            | "trait"
-            | "impl"
-            | "interface"
-            | "type"
-            | "const"
-            | "let"
-            | "var"
-            | "async"
-            | "await"
-            | "try"
-            | "catch"
-            | "finally"
-            | "throw"
-            | "new"
-            | "in"
-            | "as"
-            | "is"
-            | "of"
-            | "true"
-            | "false"
-            | "null"
-            | "self"
-            | "this"
-            | "super"
-            | "static"
-            | "public"
-            | "private"
-            | "protected"
-            | "void"
-            | "switch"
-            | "case"
-    );
-    if common {
-        return true;
-    }
-    match language_id {
-        "rust" => matches!(
-            token,
-            "fn" | "pub"
-                | "mut"
-                | "mod"
-                | "use"
-                | "crate"
-                | "match"
-                | "where"
-                | "ref"
-                | "move"
-                | "dyn"
-                | "unsafe"
-                | "extern"
-                | "Self"
-                | "macro_rules"
-        ),
-        "python" => matches!(
-            token,
-            "def"
-                | "lambda"
-                | "pass"
-                | "yield"
-                | "raise"
-                | "with"
-                | "None"
-                | "True"
-                | "False"
-                | "and"
-                | "or"
-                | "not"
-                | "elif"
-                | "except"
-                | "global"
-                | "nonlocal"
-                | "assert"
-                | "del"
-        ),
-        "typescript" | "javascript" | "vue" => matches!(
-            token,
-            "function"
-                | "undefined"
-                | "typeof"
-                | "instanceof"
-                | "delete"
-                | "yield"
-                | "declare"
-                | "namespace"
-                | "readonly"
-                | "implements"
-                | "extends"
-                | "abstract"
-                | "keyof"
-                | "infer"
-        ),
-        "go" => matches!(
-            token,
-            "func"
-                | "package"
-                | "defer"
-                | "go"
-                | "chan"
-                | "select"
-                | "range"
-                | "map"
-                | "fallthrough"
-                | "nil"
-        ),
-        "java" | "kotlin" | "csharp" => matches!(
-            token,
-            "extends"
-                | "implements"
-                | "package"
-                | "final"
-                | "abstract"
-                | "synchronized"
-                | "volatile"
-                | "transient"
-                | "native"
-                | "fun"
-                | "val"
-                | "object"
-                | "when"
-                | "internal"
-                | "override"
-                | "sealed"
-                | "using"
-                | "namespace"
-        ),
-        _ => false,
-    }
 }

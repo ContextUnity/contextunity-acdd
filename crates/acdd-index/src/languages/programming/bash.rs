@@ -110,6 +110,13 @@ impl LanguageProfile for Bash {
     fn id(&self) -> &'static str {
         "bash"
     }
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case",
+            "esac", "in", "function", "return", "local", "export",
+        ]
+    }
 
     fn extensions(&self) -> &'static [&'static str] {
         &["sh", "bash", "zsh"]

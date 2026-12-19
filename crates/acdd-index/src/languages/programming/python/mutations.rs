@@ -38,6 +38,7 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         name_fields: &["attribute"],
         indexes: &["subscript"],
         transparent: &["parenthesized_expression"],
+        trivia: &["comment"],
         roots: &["identifier"],
         calls: &["call"],
         callee_field: "function",

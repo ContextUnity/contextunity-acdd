@@ -446,7 +446,7 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
            UPDATE nodes SET generated=1 WHERE id IN ('b_gen_macro','b_gen_callee');
            UPDATE nodes SET details='{"entrypoint":"cli"}' WHERE id='a_entry';
            UPDATE nodes SET details='{"impl_trait":"MyTrait"}' WHERE id='b_trait_impl';
-           UPDATE nodes SET details='{"decorators":["#[tool(description=\"x\")]"]}' WHERE id='mcp_tool';"##,
+           UPDATE nodes SET details='{"attribute_roles":{"tool":true}}' WHERE id='mcp_tool';"##,
     )?;
 
     for (src, dst, kind, path_id) in [
@@ -731,6 +731,10 @@ pub fn unused_cfg() {}
 
 #[cfg(not(feature = "x"))]
 pub fn unused_cfg() {}
+
+mod tests {
+    pub fn not_a_test() {}
+}
 "#,
     );
     workspace.build();
@@ -753,6 +757,10 @@ pub fn unused_cfg() {}
     assert!(
         dead.contains(&"unused_cfg"),
         "unreachable cfg siblings should still be reported dead: {dead:?}"
+    );
+    assert!(
+        dead.contains(&"not_a_test"),
+        "unmarked module named `tests` must not be exempted by qualname: {dead:?}"
     );
     Ok(())
 }

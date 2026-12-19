@@ -30,6 +30,9 @@ impl LanguageProfile for Vue {
     fn ast_search_capabilities(&self) -> AstSearchCapabilities {
         typescript::TYPESCRIPT.ast_search_capabilities()
     }
+    fn reserved_words(&self) -> &'static [&'static str] {
+        typescript::TYPESCRIPT.reserved_words()
+    }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         typescript::TYPESCRIPT.manifest_filenames()
     }

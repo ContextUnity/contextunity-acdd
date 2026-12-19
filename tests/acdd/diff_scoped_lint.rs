@@ -271,39 +271,108 @@ const WEAKENED_BASELINE: &str = "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n 
 
 #[test]
 fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
-    let cases: [(&str, &str, &str, bool); 5] = [
+    let mut cases: Vec<(&str, &str, &str, &str, bool)> = vec![
         (
             "baseline_already_calls_helper",
+            "tests/unit_test.rs",
             "fn a() {\n    crate::shared::check();\n    assert_eq!(3, 3);\n    assert_eq!(4, 4);\n}\n",
             "fn a() {\n    crate::shared::check();\n}\n",
             true,
         ),
         (
             "removed",
+            "tests/unit_test.rs",
             WEAKENED_BASELINE,
             "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n",
             true,
         ),
         (
             "ignored",
+            "tests/unit_test.rs",
             WEAKENED_BASELINE,
             "#[ignore]\n#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n",
             true,
         ),
         (
+            "ignore_fixture_string",
+            "tests/unit_test.rs",
+            WEAKENED_BASELINE,
+            "#[test]\nfn a() {\n    let sample = \"#[ignore]\";\n    let _ = sample;\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n",
+            false,
+        ),
+        (
             "same_file_helper",
+            "tests/unit_test.rs",
             WEAKENED_BASELINE,
             "fn check() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn a() {\n    check();\n}\n#[test]\nfn b() {\n    check();\n}\n",
             false,
         ),
         (
             "cross_file_helper",
+            "tests/unit_test.rs",
             WEAKENED_BASELINE,
             "#[test]\nfn a() {\n    crate::shared::check();\n}\n#[test]\nfn b() {\n    crate::shared::check();\n}\n",
             false,
         ),
+        (
+            "python_skip",
+            "tests/test_py.py",
+            "def test_a():\n    assert 1 == 1\n",
+            concat!("@pytest", ".mark.skip\ndef test_a():\n    assert 1 == 1\n"),
+            true,
+        ),
+        (
+            "ts_skip",
+            "tests/unit.test.ts",
+            "it('a', () => {\n  expect(1).toBe(1);\n});\n",
+            concat!("it.", "skip('a', () => {\n  expect(1).toBe(1);\n});\n"),
+            true,
+        ),
     ];
-    for (name, base, changed, flagged) in cases {
+    #[cfg(feature = "lang-go")]
+    cases.push((
+        "go_skip",
+        "tests/unit_test.go",
+        "package p\nfunc TestA(t *testing.T) {\n\tassert.Equal(t, 1, 1)\n}\n",
+        concat!(
+            "package p\nfunc TestA(t *testing.T) {\n\tt",
+            ".Skip(\"later\")\n\tassert.Equal(t, 1, 1)\n}\n"
+        ),
+        true,
+    ));
+    #[cfg(feature = "lang-java")]
+    cases.push((
+        "java_assert",
+        "tests/UnitTest.java",
+        "class UnitTest { void a() { assertEquals(1, 1); assertTrue(true); } }\n",
+        "class UnitTest { void a() { assertTrue(true); } }\n",
+        true,
+    ));
+    #[cfg(feature = "lang-kotlin")]
+    cases.push((
+        "kotlin_assert",
+        "tests/UnitTest.kt",
+        "class UnitTest { fun a() { assertEquals(1, 1) } }\n",
+        "class UnitTest { fun a() { } }\n",
+        true,
+    ));
+    #[cfg(feature = "lang-ruby")]
+    cases.push((
+        "ruby_assert",
+        "tests/unit_spec.rb",
+        "it 'a' do\n  expect(1).to eq(1)\nend\n",
+        "it 'a' do\nend\n",
+        true,
+    ));
+    #[cfg(feature = "lang-bash")]
+    cases.push((
+        "bash_no_vocabulary",
+        "tests/test_run.sh",
+        "assert_eq 1 1\n",
+        "echo ok\n",
+        false,
+    ));
+    for (name, rel_path, base, changed, flagged) in cases {
         let ws = Workspace::new();
         init_git_repo_on_branch(ws.root(), "main");
         ws.write("acdd.yaml", "roots: [.]\nmodules:\n  code: true\n");
@@ -311,19 +380,19 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             "tests/shared.rs",
             "pub fn check() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n",
         );
-        ws.write("tests/unit_test.rs", base);
+        ws.write(rel_path, base);
         git_cmd(ws.root(), &["add", "."]);
         git_cmd(ws.root(), &["commit", "-m", "baseline"]);
-        ws.write("tests/unit_test.rs", changed);
+        ws.write(rel_path, changed);
         let build = run_acdd(ws.root(), &["build"]);
         assert!(build.status.success(), "{name}: build failed");
         let out = run_acdd(ws.root(), &["--format", "json", "lint", "--changed"]);
         let hit = parse_lint_json(&out)["items"]
             .as_array()
             .is_some_and(|items| {
-                items.iter().any(|i| {
-                    i["rule_id"] == "syntax.weakened_assertion" && i["path"] == "tests/unit_test.rs"
-                })
+                items
+                    .iter()
+                    .any(|i| i["rule_id"] == "syntax.weakened_assertion" && i["path"] == rel_path)
             });
         assert_eq!(hit, flagged, "{name}");
     }

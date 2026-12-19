@@ -4,7 +4,8 @@ use super::value_flow;
 use crate::ast::syntax::{text, Syntax};
 use std::collections::BTreeMap;
 
-fn is_receiver(parameter: Syntax<'_>) -> bool {
+/// Whether a parameter is the receiver: bare (`&self`) or typed (`self: Box<Self>`).
+pub(super) fn is_receiver(parameter: Syntax<'_>) -> bool {
     parameter.kind() == "self_parameter"
         || parameter
             .child_by_field_name("pattern")

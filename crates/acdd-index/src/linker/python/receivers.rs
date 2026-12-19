@@ -67,7 +67,7 @@ fn is_stub_or_overload(node: &Node) -> bool {
 }
 
 /// Precomputes Python C3 order and member lookup before generic reference linking.
-pub(crate) struct PythonReceivers<'a> {
+pub(crate) struct PythonMembers<'a> {
     members: HashMap<&'a str, HashMap<&'a str, PythonReceiverMember<'a>>>,
     supers: HashMap<&'a str, HashMap<&'a str, PythonReceiverMember<'a>>>,
     implementors: HashMap<&'a str, Vec<&'a Node>>,
@@ -209,7 +209,7 @@ fn mark_member_unknown<'k, 'a>(
     }
 }
 
-impl<'a> PythonReceivers<'a> {
+impl<'a> PythonMembers<'a> {
     pub(crate) fn build(
         all: &'a dyn crate::FactsLookup,
         mut resolve: impl FnMut(&'a Node, &'a Reference) -> Base<'a>,
@@ -505,7 +505,7 @@ impl<'a> PythonReceivers<'a> {
     }
 }
 
-impl LanguageMemberIndex for PythonReceivers<'_> {
+impl LanguageMemberIndex for PythonMembers<'_> {
     fn language_ids(&self) -> &'static [&'static str] {
         &["python"]
     }
@@ -535,7 +535,7 @@ impl LanguageMemberIndex for PythonReceivers<'_> {
     }
 
     fn implementors(&self, base: &Node) -> Option<&[&Node]> {
-        Some(PythonReceivers::implementors(self, base.id.as_str()))
+        Some(PythonMembers::implementors(self, base.id.as_str()))
     }
 
     fn return_policy(
@@ -547,7 +547,7 @@ impl LanguageMemberIndex for PythonReceivers<'_> {
         &crate::languages::manifests::ClassHierarchyReceiverRule,
         &crate::languages::manifests::ReturnPolicy,
     )> {
-        PythonReceivers::return_policy(self, receiver, member)
+        PythonMembers::return_policy(self, receiver, member)
     }
 }
 

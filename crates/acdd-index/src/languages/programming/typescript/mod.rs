@@ -100,6 +100,9 @@ pub(crate) struct TypeScript {
 pub(crate) static TYPESCRIPT: TypeScript = TypeScript { javascript: false };
 pub(crate) static JAVASCRIPT: TypeScript = TypeScript { javascript: true };
 
+/// Receivers a TypeScript or JavaScript scope has without declaring them (`this`, and the `self` alias).
+pub(super) const AMBIENT_RECEIVERS: &[&str] = &["this", "self"];
+
 /// Dotted namespaces; a directory is a module through its `index` file.
 const TYPESCRIPT_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
     crate::languages::types::TypeSyntax {
@@ -118,6 +121,39 @@ const TYPESCRIPT_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
     };
 
 impl LanguageProfile for TypeScript {
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "for", "while", "break", "continue", "return", "import", "from",
+            "export", "default", "class", "function", "interface", "type", "enum", "const", "let",
+            "var", "async", "await", "try", "catch", "finally", "throw", "new", "in", "as", "of",
+            "typeof", "instanceof", "delete", "yield", "declare", "namespace", "readonly",
+            "implements", "extends", "abstract", "keyof", "infer", "static", "public", "private",
+            "protected", "void", "switch", "case", "true", "false", "null", "undefined", "this",
+            "super",
+        ]
+    }
+    fn normalize_decorator<'a>(&self, raw: &'a str) -> &'a str {
+        let trimmed = raw.trim();
+        trimmed.strip_prefix('@').unwrap_or(trimmed).trim()
+    }
+    fn collection_callbacks(&self) -> &'static [&'static str] {
+        &[
+            "map", "filter", "forEach", "find", "some", "every", "flatMap",
+        ]
+    }
+    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
+        const VOCABULARY: crate::languages::types::TestVocabulary =
+            crate::languages::types::TestVocabulary {
+                comment_prefixes: crate::languages::types::C_STYLE_COMMENTS,
+                skip_prefixes: &[],
+                skip_markers: &[".skip("],
+                strict_assertions: &["toEqual(", "toStrictEqual(", "toBe("],
+                assertions: &["expect(", "assert.", "should."],
+                callable_keyword: "function",
+            };
+        Some(&VOCABULARY)
+    }
     fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
         &TYPESCRIPT_TYPE_SYNTAX
     }
@@ -499,7 +535,7 @@ impl LanguageProfile for TypeScript {
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         relate_type_heritage(ctx, facts);
         declarations::decorator_references(relations::RelationSpan::from_ctx(ctx), facts);
-        relate_signature_types(ctx, facts);
+        relate_signature_types(ctx, facts, self.reserved_words());
     }
 
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -522,7 +558,7 @@ impl LanguageProfile for TypeScript {
         let span = relations::RelationSpan::from_ctx(ctx);
         mark_static_ts_field(ctx, facts);
         let before = facts.references.len();
-        relations::member_access(span, facts, &["member_expression"]);
+        relations::member_access(span, facts, &["member_expression"], AMBIENT_RECEIVERS);
         if let Some(reference) = facts.references.get_mut(before) {
             reference.set_column(ctx.node.start_position().column);
         }
@@ -563,7 +599,7 @@ impl LanguageProfile for TypeScript {
     }
     fn finish(&self, facts: &mut Facts) {
         deferred::finish(facts, self.javascript);
-        mutation::implicit_fields(facts);
+        mutation::implicit_fields(facts, AMBIENT_RECEIVERS);
     }
 }
 
@@ -867,7 +903,7 @@ fn relate_type_heritage(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     }
 }
 
-fn relate_signature_types(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+fn relate_signature_types(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, reserved_words: &[&str]) {
     let mut record_type = |ty| {
         relations::type_references_with_value_queries(
             facts,
@@ -876,6 +912,7 @@ fn relate_signature_types(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
             ctx.source,
             ctx.line(),
             ctx.offset,
+            reserved_words,
         );
     };
     match ctx.kind() {

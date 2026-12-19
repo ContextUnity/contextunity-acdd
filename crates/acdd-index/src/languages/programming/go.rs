@@ -67,6 +67,26 @@ impl LanguageProfile for Go {
     fn id(&self) -> &'static str {
         "go"
     }
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "for", "break", "continue", "return", "import", "package", "func",
+            "type", "struct", "interface", "const", "var", "defer", "go", "chan", "select",
+            "range", "map", "fallthrough", "switch", "case", "default", "true", "false", "nil",
+        ]
+    }
+    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
+        const VOCABULARY: crate::languages::types::TestVocabulary =
+            crate::languages::types::TestVocabulary {
+                comment_prefixes: crate::languages::types::C_STYLE_COMMENTS,
+                skip_prefixes: &[],
+                skip_markers: &["t.Skip("],
+                strict_assertions: &["require.Equal", "assert.Equal"],
+                assertions: &["assert.", "require.", "t.Error", "t.Fatal"],
+                callable_keyword: "func",
+            };
+        Some(&VOCABULARY)
+    }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &["go.mod"]
     }

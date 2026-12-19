@@ -52,6 +52,7 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         base_fields: &["value"],
         name_fields: &["field"],
         indexes: &["index_expression"],
+        trivia: &["line_comment", "block_comment"],
         // A match arm pattern wraps the pattern it binds and its guard.
         transparent: &[
             "parenthesized_expression",

@@ -1,7 +1,7 @@
 use super::places::{FrameSites, Place, PlaceScopes, PlaceVocab};
-use super::relations::{reference, RelationSpan};
+use super::relations::{reference, strip_receiver, RelationSpan};
 use super::syntax::{text, Syntax};
-use crate::models::{Edge, Facts, Node};
+use crate::models::{details::NodeDetailKey, Edge, Facts, Node};
 
 struct FieldOwner<'a> {
     id: &'a str,
@@ -193,7 +193,8 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
     }
 }
 
-pub(crate) fn implicit_fields(facts: &mut Facts) {
+/// Adds fields a method mutates through its receiver (declared in `receiver_name` or ambient to the language).
+pub(crate) fn implicit_fields(facts: &mut Facts, ambient_receivers: &[&str]) {
     let fields_to_add = {
         let node_map: hashbrown::HashMap<&str, (&str, &str)> = facts
             .nodes
@@ -217,15 +218,24 @@ pub(crate) fn implicit_fields(facts: &mut Facts) {
             })
             .collect();
 
+        let receivers: hashbrown::HashMap<&str, &str> = facts
+            .nodes
+            .iter()
+            .filter_map(|n| {
+                let receiver = n.detail_entry(NodeDetailKey::RECEIVER_NAME).as_str()?;
+                Some((n.id.as_str(), receiver))
+            })
+            .collect();
         let mut list = Vec::new();
         for r in &facts.references {
             if r.kind != "mutates" {
                 continue;
             }
-            let Some(name) = r
-                .expression
-                .strip_prefix("self.")
-                .or_else(|| r.expression.strip_prefix("this."))
+            let Some(name) = receivers
+                .get(r.source.as_str())
+                .into_iter()
+                .chain(ambient_receivers)
+                .find_map(|receiver| strip_receiver(&r.expression, receiver))
             else {
                 continue;
             };

@@ -92,6 +92,7 @@ pub(crate) trait ValueFlowLinker: Send + Sync {
         &self,
         _receiver: &TypeTarget<'a>,
         _method: &str,
+        _arg_index: usize,
     ) -> Option<TypeTarget<'a>> {
         None
     }

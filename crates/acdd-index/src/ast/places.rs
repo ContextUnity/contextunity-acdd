@@ -206,6 +206,8 @@ pub(crate) struct PlaceVocab {
     pub indexes: &'static [&'static str],
     /// Wrappers that denote the same place as their only child.
     pub transparent: &'static [&'static str],
+    /// Comment kinds skipped when unwrapping a transparent wrapper to its operand.
+    pub trivia: &'static [&'static str],
     /// Unary kinds whose `deref_ops` operator denotes the place its operand points at.
     pub derefs: &'static [&'static str],
     pub deref_ops: &'static [&'static str],
@@ -240,6 +242,7 @@ impl PlaceVocab {
         name_fields: &[],
         indexes: &[],
         transparent: &[],
+        trivia: &[],
         derefs: &[],
         deref_ops: &[],
         roots: &[],
@@ -385,7 +388,10 @@ impl PlaceVocab {
     /// `node` without the transparent wrappers around it.
     fn bare<'t>(&self, mut node: Syntax<'t>) -> Option<Syntax<'t>> {
         while self.transparent.contains(&node.kind()) {
-            node = node.named_child(0)?;
+            let mut cursor = node.walk();
+            node = node
+                .named_children(&mut cursor)
+                .find(|child| !self.trivia.contains(&child.kind()))?;
         }
         Some(node)
     }

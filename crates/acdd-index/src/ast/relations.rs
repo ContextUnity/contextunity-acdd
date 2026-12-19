@@ -7,6 +7,7 @@ pub(crate) struct RelationSpan<'a, 'tree> {
     pub node: Syntax<'tree>,
     pub source: &'a str,
     pub owner: &'a str,
+    pub owner_receiver: Option<&'a str>,
     pub offset: usize,
     pub parent: Option<Option<Syntax<'tree>>>,
 }
@@ -18,6 +19,7 @@ impl<'a, 'tree> RelationSpan<'a, 'tree> {
             node: ctx.node,
             source: ctx.source,
             owner: ctx.owner,
+            owner_receiver: ctx.owner_receiver,
             offset: ctx.offset,
             parent: ctx.ancestors.map(|ancestors| ancestors.last().copied()),
         }
@@ -70,8 +72,17 @@ pub(crate) fn type_references_at(
     type_node: Syntax<'_>,
     source: &str,
     line_offset: usize,
+    reserved_words: &[&str],
 ) {
-    type_references_impl(facts, owner, type_node, source, line_offset, None);
+    type_references_impl(
+        facts,
+        owner,
+        type_node,
+        source,
+        line_offset,
+        None,
+        reserved_words,
+    );
 }
 
 pub(crate) fn type_references_with_value_queries(
@@ -81,8 +92,17 @@ pub(crate) fn type_references_with_value_queries(
     source: &str,
     line: usize,
     line_offset: usize,
+    reserved_words: &[&str],
 ) {
-    type_references_impl(facts, owner, type_node, source, line_offset, Some(line));
+    type_references_impl(
+        facts,
+        owner,
+        type_node,
+        source,
+        line_offset,
+        Some(line),
+        reserved_words,
+    );
 }
 
 fn push_type_reference(
@@ -109,6 +129,7 @@ fn type_references_impl(
     source: &str,
     line_offset: usize,
     legacy_line: Option<usize>,
+    reserved_words: &[&str],
 ) {
     let mut stack = vec![(type_node, false)];
     while let Some((n, value_query)) = stack.pop() {
@@ -125,18 +146,8 @@ fn type_references_impl(
             "type_identifier" | "identifier" => {
                 let name = text(n, source);
                 if !name.starts_with('\'')
-                    && !matches!(
-                        name,
-                        "_" | "self"
-                            | "cls"
-                            | "this"
-                            | "true"
-                            | "false"
-                            | "None"
-                            | "nil"
-                            | "null"
-                            | "infer"
-                    )
+                    && name != "_"
+                    && !reserved_words.contains(&name)
                     && !is_declaring_type_parameter(n, source, name)
                 {
                     push_type_reference(facts, owner, name, line, column);
@@ -189,17 +200,30 @@ fn is_declaring_type_parameter(node: Syntax<'_>, source: &str, name: &str) -> bo
     false
 }
 
-pub(crate) fn member_access(span: RelationSpan<'_, '_>, facts: &mut Facts, member_kinds: &[&str]) {
+/// The member path after a declaration's receiver (`self.a.b` -> `a.b`), when `expression` starts at it.
+pub(crate) fn strip_receiver<'e>(expression: &'e str, receiver: &str) -> Option<&'e str> {
+    let rest = expression.strip_prefix(receiver)?;
+    rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.'))
+}
+
+/// Records `receiver.member` reads. The receiver is the owner declaration's persisted `receiver_name`, or one
+/// of the profile's `ambient_receivers` for languages whose scopes have a receiver without declaring one.
+pub(crate) fn member_access(
+    span: RelationSpan<'_, '_>,
+    facts: &mut Facts,
+    member_kinds: &[&str],
+    ambient_receivers: &[&str],
+) {
     let node = span.node;
     if !member_kinds.contains(&node.kind()) {
         return;
     }
     let expr = text(node, span.source);
-    if !expr.starts_with("self.")
-        && !expr.starts_with("this.")
-        && !expr.starts_with("cls.")
-        && !expr.starts_with("self?.")
-        && !expr.starts_with("this?.")
+    if !span
+        .owner_receiver
+        .into_iter()
+        .chain(ambient_receivers.iter().copied())
+        .any(|receiver| strip_receiver(expr, receiver).is_some())
     {
         return;
     }

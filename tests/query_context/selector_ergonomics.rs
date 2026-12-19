@@ -226,6 +226,26 @@ fn design_depth_lints_matrix() {
     );
     ws.write("app/type_consumer.py", &type_caller);
     ws.write("app/type_report.py", &type_caller);
+    // Unrelated-receiver shallow module: 8 exported functions call `other.op_i()` on an
+    // unresolved receiver while an unrelated class declares 9 unused `op_i` methods.
+    let mut unrel_src = String::from("class Unrelated:\n");
+    let mut unrel_calls = String::new();
+    for i in 0..9 {
+        unrel_src.push_str(&format!("    def op_{i}(self):\n        return {i}\n\n"));
+    }
+    for i in 0..8 {
+        unrel_src.push_str(&format!(
+            "def wrap_{i}(other):\n    return other.op_{i}()\n\n"
+        ));
+        unrel_calls.push_str(&format!("    total += wrap_{i}(None)\n"));
+    }
+    ws.write("app/unrelated_shallow.py", &unrel_src);
+    let unrel_caller = format!(
+        "from app.unrelated_shallow import {}\n\ndef use_wrap():\n    total = 0\n{unrel_calls}    return total\n",
+        (0..8).map(|i| format!("wrap_{i}")).collect::<Vec<_>>().join(", ")
+    );
+    ws.write("app/unrel_consumer.py", &unrel_caller);
+    ws.write("app/unrel_report.py", &unrel_caller);
     // Wide directory: 16 source files in wide/ (plus 3 markdown files ignored)
     for i in 0..16 {
         ws.write(format!("wide/f_{i:02}.py"), "def f():\n    return 1\n");
@@ -278,6 +298,10 @@ fn design_depth_lints_matrix() {
     assert!(
         !shallow_paths.contains("app/type_api.py"),
         "same-file type methods must not count as shown behavior: {items:?}"
+    );
+    assert!(
+        shallow_paths.contains("app/unrelated_shallow.py"),
+        "unresolved receiver calls must not credit unrelated class methods as hidden depth: {items:?}"
     );
     assert!(
         rule_ids.contains("arch.design_depth.wide_directory"),
@@ -1030,6 +1054,7 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
          function fn_shadow(a: Account) { { function a() {} a.second = 2; } a.third = 3; }\n\
          function abstract_shadow(a: Account) { { abstract class a { static second = 0; } a.second = 1; } a.third = 2; }\n\
          function gen_shadow(a: Account) { const run = function* (a: Other) { a.second = 2; yield 1; }; a.third = 3; return run; }\n\
+         function trivia(a: Account) { (/* c */ a).balance = 1; }\n\
          function untyped(a) { a.balance = 2; }\n\
          function read(a: Account) { return a.balance; }\n",
     );
@@ -1144,6 +1169,7 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
         // An anonymous generator writes through its own parameter.
         ("app/account.ts", 22, "gen_shadow", "Account.third"),
         ("app/account.ts", 22, "run", "Other.second"),
+        ("app/account.ts", 23, "trivia", "Account.balance"),
         ("src/lib.rs", 5, "bump_r", "Inner.count"),
         ("src/p/y.rs", 2, "bump_p", "Inner.count"),
         ("src/q/y.rs", 2, "bump_q", "Inner.count"),
@@ -1238,6 +1264,7 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
         "app/account.ts:21 abstract_shadow -> app/account.ts app.account.Account.third",
         "app/account.ts:22 gen_shadow -> app/account.ts app.account.Account.third",
         "app/account.ts:22 run -> app/account.ts app.account.Other.second",
+        "app/account.ts:23 trivia -> app/account.ts app.account.Account.balance",
         "src/lib.rs:5 bump_r -> src/lib.rs src.lib.x.Inner.count",
         "src/p/y.rs:2 bump_p -> src/p.rs src.p.Inner.count",
         "src/q/y.rs:2 bump_q -> src/q/mod.rs src.q.Inner.count",

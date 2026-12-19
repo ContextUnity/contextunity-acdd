@@ -189,7 +189,7 @@ pub(super) fn package_exports<'index, 'a>(
 }
 
 pub(super) struct InheritanceIndexes<'a> {
-    pub(super) python_receivers: super::python::receivers::PythonReceivers<'a>,
+    pub(super) python_members: super::python::receivers::PythonMembers<'a>,
     #[cfg(feature = "lang-rust")]
     pub(super) rust_members: super::rust::profile_linker::RustMembers<'a>,
 }
@@ -208,7 +208,7 @@ impl<'a> InheritanceIndexes<'a> {
         let build_python = || {
             #[cfg(feature = "lang-python")]
             {
-                super::python::base_resolution::build_python_receivers(
+                super::python::base_resolution::build_python_members(
                     all,
                     interner,
                     index,
@@ -218,7 +218,7 @@ impl<'a> InheritanceIndexes<'a> {
             #[cfg(not(feature = "lang-python"))]
             {
                 let _ = (interner, index, dependency_registry);
-                super::python::receivers::PythonReceivers::build(
+                super::python::receivers::PythonMembers::build(
                     all,
                     |_, _| super::python::receivers::Base::Unknown,
                     |_, _| None,
@@ -226,7 +226,7 @@ impl<'a> InheritanceIndexes<'a> {
             }
         };
         #[cfg(feature = "lang-rust")]
-        let (python_receivers, rust_members) = rayon::join(build_python, || {
+        let (python_members, rust_members) = rayon::join(build_python, || {
             super::rust::profile_linker::RustMembers::build(
                 all,
                 interner,
@@ -236,9 +236,9 @@ impl<'a> InheritanceIndexes<'a> {
             )
         });
         #[cfg(not(feature = "lang-rust"))]
-        let python_receivers = build_python();
+        let python_members = build_python();
         Self {
-            python_receivers,
+            python_members,
             #[cfg(feature = "lang-rust")]
             rust_members,
         }

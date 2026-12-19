@@ -67,7 +67,41 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ..SyntaxGrammarSpec::DEFAULT
 };
 
+/// JUnit-style test vocabulary, shared with Kotlin.
+pub(super) const JUNIT_VOCABULARY: crate::languages::types::TestVocabulary =
+    crate::languages::types::TestVocabulary {
+        comment_prefixes: crate::languages::types::C_STYLE_COMMENTS,
+        skip_prefixes: &[],
+        skip_markers: &["@Disabled", "@Ignore"],
+        strict_assertions: &["assertEquals", "assertNotEquals", "assertSame"],
+        assertions: &[
+            "assertTrue",
+            "assertFalse",
+            "assertThrows",
+            "assertNull",
+            "assertNotNull",
+        ],
+        callable_keyword: "",
+    };
+
 impl LanguageProfile for Java {
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "for", "while", "break", "continue", "return", "import", "package",
+            "class", "interface", "enum", "extends", "implements", "new", "try", "catch",
+            "finally", "throw", "switch", "case", "default", "static", "public", "private",
+            "protected", "final", "abstract", "synchronized", "volatile", "transient", "native",
+            "void", "true", "false", "null", "this", "super",
+        ]
+    }
+    fn normalize_decorator<'a>(&self, raw: &'a str) -> &'a str {
+        let trimmed = raw.trim();
+        trimmed.strip_prefix('@').unwrap_or(trimmed).trim()
+    }
+    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
+        Some(&JUNIT_VOCABULARY)
+    }
     fn id(&self) -> &'static str {
         "java"
     }

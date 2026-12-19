@@ -39,6 +39,22 @@ fn persisted_imported_typed_dict_returns_keep_finite_mapping_members() {
         assert_eq!(fake.len(), 1, "{root}: {fake:?}");
         assert_eq!(fake[0].0, "unresolved", "{root}: {fake:?}");
     }
+    // Python methods named `map_or` or `then` are not collection/promise callbacks even on
+    // Collection/Promise receiver shapes that previously hit the shared fallback.
+    let lookalike = "class Item:\n    def ping_map_or(self): pass\n    def ping_then(self): pass\nclass Promise:\n    def then(self, cb): pass\ndef use(items: list[Item], p: Promise[Item]):\n    items.map_or(0, lambda a: a.ping_map_or())\n    p.then(lambda b: b.ping_then())\n";
+    let (_ws, ldb) = build_workspace(&[("lookalike.py", lookalike)]);
+    for expr in ["a.ping_map_or", "b.ping_then"] {
+        let cov = persisted_coverage(&ldb, "lookalike.py", expr);
+        assert_eq!(
+            cov.len(),
+            1,
+            "expected persisted row for Python lookalike {expr}: {cov:?}"
+        );
+        assert_eq!(
+            cov[0].0, "unresolved",
+            "Python map_or/then must not bind callback param for {expr}: {cov:?}"
+        );
+    }
 }
 #[test]
 fn collection_type_proof_matrix() {

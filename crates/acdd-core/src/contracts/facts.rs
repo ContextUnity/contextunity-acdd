@@ -273,7 +273,6 @@ node_detail_keys! {
         ClassicGlobal CLASSIC_GLOBAL => "classic_global",
         TestRole TEST_ROLE => "test_role",
         IsPublic IS_PUBLIC => "is_public",
-        RustDeriveTrait RUST_DERIVE_TRAIT => "rust_derive_trait",
         UrlStatus URL_STATUS => "url_status",
         ImportModules IMPORT_MODULES => "import_modules",
         TemplateBinding TEMPLATE_BINDING => "template_binding",
@@ -325,6 +324,7 @@ node_detail_keys! {
         CliCommandParser CLI_COMMAND_PARSER => "cli_command_parser",
         CliCommandSubcommand CLI_COMMAND_SUBCOMMAND => "cli_command_subcommand",
         CliCommandDispatch CLI_COMMAND_DISPATCH => "cli_command_dispatch",
+        AttributeRoles ATTRIBUTE_ROLES => "attribute_roles",
 }
 
 impl EntrypointCategory {

@@ -634,25 +634,22 @@ impl<'a> ValueFlowIndex<'a> {
         arg_index: usize,
         param_index: usize,
     ) -> TypeTarget<'a> {
-        let valid_arg =
-            arg_index == 0 || (arg_index == 1 && matches!(method, "map_or" | "map_or_else"));
-        if param_index != 0 || !valid_arg {
+        if param_index != 0 {
             return TypeTarget::Unknown;
         }
-        if let Some(result) = crate::languages::by_id(owner.language.as_str())
-            .and_then(|profile| profile.linker().callback_receiver(receiver, method))
-        {
+        if let Some(result) = crate::languages::by_id(owner.language.as_str()).and_then(|profile| {
+            profile
+                .linker()
+                .callback_receiver(receiver, method, arg_index)
+        }) {
             return result;
         }
         match receiver {
-            TypeTarget::Promise(inner) if matches!(method, "then" | "finally") => {
-                if method == "then" {
-                    (**inner).clone()
-                } else {
-                    TypeTarget::Unknown
-                }
+            TypeTarget::Collection { item, .. }
+                if arg_index == 0 && collection_callback(owner, method) =>
+            {
+                (**item).clone()
             }
-            TypeTarget::Collection { item, .. } if collection_callback(method) => (**item).clone(),
             _ => TypeTarget::Unknown,
         }
     }
@@ -803,34 +800,6 @@ impl<'a> ValueFlowIndex<'a> {
     }
 }
 
-pub(in crate::linker) fn collection_callback(method: &str) -> bool {
-    matches!(
-        method,
-        "map"
-            | "filter"
-            | "forEach"
-            | "find"
-            | "some"
-            | "every"
-            | "flatMap"
-            | "inspect"
-            | "filter_map"
-            | "flat_map"
-            | "for_each"
-            | "try_for_each"
-            | "position"
-            | "rposition"
-            | "take_while"
-            | "skip_while"
-            | "map_while"
-            | "partition"
-            | "find_map"
-            | "any"
-            | "all"
-            | "retain"
-    )
-}
-
 fn join_tuple_elements<'a>(
     targets: &[TypeTarget<'a>],
     linker: Option<&dyn crate::languages::profile::LanguageLinker>,
@@ -893,4 +862,10 @@ fn join_branch_targets<'a>(
         return targets.into_iter().next().unwrap();
     }
     TypeTarget::join(targets)
+}
+
+/// Whether `method` takes an element callback on a collection of the `owner`'s language.
+fn collection_callback(owner: &Node, method: &str) -> bool {
+    crate::languages::by_id(owner.language.as_str())
+        .is_some_and(|profile| profile.collection_callbacks().contains(&method))
 }

@@ -7,7 +7,9 @@ use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
     call, workspace_path, AstSearchCapabilities, AstSearchProbe, ImportPath, LanguageFamily,
     LanguageFileState, RustFileState, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    TestVocabulary,
 };
+use crate::models::details::AttributeRoles;
 use crate::models::{Facts, ReceiverHint, Reference};
 use std::path::Path;
 
@@ -31,7 +33,7 @@ pub(super) const RUST_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
 mod callable_args;
 mod cargo;
 pub(crate) mod cli_registration;
-mod grammar;
+pub(crate) mod grammar;
 mod items;
 pub(crate) mod macros;
 pub(in crate::languages) mod mutations;
@@ -82,7 +84,7 @@ fn has_cfg_test(node: Syntax<'_>, source: &str) -> bool {
     while let Some(declaration) = current {
         let mut sibling = declaration.prev_named_sibling();
         while let Some(attribute) = sibling.filter(|sibling| sibling.kind() == "attribute_item") {
-            if crate::models::details::is_cfg_test_attribute(text(attribute, source)) {
+            if macros::attributes::is_cfg_test_attribute(text(attribute, source)) {
                 return true;
             }
             sibling = attribute.prev_named_sibling();
@@ -228,6 +230,15 @@ pub(crate) static RUST: Rust = Rust;
 impl LanguageProfile for Rust {
     fn id(&self) -> &'static str {
         "rust"
+    }
+    fn test_vocabulary(&self) -> Option<&'static TestVocabulary> {
+        Some(&grammar::TEST_VOCABULARY)
+    }
+    fn reserved_words(&self) -> &'static [&'static str] {
+        grammar::RESERVED_WORDS
+    }
+    fn normalize_decorator<'a>(&self, raw: &'a str) -> &'a str {
+        macros::attributes::normalize(raw)
     }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(&grammar::RUST_SPEC)
@@ -704,6 +715,12 @@ impl LanguageProfile for Rust {
             _ => {}
         }
     }
+    fn collection_callbacks(&self) -> &'static [&'static str] {
+        grammar::COLLECTION_CALLBACKS
+    }
+    fn attribute_roles(&self, decorators: &[String], _bases: Option<&str>) -> AttributeRoles {
+        macros::attributes::roles(decorators)
+    }
     fn metadata(
         &self,
         node: Syntax<'_>,
@@ -805,26 +822,10 @@ impl LanguageProfile for Rust {
                 }
             }
         }
-        relations::member_access(span, facts, &["field_expression"]);
+        relations::member_access(span, facts, &["field_expression"], &[]);
     }
     fn test_attribute(&self, node: Syntax<'_>, source: &str) -> bool {
-        let mut matched = false;
-        macros::derives::for_each_preceding_attribute(node, |sibling| {
-            if matched {
-                return;
-            }
-            let raw = text(sibling, source);
-            if raw.contains("test") {
-                let value = raw.replace(' ', "");
-                if value == "#[test]"
-                    || value.starts_with("#[tokio::test")
-                    || value.starts_with("#[async_std::test")
-                {
-                    matched = true;
-                }
-            }
-        });
-        matched
+        macros::attributes::is_test_attribute(node, source)
     }
     fn entrypoint_role(
         &self,

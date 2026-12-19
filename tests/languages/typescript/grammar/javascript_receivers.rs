@@ -78,6 +78,7 @@ function use() { const receiver = new Legacy(); receiver.run(); }
 ("guard3-2.js", "function Service() {} Service.prototype.run = implementation; const implementation = function() {}; new Service().run();", &[("new Service().run", "unresolved|ambiguous", "", "", None)]),
 ("named.js", "function Service() {} function implementation(value) { return value; } Service.prototype.run = implementation; new Service().run(1);", &[("new Service().run", "resolved", "function", "implementation", None)]),
 ("arrow.js", "class Service { finish() {} } Service.prototype.run = () => this.finish(); new Service().run();", &[("new Service().run", "resolved", "", "", None), ("this.finish", "unresolved", "", "", None)]),
+("class_arrow.ts", "class Service { finish() {} handler = () => this.finish(); } const s = new Service(); s.handler();", &[("this.finish", "unresolved", "", "", None)]),
 ("early.js", "function Service() {} new Service().run(); Service.prototype.run = function() {};", &[("new Service().run", "unresolved", "", "", None)]),
     ];
     for &(path, source, expectations) in cases {
