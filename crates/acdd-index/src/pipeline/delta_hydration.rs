@@ -3,6 +3,7 @@ use super::delta_frontiers::{load_frontier_local_facts, DeltaAdmission, DeltaFro
 use super::invalidation::named_projection_candidates;
 use crate::ast;
 use crate::db::writer::pipeline_session::PipelineDbSession;
+use crate::languages::types::dotted_any;
 use crate::linker;
 use crate::models::{compact_graph::CompactGraph, FileEntry, Node};
 use crate::typed_facts::{decode_facts, TypedFacts};
@@ -167,7 +168,7 @@ pub(super) fn hydrate_and_link_delta(
             f.docs
                 .iter()
                 .flat_map(|doc| doc.referenced_symbols.iter())
-                .map(|symbol| symbol.replace("::", "."))
+                .map(|symbol| dotted_any(symbol).into_owned())
                 .filter(|symbol| !symbol.is_empty()),
         );
     }

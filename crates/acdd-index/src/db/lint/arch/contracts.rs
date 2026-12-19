@@ -145,7 +145,7 @@ fn impl_node_satisfies_selector(
         && language_ok
         && !direct_edges_by_src.contains_key(&impl_node.hash)
         && to_sel.symbols.iter().any(|s| {
-            let symbol = s.replace("::", ".");
+            let symbol = crate::languages::types::dotted_any(s);
             clean == symbol || clean.ends_with(&format!(".{symbol}"))
         });
     sym_ok

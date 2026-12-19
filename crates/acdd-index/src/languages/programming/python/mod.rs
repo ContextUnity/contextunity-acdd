@@ -184,7 +184,11 @@ static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     comments: &["comment"],
     mutations: mutations::KINDS,
     string_literals: Some(&lexical::LITERALS),
-    call_syntax: &[crate::languages::types::CallSyntax::new("call", "function", "arguments")],
+    call_syntax: &[crate::languages::types::CallSyntax::new(
+        "call",
+        "function",
+        "arguments",
+    )],
     keyword_argument: Some(("keyword_argument", "name")),
     lone_arguments: &["generator_expression"],
     ..SyntaxGrammarSpec::DEFAULT
@@ -195,6 +199,8 @@ const PYTHON_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
     crate::languages::types::TypeSyntax {
         generics: &[('[', ']')],
         union: Some('|'),
+        relative_roots: &[(".", crate::languages::types::RelativeRoot::Current)],
+        module_root_files: &["__init__.py"],
         ..crate::languages::types::DOTTED
     };
 

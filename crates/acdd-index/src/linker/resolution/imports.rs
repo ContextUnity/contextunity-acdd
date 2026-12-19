@@ -1,5 +1,6 @@
 use super::context::FileResolver;
 use crate::languages::profile::ProfileLinker;
+use crate::languages::types::dotted_any;
 use crate::languages::{LanguageFamily, LanguageProfile};
 use crate::linker::{
     semantic_context,
@@ -129,7 +130,7 @@ fn external_origin_at<'a>(
             {
                 return None;
             }
-            Some((origin.replace("::", "."), line))
+            Some((dotted_any(origin).into_owned(), line))
         }
         _ => None,
     }

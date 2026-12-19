@@ -129,7 +129,7 @@ pub(super) fn emit_callable_arg(
         arg = inner;
     }
     let raw = patterns::path_without_generics(arg, ctx.source);
-    let raw = raw.as_ref();
+    let raw = raw.as_str();
     let is_callable_arg = match arg.kind() {
         "identifier" => {
             !matches!(raw, "self" | "true" | "false" | "_")

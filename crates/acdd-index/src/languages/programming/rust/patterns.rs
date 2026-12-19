@@ -83,26 +83,29 @@ pub(crate) fn imported_callable_names(
     }));
 }
 
-/// A scoped path rebuilt from its parsed components without generic arguments
-/// (`Row::<fn() -> i32>::parse` -> `Row::parse`), so neither operators inside const arguments nor
-/// whitespace around `::` and `<...>` reach the lookup key.
-pub(crate) fn path_without_generics<'a>(
-    node: Syntax<'_>,
-    source: &'a str,
-) -> std::borrow::Cow<'a, str> {
-    let part = |field: &str| node.child_by_field_name(field);
-    match node.kind() {
-        "scoped_identifier" | "scoped_type_identifier" => {
-            let name = part("name").map_or("", |name| text(name, source));
-            let path = part("path").map(|path| path_without_generics(path, source));
-            format!("{}::{name}", path.unwrap_or_default()).into()
+/// A scoped path joined from its parsed name components with the profile separator, skipping every
+/// type-argument subtree (`Row::<fn() -> i32>::parse` -> `Row::parse`), so neither comments, literals,
+/// nor operators inside generic arguments reach the lookup key.
+pub(crate) fn path_without_generics(node: Syntax<'_>, source: &str) -> String {
+    fn components<'a>(node: Syntax<'_>, source: &'a str, out: &mut Vec<&'a str>) {
+        let field = |name: &str| node.child_by_field_name(name);
+        let inner = match node.kind() {
+            "scoped_identifier" | "scoped_type_identifier" => {
+                field("path").inspect(|path| components(*path, source, out));
+                field("name")
+            }
+            "generic_type" | "generic_type_with_turbofish" => field("type"),
+            "generic_function" => field("function"),
+            _ => {
+                out.push(text(node, source).trim());
+                None
+            }
+        };
+        if let Some(inner) = inner {
+            components(inner, source, out);
         }
-        "generic_type" | "generic_type_with_turbofish" => {
-            part("type").map_or_else(Default::default, |ty| path_without_generics(ty, source))
-        }
-        "generic_function" => part("function").map_or_else(Default::default, |function| {
-            path_without_generics(function, source)
-        }),
-        _ => text(node, source).trim().into(),
     }
+    let mut parts = Vec::new();
+    components(node, source, &mut parts);
+    parts.join(super::RUST_TYPE_SYNTAX.separator)
 }

@@ -1,5 +1,6 @@
 use crate::interner::SymbolId;
 use crate::languages;
+use crate::languages::types::head_any;
 #[cfg(feature = "lang-html")]
 use crate::linker::html::expression_registry as html_expression_registry;
 #[cfg(feature = "lang-html")]
@@ -126,7 +127,7 @@ fn emit_sql_table_relations(
         {
             continue;
         }
-        let Some(macro_head) = macro_path.split("::").next() else {
+        let Some(macro_head) = Some(head_any(macro_path)) else {
             continue;
         };
         if parents.get(reference.source.as_str()) != parents.get(model.id.as_str())

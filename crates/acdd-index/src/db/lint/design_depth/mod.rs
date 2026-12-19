@@ -135,7 +135,7 @@ fn load_unresolved_references(conn: &Connection) -> Result<HashMap<String, Vec<(
     while let Some(row) = rows.next()? {
         let (path, line, expression): (String, usize, String) =
             (row.get(0)?, row.get(1)?, row.get(2)?);
-        let tail = expression.rsplit(['.', ':']).next().unwrap_or_default();
+        let tail = crate::languages::types::last_any(&expression);
         if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             references
                 .entry(path)

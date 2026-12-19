@@ -1,7 +1,6 @@
 use super::emit::ModuleExport;
-use super::naming::{evidence_tail, pkg_scope_for_path};
 use crate::db::traversal::dead_tails::{decode_local_facts, DeadTailsNode};
-use crate::languages::dependency_registry::DependencyRegistry;
+use crate::languages::types::last_any;
 use crate::models::tags::{EdgeKind, NodeKind};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -49,13 +48,6 @@ fn is_bin_or_build_path(path: &str, build_script_files: &HashSet<String>) -> boo
         || path.contains("/src/bin/")
 }
 
-fn module_tail_name(qualname: &str) -> &str {
-    qualname
-        .rsplit('.')
-        .find(|s| !matches!(*s, "lib" | "mod" | "main"))
-        .unwrap_or("")
-}
-
 /// Non-module items named `name` declared directly inside module `mod_hash`.
 pub(super) fn module_members<'a>(
     nodes: &HashMap<i64, DeadTailsNode>,
@@ -68,50 +60,15 @@ pub(super) fn module_members<'a>(
         .and_then(|m| qual_to_hashes.get(format!("{}.{name}", m.qualname).as_str()))
         .map_or(&[], Vec::as_slice)
 }
-
-fn is_crate_lib_root(path: &str) -> bool {
-    path == "src/lib.rs"
-        || path.ends_with("/src/lib.rs")
-        || path == "lib.rs"
-        || path.ends_with("/lib.rs")
-}
-
-fn is_crate_root_path(path: &str) -> bool {
-    is_crate_lib_root(path)
-        || path == "src/main.rs"
-        || path.ends_with("/src/main.rs")
-        || path == "main.rs"
-        || path.ends_with("/main.rs")
-}
-
-fn is_dir_root_mod(path: &str) -> bool {
-    is_crate_root_path(path) || path == "mod.rs" || path.ends_with("/mod.rs")
-}
-
-fn crate_ident_for_lib(path: &str, dep_registry: Option<&DependencyRegistry>) -> Option<String> {
-    if !is_crate_lib_root(path) {
-        return None;
-    }
-    if let Some((_, name)) = dep_registry.and_then(|reg| reg.rust_package_for_path(path)) {
-        return Some(name.to_owned());
-    }
-    path.strip_suffix("/src/lib.rs")
-        .and_then(|prefix| prefix.rsplit('/').next())
-        .map(|s| s.replace('-', "_"))
-}
-
-/// Public-item tracking over the persisted `is_public` fact; `any_language` lifts the Rust-only gate
-/// of `unused_public_api` for the language-agnostic `over_wide_visibility`.
+/// Public-item tracking over the persisted `is_public` fact, for every language that persists it.
 pub(super) fn should_track_public_item(
     node: &DeadTailsNode,
     enum_qualnames: &HashSet<&str>,
     build_script_files: &HashSet<String>,
-    any_language: bool,
 ) -> bool {
     if node.is_test_ctx
         || node.generated
         || !node.flags.is_public
-        || !(any_language || node.language == "rust")
         || is_bin_or_build_path(&node.path, build_script_files)
     {
         return false;
@@ -135,14 +92,14 @@ pub(super) fn should_track_public_item(
             .is_some_and(|(parent_qn, _)| enum_qualnames.contains(parent_qn)))
 }
 
-pub(super) struct RustLocalFactsData {
+pub(super) struct LocalFactsData {
     pub(super) module_import_aliases: HashMap<(String, String), Vec<String>>,
     pub(super) mixed_prod_refs: HashMap<String, HashSet<String>>,
-    /// Terminal referenced name to the paths of every Rust file referencing it.
+    /// Terminal referenced name to the paths of every file referencing it.
     pub(super) name_refs: HashMap<String, HashSet<String>>,
 }
 
-impl RustLocalFactsData {
+impl LocalFactsData {
     fn record_file_references(
         &mut self,
         path: &str,
@@ -161,9 +118,10 @@ impl RustLocalFactsData {
                 .as_ref()
                 .filter(|_| r.kind == EdgeKind::Imports.as_str());
             if let Some(module) = import_module {
-                let renamed = r.alias.as_ref().filter(|alias| {
-                    is_prod_source && *alias != "*" && *alias != evidence_tail(module)
-                });
+                let renamed = r
+                    .alias
+                    .as_ref()
+                    .filter(|alias| is_prod_source && *alias != "*" && *alias != last_any(module));
                 if let Some(alias) = renamed {
                     self.module_import_aliases
                         .entry((path.to_owned(), module.clone()))
@@ -181,7 +139,7 @@ impl RustLocalFactsData {
                 .flatten()
             {
                 self.name_refs
-                    .entry(evidence_tail(name).to_owned())
+                    .entry(last_any(name).to_owned())
                     .or_default()
                     .insert(path.to_owned());
             }
@@ -196,15 +154,15 @@ impl RustLocalFactsData {
     }
 }
 
-pub(super) fn load_rust_local_facts(
+pub(super) fn load_local_facts(
     conn: &Connection,
     paths_needing_lines: &HashSet<String>,
     mixed_files: &HashSet<&str>,
     nodes_by_id: &HashMap<&str, &DeadTailsNode>,
     exports: &mut [ModuleExport],
-) -> Result<RustLocalFactsData> {
+) -> Result<LocalFactsData> {
     let mut ref_lines: HashMap<(String, String, Option<String>), usize> = HashMap::new();
-    let mut data = RustLocalFactsData {
+    let mut data = LocalFactsData {
         module_import_aliases: HashMap::new(),
         name_refs: HashMap::new(),
         mixed_prod_refs: mixed_files
@@ -214,7 +172,7 @@ pub(super) fn load_rust_local_facts(
     };
     let decoded = decode_local_facts(
         conn,
-        "SELECT path, facts_blob FROM local_facts WHERE language = 'rust'",
+        "SELECT path, facts_blob FROM local_facts",
         |_| true,
         |typed| typed.facts.references,
     )?;
@@ -250,7 +208,7 @@ pub(super) fn load_module_exports(
     let mut stmt = conn.prepare(
         "SELECT node_hash, details
          FROM nodes
-         WHERE kind = 'module' AND language = 'rust' AND is_test = 0 AND details LIKE '%\"exports\"%'",
+         WHERE kind = 'module' AND is_test = 0 AND details LIKE '%\"exports\"%'",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -299,7 +257,8 @@ pub(super) fn collect_build_script_files(
     nodes: &HashMap<i64, DeadTailsNode>,
 ) -> Result<HashSet<String>> {
     let mut build_files = HashSet::new();
-    let mut stmt = conn.prepare("SELECT path FROM files WHERE language = 'rust'")?;
+    let mut stmt =
+        conn.prepare("SELECT path FROM files WHERE path = 'build.rs' OR path LIKE '%/build.rs'")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
@@ -348,7 +307,7 @@ impl EdgeEvidence {
         evidence: &str,
     ) -> bool {
         let dst_is_module = dst.kind == NodeKind::Module.as_str();
-        let tail = evidence_tail(evidence);
+        let tail = last_any(evidence);
         if dst_is_module {
             self.consumer_imported_names
                 .entry((src.path.clone(), dst.hash))
@@ -488,7 +447,7 @@ fn expand_module_reexport_edge(
 ) -> bool {
     let node_path = |th: &i64| nodes.get(th).map(|n| n.path.clone());
     let parent = &exports[edge.export_idx];
-    let tail = evidence_tail(&parent.target_expr);
+    let tail = last_any(&parent.target_expr);
     let direct = if parent.star {
         &[][..]
     } else {
@@ -569,37 +528,4 @@ pub(super) fn expand_reexport_targets(
             break;
         }
     }
-}
-
-pub(super) struct ExportMeta<'a> {
-    pub(super) mod_tail: &'a str,
-    pub(super) crate_ident: Option<String>,
-    pub(super) pkg_scope: String,
-    pub(super) exp_dir: &'a str,
-    pub(super) is_crate_root: bool,
-    pub(super) is_dir_root_mod: bool,
-}
-
-pub(super) fn export_metas<'a>(
-    exports: &'a [ModuleExport],
-    dep_registry: Option<&DependencyRegistry>,
-) -> Vec<ExportMeta<'a>> {
-    exports
-        .iter()
-        .map(|exp| {
-            let is_crate_root = is_crate_root_path(&exp.mod_path);
-            ExportMeta {
-                mod_tail: if is_crate_root {
-                    ""
-                } else {
-                    module_tail_name(&exp.module_qualname)
-                },
-                crate_ident: crate_ident_for_lib(&exp.mod_path, dep_registry),
-                pkg_scope: pkg_scope_for_path(&exp.mod_path, dep_registry),
-                exp_dir: exp.mod_path.rsplit_once('/').map_or("", |(d, _)| d),
-                is_crate_root,
-                is_dir_root_mod: is_dir_root_mod(&exp.mod_path),
-            }
-        })
-        .collect()
 }

@@ -334,13 +334,7 @@ fn main() {
         "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
     )])
     .unwrap();
-    let res = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
-        .categories(&[LintCategory::DeadTails])
-        .rule_ids(&["dead_tails.unused_public_api".to_owned()])
-        .min_severity(LintSeverity::Error)
-        .arch(&opt_in_arch)
-        .run()
-        .unwrap();
+    let res = unused_public_api_report(&ws, &conn, &opt_in_arch);
     let items = res["items"].as_array().unwrap();
 
     let expect_flagged = [
@@ -1201,4 +1195,111 @@ fn arch_over_wide_visibility_flags_only_in_package_consumed_items_matrix() {
         ["in_pkg_only"],
         "only the item consumed solely inside its package is over-wide; zero-consumer items stay with unused_public_api, items used by integration tests, the bin target, or reachable from their signatures stay public: {res:?}"
     );
+}
+
+#[test]
+fn dead_tails_unused_public_api_is_generic_over_profile_languages() {
+    type Row = (
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+    );
+    let rows: Vec<Row> = vec![
+        #[cfg(feature = "lang-python")]
+        (
+            &[
+                ("pkg_a/api.py", "def used_api():\n    return 1\n\n\ndef unused_api():\n    return 2\n"),
+                (
+                    "pkg_b/consumer.py",
+                    "from pkg_a.api import used_api\n\n\ndef run():\n    return used_api()\n",
+                ),
+            ],
+            "unused_api",
+            "used_api",
+        ),
+        #[cfg(feature = "lang-typescript")]
+        (
+            &[
+                (
+                    "lib/api.ts",
+                    "export function usedApi(): number { return 1; }\nexport function unusedApi(): number { return 2; }\n",
+                ),
+                (
+                    "app/consumer.ts",
+                    "import { usedApi } from \"../lib/api\";\nexport function run(): number { return usedApi(); }\n",
+                ),
+            ],
+            "unusedApi",
+            "usedApi",
+        ),
+        #[cfg(feature = "lang-python")]
+        (
+            &[
+                ("pkg_a/pyproject.toml", "[project]\nname = \"pkg-a\"\nversion = \"0.1.0\"\n"),
+                ("pkg_b/pyproject.toml", "[project]\nname = \"pkg-b\"\nversion = \"0.1.0\"\ndependencies = [\"pkg-a\"]\n"),
+                ("pkg_a/api.py", "def used_api():\n    return 1\n\n\ndef unused_api():\n    return 2\n"),
+                (
+                    "pkg_b/consumer.py",
+                    "from pkg_a.api import used_api\n\n\ndef run():\n    return used_api()\n",
+                ),
+            ],
+            "unused_api",
+            "used_api",
+        ),
+        #[cfg(feature = "lang-typescript")]
+        (
+            &[
+                ("lib/package.json", "{\"name\":\"pkg-lib\"}"),
+                ("app/package.json", "{\"name\":\"pkg-app\",\"dependencies\":{\"pkg-lib\":\"1.0.0\"}}"),
+                (
+                    "lib/api.ts",
+                    "export function usedApi(): number { return 1; }\nexport function unusedApi(): number { return 2; }\n",
+                ),
+                (
+                    "app/consumer.ts",
+                    "import { usedApi } from \"../lib/api\";\nexport function run(): number { return usedApi(); }\n",
+                ),
+            ],
+            "unusedApi",
+            "usedApi",
+        ),
+    ];
+    let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+    )])
+    .unwrap();
+    for (files, flagged, live) in rows {
+        let ws = Workspace::with_files(files);
+        ws.build();
+        let conn = ws.open();
+        let res = unused_public_api_report(&ws, &conn, &arch);
+        let symbols: Vec<&str> = res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["symbol"].as_str())
+            .collect();
+        let has = |name: &str| symbols.iter().any(|s| s.rsplit('.').next() == Some(name));
+        assert!(has(flagged), "{flagged} must be reported: {symbols:?}");
+        assert!(
+            !has(live),
+            "{live} is imported by another package: {symbols:?}"
+        );
+    }
+}
+
+/// The opt-in `dead_tails.unused_public_api` findings of an indexed workspace.
+fn unused_public_api_report(
+    ws: &Workspace,
+    conn: &rusqlite::Connection,
+    arch: &acdd_lint::ArchitectureConfig,
+) -> serde_json::Value {
+    crate::LintQuery::new(conn, Some(ws.root()), &page(100, 0, None))
+        .categories(&[LintCategory::DeadTails])
+        .rule_ids(&["dead_tails.unused_public_api".to_owned()])
+        .min_severity(LintSeverity::Error)
+        .arch(arch)
+        .run()
+        .unwrap()
 }

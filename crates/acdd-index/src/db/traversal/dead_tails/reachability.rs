@@ -105,13 +105,10 @@ fn is_dangling_internal_symbol(
     node_names: &HashSet<String>,
     module_names: &HashSet<String>,
 ) -> bool {
-    let Some(rest) = symbol
-        .strip_prefix("crate::")
-        .or_else(|| symbol.strip_prefix("super::"))
-        .or_else(|| symbol.strip_prefix("self::"))
-    else {
+    let Some((syntax, relative)) = crate::languages::types::token_relative_any(symbol) else {
         return false;
     };
+    let rest = relative.rest;
     if rest.is_empty()
         || symbol.contains('(')
         || symbol.contains('.')
@@ -121,7 +118,7 @@ fn is_dangling_internal_symbol(
     {
         return false;
     }
-    let segs: Vec<&str> = rest.split("::").collect();
+    let segs: Vec<&str> = syntax.segments(rest).collect();
     let (Some(&first), Some(&last)) = (segs.first(), segs.last()) else {
         return false;
     };
@@ -149,13 +146,21 @@ pub(super) fn collect_dangling_calls(
     upper: &str,
     graph: &DeadTailsGraph,
 ) -> Result<Vec<DanglingCall>> {
+    let rooted = crate::languages::types::token_relative_globs()
+        .iter()
+        .map(|glob| format!("d.symbol GLOB '{glob}'"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    if rooted.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare(&format!(
         "SELECT p.path, d.symbol, d.kind, d.resolution
          FROM dependencies d
          JOIN path_dictionary p ON p.path_id = d.owner_id
          WHERE d.resolution = '{unresolved}'
            AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))
-           AND (d.symbol GLOB 'crate::*' OR d.symbol GLOB 'super::*' OR d.symbol GLOB 'self::*')
+           AND ({rooted})
            AND d.symbol NOT GLOB '*(*'
            AND d.symbol NOT GLOB '*.*'",
         unresolved = CoverageStatus::Unresolved.as_str(),

@@ -3,6 +3,17 @@ pub(crate) const MAX_VALUE_FLOW_TYPE_DEPTH: usize = 8;
 
 use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 
+/// What a relative root token is relative to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelativeRoot {
+    /// The package or crate root.
+    Package,
+    /// The requester's own module (or package for leading dots).
+    Current,
+    /// The module above the requester.
+    Parent,
+}
+
 /// Annotation vocabulary a profile declares; the parser holds no language knowledge of its own.
 pub struct TypeSyntax {
     /// Separator between path segments (`::`, `.`).
@@ -15,6 +26,14 @@ pub struct TypeSyntax {
     pub slice: bool,
     /// Delimiter of a union annotation (`A | B`), read as `Union` of its members.
     pub union: Option<char>,
+    /// Tokens that root a path at the requester (`crate`, `self`, `super`; `.` for leading dots).
+    pub relative_roots: &'static [(&'static str, RelativeRoot)],
+    /// File names that make their directory a module (`mod.rs`, `__init__.py`, `index.ts`).
+    pub module_root_files: &'static [&'static str],
+    /// File names that root a whole package (`lib.rs`, `main.rs`); also module roots of their directory.
+    pub package_root_files: &'static [&'static str],
+    /// Extension of the `<dir>.<ext>` file that is the module of directory `<dir>`.
+    pub sibling_module_extension: Option<&'static str>,
 }
 
 /// Dotted paths with angle- or square-bracket generics; the default for profiles without overrides.
@@ -24,6 +43,16 @@ pub(crate) const DOTTED: TypeSyntax = TypeSyntax {
     references: false,
     slice: false,
     union: None,
+    relative_roots: &[],
+    module_root_files: &[],
+    package_root_files: &[],
+    sibling_module_extension: None,
+};
+
+/// Profiles whose text carries no path syntax (data formats): the empty separator makes every expression one segment.
+pub(crate) const NO_PATH: TypeSyntax = TypeSyntax {
+    separator: "",
+    ..DOTTED
 };
 
 impl TypeSyntax {
@@ -40,7 +69,7 @@ impl TypeSyntax {
         }
     }
 
-    fn opens(&self, c: char) -> bool {
+    pub(super) fn opens(&self, c: char) -> bool {
         self.generics.iter().any(|&(open, _)| c == open)
     }
 
@@ -212,7 +241,7 @@ mod type_ref_tests {
         generics: &[('<', '>')],
         references: true,
         slice: true,
-        union: None,
+        ..DOTTED
     };
 
     fn path(segments: &[&str], args: Vec<TypeExpr>, reference: bool, mutable: bool) -> TypeExpr {

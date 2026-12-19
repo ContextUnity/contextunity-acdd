@@ -258,7 +258,17 @@ fn apply_parsed_manifest(
     parsed_families: &mut Vec<crate::languages::types::LanguageFamily>,
     registry: &mut DependencyRegistry,
 ) {
-    if !parsed.own_packages.is_empty() {
+    if let Some(name) = parsed.own_packages.first() {
+        // The manifest's declared package name, per family so colocated ecosystems keep their own.
+        for &family in parsed.ecosystem.families() {
+            let scopes = registry.package_names.entry(family).or_default();
+            let slot = scopes
+                .entry(scope.to_owned())
+                .or_insert_with(|| name.clone());
+            if name < slot {
+                slot.clone_from(name);
+            }
+        }
         registry
             .own_packages
             .entry(scope.to_owned())

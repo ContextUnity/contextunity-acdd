@@ -57,12 +57,7 @@ pub(super) fn emit_over_wide_violations(
             || !ev.consumers.contains_key(&node.hash)
             || cross.contains(&node.hash)
             || !inputs.scope.in_scope(&node.path)
-            || !should_track_public_item(
-                node,
-                inputs.enum_qualnames,
-                inputs.build_script_files,
-                true,
-            )
+            || !should_track_public_item(node, inputs.enum_qualnames, inputs.build_script_files)
         {
             continue;
         }

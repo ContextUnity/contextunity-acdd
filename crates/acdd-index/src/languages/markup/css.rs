@@ -69,6 +69,10 @@ impl LanguageProfile for Css {
         "css"
     }
 
+    fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
+        &crate::languages::types::NO_PATH
+    }
+
     fn extensions(&self) -> &'static [&'static str] {
         &["css"]
     }

@@ -122,7 +122,9 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         candidates,
         lookup_key,
     );
-    if r.expression.starts_with("::")
+    if ctx
+        .profile
+        .is_some_and(|profile| profile.type_syntax().is_absolute(&r.expression))
         && ctx.input.semantic_context.is_root_shadowed(ctx.path, first)
     {
         state.shadowed = true;
@@ -680,8 +682,11 @@ fn normalize_reference_expression<'a>(
     ctx: &PhaseContext<'_, '_, '_>,
     r: &'a Reference,
 ) -> Cow<'a, str> {
-    if r.expression.contains("::") {
-        let normalized = r.expression.replace("::", ".");
+    let dotted = ctx.profile.map_or_else(
+        || crate::languages::types::dotted_any(&r.expression),
+        |profile| profile.type_syntax().dotted(&r.expression),
+    );
+    if let Cow::Owned(normalized) = dotted {
         Cow::Owned(normalized.trim_start_matches('.').to_owned())
     } else if ctx
         .profile

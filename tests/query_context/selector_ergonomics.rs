@@ -1033,6 +1033,29 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
          function untyped(a) { a.balance = 2; }\n\
          function read(a: Account) { return a.balance; }\n",
     );
+    // A `pub(in crate::m)` field admits writers in m's descendants whether m is inline in the crate root
+    // (`x`, with a child file and a nested inline module) or out of line (`src/p.rs`, `src/q/mod.rs`);
+    // the write from the sibling `other` module binds nothing.
+    ws.write(
+        "src/lib.rs",
+        "pub mod x {\n    pub struct Inner { pub(in crate::x) count: i32 }\n    pub struct Outer { pub(in crate::x) inner: Inner }\n    pub mod y;\n    pub mod r { use crate::x::Outer; pub fn bump_r(o: &mut Outer) { o.inner.count = 1; } }\n}\npub mod p;\npub mod q;\npub mod other;\n",
+    );
+    for (path, m) in [("src/p.rs", "p"), ("src/q/mod.rs", "q")] {
+        ws.write(path, &format!("pub struct Inner {{ pub(in crate::{m}) count: i32 }}\npub struct Outer {{ pub(in crate::{m}) inner: Inner }}\npub mod y;\n"));
+    }
+    for (path, m, writer) in [
+        ("src/x/y.rs", "x", "bump_x"),
+        ("src/p/y.rs", "p", "bump_p"),
+        ("src/q/y.rs", "q", "bump_q"),
+        ("src/other.rs", "x", "poke"),
+    ] {
+        ws.write(
+            path,
+            &format!(
+                "use crate::{m}::Outer;\npub fn {writer}(o: &mut Outer) {{ o.inner.count = 1; }}\n"
+            ),
+        );
+    }
     ws.build();
     let conn = ws.open();
     let arch_cfg = ArchitectureConfig::default();
@@ -1121,6 +1144,10 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
         // An anonymous generator writes through its own parameter.
         ("app/account.ts", 22, "gen_shadow", "Account.third"),
         ("app/account.ts", 22, "run", "Other.second"),
+        ("src/lib.rs", 5, "bump_r", "Inner.count"),
+        ("src/p/y.rs", 2, "bump_p", "Inner.count"),
+        ("src/q/y.rs", 2, "bump_q", "Inner.count"),
+        ("src/x/y.rs", 2, "bump_x", "Inner.count"),
     ]
     .iter()
     .map(|&(path, line, caller, field)| {
@@ -1211,6 +1238,10 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
         "app/account.ts:21 abstract_shadow -> app/account.ts app.account.Account.third",
         "app/account.ts:22 gen_shadow -> app/account.ts app.account.Account.third",
         "app/account.ts:22 run -> app/account.ts app.account.Other.second",
+        "src/lib.rs:5 bump_r -> src/lib.rs src.lib.x.Inner.count",
+        "src/p/y.rs:2 bump_p -> src/p.rs src.p.Inner.count",
+        "src/q/y.rs:2 bump_q -> src/q/mod.rs src.q.Inner.count",
+        "src/x/y.rs:2 bump_x -> src/lib.rs src.lib.x.Inner.count",
     ];
     assert_eq!(occurrences, expected, "persisted mutates occurrences");
 }

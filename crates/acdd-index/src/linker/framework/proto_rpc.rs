@@ -1,3 +1,4 @@
+use crate::languages::types::{last_any, split_last_any};
 use crate::models::{
     compact_graph::CompactGraph as Graph,
     tags::{EdgeKind, LanguageId, NodeKind},
@@ -54,13 +55,7 @@ fn strip_service_affixes(type_name: &str) -> Vec<(&str, ServiceRole)> {
             &["Unimplemented", "Unsafe"],
         ),
     ];
-    let trimmed = type_name
-        .rsplit('.')
-        .next()
-        .unwrap_or(type_name)
-        .rsplit("::")
-        .next()
-        .unwrap_or(type_name);
+    let trimmed = last_any(type_name);
     if trimmed.is_empty() {
         return Vec::new();
     }
@@ -177,17 +172,6 @@ impl<'a> ProtoRpcIndex<'a> {
     }
 }
 
-fn split_member_call(expr: &str) -> Option<(&str, &str)> {
-    let dot = expr.rfind('.');
-    let colon = expr.rfind("::");
-    match (dot, colon) {
-        (Some(d), Some(c)) if c > d => Some((&expr[..c], &expr[c + 2..])),
-        (Some(d), _) => Some((&expr[..d], &expr[d + 1..])),
-        (None, Some(c)) => Some((&expr[..c], &expr[c + 2..])),
-        (None, None) => None,
-    }
-}
-
 /// Emits cross-language edges linking service implementations and stub/client calls to `.proto` RPCs.
 pub(in crate::linker) fn compose_file_relations(
     path: &str,
@@ -299,7 +283,7 @@ fn emit_client_call_edges(
         .iter()
         .filter(|reference| matches!(reference.kind.as_str(), "calls" | "possible_calls"))
     {
-        let Some((receiver, method_name)) = split_member_call(&reference.expression) else {
+        let Some((receiver, method_name)) = split_last_any(&reference.expression) else {
             continue;
         };
         let service_keys: Vec<String> = match index.resolve_service_role(receiver) {

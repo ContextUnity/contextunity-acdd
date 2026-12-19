@@ -2,6 +2,7 @@ const PARALLEL_LINKER_PREP_MIN_NODES: usize = 2048;
 
 use crate::interner;
 use crate::languages::profile::ProfileLinker;
+use crate::languages::types::dotted_any;
 
 use crate::languages::{self};
 use crate::models::{compact_graph::CompactGraph as Graph, Graph as PublicGraph};
@@ -709,7 +710,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
                             .filter_map(|claim| claim["name"].as_str())
                     }))
             })
-            .map(|name| name.replace("::", "."))
+            .map(|name| dotted_any(name).into_owned())
             .collect();
         let build_names = || {
             let mut by_name: HashMap<&str, Vec<&Node>> = HashMap::with_capacity(nodes.len());

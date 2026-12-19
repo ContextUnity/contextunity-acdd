@@ -2,6 +2,7 @@
 
 use super::context::{languages, Context, Node, TypeTarget};
 use crate::languages::profile::ProfileLinker;
+use crate::languages::types::syntax_for_language;
 
 pub(super) struct ReturnProjection<'p, 'a> {
     pub(super) owner: &'a Node,
@@ -115,10 +116,7 @@ impl<'a> Context<'a> {
         ctx: &ReturnProjection<'_, 'a>,
         depth: usize,
     ) -> TypeTarget<'a> {
-        let short = constructor
-            .rsplit_once("::")
-            .or_else(|| constructor.rsplit_once('.'))
-            .map_or(constructor, |(_, tail)| tail);
+        let short = syntax_for_language(ctx.owner.language.as_str()).last(constructor);
         let first = args
             .first()
             .map(|arg| self.project_return_node(arg, ctx, depth + 1))

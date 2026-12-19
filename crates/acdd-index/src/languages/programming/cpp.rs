@@ -195,7 +195,16 @@ fn enclosing_class_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str
         .filter(|name| !name.is_empty())
 }
 
+/// Scope-qualified names (`ns::Type`).
+const CPP_TYPE_SYNTAX: crate::languages::types::TypeSyntax = crate::languages::types::TypeSyntax {
+    separator: "::",
+    ..crate::languages::types::DOTTED
+};
+
 impl LanguageProfile for Cpp {
+    fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
+        &CPP_TYPE_SYNTAX
+    }
     fn id(&self) -> &'static str {
         "cpp"
     }

@@ -73,6 +73,8 @@ pub struct DependencyRegistry {
     pub(in crate::languages) module_prefixes:
         HashMap<LanguageFamily, HashMap<String, Vec<ModulePrefix>>>,
     pub(crate) own_packages: HashMap<String, HashSet<String>>,
+    /// Declared package name of each manifest scope per language family.
+    pub(in crate::languages) package_names: HashMap<LanguageFamily, HashMap<String, String>>,
     pub(crate) workspaces: HashSet<String>,
     pub(crate) named_provider_scopes:
         HashMap<crate::languages::manifests::projections::NamedProviderScope, String>,
@@ -201,6 +203,22 @@ impl DependencyRegistry {
         #[cfg(feature = "lang-rust")]
         let name = name.or_else(|| self.rust_root_crates.get(scope).map(String::as_str));
         Some((scope, name?))
+    }
+
+    /// Manifest package of the source file `path` by its language family: the family, the package scope
+    /// directory, and the declared library name when the manifest format carries one.
+    pub fn package_for_file(&self, path: &str) -> Option<(LanguageFamily, &str, Option<&str>)> {
+        let family = crate::languages::for_path(Path::new(path))?.family();
+        let scope = self.nearest_manifest_scope_for_path(family, path)?;
+        let name = if family == LanguageFamily("rust") {
+            self.rust_package_for_path(path).map(|(_, name)| name)
+        } else {
+            self.package_names
+                .get(&family)
+                .and_then(|scopes| scopes.get(scope))
+                .map(String::as_str)
+        };
+        Some((family, scope, name))
     }
 
     /// Returns whether `path` is a sibling non-library Cargo target (`tests/`, `examples/`,

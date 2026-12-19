@@ -1,6 +1,7 @@
 use super::context::document_symbol_candidates;
 use super::input::ResolutionInput;
 use crate::docs::{markdown_slug, resolve_document_target};
+use crate::languages::types::dotted_any;
 use crate::models::json_usize;
 use crate::models::tags::EdgeKind;
 use crate::models::{Facts, Node};
@@ -77,7 +78,7 @@ fn emit_doc_invariant_claims(
         {
             continue;
         }
-        let normalized = name.replace("::", ".");
+        let normalized = dotted_any(name).into_owned();
         let Some(candidates) = document_symbol_candidates(
             &normalized,
             name,
@@ -142,7 +143,7 @@ pub(super) fn phase_documentation(
         }
         let references = collect_doc_symbol_references(doc, document_node, document_details);
         for (symbol, occurrence_line, explicit_path, target_path) in references {
-            let normalized = symbol.replace("::", ".");
+            let normalized = dotted_any(&symbol).into_owned();
             let path_filter = explicit_path.then_some(target_path.as_deref()).flatten();
             if explicit_path && path_filter.is_none() {
                 continue;

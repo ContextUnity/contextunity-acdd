@@ -1,5 +1,4 @@
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::languages::types::LanguageFamily;
 #[cfg(feature = "lang-rust")]
 use crate::models::tags::NodeKind;
 use crate::models::StatementFingerprint;
@@ -106,39 +105,40 @@ fn declaring_module(candidate: &DuplicateCandidate) -> &str {
     })
 }
 
-/// Whether a probe can use an owner: its persisted Rust visibility restriction must admit the probe's module (a
-/// restriction never leaves its package) and an unrestricted owner in another Cargo package needs a declared
-/// dependency. Unknown facts (no registry, non-Rust, trait impl members) keep the hint.
+/// Whether a probe can use an owner: its persisted visibility restriction must admit the probe's module (a
+/// restriction never leaves its package) and an unrestricted owner in another manifest package needs a declared
+/// dependency. Unknown facts (no registry, no manifest package or library name, trait impl members) keep the hint.
 pub(super) fn owner_reachable(
     registry: Option<&DependencyRegistry>,
     probe: &DuplicateCandidate,
     owner: &DuplicateCandidate,
 ) -> bool {
-    let (probe_path, owner_path) = (probe.path.as_str(), owner.path.as_str());
-    if !owner_path.ends_with(".rs") || owner.impl_trait.is_some() {
+    if owner.impl_trait.is_some() {
         return true;
     }
     #[cfg(feature = "lang-rust")]
-    if let Some(restriction) = owner.restriction.as_deref() {
+    if let Some(restriction) = owner.restriction.as_deref().filter(|_| {
+        crate::languages::for_path(std::path::Path::new(&owner.path)).is_some_and(|profile| {
+            profile.family() == crate::languages::types::LanguageFamily("rust")
+        })
+    }) {
         return crate::languages::programming::rust::visibility::restriction_admits(
             restriction,
             declaring_module(owner),
-            owner_path,
+            &owner.path,
             &probe.qualname,
         );
     }
     let Some(registry) = registry else {
         return true;
     };
-    let (probe_pkg, owner_pkg) = (
-        registry.rust_package_for_path(probe_path),
-        registry.rust_package_for_path(owner_path),
-    );
-    let (Some((probe_scope, _)), Some((owner_scope, owner_crate))) = (probe_pkg, owner_pkg) else {
+    let (Some((family, owner_scope, Some(package))), Some((_, probe_scope, _))) = (
+        registry.package_for_file(&owner.path),
+        registry.package_for_file(&probe.path),
+    ) else {
         return true;
     };
-    probe_scope == owner_scope
-        || registry.declares_for_path(LanguageFamily("rust"), probe_path, owner_crate)
+    probe_scope == owner_scope || registry.declares_for_path(family, &probe.path, package)
 }
 
 /// Live in-memory file overlay injected into canonical symbol duplicate scanning.
