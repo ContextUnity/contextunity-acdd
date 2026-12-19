@@ -1263,6 +1263,32 @@ fn dead_tails_unused_public_api_is_generic_over_profile_languages() {
             "unusedApi",
             "usedApi",
         ),
+        #[cfg(feature = "lang-go")]
+        (
+            &[
+                ("go.mod", "module example.com/m\n\ngo 1.21\n"),
+                ("lib/api.go", "package lib\n\nfunc UsedApi() int { return 1 }\n\nfunc UnusedApi() int { return 2 }\n"),
+                (
+                    "app/consumer.go",
+                    "package app\n\nimport \"example.com/m/lib\"\n\nfunc Run() int { return lib.UsedApi() }\n",
+                ),
+            ],
+            "UnusedApi",
+            "UsedApi",
+        ),
+        #[cfg(feature = "lang-java")]
+        (
+            &[
+                ("lib/Used.java", "package lib;\npublic enum Used { A }\n"),
+                ("lib/Unused.java", "package lib;\npublic enum Unused { A }\n"),
+                (
+                    "app/Consumer.java",
+                    "package app;\nimport lib.Used;\npublic class Consumer {\n  public Used run() { return new Used(); }\n}\n",
+                ),
+            ],
+            "Unused",
+            "Used",
+        ),
     ];
     let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
@@ -1286,6 +1312,39 @@ fn dead_tails_unused_public_api_is_generic_over_profile_languages() {
             !has(live),
             "{live} is imported by another package: {symbols:?}"
         );
+    }
+}
+
+#[test]
+fn dead_tails_unreachable_roots_public_callables_for_profile_languages() {
+    let rows: &[(&str, &str, &str, &str)] = &[
+        #[cfg(feature = "lang-go")]
+        (
+            "lib/a.go",
+            "package lib\n\nfunc Exported() int { return 1 }\n\nvar Value = Exported()\n\nfunc hidden() int { return 2 }\n",
+            "hidden",
+            "Exported",
+        ),
+        #[cfg(feature = "lang-java")]
+        (
+            "lib/A.java",
+            "package lib;\npublic class A {\n  public static int exported() { return 1; }\n  static final int VALUE = exported();\n  private int hidden() { return 2; }\n}\n",
+            "hidden",
+            "exported",
+        ),
+    ];
+    for (path, source, dead, root) in rows {
+        let ws = Workspace::with_files(&[(*path, *source)]);
+        ws.build();
+        let conn = ws.open();
+        let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
+            .categories(&[LintCategory::DeadTails])
+            .rule_ids(&["dead_tails.unreachable".to_owned()])
+            .run()
+            .unwrap();
+        let text = res["items"].to_string();
+        assert!(text.contains(dead), "{dead} must be unreachable: {text}");
+        assert!(!text.contains(root), "{root} is public and rooted: {text}");
     }
 }
 

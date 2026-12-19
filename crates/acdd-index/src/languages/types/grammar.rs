@@ -1,3 +1,4 @@
+use super::signature_facts::SignatureSpec;
 use super::syntax_roles::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, KindFlag, MetricsGrammarSpec,
 };
@@ -325,9 +326,12 @@ pub struct SyntaxGrammarSpec {
     pub doc_wrappers: &'static [&'static str],
     /// Parent kinds whose `name`/`left`/`key` field names an anonymous declaration child.
     pub name_parents: &'static [&'static str],
-    /// Decorator node kind, when the grammar has one.
-    pub decorator_kind: Option<&'static str>,
-    /// Container kinds whose child decorators attach to the inner declaration.
+    /// Signature, visibility, annotation, and test-role vocabulary of the language.
+    pub signature: Option<&'static SignatureSpec>,
+    /// Decorator, annotation, or attribute node kinds.
+    pub decorator_kinds: &'static [&'static str],
+    /// Container kinds whose child decorators attach to the inner declaration, or that wrap a declaration's own
+    /// decorators (modifier lists, attribute lists).
     pub decorator_containers: &'static [&'static str],
     /// Declaration kind whose preceding sibling decorators attach to it.
     pub decorator_sibling_owner: Option<&'static str>,
@@ -388,7 +392,8 @@ impl SyntaxGrammarSpec {
         signature_bodies: &[],
         doc_wrappers: &[],
         name_parents: &[],
-        decorator_kind: None,
+        signature: None,
+        decorator_kinds: &[],
         decorator_containers: &[],
         decorator_sibling_owner: None,
         type_wrappers: &[],
@@ -831,7 +836,7 @@ impl SyntaxGrammarSpec {
             (self.signature_bodies, KindFlag::SignatureBody),
             (self.doc_wrappers, KindFlag::DocWrapper),
             (self.name_parents, KindFlag::NameParent),
-            (self.decorator_kind.as_slice(), KindFlag::Decorator),
+            (self.decorator_kinds, KindFlag::Decorator),
             (self.decorator_containers, KindFlag::DecoratorContainer),
             (
                 self.decorator_sibling_owner.as_slice(),

@@ -106,6 +106,17 @@ mod nest {
         "packages/client/main.ts",
         "import { realBoundary } from '../leaf/index';\nexport function dispatch(): number { return realBoundary(1); }\nexport function leafAdapter(n: number): number { return realBoundary(n); }\n",
     );
+    // Tier-2 profiles publish the same signature and visibility facts, so the same wrapper shape is reported.
+    #[cfg(feature = "lang-go")]
+    ws.write(
+        "go_src/app.go",
+        "package app\nfunc goInner(a int) int { return a + 1 }\nfunc GoWrapper(a int) int { return goInner(a) }\n",
+    );
+    #[cfg(feature = "lang-java")]
+    ws.write(
+        "java_src/Svc.java",
+        "class Svc {\n  int inner(int a) { return a + 1; }\n  public int javaWrapper(int a) { return inner(a); }\n}\n",
+    );
     ws.build();
     let conn = ws.open();
     let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page(100, 0, None))
@@ -121,6 +132,10 @@ mod nest {
     let fl = "arch.design_depth.field_leak";
     for (rule, needle, reported) in [
         (pt, "plain_wrapper", true),
+        #[cfg(feature = "lang-go")]
+        (pt, "GoWrapper", true),
+        #[cfg(feature = "lang-java")]
+        (pt, "javaWrapper", true),
         (pt, "xpkg_test_only_wrapper", true),
         (pt, "same_pkg_tests_wrapper", true),
         (pt, "same_pkg_example_wrapper", true),
@@ -329,6 +344,55 @@ fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval(
             .find(|s| s.name == name)
             .map(|s| (s.value.clone(), s.source.clone()))
     };
+    // Unsupported languages come from profile facts and extend the existing description; full coverage adds none.
+    let description = |id: &str| {
+        let arch = architecture_from_lint_yaml(&[("t.yaml", "")]).unwrap();
+        let catalog = rule_catalog(None, Some(&arch), None, None, None).unwrap();
+        catalog
+            .rules
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap()
+            .description
+            .unwrap()
+    };
+    let tier2 = cfg!(feature = "lang-go");
+    for (rule, unsupported, supported) in [
+        (
+            "arch.design_depth.field_leak",
+            vec!["bash", "sql"],
+            vec!["rust", "python"],
+        ),
+        (
+            "arch.design_depth.pass_through",
+            vec!["bash", "sql"],
+            vec!["python"],
+        ),
+        ("dead_tails.unreachable", vec![], vec!["bash", "sql"]),
+    ] {
+        let text = description(rule);
+        let listed = text
+            .split("Unsupported languages:")
+            .nth(1)
+            .unwrap_or_default();
+        assert_eq!(
+            text.contains("Unsupported languages:"),
+            !unsupported.is_empty(),
+            "{text}"
+        );
+        for language in unsupported {
+            assert!(listed.contains(language), "{text}");
+        }
+        for language in supported {
+            assert!(!listed.contains(language), "{text}");
+        }
+        // Tier-2 profiles publish signatures but no value-flow mutations.
+        assert_eq!(
+            listed.contains("go"),
+            tier2 && rule.ends_with("field_leak"),
+            "{text}"
+        );
+    }
     assert_eq!(
         setting("", "max_cognitive_complexity"),
         Some((json!(20), None))
@@ -448,6 +512,11 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     let py_async = "def callee():\n    return 1\n\nasync def shown():\n    return callee()\n";
     let rust_decorated = "fn helper() {}\n#[inline]\nfn m() { helper(); }\n";
     let rust_plain = "fn helper() {}\nfn m() { helper(); }\n";
+    #[cfg(feature = "lang-typescript")]
+    let (ts_decorated, ts_plain) = (
+        "function helper() {}\nclass S {\n  @Get('x')\n  m() { helper(); }\n}\n",
+        "function helper() {}\nclass S {\n  m() { helper(); }\n}\n",
+    );
     let rust_semantic = "fn helper() {}\nfn m(x: u32) { let x = 2; helper(); }\n";
     let rust_wild = "fn helper() {}\nfn m(_: i32) { helper(); }\n";
     // (selector, path, fail source, pass source): the pass source differs only in the selected fact.
@@ -492,6 +561,14 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
         ),
         // Persisted details keys: present keys match, stripped values (`async: false`) and absent keys do not.
         ("details_keys: [async]", "src/app.py", py_async, py_no_class),
+        // TypeScript decorators persist as `decorators` metadata.
+        #[cfg(feature = "lang-typescript")]
+        (
+            "decorators: [\"Get('x')\"]",
+            "src/app.ts",
+            ts_decorated,
+            ts_plain,
+        ),
         (
             "details_keys: [decorators, async]",
             "src/lib.rs",

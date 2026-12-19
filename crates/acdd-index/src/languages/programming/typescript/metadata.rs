@@ -280,6 +280,15 @@ pub(super) fn metadata_with_documented(
     let syntax = super::grammar::spec_for(javascript)
         .compile_cached(&node.language())
         .ok();
+    let decorators = syntax
+        .as_deref()
+        .map(|syntax| {
+            crate::ast::declarations::decorators(node, syntax)
+                .into_iter()
+                .map(|decorator| text(decorator, source).trim().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
     let param_bindings =
         crate::ast::bindings::callable_param_bindings(node, source, syntax.as_deref());
     let is_async = text(node, source).trim_start().starts_with("async ");
@@ -324,6 +333,7 @@ pub(super) fn metadata_with_documented(
         param_bindings,
         param_types,
         default_export,
+        decorators,
         is_async,
         receiver_name: if local_object.is_some()
             || lexical_this.is_some()

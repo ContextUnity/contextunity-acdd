@@ -6,10 +6,27 @@ use crate::languages::types::{
     DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SyntaxContext,
     SyntaxGrammarSpec,
 };
+use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct Ruby;
 static RUBY: Ruby = Ruby;
+
+static SIG: SignatureSpec = SignatureSpec {
+    parameter_list: &[Pick::Field("parameters")],
+    parameter_kinds: &[
+        "identifier",
+        "optional_parameter",
+        "splat_parameter",
+        "hash_splat_parameter",
+        "block_parameter",
+        "keyword_parameter",
+    ],
+    param_name: &[Pick::Field("name"), Pick::Itself],
+    sections: &[("public", true), ("private", false), ("protected", false)],
+    test_prefixes: &["test_"],
+    ..SignatureSpec::DEFAULT
+};
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[
@@ -56,6 +73,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     search_literal_kinds: &["regex", "heredoc_body", "character"],
     metrics: Some(&RUBY_METRICS),
     bindings: Some(&RUBY_BINDINGS),
+    signature: Some(&SIG),
     ..SyntaxGrammarSpec::DEFAULT
 };
 

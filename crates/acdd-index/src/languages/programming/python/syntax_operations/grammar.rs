@@ -122,7 +122,7 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
     signature_bodies: &["block"],
     doc_wrappers: &["decorated_definition"],
     name_parents: &["assignment"],
-    decorator_kind: Some("decorator"),
+    decorator_kinds: &["decorator"],
     decorator_containers: &["decorated_definition"],
     type_wrappers: &["generic_type", "subscript"],
     qualified_type_refs: &["attribute"],

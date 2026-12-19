@@ -6,10 +6,25 @@ use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
     LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
+use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node, Reference};
 use tree_sitter::Node as Syntax;
 struct Java;
 static JAVA: Java = Java;
+
+static SIG: SignatureSpec = SignatureSpec {
+    parameter_list: &[Pick::Field("parameters")],
+    parameter_kinds: &["formal_parameter", "spread_parameter"],
+    param_name: &[Pick::Field("name"), Pick::Kind(&["variable_declarator"])],
+    param_type: &[Pick::Field("type")],
+    return_type: &[Pick::Field("type")],
+    modifiers: &["modifiers"],
+    visibility_words: &[("public", true), ("private", false), ("protected", false)],
+    default_public: false,
+    public_parents: &["interface_body", "annotation_type_body"],
+    test_markers: &["Test", "ParameterizedTest", "RepeatedTest", "TestFactory"],
+    ..SignatureSpec::DEFAULT
+};
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[
@@ -71,6 +86,9 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     type_wrappers: &["generic_type"],
     metrics: Some(&JAVA_METRICS),
     bindings: Some(&JAVA_BINDINGS),
+    decorator_kinds: &["annotation", "marker_annotation"],
+    decorator_containers: &["modifiers"],
+    signature: Some(&SIG),
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -307,14 +325,6 @@ impl LanguageProfile for Java {
                 })
             })
         };
-        // Interface and annotation members are implicitly public unless declared `private`.
-        let is_public = Some(
-            has_modifier("public")
-                || (!has_modifier("private")
-                    && node.parent().is_some_and(|body| {
-                        matches!(body.kind(), "interface_body" | "annotation_type_body")
-                    })),
-        );
         if matches!(
             node.kind(),
             "method_declaration" | "constructor_declaration"
@@ -329,14 +339,10 @@ impl LanguageProfile for Java {
                 receiver_type,
                 is_method: Some(true),
                 is_static: Some(is_static),
-                is_public,
                 ..Default::default()
             };
         }
-        SymbolMetadata {
-            is_public,
-            ..Default::default()
-        }
+        SymbolMetadata::default()
     }
 }
 

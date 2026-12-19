@@ -547,6 +547,27 @@ fn builtin_universal_rule_pack_matrix() {
          def test_tally():\n    return tally(1, mark=2)\n\ndef test_score():\n    return score(1, tag=2)\n\n\
          def test_many():\n{}", calls("score(1)")).as_str(),
     );
+    // Tier-2 profiles publish parameters and call sites, so the same test-only parameter shape is reported.
+    #[cfg(feature = "lang-go")]
+    ws.write(
+        "app/svc.go",
+        "package app\nfunc Gocompute(x int, gohook func()) int { return x }\nfunc GoProd() int { return Gocompute(1) }\n",
+    );
+    #[cfg(feature = "lang-go")]
+    ws.write(
+        "app/svc_test.go",
+        "package app\nfunc TestGo() int { return Gocompute(1, nil) }\n",
+    );
+    #[cfg(feature = "lang-java")]
+    ws.write(
+        "app/Svc.java",
+        "package app;\nclass Svc {\n  static int jcompute(int x, Runnable jhook) { return x; }\n  int jprod() { return jcompute(1); }\n}\n",
+    );
+    #[cfg(feature = "lang-java")]
+    ws.write(
+        "tests/SvcTest.java",
+        "package app;\nclass SvcTest {\n  void testJ(Runnable r) { Svc.jcompute(1, r); }\n}\n",
+    );
     // Generated directory (16 generated files -> excluded from wide_directory)
     for i in 0..16 {
         ws.write(
@@ -617,6 +638,15 @@ fn builtin_universal_rule_pack_matrix() {
     assert_eq!(test_only.len(), 2, "{test_only:?}");
     assert_eq!(reported("flag", "app.other.measure"), 1, "{test_only:?}");
     assert_eq!(reported("tag", "app.main.score"), 1, "{test_only:?}");
+    for (enabled, target) in [
+        (cfg!(feature = "lang-go"), "gohook"),
+        (cfg!(feature = "lang-java"), "jhook"),
+    ] {
+        let found = items
+            .iter()
+            .any(|v| v["rule_id"] == "arch.design_depth.test_only_param" && v["target"] == target);
+        assert_eq!(found, enabled, "{target}: {items:?}");
+    }
     // Generated dir & stub file must not trigger wide_directory or shallow_module
     assert!(
         !rule_ids.contains(&"arch.design_depth.wide_directory"),

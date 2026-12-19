@@ -680,7 +680,13 @@ fn entry_from_loaded_rule(arch: &ArchitectureConfig, loaded: &LoadedRule) -> Rul
             loaded.source.as_ref().map(RuleSource::location)
         },
         selectors: spec_selectors_value(&loaded.spec),
-        description: loaded.spec.message.clone(),
+        description: loaded.spec.message.as_deref().map(|message| {
+            if is_embedded {
+                super::language_support::describe(&loaded.spec.id, message)
+            } else {
+                message.to_owned()
+            }
+        }),
         fix: loaded.spec.fix.clone(),
         settings: loaded
             .spec

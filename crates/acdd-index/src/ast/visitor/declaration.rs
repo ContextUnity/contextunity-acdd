@@ -150,12 +150,39 @@ impl<'a> ScopeTraversal<'_, 'a> {
             frame.legacy_flow = Some(flow);
             metadata
         };
-        let test_role = context.profile.test_role(node, source, context.file);
         let is_callable_kind = context
             .syntax
             .as_deref()
             .and_then(|s| s.classify(node.kind_id()))
             .map_or(is_callable, |k| k.is_callable_scope());
+        let signature = context
+            .profile
+            .syntax_grammar_spec()
+            .and_then(|spec| spec.signature)
+            .zip(context.syntax.as_deref());
+        if let Some((signature, syntax)) = signature {
+            metadata = state.with_signature(
+                metadata,
+                signature,
+                (node, source, syntax),
+                is_callable_kind,
+            );
+        }
+        let test_role = context
+            .profile
+            .test_role(node, source, context.file)
+            .or_else(|| {
+                signature.filter(|_| is_callable_kind).and_then(|(s, syntax)| {
+                    s.test_role(
+                        (
+                            &name,
+                            self.scopes.last().map(String::as_str),
+                            context.file.file_role.is_test(),
+                        ),
+                        s.marks_test(crate::ast::declarations::decorators(node, syntax), source),
+                    )
+                })
+            });
         let is_callable_value = context.syntax.as_deref().map_or(is_callable_kind, |s| {
             s.has_flag(
                 node.kind_id(),

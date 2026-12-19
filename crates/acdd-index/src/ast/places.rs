@@ -466,7 +466,8 @@ impl PlaceVocab {
         self.method_call(node, source)
             .is_some_and(|(receiver, method)| {
                 self.copiers.contains(&method)
-                    && (self.place(receiver, source).is_some() || self.copy_of_place(receiver, source))
+                    && (self.place(receiver, source).is_some()
+                        || self.copy_of_place(receiver, source))
             })
     }
 

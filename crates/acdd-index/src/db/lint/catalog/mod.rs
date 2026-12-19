@@ -3,6 +3,7 @@
 pub(super) mod embedded_examples;
 pub(super) mod engine_catalog;
 pub(super) mod fixtures;
+mod language_support;
 pub(super) mod membership;
 pub(super) mod rules;
 #[cfg(test)]

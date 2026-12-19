@@ -51,7 +51,8 @@ pub(crate) type BeginVisitFn = for<'tree> fn(
     &crate::languages::context::LanguageContext,
     &mut crate::languages::routes::RouteContext,
     bool,
-) -> Box<dyn language_profile::VisitHook<'tree> + 'tree>;
+)
+    -> Box<dyn language_profile::VisitHook<'tree> + 'tree>;
 
 /// Static dispatch owners associated with a language profile id.
 pub(crate) struct ProfileOwners {
@@ -150,9 +151,11 @@ pub(crate) fn begin_visit<'tree>(
 /// Distinct namespace families whose profiles declare manifest scope boundaries.
 pub(crate) fn manifest_scope_families() -> Vec<crate::languages::types::LanguageFamily> {
     let mut families = Vec::new();
-    for profile in crate::languages::profiles()
-        .filter(|profile| profile.flags().has(language_profile::ProfileFlags::MANIFEST_SCOPES))
-    {
+    for profile in crate::languages::profiles().filter(|profile| {
+        profile
+            .flags()
+            .has(language_profile::ProfileFlags::MANIFEST_SCOPES)
+    }) {
         let family = profile.family();
         if !families.contains(&family) {
             families.push(family);
@@ -164,7 +167,11 @@ pub(crate) fn manifest_scope_families() -> Vec<crate::languages::types::Language
 /// Namespace family of the profile hosting configured callable providers, if compiled.
 pub(crate) fn callable_provider_family() -> Option<crate::languages::types::LanguageFamily> {
     crate::languages::profiles()
-        .find(|profile| profile.flags().has(language_profile::ProfileFlags::CALLABLE_PROVIDERS))
+        .find(|profile| {
+            profile
+                .flags()
+                .has(language_profile::ProfileFlags::CALLABLE_PROVIDERS)
+        })
         .map(LanguageProfile::family)
 }
 
@@ -175,7 +182,11 @@ pub(crate) fn resolve_template_target(
     context: &crate::languages::context::LanguageContext,
 ) -> Option<String> {
     crate::languages::profiles()
-        .find(|profile| profile.flags().has(language_profile::ProfileFlags::TEMPLATE_LANGUAGE))
+        .find(|profile| {
+            profile
+                .flags()
+                .has(language_profile::ProfileFlags::TEMPLATE_LANGUAGE)
+        })
         .and_then(|profile| profile.resolve_template_target(owner, symbol, context))
 }
 

@@ -8,10 +8,29 @@ use crate::languages::types::{
     DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext,
     SyntaxGrammarSpec,
 };
+use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
 struct Php;
 static PHP: Php = Php;
+
+static SIG: SignatureSpec = SignatureSpec {
+    parameter_list: &[Pick::Field("parameters")],
+    parameter_kinds: &[
+        "simple_parameter",
+        "variadic_parameter",
+        "property_promotion_parameter",
+    ],
+    param_name: &[Pick::Field("name")],
+    param_type: &[Pick::Field("type")],
+    return_type: &[Pick::Field("return_type")],
+    modifiers: &["visibility_modifier"],
+    visibility_words: &[("public", true), ("private", false), ("protected", false)],
+    test_markers: &["Test"],
+    test_prefixes: &["test"],
+    test_classes: &["Test"],
+    ..SignatureSpec::DEFAULT
+};
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declaration_roles: &[
@@ -94,6 +113,9 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ],
     metrics: Some(&PHP_METRICS),
     bindings: Some(&PHP_BINDINGS),
+    decorator_kinds: &["attribute"],
+    decorator_containers: &["attribute_list", "attribute_group"],
+    signature: Some(&SIG),
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -269,7 +291,7 @@ impl LanguageProfile for Php {
     fn metadata(
         &self,
         node: Syntax<'_>,
-        source: &str,
+        _source: &str,
         _name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
@@ -277,11 +299,6 @@ impl LanguageProfile for Php {
             receiver_name: (node.kind() == "method_declaration"
                 && syntax::child(node, &["static_modifier"]).is_none())
             .then(|| "this".into()),
-            // Members without a modifier are public; `private`/`protected` ones are not.
-            is_public: Some(
-                syntax::child(node, &["visibility_modifier"])
-                    .is_none_or(|modifier| text(modifier, source).trim() == "public"),
-            ),
             ..SymbolMetadata::default()
         }
     }
