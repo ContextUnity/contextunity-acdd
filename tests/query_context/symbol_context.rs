@@ -448,7 +448,7 @@ fn compact_summary_preserves_the_exact_nested_python_container() {
     let conn = workspace.open();
     let (method_id, receiver_type): (String, String) = conn
         .query_row(
-            "SELECT n.id,json_extract(n.details,'$.receiver_type') FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path='nested.py' AND n.name='handle' AND n.kind='method' ORDER BY n.line DESC LIMIT 1",
+            "SELECT n.id,json_extract(n.details,'$.receiver_type.text') FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path='nested.py' AND n.name='handle' AND n.kind='method' ORDER BY n.line DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

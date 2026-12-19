@@ -206,7 +206,7 @@ impl<'a> Context<'a> {
         if let Some(symbol) = self.named_member(owner, raw_name, at) {
             return symbol;
         }
-        let Some(name) = crate::linker::model::types::receiver_type_name(raw_name) else {
+        let Some(name) = crate::linker::model::types::symbol_path_name(raw_name) else {
             return Symbol::Unknown;
         };
         let lookup = LanguageMemberLookup::new(self);

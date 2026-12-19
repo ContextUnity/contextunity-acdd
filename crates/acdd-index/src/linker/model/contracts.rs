@@ -352,6 +352,7 @@ impl<'a> Contracts<'a> {
         }
         match ty {
             TypeExpr::Unknown => json!({"kind": "unknown"}),
+            TypeExpr::Path { .. } => json!({"opaque_type": ty}),
             TypeExpr::RustRange { item } => {
                 json!({"rust_range": self.type_contract(owner, item, stack, depth + 1)})
             }

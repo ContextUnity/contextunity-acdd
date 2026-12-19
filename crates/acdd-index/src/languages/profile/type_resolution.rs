@@ -4,6 +4,7 @@ use super::language_profile::LanguageProfile;
 use crate::languages::{dependency_registry::DependencyRegistry, types::ParameterAnnotation};
 use crate::linker::value_flow::types::{SemanticResolver, TypeTarget};
 use crate::models::{Node, Reference};
+use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use hashbrown::HashMap;
 
 /// Language hooks for type targets, annotations, and scoped symbol resolution.
@@ -217,7 +218,7 @@ pub(crate) trait TypeLinker: Send + Sync {
     fn admits_external_generic_annotation(
         &self,
         _profile: Option<&dyn LanguageProfile>,
-        _raw_annotation: &str,
+        _annotation: &crate::semantic::types::primitives::TypeExpr,
         _head: &str,
         _module: &str,
     ) -> bool {
@@ -264,10 +265,7 @@ pub(crate) trait TypeLinker: Send + Sync {
     ) -> Option<TypeTarget<'a>> {
         None
     }
-    fn stored_type_expr(
-        &self,
-        _annotation: &str,
-    ) -> Option<crate::semantic::types::primitives::TypeExpr> {
+    fn stored_type_expr(&self, _annotation: &TypeAnnotation) -> Option<TypeExpr> {
         None
     }
     fn setup_scope_complete(&self, _owner: &Node, _parent_is_module: bool) -> bool {

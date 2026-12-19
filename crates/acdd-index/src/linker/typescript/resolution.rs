@@ -96,9 +96,7 @@ pub(in crate::linker) fn lexical_this_calls<'facts, 'references>(
     if !facts.nodes.iter().any(|node| {
         (node.kind == crate::models::tags::NodeKind::Function
             && *node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == "this"
-            && node
-                .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-                .is_string())
+            && node.receiver_type_text().is_some())
             || object_ownership(node).is_some()
     }) {
         return HashSet::new();
@@ -214,10 +212,7 @@ pub(in crate::linker) fn lexical_this_member<'a>(
     else {
         return false;
     };
-    let Some(receiver_type) = owner
-        .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-        .as_str()
-    else {
+    let Some(receiver_type) = owner.receiver_type_text() else {
         return false;
     };
 

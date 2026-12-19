@@ -18,13 +18,14 @@ pub(super) fn load_node_signatures(conn: &Connection) -> Result<HashMap<i64, Str
         };
         let mut text = String::new();
         for key in ["signature", "return_type", "alias_target", "receiver_type"] {
-            if let Some(s) = v.get(key).and_then(Value::as_str) {
+            let field = v.get(key);
+            if let Some(s) = field.and_then(|f| f.as_str().or_else(|| f["text"].as_str())) {
                 text.push_str(s);
                 text.push(' ');
             }
         }
         if let Some(params) = v.get("param_types").and_then(Value::as_object) {
-            for val in params.values().filter_map(Value::as_str) {
+            for val in params.values().filter_map(|p| p["text"].as_str()) {
                 text.push_str(val);
                 text.push(' ');
             }

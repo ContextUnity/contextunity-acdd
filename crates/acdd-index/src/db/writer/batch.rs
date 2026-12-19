@@ -381,8 +381,9 @@ mod tests {
         facts.nodes[0].details = json!({
             "value_flow":{"return_type":{"kind":"named","name":"pkg.Worker"}},
             "exports":[{"local":"factory", "module":"./provider"}],
-            "param_types":{"client":"ParamType"}
+            "param_types":{"client":{"text":"ParamType","expr":{"kind":"unknown"}}}
         });
+        facts.nodes[0].ingest_semantics();
         facts.flows.ingest(&mut facts.facts.nodes[0]);
         let source = facts.nodes[0].id.clone();
         facts.push_reference(Reference {

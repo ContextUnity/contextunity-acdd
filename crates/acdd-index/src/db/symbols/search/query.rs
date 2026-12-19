@@ -307,11 +307,11 @@ fn try_type_filter_search(
     let query = format!("%{}%", escape_like(value));
     let predicate = if field == "return" {
         format!(
-            "json_extract(n.details,'$.{}') LIKE ?1 ESCAPE '\\'",
+            "COALESCE(json_extract(n.details,'$.{0}.text'),json_extract(n.details,'$.{0}')) LIKE ?1 ESCAPE '\\'",
             NodeDetailKey::RETURN_TYPE
         )
     } else {
-        "EXISTS (SELECT 1 FROM json_each(n.details,'$.param_types') p WHERE p.type='text' AND p.value LIKE ?1 ESCAPE '\\')".to_owned()
+        "EXISTS (SELECT 1 FROM json_each(n.details,'$.param_types') p WHERE json_extract(p.value,'$.text') LIKE ?1 ESCAPE '\\')".to_owned()
     };
     let scope_filter = scope_filter_sql(2, 3, 6, 7);
     let sql = format!(

@@ -1,6 +1,7 @@
 use super::details::NodeDetailKey;
 use super::semantic::{NodeSemanticDto, NodeSemanticEntry, ParameterTypesView};
 use super::tags::{LanguageId, NodeKind};
+use crate::semantic::types::primitives::TypeAnnotation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(test)]
@@ -75,7 +76,7 @@ pub(crate) struct NodeSemanticMeta {
     pub receiver_hint: Option<String>,
     /// Parameter type annotations.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub param_types: BTreeMap<String, String>,
+    pub param_types: BTreeMap<String, TypeAnnotation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,7 +313,11 @@ impl Node {
                     .as_object()
                     .map_or(0, serde_json::Map::len)
             },
-            |entry| entry.parameter_types().map_or(0, <[(String, String)]>::len),
+            |entry| {
+                entry
+                    .parameter_types()
+                    .map_or(0, <[(String, TypeAnnotation)]>::len)
+            },
         )
     }
     pub fn has_parameter(&self, name: &str) -> bool {
@@ -361,34 +366,28 @@ impl Node {
                     .filter_map(Value::as_str),
             )
     }
-    pub fn parameter_types(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+    pub fn parameter_types(&self) -> impl Iterator<Item = (&str, &TypeAnnotation)> {
         self.semantic_entry(NodeDetailKey::PARAM_TYPES)
             .into_iter()
-            .flat_map(|entry| {
-                entry
-                    .parameter_types()
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, ty)| (name.as_str(), Some(ty.as_str())))
-            })
-            .chain(
-                self.detail_entry(NodeDetailKey::PARAM_TYPES)
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, ty)| (name.as_str(), ty.as_str())),
-            )
+            .flat_map(|entry| entry.parameter_types().into_iter().flatten())
+            .map(|(name, ty)| (name.as_str(), ty))
     }
-    pub fn parameter_type(&self, name: &str) -> Option<&str> {
-        if let Some(entry) = self.semantic_entry(NodeDetailKey::PARAM_TYPES) {
-            entry
-                .parameters()
-                .find_map(|(key, ty)| (key == name).then_some(ty))
-        } else {
-            self.detail_entry(NodeDetailKey::PARAM_TYPES)
-                .get(name)
-                .and_then(Value::as_str)
-        }
+    /// Annotation persisted under `key` (`receiver_type`, `impl_trait`, `alias_target`), as declared
+    /// and normalised by its profile.
+    pub fn type_annotation(&self, key: &str) -> Option<TypeAnnotation> {
+        TypeAnnotation::deserialize(self.detail_entry(key)).ok()
+    }
+    /// Receiver (or impl-target) annotation.
+    pub fn receiver_type(&self) -> Option<TypeAnnotation> {
+        self.type_annotation(NodeDetailKey::RECEIVER_TYPE)
+    }
+    /// Receiver (or impl-target) annotation text as declared.
+    pub fn receiver_type_text(&self) -> Option<&str> {
+        self.detail_entry(NodeDetailKey::RECEIVER_TYPE)["text"].as_str()
+    }
+    /// Implemented trait annotation text as declared.
+    pub fn impl_trait_text(&self) -> Option<&str> {
+        self.detail_entry(NodeDetailKey::IMPL_TRAIT)["text"].as_str()
     }
     pub fn parameter_types_value(&self) -> Value {
         if let Some(entry) = self.semantic_entry(NodeDetailKey::PARAM_TYPES) {
@@ -396,6 +395,32 @@ impl Node {
         } else {
             self.detail_entry(NodeDetailKey::PARAM_TYPES).clone()
         }
+    }
+}
+
+/// Rewrites persisted annotation objects (`{text, expr}`) back to their declared text, the public
+/// shape of `return_type`, `param_types`, `receiver_type`, `impl_trait`, and `alias_target` in search output.
+pub(crate) fn flatten_type_annotations(details: &mut Value) {
+    fn declared(value: &mut Value) {
+        if let Some(text) = value.get("text").cloned() {
+            *value = text;
+        }
+    }
+    let Some(map) = details.as_object_mut() else {
+        return;
+    };
+    for key in [
+        NodeDetailKey::RETURN_TYPE,
+        NodeDetailKey::RECEIVER_TYPE,
+        NodeDetailKey::IMPL_TRAIT,
+        NodeDetailKey::ALIAS_TARGET,
+    ] {
+        if let Some(value) = map.get_mut(key) {
+            declared(value);
+        }
+    }
+    if let Some(Value::Object(params)) = map.get_mut(NodeDetailKey::PARAM_TYPES) {
+        params.values_mut().for_each(declared);
     }
 }
 
@@ -584,10 +609,7 @@ impl Node {
             .details
             .get(NodeDetailKey::RECEIVER)
             .and_then(|v| v.as_str().map(str::to_owned));
-        let receiver_type = self
-            .details
-            .get(NodeDetailKey::RECEIVER_TYPE)
-            .and_then(|v| v.as_str().map(str::to_owned));
+        let receiver_type = self.receiver_type_text().map(str::to_owned);
         let receiver_hint = self
             .details
             .get(RECEIVER_HINT)
@@ -630,7 +652,12 @@ impl Node {
                 (NodeDetailKey::RECEIVER, meta.receiver.map(Value::String)),
                 (
                     NodeDetailKey::RECEIVER_TYPE,
-                    meta.receiver_type.map(Value::String),
+                    meta.receiver_type.map(|text| {
+                        serde_json::json!(TypeAnnotation {
+                            text,
+                            expr: crate::semantic::types::primitives::TypeExpr::Unknown,
+                        })
+                    }),
                 ),
                 (RECEIVER_HINT, meta.receiver_hint.map(Value::String)),
             ] {
@@ -955,7 +982,13 @@ mod tests {
             receiver: Some("(s *Service)".into()),
             receiver_type: Some("Service".into()),
             receiver_hint: Some("Service".into()),
-            param_types: BTreeMap::from([("arg".into(), "str".into())]),
+            param_types: BTreeMap::from([(
+                "arg".into(),
+                TypeAnnotation {
+                    text: "str".into(),
+                    expr: crate::semantic::types::primitives::TypeExpr::Unknown,
+                },
+            )]),
         };
         let serialized = serde_json::to_vec(&meta).unwrap();
         let deserialized: NodeSemanticMeta = serde_json::from_slice(&serialized).unwrap();

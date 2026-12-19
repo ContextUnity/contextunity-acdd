@@ -1,7 +1,7 @@
 use crate::languages;
 #[cfg(feature = "lang-rust")]
 use crate::languages::{dependency_registry::DependencyRegistry, LanguageProfile};
-use crate::linker::model::types::{receiver_type_name, ReceiverType};
+use crate::linker::model::types::ReceiverType;
 use crate::linker::value_flow::types::{Symbol, TypeTarget};
 use crate::models::Node;
 
@@ -486,14 +486,9 @@ pub(in crate::linker) fn receiver_symbol<'a>(
         if let Some(receiver) = lookup.and_then(|lookup| lookup.receiver_for("rust", owner)) {
             return Some(Symbol::Type(TypeTarget::Local(receiver)));
         }
-        if let Some(receiver_type) = owner
-            .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-            .as_str()
-            .filter(|name| *name != "Self")
-        {
-            let clean = receiver_type_name(receiver_type)
-                .unwrap_or(std::borrow::Cow::Borrowed(receiver_type));
-            return Some(resolve_type(clean.as_ref()));
+        if let Some(annotation) = owner.receiver_type().filter(|a| a.text != "Self") {
+            let clean = annotation.expr.qualified_name().unwrap_or(annotation.text);
+            return Some(resolve_type(&clean));
         }
         return None;
     }

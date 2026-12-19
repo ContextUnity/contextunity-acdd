@@ -1,5 +1,6 @@
+use crate::semantic::types::primitives::TypeAnnotation;
 use acdd_core::contracts::facts::NodeDetailKey;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 #[derive(Clone, Debug, Default)]
@@ -7,7 +8,7 @@ use serde_json::Value;
 pub struct NodeSemanticEntry {
     pub bindings: Vec<String>,
     pub rebindings: Vec<String>,
-    pub param_types: Vec<(String, String)>,
+    pub param_types: Vec<(String, TypeAnnotation)>,
     pub(crate) admitted: u8,
 }
 
@@ -38,12 +39,14 @@ fn take_strings(values: Vec<Value>) -> Vec<String> {
         .collect()
 }
 
-fn take_string_pairs(fields: serde_json::Map<String, Value>) -> Vec<(String, String)> {
+fn take_annotation_pairs(fields: serde_json::Map<String, Value>) -> Vec<(String, TypeAnnotation)> {
     fields
         .into_iter()
-        .map(|(key, value)| match value {
-            Value::String(value) => (key, value),
-            _ => unreachable!(),
+        .map(|(key, value)| {
+            (
+                key,
+                serde_json::from_value(value).expect("admitted annotation"),
+            )
         })
         .collect()
 }
@@ -66,12 +69,14 @@ impl NodeSemanticEntry {
             .then_some(self.rebindings.as_slice())
     }
 
-    pub fn parameter_types(&self) -> Option<&[(String, String)]> {
+    pub fn parameter_types(&self) -> Option<&[(String, TypeAnnotation)]> {
         self.has(NodeDetailKey::PARAM_TYPES)
             .then_some(self.param_types.as_slice())
     }
 
-    pub fn with_parameters(param_types: std::collections::BTreeMap<String, String>) -> Self {
+    pub fn with_parameters(
+        param_types: std::collections::BTreeMap<String, TypeAnnotation>,
+    ) -> Self {
         Self {
             param_types: param_types.into_iter().collect(),
             admitted: 4,
@@ -79,10 +84,10 @@ impl NodeSemanticEntry {
         }
     }
 
-    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn parameters(&self) -> impl Iterator<Item = (&str, &TypeAnnotation)> {
         self.param_types
             .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .map(|(key, value)| (key.as_str(), value))
     }
 
     pub fn view(&self) -> impl Serialize + '_ {
@@ -179,9 +184,9 @@ impl NodeSemanticEntry {
     /// Whether a semantic detail value has the typed shape this entry stores.
     fn admits(key: &str, value: &Value) -> bool {
         match (key, value) {
-            (NodeDetailKey::PARAM_TYPES, Value::Object(fields)) => {
-                fields.values().all(Value::is_string)
-            }
+            (NodeDetailKey::PARAM_TYPES, Value::Object(fields)) => fields
+                .values()
+                .all(|value| TypeAnnotation::deserialize(value).is_ok()),
             (NodeDetailKey::BINDINGS | NodeDetailKey::REBINDINGS, Value::Array(values)) => {
                 values.iter().all(Value::is_string)
             }
@@ -204,7 +209,7 @@ impl NodeSemanticEntry {
         self.admitted |= bit;
         match (key, value) {
             (NodeDetailKey::PARAM_TYPES, Value::Object(fields)) => {
-                self.param_types = take_string_pairs(fields)
+                self.param_types = take_annotation_pairs(fields)
             }
             (NodeDetailKey::BINDINGS, Value::Array(values)) => self.bindings = take_strings(values),
             (NodeDetailKey::REBINDINGS, Value::Array(values)) => {

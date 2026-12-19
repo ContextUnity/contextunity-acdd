@@ -7,6 +7,7 @@ use crate::db::lint::catalog::rules::{
 };
 use crate::db::lint::types::{IndexedEdge, IndexedNode, LintIndexData, LintViolation};
 use crate::models::tags::{EdgeKind, NodeKind};
+use crate::semantic::types::primitives::TypeExpr;
 use acdd_lint::{external_symbol_matches_prefix, ArchRuleSpec, ArchitectureConfig, ZoneSelector};
 use std::collections::{HashMap, HashSet};
 
@@ -129,10 +130,11 @@ fn impl_node_satisfies_selector(
     if edge_satisfies_selector(index, arch, direct_edges_by_src, to_sel, impl_node.hash) {
         return true;
     }
-    let Some(trait_name) = impl_node.impl_trait.as_deref() else {
+    let Some(TypeExpr::Path { segments, .. }) = impl_node.impl_trait.as_ref().map(|t| &t.expr)
+    else {
         return false;
     };
-    let clean = trait_name.split('<').next().unwrap_or(trait_name).trim();
+    let clean = segments.join(".");
     let language_ok = to_sel.languages.is_empty()
         || index
             .file_language(&impl_node.path)
@@ -142,17 +144,17 @@ fn impl_node_satisfies_selector(
         && to_sel.decorators.is_empty()
         && language_ok
         && !direct_edges_by_src.contains_key(&impl_node.hash)
-        && to_sel
-            .symbols
-            .iter()
-            .any(|s| clean == s || clean.ends_with(&format!("::{s}")));
+        && to_sel.symbols.iter().any(|s| {
+            let symbol = s.replace("::", ".");
+            clean == symbol || clean.ends_with(&format!(".{symbol}"))
+        });
     sym_ok
         || (language_ok
             && to_sel.decorators.is_empty()
             && to_sel
                 .external_symbols
                 .iter()
-                .any(|pre| external_symbol_matches_prefix(clean, pre)))
+                .any(|pre| external_symbol_matches_prefix(&clean, pre)))
 }
 
 pub(super) fn eval_must_implement(

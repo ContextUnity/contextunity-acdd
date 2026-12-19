@@ -326,7 +326,7 @@ pub(super) fn relate_impl_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(trait_name) = field(ctx.node, ctx.source, "trait") {
             owner.set_detail(
                 crate::models::details::NodeDetailKey::IMPL_TRAIT,
-                serde_json::json!(trait_name),
+                serde_json::json!(super::RUST_TYPE_SYNTAX.annotation(trait_name)),
             );
             if is_unproven_deref_impl(ctx.node, ctx.source, trait_name) {
                 owner.set_detail(
@@ -338,7 +338,7 @@ pub(super) fn relate_impl_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(receiver) = field(ctx.node, ctx.source, "type") {
             owner.set_detail(
                 crate::models::details::NodeDetailKey::RECEIVER_TYPE,
-                serde_json::json!(receiver),
+                serde_json::json!(super::RUST_TYPE_SYNTAX.annotation(receiver)),
             );
         }
     }
@@ -430,7 +430,7 @@ pub(super) fn relate_type_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
             owner.set_detail(
                 crate::models::details::NodeDetailKey::ALIAS_TARGET,
-                serde_json::json!(text(ty, ctx.source).trim()),
+                serde_json::json!(super::RUST_TYPE_SYNTAX.annotation(text(ty, ctx.source))),
             );
         }
         value_flow::type_references(facts, ctx.owner, ty, ctx.source, ctx.line());

@@ -13,6 +13,22 @@ fn compacted_details(details: &Value, kind: &str, remove_column: bool) -> Value 
         return details.clone();
     };
     let mut details = details.clone();
+    // The delivered baseline predates structured annotations: compare their declared text.
+    for key in ["receiver_type", "impl_trait", "alias_target"] {
+        if let Some(text) = details.get(key).and_then(|v| v.get("text")).cloned() {
+            details.insert(key.to_owned(), text);
+        }
+    }
+    if let Some(types) = details
+        .get_mut("param_types")
+        .and_then(Value::as_object_mut)
+    {
+        for annotation in types.values_mut() {
+            if annotation.is_object() {
+                *annotation = annotation["text"].clone();
+            }
+        }
+    }
     details.retain(|key, value| {
         !((key == "column" && remove_column)
             || (key == "is_method" && kind == "method" && value == &json!(true))

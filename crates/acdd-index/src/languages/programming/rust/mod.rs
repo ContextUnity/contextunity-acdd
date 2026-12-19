@@ -11,6 +11,15 @@ use crate::languages::types::{
 use crate::models::{Facts, ReceiverHint, Reference};
 use std::path::Path;
 
+pub(super) const RUST_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
+    crate::languages::types::TypeSyntax {
+        separator: "::",
+        generics: &[('<', '>')],
+        references: true,
+        slice: true,
+        union: None,
+    };
+
 mod callable_args;
 mod cargo;
 pub(crate) mod cli_registration;
@@ -256,6 +265,15 @@ impl LanguageProfile for Rust {
             return Vec::new();
         }
         cargo_manifest_metadata(content).1
+    }
+    fn is_prelude_mapper_trait(&self, name: &str, method: &str) -> bool {
+        grammar::is_prelude_trait(name, method)
+    }
+    fn is_standard_mapper_path(&self, path: &str, method: &str) -> bool {
+        grammar::is_standard_path(path, method)
+    }
+    fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
+        &RUST_TYPE_SYNTAX
     }
     fn is_stdlib(&self, module: &str) -> bool {
         matches!(
@@ -691,9 +709,9 @@ impl LanguageProfile for Rust {
         });
         decorators.reverse();
         // The declared type, kept where an async fn's flow return is `Unknown`.
-        let return_type = node
-            .child_by_field_name("return_type")
-            .map(|ty| value_flow::type_expr(ty, source));
+        let return_node = node.child_by_field_name("return_type");
+        let return_annotation = return_node.map(|ty| text(ty, source).to_owned());
+        let return_type = return_node.map(|ty| value_flow::type_expr(ty, source));
         let (params, param_types) =
             if matches!(node.kind(), "function_item" | "function_signature_item") {
                 params::parameters(node, source)
@@ -718,6 +736,7 @@ impl LanguageProfile for Rust {
         let Some(owner) = method_owner(node) else {
             return SymbolMetadata {
                 return_type,
+                return_annotation,
                 params,
                 param_bindings,
                 param_types,
@@ -744,6 +763,7 @@ impl LanguageProfile for Rust {
         };
         SymbolMetadata {
             return_type,
+            return_annotation,
             params,
             param_bindings,
             param_types,

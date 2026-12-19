@@ -41,6 +41,19 @@ pub trait LanguageProfile: Send + Sync {
     fn is_stdlib(&self, _module: &str) -> bool {
         false
     }
+    /// Declares the annotation vocabulary used to normalise parameter, receiver, and impl-target
+    /// types into language-neutral type references at extraction.
+    fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
+        &crate::languages::types::DOTTED
+    }
+    /// Whether `method` of prelude trait `name` is a standard conversion mapper.
+    fn is_prelude_mapper_trait(&self, _name: &str, _method: &str) -> bool {
+        false
+    }
+    /// Whether `method` of `path`, relative to a standard-library root, is a standard mapper.
+    fn is_standard_mapper_path(&self, _path: &str, _method: &str) -> bool {
+        false
+    }
     /// Returns the namespace family used for cross-profile import matching.
     fn family(&self) -> LanguageFamily {
         LanguageFamily(self.id())

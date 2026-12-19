@@ -117,6 +117,7 @@ impl<'a> ScopeFrame<'a> {
                                 root,
                                 context.source,
                                 std::sync::Arc::clone(compiled),
+                                context.profile.type_syntax(),
                             )
                         })
                 }),

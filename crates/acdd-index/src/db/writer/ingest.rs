@@ -279,10 +279,13 @@ fn prepare_chunk_node_details(
                 .into_iter()
                 .map(|node_index| -> Result<(usize, Vec<u8>)> {
                     let navigation_node = &detail_facts.nodes[node_index];
-                    let return_type = if matches!(
-                        navigation_node.kind.as_str(),
-                        "function" | "method" | "constructor"
-                    ) {
+                    let return_type = if navigation_node
+                        .detail_get(NodeDetailKey::RETURN_TYPE)
+                        .is_none()
+                        && matches!(
+                            navigation_node.kind.as_str(),
+                            "function" | "method" | "constructor"
+                        ) {
                         declared_return_type(navigation_node, detail_facts)
                     } else {
                         None
@@ -826,14 +829,13 @@ pub(super) fn append_node_search_text(search: &mut String, node: &Node, facts: &
         search.push_str(doc);
     }
     if matches!(node.kind.as_str(), "function" | "method" | "constructor") {
-        for (name, ty) in node.parameter_types() {
-            if let Some(ty) = ty {
-                search.push(' ');
-                search.push_str(name);
-                search.push(':');
-                search.push_str(ty);
-                write_type_tokens(search, "acddtakes", ty);
-            }
+        for (name, annotation) in node.parameter_types() {
+            let ty = annotation.text.as_str();
+            search.push(' ');
+            search.push_str(name);
+            search.push(':');
+            search.push_str(ty);
+            write_type_tokens(search, "acddtakes", ty);
         }
         if let Some(ty) = declared_return_type(node, facts) {
             search.push_str(" returns:");
@@ -887,7 +889,7 @@ fn declared_return_type(node: &Node, facts: &TypedFacts) -> Option<String> {
     use crate::semantic::types::primitives::TypeExpr;
     if let Some(declared) = node
         .detail_get(NodeDetailKey::RETURN_TYPE)
-        .and_then(Value::as_str)
+        .and_then(|value| value.as_str().or_else(|| value["text"].as_str()))
     {
         return Some(declared.to_owned());
     }

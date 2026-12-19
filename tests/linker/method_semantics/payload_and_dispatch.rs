@@ -40,7 +40,10 @@ fn rust_and_python_methods_are_classified_persisted_and_searchable() {
         };
         let (kind, details) = stored_node(&conn, path, name);
         assert_eq!(kind, "method", "{path}: {name}");
-        assert_eq!(details["receiver_type"], receiver_type, "{path}: {name}");
+        assert_eq!(
+            details["receiver_type"]["text"], receiver_type,
+            "{path}: {name}"
+        );
         assert!(
             details.get("is_method").is_none(),
             "{path}: {name}: method kind already carries this fact"

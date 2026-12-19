@@ -45,7 +45,7 @@ impl ValueFlowFacts {
                         type_keys(argument, visit, depth + 1);
                     }
                 }
-                TypeExpr::Unknown => {}
+                TypeExpr::Unknown | TypeExpr::Path { .. } => {}
             }
         }
         fn value_keys<'a>(value: &'a ValueExpr, visit: &mut impl FnMut(&'a str), depth: usize) {

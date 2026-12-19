@@ -219,7 +219,10 @@ pub(super) fn push_synthetic_method(
     details.insert("is_public".into(), json!(is_public));
     details.insert("is_method".into(), json!(true));
     details.insert("is_static".into(), json!(is_static));
-    details.insert("receiver_type".into(), json!(owner.name));
+    details.insert(
+        "receiver_type".into(),
+        json!(crate::languages::programming::rust::RUST_TYPE_SYNTAX.annotation(owner.name)),
+    );
     details.insert("synthesized".into(), json!(true));
     if let Some(ret) = synth_return {
         details.insert("rust_synth_return".into(), json!(ret));

@@ -30,7 +30,11 @@ pub(super) fn build_declaration_details(
 ) {
     let source = context.source;
     let mut details = serde_json::Map::new();
-    symbol_metadata_details(metadata, kind, &mut details);
+    symbol_metadata_details(
+        metadata,
+        (kind, context.profile.type_syntax()),
+        &mut details,
+    );
     let doc = syntax_doc(context, node);
     if !doc.is_empty() {
         details.insert("doc".into(), json!(doc));
@@ -62,16 +66,18 @@ pub(super) fn build_declaration_details(
     }
     let native_semantic = if metadata.param_types.is_empty() {
         None
-    } else if has_flows {
-        details.insert("param_types".into(), serde_json::Value::Null);
-        Some(Box::new(
-            crate::typed_facts::NodeSemanticEntry::with_parameters(std::mem::take(
-                &mut metadata.param_types,
-            )),
-        ))
     } else {
-        details.insert("param_types".into(), json!(metadata.param_types));
-        None
+        if has_flows {
+            details.insert("param_types".into(), serde_json::Value::Null);
+        }
+        Some(Box::new(
+            crate::typed_facts::NodeSemanticEntry::with_parameters(
+                std::mem::take(&mut metadata.param_types)
+                    .into_iter()
+                    .map(|(name, text)| (name, context.profile.type_syntax().annotation(&text)))
+                    .collect(),
+            ),
+        ))
     };
     details.insert("column".into(), json!(node.start_position().column));
     (serde_json::Value::Object(details), native_semantic)

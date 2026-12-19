@@ -644,8 +644,8 @@ fn load_db_duplicate_candidates(
                 COALESCE(json_extract(n.details, '$.signature'), ''),
                 (SELECT COUNT(DISTINCT e.src_hash) FROM edges e WHERE e.dst_hash = n.node_hash AND e.kind = '{calls}') AS inbound_callers,
                 COALESCE(
-                    json_extract(n.details, '$.{impl_trait}'),
-                    (SELECT json_extract(owner.details, '$.{impl_trait}')
+                    json_extract(n.details, '$.{impl_trait}.text'),
+                    (SELECT json_extract(owner.details, '$.{impl_trait}.text')
                      FROM edges e_own
                      JOIN nodes owner ON owner.node_hash = e_own.src_hash
                      WHERE e_own.dst_hash = n.node_hash
@@ -737,15 +737,12 @@ fn collect_live_duplicate_candidates(
             {
                 continue;
             }
-            let resolved_trait = node
-                .detail_str(NodeDetailKey::IMPL_TRAIT)
-                .map(str::to_owned)
-                .or_else(|| {
-                    method_impl_trait
-                        .get(node.id.as_str())
-                        .copied()
-                        .map(str::to_owned)
-                });
+            let resolved_trait = node.impl_trait_text().map(str::to_owned).or_else(|| {
+                method_impl_trait
+                    .get(node.id.as_str())
+                    .copied()
+                    .map(str::to_owned)
+            });
             let stmts = live_fp
                 .get(node.id.as_str())
                 .map(|s| s.to_vec())

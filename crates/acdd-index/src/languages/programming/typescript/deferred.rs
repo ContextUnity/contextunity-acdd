@@ -183,9 +183,7 @@ fn collect_valid_prototype_methods(
         .iter()
         .filter(|node| *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true)
     {
-        let Some(owner) = method
-            .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-            .as_str()
+        let Some(owner) = method.receiver_type_text()
         else {
             continue;
         };
@@ -223,9 +221,7 @@ fn mark_prototype_lexical_this(
     {
         return;
     }
-    let receiver = node
-        .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-        .as_str();
+    let receiver = node.receiver_type_text();
     let mut ancestor = node.id.as_str();
     for _ in 0..16 {
         let Some(parent) = parents.get(ancestor).map(String::as_str) else {
@@ -265,7 +261,7 @@ fn apply_prototype_findings(
             );
             node.set_detail(
                 crate::models::details::NodeDetailKey::RECEIVER_TYPE,
-                serde_json::json!(owner),
+                serde_json::json!(crate::languages::types::DOTTED.annotation(owner)),
             );
             node.set_detail(
                 crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_LINE,
@@ -390,8 +386,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
         .iter()
         .filter(|node| found.methods.contains(&node.id))
         .filter_map(|node| {
-            node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-                .as_str()
+            node.receiver_type_text()
                 .map(|owner| (node.id.clone(), owner.to_owned()))
         })
         .collect();

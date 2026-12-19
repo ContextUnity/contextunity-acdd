@@ -181,13 +181,13 @@ fn callback_receiver_authority() {
             assert_eq!(method.kind, acdd_index::models::tags::NodeKind::Method);
             let method_details = crate::common::assertions::projected_node_details(facts, method);
             assert_eq!(
-                method_details["receiver_type"], receiver,
+                method_details["receiver_type"]["text"], receiver,
                 "{}",
                 case.case_id
             );
             let caller_details = crate::common::assertions::projected_node_details(facts, caller);
             assert_eq!(
-                caller_details["param_types"][parameter], receiver,
+                caller_details["param_types"][parameter]["text"], receiver,
                 "{}",
                 case.case_id
             );

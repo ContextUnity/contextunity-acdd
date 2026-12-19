@@ -20,8 +20,7 @@ fn resolve_deref_impl_target<'a>(
     } = *env;
     let (trait_name, absolute_trait) = resolve_deref_trait_name(facts, module, owner)?;
     let receiver = owner
-        .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-        .as_str()
+        .receiver_type_text()
         .and_then(|name| resolve_type(facts, owner, name, tables, forwarding, dependencies))
         .filter(|node| {
             node.kind == crate::models::tags::NodeKind::Struct
@@ -94,9 +93,7 @@ fn resolve_deref_trait_name<'a>(
     module: &Node,
     owner: &'a Node,
 ) -> Option<(&'a str, bool)> {
-    let trait_name = owner
-        .detail_entry(crate::models::details::NodeDetailKey::IMPL_TRAIT)
-        .as_str()?;
+    let trait_name = owner.impl_trait_text()?;
     let absolute_trait = trait_name.starts_with("::");
     let bare_trait_name = !trait_name.contains("::");
     let trait_name = trait_name.trim_start_matches("::");

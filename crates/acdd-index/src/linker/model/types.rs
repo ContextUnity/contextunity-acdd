@@ -146,65 +146,12 @@ pub(crate) enum ReceiverType<'a> {
     Unknown,
 }
 
-fn strip_trailing_generics(name: &str) -> &str {
-    let Some((base, generic)) = name.split_once('<') else {
-        return name;
-    };
-    if !name.ends_with('>') {
-        return name;
-    }
-    let mut depth = 1usize;
-    let closes_at_end = generic.char_indices().all(|(index, character)| {
-        match character {
-            '<' => depth += 1,
-            '>' => {
-                depth -= 1;
-                if depth == 0 && index + character.len_utf8() != generic.len() {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-        depth > 0 || index + character.len_utf8() == generic.len()
-    }) && depth == 0;
-    if closes_at_end {
-        base.trim_end()
-    } else {
-        name
-    }
-}
-
-pub(in crate::linker) fn strip_rust_references(
-    raw: &str,
-    require_lifetime_space: bool,
-) -> Option<&str> {
-    let mut name = raw.trim().trim_matches(['\'', '"']);
-    while let Some(rest) = name.strip_prefix('&') {
-        name = rest.trim_start();
-        if name.starts_with('\'') {
-            if let Some((_, after)) = name.split_once(char::is_whitespace) {
-                name = after.trim_start();
-            } else if require_lifetime_space {
-                return None;
-            }
-        }
-        name = name.strip_prefix("mut ").unwrap_or(name).trim_start();
-    }
-    Some(name)
-}
-
-pub(crate) fn receiver_type_name(annotation: &str) -> Option<Cow<'_, str>> {
-    let mut name = strip_rust_references(annotation, true)?;
-    name = strip_trailing_generics(name);
-    if let Some((base, _)) = name.split_once('[') {
-        name = base.trim_end();
-    }
-
-    if name.is_empty()
-        || !name.chars().all(|character| {
-            character.is_alphanumeric() || matches!(character, '_' | '.' | ':' | '$')
-        })
-    {
+/// Reference name in dotted lookup form; `None` when it is not a plain path. Separator spelling is
+/// owned by `path-syntax-facts`; type annotations arrive already normalised.
+pub(crate) fn symbol_path_name(raw: &str) -> Option<Cow<'_, str>> {
+    let name = raw.trim();
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '$');
+    if name.is_empty() || !name.chars().all(plain) {
         return None;
     }
     Some(if name.contains("::") {

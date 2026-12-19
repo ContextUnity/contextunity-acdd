@@ -11,6 +11,7 @@ use crate::models::{
     details::NodeDetailKey,
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
 };
+use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use acdd_core::config::LinkedWorkspace;
 use acdd_core::contracts::facts::{
     EntrypointCategory, FileRole, TestRole, UnresolvedReason, Visibility,
@@ -298,8 +299,8 @@ pub(super) struct IndexedNode {
     pub(super) language: String,
     pub(super) generated: bool,
     pub(super) decorators: Vec<String>,
-    pub(super) receiver_type: Option<String>,
-    pub(super) impl_trait: Option<String>,
+    pub(super) receiver_type: Option<TypeAnnotation>,
+    pub(super) impl_trait: Option<TypeAnnotation>,
     pub(super) test_role: Option<TestRole>,
     pub(super) entrypoint: Option<EntrypointCategory>,
     pub(super) details_keys: Vec<NodeDetailKey>,
@@ -675,8 +676,8 @@ impl LintIndexData {
 #[derive(Default)]
 pub(super) struct NodeLintDetails {
     pub(super) decorators: Vec<String>,
-    pub(super) receiver_type: Option<String>,
-    pub(super) impl_trait: Option<String>,
+    pub(super) receiver_type: Option<TypeAnnotation>,
+    pub(super) impl_trait: Option<TypeAnnotation>,
     pub(super) explicit_is_public: Option<bool>,
     pub(super) test_role: Option<TestRole>,
     pub(super) entrypoint: Option<EntrypointCategory>,
@@ -697,6 +698,10 @@ impl NodeLintDetails {
     /// Facts of an already-decoded details object (live nodes carry the intrinsic `entrypoint_base`).
     pub(super) fn from_value(val: &Value) -> Self {
         let text = |key| val.get(key).and_then(Value::as_str);
+        let annotation = |key| {
+            val.get(key)
+                .and_then(|v| TypeAnnotation::deserialize(v).ok())
+        };
         Self {
             decorators: val
                 .get(NodeDetailKey::DECORATORS)
@@ -708,8 +713,8 @@ impl NodeLintDetails {
                         .collect()
                 })
                 .unwrap_or_default(),
-            receiver_type: text(NodeDetailKey::RECEIVER_TYPE).map(str::to_owned),
-            impl_trait: text(NodeDetailKey::IMPL_TRAIT).map(str::to_owned),
+            receiver_type: annotation(NodeDetailKey::RECEIVER_TYPE),
+            impl_trait: annotation(NodeDetailKey::IMPL_TRAIT),
             explicit_is_public: val.get(NodeDetailKey::IS_PUBLIC).and_then(Value::as_bool),
             test_role: text(NodeDetailKey::TEST_ROLE).and_then(TestRole::parse),
             entrypoint: text(NodeDetailKey::ENTRYPOINT)
@@ -735,10 +740,10 @@ impl IndexedNode {
 
     /// Unqualified receiver type name without generic arguments.
     pub(super) fn receiver_base(&self) -> Option<&str> {
-        let recv = self.receiver_type.as_deref()?;
-        let unqualified = recv.split('<').next().unwrap_or(recv);
-        let base = unqualified.rsplit(['.', ':']).next().unwrap_or(unqualified);
-        Some(base.trim()).filter(|b| !b.is_empty())
+        let TypeExpr::Path { segments, .. } = &self.receiver_type.as_ref()?.expr else {
+            return None;
+        };
+        segments.last().map(String::as_str)
     }
 
     pub(super) fn is_type_declaration(&self) -> bool {

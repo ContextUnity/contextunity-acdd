@@ -14,6 +14,7 @@ use crate::db::lint::types::{
     ExternalOccurrence, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::models::tags::{EdgeKind, NodeKind};
+use crate::semantic::types::primitives::TypeExpr;
 use acdd_lint::{ArchRuleSpec, ArchitectureConfig};
 use std::collections::HashMap;
 
@@ -126,7 +127,7 @@ impl<'a> InterfaceDispatchIndex<'a> {
         let Some(imp) = self.innermost_enclosing_impl(dst) else {
             return Vec::new();
         };
-        let Some(tr) = imp.impl_trait.as_deref() else {
+        let Some(TypeExpr::Path { segments, .. }) = imp.impl_trait.as_ref().map(|t| &t.expr) else {
             return Vec::new();
         };
         if let Some(direct_impl) = self.method_ifaces.get(&imp.hash) {
@@ -134,22 +135,12 @@ impl<'a> InterfaceDispatchIndex<'a> {
                 return direct_impl.clone();
             }
         }
-        let clean_tr = clean_type_head(tr);
-        self.trait_by_name
-            .get(clean_tr)
+        segments
+            .last()
+            .and_then(|name| self.trait_by_name.get(name.as_str()))
             .cloned()
             .unwrap_or_default()
     }
-}
-
-fn clean_type_head(raw: &str) -> &str {
-    raw.split('<')
-        .next()
-        .unwrap_or(raw)
-        .rsplit("::")
-        .next()
-        .unwrap_or(raw)
-        .trim()
 }
 
 fn edge_allowed_for_test_policy(

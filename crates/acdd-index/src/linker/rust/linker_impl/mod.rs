@@ -656,11 +656,11 @@ impl TypeLinker for RustLinker {
     fn admits_external_generic_annotation(
         &self,
         profile: Option<&dyn LanguageProfile>,
-        raw_annotation: &str,
+        annotation: &crate::semantic::types::primitives::TypeExpr,
         head: &str,
         module: &str,
     ) -> bool {
-        typing::admits_external_generic_annotation(profile, raw_annotation, head, module)
+        typing::admits_external_generic_annotation(profile, annotation, head, module)
     }
     fn external_parameter_annotation<'a>(
         &self,
@@ -720,7 +720,7 @@ impl TypeLinker for RustLinker {
     }
     fn stored_type_expr(
         &self,
-        annotation: &str,
+        annotation: &crate::semantic::types::primitives::TypeAnnotation,
     ) -> Option<crate::semantic::types::primitives::TypeExpr> {
         typing::stored_type_expr(annotation)
     }

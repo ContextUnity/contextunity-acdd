@@ -281,9 +281,11 @@ pub(super) fn metadata_with_documented(
     let is_async = text(node, source).trim_start().starts_with("async ");
     // The declared annotation, kept whole (`Promise<Widget>`) where the flow return of an async or
     // Promise-returning callable is `Unknown`.
-    let return_type = node
-        .child_by_field_name("return_type")
-        .map(|ty| value_flow::type_annotations::named_type(ty, source));
+    let return_node = node.child_by_field_name("return_type");
+    let return_annotation = return_node
+        .and_then(|ty| ty.named_child(0))
+        .map(|ty| text(ty, source).to_owned());
+    let return_type = return_node.map(|ty| value_flow::type_annotations::named_type(ty, source));
     let is_method_node = matches!(node.kind(), "method_definition" | "method_signature");
     let local_object = resolve_local_object(javascript, node, source, file);
     let lexical_this = (node.kind() == "arrow_function")
@@ -313,6 +315,7 @@ pub(super) fn metadata_with_documented(
     let default_export = is_default_exported(&mut node, source, name, file);
     SymbolMetadata {
         return_type,
+        return_annotation,
         params,
         param_bindings,
         param_types,

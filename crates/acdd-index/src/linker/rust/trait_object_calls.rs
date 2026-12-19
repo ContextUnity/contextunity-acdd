@@ -275,8 +275,9 @@ pub(in crate::linker) fn trait_object_call<'a>(
         .lookup(owner, receiver, reference.position(), None)
         .and_then(extract_flow_trait_object);
     let param_dyn_trait = owner
-        .parameter_type(receiver)
-        .and_then(extract_dyn_trait_name);
+        .parameter_types()
+        .find_map(|(key, annotation)| (key == receiver).then_some(annotation))
+        .and_then(|annotation| extract_dyn_trait_name(&annotation.text));
     if param_dyn_trait.is_none() && flow_trait_object.is_none() {
         return false;
     }

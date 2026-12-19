@@ -27,7 +27,7 @@ fn binding_fact_matrix() {
                 );
                 let run = facts.nodes.iter().find(|node| node.name == "run").unwrap();
                 let details = crate::common::assertions::projected_node_details(&facts, run);
-                assert_eq!(details["param_types"]["client"], "&'a Service");
+                assert_eq!(details["param_types"]["client"]["text"], "&'a Service");
                 let flow = &details["value_flow"];
                 assert_eq!(flow["return_type"]["name"], "Service");
                 let bindings = flow["bindings"].as_array().unwrap();

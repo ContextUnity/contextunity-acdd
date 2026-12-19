@@ -1,3 +1,4 @@
+use crate::languages::LanguageProfile;
 use crate::models::{
     details::NodeDetailKey,
     tags::{CoverageStatus, EdgeKind, NodeKind},
@@ -18,109 +19,67 @@ fn strip_trait_generics(raw: &str) -> Option<&str> {
     (!base.is_empty()).then_some(base)
 }
 
-fn strip_std_root(path: &str) -> Option<&str> {
-    path.strip_prefix("std::")
-        .or_else(|| path.strip_prefix("core::"))
-        .or_else(|| path.strip_prefix("alloc::"))
+/// The path below a standard-library root, using the profile's path separator.
+fn strip_std_root<'a>(profile: &dyn LanguageProfile, path: &'a str) -> Option<&'a str> {
+    let (root, rest) = path.split_once(profile.type_syntax().separator)?;
+    profile.is_stdlib(root).then_some(rest)
 }
 
-fn is_std_root(path: &str) -> bool {
-    matches!(path, "std" | "core" | "alloc") || strip_std_root(path).is_some()
-}
-
-fn is_standard_mapper_qualified(path: &str) -> bool {
-    matches!(
-        path,
-        "fmt::Display"
-            | "fmt::Debug"
-            | "convert::From"
-            | "convert::TryFrom"
-            | "convert::Into"
-            | "convert::TryInto"
-            | "convert::AsRef"
-            | "convert::AsMut"
-            | "ops::Deref"
-            | "ops::DerefMut"
-            | "default::Default"
-            | "clone::Clone"
-            | "cmp::PartialEq"
-            | "cmp::Eq"
-            | "cmp::PartialOrd"
-            | "cmp::Ord"
-            | "hash::Hash"
-            | "borrow::Borrow"
-            | "borrow::BorrowMut"
-            | "string::ToString"
-            | "str::FromStr"
-    )
-}
-
-fn is_prelude_mapper_trait(name: &str) -> bool {
-    matches!(
-        name,
-        "From"
-            | "TryFrom"
-            | "Into"
-            | "TryInto"
-            | "AsRef"
-            | "AsMut"
-            | "Default"
-            | "Clone"
-            | "PartialEq"
-            | "Eq"
-            | "PartialOrd"
-            | "Ord"
-            | "ToString"
-    )
-}
-
-/// The external import module named by an external-import coverage `subject`, as a `::` path.
-fn external_import_target(subject: &str) -> Option<String> {
-    let normalized = subject.trim().replace('.', "::");
-    let trimmed = normalized.trim_start_matches("::");
+/// The external import module named by an external-import coverage `subject`, as a profile path.
+fn external_import_target(profile: &dyn LanguageProfile, subject: &str) -> Option<String> {
+    let separator = profile.type_syntax().separator;
+    let normalized = subject.trim().replace('.', separator);
+    let trimmed = normalized.trim_start_matches(separator);
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn has_positive_standard_trait_provenance(
+    profile: &dyn LanguageProfile,
     base_trait: &str,
     reason: UnresolvedReason,
     subject: &str,
-    path_shadowed: bool,
+    method: &str,
 ) -> bool {
-    if path_shadowed
-        || base_trait.starts_with("self::")
-        || base_trait.starts_with("super::")
-        || base_trait.starts_with("crate::")
-    {
+    let separator = profile.type_syntax().separator;
+    if ["self", "super", "crate"].iter().any(|root| {
+        base_trait
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with(separator))
+    }) {
         return false;
     }
     let import_target = (reason == UnresolvedReason::ExternalImportCall)
-        .then(|| external_import_target(subject))
+        .then(|| external_import_target(profile, subject))
         .flatten();
     if let Some(import_target) = import_target {
-        if !is_std_root(&import_target) {
+        if !profile.is_stdlib(&import_target) {
             return false;
         }
-        if let Some(std_rel) = strip_std_root(base_trait) {
-            return is_standard_mapper_qualified(std_rel);
+        let standard = |path: &str| profile.is_standard_mapper_path(path, method);
+        if let Some(std_rel) = strip_std_root(profile, base_trait) {
+            return standard(std_rel);
         }
-        if let Some((_, tail)) = base_trait.split_once("::") {
-            let combined = format!("{import_target}::{tail}");
-            return strip_std_root(&combined).is_some_and(is_standard_mapper_qualified);
+        if let Some((_, tail)) = base_trait.split_once(separator) {
+            let combined = format!("{import_target}{separator}{tail}");
+            return strip_std_root(profile, &combined).is_some_and(standard);
         }
-        return strip_std_root(&import_target).is_some_and(is_standard_mapper_qualified);
+        return strip_std_root(profile, &import_target).is_some_and(standard);
     }
-    is_prelude_mapper_trait(base_trait) && reason == UnresolvedReason::LanguageBuiltin
+    profile.is_prelude_mapper_trait(base_trait, method)
+        && reason == UnresolvedReason::LanguageBuiltin
 }
 
+/// Paths whose standard-library provenance is unprovable: macro gaps, module-level macro calls, glob
+/// imports, and local modules, imports, or import symbols whose last segment is a standard-library
+/// root of the owning profile.
 pub(super) fn load_shadowed_paths(conn: &Connection) -> Result<HashSet<i64>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT DISTINCT rc.path_id
+        "SELECT DISTINCT rc.path_id, NULL, NULL
          FROM resolution_coverage rc
          JOIN coverage_expressions ce ON ce.expression_id = rc.expression_id
          WHERE ce.expression = '{macro_gap}'
          UNION
-         SELECT DISTINCT e.path_id
+         SELECT DISTINCT e.path_id, NULL, NULL
          FROM edges e
          JOIN nodes s ON s.node_hash = e.src_hash
          JOIN nodes d ON d.node_hash = e.dst_hash
@@ -128,35 +87,53 @@ pub(super) fn load_shadowed_paths(conn: &Connection) -> Result<HashSet<i64>> {
            AND s.kind IN ('{module}', '{module_decl}')
            AND d.kind = '{macro_kind}'
          UNION
-         SELECT DISTINCT d.owner_id
+         SELECT DISTINCT d.owner_id, NULL, NULL
          FROM dependencies d
          WHERE d.kind = '{imports}'
            AND (d.symbol = '*' OR d.symbol LIKE '%::*' OR d.symbol LIKE '%.*')
          UNION
-         SELECT DISTINCT n.path_id
+         SELECT n.path_id, n.name, o.language
          FROM nodes n
-         WHERE n.name IN ('std', 'core', 'alloc')
-           AND n.kind IN ('{module}', '{module_decl}', 'import')
+         JOIN nodes o ON o.path_id = n.path_id AND o.kind = '{impl_kind}'
+         WHERE n.kind IN ('{module}', '{module_decl}', 'import')
          UNION
-         SELECT DISTINCT d.owner_id
+         SELECT d.owner_id, d.symbol, o.language
          FROM dependencies d
-         WHERE d.kind = '{imports}'
-           AND (
-               d.symbol IN ('std', 'core', 'alloc')
-               OR d.symbol LIKE '%::std' OR d.symbol LIKE '%::core' OR d.symbol LIKE '%::alloc'
-               OR d.symbol LIKE '%.std' OR d.symbol LIKE '%.core' OR d.symbol LIKE '%.alloc'
-           )",
+         JOIN nodes o ON o.path_id = d.owner_id AND o.kind = '{impl_kind}'
+         WHERE d.kind = '{imports}'",
         macro_gap = acdd_core::contracts::facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER,
         calls = EdgeKind::Calls.as_str(),
         module = NodeKind::Module.as_str(),
         module_decl = NodeKind::ModuleDeclaration.as_str(),
         macro_kind = NodeKind::Macro.as_str(),
         imports = EdgeKind::Imports.as_str(),
+        impl_kind = NodeKind::Impl.as_str(),
     ))?;
-    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let shadows_std_root = |name: &str, language: &str| {
+        crate::languages::by_id(language).is_some_and(|profile| {
+            external_import_target(profile, name).is_some_and(|path| {
+                path.rsplit(profile.type_syntax().separator)
+                    .next()
+                    .is_some_and(|root| profile.is_stdlib(root))
+            })
+        })
+    };
     let mut paths = HashSet::new();
-    for path_id in rows {
-        paths.insert(path_id?);
+    for row in rows {
+        let (path_id, name, language) = row?;
+        if name
+            .zip(language)
+            .is_none_or(|(name, language)| shadows_std_root(&name, &language))
+        {
+            paths.insert(path_id);
+        }
     }
     Ok(paths)
 }
@@ -168,11 +145,13 @@ pub(super) fn load_standard_mapper_method_ids(
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id,
                 owner.path_id,
-                json_extract(owner.details, '$.{impl_trait}'),
+                json_extract(owner.details, '$.{impl_trait}.expr.segments'),
                 COALESCE(rc.status, ''),
                 COALESCE(ce.expression, ''),
                 COALESCE(ev.evidence, ''),
-                COALESCE(rc.reason_id, 0)
+                COALESCE(rc.reason_id, 0),
+                owner.language,
+                m.name
          FROM nodes m
          JOIN edges e_own ON e_own.dst_hash = m.node_hash AND e_own.kind = '{contains}'
          JOIN nodes owner ON owner.node_hash = e_own.src_hash AND owner.kind = '{impl_kind}'
@@ -182,7 +161,7 @@ pub(super) fn load_standard_mapper_method_ids(
          LEFT JOIN coverage_expressions ce ON ce.expression_id = rc.expression_id
          LEFT JOIN coverage_evidence ev ON ev.evidence_id = rc.evidence_id
          WHERE m.kind = '{method}'
-           AND json_extract(owner.details, '$.{impl_trait}') IS NOT NULL
+           AND json_extract(owner.details, '$.{impl_trait}.text') IS NOT NULL
            AND NOT EXISTS (
                SELECT 1
                FROM edges e_impl
@@ -200,33 +179,43 @@ pub(super) fn load_standard_mapper_method_ids(
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
             UnresolvedReason::from_id(row.get::<_, i64>(6)?),
+            row.get::<_, String>(7)?,
+            row.get::<_, String>(8)?,
         ))
     })?;
     let mut approved = HashSet::new();
     for entry in rows {
-        let (method_id, owner_path_id, raw_trait, status, expression, subject, reason) = entry?;
-        let Some(base_trait) = strip_trait_generics(&raw_trait) else {
+        let (
+            method_id,
+            owner_path,
+            segments,
+            status,
+            expression,
+            subject,
+            reason,
+            language,
+            method,
+        ) = entry?;
+        let Some(profile) = crate::languages::by_id(&language) else {
             continue;
         };
-        let path_shadowed = shadowed_paths.contains(&owner_path_id);
-        if path_shadowed {
-            continue;
-        }
-        if status != external_status {
-            continue;
-        }
-        let Some(expr_base) = strip_trait_generics(&expression) else {
+        let Some(Ok(segments)) = segments.as_deref().map(serde_json::from_str::<Vec<String>>)
+        else {
             continue;
         };
-        if expr_base != base_trait {
+        let base_trait = &segments.join(profile.type_syntax().separator);
+        if shadowed_paths.contains(&owner_path)
+            || status != external_status
+            || strip_trait_generics(&expression) != Some(base_trait)
+        {
             continue;
         }
-        if has_positive_standard_trait_provenance(base_trait, reason, &subject, path_shadowed) {
+        if has_positive_standard_trait_provenance(profile, base_trait, reason, &subject, &method) {
             approved.insert(method_id);
         }
     }

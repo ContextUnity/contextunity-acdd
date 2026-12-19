@@ -40,7 +40,7 @@ pub(crate) fn method_impl_traits(typed: &TypedFacts) -> HashMap<&str, &str> {
         .filter_map(|n| {
             n.details
                 .get(NodeDetailKey::IMPL_TRAIT)
-                .and_then(|v| v.as_str())
+                .and_then(|v| v["text"].as_str())
                 .map(|tr| (n.id.as_str(), tr))
         })
         .collect();
@@ -70,7 +70,7 @@ pub(crate) fn callable_baseline_set(typed: &TypedFacts) -> HashSet<BaselineCalla
         let resolved_trait = node
             .details
             .get(NodeDetailKey::IMPL_TRAIT)
-            .and_then(|v| v.as_str())
+            .and_then(|v| v["text"].as_str())
             .or_else(|| method_impl_trait.get(node.id.as_str()).copied())
             .map(str::to_owned);
         callables.insert((

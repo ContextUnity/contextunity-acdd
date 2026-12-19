@@ -39,6 +39,7 @@ impl DefaultHooks {
     fn metadata_value() -> SymbolMetadata {
         SymbolMetadata {
             return_type: Some(named("MetadataReturn")),
+            return_annotation: Some("MetadataReturn".into()),
             param_types: [("input".into(), "InputType".into())].into(),
             params: vec!["input".into()],
             param_bindings: vec!["input".into()],
@@ -281,11 +282,17 @@ fn declaration_hook_modes() {
             let details = crate::common::assertions::projected_node_details(&facts, symbol);
             for (key, expected) in [
                 ("receiver_name", json!("receiver_name")),
-                ("receiver_type", json!("ReceiverType")),
+                (
+                    "receiver_type",
+                    json!({"text":"ReceiverType","expr":{"kind":"path","segments":["ReceiverType"]}}),
+                ),
                 ("receiver", json!("receiver")),
                 ("decorators", json!(["decorate"])),
                 ("bases", json!("Base")),
-                ("param_types", json!({"input":"InputType"})),
+                (
+                    "param_types",
+                    json!({"input":{"text":"InputType","expr":{"kind":"path","segments":["InputType"]}}}),
+                ),
                 ("default_export", json!(true)),
                 ("async", json!(true)),
                 ("prototype", json!(true)),

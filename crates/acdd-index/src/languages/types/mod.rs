@@ -8,8 +8,9 @@ use std::{
 pub(crate) use tree_sitter::Node as Syntax;
 mod grammar;
 pub use grammar::*;
-
-pub(crate) const MAX_VALUE_FLOW_TYPE_DEPTH: usize = 8;
+mod type_syntax;
+pub use type_syntax::TypeSyntax;
+pub(crate) use type_syntax::{DOTTED, MAX_VALUE_FLOW_TYPE_DEPTH};
 
 /// Supported language ecosystems for modular dependency manifest parsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -498,6 +499,8 @@ pub struct LazyExport {
 pub struct SymbolMetadata {
     /// Extracted return type expression, when annotated or inferred by syntax rules.
     pub return_type: Option<crate::semantic::types::primitives::TypeExpr>,
+    /// Return annotation as declared, without the grammar's introducer or forward-reference quotes.
+    pub return_annotation: Option<String>,
     /// Parameter annotations keyed by parameter identifier.
     pub param_types: BTreeMap<String, String>,
     /// Ordered parameter identifiers excluding the receiver; empty when the language has none.
