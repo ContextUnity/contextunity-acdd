@@ -137,10 +137,7 @@ fn load_unresolved_references(conn: &Connection) -> Result<HashMap<String, Vec<(
             (row.get(0)?, row.get(1)?, row.get(2)?);
         let tail = crate::languages::types::last_any(&expression);
         if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            references
-                .entry(path)
-                .or_default()
-                .push((line, tail.to_owned()));
+            references.entry(path).or_default().push((line, expression));
         }
     }
     Ok(references)
@@ -420,7 +417,9 @@ impl<'a> ModuleGraph<'a> {
             let Some(file_nodes) = by_path.get(path.as_str()) else {
                 continue;
             };
-            for (line, name) in references {
+            for (line, expression) in references {
+                let name = crate::languages::types::last_any(expression);
+                let has_receiver = name.len() < expression.len();
                 let source = file_nodes
                     .iter()
                     .filter(|node| (node.line..=node.end_line).contains(line))
@@ -429,7 +428,18 @@ impl<'a> ModuleGraph<'a> {
                 let Some(source) = source else {
                     continue;
                 };
-                let targets = file_nodes.iter().filter(|node| node.name == *name);
+                // A call on an unresolved receiver cannot reach a method of a type the caller is not part of.
+                let parent = |qualname: &str| {
+                    qualname
+                        .rsplit_once('.')
+                        .map(|(parent, _)| parent.to_owned())
+                };
+                let targets = file_nodes.iter().filter(|node| {
+                    node.name == name
+                        && (!has_receiver
+                            || node.kind != "method"
+                            || parent(&node.qualname) == parent(&source.qualname))
+                });
                 self.outbound_uses
                     .entry(source.hash)
                     .or_default()

@@ -733,8 +733,9 @@ impl ValueFlowLinker for RustLinker {
         &self,
         receiver: &crate::linker::value_flow::TypeTarget<'a>,
         method: &str,
+        arg_index: usize,
     ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
-        super::value_flow::callback_receiver(receiver, method)
+        super::value_flow::callback_receiver(receiver, method, arg_index)
     }
     fn special_index_projection<'a>(
         &self,

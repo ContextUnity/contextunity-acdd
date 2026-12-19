@@ -312,7 +312,7 @@ fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
     for (rel, content) in [
         (
             "src/lib.rs",
-            "pub fn helper_fn(x: i32) -> i32 {\n    let local_value = foo(x);\n    local_value\n}\n",
+            "pub fn helper_fn(x: i32) -> i32 {\n    let local_value = foo(x);\n    let nil = 0;\n    local_value + nil\n}\n",
         ),
         (
             "src/client.rs",
@@ -351,6 +351,7 @@ fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
         ("rust", "foo($X)", 1, true),
         ("rust", "obj.method($A, $B)", 1, true),
         ("rust", "let $A = $B;", 2, false),
+        ("rust", "let nil = $X;", 1, true),
         ("rust", "fn helper_fn($$$)", 5, true),
         ("rust", "nonexistent_anchor_xyz($X)", 5, true),
         ("python", "foo($X)", 1, true),
@@ -378,6 +379,12 @@ fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
             expects_anchor,
             "unexpected anchor extraction for {language} pattern `{pattern}`: {anchors:?}"
         );
+        if language == "rust" && pattern == "let nil = $X;" {
+            assert!(
+                anchors.iter().any(|anchor| anchor == "nil"),
+                "expected literal `nil` anchor for `{pattern}`: {anchors:?}"
+            );
+        }
         for anchor in &anchors {
             assert!(
                 !anchor.starts_with("__ACDD_") && !anchor.starts_with("__acdd_"),
@@ -407,6 +414,13 @@ fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
                 )
                 .unwrap();
             oracle_items.extend(page.items);
+        }
+        if language == "rust" && pattern == "let nil = $X;" {
+            assert!(
+                !oracle_items.is_empty()
+                    && oracle_items.iter().any(|item| item["path"] == "src/lib.rs"),
+                "expected nonempty `let nil = $X;` match in src/lib.rs: {oracle_items:?}"
+            );
         }
 
         let mut paged_items: Vec<Value> = Vec::new();

@@ -642,7 +642,7 @@ pub(super) fn extract_callable_signature(
     let mut params = Vec::new();
     let mut cursor = parameters.walk();
     for param in parameters.named_children(&mut cursor) {
-        if param.kind() == "self_parameter" {
+        if super::super::params::is_receiver(param) {
             has_receiver = true;
             continue;
         }

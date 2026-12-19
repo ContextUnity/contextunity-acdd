@@ -42,11 +42,9 @@ pub(crate) fn format_duplicate_suggestion(
         .iter()
         .map(|l| &candidates[l.candidate_idx])
         .max_by(|a, b| {
-            let a_pub = a.signature.trim_start().starts_with("pub");
-            let b_pub = b.signature.trim_start().starts_with("pub");
             a.inbound_callers
                 .cmp(&b.inbound_callers)
-                .then_with(|| a_pub.cmp(&b_pub))
+                .then_with(|| a.restriction.is_none().cmp(&b.restriction.is_none()))
                 .then_with(|| b.path.cmp(&a.path))
         });
     if let Some(owner) = best_owner {

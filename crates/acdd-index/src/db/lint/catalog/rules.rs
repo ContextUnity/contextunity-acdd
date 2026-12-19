@@ -534,18 +534,12 @@ pub(in crate::db::lint) fn node_matches_symbols(node: &IndexedNode, symbols: &[S
     })
 }
 
-fn strip_decorator(raw: &str) -> &str {
-    raw.trim()
-        .trim_start_matches('@')
-        .trim_start_matches("#[")
-        .trim_end_matches(']')
-}
-
 fn node_matches_decorators(node: &IndexedNode, decorators: &[String]) -> bool {
+    let profile = crate::languages::by_id(node.language.as_str());
     node.decorators.iter().any(|raw| {
-        let stripped = strip_decorator(raw);
+        let stripped = profile.map_or_else(|| raw.trim(), |p| p.normalize_decorator(raw));
         decorators.iter().any(|wanted| {
-            let clean = strip_decorator(wanted);
+            let clean = profile.map_or_else(|| wanted.trim(), |p| p.normalize_decorator(wanted));
             raw == wanted || stripped == clean || external_symbol_matches_prefix(stripped, clean)
         })
     })

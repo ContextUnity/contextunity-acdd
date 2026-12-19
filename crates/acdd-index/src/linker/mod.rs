@@ -775,7 +775,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             #[cfg(feature = "lang-rust")]
             &rust_forwarding,
         );
-        let python_receivers = inheritance_indexes.python_receivers;
+        let python_members = inheritance_indexes.python_members;
         #[cfg(feature = "lang-rust")]
         let rust_members = inheritance_indexes.rust_members;
         mark("inheritance indexes");
@@ -806,7 +806,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             import_states,
             dependency_registry,
         )
-        .with_member_state(&python_receivers)
+        .with_member_state(&python_members)
         .with_flows(flows, uncertainties, faults, all, dependency_registry);
         #[cfg(feature = "lang-rust")]
         let semantic_context = semantic_context.with_member_state(&rust_members);

@@ -551,6 +551,32 @@ fn cross_module_macro_projection_follows_visibility_and_fails_closed() {
             .unwrap();
         assert_eq!(generated, expected, "{case}");
     }
+    // Verify persisted attribute_roles facts produced through real extraction (not unit helpers).
+    let role_facts = acdd_index::ast::extract(
+        "src/roles.rs",
+        "rust",
+        "#[cfg(all(test, feature = \"x\"))]\nfn only_test() {}\n#[cfg(not(test))]\nfn not_test() {}\n#[cfg_attr(test, allow(dead_code))]\nfn attr_test() {}\n#[derive(serde::Serialize)]\nstruct Wire {}\n#[tool]\nfn tool_a() {}\n#[rmcp::tool]\nfn tool_b() {}\n#[macro_use]\nmod helper;\n",
+    )
+    .unwrap();
+    let roles_of = |name: &str| -> acdd_index::models::details::AttributeRoles {
+        serde_json::from_value(
+            role_facts
+                .nodes
+                .iter()
+                .find(|n| n.name == name)
+                .unwrap_or_else(|| panic!("missing node {name}"))
+                .detail_entry(acdd_index::models::details::NodeDetailKey::ATTRIBUTE_ROLES)
+                .clone(),
+        )
+        .unwrap_or_default()
+    };
+    assert!(roles_of("only_test").test_only);
+    assert!(!roles_of("not_test").test_only);
+    assert!(!roles_of("attr_test").test_only);
+    assert!(roles_of("Wire").wire_schema);
+    assert!(roles_of("tool_a").tool);
+    assert!(roles_of("tool_b").tool);
+    assert!(roles_of("helper").macro_use);
     // Re-projecting unchanged items and unmatched module-level invocations rewrites only the edit.
     let ws = crate::common::Workspace::with_files(&[
         ("Cargo.toml", CARGO),

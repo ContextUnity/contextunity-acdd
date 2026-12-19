@@ -72,6 +72,7 @@ fn node_fact_predicates_require_every_listed_fact() {
         language: "rust".into(),
         generated: false,
         decorators: vec![],
+        pass_through_exempt: false,
         receiver_type: None,
         impl_trait: None,
         test_role: role.parse().ok(),

@@ -762,6 +762,35 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         symbol_qns.iter().any(|q| q.ends_with("hot_api")),
         "{symbol_qns:?}"
     );
+    assert!(
+        !symbol_qns.iter().any(|q| q.ends_with("internal_only")),
+        "pub(crate) must not be treated as exported in code.symbols: {symbol_qns:?}"
+    );
+    #[cfg(feature = "lang-typescript")]
+    {
+        let ts_req = sample_claim_request(
+            root.to_path_buf(),
+            vec!["code.symbols".to_owned()],
+            vec!["src/web.ts".to_owned()],
+            "Verify ts export",
+            FULL_CLAIM_MAX_BYTES,
+        );
+        let ts_assembled = GateContextAssembler::assemble(&ts_req, &provider, None).unwrap();
+        let ts_qns: Vec<&str> = ts_assembled.context_lenses["code.symbols"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["qualname"].as_str())
+            .collect();
+        assert!(
+            ts_qns.iter().any(|q| q.ends_with("ts_exported")),
+            "TS export must appear via is_public: {ts_qns:?}"
+        );
+        assert!(
+            !ts_qns.iter().any(|q| q.ends_with("p0")),
+            "TS unexported function must be filtered: {ts_qns:?}"
+        );
+    }
     for noise in [
         ".ne",
         ".le",
@@ -1117,12 +1146,18 @@ fn compact_claim_fixture() -> (
 
     // Rust derive struct + 7 public functions called from 7 external callers.
     let mut api_src = String::from(
-        "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct DerivedModel {\n    pub id: u64,\n}\n\npub fn hot_api() -> u64 { 1 }\n",
+        "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct DerivedModel {\n    pub id: u64,\n}\n\npub fn hot_api() -> u64 { 1 }\npub(crate) fn internal_only() -> u64 { 0 }\n",
     );
     for i in 0..6 {
         api_src.push_str(&format!("pub fn ext_api_{i}() -> u64 {{ {i} }}\n"));
     }
     std::fs::write(root.join("src/api.rs"), &api_src).unwrap();
+    #[cfg(feature = "lang-typescript")]
+    std::fs::write(
+        root.join("src/web.ts"),
+        "export function ts_exported(): number { return 1; }\nfunction p0() {}\nfunction p1() {}\nfunction p2() {}\nfunction p3() {}\nfunction p4() {}\nfunction p5() {}\n",
+    )
+    .unwrap();
     let mut lib_src = String::from("pub mod api;\n");
     for i in 0..7 {
         lib_src.push_str(&format!("pub mod caller_{i};\n"));

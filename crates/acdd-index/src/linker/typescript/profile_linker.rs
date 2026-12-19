@@ -847,6 +847,26 @@ impl ValueFlowLinker for TypeScriptLinker {
     fn stable_immutable_capture(&self, writes: &[crate::linker::value_flow::Binding<'_>]) -> bool {
         crate::linker::javascript::value_flow::stable_immutable_capture(writes)
     }
+    fn callback_receiver<'a>(
+        &self,
+        receiver: &TypeTarget<'a>,
+        method: &str,
+        arg_index: usize,
+    ) -> Option<TypeTarget<'a>> {
+        if arg_index != 0 {
+            return None;
+        }
+        match receiver {
+            TypeTarget::Promise(inner) if matches!(method, "then" | "finally") => {
+                Some(if method == "then" {
+                    (**inner).clone()
+                } else {
+                    TypeTarget::Unknown
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl LanguageLinker for TypeScriptLinker {}

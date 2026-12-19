@@ -217,6 +217,7 @@ fn static_variants_associated_type_derives_slices_and_field_chains_matrix() {
             fn build() -> Self { Self }
             fn with_step(self) -> Self { self }
             fn finish_step(&self) {}
+            fn consume_boxed(self: Box<Self>, n: usize) { let _ = n; self.finish_step(); }
         }
         fn comb_cb(x: u16) -> u16 { x }
         enum Format { Json, JSON, A }
@@ -227,6 +228,7 @@ fn static_variants_associated_type_derives_slices_and_field_chains_matrix() {
             k: usize,
             nc: &NoClone,
             cc: &CustomClone,
+            boxed: Box<Builder>,
         ) {
             GLOBAL_CFG.port();
             facts.references.last_mut();
@@ -242,6 +244,8 @@ fn static_variants_associated_type_derives_slices_and_field_chains_matrix() {
             nc.clone().ping();
             cc.clone().target_only();
             Builder::build().with_step().finish_step();
+            Box::new(Builder::build()).consume_boxed(1);
+            boxed.consume_boxed(1);
             let _ = Some(1u16).map(comb_cb);
         }
     "#;
@@ -268,6 +272,16 @@ fn static_variants_associated_type_derives_slices_and_field_chains_matrix() {
             .any(|r| r.expression.ends_with(".join") && !r.dynamic),
         "expected slice[..k].join with dynamic: false: {facts:#?}"
     );
+    let boxed = facts
+        .nodes
+        .iter()
+        .find(|n| n.name == "consume_boxed")
+        .unwrap();
+    assert_eq!(
+        boxed.detail_entry(acdd_index::models::details::NodeDetailKey::PARAMS),
+        &serde_json::json!(["n"]),
+        "self: Box<Self> must be treated as receiver, not param"
+    );
     let graph = crate::common::link_facts(&std::collections::BTreeMap::from([(
         "src/ac1_ac2.rs".to_owned(),
         facts,
@@ -284,6 +298,8 @@ fn static_variants_associated_type_derives_slices_and_field_chains_matrix() {
         ("cc.clone().target_only", "resolved"),
         ("Builder::build().with_step", "resolved"),
         ("Builder::build().with_step().finish_step", "resolved"),
+        ("self.finish_step", "resolved"),
+        ("boxed.consume_boxed", "resolved"),
         ("comb_cb", "resolved"),
         ("bad.tag", "unresolved"),
         ("nc.clone().ping", "unresolved"),

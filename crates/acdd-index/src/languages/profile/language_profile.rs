@@ -314,6 +314,33 @@ pub trait LanguageProfile: Send + Sync {
     fn receiver(&self, name: &str, _owner: &Node) -> bool {
         name == "self" || name == "this" || name == "cls"
     }
+    /// Declares the assertion, skip-marker, and comment vocabulary of this language's test sources; languages
+    /// without one are not measured by the weakened-assertion lint.
+    fn test_vocabulary(&self) -> Option<&'static languages::TestVocabulary> {
+        None
+    }
+    /// Names of collection methods whose first argument is a per-element callback.
+    fn collection_callbacks(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Reserved words, keywords, and built-in value names of this language (for anchor filtering,
+    /// local-identifier normalization, and type-reference filtering).
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Strips this language's decorator or attribute wrapper delimiters without losing inner arguments.
+    fn normalize_decorator<'a>(&self, raw: &'a str) -> &'a str {
+        raw.trim()
+    }
+    /// Derives attribute roles (test-only scope, wire schema, tool entrypoint, macro-use) from a declaration's
+    /// decorators and base list; languages without such roles keep the empty default.
+    fn attribute_roles(
+        &self,
+        _decorators: &[String],
+        _bases: Option<&str>,
+    ) -> crate::models::details::AttributeRoles {
+        crate::models::details::AttributeRoles::default()
+    }
     /// Appends import references found at the current syntax node.
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if self.syntax_grammar_spec().is_some() {

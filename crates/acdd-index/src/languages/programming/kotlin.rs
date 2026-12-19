@@ -56,6 +56,22 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
 };
 
 impl LanguageProfile for Kotlin {
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "for", "while", "break", "continue", "return", "import", "package",
+            "class", "interface", "object", "fun", "val", "var", "when", "is", "in", "as", "try",
+            "catch", "finally", "throw", "public", "private", "protected", "internal", "override",
+            "sealed", "abstract", "true", "false", "null", "this", "super",
+        ]
+    }
+    fn normalize_decorator<'a>(&self, raw: &'a str) -> &'a str {
+        let trimmed = raw.trim();
+        trimmed.strip_prefix('@').unwrap_or(trimmed).trim()
+    }
+    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
+        Some(&super::java::JUNIT_VOCABULARY)
+    }
     fn id(&self) -> &'static str {
         "kotlin"
     }

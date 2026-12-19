@@ -26,7 +26,7 @@ fn rust_and_python_methods_are_classified_persisted_and_searchable() {
         ("static_record", "Record", true),
         ("persist_python", "PythonRecord", false),
         ("create_python", "PythonRecord", true),
-        ("implicit_static_python", "PythonRecord", true),
+        ("implicit_static_python", "PythonRecord", false),
         ("class_python", "PythonRecord", false),
         ("persist_ts", "TsRecord", false),
         ("create_ts", "TsRecord", true),

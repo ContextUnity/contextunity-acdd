@@ -12,7 +12,10 @@ use crate::languages::{
     routes,
     types::{CompiledSyntaxKind, SyntaxContext},
 };
-use crate::models::{details::NodeDetailKey, Edge, Facts, Node};
+use crate::models::{
+    details::{AttributeRoles, NodeDetailKey},
+    Edge, Facts, Node,
+};
 use acdd_core::contracts::facts::{EntrypointCategory, TestRole};
 use serde_json::json;
 use tree_sitter::Node as Syntax;
@@ -35,6 +38,12 @@ pub(super) fn build_declaration_details(
         (kind, context.profile.type_syntax()),
         &mut details,
     );
+    let roles = context
+        .profile
+        .attribute_roles(&metadata.decorators, metadata.bases.as_deref());
+    if roles != AttributeRoles::default() {
+        details.insert(NodeDetailKey::ATTRIBUTE_ROLES.into(), json!(roles));
+    }
     let doc = syntax_doc(context, node);
     if !doc.is_empty() {
         details.insert("doc".into(), json!(doc));
@@ -214,6 +223,7 @@ impl<'a> ScopeTraversal<'_, 'a> {
             facts,
         );
         frame.reserved_flow_slot = true;
+        frame.receiver_name = metadata.receiver_name.as_deref().map(std::sync::Arc::from);
         frame.metadata_return = metadata.return_type;
         frame.metadata_ownership = metadata.object_ownership;
         frame.enter(node, node_kind, is_boundary);
@@ -227,6 +237,7 @@ pub(super) fn emit_node_references<'a>(
     event: VisitedNode<'a, '_>,
     syntax_kind: Option<CompiledSyntaxKind>,
     node_owner: &str,
+    owner_receiver: Option<&str>,
     places: PlaceScopes<'_, ScopeFrame<'a>>,
     facts: &mut Facts,
 ) {
@@ -239,7 +250,8 @@ pub(super) fn emit_node_references<'a>(
         &context.file.state,
         node_kind,
         event.ancestors,
-    );
+    )
+    .with_owner_receiver(owner_receiver);
     if context
         .syntax
         .as_ref()

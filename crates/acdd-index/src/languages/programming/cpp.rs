@@ -208,6 +208,15 @@ impl LanguageProfile for Cpp {
     fn id(&self) -> &'static str {
         "cpp"
     }
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "for", "while", "do", "break", "continue", "return", "switch", "case",
+            "default", "class", "struct", "enum", "namespace", "using", "template", "typename",
+            "const", "static", "public", "private", "protected", "virtual", "override", "new",
+            "delete", "try", "catch", "throw", "void", "true", "false", "nullptr", "this",
+        ]
+    }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &["CMakeLists.txt", "meson.build"]
     }

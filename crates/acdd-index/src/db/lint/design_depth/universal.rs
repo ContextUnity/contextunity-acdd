@@ -155,12 +155,7 @@ pub(crate) fn collect_pass_through_violations(
             || trait_members.contains(&node.hash)
             || boundary_facades.contains(&node.hash)
             || node.entrypoint.is_some()
-            || node.decorators.iter().any(|d| {
-                matches!(
-                    d.as_str(),
-                    "property" | "setter" | "abstractmethod" | "override"
-                )
-            })
+            || node.pass_through_exempt
         {
             continue;
         }

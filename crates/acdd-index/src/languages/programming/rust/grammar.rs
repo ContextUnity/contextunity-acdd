@@ -2,7 +2,53 @@
 
 use super::{mutations, string_forms};
 use crate::languages::types::{
-    CallForm, DeclarationRole, ImportKind, SyntaxGrammarSpec, Visibility,
+    CallForm, DeclarationRole, ImportKind, SyntaxGrammarSpec, TestVocabulary, Visibility,
+    C_STYLE_COMMENTS,
+};
+
+/// Iterator, collection, and slice methods whose first argument is a per-element callback.
+pub(crate) const COLLECTION_CALLBACKS: &[&str] = &[
+    "map",
+    "filter",
+    "find",
+    "inspect",
+    "filter_map",
+    "flat_map",
+    "for_each",
+    "try_for_each",
+    "position",
+    "rposition",
+    "take_while",
+    "skip_while",
+    "map_while",
+    "partition",
+    "find_map",
+    "any",
+    "all",
+    "retain",
+];
+
+#[rustfmt::skip]
+pub(super) const RESERVED_WORDS: &[&str] = &[
+    "if", "else", "for", "while", "loop", "break", "continue", "return", "mod", "use", "crate",
+    "struct", "enum", "trait", "impl", "type", "const", "let", "async", "await", "fn", "pub",
+    "mut", "match", "where", "ref", "move", "dyn", "unsafe", "extern", "static", "in", "as",
+    "true", "false", "self", "Self", "super", "None", "Some", "Ok", "Err", "macro_rules",
+];
+
+pub(super) static TEST_VOCABULARY: TestVocabulary = TestVocabulary {
+    comment_prefixes: C_STYLE_COMMENTS,
+    skip_prefixes: &["#[ignore"],
+    skip_markers: &[],
+    strict_assertions: &[
+        "assert_eq!",
+        "assert_ne!",
+        "assert_matches!",
+        "debug_assert_eq!",
+        "debug_assert_ne!",
+    ],
+    assertions: &["assert!", "debug_assert!"],
+    callable_keyword: "fn",
 };
 
 pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {

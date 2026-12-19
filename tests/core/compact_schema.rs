@@ -115,7 +115,7 @@ fn canonical_graph_tables_store_numeric_keys_and_first_class_owners() -> Result<
     use acdd_index::models::NodeDetailFlags;
     for (raw, entrypoint, cfg_test, stub) in [
         (
-            r##"{"entrypoint":false,"decorators":["#[cfg(test)]"],"is_stub":true}"##,
+            r#"{"entrypoint":false,"attribute_roles":{"test_only":true},"is_stub":true}"#,
             true,
             true,
             true,

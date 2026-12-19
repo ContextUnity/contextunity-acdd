@@ -1,4 +1,5 @@
 use crate::ast::syntax::text;
+use crate::models::details::{AttributeRoles, NodeDetailKey};
 use crate::models::node_id::NodeId;
 use crate::models::{Edge, Facts, Node};
 use serde_json::json;
@@ -227,8 +228,14 @@ pub(super) fn push_synthetic_method(
     if let Some(ret) = synth_return {
         details.insert("rust_synth_return".into(), json!(ret));
     }
-    if let Some(trait_name) = derive_trait {
-        details.insert("rust_derive_trait".into(), json!(trait_name));
+    if derive_trait.is_some_and(super::attributes::is_wire_derive) {
+        details.insert(
+            NodeDetailKey::ATTRIBUTE_ROLES.into(),
+            json!(AttributeRoles {
+                wire_schema: true,
+                ..AttributeRoles::default()
+            }),
+        );
     }
     facts.push_node(Node {
         native_semantic: None,

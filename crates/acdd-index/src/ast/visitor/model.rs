@@ -54,6 +54,7 @@ pub(super) enum PythonAction<'tree> {
 pub(super) struct ScopeFrame<'a> {
     pub(super) root: Syntax<'a>,
     pub(super) owner: std::sync::Arc<str>,
+    pub(super) receiver_name: Option<std::sync::Arc<str>>,
     pub(super) node_index: Option<usize>,
     pub(super) name: Option<std::sync::Arc<str>>,
     pub(super) metadata_return: Option<crate::semantic::types::primitives::TypeExpr>,
@@ -93,6 +94,7 @@ impl<'a> ScopeFrame<'a> {
             root,
             owner,
             node_index: None,
+            receiver_name: None,
             name,
             metadata_return: None,
             metadata_ownership: None,
@@ -142,6 +144,7 @@ impl<'a> ScopeFrame<'a> {
                 self.root.id(),
                 (context.source, context.offset),
                 context.syntax.as_deref(),
+                context.profile.reserved_words(),
             );
         }
     }

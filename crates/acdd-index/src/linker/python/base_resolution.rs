@@ -261,13 +261,13 @@ fn resolve_python_base_in_scope<'a>(
 }
 
 /// Builds Python class-hierarchy receiver lookups using indexed imports and workspace bindings.
-pub(in crate::linker) fn build_python_receivers<'a>(
+pub(in crate::linker) fn build_python_members<'a>(
     all: &'a (dyn crate::FactsLookup + Sync),
     interner: &LinkerInterner<'a>,
     index: LinkerIndex<'a>,
     dependency_registry: &'a DependencyRegistry,
-) -> crate::linker::python::receivers::PythonReceivers<'a> {
-    use crate::linker::python::receivers::PythonReceivers;
+) -> crate::linker::python::receivers::PythonMembers<'a> {
+    use crate::linker::python::receivers::PythonMembers;
 
     let inheritance_imports = collect_python_inheritance_imports(all, interner, index.by_id);
     let lookup_ctx = PythonBaseLookupCtx {
@@ -277,7 +277,7 @@ pub(in crate::linker) fn build_python_receivers<'a>(
         inheritance_imports: &inheritance_imports,
     };
 
-    PythonReceivers::build(
+    PythonMembers::build(
         all,
         |class, reference| resolve_python_base(&lookup_ctx, class, reference),
         |path, base| {

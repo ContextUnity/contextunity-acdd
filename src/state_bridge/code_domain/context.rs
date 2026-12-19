@@ -22,7 +22,7 @@ use acdd_index::db::test_scope::public_callable_nodes;
 use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
-use acdd_index::models::{Facts, Node};
+use acdd_index::models::{Facts, Node, NodeDetailFlags};
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -223,8 +223,7 @@ impl CodeDomainProvider {
             for node in file_nodes {
                 let raw_sig = node.details["signature"].as_str().unwrap_or_default();
                 let compact_sig = truncate_single_line(raw_sig, CODE_SYMBOLS_MAX_SIG_CHARS);
-                let is_exported = compact_sig.starts_with("pub")
-                    || compact_sig.starts_with("export ")
+                let is_exported = NodeDetailFlags::from_value(&node.details).is_public
                     || is_interface_like_kind(node.kind.as_str());
                 let target_hit = !target_text.is_empty()
                     && (target_text.contains(&node.name) || target_text.contains(&node.qualname));

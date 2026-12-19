@@ -53,6 +53,7 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         name_fields: &["property"],
         indexes: &["subscript_expression"],
         transparent: &["parenthesized_expression", "non_null_expression"],
+        trivia: &["comment"],
         // `type_identifier` names a TypeScript class declaration.
         roots: &["identifier", "this", "type_identifier"],
         calls: &["call_expression"],

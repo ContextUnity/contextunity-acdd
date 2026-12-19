@@ -12,6 +12,7 @@ mod path_any;
 mod path_syntax;
 mod relative_roots;
 mod root_files;
+mod test_vocabulary;
 mod type_syntax;
 pub use path_any::{
     dotted_any, head_any, last_any, path_separators, split_last_any, syntax_for_file,
@@ -19,6 +20,7 @@ pub use path_any::{
 };
 pub use relative_roots::{token_relative_any, token_relative_globs};
 pub use root_files::{is_root_file, root_file_stems};
+pub use test_vocabulary::{TestVocabulary, C_STYLE_COMMENTS};
 pub use type_syntax::{RelativeRoot, TypeSyntax};
 pub(crate) use type_syntax::{DOTTED, MAX_VALUE_FLOW_TYPE_DEPTH, NO_PATH};
 
@@ -575,6 +577,7 @@ pub struct SyntaxContext<'a, 'tree> {
     pub file_state: &'a LanguageFileState,
     pub(crate) node_kind: Option<&'static str>,
     pub(crate) ancestors: Option<&'a [Syntax<'tree>]>,
+    pub(crate) owner_receiver: Option<&'a str>,
 }
 impl<'a, 'tree> SyntaxContext<'a, 'tree> {
     #[inline]
@@ -593,6 +596,7 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
             file_state,
             node_kind: None,
             ancestors: None,
+            owner_receiver: None,
         }
     }
 
@@ -614,7 +618,14 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
             file_state,
             node_kind: Some(node_kind),
             ancestors: Some(ancestors),
+            owner_receiver: None,
         }
+    }
+
+    #[inline]
+    pub(crate) fn with_owner_receiver(mut self, owner_receiver: Option<&'a str>) -> Self {
+        self.owner_receiver = owner_receiver;
+        self
     }
 
     #[inline]

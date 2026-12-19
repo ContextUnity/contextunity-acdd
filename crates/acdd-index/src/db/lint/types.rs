@@ -299,6 +299,7 @@ pub(super) struct IndexedNode {
     pub(super) language: String,
     pub(super) generated: bool,
     pub(super) decorators: Vec<String>,
+    pub(super) pass_through_exempt: bool,
     pub(super) receiver_type: Option<TypeAnnotation>,
     pub(super) impl_trait: Option<TypeAnnotation>,
     pub(super) test_role: Option<TestRole>,
@@ -533,6 +534,7 @@ impl LintIndexData {
                         language,
                         generated: generated != 0,
                         decorators: details.decorators,
+                        pass_through_exempt: details.pass_through_exempt,
                         receiver_type: details.receiver_type,
                         impl_trait: details.impl_trait,
                         test_role: details.test_role,
@@ -676,6 +678,7 @@ impl LintIndexData {
 #[derive(Default)]
 pub(super) struct NodeLintDetails {
     pub(super) decorators: Vec<String>,
+    pub(super) pass_through_exempt: bool,
     pub(super) receiver_type: Option<TypeAnnotation>,
     pub(super) impl_trait: Option<TypeAnnotation>,
     pub(super) explicit_is_public: Option<bool>,
@@ -713,6 +716,8 @@ impl NodeLintDetails {
                         .collect()
                 })
                 .unwrap_or_default(),
+            pass_through_exempt: crate::models::details::AttributeRoles::of(val)
+                .pass_through_exempt,
             receiver_type: annotation(NodeDetailKey::RECEIVER_TYPE),
             impl_trait: annotation(NodeDetailKey::IMPL_TRAIT),
             explicit_is_public: val.get(NodeDetailKey::IS_PUBLIC).and_then(Value::as_bool),

@@ -411,7 +411,8 @@ fn mutation_references_cover_every_write_shape_per_language() {
              function obj_method(a: Acc) { const o = { m(a: Other) { a.second = 2; } }; a.third = 3; }\n\
              function setter(a: Acc) { class K { set v(a: Other) { a.second = 2; } } a.third = 3; }\n\
              function static_var(a: Acc) { class S { static { var a = mk(); a.second = 2; } } a.third = 3; }\n\
-             function local(n: number) { n += 1; const v = [1]; v.push(2); }\n",
+             function local(n: number) { n += 1; const v = [1]; v.push(2); }\n\
+             function trivia(a: Acc) { (/* c */ a).balance = 1; }\n",
             &[
                 ("alias", "a.items.[].name", 9),
                 ("block", "a.outer", 12),
@@ -451,6 +452,7 @@ fn mutation_references_cover_every_write_shape_per_language() {
                 ("setter", "a.third", 29),
                 ("v", "a.second", 29),
                 ("static_var", "a.third", 30),
+                ("trivia", "a.balance", 32),
             ][..],
         ),
         (

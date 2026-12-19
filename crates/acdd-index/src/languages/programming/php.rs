@@ -87,6 +87,15 @@ impl LanguageProfile for Php {
     fn id(&self) -> &'static str {
         "php"
     }
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "elseif", "for", "foreach", "while", "break", "continue", "return",
+            "switch", "case", "default", "function", "class", "interface", "trait", "enum",
+            "namespace", "use", "new", "try", "catch", "finally", "throw", "public", "private",
+            "protected", "static", "true", "false", "null", "self",
+        ]
+    }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &["composer.json"]
     }

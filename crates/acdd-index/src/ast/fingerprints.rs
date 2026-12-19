@@ -157,6 +157,7 @@ impl CallableMetricsTracker {
         root_id: usize,
         (source, offset): (&str, usize),
         syntax: Option<&CompiledSyntaxGrammar>,
+        reserved_words: &[&str],
     ) {
         let node_id = node.id();
         if node_id == root_id {
@@ -238,6 +239,7 @@ impl CallableMetricsTracker {
             let token_count = normalize_statement_into(
                 node,
                 source,
+                reserved_words,
                 &mut self.scratch,
                 &mut self.skeleton_scratch,
                 &mut self.norm_parents,
@@ -529,44 +531,29 @@ fn is_normalizable_local_ident(
     node_id: usize,
     raw: &str,
     parent_rule: (bool, Option<usize>),
+    reserved_words: &[&str],
 ) -> bool {
     kind == "identifier"
         && !parent_rule.0
         && parent_rule.1 != Some(node_id)
-        && !matches!(
-            raw,
-            "self"
-                | "Self"
-                | "super"
-                | "crate"
-                | "this"
-                | "None"
-                | "Some"
-                | "Ok"
-                | "Err"
-                | "true"
-                | "false"
-                | "True"
-                | "False"
-                | "null"
-                | "undefined"
-                | "nil"
-                | "_"
-        )
+        && raw != "_"
+        && !reserved_words.contains(&raw)
 }
 
 struct IdentSlots<'a> {
     inline: [&'a str; 8],
     inline_len: usize,
     overflow: Vec<&'a str>,
+    reserved_words: &'a [&'a str],
 }
 
 impl<'a> IdentSlots<'a> {
-    fn new() -> Self {
+    fn new(reserved_words: &'a [&'a str]) -> Self {
         Self {
             inline: [""; 8],
             inline_len: 0,
             overflow: Vec::new(),
+            reserved_words,
         }
     }
 
@@ -633,7 +620,7 @@ fn push_normalized_token<'a>(
     if !out.is_empty() {
         out.push(' ');
     }
-    if is_normalizable_local_ident(kind, node_id, part, parent_rule) {
+    if is_normalizable_local_ident(kind, node_id, part, parent_rule, ident_slots.reserved_words) {
         let slot = ident_slots.slot_for(part);
         let token = format!("$v{slot}");
         out.push_str(&token);
@@ -686,9 +673,10 @@ fn push_leaf_tokens<'a>(
     !matches!(raw, "{" | "}" | "(" | ")" | "[" | "]" | ";" | ",")
 }
 
-fn normalize_statement_into(
+fn normalize_statement_into<'a>(
     stmt: Syntax<'_>,
-    source: &str,
+    source: &'a str,
+    reserved_words: &'a [&'a str],
     out: &mut String,
     skeleton_out: &mut String,
     parents: &mut Vec<(bool, Option<usize>)>,
@@ -697,7 +685,7 @@ fn normalize_statement_into(
     skeleton_out.clear();
     parents.clear();
     let mut token_count = 0usize;
-    let mut ident_slots = IdentSlots::new();
+    let mut ident_slots = IdentSlots::new(reserved_words);
     let mut cursor = stmt.walk();
     let stmt_id = stmt.id();
     let mut inside_masked_literal_depth = 0usize;

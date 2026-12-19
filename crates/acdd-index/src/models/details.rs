@@ -1,14 +1,44 @@
 use super::semantic::NodeSemanticEntry;
 pub use acdd_core::contracts::facts::NodeDetailKey;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Roles a language profile derives from a declaration's attributes or decorators at extraction time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each role is an independent profile verdict"
+)]
+pub struct AttributeRoles {
+    /// Declaration compiles only into test builds.
+    pub test_only: bool,
+    /// Declaration is a wire, schema, or CLI-parsing type.
+    pub wire_schema: bool,
+    /// Declaration is a tool entrypoint exposed to a protocol runtime.
+    pub tool: bool,
+    /// Module declaration whose macros stay visible to later modules.
+    pub macro_use: bool,
+    /// Declaration is a language-designated pass-through (e.g., property, setter, abstract, override).
+    pub pass_through_exempt: bool,
+    /// Attribute lines occupying the rows above the declaration.
+    pub lines: usize,
+}
+
+impl AttributeRoles {
+    /// Reads the persisted attribute-role fact from a details object.
+    pub(crate) fn of(details: &Value) -> Self {
+        details
+            .get(NodeDetailKey::ATTRIBUTE_ROLES)
+            .and_then(|roles| Self::deserialize(roles).ok())
+            .unwrap_or_default()
+    }
+}
 
 /// Whether `node` declares `#[macro_use] mod name;`.
 pub(crate) fn is_macro_use_module(node: &super::Node) -> bool {
     node.kind == super::tags::NodeKind::ModuleDeclaration
-        && node
-            .detail_entry(NodeDetailKey::DECORATORS)
-            .to_string()
-            .contains("\"#[macro_use]\"")
+        && AttributeRoles::of(&node.details).macro_use
 }
 
 /// Whether a file's facts carry cross-module macro projection inputs.
@@ -44,120 +74,17 @@ pub struct NodeDetailFlags {
     pub attribute_lines: usize,
 }
 
-const WIRE_CLI_DERIVES: &[&str] = &[
-    "Serialize",
-    "Deserialize",
-    "JsonSchema",
-    "Parser",
-    "Args",
-    "Subcommand",
-    "ValueEnum",
-];
-
-fn split_top_level_cfg_args(expr: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut in_quotes = false;
-    let mut escaped = false;
-    let mut start = 0usize;
-    for (idx, ch) in expr.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_quotes {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_quotes = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_quotes = true,
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                out.push(expr[start..idx].trim());
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    let tail = expr[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
-fn eval_cfg_is_test_only(expr: &str) -> bool {
-    let e = expr.trim();
-    if e == "test" {
-        return true;
-    }
-    if let Some(inner) = e
-        .strip_prefix("all")
-        .map(str::trim)
-        .and_then(|r| r.strip_prefix('('))
-        .and_then(|r| r.strip_suffix(')'))
-    {
-        return split_top_level_cfg_args(inner)
-            .into_iter()
-            .any(eval_cfg_is_test_only);
-    }
-    if let Some(inner) = e
-        .strip_prefix("any")
-        .map(str::trim)
-        .and_then(|r| r.strip_prefix('('))
-        .and_then(|r| r.strip_suffix(')'))
-    {
-        let args = split_top_level_cfg_args(inner);
-        return args.iter().any(|arg| arg.trim() == "test")
-            || (!args.is_empty() && args.into_iter().all(eval_cfg_is_test_only));
-    }
-    false
-}
-
-pub(crate) fn is_cfg_test_attribute(dec: &str) -> bool {
-    let compact: String = dec.chars().filter(|c| !c.is_whitespace()).collect();
-    let Some(body) = compact.strip_prefix("#[").and_then(|s| s.strip_suffix(']')) else {
-        return false;
-    };
-    let Some(inner) = body.strip_prefix("cfg(").and_then(|s| s.strip_suffix(')')) else {
-        return false;
-    };
-    eval_cfg_is_test_only(inner)
-}
-
-fn has_schema_derive_decorator(dec: &str) -> bool {
-    let d = dec.trim();
-    if d.starts_with("#[serde(") || d.starts_with("#[schemars(") || d.starts_with("#[clap(") {
-        return true;
-    }
-    let Some(inner) = d
-        .strip_prefix("#[derive(")
-        .and_then(|s| s.strip_suffix(")]"))
-    else {
-        return false;
-    };
-    inner.split(',').any(|trait_path| {
-        let tail = crate::languages::types::last_any(trait_path.trim()).trim();
-        WIRE_CLI_DERIVES.contains(&tail)
-    })
-}
-
 impl NodeDetailFlags {
     pub fn from_value(value: &Value) -> Self {
         let present = |key| value.get(key).is_some_and(|v| !v.is_null());
-        let mut flags = Self {
+        let roles = AttributeRoles::of(value);
+        Self {
             has_entrypoint: present(NodeDetailKey::ENTRYPOINT),
             has_impl_trait: present(NodeDetailKey::IMPL_TRAIT),
             has_trait_default: present(NodeDetailKey::TRAIT_DEFAULT),
-            has_schema_derive: value
-                .get(NodeDetailKey::RUST_DERIVE_TRAIT)
-                .and_then(Value::as_str)
-                .is_some_and(|t| WIRE_CLI_DERIVES.contains(&t)),
+            has_cfg_test: roles.test_only,
+            has_tool: roles.tool,
+            has_schema_derive: roles.wire_schema,
             is_public: value
                 .get(NodeDetailKey::IS_PUBLIC)
                 .and_then(Value::as_bool)
@@ -170,20 +97,8 @@ impl NodeDetailFlags {
                 .get(NodeDetailKey::IS_OVERLOAD)
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            ..Self::default()
-        };
-        if let Some(decorators) = value
-            .get(NodeDetailKey::DECORATORS)
-            .and_then(Value::as_array)
-        {
-            for dec in decorators.iter().filter_map(Value::as_str) {
-                flags.has_cfg_test |= is_cfg_test_attribute(dec);
-                flags.attribute_lines += usize::from(dec.starts_with("#["));
-                flags.has_tool |= dec.starts_with("#[tool") || dec.starts_with("#[rmcp::tool");
-                flags.has_schema_derive |= has_schema_derive_decorator(dec);
-            }
+            attribute_lines: roles.lines,
         }
-        flags
     }
     pub fn from_json(raw: &str) -> Self {
         if !raw.starts_with('{')
@@ -191,9 +106,8 @@ impl NodeDetailFlags {
                 NodeDetailKey::ENTRYPOINT,
                 NodeDetailKey::IMPL_TRAIT,
                 NodeDetailKey::TRAIT_DEFAULT,
-                NodeDetailKey::DECORATORS,
+                NodeDetailKey::ATTRIBUTE_ROLES,
                 NodeDetailKey::IS_PUBLIC,
-                NodeDetailKey::RUST_DERIVE_TRAIT,
                 NodeDetailKey::IS_STUB,
                 NodeDetailKey::IS_OVERLOAD,
             ]
@@ -278,24 +192,36 @@ pub(crate) fn live_detail_keys(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_cfg_test_attribute, NodeDetailFlags};
+    use super::NodeDetailFlags;
 
     #[test]
-    fn cfg_test_attribute_and_schema_derive_flags_match_contract() {
-        for (attr, expected) in [
-            ("#[cfg(test)]", true),
-            ("#[cfg(all(test, target_os = \"linux\"))]", true),
-            ("#[cfg(any(test, feature = \"nonexistent\"))]", true),
-            ("#[cfg(not(test))]", false),
-            ("#[cfg(all(not(test), unix))]", false),
-            ("#[cfg(feature = \"test\")]", false),
-            ("#[cfg_attr(test, allow(dead_code))]", false),
-        ] {
-            assert_eq!(is_cfg_test_attribute(attr), expected, "{attr}");
-        }
+    fn flags_read_persisted_attribute_roles() {
         let flags = NodeDetailFlags::from_json(
-            r##"{"is_public":true,"decorators":["#[derive(serde::Serialize)]"]}"##,
+            r#"{"is_public":true,"attribute_roles":{"test_only":true,"wire_schema":true,"lines":2}}"#,
         );
-        assert!(flags.is_public && flags.has_schema_derive);
+        assert!(
+            flags.is_public && flags.has_cfg_test && flags.has_schema_derive && !flags.has_tool
+        );
+        assert_eq!(flags.attribute_lines, 2);
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    #[test]
+    fn python_profile_derives_wire_schema_role() {
+        let python = crate::languages::by_id("python").unwrap();
+        for (decorators, bases, wire_schema) in [
+            (vec!["@dataclass"], None, true),
+            (vec!["@dataclasses.dataclass(frozen=True)"], None, true),
+            (vec![], Some("(BaseModel)"), true),
+            (vec!["@cached"], Some("(Base)"), false),
+        ] {
+            let decorators: Vec<String> = decorators.into_iter().map(Into::into).collect();
+            assert_eq!(
+                python.attribute_roles(&decorators, bases).wire_schema,
+                wire_schema
+            );
+        }
     }
 }

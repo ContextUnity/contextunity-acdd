@@ -71,6 +71,16 @@ impl LanguageProfile for CSharp {
     fn id(&self) -> &'static str {
         "csharp"
     }
+    #[rustfmt::skip]
+    fn reserved_words(&self) -> &'static [&'static str] {
+        &[
+            "if", "else", "for", "while", "break", "continue", "return", "using", "namespace",
+            "class", "struct", "enum", "interface", "sealed", "abstract", "override", "internal",
+            "public", "private", "protected", "static", "async", "await", "try", "catch",
+            "finally", "throw", "new", "in", "as", "is", "switch", "case", "default", "void",
+            "true", "false", "null", "this", "base",
+        ]
+    }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &["*.csproj"]
     }

@@ -105,7 +105,7 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         names: &HashSet<&'source str>,
     ) {
         let source = self.source;
-        if parameter.kind() == "self_parameter" {
+        if super::super::params::is_receiver(parameter) {
             let syntax = text(parameter, source).trim();
             let mut type_expr = TypeExpr::Named {
                 name: "Self".to_owned(),

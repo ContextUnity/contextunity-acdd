@@ -1,8 +1,7 @@
 //! Value-flow evaluation and type target resolution.
 
-mod evaluate;
-pub(in crate::linker) use evaluate::collection_callback;
 mod call_result_hints;
+mod evaluate;
 mod initialize;
 mod lookup;
 mod scope_init;

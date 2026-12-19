@@ -454,8 +454,20 @@ impl<'a> ScopeTraversal<'_, 'a> {
         }
         let node_owner = self.frames.last().map(|frame| frame.owner.clone());
         let node_owner = node_owner.as_deref().unwrap_or(owner);
+        let owner_receiver = self
+            .frames
+            .last()
+            .and_then(|frame| frame.receiver_name.clone());
         let places = PlaceScopes(&mut self.frames);
-        emit_node_references(context, event, syntax_kind, node_owner, places, facts);
+        emit_node_references(
+            context,
+            event,
+            syntax_kind,
+            node_owner,
+            owner_receiver.as_deref(),
+            places,
+            facts,
+        );
     }
 }
 

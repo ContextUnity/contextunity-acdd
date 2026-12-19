@@ -202,10 +202,7 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let details_raw: String = row.get(11)?;
 
         let flags = NodeDetailFlags::from_json(&details_raw);
-        let is_test_ctx = base_test
-            || flags.has_cfg_test
-            || qualname.contains(".tests.")
-            || qualname.ends_with(".tests");
+        let is_test_ctx = base_test || flags.has_cfg_test;
         let (bases_raw, exports_raw) =
             DependencyRegistry::parse_node_bases_and_exports(&details_raw);
 

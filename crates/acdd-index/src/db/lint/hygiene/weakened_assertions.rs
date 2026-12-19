@@ -33,14 +33,16 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
     }
     let index = &*index;
     baseline.read(&tests, |rel, baseline_src| {
-        let (Some(baseline_src), Some(current_src)) = (baseline_src, current(rel)) else {
+        let (Some(baseline_src), Some(current_src), Some(vocabulary)) =
+            (baseline_src, current(rel), crate::languages::for_path(std::path::Path::new(rel)).and_then(|p| p.test_vocabulary()))
+        else {
             return;
         };
-        let mut base = AssertionStats::from_source(baseline_src);
-        let mut curr = AssertionStats::from_source(&current_src);
+        let mut base = AssertionStats::from_source(baseline_src, vocabulary);
+        let mut curr = AssertionStats::from_source(&current_src, vocabulary);
         if curr.total < base.total || curr.strict < base.strict {
-            base.add_scaled(&helper_credit(index, rel, baseline_src, &current), 1);
-            curr.add_scaled(&helper_credit(index, rel, &current_src, &current), 1);
+            base.add_scaled(&helper_credit(index, rel, baseline_src, &current, vocabulary), 1);
+            curr.add_scaled(&helper_credit(index, rel, &current_src, &current, vocabulary), 1);
         }
         let mut reasons = Vec::new();
         if curr.total < base.total {

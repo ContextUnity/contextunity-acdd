@@ -65,6 +65,7 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
         is_test: node.is_test,
         generated: node.generated,
         decorators: details.decorators,
+        pass_through_exempt: details.pass_through_exempt,
         explicit_is_public: details.explicit_is_public,
         receiver_type: details.receiver_type,
         impl_trait: details.impl_trait,

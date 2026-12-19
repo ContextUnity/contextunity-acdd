@@ -2,6 +2,7 @@
 //! module-level invocations; `project_cross_module_macros` resolves them across the crate pre-link.
 //! Known library macros are classified from `declarative_macros.toml`.
 
+pub(in crate::languages::programming::rust) mod attributes;
 pub(in crate::languages::programming::rust) mod derives;
 pub(in crate::languages::programming::rust) mod templates;
 pub(in crate::languages::programming::rust) mod tokens;

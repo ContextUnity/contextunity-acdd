@@ -183,8 +183,7 @@ fn collect_valid_prototype_methods(
         .iter()
         .filter(|node| *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true)
     {
-        let Some(owner) = method.receiver_type_text()
-        else {
+        let Some(owner) = method.receiver_type_text() else {
             continue;
         };
         let key = format!("{owner}.{}", method.name);
@@ -313,7 +312,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
             *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true
         })
     {
-        mutation::implicit_fields(facts);
+        mutation::implicit_fields(facts, super::AMBIENT_RECEIVERS);
         return;
     }
     let Some(module) = facts
