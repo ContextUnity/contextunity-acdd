@@ -493,9 +493,8 @@ fn strip_disabled_domains_from_gates(
                 .iter()
                 .any(|d| tool_belongs_to_domain(tool, d))
         });
-        strip_disabled_domains_from_gates(&mut gate.children, disabled_domains);
-        if let Some(s) = &mut gate.swarm_children {
-            strip_disabled_domains_from_gates(&mut s.gates, disabled_domains);
+        for nested in gate.nested_gate_lists_mut() {
+            strip_disabled_domains_from_gates(nested, disabled_domains);
         }
     }
 }

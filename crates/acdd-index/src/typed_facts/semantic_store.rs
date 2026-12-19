@@ -53,6 +53,69 @@ pub struct SemanticEntry {
     pub state: SemanticState,
 }
 
+impl SemanticEntry {
+    /// Resets a null-original invalid state to an empty valid one.
+    fn reset_null_invalid(&mut self) {
+        if matches!(&self.state, SemanticState::Invalid { original, .. } if original.is_null()) {
+            self.state = SemanticState::Valid {
+                facts: Vec::new(),
+                original: None,
+            };
+        }
+    }
+
+    /// Appends the incoming entry's facts when both states are valid and carry no raw original.
+    fn append_valid(&mut self, incoming: &mut SemanticEntry) -> bool {
+        if let (
+            SemanticState::Valid {
+                facts: previous,
+                original: None,
+            },
+            SemanticState::Valid {
+                facts: incoming,
+                original: None,
+            },
+        ) = (&mut self.state, &mut incoming.state)
+        {
+            previous.append(incoming);
+            return true;
+        }
+        false
+    }
+
+    /// Appends one fact to this entry's valid or invalid state; `false` when the raw original is not an array.
+    fn push_fact(&mut self, fact: SemanticFact) -> bool {
+        match &mut self.state {
+            SemanticState::Valid { facts, original } => {
+                if let Some(original) = original {
+                    let Some(values) = original.as_array_mut() else {
+                        return false;
+                    };
+                    values.push(serde_json::to_value(&fact).expect("semantic DTO serializes"));
+                }
+                facts.push(fact);
+                true
+            }
+            SemanticState::Invalid { original, error } => {
+                let Some(values) = original.as_array_mut() else {
+                    return false;
+                };
+                values.push(serde_json::to_value(fact).expect("semantic DTO serializes"));
+                if let SemanticState::Invalid { error: new, .. } =
+                    SemanticStore::decode(original.clone())
+                {
+                    *error = new;
+                }
+                true
+            }
+        }
+    }
+
+    fn set_state(&mut self, state: SemanticState) {
+        self.state = state;
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 #[doc(hidden)]
 pub struct SemanticStore {
@@ -115,12 +178,7 @@ impl SemanticStore {
         }
         self.ingest(index, &mut nodes[index]);
         if let Some(entry) = self.entries.get_mut(&index) {
-            if matches!(&entry.state,SemanticState::Invalid{original,..} if original.is_null()) {
-                entry.state = SemanticState::Valid {
-                    facts: Vec::new(),
-                    original: None,
-                };
-            }
+            entry.reset_null_invalid();
         }
         let entry = self.entries.entry(index).or_insert_with(|| {
             let node = &nodes[index];
@@ -135,28 +193,7 @@ impl SemanticStore {
             }
         });
         self.owners.entry(owner.clone()).or_insert(index);
-        match &mut entry.state {
-            SemanticState::Valid { facts, original } => {
-                if let Some(original) = original {
-                    let Some(values) = original.as_array_mut() else {
-                        return false;
-                    };
-                    values.push(serde_json::to_value(&fact).expect("semantic DTO serializes"));
-                }
-                facts.push(fact);
-                true
-            }
-            SemanticState::Invalid { original, error } => {
-                let Some(values) = original.as_array_mut() else {
-                    return false;
-                };
-                values.push(serde_json::to_value(fact).expect("semantic DTO serializes"));
-                if let SemanticState::Invalid { error: new, .. } = Self::decode(original.clone()) {
-                    *error = new;
-                }
-                true
-            }
-        }
+        entry.push_fact(fact)
     }
     pub fn state(&self, index: usize) -> Option<&SemanticState> {
         self.entries.get(&index).map(|entry| &entry.state)
@@ -216,18 +253,7 @@ impl SemanticStore {
                 }
             }
             if let Some(previous) = self.entries.get_mut(&index) {
-                if let (
-                    SemanticState::Valid {
-                        facts: previous,
-                        original: None,
-                    },
-                    SemanticState::Valid {
-                        facts: incoming,
-                        original: None,
-                    },
-                ) = (&mut previous.state, &mut entry.state)
-                {
-                    previous.append(incoming);
+                if previous.append_valid(&mut entry) {
                     continue;
                 }
                 let mut raw =
@@ -237,7 +263,7 @@ impl SemanticStore {
                 if let (Some(values), Value::Array(incoming)) = (raw.as_array_mut(), incoming) {
                     values.extend(incoming);
                 }
-                previous.state = Self::decode(raw);
+                previous.set_state(Self::decode(raw));
             } else {
                 self.owners.entry(entry.owner.clone()).or_insert(index);
                 self.entries.insert(index, entry);

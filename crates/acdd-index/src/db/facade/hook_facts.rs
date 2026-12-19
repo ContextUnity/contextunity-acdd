@@ -27,6 +27,13 @@ pub struct HookFacts {
     pub symbols: BTreeSet<(String, String)>,
 }
 
+impl HookPathFact {
+    #[cfg(feature = "lint")]
+    fn set_prod_end(&mut self, end: usize) {
+        self.lines = u32::try_from(end).unwrap_or(u32::MAX);
+    }
+}
+
 impl CodeMapReader {
     /// Resolve every requested `paths` and `(search path, name)` `searches` entry in bounded set-based read-only
     /// queries; each name is looked up only under its own search path.
@@ -100,7 +107,7 @@ impl CodeMapReader {
             let prefixes: Vec<&str> = code_files.iter().map(String::as_str).collect();
             for (path, end) in crate::db::lint::prod_max_end_by_path(conn, &prefixes)? {
                 if let Some(fact) = facts.paths.get_mut(&path) {
-                    fact.lines = u32::try_from(end).unwrap_or(u32::MAX);
+                    fact.set_prod_end(end);
                 }
             }
         }

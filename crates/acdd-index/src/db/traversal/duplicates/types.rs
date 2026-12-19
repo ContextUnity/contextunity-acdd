@@ -1,5 +1,4 @@
 use crate::languages::dependency_registry::DependencyRegistry;
-#[cfg(feature = "lang-rust")]
 use crate::models::tags::NodeKind;
 use crate::models::StatementFingerprint;
 use std::collections::BTreeSet;
@@ -93,7 +92,6 @@ pub(super) fn effective_restriction(is_public: bool, restricted: Option<&str>) -
 }
 
 /// Namespace of the module declaring a callable: its qualified name minus the callable and, for methods, the type.
-#[cfg(feature = "lang-rust")]
 fn declaring_module(candidate: &DuplicateCandidate) -> &str {
     let depth = if candidate.kind == NodeKind::Method.as_str() {
         2

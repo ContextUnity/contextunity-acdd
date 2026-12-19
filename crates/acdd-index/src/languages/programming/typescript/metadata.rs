@@ -457,7 +457,13 @@ pub(super) fn relate_type_heritage(
                         ctx.source,
                         super::grammar::TS_SPEC.type_wrappers,
                     );
-                    crate::ast::relations::reference(facts, ctx.owner, name, "inherits", ctx.line());
+                    crate::ast::relations::reference(
+                        facts,
+                        ctx.owner,
+                        name,
+                        "inherits",
+                        ctx.line(),
+                    );
                 }
             }
             _ => {}

@@ -67,8 +67,7 @@ pub(super) fn apply_spec_overlaps<'a>(
                 overlaps.insert(other.spec_id.clone());
             }
         }
-        entries[i].parallel_safe = overlaps.is_empty();
-        entries[i].scope_overlaps = overlaps.into_iter().collect();
+        entries[i].set_scope_overlaps(overlaps.into_iter().collect());
     }
 }
 
@@ -321,7 +320,7 @@ pub(super) fn apply_task_overlaps(entries: &mut [RoadmapTaskEntry]) {
                 overlaps.insert(other.task_ref.clone());
             }
         }
-        entries[i].scope_overlaps = overlaps.into_iter().collect();
+        entries[i].set_scope_overlaps(overlaps.into_iter().collect());
     }
 }
 

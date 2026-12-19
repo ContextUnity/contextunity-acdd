@@ -205,3 +205,10 @@ fn literal_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
     }
     Ok(value)
 }
+
+impl SourcePosition {
+    /// Shifts the line by `offset`, saturating at `usize::MAX`.
+    pub fn offset_line(&mut self, offset: usize) {
+        self.line = self.line.saturating_add(offset);
+    }
+}

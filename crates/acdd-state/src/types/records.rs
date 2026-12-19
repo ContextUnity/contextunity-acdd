@@ -172,6 +172,11 @@ pub struct GateNodeRecord {
 }
 
 impl GateNodeRecord {
+    /// Assigns the deterministic sequence order.
+    pub(crate) fn set_seq_order(&mut self, seq_order: u32) {
+        self.seq_order = seq_order;
+    }
+
     /// Return `true` when this node is a materialized shard-root container (`task:<task_ref>`).
     pub fn is_shard_root(&self) -> bool {
         self.kind == NodeKind::Container && self.task_ref.is_some() && self.gate_id == "__task__"

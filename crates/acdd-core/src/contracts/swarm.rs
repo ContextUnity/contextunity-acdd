@@ -315,6 +315,13 @@ pub struct SwarmDef<G = Value> {
     pub supervisor: Option<SwarmSupervisorDef>,
 }
 
+impl<G> SwarmDef<G> {
+    /// Applies `f` to every per-shard child gate.
+    pub fn for_each_gate_mut(&mut self, f: impl FnMut(&mut G)) {
+        self.gates.iter_mut().for_each(f);
+    }
+}
+
 /// Target recipient for `@mention` blackboard routing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

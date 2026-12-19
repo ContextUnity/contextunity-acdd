@@ -167,7 +167,7 @@ fn mark_cfg_test_module_nodes(
     }
     for node in nodes.values_mut() {
         if !node.is_test_ctx && is_under_cfg_test_module(&node.qualname, &cfg_test_mods) {
-            node.is_test_ctx = true;
+            node.mark_test_ctx();
         }
     }
 }

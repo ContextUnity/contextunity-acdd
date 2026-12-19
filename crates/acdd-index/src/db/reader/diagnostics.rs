@@ -150,7 +150,7 @@ fn populate_exact_file_diagnostics(
     let resolution_sql = if options.detail == Detail::Full {
         format!("SELECT {},{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.status,cov.evidence_id", projection::coverage("cov", Detail::Full), resolution_cause_sql())
     } else {
-        format!("SELECT c.line,(SELECT expression FROM coverage_expressions WHERE expression_id=c.expression_id) AS expression,c.status,{} cause,c.reason_id AS __reason FROM resolution_coverage c WHERE c.status IN('{unresolved}','{ambiguous}') AND c.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY c.line,c.expression_id,c.status,c.evidence_id", resolution_cause_sql())
+        format!("SELECT cov.line,(SELECT expression FROM coverage_expressions WHERE expression_id=cov.expression_id) AS expression,cov.status,{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.status,cov.evidence_id", resolution_cause_sql())
     };
     let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
     let external_sql = format!("SELECT {},cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status='{external}' AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.evidence_id", projection::coverage("cov", options.detail));
@@ -230,7 +230,7 @@ pub(crate) fn analyze_summary_paged(
     } else {
         result["top_files"] = json!(rows(conn, &format!("SELECT path,sum(parse_errors) parse_errors,sum(unresolved) unresolved FROM (SELECT path,count(*) parse_errors,0 unresolved FROM errors WHERE {scope} GROUP BY path UNION ALL SELECT p.path,0 parse_errors,count(*) unresolved FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope} GROUP BY p.path) GROUP BY path ORDER BY sum(parse_errors)+sum(unresolved) DESC,path LIMIT 5"), params, 5)?);
         result["resolution_statuses"] = json!(rows(conn, &format!("SELECT c.status,count(*) total FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE {coverage_scope} GROUP BY c.status ORDER BY c.status LIMIT 20"), params, 20)?);
-        result["resolution_causes"] = json!(rows(conn, &format!("SELECT status,cause,count(*) total,count(DISTINCT path) affected_files FROM (SELECT p.path,c.status,{} cause FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope}) GROUP BY status,cause ORDER BY total DESC,status,cause", resolution_cause_sql()), params, 20)?);
+        result["resolution_causes"] = json!(rows(conn, &format!("SELECT status,cause,count(*) total,count(DISTINCT path) affected_files FROM (SELECT p.path,cov.status,{} cause FROM resolution_coverage cov JOIN path_dictionary p ON p.path_id=cov.path_id WHERE cov.status IN('{unresolved}','{ambiguous}') AND {coverage_scope}) GROUP BY status,cause ORDER BY total DESC,status,cause", resolution_cause_sql()), params, 20)?);
         result["parse_error_languages"] = json!(rows(conn, "SELECT f.language,count(*) errors,count(DISTINCT e.path) affected_files FROM errors e JOIN files f ON f.path=e.path WHERE (?1='' OR e.path=?1 OR (e.path>=?2 AND e.path<?3)) GROUP BY f.language ORDER BY errors DESC,f.language", params, 100)?);
         result["cause_note"] = json!("Causes classify recorded resolver evidence; inspect an exact file with detail='full' for evidence and parse error messages.");
         result["continuation_hint"] = json!(
@@ -260,7 +260,7 @@ pub(super) fn resolution_cause_sql() -> String {
         .skip(1)
         .map(|reason| format!(" WHEN {} THEN '{}'", reason.id(), reason.as_str()))
         .collect();
-    format!("CASE WHEN c.status='ambiguous' THEN 'ambiguous_candidates' ELSE CASE c.reason_id{arms} ELSE 'other' END END")
+    format!("CASE WHEN cov.status='ambiguous' THEN 'ambiguous_candidates' ELSE CASE cov.reason_id{arms} ELSE 'other' END END")
 }
 
 #[derive(Deserialize, Serialize)]

@@ -669,15 +669,6 @@ fn merge_callable_candidates<'a>(
 ) {
     for (name, candidates) in exported {
         let combined = names.entry(*name).or_default();
-        combined.incomplete |= candidates.incomplete;
-        for node in &candidates.nodes {
-            if !combined.nodes.iter().any(|previous| previous.id == node.id) {
-                if combined.nodes.len() < 8 {
-                    combined.nodes.push(node);
-                } else {
-                    combined.incomplete = true;
-                }
-            }
-        }
+        combined.absorb(candidates);
     }
 }

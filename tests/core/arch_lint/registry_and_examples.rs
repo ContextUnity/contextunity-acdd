@@ -750,14 +750,15 @@ fn parallel_helper_and_unresolved_import_report_by_scope_floor_and_manifest_matr
         caller("helper", &[0, 1, 2, 3, 5]),
     );
     let small = caller("helper", &[0, 1, 2, 5]);
-    let rows: [(
-        &str,
-        Vec<(&str, &str)>,
-        Option<&str>,
-        Option<Vec<&str>>,
-        &str,
-        &[(&str, &str)],
-    ); 8] = [
+    type MatrixRow<'a> = (
+        &'a str,
+        Vec<(&'a str, &'a str)>,
+        Option<&'a str>,
+        Option<Vec<&'a str>>,
+        &'a str,
+        &'a [(&'a str, &'a str)],
+    );
+    let rows: [MatrixRow<'_>; 8] = [
         (
             "duplicates.parallel_helper",
             vec![

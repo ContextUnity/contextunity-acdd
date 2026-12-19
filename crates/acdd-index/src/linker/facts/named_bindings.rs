@@ -106,6 +106,12 @@ pub(in crate::linker) struct FactoryDefinition<'a> {
     pub value: crate::linker::value_flow::TypeTarget<'a>,
 }
 
+impl<'a> FactoryDefinition<'a> {
+    fn push_fact(&mut self, fact: &'a crate::semantic::types::framework_facts::FactoryResultFact) {
+        self.facts.push(fact);
+    }
+}
+
 impl<'a> NamedBindings<'a> {
     fn collect_call_reference_scopes(
         &mut self,
@@ -239,8 +245,7 @@ impl<'a> NamedBindings<'a> {
                     facts: Vec::new(),
                     value: crate::linker::value_flow::TypeTarget::Unknown,
                 })
-                .facts
-                .push(fact);
+                .push_fact(fact);
         }
         for fact in facts.named_bindings() {
             if !active_in_context(&fact.origin, rules) {
