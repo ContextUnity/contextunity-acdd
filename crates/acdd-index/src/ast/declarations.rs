@@ -1,6 +1,7 @@
 use super::relations::{reference, RelationSpan};
 use super::syntax::{field, text};
 use crate::models::{details::NodeDetailKey, Facts};
+use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use serde_json::json;
 use tree_sitter::Node as Syntax;
 
@@ -59,7 +60,7 @@ pub(super) fn declaration_signature_if_informative(
 /// Projects a language profile's `SymbolMetadata` onto declaration node details.
 pub(super) fn symbol_metadata_details(
     metadata: &crate::languages::SymbolMetadata,
-    kind: &str,
+    (kind, syntax): (&str, &crate::languages::types::TypeSyntax),
     details: &mut serde_json::Map<String, serde_json::Value>,
 ) {
     let text =
@@ -78,7 +79,21 @@ pub(super) fn symbol_metadata_details(
         ("default_export", flag(metadata.default_export)),
         (
             NodeDetailKey::RETURN_TYPE,
-            text(&metadata.return_type.as_ref().map(|ty| ty.declared_text())),
+            metadata
+                .return_type
+                .as_ref()
+                .map(|ty| ty.declared_text())
+                .filter(|declared| !declared.is_empty())
+                .or_else(|| metadata.return_annotation.clone())
+                .map(|text| {
+                    json!(TypeAnnotation {
+                        text,
+                        expr: metadata
+                            .return_annotation
+                            .as_deref()
+                            .map_or(TypeExpr::Unknown, |annotation| syntax.type_ref(annotation)),
+                    })
+                }),
         ),
         (
             "decorators",
@@ -94,7 +109,10 @@ pub(super) fn symbol_metadata_details(
         ),
         (
             "receiver_type",
-            metadata.receiver_type.as_ref().map(|v| json!(v)),
+            metadata
+                .receiver_type
+                .as_deref()
+                .map(|v| json!(syntax.annotation(v))),
         ),
         (
             "is_method",

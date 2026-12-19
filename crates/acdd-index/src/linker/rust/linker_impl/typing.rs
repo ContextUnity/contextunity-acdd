@@ -6,7 +6,7 @@ use crate::linker::value_flow::{
     resolve_type, RustWrapperKind, SemanticLimits, SemanticResolver, Symbol, TypeTarget,
 };
 use crate::models::Node;
-use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
+use crate::semantic::types::primitives::{SourcePosition, TypeAnnotation, TypeExpr};
 
 pub(super) fn member_call_result<'a>(
     linker: &impl LanguageLinker,
@@ -93,30 +93,17 @@ pub(super) fn project_applied_return<'a>(
 
 pub(super) fn admits_external_generic_annotation(
     profile: Option<&dyn LanguageProfile>,
-    raw_annotation: &str,
+    annotation: &TypeExpr,
     head: &str,
     module: &str,
 ) -> bool {
-    !(rust_has_non_lifetime_generics(raw_annotation)
+    !(has_generic_args(annotation)
         && !matches!(module.split("::").next(), Some("std" | "core" | "alloc"))
         && !profile.is_some_and(|p| p.builtin_generic(head)))
 }
 
-pub(in crate::linker::rust) fn rust_has_non_lifetime_generics(annotation: &str) -> bool {
-    let Some(name) = crate::linker::model::types::strip_rust_references(annotation, true) else {
-        return false;
-    };
-    let Some((_, rest)) = name.split_once('<') else {
-        return false;
-    };
-    let Some(inner) = rest.strip_suffix('>') else {
-        return false;
-    };
-    inner
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .any(|part| !part.starts_with('\''))
+pub(in crate::linker::rust) fn has_generic_args(annotation: &TypeExpr) -> bool {
+    matches!(annotation, TypeExpr::Path { args, .. } if !args.is_empty())
 }
 
 pub(super) fn resolve_special_type_expr<'a>(
@@ -157,15 +144,25 @@ pub(super) fn resolve_special_type_expr<'a>(
     }
 }
 
-pub(super) fn stored_type_expr(annotation: &str) -> Option<TypeExpr> {
-    let mut rest = annotation.strip_prefix('&')?.trim_start();
-    if rest.starts_with('\'') {
-        rest = rest.split_once(char::is_whitespace)?.1.trim_start();
+pub(super) fn stored_type_expr(annotation: &TypeAnnotation) -> Option<TypeExpr> {
+    match &annotation.expr {
+        TypeExpr::Path {
+            segments,
+            reference: true,
+            mutable,
+            ..
+        } => Some(TypeExpr::Applied {
+            base: if *mutable { "&mut" } else { "&" }.to_owned(),
+            args: vec![TypeExpr::Named {
+                name: segments.join("."),
+            }],
+        }),
+        TypeExpr::Applied { base, .. } if matches!(base.as_str(), "&" | "&mut") => {
+            Some(TypeExpr::Applied {
+                base: base.clone(),
+                args: vec![TypeExpr::Unknown],
+            })
+        }
+        _ => None,
     }
-    let mutable = rest.starts_with("mut ");
-    let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
-    Some(TypeExpr::Applied {
-        base: if mutable { "&mut" } else { "&" }.to_owned(),
-        args: vec![crate::linker::value_flow::stored_type_expr(rest, "rust")],
-    })
 }

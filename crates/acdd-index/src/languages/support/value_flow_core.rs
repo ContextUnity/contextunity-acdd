@@ -1,4 +1,5 @@
 use crate::ast::syntax::{text, ScopeVisitor};
+use crate::languages::types::TypeSyntax;
 use crate::languages::types::{
     source_start, CompiledSyntaxGrammar, CompiledSyntaxKind, DeclarationRole, Syntax,
     MAX_VALUE_FLOW_TYPE_DEPTH,
@@ -271,6 +272,7 @@ pub(crate) struct GenericScopeAnalysis<'source, 'tree> {
     root: Syntax<'tree>,
     source: &'source str,
     compiled: Arc<CompiledSyntaxGrammar>,
+    syntax: &'static TypeSyntax,
     core: ValueFlowCollectorCore,
 }
 
@@ -280,11 +282,13 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
         root: Syntax<'tree>,
         source: &'source str,
         compiled: Arc<CompiledSyntaxGrammar>,
+        syntax: &'static TypeSyntax,
     ) -> Self {
         Self {
             root,
             source,
             compiled,
+            syntax,
             core: ValueFlowCollectorCore::with_scope_capacity(16),
         }
     }
@@ -318,7 +322,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
             if let Some(return_type) = node
                 .child_by_field_name("return_type")
                 .or_else(|| node.child_by_field_name("result"))
-                .and_then(|ty| parse_type_expr(ty, self.source, 0))
+                .and_then(|ty| parse_type_expr(ty, self.source, self.syntax, 0))
             {
                 self.core
                     .facts_mut()
@@ -329,7 +333,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
                 let alias_type = node
                     .child_by_field_name("type")
                     .or_else(|| node.child_by_field_name("value"))
-                    .and_then(|ty| parse_type_expr(ty, self.source, 0));
+                    .and_then(|ty| parse_type_expr(ty, self.source, self.syntax, 0));
                 self.core.facts_mut().set_alias_type_if_none(alias_type);
             }
         }
@@ -442,7 +446,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
             .filter(|ty| {
                 !matches!(ty.kind(), "implicit_type") && text(*ty, self.source).trim() != "var"
             })
-            .and_then(|ty| parse_type_expr(ty, self.source, 0));
+            .and_then(|ty| parse_type_expr(ty, self.source, self.syntax, 0));
         let inferred_value = node
             .child_by_field_name("value")
             .or_else(|| node.child_by_field_name("initializer"))
@@ -487,7 +491,8 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
         let Some(name_node) = name_node else {
             return;
         };
-        let explicit_type = type_node.and_then(|ty| parse_type_expr(ty, self.source, 0));
+        let explicit_type =
+            type_node.and_then(|ty| parse_type_expr(ty, self.source, self.syntax, 0));
         let inferred_value = initializer.and_then(|value| self.value_expr(value));
         self.push_typed_binding(name_node, explicit_type, inferred_value, conditional);
     }
@@ -546,7 +551,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
                 .or_else(|| node.child_by_field_name("constructor"))
                 .or_else(|| node.child_by_field_name("function"))
                 .or_else(|| node.named_child(0))?;
-            let callee = clean_type_name(text(callee_node, self.source))?;
+            let callee = clean_callee_name(text(callee_node, self.source))?;
             return Some(ValueExpr::Construct { callee });
         }
         if classified.is_some_and(CompiledSyntaxKind::is_member_call) {
@@ -584,7 +589,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
             ) {
                 let member_name = text(member, self.source).trim();
                 if receiver.kind() == "constant" && member_name == "new" {
-                    if let Some(callee) = clean_type_name(text(receiver, self.source)) {
+                    if let Some(callee) = clean_callee_name(text(receiver, self.source)) {
                         return Some(ValueExpr::Construct { callee });
                     }
                 }
@@ -710,7 +715,7 @@ fn identifier_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     None
 }
 
-fn clean_type_name(raw: &str) -> Option<String> {
+fn clean_callee_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_start_matches(['*', '&']).trim();
     if trimmed.is_empty()
         || trimmed.chars().any(char::is_whitespace)
@@ -724,7 +729,20 @@ fn clean_type_name(raw: &str) -> Option<String> {
     (!normalized.is_empty()).then_some(normalized)
 }
 
-fn parse_type_expr(node: Syntax<'_>, source: &str, depth: usize) -> Option<TypeExpr> {
+/// Dotted name of an annotation that is a plain type path, as the profile's type syntax reads it.
+fn type_name(raw: &str, syntax: &TypeSyntax) -> Option<String> {
+    match syntax.type_ref(raw) {
+        TypeExpr::Path { args, .. } if !args.is_empty() => None,
+        expr => expr.qualified_name(),
+    }
+}
+
+fn parse_type_expr(
+    node: Syntax<'_>,
+    source: &str,
+    syntax: &TypeSyntax,
+    depth: usize,
+) -> Option<TypeExpr> {
     if depth >= MAX_VALUE_FLOW_TYPE_DEPTH {
         return None;
     }
@@ -734,7 +752,7 @@ fn parse_type_expr(node: Syntax<'_>, source: &str, depth: usize) -> Option<TypeE
         "struct_specifier" | "class_specifier" | "enum_specifier" | "union_specifier"
     ) {
         if let Some(name) = node.child_by_field_name("name") {
-            return parse_type_expr(name, source, depth + 1);
+            return parse_type_expr(name, source, syntax, depth + 1);
         }
     }
     if matches!(node.kind(), "type_annotation" | "nullable_type")
@@ -743,7 +761,7 @@ fn parse_type_expr(node: Syntax<'_>, source: &str, depth: usize) -> Option<TypeE
     {
         if let Some(ty) = node
             .named_children(&mut cursor)
-            .find_map(|child| parse_type_expr(child, source, depth + 1))
+            .find_map(|child| parse_type_expr(child, source, syntax, depth + 1))
         {
             return Some(ty);
         }
@@ -754,14 +772,14 @@ fn parse_type_expr(node: Syntax<'_>, source: &str, depth: usize) -> Option<TypeE
         node.child_by_field_name("type_arguments")
             .or_else(|| node.child_by_field_name("arguments")),
     ) {
-        let base = clean_type_name(text(base, source))?;
+        let base = type_name(text(base, source), syntax)?;
         let mut arg_cursor = args_node.walk();
         let mut args = Vec::new();
         for arg in args_node.named_children(&mut arg_cursor) {
             if args.len() >= 4 {
                 return None;
             }
-            if let Some(parsed) = parse_type_expr(arg, source, depth + 1) {
+            if let Some(parsed) = parse_type_expr(arg, source, syntax, depth + 1) {
                 args.push(parsed);
             }
         }
@@ -770,7 +788,7 @@ fn parse_type_expr(node: Syntax<'_>, source: &str, depth: usize) -> Option<TypeE
         }
         return Some(TypeExpr::Named { name: base });
     }
-    clean_type_name(text(node, source)).map(|name| TypeExpr::Named { name })
+    type_name(text(node, source), syntax).map(|name| TypeExpr::Named { name })
 }
 
 fn collect_object_pattern_member(
@@ -1058,7 +1076,8 @@ function build(svc: Service, other: Service, flag: boolean): Service {
         let tree = parser.parse(source, None).unwrap();
         let func = tree.root_node().named_child(0).unwrap();
 
-        let mut analysis = GenericScopeAnalysis::new(func, source, compiled);
+        let mut analysis =
+            GenericScopeAnalysis::new(func, source, compiled, &crate::languages::types::DOTTED);
         let mut cursor = func.walk();
         loop {
             analysis.enter(cursor.node());

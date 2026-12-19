@@ -413,7 +413,7 @@ fn declarations_and_static_constructor_metadata_are_preserved() {
         .iter()
         .find(|n| n.name == "new")
         .expect("new method missing");
-    assert_eq!(constructor.details["receiver_type"], "Config");
+    assert_eq!(constructor.details["receiver_type"]["text"], "Config");
     assert!(constructor.details.get("is_method").is_none());
     assert_eq!(constructor.details["is_static"], true);
     let profile = acdd_index::languages::require("rust").expect("rust profile missing");

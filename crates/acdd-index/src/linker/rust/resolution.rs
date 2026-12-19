@@ -154,8 +154,7 @@ pub(in crate::linker) fn resolve_self_reference<'a>(
     };
     let Some(receiver) = member_lookup.receiver_for("rust", owner) else {
         if let Some(recv_ty) = owner
-            .detail_get(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-            .and_then(|value| value.as_str())
+            .receiver_type_text()
             .map(str::trim)
             .filter(|ty| profile.is_some_and(|p| p.builtin_type(ty)))
         {
@@ -294,18 +293,20 @@ pub(in crate::linker) fn impl_source<'a>(
     aliases: &HashMap<&str, HashMap<&'a str, Vec<&'a Node>>>,
     lookup_key: &mut String,
 ) -> (Option<String>, bool) {
-    let raw = implementation
-        .name
-        .split('<')
-        .next()
-        .unwrap_or(&implementation.name)
-        .trim();
-    let clean: std::borrow::Cow<'_, str> = if raw.contains("::") {
-        std::borrow::Cow::Owned(raw.replace("::", "."))
-    } else {
-        std::borrow::Cow::Borrowed(raw)
+    let Some(crate::semantic::types::primitives::TypeAnnotation {
+        expr:
+            crate::semantic::types::primitives::TypeExpr::Path {
+                segments,
+                reference: false,
+                ..
+            },
+        ..
+    }) = implementation.receiver_type()
+    else {
+        return (None, false);
     };
-    let (head, rest) = clean.split_once('.').unwrap_or((clean.as_ref(), ""));
+    let clean = segments.join(".");
+    let (head, rest) = clean.split_once('.').unwrap_or((clean.as_str(), ""));
     let mut scope = owner_scope
         .rsplit_once('.')
         .map_or("", |(parent, _)| parent);
@@ -356,7 +357,7 @@ pub(in crate::linker) fn impl_source<'a>(
     let mut source_heuristic = false;
     if types.is_empty() && imported.is_none() {
         types = by_name
-            .get(clean.as_ref())
+            .get(clean.as_str())
             .into_iter()
             .flatten()
             .copied()
@@ -411,15 +412,15 @@ impl<'a> crate::linker::semantic_context::Context<'a> {
                         return Some(TypeTarget::Unknown);
                     }
                     let Some(target) = alias
-                        .detail_entry(crate::models::details::NodeDetailKey::ALIAS_TARGET)
-                        .as_str()
+                        .type_annotation(crate::models::details::NodeDetailKey::ALIAS_TARGET)
+                        .and_then(|annotation| annotation.expr.qualified_name())
                     else {
                         return Some(TypeTarget::Unknown);
                     };
                     visited.push(alias.id.as_str());
                     symbol = self.resolve_symbol_raw(
                         alias,
-                        target,
+                        &target,
                         crate::linker::value_flow::node_position(alias),
                         SymbolRole::Type,
                     );

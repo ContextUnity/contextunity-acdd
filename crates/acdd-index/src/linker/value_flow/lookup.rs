@@ -6,7 +6,7 @@ use super::types::{
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::{Node, Reference};
-use crate::semantic::types::primitives::SourcePosition;
+use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
 use hashbrown::HashMap;
 use std::borrow::Cow;
 
@@ -482,35 +482,32 @@ fn load_node_type_alias<'a, 'r>(
 }
 
 pub(crate) fn stored_type_expr(
-    annotation: &str,
+    annotation: &crate::semantic::types::primitives::TypeAnnotation,
     language: &str,
-) -> crate::semantic::types::primitives::TypeExpr {
-    use crate::semantic::types::primitives::TypeExpr;
-    let annotation = annotation.trim();
+) -> TypeExpr {
     if let Some(expression) = crate::languages::by_id(language)
         .and_then(|profile| profile.linker().stored_type_expr(annotation))
     {
         return expression;
     }
-    if let Some((base, rest)) = annotation.split_once('[') {
-        if let Some(argument) = rest.strip_suffix(']') {
-            let base = base.trim();
-            let argument = argument.trim();
-            if matches!(base, "list" | "List" | "Sequence" | "Iterable")
-                && !argument.is_empty()
-                && !argument.contains(['[', ',', ']'])
-            {
-                return TypeExpr::Applied {
-                    base: base.to_owned(),
-                    args: vec![TypeExpr::Named {
-                        name: argument.to_owned(),
-                    }],
-                };
+    let TypeExpr::Path { segments, args, .. } = &annotation.expr else {
+        return TypeExpr::Named {
+            name: annotation.text.clone(),
+        };
+    };
+    let name = segments.join(".");
+    let element = match args.as_slice() {
+        [TypeExpr::Path { segments, args, .. }] if args.is_empty() => Some(segments.join(".")),
+        _ => None,
+    };
+    match element {
+        Some(element) if matches!(name.as_str(), "list" | "List" | "Sequence" | "Iterable") => {
+            TypeExpr::Applied {
+                base: name,
+                args: vec![TypeExpr::Named { name: element }],
             }
         }
-    }
-    TypeExpr::Named {
-        name: annotation.to_owned(),
+        _ => TypeExpr::Named { name },
     }
 }
 

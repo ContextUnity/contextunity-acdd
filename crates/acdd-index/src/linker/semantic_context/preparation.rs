@@ -467,8 +467,7 @@ impl<'a> Context<'a> {
                 continue;
             };
             let receiver_type = node
-                .detail_get(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-                .and_then(serde_json::Value::as_str)
+                .receiver_type_text()
                 .map(|name| name.trim_start_matches('*'));
             let receiver_qual = receiver_type.map(|name| format!("{parent}.{name}"));
             let mut classes = by_qual
@@ -653,13 +652,17 @@ impl<'a> Context<'a> {
                         else {
                             return Ok(None);
                         };
-                        let Some(annotation) = definition.owner.parameter_type(receiver) else {
+                        let Some(annotation) = definition
+                            .owner
+                            .parameter_types()
+                            .find_map(|(key, ty)| (key == receiver).then_some(ty))
+                        else {
                             return Ok(None);
                         };
                         let receiver = crate::linker::value_flow::resolve_type(
                             definition.owner,
                             &TypeExpr::Named {
-                                name: annotation.to_owned(),
+                                name: annotation.text.clone(),
                             },
                             definition.fact.position,
                             self,
@@ -679,7 +682,7 @@ impl<'a> Context<'a> {
                         if (module != registry.receiver_type.module && module != expected)
                             || !self.registry_receiver_import(
                                 definition.owner,
-                                annotation,
+                                &annotation.text,
                                 &registry.receiver_type,
                                 import_line,
                                 definition.fact.position,

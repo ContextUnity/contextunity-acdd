@@ -65,9 +65,14 @@ fn python_scope_metadata() {
             let node = facts.nodes.iter().find(|n| n.name == name).unwrap();
             let details = crate::common::assertions::projected_node_details(&facts,
  node);
-            assert_eq!(details.get(field),
- expected.as_ref(),
- "{case_id}: {name}.{field}");
+            let actual = details.get(field).map(|value| match (field, value.as_object()) {
+                ("param_types", Some(types)) => json!(types
+                    .iter()
+                    .map(|(name, annotation)| (name.clone(), annotation["text"].clone()))
+                    .collect::<serde_json::Map<_, _>>()),
+                _ => value.clone(),
+            });
+            assert_eq!(actual.as_ref(), expected.as_ref(), "{case_id}: {name}.{field}");
         }
     }
 }

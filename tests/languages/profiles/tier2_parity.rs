@@ -64,7 +64,7 @@ fn run_parity_cases(cases: &[ParityCase]) {
                     .query_row(
                         "SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id \
                          WHERE p.path = ?1 AND n.name = ?2 AND n.kind = 'method' \
-                         AND json_extract(n.details, '$.receiver_type') = ?3 \
+                         AND json_extract(n.details, '$.receiver_type.text') = ?3 \
                          AND json_extract(n.details, '$.is_stub') IS NULL",
                         rusqlite::params![path, name, receiver_type],
                         |row| row.get(0),

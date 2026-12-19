@@ -68,11 +68,34 @@ pub enum TypeExpr {
         /// Explicit type arguments in source order.
         args: Vec<TypeExpr>,
     },
+    /// Annotated type reference normalised by its profile: path segments, generic arguments, and
+    /// reference/mutability flags, free of language syntax.
+    Path {
+        /// Path segments in source order; the last is the base type name.
+        segments: Vec<String>,
+        /// Generic arguments in source order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<TypeExpr>,
+        /// Whether the annotation borrows or references the type.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reference: bool,
+        /// Whether the reference is mutable.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mutable: bool,
+    },
     /// No type could be established.
     Unknown,
 }
 
 impl TypeExpr {
+    /// Dotted type path of a [`Self::Path`] annotation (`pkg.mod.Cls`), the language-neutral name.
+    pub(crate) fn qualified_name(&self) -> Option<String> {
+        match self {
+            Self::Path { segments, .. } => Some(segments.join(".")),
+            _ => None,
+        }
+    }
+
     /// The type as declared (`Promise<Widget>`); empty when unknown.
     pub(crate) fn declared_text(&self) -> String {
         let mut output = String::new();
@@ -83,11 +106,15 @@ impl TypeExpr {
     fn write_declared(&self, output: &mut String) {
         match self {
             Self::Named { name } | Self::Applied { base: name, .. } => output.push_str(name),
+            Self::Path { segments, .. } => output.push_str(&segments.join(".")),
             Self::RustRange { item } | Self::RustArray { item } => item.write_declared(output),
             Self::RustCallArguments { args } => args.iter().for_each(|a| a.write_declared(output)),
             Self::Unknown => {}
         }
-        if let Self::Applied { args, .. } = self {
+        if let Self::Applied { args, .. } | Self::Path { args, .. } = self {
+            if args.is_empty() && matches!(self, Self::Path { .. }) {
+                return;
+            }
             output.push('<');
             for (index, arg) in args.iter().enumerate() {
                 if index > 0 {
@@ -98,6 +125,16 @@ impl TypeExpr {
             output.push('>');
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+/// A parameter annotation as written, with its profile-normalised type reference.
+pub struct TypeAnnotation {
+    /// Annotation text as declared in source.
+    pub text: String,
+    /// Normalised reference; [`TypeExpr::Unknown`] when the annotation is not a plain type path.
+    pub expr: TypeExpr,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

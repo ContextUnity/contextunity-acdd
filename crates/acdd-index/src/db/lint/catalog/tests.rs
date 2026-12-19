@@ -216,7 +216,10 @@ fn typed_semantic_keys_follow_one_presence_rule_with_stored_over_native_preceden
     let native = NodeSemanticEntry {
         bindings: vec!["a".into()],
         rebindings: vec!["a".into()],
-        param_types: vec![("x".into(), "u32".into())],
+        param_types: vec![(
+            "x".into(),
+            crate::languages::types::DOTTED.annotation("u32"),
+        )],
         admitted: 7,
     };
     for key in [

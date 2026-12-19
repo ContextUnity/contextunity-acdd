@@ -5,6 +5,16 @@ use crate::languages::context::FileContext;
 use crate::languages::types::{PythonFileState, SymbolMetadata};
 use std::collections::HashMap;
 
+/// An annotation with forward-reference quotes (`'Cls'`, `"Cls"`) removed.
+fn unquoted(annotation: &str) -> String {
+    let annotation = annotation.trim();
+    ['\'', '"']
+        .into_iter()
+        .find_map(|quote| annotation.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(annotation)
+        .to_owned()
+}
+
 pub(super) fn metadata_from_ancestors(
     node: Syntax<'_>,
     node_kind: &str,
@@ -46,17 +56,7 @@ pub(super) fn metadata_from_ancestors(
                 continue;
             };
             if direct.kind() == "identifier" {
-                let annotation = annotation.trim();
-                let annotation = annotation
-                    .strip_prefix('\'')
-                    .and_then(|value| value.strip_suffix('\''))
-                    .or_else(|| {
-                        annotation
-                            .strip_prefix('"')
-                            .and_then(|value| value.strip_suffix('"'))
-                    })
-                    .unwrap_or(annotation);
-                param_types.insert(text(pname, source).to_owned(), annotation.to_owned());
+                param_types.insert(text(pname, source).to_owned(), unquoted(annotation));
             }
         }
     }
@@ -99,6 +99,7 @@ pub(super) fn metadata_from_ancestors(
         is_static,
         params,
         param_types,
+        return_annotation: field(node, source, "return_type").map(unquoted),
         is_async: text(node, source).trim_start().starts_with("async "),
         is_overload,
         is_stub,

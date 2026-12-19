@@ -185,9 +185,7 @@ impl Evaluator {
             }
             Self::FieldLeak => design_depth::field_leak(conn, cx.index, arch, out),
             Self::PassThrough => design_depth::pass_through(conn, cx.index, arch, out),
-            Self::TestOnlyParam => {
-                design_depth::test_only_param(conn, cx.index, arch, out)
-            }
+            Self::TestOnlyParam => design_depth::test_only_param(conn, cx.index, arch, out),
             Self::Duplicates => cx.collect_duplicates(enabled, out),
             Self::DeadTails => {
                 let deferred = cx.diff.map_or(&[][..], |d| d.deferred_public_seams);

@@ -503,7 +503,10 @@ fn builtin_universal_rule_pack_matrix() {
     // Same-name callees: the same-line test call is ambiguous evidence, the multiline one reaches only
     // `other.measure`. Capped callers: a capped production caller withholds `tally`, a capped test caller
     // drops only its own sites, so `score`'s usable test site still reports.
-    ws.write("app/calc.py", "def measure(x, flag=None):\n    return x + 1\n");
+    ws.write(
+        "app/calc.py",
+        "def measure(x, flag=None):\n    return x + 1\n",
+    );
     ws.write("app/other.py", "def measure(x, flag=None):\n    return x\n");
     let calls = |call: &str| format!("    {call}\n").repeat(129);
     ws.write(

@@ -17,6 +17,7 @@ use crate::linker::traits::{
 use crate::linker::value_flow::types::TypeTarget;
 use crate::models::{Facts, Node};
 use crate::semantic::types::primitives::SourcePosition;
+use crate::semantic::types::primitives::TypeExpr;
 use hashbrown::HashMap;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -607,9 +608,9 @@ impl TypeLinker for PythonLinker {
     }
     fn stored_type_expr(
         &self,
-        annotation: &str,
+        annotation: &crate::semantic::types::primitives::TypeAnnotation,
     ) -> Option<crate::semantic::types::primitives::TypeExpr> {
-        stored_python_type_expr(annotation)
+        stored_python_type_expr(&annotation.expr)
     }
     fn constructor_symbol<'a>(
         &self,
@@ -809,72 +810,27 @@ fn typed_dict_class<'a>(
     )
 }
 
-fn stored_python_type_argument(annotation: &str) -> crate::semantic::types::primitives::TypeExpr {
-    let unparenthesized = crate::ast::syntax::strip_outer_parentheses(annotation.trim());
-    if unparenthesized.is_empty() {
-        return crate::semantic::types::primitives::TypeExpr::Unknown;
+/// Subscripted and union annotations as applied types, read from the facts extraction normalised.
+fn stored_python_type_expr(expr: &TypeExpr) -> Option<TypeExpr> {
+    let argument = |arg: &TypeExpr| {
+        stored_python_type_expr(arg).unwrap_or_else(|| match arg {
+            TypeExpr::Path { segments, .. } => TypeExpr::Named {
+                name: segments.join("."),
+            },
+            other => other.clone(),
+        })
+    };
+    match expr {
+        TypeExpr::Path { segments, args, .. } if !args.is_empty() => Some(TypeExpr::Applied {
+            base: segments.join("."),
+            args: args.iter().map(argument).collect(),
+        }),
+        TypeExpr::Applied { base, args } if base == "Union" => Some(TypeExpr::Applied {
+            base: base.clone(),
+            args: args.iter().map(argument).collect(),
+        }),
+        _ => None,
     }
-    stored_python_type_expr(unparenthesized).unwrap_or_else(|| {
-        crate::semantic::types::primitives::TypeExpr::Named {
-            name: unparenthesized.to_owned(),
-        }
-    })
-}
-
-fn stored_python_type_expr(
-    annotation: &str,
-) -> Option<crate::semantic::types::primitives::TypeExpr> {
-    let annotation = crate::ast::syntax::strip_outer_parentheses(annotation.trim());
-    #[cfg(feature = "lang-python")]
-    let pipe_parts =
-        crate::languages::programming::python::common::split_python_pipe_types(annotation);
-    #[cfg(not(feature = "lang-python"))]
-    let pipe_parts: Option<Vec<&str>> = None;
-    if let Some(parts) = pipe_parts {
-        if parts.len() >= 2 {
-            let args = parts.into_iter().map(stored_python_type_argument).collect();
-            return Some(crate::semantic::types::primitives::TypeExpr::Applied {
-                base: "Union".to_owned(),
-                args,
-            });
-        }
-    }
-    let (base, rest) = annotation.split_once('[')?;
-    let base = base.trim();
-    let arguments = rest.strip_suffix(']')?;
-    if base.is_empty() {
-        return Some(crate::semantic::types::primitives::TypeExpr::Unknown);
-    }
-    let mut depth = 0_usize;
-    let mut start = 0_usize;
-    let mut args = Vec::new();
-    for (index, character) in arguments.char_indices() {
-        match character {
-            '[' => depth = depth.checked_add(1)?,
-            ']' => depth = depth.checked_sub(1)?,
-            ',' if depth == 0 => {
-                let argument = arguments[start..index].trim();
-                if argument.is_empty() {
-                    return None;
-                }
-                args.push(stored_python_type_argument(argument));
-                start = index + character.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    if depth != 0 {
-        return None;
-    }
-    let argument = arguments[start..].trim();
-    if argument.is_empty() {
-        return None;
-    }
-    args.push(stored_python_type_argument(argument));
-    Some(crate::semantic::types::primitives::TypeExpr::Applied {
-        base: base.to_owned(),
-        args,
-    })
 }
 
 pub(super) fn needs_reference_identity(facts: &Facts) -> bool {

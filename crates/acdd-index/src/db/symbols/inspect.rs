@@ -430,7 +430,7 @@ fn compact_summary(conn: &Connection, node: &Value) -> Result<Value> {
         is_static,
     ) = conn.query_row(
         &format!(
-            "SELECT json_extract(details,'$.{}'),json_extract(details,'$.{}'),json_extract(details,'$.receiver_type'),json_extract(details,'$.receiver'),json_extract(details,'$.receiver_name'),json_extract(details,'$.is_method'),json_extract(details,'$.is_static') FROM nodes WHERE id=?1",
+            "SELECT json_extract(details,'$.{}'),json_extract(details,'$.{}'),json_extract(details,'$.receiver_type.text'),json_extract(details,'$.receiver'),json_extract(details,'$.receiver_name'),json_extract(details,'$.is_method'),json_extract(details,'$.is_static') FROM nodes WHERE id=?1",
             NodeDetailKey::SIGNATURE,
             NodeDetailKey::DOC,
         ),

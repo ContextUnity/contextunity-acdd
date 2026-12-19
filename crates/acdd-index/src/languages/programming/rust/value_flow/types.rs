@@ -306,7 +306,7 @@ pub(super) fn static_name(node: Node<'_>, source: &str) -> Option<String> {
 pub(super) fn type_expr_has_unknown(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Unknown => true,
-        TypeExpr::Named { .. } => false,
+        TypeExpr::Named { .. } | TypeExpr::Path { .. } => false,
         TypeExpr::Applied { args, .. } | TypeExpr::RustCallArguments { args } => {
             args.iter().any(type_expr_has_unknown)
         }

@@ -425,7 +425,9 @@ impl<'a> Context<'a> {
     }
 }
 
-/// Generic sequences whose element type the semantic context resolves.
+/// Generic sequences whose element type the semantic context resolves. These helpers stay beside
+/// `TypeTarget` because both `type_resolution` and `return_projection` consume them; moving them into
+/// either would make the other import a sibling's private helper.
 impl<'a> TypeTarget<'a> {
     /// A typed collection of `item` named by its generic `base`.
     fn collection(base: &str, item: TypeTarget<'a>) -> Self {

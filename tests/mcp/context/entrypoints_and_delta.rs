@@ -362,7 +362,7 @@ fn intrinsic_tests_keep_their_role_after_route_registration_changes() {
         let value: Value = serde_json::from_str(&serialized).unwrap();
         assert_eq!(value["entrypoint"], "test");
         assert!(value.get("entrypoint_base").is_none());
-        assert_eq!(value["return_type"], "str");
+        assert_eq!(value["return_type"]["text"], "str");
     }
 }
 

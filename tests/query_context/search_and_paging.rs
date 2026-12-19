@@ -611,6 +611,18 @@ fn five_line_clone_block() -> &'static str {
     "    step_one()\n    step_two()\n    step_three()\n    step_four()\n    step_five()\n"
 }
 
+/// Two `impl ::std::iter::Iterator` blocks whose `method` bodies differ only in literals, after `prelude`.
+fn iterator_impls(workspace: &Workspace, prelude: &str, method: &str) {
+    let mut source = prelude.to_owned();
+    for (ty, seed) in [("IterA", 10), ("IterB", 20)] {
+        source.push_str(&format!(
+            "pub struct {ty}(pub u32);\nimpl ::std::iter::Iterator for {ty} {{\n    fn {method}(&self, v: u32) -> u32 {{\n        let a = v.wrapping_add({});\n        let b = a.wrapping_mul({});\n        let c = b.wrapping_add({});\n        let d = c.wrapping_mul({});\n        let e = d.wrapping_add({});\n        e\n    }}\n}}\n",
+            seed + 1, seed + 2, seed + 3, seed + 4, seed + 5
+        ));
+    }
+    workspace.write("src/iter.rs", &source);
+}
+
 #[test]
 fn duplicates_paged_symbol_clone_matrix() {
     let cases = [
@@ -728,6 +740,33 @@ fn duplicates_paged_symbol_clone_matrix() {
                 workspace.write("short_a.py", &format!("def short_a():\n{short}"));
                 workspace.write("short_b.py", &format!("def short_b():\n{short}"));
             },
+        },
+        DuplicatesCase {
+            label: "std_iterator_map_is_trivial_mapper",
+            min_lines: None,
+            expect_groups: 0,
+            expect_match_type: None,
+            expect_min_duplicate_count: None,
+            forbid_match_types: &[],
+            build: |workspace| iterator_impls(workspace, "", "map"),
+        },
+        DuplicatesCase {
+            label: "std_iterator_next_is_not_mapper",
+            min_lines: None,
+            expect_groups: 1,
+            expect_match_type: None,
+            expect_min_duplicate_count: Some(2),
+            forbid_match_types: &[],
+            build: |workspace| iterator_impls(workspace, "", "next"),
+        },
+        DuplicatesCase {
+            label: "local_std_root_module_shadows_iterator_map",
+            min_lines: None,
+            expect_groups: 1,
+            expect_match_type: None,
+            expect_min_duplicate_count: Some(2),
+            forbid_match_types: &[],
+            build: |workspace| iterator_impls(workspace, "pub mod proc_macro {}\n", "map"),
         },
     ];
 

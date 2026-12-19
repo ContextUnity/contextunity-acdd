@@ -333,8 +333,8 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
     let fresh_connection = Connection::open(&fresh_db)?;
     let fresh_details = node_details(&fresh_connection, "execute")?;
 
-    assert_eq!(cold_details["param_types"]["value"], "int");
-    assert_eq!(cold_details["receiver_type"], "Service");
+    assert_eq!(cold_details["param_types"]["value"]["text"], "int");
+    assert_eq!(cold_details["receiver_type"]["text"], "Service");
     assert!(cold_details["bindings"].as_array().is_some());
     assert!(cold_details["rebindings"].as_array().is_some());
 

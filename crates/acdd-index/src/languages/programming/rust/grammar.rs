@@ -59,3 +59,50 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     callee_wrappers: &[("generic_function", "function")],
     ..SyntaxGrammarSpec::DEFAULT
 };
+/// Prelude trait methods that are standard conversion mappers; of `Iterator`, only the `map` adapter.
+pub(super) fn is_prelude_trait(name: &str, method: &str) -> bool {
+    matches!(
+        name,
+        "From"
+            | "TryFrom"
+            | "Into"
+            | "TryInto"
+            | "AsRef"
+            | "AsMut"
+            | "Default"
+            | "Clone"
+            | "PartialEq"
+            | "Eq"
+            | "PartialOrd"
+            | "Ord"
+            | "ToString"
+    ) || (name == "Iterator" && method == "map")
+}
+
+/// Trait methods below a standard-library root that are standard conversion mappers.
+pub(super) fn is_standard_path(path: &str, method: &str) -> bool {
+    matches!(
+        path,
+        "fmt::Display"
+            | "fmt::Debug"
+            | "convert::From"
+            | "convert::TryFrom"
+            | "convert::Into"
+            | "convert::TryInto"
+            | "convert::AsRef"
+            | "convert::AsMut"
+            | "ops::Deref"
+            | "ops::DerefMut"
+            | "default::Default"
+            | "clone::Clone"
+            | "cmp::PartialEq"
+            | "cmp::Eq"
+            | "cmp::PartialOrd"
+            | "cmp::Ord"
+            | "hash::Hash"
+            | "borrow::Borrow"
+            | "borrow::BorrowMut"
+            | "string::ToString"
+            | "str::FromStr"
+    ) || (path == "iter::Iterator" && method == "map")
+}

@@ -150,7 +150,7 @@ fn computed_iterator_receiver_identity() {
         .facts
         .nodes
         .iter()
-        .find(|node| node.name == "finish" && node.details["receiver_type"] == "A")
+        .find(|node| node.name == "finish" && node.details["receiver_type"]["text"] == "A")
         .unwrap();
     for (index, (label, adapter, preserves_item, expected_status)) in
         PAYLOAD_CASES.iter().enumerate()

@@ -26,9 +26,21 @@ fn persisted_graph(w: &PersistedWorkspaceHarness) -> Vec<Vec<String>> {
     }).collect()
 }
 
-#[cfg(all(feature = "lang-python", feature = "lang-rust", feature = "lang-typescript", feature = "lang-go", feature = "lang-kotlin"))]
+#[cfg(all(
+    feature = "lang-python",
+    feature = "lang-rust",
+    feature = "lang-typescript",
+    feature = "lang-go",
+    feature = "lang-kotlin"
+))]
 mod call_site_facts;
 mod tier2_parity;
+#[cfg(all(
+    feature = "lang-python",
+    feature = "lang-rust",
+    feature = "lang-typescript"
+))]
+mod type_reference_facts;
 mod workspaces;
 
 #[cfg(feature = "lang-rust")]

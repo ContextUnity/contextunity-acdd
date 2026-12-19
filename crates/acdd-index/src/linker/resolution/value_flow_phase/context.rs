@@ -434,11 +434,11 @@ where
             .flatten()
     }
 
-    pub(super) fn nullable_parameter_wrapper(&self, raw_annotation: &str, node: &Node) -> bool {
+    pub(super) fn nullable_parameter_wrapper(&self, annotation: &str, node: &Node) -> bool {
         self.profile.is_some_and(|profile| {
             profile.linker().nullable_parameter_wrapper(
                 profile,
-                raw_annotation,
+                annotation,
                 node,
                 self.references,
                 &|head, node| {

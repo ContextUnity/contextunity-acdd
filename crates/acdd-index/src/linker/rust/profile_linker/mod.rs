@@ -4,6 +4,7 @@ use crate::languages::{
     profile::member_index::{LanguageMemberIndex, LanguageMemberResult},
 };
 use crate::models::{Facts, Node};
+use crate::semantic::types::primitives::TypeExpr;
 use hashbrown::{HashMap, HashSet};
 
 use super::forwarding::{resolve_qualified_path, RustForwarding};
@@ -58,19 +59,12 @@ pub(crate) struct RustMembers<'a> {
     display_impls: HashSet<&'a str>,
 }
 
-fn builtin_receiver_key(raw: &str) -> Option<&'static str> {
-    let name = crate::linker::model::types::strip_rust_references(raw, true)?;
-    if name.starts_with('[') && name.ends_with(']') {
-        return Some("Slice");
-    }
-    let base = name
-        .split_once('<')
-        .map_or(name, |(b, _)| b)
-        .trim()
-        .rsplit("::")
-        .next()
-        .unwrap_or(name)
-        .trim();
+fn builtin_receiver_key(annotation: &TypeExpr) -> Option<&'static str> {
+    let base = match annotation {
+        TypeExpr::Applied { base, .. } if base == "[]" => return Some("Slice"),
+        TypeExpr::Path { segments, .. } => segments.last()?.as_str(),
+        _ => return None,
+    };
     match base {
         "str" => Some("str"),
         "bool" => Some("bool"),
@@ -213,54 +207,73 @@ fn collect_file_impl_receivers<'a>(
                 || node.detail_entry(crate::models::details::NodeDetailKey::UNIFORM_GENERIC_IMPL)
                     == true)
     }) {
-        let raw_receiver = owner
-            .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-            .as_str();
-        let local_receiver = raw_receiver
-            .and_then(|name| {
-                let nominal = if owner
-                    .detail_entry(crate::models::details::NodeDetailKey::UNIFORM_GENERIC_IMPL)
-                    == true
-                    || !super::linker_impl::typing::rust_has_non_lifetime_generics(name)
-                {
-                    name.split_once('<').map_or(name, |(base, _)| base.trim())
-                } else {
-                    name
+        let receiver = owner.receiver_type();
+        let local_receiver = receiver
+            .as_ref()
+            .and_then(|annotation| {
+                let TypeExpr::Path {
+                    segments,
+                    reference: false,
+                    ..
+                } = &annotation.expr
+                else {
+                    return None;
                 };
-                resolve_type(facts, owner, nominal, tables, forwarding, dependencies)
+                let uniform = owner
+                    .detail_entry(crate::models::details::NodeDetailKey::UNIFORM_GENERIC_IMPL)
+                    == true;
+                if !uniform && super::linker_impl::typing::has_generic_args(&annotation.expr) {
+                    return None;
+                }
+                resolve_type(
+                    facts,
+                    owner,
+                    &segments.join("::"),
+                    tables,
+                    forwarding,
+                    dependencies,
+                )
             })
             .filter(|node| matches!(node.kind.as_str(), "struct" | "enum"));
-        let impl_trait = owner
-            .detail_entry(crate::models::details::NodeDetailKey::IMPL_TRAIT)
-            .as_str();
-        let trait_node = impl_trait.and_then(|name| {
-            let clean_trait = name.split('<').next().unwrap_or(name).trim();
-            resolve_type(facts, owner, clean_trait, tables, forwarding, dependencies)
-                .filter(|node| node.kind == crate::models::tags::NodeKind::Trait)
+        let impl_trait = owner.type_annotation(crate::models::details::NodeDetailKey::IMPL_TRAIT);
+        let trait_path = impl_trait.as_ref().and_then(|a| match &a.expr {
+            crate::semantic::types::primitives::TypeExpr::Path { segments, .. } => {
+                Some(segments.iter().map(String::as_str).collect::<Vec<_>>())
+            }
+            _ => None,
+        });
+        let trait_node = trait_path.as_deref().and_then(|segments| {
+            resolve_type(
+                facts,
+                owner,
+                &segments.join("::"),
+                tables,
+                forwarding,
+                dependencies,
+            )
+            .filter(|node| node.kind == crate::models::tags::NodeKind::Trait)
         });
         let Some(receiver) = local_receiver else {
-            if let (Some(builtin_key), Some(trait_node)) =
-                (raw_receiver.and_then(builtin_receiver_key), trait_node)
-            {
+            if let (Some(builtin_key), Some(trait_node)) = (
+                receiver
+                    .as_ref()
+                    .and_then(|a| builtin_receiver_key(&a.expr)),
+                trait_node,
+            ) {
                 builtin_impl_receivers.insert(owner.id.as_str(), (builtin_key, trait_node));
             }
             continue;
         };
-        if impl_trait.is_some_and(|name| {
-            let base = name.split('<').next().unwrap_or(name).trim();
-            base == "Display"
-                || base.ends_with("::Display")
-                || base == "ToString"
-                || base.ends_with("::ToString")
-        }) {
+        if trait_path
+            .as_deref()
+            .is_some_and(|path| matches!(path.last(), Some(&("Display" | "ToString"))))
+        {
             index.display_impls.insert(receiver.id.as_str());
         }
-        let prelude_default = impl_trait.is_some_and(|name| {
-            matches!(
-                name.split('<').next().unwrap_or(name).trim(),
-                "Default" | "std::default::Default" | "core::default::Default"
-            )
-        });
+        let prelude_default = matches!(
+            trait_path.as_deref(),
+            Some(["Default"] | ["std" | "core", "default", "Default"])
+        );
         let has_impl_trait = impl_trait.is_some() && !prelude_default;
         impl_receivers.insert(owner.id.as_str(), (receiver, has_impl_trait, trait_node));
     }

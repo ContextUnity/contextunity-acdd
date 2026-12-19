@@ -162,7 +162,14 @@ impl TypedFacts {
                     .nodes
                     .iter()
                     .filter(|n| n.kind == crate::models::tags::NodeKind::Impl)
-                    .map(|n| n.name.split('<').next().unwrap_or(&n.name).trim()),
+                    .flat_map(|n| {
+                        n.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)["expr"]
+                            ["segments"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                    }),
             )
             .chain(
                 self.facts
@@ -211,7 +218,7 @@ impl TypedFacts {
                 .flatten()
                 .for_each(&mut insert);
             node.parameter_types()
-                .filter_map(|(_, ty)| ty)
+                .map(|(_, ty)| ty.text.as_str())
                 .for_each(&mut insert);
         }
         if keys.len() >= 8192 {

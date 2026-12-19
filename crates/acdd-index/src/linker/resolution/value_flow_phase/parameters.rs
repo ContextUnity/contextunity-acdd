@@ -1,15 +1,14 @@
 use super::context::PhaseContext;
 use crate::languages::profile::LanguageLinker;
-use crate::linker::model::types::{
-    qualified, receiver_type_name, strip_rust_references, ReceiverType,
-};
+use crate::linker::model::types::{qualified, ReceiverType};
 use crate::models::{tags::NodeKind, Node};
+use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use hashbrown::HashMap;
 
 fn resolve_parameter_annotation_receiver<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     node: &'a Node,
-    raw_annotation: &'a str,
+    annotation_fact: &'a TypeAnnotation,
     language_linker: &dyn LanguageLinker,
     type_candidates: &mut Vec<&'a Node>,
     lookup_key: &mut String,
@@ -17,8 +16,12 @@ fn resolve_parameter_annotation_receiver<'a, 'file, 'res>(
 where
     'a: 'file,
 {
-    let annotation = receiver_type_name(raw_annotation)?;
-    let raw_head = receiver_head(raw_annotation);
+    let TypeExpr::Path { segments, .. } = &annotation_fact.expr else {
+        return None;
+    };
+    let annotation = segments.join(".");
+    let raw_annotation = annotation_fact.text.as_str();
+    let raw_head = segments[0].as_str();
     let (head, member) = annotation.split_once('.').unwrap_or((&annotation, ""));
     type_candidates.clear();
     let annotation_shadowed = collect_lexical_annotation_candidates(
@@ -51,7 +54,7 @@ where
     if type_candidates.is_empty()
         && imported_type.is_some_and(Vec::is_empty)
         && !annotation_shadowed
-        && ctx.nullable_parameter_wrapper(raw_annotation, node)
+        && ctx.nullable_parameter_wrapper(&annotation, node)
     {
         return None;
     }
@@ -72,6 +75,7 @@ where
         ParameterAnnotationSpec {
             node,
             raw_annotation,
+            expr: &annotation_fact.expr,
             annotation: &annotation,
             raw_head,
             head,
@@ -202,13 +206,10 @@ where
                 node.id.as_str(),
                 parameter,
             );
-            let Some(raw_annotation) = annotation else {
-                continue;
-            };
             let Some(receiver) = resolve_parameter_annotation_receiver(
                 ctx,
                 node,
-                raw_annotation,
+                annotation,
                 ctx.language_linker,
                 &mut type_candidates,
                 lookup_key,
@@ -231,6 +232,7 @@ where
 struct ParameterAnnotationSpec<'a, 'res, 'p> {
     node: &'a Node,
     raw_annotation: &'a str,
+    expr: &'a TypeExpr,
     annotation: &'p str,
     raw_head: &'a str,
     head: &'p str,
@@ -266,7 +268,7 @@ where
                             )
                             && spec.language_linker.admits_external_generic_annotation(
                                 ctx.profile,
-                                spec.raw_annotation,
+                                spec.expr,
                                 spec.head,
                                 module,
                             )
@@ -295,15 +297,4 @@ where
         }
         _ => ReceiverType::Ambiguous,
     }
-}
-
-fn receiver_head(annotation: &str) -> &str {
-    let name = strip_rust_references(annotation, false).unwrap_or("");
-    let head = name
-        .split_once("::")
-        .or_else(|| name.split_once('.'))
-        .map(|(h, _)| h)
-        .unwrap_or(name);
-    let head = head.split_once('<').map(|(h, _)| h).unwrap_or(head);
-    head.split_once('[').map(|(h, _)| h).unwrap_or(head).trim()
 }

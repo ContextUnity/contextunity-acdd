@@ -9,7 +9,7 @@ use hashbrown::{HashMap, HashSet};
 
 pub(in crate::linker) fn nullable_parameter_wrapper<F>(
     profile: Option<&dyn LanguageProfile>,
-    raw_annotation: &str,
+    annotation: &str,
     node: &Node,
     references: &[Reference],
     external_import_line: F,
@@ -20,10 +20,7 @@ where
     if !profile.is_some_and(|profile| profile.id() == "python") {
         return false;
     }
-    let Some(annotation) = crate::linker::model::types::receiver_type_name(raw_annotation) else {
-        return false;
-    };
-    let (head, member) = annotation.split_once('.').unwrap_or((&annotation, ""));
+    let (head, member) = annotation.split_once('.').unwrap_or((annotation, ""));
     let Some(import_line) = external_import_line(head, node) else {
         return false;
     };

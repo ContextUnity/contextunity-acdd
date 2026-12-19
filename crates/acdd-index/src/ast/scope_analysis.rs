@@ -110,10 +110,11 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
         root: Syntax<'tree>,
         source: &'source str,
         compiled: Arc<CompiledSyntaxGrammar>,
+        syntax: &'static crate::languages::types::TypeSyntax,
     ) -> Self {
         Self {
             state: Some(LanguageAnalysis::Generic(Box::new(
-                GenericScopeAnalysis::new(root, source, compiled),
+                GenericScopeAnalysis::new(root, source, compiled, syntax),
             ))),
             marker: PhantomData,
         }

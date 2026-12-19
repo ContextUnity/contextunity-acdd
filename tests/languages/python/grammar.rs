@@ -34,7 +34,7 @@ def standalone_helper(x: int) -> int:
         .iter()
         .find(|n| n.name == "fetch")
         .expect("fetch method missing");
-    assert_eq!(fetch.details["receiver_type"], "ServiceClient");
+    assert_eq!(fetch.details["receiver_type"]["text"], "ServiceClient");
     assert!(fetch.details.get("is_method").is_none());
     assert!(fetch.details.get("is_static").is_none());
     assert!(facts

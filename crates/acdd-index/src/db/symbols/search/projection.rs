@@ -71,7 +71,10 @@ pub struct SearchSignatureHit {
 }
 
 pub(super) fn parse_details_json(raw: &str) -> Value {
-    serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()))
+    let mut details =
+        serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+    crate::models::types::flatten_type_annotations(&mut details);
+    details
 }
 
 fn normalize_match_reason(

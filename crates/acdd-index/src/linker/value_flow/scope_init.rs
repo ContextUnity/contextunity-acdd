@@ -10,7 +10,6 @@ use crate::languages::profile::ProfileLinker;
 use crate::models::Node;
 use crate::semantic::types::model::ValueFlowFacts;
 use hashbrown::HashMap;
-use std::borrow::Cow;
 
 pub(super) fn initialize_scope<'a>(
     node: &'a Node,
@@ -63,12 +62,12 @@ pub(super) fn initialize_scope<'a>(
         let target = if invalid || name.len() > limits.name_bytes {
             TypeTarget::Unknown
         } else {
-            annotation
-                .filter(|name| !name.is_empty() && name.len() <= limits.name_bytes)
-                .map_or(TypeTarget::Unknown, |name| {
+            Some(annotation)
+                .filter(|a| !a.text.is_empty() && a.text.len() <= limits.name_bytes)
+                .map_or(TypeTarget::Unknown, |annotation| {
                     resolve_type(
                         node,
-                        &stored_type_expr(name, node.language.as_str()),
+                        &stored_type_expr(annotation, node.language.as_str()),
                         position,
                         resolver,
                         limits,
@@ -195,20 +194,11 @@ pub(super) fn field_owner<'a>(
         }
         parent = parent.rsplit_once('.').map_or("", |(parent, _)| parent);
     }
-    owner
-        .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-        .as_str()
-        .and_then(|name| {
-            let clean = crate::linker::model::types::receiver_type_name(name)
-                .unwrap_or(Cow::Borrowed(name));
-            match resolver.resolve_symbol(
-                owner,
-                clean.as_ref(),
-                node_position(owner),
-                SymbolRole::Type,
-            ) {
-                Symbol::Type(TypeTarget::Local(node)) => Some(node),
-                _ => None,
-            }
-        })
+    owner.receiver_type().and_then(|annotation| {
+        let clean = annotation.expr.qualified_name().unwrap_or(annotation.text);
+        match resolver.resolve_symbol(owner, &clean, node_position(owner), SymbolRole::Type) {
+            Symbol::Type(TypeTarget::Local(node)) => Some(node),
+            _ => None,
+        }
+    })
 }

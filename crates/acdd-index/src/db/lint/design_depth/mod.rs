@@ -3,9 +3,7 @@
 pub(crate) mod common;
 pub(crate) mod universal;
 
-use super::types::{
-    IndexedEdge, IndexedNode, LintIndexData, LintScope, LintViolation,
-};
+use super::types::{IndexedEdge, IndexedNode, LintIndexData, LintScope, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
@@ -787,10 +785,7 @@ fn is_within_encapsulation(
     owner: &IndexedNode,
     direct_type_methods: &HashSet<(i64, i64)>,
 ) -> bool {
-    let receiver_base = caller
-        .receiver_type
-        .as_deref()
-        .map(|r| r.split('<').next().unwrap_or(r).trim());
+    let receiver_base = caller.receiver_base();
     caller.hash == owner.hash
         || direct_type_methods.contains(&(owner.hash, caller.hash))
         || (caller.path == owner.path && receiver_base == Some(owner.name.as_str()))

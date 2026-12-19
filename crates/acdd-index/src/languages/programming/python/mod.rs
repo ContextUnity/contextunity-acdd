@@ -190,7 +190,18 @@ static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ..SyntaxGrammarSpec::DEFAULT
 };
 
+/// Python annotations: bracketed generics and `A | B` unions.
+const PYTHON_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
+    crate::languages::types::TypeSyntax {
+        generics: &[('[', ']')],
+        union: Some('|'),
+        ..crate::languages::types::DOTTED
+    };
+
 impl LanguageProfile for Python {
+    fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
+        &PYTHON_TYPE_SYNTAX
+    }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(&PYTHON_SPEC)
     }
