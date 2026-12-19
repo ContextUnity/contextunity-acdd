@@ -11,6 +11,7 @@ const CALLABLES: &[&str] = &[
     "method_definition",
     "generator_function_declaration",
     "generator_function",
+    "class_static_block",
 ];
 
 /// `let`/`const`/`class`/`function` declaration scopes; `var` reaches its callable.

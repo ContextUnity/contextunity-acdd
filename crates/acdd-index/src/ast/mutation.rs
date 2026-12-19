@@ -93,7 +93,7 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
                 .mutated(node, span.source, shape.mutating_methods),
         ) {
             let line = node.start_position().row + span.offset + 1;
-            reference(facts, span.owner, &path, "mutates", line);
+            mutates(facts, span.owner, &path, line, node);
         }
         return;
     }
@@ -189,7 +189,7 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
     } else if stores && !shape.places.roots.contains(&left.kind()) {
         // Reassigning a bare root rebinds it and writes no place.
         if let Some(path) = written(shape.places.place(left, source)) {
-            reference(facts, owner, &path, "mutates", line);
+            mutates(facts, owner, &path, line, node);
         }
     }
 }
@@ -276,5 +276,16 @@ pub(crate) fn implicit_fields(facts: &mut Facts, ambient_receivers: &[&str]) {
             language: language.as_str(),
         };
         add_field(facts, &owner_meta, &name, line, line);
+    }
+}
+
+/// Records a write at `node`, whose column bounds the bindings the write can see.
+fn mutates(facts: &mut Facts, owner: &str, path: &str, line: usize, node: Syntax<'_>) {
+    let before = facts.references.len();
+    reference(facts, owner, path, "mutates", line);
+    if facts.references.len() > before {
+        if let Some(r) = facts.references.last_mut() {
+            r.set_column(node.start_position().column);
+        }
     }
 }

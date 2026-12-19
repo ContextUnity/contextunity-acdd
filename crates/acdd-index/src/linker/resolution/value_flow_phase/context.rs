@@ -465,10 +465,8 @@ where
     }
 
     pub(super) fn local_receiver_class(&self, owner: &Node) -> Option<&'a Node> {
-        owner
-            .qualname
-            .rsplit_once('.')
-            .and_then(|(scope, _)| self.input.by_qual.get(scope))
+        receiver_scope(owner)
+            .and_then(|scope| self.input.by_qual.get(scope))
             .and_then(|nodes| {
                 let mut classes = nodes.iter().copied().filter(|node| {
                     node.path == *self.path
@@ -512,4 +510,13 @@ fn collect_value_queries<'a>(
         }
     }
     value_queries
+}
+
+/// The qualname of the type a write by `owner` reaches through `this`: its enclosing type, or
+/// the type itself for a class that owns its static-block writes.
+pub(super) fn receiver_scope(owner: &Node) -> Option<&str> {
+    if owner.kind == NodeKind::Class {
+        return Some(owner.qualname.as_str());
+    }
+    owner.qualname.rsplit_once('.').map(|(scope, _)| scope)
 }

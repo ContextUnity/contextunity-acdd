@@ -53,11 +53,13 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         name_fields: &["field"],
         indexes: &["index_expression"],
         trivia: &["line_comment", "block_comment"],
-        // A match arm pattern wraps the pattern it binds and its guard.
+        // A match arm pattern wraps the pattern it binds and its guard; `mut_pattern` wraps a
+        // mutable binding name in `if let Some(mut row)` and `for mut item in iter`.
         transparent: &[
             "parenthesized_expression",
             "try_expression",
             "match_pattern",
+            "mut_pattern",
         ],
         derefs: &["unary_expression"],
         deref_ops: &["*"],
@@ -94,7 +96,9 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         ref_patterns: &["ref_pattern"],
         payloads: &[("tuple_struct_pattern", "type")],
         tuples: &["tuple_pattern"],
-        pattern_lists: &["closure_parameters"],
+        pattern_lists: &["parameters", "closure_parameters"],
+        copiers: &["clone", "to_owned", "into_owned"],
+        type_field: "type",
         binders: &[
             Binder::new("function_item", PARAMS, Reach::Node, Role::Param),
             Binder::new("closure_expression", PARAMS, Reach::Node, Role::Local),

@@ -260,6 +260,11 @@ fn mutation_references_cover_every_write_shape_per_language() {
              fn nested_payload(a: &mut Acc) { if let Some(Wrap(x)) = a.wraps.get_mut(0) { x.name = 1; } if let Some((k, v)) = a.pairs.get_mut(0) { v.name = k; } }\n\
              fn popped(a: &mut Acc) { while let Some(mut x) = a.rows.pop() { x.name = 1; } if let Some(y) = a.rows.first() { y.name = 1; } }\n\
              fn closure_param(a: &mut Acc) { a.rows.iter_mut().for_each(|a| a.name = 1); a.done = 1; }\n\
+             fn mut_payload(a: &mut Acc) { if let Some(mut row) = a.opt.as_mut() { row.name = 1; } }\n\
+             fn mut_iter(a: &mut Acc) { for mut item in a.rows.iter_mut() { item.name = 1; } }\n\
+             fn closure_typed(a: &mut Acc) { let f = |a: &mut Acc| a.name = 1; f(a); }\n\
+             fn captured_shadow(a: &mut Acc) { let x = a; let g = |a: Row| x.name = 1; g(r); }\n\
+             fn owned_clone(a: &mut Acc) { let mut c = a.rows.clone(); c[0].name = 1; let mut d = a.obj.clone(); d.name = 1; let mut e = a.rows.clone().clone(); e[0].name = 1; }\n\
              fn local(mut n: i64) { n += 1; let mut v = vec![1]; v.push(2); }\n",
             &[
                 ("accessor", "a.items.[].name", 19),
@@ -292,13 +297,8 @@ fn mutation_references_cover_every_write_shape_per_language() {
                 ("method", "a.items", 7),
                 ("nested", "a.foo.bar", 11),
                 ("nested", "a.items.[].name", 11),
-                // An owned value moved on, or a pointee copied out of an alias, aliases nothing.
-                ("owned_copy", "local.name", 28),
-                ("owned_copy", "moved.name", 28),
-                ("owned_copy", "c.name", 28),
-                ("owned_copy", "copied.name", 28),
-                ("owned_copy", "paren.name", 28),
-                ("owned_copy", "nested.name", 28),
+                // An owned value moved on, or a pointee copied out of an alias, aliases nothing and
+                // extracts no write; only a block-valued binding stays as spelled.
                 ("owned_copy", "blk.name", 28),
                 ("plain", "a.balance", 3),
                 ("reassigned", "a.rows.[].name", 29),
@@ -336,6 +336,10 @@ fn mutation_references_cover_every_write_shape_per_language() {
                 ("popped", "x.name", 52),
                 ("popped", "y.name", 52),
                 ("closure_param", "a.done", 53),
+                ("mut_payload", "a.opt.name", 54),
+                ("mut_iter", "a.rows.[].name", 55),
+                // A closure parameter restating the outer parameter type links to it.
+                ("closure_typed", "a.name", 56),
             ][..],
         ),
         (
@@ -411,6 +415,8 @@ fn mutation_references_cover_every_write_shape_per_language() {
              function obj_method(a: Acc) { const o = { m(a: Other) { a.second = 2; } }; a.third = 3; }\n\
              function setter(a: Acc) { class K { set v(a: Other) { a.second = 2; } } a.third = 3; }\n\
              function static_var(a: Acc) { class S { static { var a = mk(); a.second = 2; } } a.third = 3; }\n\
+             function static_block(a: Acc) { class T { static { this.x = 1; } } a.third = 3; }\n\
+             function static_sibling(a: Acc) { class S { static { var a = mk(); a.second = 2; } static { a.fourth = 4; } } }\n\
              function local(n: number) { n += 1; const v = [1]; v.push(2); }\n\
              function trivia(a: Acc) { (/* c */ a).balance = 1; }\n",
             &[
@@ -452,7 +458,11 @@ fn mutation_references_cover_every_write_shape_per_language() {
                 ("setter", "a.third", 29),
                 ("v", "a.second", 29),
                 ("static_var", "a.third", 30),
-                ("trivia", "a.balance", 32),
+                // A static block owns its writes through the class `this`.
+                ("static_block", "a.third", 31),
+                ("T", "this.x", 31),
+                ("S", "a.fourth", 32),
+                ("trivia", "a.balance", 34),
             ][..],
         ),
         (
