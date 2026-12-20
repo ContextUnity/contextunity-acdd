@@ -228,6 +228,7 @@ fn sample_claim_request(
         full_detail: response_max_bytes > 24_576,
         proof_pointers: Vec::new(),
         budget: None,
+        full_claim_path: None,
     }
 }
 

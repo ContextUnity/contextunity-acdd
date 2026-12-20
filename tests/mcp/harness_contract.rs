@@ -238,7 +238,10 @@ fn mcp_claim_and_next_preserve_worker_independence_and_session_metadata() {
             assert!(items.iter().all(|item| item["path"] != "TESTS.md"));
         }
         for path in ["src/AGENTS.md", "AGENTS.md"] {
-            let item = items.iter().find(|item| item["path"] == path).unwrap();
+            let item = items
+                .iter()
+                .find(|item| item["path"] == path)
+                .unwrap_or_else(|| panic!("missing {path} in items (cap={cap}, descendants={descendants}, bytes={bytes}): {build_claim}"));
             assert!(
                 item.get("uri").is_none()
                     && item.get("title").is_none()

@@ -572,19 +572,17 @@ fn publish_prepared_claim_snapshot(
         prepared.resp.clear_full_claim_path();
         return Ok(prepared.resp);
     };
-    let abs_dir = acdd_core::fs::confined_dirs::ensure_confined_dir_all(
-        primary,
-        &prepared.base_rel,
-    )
-    .map_err(|err| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "failed to create claim snapshot directory '{}': {err}",
-                prepared.base_rel.display()
-            ),
-        )
-    })?;
+    let abs_dir =
+        acdd_core::fs::confined_dirs::ensure_confined_dir_all(primary, &prepared.base_rel)
+            .map_err(|err| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "failed to create claim snapshot directory '{}': {err}",
+                        prepared.base_rel.display()
+                    ),
+                )
+            })?;
     let Some(file_name) = prepared.md_rel.file_name() else {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,

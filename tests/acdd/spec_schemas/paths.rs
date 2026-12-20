@@ -679,6 +679,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         full_detail: true,
         proof_pointers: Vec::new(),
         budget: None,
+        full_claim_path: None,
     };
 
     let assembled = GateContextAssembler::assemble(&req, providers.as_ref(), None).unwrap();

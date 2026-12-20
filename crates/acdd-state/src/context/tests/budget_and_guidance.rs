@@ -502,7 +502,9 @@ fn context_blackboard_filters_sibling_notes_and_keeps_latest_budget_override() {
     let envelope = crate::usecases::config::ClaimEnvelopeBudget {
         max_bytes: base_bytes,
         measure: std::sync::Arc::new(|resp: &ClaimResp| {
-            serde_json::to_string(resp).map(|s| s.len()).unwrap_or(usize::MAX)
+            serde_json::to_string(resp)
+                .map(|s| s.len())
+                .unwrap_or(usize::MAX)
         }),
     };
     let tight_resp = GateContextAssembler::assemble_with_envelope_budget(

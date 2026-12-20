@@ -222,9 +222,9 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         tests_paths,
         vec![
             "tests/AGENTS.md",
+            "AGENTS.md",
             "TESTS.md",
             "tests/acdd/AGENTS.md",
-            "AGENTS.md",
         ]
     );
 
@@ -442,6 +442,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         omitted_sections: Vec::new(),
         full_detail: false,
         omitted_proof_pointers: Vec::new(),
+        full_claim_path: None,
         total_bytes: 0,
     };
     let rendered_cfg = acdd_state::context::render_claim_prompt_markdown(&claim, None);
