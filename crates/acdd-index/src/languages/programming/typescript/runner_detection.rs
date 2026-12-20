@@ -234,7 +234,7 @@ fn is_callback_callee_shadowed(call: Syntax<'_>, source: &str, local: &str) -> b
             ) && scope_bindings(
                 ancestor,
                 source,
-                Some(super::grammar::syntax_for_language(&ancestor.language())),
+                Some(super::grammar::ts_syntax_for_language(&ancestor.language())),
             )
             .all
             .iter()

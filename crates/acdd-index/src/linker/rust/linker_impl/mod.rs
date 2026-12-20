@@ -457,7 +457,7 @@ impl ReferenceLinker for RustLinker {
         !dynamic || member_state.is_some_and(|state| state.is_inherent_member(node))
     }
     fn symbol_visible(&self, owner: &Node, candidate: &Node) -> Option<bool> {
-        super::value_flow::visible(owner, candidate)
+        super::value_flow::rust_visible(owner, candidate)
     }
     fn disambiguate_candidates(&self, candidates: &mut Vec<&Node>) {
         disambiguate_rust_cfg_siblings(candidates);
@@ -644,7 +644,7 @@ impl TypeLinker for RustLinker {
         wrapper: &crate::linker::value_flow::TypeTarget<'a>,
         count: usize,
     ) -> bool {
-        super::std_wrappers::admits_payload(owner, wrapper, count)
+        super::std_wrappers::rust_admits_payload(owner, wrapper, count)
     }
 
     fn checks_annotation_binding_shadowing(&self) -> bool {

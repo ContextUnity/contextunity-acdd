@@ -16,6 +16,7 @@ fn rows_enforces_the_exact_serialized_json_limit() {
     let empty_size = serde_json::to_vec(&empty_rows).unwrap().len();
 
     let safe_value = "a".repeat(MAX_SERIALIZED_BYTES - empty_size);
+    // allow-discard: test records None if budget rejects exact payload so assertions below report it
     let safe_exact = reader::rows(&conn, SQL, &[&safe_value], 2)
         .ok()
         .map(|rows| serde_json::to_vec(&rows).unwrap().len());
@@ -34,6 +35,7 @@ fn rows_enforces_the_exact_serialized_json_limit() {
     let mut exact_value = "\u{0001}".repeat(control_chars);
     exact_value.push_str(&"a".repeat(plain_chars));
 
+    // allow-discard: test records None if budget rejects exact escaped payload so assertions below report it
     let escaped_exact = reader::rows(&conn, SQL, &[&exact_value], 2)
         .ok()
         .map(|rows| serde_json::to_vec(&rows).unwrap().len());

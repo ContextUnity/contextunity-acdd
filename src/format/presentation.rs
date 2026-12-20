@@ -172,7 +172,7 @@ pub fn render_for_operation(
             return rendered;
         }
         if let Some(kind) = traversal::kind_for(title, value) {
-            return traversal::render(value, title, kind);
+            return traversal::render_traversal(value, title, kind);
         }
     }
     render_presented(value, format, title, discovery)

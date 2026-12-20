@@ -774,7 +774,8 @@ mod tests {
     /// The facts of every scope of `source`; `None` when the language is not compiled.
     fn facts(path: &str, source: &str) -> Option<Found> {
         let language = crate::languages::for_path(std::path::Path::new(path))?;
-        let typed = crate::ast::extract_typed(path, language.id(), source).ok()?;
+        let typed = crate::ast::extract_typed(path, language.id(), source)
+            .expect("fixture source should extract");
         let (mut sum, mut markers) = ((0, 0, 0), Vec::new());
         for node in &typed.facts.nodes {
             let tests = node.details.get(NodeDetailKey::TEST_FACTS).cloned();

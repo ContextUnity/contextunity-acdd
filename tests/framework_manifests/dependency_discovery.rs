@@ -245,7 +245,7 @@ fn dependency_registry_digest_is_stable_across_worktrees() {
         "commerce/unindexed/requirements.txt",
         "outside_source_roots>=1\n",
     );
-    let adapter = acdd_index::scanner::load_adapter(&first_root, None).unwrap();
+    let adapter = acdd_index::scanner::load_adapter_with_lint(&first_root, None).unwrap();
     let cold =
         DependencyRegistry::try_collect_with_paths(&first_root, Some(&adapter), &[]).unwrap();
     let admission =
@@ -352,7 +352,7 @@ fn source_registry_scope_parity_matrix() {
             },
         ])
         .unwrap();
-        let adapter = acdd_index::scanner::load_adapter(&workspace, None).unwrap();
+        let adapter = acdd_index::scanner::load_adapter_with_lint(&workspace, None).unwrap();
         let disk =
             DependencyRegistry::try_collect_with_scan_config(&workspace, Some(&adapter)).unwrap();
         assert_eq!(source.digest(), disk.digest());

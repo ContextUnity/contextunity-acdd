@@ -42,6 +42,7 @@ static SIG: SignatureSpec = SignatureSpec {
 };
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    sibling_visibility: crate::languages::types::SiblingVisibility::AnyFile,
     declaration_roles: &[
         ("class_declaration", DeclarationRole::Class),
         ("record_declaration", DeclarationRole::Class),
@@ -207,9 +208,6 @@ impl LanguageProfile for CSharp {
         syntax::parse_namespace_line(source)
             .map(str::to_owned)
             .unwrap_or_else(|| self.module_name(path))
-    }
-    fn sibling_accessible(&self, _path_a: &str, _path_b: &str) -> bool {
-        true
     }
     fn node_prefix(&self, _kind: &str) -> &'static str {
         "cs"

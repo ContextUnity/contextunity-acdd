@@ -5,7 +5,7 @@ use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
 
-pub(super) fn method_owner(node: Syntax<'_>) -> Option<Syntax<'_>> {
+pub(super) fn rust_method_owner(node: Syntax<'_>) -> Option<Syntax<'_>> {
     let mut parent = node.parent();
     while let Some(ancestor) = parent {
         match ancestor.kind() {
@@ -373,7 +373,7 @@ pub(super) fn relate_function_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
     let conversion_bounds_only =
         unproven && !has_unproven_bounds_with(ctx.node, ctx.source, is_conversion_bound);
     let trait_default = ctx.node.kind() == "function_item"
-        && method_owner(ctx.node).is_some_and(|owner| owner.kind() == "trait_item");
+        && rust_method_owner(ctx.node).is_some_and(|owner| owner.kind() == "trait_item");
     if unproven || trait_default {
         if let Some(method) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
             if unproven {

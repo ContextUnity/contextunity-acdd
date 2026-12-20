@@ -412,7 +412,7 @@ fn adapter_response_policy_reloads_without_reindexing_and_rejects_invalid_settin
         ("README.md", "# A\none\n# B\ntwo\n# C\nthree\n# D\nfour\n"),
     ]);
 
-    let first = scanner::load_adapter(workspace.root(), None).unwrap();
+    let first = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     let mut client = harness.expect("MCP initialize");
     let payload = client
         .document("README.md", json!({}))
@@ -421,7 +421,7 @@ fn adapter_response_policy_reloads_without_reindexing_and_rejects_invalid_settin
     let database = workspace.db();
     let before = fs::metadata(&database).unwrap().modified().unwrap();
     workspace.write("acdd.yaml", "roots: [.]\nresponse:\n  detail: full\n  page_size: 3\n  max_output_bytes: 2048\n  source_context:\n    max_body_lines: 10\n");
-    let second = scanner::load_adapter(workspace.root(), None).unwrap();
+    let second = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     assert_eq!(first.digest, second.digest);
     let (bytes, response) = client
         .call("get_doc", json!({"path_or_id":"README.md","format":"json"}))
@@ -443,7 +443,7 @@ fn adapter_response_policy_reloads_without_reindexing_and_rejects_invalid_settin
     assert_eq!(response["result"]["isError"], true);
     client.finish().expect("server must finish successfully");
     workspace.write("acdd.yaml", "response:\n  max_output_bytes: 98304\n");
-    assert!(scanner::load_adapter(workspace.root(), None).is_ok());
+    assert!(scanner::load_adapter_with_lint(workspace.root(), None).is_ok());
     for settings in [
         "page_size: 0",
         "page_size: 101",
@@ -456,7 +456,7 @@ fn adapter_response_policy_reloads_without_reindexing_and_rejects_invalid_settin
     ] {
         workspace.write("acdd.yaml", &format!("response:\n  {settings}\n"));
         assert!(
-            scanner::load_adapter(workspace.root(), None).is_err(),
+            scanner::load_adapter_with_lint(workspace.root(), None).is_err(),
             "{settings}"
         );
     }

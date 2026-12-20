@@ -498,6 +498,22 @@ pub(super) fn search_typed_with_graph(
     Ok((pattern.to_owned(), page))
 }
 
+fn prepare_fts_query_parts(
+    pattern: &str,
+    include_graph: bool,
+    filter_indices: (usize, usize, usize, usize),
+) -> (Vec<String>, String, String) {
+    let terms = quoted_fts_terms(&fts_tokens(pattern));
+    let filters = scope_filter_sql(
+        filter_indices.0,
+        filter_indices.1,
+        filter_indices.2,
+        filter_indices.3,
+    );
+    let graph_ctes = graph_degree_ctes_sql(include_graph);
+    (terms, filters, graph_ctes)
+}
+
 fn run_ranked_fts_search_query(
     conn: &Connection,
     ctx: &ExactSearchContext<'_>,
@@ -514,7 +530,8 @@ fn run_ranked_fts_search_query(
         include_graph,
         options,
     } = *ctx;
-    let terms = quoted_fts_terms(&fts_tokens(pattern));
+    let (terms, filters, graph_ctes) =
+        prepare_fts_query_parts(pattern, include_graph, (2, 3, 8, 11));
     if terms.is_empty() {
         bail!("pattern must contain a symbol fragment");
     }
@@ -522,13 +539,11 @@ fn run_ranked_fts_search_query(
     // Bound the scoring shortlist independently of the requested page.
     // Keep all matching IDs in the domain that the final sort paginates.
     let structural_candidates = "SELECT node_id FROM nodes WHERE name LIKE ?7 ESCAPE '\\' UNION SELECT node_id FROM nodes WHERE qualname=?6 COLLATE NOCASE";
-    let filters = scope_filter_sql(2, 3, 8, 11);
     let match_rank_expr = "CASE WHEN n.name=?6 COLLATE NOCASE THEN 0 \
         WHEN n.qualname=?6 COLLATE NOCASE THEN 2 \
         WHEN n.name LIKE ?7 ESCAPE '\\' THEN 1 \
         WHEN n.name LIKE '%' || ?7 ESCAPE '\\' THEN 3 ELSE 4 END";
     let module_kind = NodeKind::Module.as_str();
-    let graph_ctes = graph_degree_ctes_sql(include_graph);
     let sql = format!(
         "WITH
         fts_and_raw AS MATERIALIZED (

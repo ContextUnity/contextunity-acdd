@@ -118,7 +118,9 @@ impl CodeDomainProvider {
         let mut is_file_fresh = |rel: &str| -> bool {
             *file_fresh.entry(rel.to_owned()).or_insert_with(|| {
                 let indexed = reader.file_digest(rel);
-                indexed.is_some() && indexed == overlay.read(rel).ok().map(|f| f.digest)
+                // allow-discard: unreadable or missing live file is treated as stale/not fresh
+                let live_digest = overlay.read(rel).ok().map(|file| file.digest);
+                indexed.is_some() && indexed == live_digest
             })
         };
         let source =

@@ -327,7 +327,7 @@ impl LanguageProfile for Python {
     fn symbol_kind(&self, k: &str) -> Option<&'static str> {
         match k {
             "assignment" => Some("variable"),
-            _ => kind(k),
+            _ => python_kind(k),
         }
     }
     fn symbol(&self, node: Syntax<'_>) -> Option<&'static str> {
@@ -343,7 +343,7 @@ impl LanguageProfile for Python {
                 "function"
             })
         } else {
-            kind(node_kind)
+            python_kind(node_kind)
         }
     }
     fn symbol_with_source(&self, node: Syntax<'_>, source: &str) -> Option<&'static str> {
@@ -389,11 +389,11 @@ impl LanguageProfile for Python {
                     collect_python_ancestor_info(ancestors.iter().rev().copied());
                 Some(python_callable_kind(decorated_parent, class_owner, source))
             }
-            _ => kind(node_kind),
+            _ => python_kind(node_kind),
         }
     }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-        common::symbol_name(node, source)
+        common::python_symbol_name(node, source)
     }
     fn node_prefix(&self, kind: &str) -> &'static str {
         match kind {
@@ -533,10 +533,10 @@ impl LanguageProfile for Python {
         builtins::is_python_stdlib(module.split('.').next().unwrap_or(module))
     }
     fn builtin(&self, symbol: &str) -> bool {
-        builtins::is_builtin(symbol)
+        builtins::is_python_builtin(symbol)
     }
     fn builtin_type(&self, name: &str) -> bool {
-        builtins::is_builtin_type(name)
+        builtins::is_python_builtin_type(name)
     }
 
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {
@@ -930,7 +930,7 @@ pub(crate) fn language() -> tree_sitter::Language {
 }
 
 /// Maps a Tree-sitter Python syntax node kind to its indexed symbol category.
-pub(crate) fn kind(kind: &str) -> Option<&'static str> {
+pub(crate) fn python_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "function_definition" | "lambda" => Some("function"),
         "class_definition" => Some("class"),

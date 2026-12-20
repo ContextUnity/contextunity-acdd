@@ -694,7 +694,7 @@ fn inactive_adapter_does_not_claim_decorated_functions() {
     let job = unactivated_client
         .inspect("jobs.py:job", json!({"detail":"full"}))
         .expect("MCP tool should succeed");
-    assert!(job["node"]["details"].get("entrypoint").is_none(), "{job}");
+    assert_eq!(job["node"]["details"].get("entrypoint"), None, "{job}");
     unactivated_client
         .finish()
         .expect("server must finish successfully");

@@ -85,7 +85,7 @@ fn run_parity_cases(cases: &[ParityCase]) {
             ));
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    assert_eq!(failures, Vec::<String>::new(), "{}", failures.join("\n\n"));
 }
 
 #[test]

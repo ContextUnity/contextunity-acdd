@@ -26,7 +26,7 @@ pub(in crate::linker) fn component_names(
     root: &str,
     extension: &str,
 ) -> Option<(String, String)> {
-    components::component_names(path, project, root, extension)
+    components::resolve_component_names(path, project, root, extension)
 }
 
 impl<'a> Context<'a> {

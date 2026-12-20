@@ -663,6 +663,7 @@ fn seam_wave1_managed_claim_rollback_plugin_worktree_clear_and_force_reclaim() {
     );
     git_ok(&audit_root, &["branch", "-D", "feat/alt-t1"]);
     #[expect(clippy::let_underscore_must_use, reason = "worktree already removed")]
+    // allow-discard: worktree already removed in test teardown
     let _ = acdd_state::git_ops::worktree::remove_worktree_and_branch(
         &audit_root,
         Some(&task_wt_path),

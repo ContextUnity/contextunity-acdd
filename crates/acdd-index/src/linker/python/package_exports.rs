@@ -31,7 +31,7 @@ pub(super) fn prefer_live_declaration(candidates: &mut Vec<&Node>) -> bool {
     false
 }
 
-pub(super) fn required_full_facts(
+pub(super) fn python_required_full_facts(
     facts: &dyn crate::models::FactsLookup,
     affected: &BTreeSet<String>,
     catalog: &[(&str, &str)],

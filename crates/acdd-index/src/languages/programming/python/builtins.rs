@@ -20,7 +20,7 @@ pub(super) fn is_builtin_generic(receiver: &str) -> bool {
     )
 }
 
-pub(super) fn is_builtin(symbol: &str) -> bool {
+pub(super) fn is_python_builtin(symbol: &str) -> bool {
     matches!(
         symbol,
         "print"
@@ -180,7 +180,7 @@ pub(super) fn is_builtin(symbol: &str) -> bool {
     )
 }
 
-pub(super) fn is_builtin_type(name: &str) -> bool {
+pub(super) fn is_python_builtin_type(name: &str) -> bool {
     matches!(
         name,
         "str"

@@ -654,16 +654,35 @@ fn is_yaml_info(info: &str) -> bool {
     matches!(info, "yaml" | "yml")
 }
 
-fn section_contains_yaml_fence(lines: &[(usize, &str)], idx: usize) -> bool {
+fn find_section_yaml_fence(
+    lines: &[(usize, &str)],
+    idx: &mut usize,
+) -> (Option<usize>, Option<(usize, usize)>) {
+    let mut found_yaml = None;
+    let mut fence_open_byte = None;
     let mut fences = FenceTracker::default();
-    for (_, line) in &lines[idx..] {
-        match fences.step(line) {
-            FenceLine::Open(info) if is_yaml_info(info) => return true,
-            FenceLine::Text if matches!(parse_atx_heading(line), Some((2..=4, _))) => return false,
+    while *idx < lines.len() {
+        let (sub_start, sub_line) = lines[*idx];
+        match fences.step(sub_line) {
+            FenceLine::Text if matches!(parse_atx_heading(sub_line), Some((2..=4, _))) => break,
+            FenceLine::Open(info) if fence_open_byte.is_none() && is_yaml_info(info) => {
+                fence_open_byte = Some(sub_start + sub_line.len());
+            }
+            FenceLine::Close if fence_open_byte.is_some() => {
+                found_yaml = fence_open_byte.map(|start| (start, sub_start));
+                *idx += 1;
+                break;
+            }
             _ => {}
         }
+        *idx += 1;
     }
-    false
+    (fence_open_byte, found_yaml)
+}
+
+fn section_contains_yaml_fence(lines: &[(usize, &str)], mut idx: usize) -> bool {
+    let (opened, _) = find_section_yaml_fence(lines, &mut idx);
+    opened.is_some()
 }
 
 fn parse_item_heading_candidate<'a>(
@@ -698,26 +717,7 @@ fn scan_item_yaml_block(
     item_token: &str,
     item_ref: &TaskRef,
 ) -> Result<Option<(usize, usize)>, AcddError> {
-    let mut found_yaml: Option<(usize, usize)> = None;
-    let mut fence_open_byte: Option<usize> = None;
-    let mut fences = FenceTracker::default();
-
-    while *idx < lines.len() {
-        let (sub_start, sub_line) = lines[*idx];
-        match fences.step(sub_line) {
-            FenceLine::Text if matches!(parse_atx_heading(sub_line), Some((2..=4, _))) => break,
-            FenceLine::Open(info) if fence_open_byte.is_none() && is_yaml_info(info) => {
-                fence_open_byte = Some(sub_start + sub_line.len());
-            }
-            FenceLine::Close if fence_open_byte.is_some() => {
-                found_yaml = fence_open_byte.map(|start| (start, sub_start));
-                *idx += 1;
-                break;
-            }
-            _ => {}
-        }
-        *idx += 1;
-    }
+    let (fence_open_byte, found_yaml) = find_section_yaml_fence(lines, idx);
 
     if fence_open_byte.is_some() && found_yaml.is_none() {
         return Err(AcddError::new(

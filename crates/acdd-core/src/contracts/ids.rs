@@ -426,6 +426,11 @@ define_oid_newtype!(
     CommitOid,
     "commit_oid"
 );
+define_oid_newtype!(
+    /// Full canonical lowercase SHA-1 (40 hex) or SHA-256 (64 hex) Git object ID (commit or tree).
+    GitOid,
+    "git_oid"
+);
 
 fn parse_gate_segments(raw: &str, context: &'static str) -> Result<Vec<GateId>, IdError> {
     if raw.is_empty() {

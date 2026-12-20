@@ -54,7 +54,7 @@ fn is_under_cfg_test_module(qualname: &str, cfg_test_mods: &HashSet<String>) -> 
     false
 }
 
-fn is_callable_kind(kind: &str) -> bool {
+fn is_dead_tail_callable_kind(kind: &str) -> bool {
     matches!(
         NodeKind::parse(kind),
         Some(NodeKind::Function | NodeKind::Method)
@@ -432,7 +432,7 @@ fn record_call_or_ref_edge(
     if edge_kind == EdgeKind::References && prod_src.is_some() {
         edges.non_test_ref_targets.insert(dst);
     }
-    if prod_src.is_some_and(|n| !is_callable_kind(&n.kind) || n.generated) {
+    if prod_src.is_some_and(|n| !is_dead_tail_callable_kind(&n.kind) || n.generated) {
         edges.non_callable_prod_targets.insert(dst);
     }
     if prod_src.is_some_and(|n| is_registration_kind(&n.kind)) {
@@ -536,7 +536,7 @@ fn collect_candidates_and_initial_roots(
     let mut roots = HashSet::new();
     let mut entry_roots = HashSet::new();
     for node in nodes.values() {
-        if !is_callable_kind(&node.kind)
+        if !is_dead_tail_callable_kind(&node.kind)
             || node.generated
             || node.is_test_ctx
             || node.name.is_empty()

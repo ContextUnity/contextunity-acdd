@@ -54,7 +54,7 @@ fn lean_symbol_catalog_retains_no_full_facts_in_memory() -> anyhow::Result<()> {
         "# Service\n\nMUST retain `Service` discovery.\n",
     );
 
-    let adapter = scanner::load_adapter(workspace.root(), None)?;
+    let adapter = scanner::load_adapter_with_lint(workspace.root(), None)?;
     let scan = scanner::scan_with_adapter(workspace.root(), &adapter)?;
     let mut full: BTreeMap<_, _> = scan
         .entries
@@ -357,7 +357,7 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
 #[test]
 fn bundled_framework_manifests_are_fingerprinted_in_dependency_digest() -> anyhow::Result<()> {
     let workspace = Workspace::new();
-    let adapter = scanner::load_adapter(workspace.root(), None)?;
+    let adapter = scanner::load_adapter_with_lint(workspace.root(), None)?;
     let registry =
         acdd_index::languages::dependency_registry::DependencyRegistry::collect_with_scan_config(
             workspace.root(),

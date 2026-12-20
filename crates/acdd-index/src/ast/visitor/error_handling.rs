@@ -125,7 +125,7 @@ impl ErrorHandlingTracker {
         (source, offset): (&str, usize),
     ) {
         let line = node.start_position().row + offset + 1;
-        if is_comment(node, syntax) {
+        if is_comment_node(node, syntax) {
             if let Some((_, true)) = comment_directive(
                 text(node, source),
                 spec.explicit_discard_markers,
@@ -173,7 +173,7 @@ impl ErrorHandlingTracker {
     }
 }
 
-fn is_comment(node: Syntax<'_>, syntax: &CompiledSyntaxGrammar) -> bool {
+fn is_comment_node(node: Syntax<'_>, syntax: &CompiledSyntaxGrammar) -> bool {
     syntax
         .classify(node.kind_id())
         .is_some_and(|k| k.is_comment())
@@ -465,7 +465,7 @@ fn body_is_empty_or_log_only(
     let mut cursor = body.walk();
     let stmts: Vec<_> = body
         .named_children(&mut cursor)
-        .filter(|c| !is_comment(*c, syntax))
+        .filter(|c| !is_comment_node(*c, syntax))
         .collect();
     stmts.is_empty()
         || stmts.iter().all(|s| {
@@ -489,7 +489,7 @@ fn classify_handler_body(
     let mut cursor = body.walk();
     let stmts: Vec<_> = body
         .named_children(&mut cursor)
-        .filter(|c| !is_comment(*c, syntax))
+        .filter(|c| !is_comment_node(*c, syntax))
         .collect();
     if stmts.is_empty()
         || stmts

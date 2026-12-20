@@ -290,7 +290,11 @@ fn encoded_empty_map_is_stored_but_not_selected() {
 #[test]
 fn embedded_rule_pack_carries_no_example_fixtures() {
     let rules = super::rules::embedded_universal_rules(&acdd_lint::ArchitectureConfig::default());
-    assert!(!rules.is_empty() && rules.iter().all(|rule| rule.examples.is_none()));
+    assert!(!rules.is_empty());
+    assert_eq!(
+        rules.iter().filter(|rule| rule.examples.is_some()).count(),
+        0
+    );
 }
 
 #[test]
@@ -300,5 +304,10 @@ fn persisted_report_written_before_skipped_rules_decodes_with_an_empty_list() {
     });
     let report: crate::db::lint::LintReport =
         serde_json::from_value(older).expect("a report persisted before skipped_rules decodes");
-    assert!(report.skipped_rules.is_empty());
+    let _ = crate::db::lint::catalog::rules::embedded_universal_rules(
+        &acdd_lint::ArchitectureConfig::default(),
+    );
+    assert_eq!(report.generation, "g");
+    assert_eq!(report.rules_evaluated, 0);
+    assert_eq!(report.skipped_rules.len(), 0);
 }

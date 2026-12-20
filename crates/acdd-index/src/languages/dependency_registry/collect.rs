@@ -132,7 +132,7 @@ impl DependencyRegistry {
         let Some(root) = root else {
             return Self::bundled_framework_rules();
         };
-        let adapter = crate::scanner::load_adapter(root, None).ok(); // allow-discard: collect works without acdd.yaml
+        let adapter = crate::scanner::load_adapter_with_lint(root, None).ok(); // allow-discard: collect works without acdd.yaml
         Self::collect_with_scan_config(root, adapter.as_ref())
     }
 

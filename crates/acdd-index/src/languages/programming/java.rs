@@ -27,6 +27,7 @@ static SIG: SignatureSpec = SignatureSpec {
 };
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    sibling_visibility: crate::languages::types::SiblingVisibility::AnyFile,
     declaration_roles: &[
         ("class_declaration", DeclarationRole::Class),
         ("record_declaration", DeclarationRole::Class),
@@ -214,9 +215,6 @@ impl LanguageProfile for Java {
     }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(&SPEC)
-    }
-    fn sibling_accessible(&self, _path_a: &str, _path_b: &str) -> bool {
-        true
     }
     fn node_prefix(&self, _kind: &str) -> &'static str {
         "java"

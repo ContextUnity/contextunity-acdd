@@ -82,7 +82,7 @@ fn load_static_file_pairs(
     Ok(linked)
 }
 
-fn round6(value: f64) -> f64 {
+fn round_cochange6(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
 }
 
@@ -305,7 +305,7 @@ pub(super) fn analyze_cochange(
         .map(|((a, b), count)| {
             let ca = file_commits.get(&a).copied().unwrap_or(count);
             let cb = file_commits.get(&b).copied().unwrap_or(count);
-            let conf = round6(count as f64 / ca.min(cb).max(1) as f64);
+            let conf = round_cochange6(count as f64 / ca.min(cb).max(1) as f64);
             (a, b, count, ca, cb, conf)
         })
         .collect();

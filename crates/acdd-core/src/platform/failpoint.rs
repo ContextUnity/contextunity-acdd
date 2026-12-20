@@ -50,6 +50,10 @@ mod tests {
     #[test]
     fn failpoint_hit_ignores_unmatched_step() {
         // Without ACDD_FAILPOINT matching "never_hit_step", hit() returns cleanly.
+        assert_ne!(
+            std::env::var("ACDD_FAILPOINT").ok().as_deref(),
+            Some("never_hit_step")
+        );
         hit("never_hit_step");
     }
 }

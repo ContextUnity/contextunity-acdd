@@ -31,12 +31,12 @@ mod reject;
 mod swarm_transitions;
 use eval_ctx::{Attempt, EvalCtx, TransitionSink};
 use parallel::{
-    activate_pass_chain, close_shard_root, finalize_parallel_barrier_failure, make_gate_artifact,
-    promote_parallel_window, propagate_container_completion, PassChainOutcome, PropagationOutcome,
+    activate_pass_chain, close_shard_root, make_gate_artifact, propagate_container_completion,
+    PassChainOutcome, PropagationOutcome,
 };
 pub(crate) use parallel::{
-    has_barrier_pending_siblings, is_branch_in_progress, parse_findings_artifact,
-    resolve_parallel_parent, shares_parallel_ancestor, subtree_activation_limit,
+    is_branch_in_progress, parse_findings_artifact, resolve_parallel_parent,
+    shares_parallel_ancestor, subtree_activation_limit,
 };
 use reject::evaluate_reject;
 use swarm_transitions::apply_post_submit_swarm_transitions;
@@ -521,55 +521,7 @@ fn settle_parallel_parent<'a>(
     attempt: Attempt<'a>,
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<Option<SubmitEvaluation>, AcddError> {
-    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
-    let node = attempt.node;
-    let Some((parent_node, parent_gate)) =
-        parallel::resolve_parallel_parent(snapshot, profile, node)?
-    else {
-        return Ok(None);
-    };
-    let parent_id = parent_node.node_id.as_str();
-    let newly_activated_sibling = sink.plan.node_patches.iter().any(|p| {
-        p.new_status == NodeStatus::Ready
-            && p.node_id != node.node_id
-            && snapshot
-                .nodes
-                .iter()
-                .find(|n| n.node_id == p.node_id)
-                .is_some_and(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id))
-    });
-    let any_in_progress = newly_activated_sibling
-        || parallel::has_in_progress_sibling_branch(
-            snapshot,
-            parent_id,
-            node.node_id.as_str(),
-            sink.split().0,
-        );
-    if has_barrier_pending_siblings(snapshot, parent_id, Some(node.node_id.as_str())) {
-        if any_in_progress {
-            return Ok(None);
-        }
-        return finalize_parallel_barrier_failure(
-            ctx,
-            (parent_node, parent_gate),
-            attempt,
-            ClaimOutcome::Passed,
-            None,
-            &[],
-        )
-        .map(Some);
-    }
-    let (watch_ids, plan) = sink.split();
-    promote_parallel_window(
-        snapshot,
-        profile,
-        parent_id,
-        parent_gate,
-        node.node_id.as_str(),
-        watch_ids,
-        plan,
-    )?;
-    Ok(None)
+    parallel::settle_parallel_node(ctx, attempt, attempt.node, &[], sink)
 }
 
 fn is_zero_tree(tree: &TreeOid) -> bool {

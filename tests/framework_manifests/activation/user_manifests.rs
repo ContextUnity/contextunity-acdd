@@ -241,8 +241,9 @@ syntax_rules:
     undeclared
         .link_sources(&[("index.html", "html", "<p>No framework declaration</p>\n")])
         .unwrap();
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "manifest contract failures:\n{}",
         failures.join("\n")
     );

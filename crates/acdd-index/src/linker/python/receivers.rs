@@ -56,7 +56,7 @@ impl<'a> From<PythonReceiverMember<'a>> for LanguageMemberResult<'a> {
     }
 }
 
-fn is_stub_or_overload(node: &Node) -> bool {
+fn is_python_stub_or_overload(node: &Node) -> bool {
     node.detail_entry(crate::models::details::NodeDetailKey::IS_STUB)
         .as_bool()
         .unwrap_or(false)
@@ -106,10 +106,10 @@ fn find_enclosing_python_class<'a>(
     {
         return Some(*enclosing);
     }
-    let child_is_stub = is_stub_or_overload(child);
+    let child_is_stub = is_python_stub_or_overload(child);
     if let Some(matching) = candidates
         .iter()
-        .find(|class| is_stub_or_overload(class) == child_is_stub)
+        .find(|class| is_python_stub_or_overload(class) == child_is_stub)
     {
         return Some(*matching);
     }
@@ -170,7 +170,7 @@ fn insert_python_class_node_member<'a>(
             .detail_entry(crate::models::details::NodeDetailKey::IS_CONDITIONAL)
             .as_bool()
             .unwrap_or(false);
-    let node_is_stub = is_stub_or_overload(node);
+    let node_is_stub = is_python_stub_or_overload(node);
     match members.get(node.name.as_str()) {
         None => {
             members.insert(
@@ -183,7 +183,7 @@ fn insert_python_class_node_member<'a>(
             );
         }
         Some(PythonReceiverMember::Local(existing)) => {
-            let existing_is_stub = is_stub_or_overload(existing);
+            let existing_is_stub = is_python_stub_or_overload(existing);
             if existing_is_stub && !node_is_stub {
                 members.insert(node.name.as_str(), PythonReceiverMember::Local(node));
             } else if !existing_is_stub && node_is_stub {
@@ -444,7 +444,7 @@ impl<'a> PythonMembers<'a> {
             &'a crate::languages::manifests::ClassHierarchyReceiverRule,
         )>,
     ) {
-        if !is_stub_or_overload(class_node) && !has_protocol_or_abc_base(class_node) {
+        if !is_python_stub_or_overload(class_node) && !has_protocol_or_abc_base(class_node) {
             for base_id in order.iter().skip(1).filter_map(|base| match base {
                 Base::Local(base_id) => Some(*base_id),
                 _ => None,

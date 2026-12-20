@@ -298,6 +298,7 @@ fn run_failpoint_child(case: &str, repo: &Path) {
     match case {
         "commit_plumbing_after_ref" => {
             let base_head = current_head_commit(repo).expect("base");
+            // allow-discard: failpoint child aborts inside commit_plumbing_after_ref or returns error
             let _ = create_scoped_commit_with_expected(
                 &ScopedCommitReq {
                     worktree: repo.to_path_buf(),
@@ -317,6 +318,7 @@ fn run_failpoint_child(case: &str, repo: &Path) {
             let target_wt = repo.join("run-wt");
             let source_wt = repo.join("task-wt");
             let accepted_tree = current_scope_tree(&source_wt, None, &policy).expect("accepted");
+            // allow-discard: failpoint child aborts inside integrate_rebase_conflict or returns error
             let _ = integrate_task_branch(&IntegrateTaskReq {
                 target_worktree: target_wt,
                 source_worktree: Some(source_wt),
@@ -332,6 +334,7 @@ fn run_failpoint_child(case: &str, repo: &Path) {
             let archive_md = "# Archived Failpoint Spec\n";
             let base_raw = std::env::var("ACDD_FAILPOINT_BASE").ok();
             let run_base_head = base_raw.map(|s| CommitOid::new(s).expect("oid"));
+            // allow-discard: failpoint child aborts inside archive_spec_with_git or returns error
             let _ = archive_spec_with_git(&ArchiveCommitReq {
                 worktree: repo.to_path_buf(),
                 run_id,

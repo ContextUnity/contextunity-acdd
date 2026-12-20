@@ -235,7 +235,10 @@ impl WorkspaceServices {
     /// under an optional explicit config.
     pub fn load_adapter(root: &Path, explicit_config: Option<&Path>) -> anyhow::Result<Adapter> {
         let root = acdd_index::scanner::canonical_root(root)?;
-        Ok(acdd_index::scanner::load_adapter(&root, explicit_config)?)
+        Ok(acdd_index::scanner::load_adapter_with_lint(
+            &root,
+            explicit_config,
+        )?)
     }
 
     /// Construct [`WorkspaceServices`] for validation, falling back to `Adapter::default()`
@@ -424,7 +427,7 @@ impl WorkspaceServices {
         };
         match CodeMapReader::open_locked(db, root) {
             Ok(session) => {
-                let selected = acdd_index::scanner::load_adapter(root, explicit_config)?;
+                let selected = acdd_index::scanner::load_adapter_with_lint(root, explicit_config)?;
                 let persisted = session.reader().read_policy(root)?;
                 if selected.digest != persisted.digest
                     || selected.adapter_path != persisted.adapter_path

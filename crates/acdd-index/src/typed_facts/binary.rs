@@ -126,6 +126,7 @@ impl BinaryEncode for acdd_core::contracts::ids::DocId {
 }
 impl BinaryDecode for acdd_core::contracts::ids::DocId {
     fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
+        // allow-discard: invalid persisted DocId fails decoding cleanly by returning None
         String::decode(bytes, cursor).and_then(|s| Self::new(s).ok())
     }
 }

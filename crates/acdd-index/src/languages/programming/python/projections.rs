@@ -116,7 +116,7 @@ pub(super) fn observe_import(ctx: &SyntaxContext<'_, '_>) {
     }
 }
 
-fn static_name(node: Syntax<'_>, source: &str) -> Option<String> {
+fn python_static_name(node: Syntax<'_>, source: &str) -> Option<String> {
     match node.kind() {
         "identifier" => Some(text(node, source).to_owned()),
         "attribute" => {
@@ -136,7 +136,7 @@ fn position(node: Syntax<'_>, offset: usize) -> SourcePosition {
     }
 }
 
-fn literal(node: Option<Syntax<'_>>, source: &str) -> StaticString {
+fn python_literal(node: Option<Syntax<'_>>, source: &str) -> StaticString {
     node.and_then(|node| super::template_loaders::literal(node, source))
         .filter(|value| {
             !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
@@ -147,7 +147,7 @@ fn literal(node: Option<Syntax<'_>>, source: &str) -> StaticString {
 }
 
 fn operand(node: Option<Syntax<'_>>, source: &str) -> SymbolOperand {
-    node.and_then(|node| static_name(node, source))
+    node.and_then(|node| python_static_name(node, source))
         .map_or(SymbolOperand::Unknown, |expression| SymbolOperand::Name {
             expression,
         })
@@ -225,7 +225,7 @@ fn slot<'tree>(
                     return Err(());
                 }
                 let StaticString::Literal { value } =
-                    literal(pair.child_by_field_name("key"), source)
+                    python_literal(pair.child_by_field_name("key"), source)
                 else {
                     return Err(());
                 };
@@ -331,7 +331,7 @@ impl<'rules> Proof<'_, 'rules> {
         {
             return false;
         }
-        let Some(expression) = static_name(function, self.source) else {
+        let Some(expression) = python_static_name(function, self.source) else {
             return false;
         };
         let head = expression.split('.').next().unwrap_or_default();
@@ -620,7 +620,7 @@ fn registry_assignment(
     let (registry, key) = if left.kind() == "subscript" {
         (
             left.child_by_field_name("value"),
-            literal(left.child_by_field_name("subscript"), ctx.source),
+            python_literal(left.child_by_field_name("subscript"), ctx.source),
         )
     } else {
         (Some(left), StaticString::Unknown)
@@ -833,7 +833,7 @@ pub(super) fn extract_with_frontier(
                 api: &|call, api| proof.api(call, api),
                 slot: &|call, selected| slot(call, ctx.source, selected),
                 keyword: &|call, name| keyword(call, ctx.source, name),
-                literal: &|node| literal(node, ctx.source),
+                literal: &|node| python_literal(node, ctx.source),
                 operand: &|node| operand(node, ctx.source),
                 decorated_source: &|| {
                     symbols
@@ -877,7 +877,7 @@ pub(super) fn extract_with_frontier(
                 |api| proof.api(ctx.node, api),
                 |key| {
                     slot(ctx.node, ctx.source, key)
-                        .map(|node| node.map(|node| literal(Some(node), ctx.source)))
+                        .map(|node| node.map(|node| python_literal(Some(node), ctx.source)))
                 },
             ) {
                 named.push(fact);

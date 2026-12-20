@@ -730,6 +730,7 @@ mod tests {
             "event": {"kind": "push"}
         }))
         .unwrap();
+        assert!(!parsed.action.is_read_only());
         assert_eq!(parsed.inputs, Some(json!({"shards": ["a", "b"]})));
         assert_eq!(parsed.event, Some(json!({"kind": "push"})));
     }

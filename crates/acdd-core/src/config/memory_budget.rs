@@ -3,7 +3,7 @@
 use super::schema::ScannerLimits;
 use crate::platform::sys::memory_budget_bytes;
 
-fn invalid_input(message: impl Into<String>) -> std::io::Error {
+fn budget_invalid_input(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
 }
 
@@ -16,7 +16,9 @@ pub fn resolve_memory_budget_bytes(limits: &ScannerLimits) -> std::io::Result<u6
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => {
-            return Err(invalid_input("ACDD_MEMORY_BUDGET_MB must be valid UTF-8"));
+            return Err(budget_invalid_input(
+                "ACDD_MEMORY_BUDGET_MB must be valid UTF-8",
+            ));
         }
     };
     let configured_mb = memory_budget_mb_from_sources(None, environment.as_deref())?;
@@ -36,10 +38,10 @@ fn memory_budget_mb_from_sources(
         None => environment_mb
             .map(|value| {
                 let mebibytes = value.parse::<u64>().map_err(|_| {
-                    invalid_input("ACDD_MEMORY_BUDGET_MB must be a positive integer")
+                    budget_invalid_input("ACDD_MEMORY_BUDGET_MB must be a positive integer")
                 })?;
                 if mebibytes == 0 {
-                    return Err(invalid_input(
+                    return Err(budget_invalid_input(
                         "ACDD_MEMORY_BUDGET_MB must be a positive integer",
                     ));
                 }
@@ -52,11 +54,13 @@ fn memory_budget_mb_from_sources(
 /// Converts mebibytes to bytes with overflow validation.
 fn bytes_from_mebibytes(mebibytes: u64) -> std::io::Result<u64> {
     if mebibytes == 0 {
-        return Err(invalid_input("memory budget must be greater than zero MiB"));
+        return Err(budget_invalid_input(
+            "memory budget must be greater than zero MiB",
+        ));
     }
     mebibytes
         .checked_mul(1024 * 1024)
-        .ok_or_else(|| invalid_input("memory budget in MiB overflows the byte range"))
+        .ok_or_else(|| budget_invalid_input("memory budget in MiB overflows the byte range"))
 }
 
 #[cfg(test)]

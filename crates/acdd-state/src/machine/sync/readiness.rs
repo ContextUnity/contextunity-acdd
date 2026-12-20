@@ -128,15 +128,18 @@ fn is_precompleted_skip_in_sync<'a>(
             .any(|t| t.node_id.as_str() == id && is_target_precompleted_skip(t))
 }
 
-pub(super) fn reconcile_parallel_children<'a>(
+fn reconcile_children_with_limit<'a>(
     ordered_ids: &[String],
-    limit: usize,
+    (limit, demote): (usize, bool),
     snap: &'a RunGraphSnapshot,
     target: &RunGraphSnapshot,
     added: &mut [GateNodeRecord],
     acc: &mut PatchAccumulator<'a>,
-    profile: &MachineProfileInput,
+    profile: Option<&MachineProfileInput>,
 ) -> Result<(), AcddError> {
+    if demote {
+        demote_ready_ordered_nodes(ordered_ids, snap, added, acc);
+    }
     let active_count = ordered_ids
         .iter()
         .filter(|id| acc.status(snap, added, id).is_some_and(is_active_status))
@@ -158,10 +161,30 @@ pub(super) fn reconcile_parallel_children<'a>(
             .chain(added.iter())
             .any(|n| n.node_id.as_str() == id.as_str() && n.kind == NodeKind::Container)
         {
-            reconcile_container_children(&id, false, snap, target, added, acc, Some(profile))?;
+            reconcile_container_children(&id, demote, snap, target, added, acc, profile)?;
         }
     }
     Ok(())
+}
+
+pub(super) fn reconcile_parallel_children<'a>(
+    ordered_ids: &[String],
+    limit: usize,
+    snap: &'a RunGraphSnapshot,
+    target: &RunGraphSnapshot,
+    added: &mut [GateNodeRecord],
+    acc: &mut PatchAccumulator<'a>,
+    profile: &MachineProfileInput,
+) -> Result<(), AcddError> {
+    reconcile_children_with_limit(
+        ordered_ids,
+        (limit, false),
+        snap,
+        target,
+        added,
+        acc,
+        Some(profile),
+    )
 }
 
 /// Shared sequential readiness reconciler for root sequences, root containers, and task gates.
@@ -174,32 +197,7 @@ pub(super) fn reconcile_ordered_sequence<'a>(
     acc: &mut PatchAccumulator<'a>,
     profile: Option<&MachineProfileInput>,
 ) -> Result<(), AcddError> {
-    if demote {
-        demote_ready_ordered_nodes(ordered_ids, snap, added, acc);
-    }
-
-    if ordered_ids
-        .iter()
-        .any(|id| acc.status(snap, added, id).is_some_and(is_active_status))
-    {
-        return Ok(());
-    }
-
-    if let Some(first_pending) = ordered_ids.iter().find(|id| {
-        acc.status(snap, added, id) == Some(NodeStatus::Pending)
-            && !is_precompleted_skip_in_sync(id, snap, target, added, acc)
-    }) {
-        acc.set_status(snap, added, first_pending, NodeStatus::Ready);
-        if snap
-            .nodes
-            .iter()
-            .chain(added.iter())
-            .any(|n| n.node_id.as_str() == first_pending.as_str() && n.kind == NodeKind::Container)
-        {
-            reconcile_container_children(first_pending, demote, snap, target, added, acc, profile)?;
-        }
-    }
-    Ok(())
+    reconcile_children_with_limit(ordered_ids, (1, demote), snap, target, added, acc, profile)
 }
 
 pub(super) fn ordered_children_ids(

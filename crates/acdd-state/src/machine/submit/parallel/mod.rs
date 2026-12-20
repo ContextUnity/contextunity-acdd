@@ -16,6 +16,8 @@ pub(crate) use helpers::{
     subtree_activation_limit,
 };
 pub(super) use helpers::{activate_pass_chain, PassChainOutcome};
-pub(super) use propagation::{propagate_container_completion, PropagationOutcome};
+pub(super) use propagation::{
+    propagate_container_completion, settle_parallel_node, PropagationOutcome,
+};
 pub(crate) use task_unlock::unblock_newly_ready_tasks;
 pub(super) use task_unlock::{close_shard_root, make_gate_artifact};

@@ -247,6 +247,62 @@ fn advance_linear_sibling<'a>(
     Ok(false)
 }
 
+pub(in crate::machine::submit) fn settle_parallel_node<'a>(
+    ctx: EvalCtx<'a>,
+    trigger: Attempt<'a>,
+    target_node: &'a GateNodeRecord,
+    trailing_completed: &[&str],
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<Option<SubmitEvaluation>, AcddError> {
+    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
+    let Some((parent_node, parent_gate)) = resolve_parallel_parent(snapshot, profile, target_node)?
+    else {
+        return Ok(None);
+    };
+    let parent_id = parent_node.node_id.as_str();
+    let newly_activated_sibling = sink.plan.node_patches.iter().any(|p| {
+        p.new_status == NodeStatus::Ready
+            && p.node_id != target_node.node_id
+            && snapshot
+                .nodes
+                .iter()
+                .find(|n| n.node_id == p.node_id)
+                .is_some_and(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id))
+    });
+    if !has_barrier_pending_siblings(snapshot, parent_id, Some(target_node.node_id.as_str())) {
+        let (watch_ids, plan) = sink.split();
+        promote_parallel_window(
+            snapshot,
+            profile,
+            parent_id,
+            parent_gate,
+            target_node.node_id.as_str(),
+            watch_ids,
+            plan,
+        )?;
+        return Ok(None);
+    }
+    let any_in_progress = newly_activated_sibling
+        || has_in_progress_sibling_branch(
+            snapshot,
+            parent_id,
+            target_node.node_id.as_str(),
+            sink.split().0,
+        );
+    if any_in_progress {
+        return Ok(None);
+    }
+    finalize_parallel_barrier_failure(
+        ctx,
+        (parent_node, parent_gate),
+        trigger,
+        ClaimOutcome::Passed,
+        None,
+        trailing_completed,
+    )
+    .map(Some)
+}
+
 fn settle_parallel_branch<'a>(
     ctx: EvalCtx<'a>,
     trigger: Attempt<'a>,
@@ -254,49 +310,12 @@ fn settle_parallel_branch<'a>(
     completed_parents: &[&str],
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<Option<SubmitEvaluation>, AcddError> {
-    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
     if cur_node.kind != NodeKind::Container {
-        return Ok(None);
-    }
-    let Some((grandparent_node, grandparent_gate)) =
-        resolve_parallel_parent(snapshot, profile, cur_node)?
-    else {
-        return Ok(None);
-    };
-    let grandparent_id = grandparent_node.node_id.as_str();
-    if !has_barrier_pending_siblings(snapshot, grandparent_id, Some(cur_node.node_id.as_str())) {
-        let (watch_ids, plan) = sink.split();
-        promote_parallel_window(
-            snapshot,
-            profile,
-            grandparent_id,
-            grandparent_gate,
-            cur_node.node_id.as_str(),
-            watch_ids,
-            plan,
-        )?;
-        return Ok(None);
-    }
-    let mut barrier_watch = Vec::new();
-    if has_in_progress_sibling_branch(
-        snapshot,
-        grandparent_id,
-        cur_node.node_id.as_str(),
-        &mut barrier_watch,
-    ) {
         return Ok(None);
     }
     let mut trailing = completed_parents.to_vec();
     trailing.push(trigger.node.node_id.as_str());
-    finalize_parallel_barrier_failure(
-        ctx,
-        (grandparent_node, grandparent_gate),
-        trigger,
-        ClaimOutcome::Passed,
-        None,
-        &trailing,
-    )
-    .map(Some)
+    settle_parallel_node(ctx, trigger, cur_node, &trailing, sink)
 }
 
 fn activate_next_root_swarm<'a>(

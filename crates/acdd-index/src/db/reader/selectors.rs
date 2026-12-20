@@ -719,12 +719,15 @@ mod tests {
 
     #[test]
     fn code_paths_follow_every_registered_profile_extension() {
-        for extension in crate::languages::profiles().flat_map(|profile| profile.extensions()) {
-            assert!(
-                for_path(Path::new(&format!("a.{extension}"))).is_some(),
-                "{extension}"
-            );
+        for profile in crate::languages::profiles() {
+            for extension in profile.extensions() {
+                let resolved = for_path(Path::new(&format!("a.{extension}"))).map(|p| p.id());
+                assert_eq!(resolved, Some(profile.id()), "{extension}");
+            }
         }
-        assert!(for_path(Path::new("Foo.unregistered")).is_none());
+        assert_eq!(
+            for_path(Path::new("Foo.unregistered")).map(|p| p.id()),
+            None
+        );
     }
 }

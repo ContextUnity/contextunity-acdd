@@ -420,6 +420,7 @@ gates:
             clippy::let_underscore_must_use,
             reason = "the run pauses after the review rejection; the reclaim below asserts the persisted state"
         )]
+        // allow-discard: run pauses on review rejection; reclaim assertions below verify state
         let _ = engine.execute(StateCommand::Run(RunReq {
             run: Some(run_id_str.clone()),
             ..RunReq::default()

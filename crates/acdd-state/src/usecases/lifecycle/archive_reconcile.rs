@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Parse raw spec content using `collection_hint` / `rel_path` owning collection resolution.
-fn parse_spec_in_collections(
+fn parse_reconcile_spec_in_collections(
     raw: &str,
     collections: &BTreeMap<String, SpecConfig>,
     collection_hint: Option<&str>,
@@ -141,7 +141,7 @@ fn find_committed_matching_archive(
                 let Ok(Some(content)) = read_git_blob_utf8(ws_root, git_ref, archive_rel) else {
                     continue;
                 };
-                let Ok(doc) = parse_spec_in_collections(
+                let Ok(doc) = parse_reconcile_spec_in_collections(
                     &content,
                     collections,
                     row.collection.as_deref(),
@@ -159,7 +159,7 @@ fn find_committed_matching_archive(
             else {
                 continue;
             };
-            let Ok(doc) = parse_spec_in_collections(
+            let Ok(doc) = parse_reconcile_spec_in_collections(
                 &content,
                 collections,
                 row.collection.as_deref(),

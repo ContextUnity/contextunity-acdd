@@ -51,7 +51,7 @@ fn scoped_matching_provider_module<'a, 'e>(
     Some((module, selector))
 }
 
-pub(super) fn component_names(
+pub(super) fn resolve_component_names(
     path: &str,
     project: &str,
     root: &str,
@@ -385,7 +385,8 @@ impl<'a> super::Context<'a> {
         }
         let candidates = &mut self.component_candidates[index];
         for (provider_path, provider) in all.iter_facts() {
-            let Some((pascal, kebab)) = component_names(provider_path, scope, directory, extension)
+            let Some((pascal, kebab)) =
+                resolve_component_names(provider_path, scope, directory, extension)
             else {
                 continue;
             };

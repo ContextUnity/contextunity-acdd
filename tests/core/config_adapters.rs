@@ -130,7 +130,7 @@ roots: [.]
     )
     .unwrap();
     std::fs::write(dir.join(ACDD_CONFIG_FILE), base_yaml).unwrap();
-    let with_lint = acdd_index::scanner::load_adapter(&dir, None).unwrap();
+    let with_lint = acdd_index::scanner::load_adapter_with_lint(&dir, None).unwrap();
     assert_ne!(with_lint.digest, base.digest);
     // Lint rules, settings, and allow entries are read live: only zone definitions enter the identity.
     let rules_path = dir.join(".acdd/lint/rules.yaml");
@@ -140,7 +140,7 @@ roots: [.]
         ("zones:\n  core: [\"crates/acdd-index/src/**\"]\nrules:\n  - id: r1\n    kind: doc_integrity\n", false),
     ] {
         std::fs::write(&rules_path, yaml).unwrap();
-        let digest = acdd_index::scanner::load_adapter(&dir, None).unwrap().digest;
+        let digest = acdd_index::scanner::load_adapter_with_lint(&dir, None).unwrap().digest;
         assert_eq!(digest == with_lint.digest, same_identity, "{yaml}");
     }
     std::fs::remove_dir_all(dir.join(".acdd/lint")).unwrap();

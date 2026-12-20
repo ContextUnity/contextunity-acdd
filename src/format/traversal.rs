@@ -55,7 +55,7 @@ pub(super) fn kind_for(title: &str, value: &Value) -> Option<TraversalKind> {
     }
 }
 
-pub(super) fn render(value: &Value, title: &str, kind: TraversalKind) -> String {
+pub(super) fn render_traversal(value: &Value, title: &str, kind: TraversalKind) -> String {
     let mut out = format!("# {}\n\n", escape_text(title));
     match kind {
         TraversalKind::Impact => render_impact(&mut out, value),

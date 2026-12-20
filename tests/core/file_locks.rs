@@ -17,15 +17,24 @@ fn lock_guards_acquire_and_release_cleanly() {
     let dir = cleanup.root();
     let lock_path = dir.join("nested/repo.lock");
 
-    assert!(try_acquire_existing_shared(&lock_path).is_err());
+    assert_eq!(
+        try_acquire_existing_shared(&lock_path)
+            .unwrap_err()
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound)
+    );
 
     let guard = acquire_exclusive(&lock_path).unwrap();
-    assert!(try_acquire_exclusive(&lock_path).unwrap().is_none());
-    assert!(try_acquire_existing_shared(&lock_path).unwrap().is_none());
+    assert_eq!(try_acquire_exclusive(&lock_path).unwrap().map(|_| ()), None);
+    assert_eq!(
+        try_acquire_existing_shared(&lock_path).unwrap().map(|_| ()),
+        None
+    );
     drop(guard);
 
     let shared_existing = try_acquire_existing_shared(&lock_path).unwrap().unwrap();
-    assert!(try_acquire_exclusive(&lock_path).unwrap().is_none());
+    assert_eq!(try_acquire_exclusive(&lock_path).unwrap().map(|_| ()), None);
     drop(shared_existing);
 
     let shared1 = acquire_shared_bounded(&lock_path, LONG, POLL).unwrap();
@@ -34,12 +43,24 @@ fn lock_guards_acquire_and_release_cleanly() {
     drop(shared2);
 
     let reacquired = try_acquire_exclusive(&lock_path).unwrap();
-    assert!(reacquired.is_some());
-    assert!(acquire_shared_bounded(&lock_path, SHORT, POLL).is_err());
+    assert_eq!(reacquired.as_ref().map(|_| ()), Some(()));
+    assert_eq!(
+        acquire_shared_bounded(&lock_path, SHORT, POLL)
+            .unwrap_err()
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::TimedOut)
+    );
     drop(reacquired);
 
     let bounded_shared = acquire_shared_bounded(&lock_path, LONG, POLL).unwrap();
-    assert!(acquire_exclusive_bounded(&lock_path, SHORT, POLL).is_err());
+    assert_eq!(
+        acquire_exclusive_bounded(&lock_path, SHORT, POLL)
+            .unwrap_err()
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::TimedOut)
+    );
     drop(bounded_shared);
 
     let bounded_excl = acquire_exclusive_bounded(&lock_path, LONG, POLL).unwrap();
@@ -49,7 +70,7 @@ fn lock_guards_acquire_and_release_cleanly() {
     {
         let link_lock = dir.join("symlink.lock");
         std::os::unix::fs::symlink(&lock_path, &link_lock).unwrap();
-        assert!(acquire_exclusive(&link_lock).is_err());
+        assert_eq!(acquire_exclusive(&link_lock).ok().map(|_| ()), None);
     }
 }
 

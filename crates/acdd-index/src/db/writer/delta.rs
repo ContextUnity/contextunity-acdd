@@ -18,7 +18,11 @@ use crate::db::commitments::{self, MetadataKey};
 use crate::models::{compact_graph::CompactGraph, stable_hash64, FileEntry};
 use crate::typed_facts::TypedFacts;
 
-fn cached(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize> {
+fn exec_cached(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<usize> {
     conn.prepare_cached(sql)?.execute(params)
 }
 
@@ -99,25 +103,25 @@ fn delete_file(
 ) -> Result<()> {
     let owner_id = path_cache.get_or_insert(tx, path)?;
     if dirty_fts.node_search {
-        cached(
+        exec_cached(
         tx,
         "DELETE FROM node_search WHERE rowid IN(SELECT node_hash FROM nodes WHERE owner_path_id=?1)",
         [owner_id],
     )?;
     }
     if dirty_fts.doc_search {
-        cached(
+        exec_cached(
         tx,
         "INSERT INTO doc_search(doc_search,rowid,section_title,content,invariants)SELECT 'delete',rowid,section_title,content,invariants FROM doc_sections WHERE path=?1",
         [path],
     )?;
     }
-    cached(
+    exec_cached(
         tx,
         "UPDATE shared_keys SET key=(SELECT qualname FROM nodes WHERE node_id=shared_keys.key) WHERE typeof(key)='integer' AND key IN(SELECT node_id FROM nodes WHERE owner_path_id=?1)",
         [owner_id],
     )?;
-    cached(tx, "DELETE FROM nodes WHERE owner_path_id=?1", [owner_id])?;
+    exec_cached(tx, "DELETE FROM nodes WHERE owner_path_id=?1", [owner_id])?;
     for (table, column) in [
         ("source_inventory", "path"),
         ("files", "path"),
@@ -135,7 +139,7 @@ fn delete_file(
         } else {
             rusqlite::types::Value::Text(path.to_owned())
         };
-        cached(
+        exec_cached(
             tx,
             &format!("DELETE FROM {table} WHERE {column}=?1"),
             [value],
@@ -212,7 +216,7 @@ fn purge_affected_delta_rows(
             ("edge_occurrences", "owner_id", "confidence_id"),
             ("resolution_coverage", "path_id", "evidence_id"),
         ] {
-            cached(tx, &format!("INSERT OR IGNORE INTO candidate_orphan_evidence SELECT {column} FROM {table} WHERE {owner}=?1 AND {column} IS NOT NULL"), [owner_id])?;
+            exec_cached(tx, &format!("INSERT OR IGNORE INTO candidate_orphan_evidence SELECT {column} FROM {table} WHERE {owner}=?1 AND {column} IS NOT NULL"), [owner_id])?;
         }
         for (table, column) in [
             ("edge_occurrences", "owner_id"),
@@ -221,7 +225,7 @@ fn purge_affected_delta_rows(
             ("coverage_owner_language", "path_id"),
             ("coverage_language_counts", "path_id"),
         ] {
-            cached(
+            exec_cached(
                 tx,
                 &format!("DELETE FROM {table} WHERE {column}=?1"),
                 [owner_id],
@@ -266,7 +270,7 @@ fn reaggregate_delta_edges(
     )?;
     for path in affected {
         let owner_id = path_cache.get_or_insert(tx, path)?;
-        cached(tx, "DELETE FROM candidate_orphan_evidence WHERE evidence_id IN (SELECT evidence_id FROM resolution_coverage WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT confidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edge_occurrences WHERE owner_id=?1 UNION ALL SELECT confidence_id FROM edge_occurrences WHERE owner_id=?1)", [owner_id])?;
+        exec_cached(tx, "DELETE FROM candidate_orphan_evidence WHERE evidence_id IN (SELECT evidence_id FROM resolution_coverage WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT confidence_id FROM edges WHERE path_id=?1 UNION ALL SELECT evidence_id FROM edge_occurrences WHERE owner_id=?1 UNION ALL SELECT confidence_id FROM edge_occurrences WHERE owner_id=?1)", [owner_id])?;
     }
     let candidates: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM candidate_orphan_evidence)",
@@ -377,7 +381,7 @@ pub fn persist_delta(
     )?;
     for path in affected {
         let owner_id = path_cache.get_or_insert(&tx, path)?;
-        cached(
+        exec_cached(
             &tx,
             "INSERT OR IGNORE INTO changed_edge_keys SELECT src_hash,dst_hash,kind FROM edge_occurrences WHERE owner_id=?1",
             [owner_id],

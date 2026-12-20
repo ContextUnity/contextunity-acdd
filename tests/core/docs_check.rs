@@ -187,7 +187,7 @@ fn discovers_workspace_markdown_and_excludes_generated_directories() {
     for path in pruned {
         assert!(!errors.contains(path), "{errors}");
     }
-    let adapter = acdd_index::scanner::load_adapter(workspace.root(), None).unwrap();
+    let adapter = acdd_index::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     let scan = acdd_index::scanner::scan_with_adapter(workspace.root(), &adapter).unwrap();
     let mut scanned: Vec<&str> = scan
         .entries

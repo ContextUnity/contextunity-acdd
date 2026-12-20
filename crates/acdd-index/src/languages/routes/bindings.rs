@@ -881,7 +881,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
     }
 }
 
-pub(super) fn literal<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+pub(super) fn route_literal<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     if !matches!(node.kind(), "string" | "string_literal") {
         return None;
     }
@@ -944,7 +944,7 @@ pub(super) fn router_prefix<'s>(
         {
             return Some(
                 arg.child_by_field_name("value")
-                    .and_then(|v| literal(v, source)),
+                    .and_then(|v| route_literal(v, source)),
             );
         }
     }
@@ -964,7 +964,8 @@ pub(super) fn controller_prefix<'s>(
                 .named_child(0)
                 .filter(|c| matches!(c.kind(), "call" | "call_expression"))?;
             callee_matches(callee(call, source)?, configured).then(|| {
-                positional_argument(call, source, argument).map_or(Some(""), |v| literal(v, source))
+                positional_argument(call, source, argument)
+                    .map_or(Some(""), |v| route_literal(v, source))
             })
         });
     let first = matches.next()?;

@@ -305,7 +305,7 @@ fn linked_source_is_exact_and_rejects_symlinks_and_traversal() {
     };
     let source = inspect().unwrap();
     assert_eq!(source["source"], "def linked_fn():\n    return 7\n");
-    let adapter = scanner::load_adapter(w.root(), None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(w.root(), None).unwrap();
     assert!(scanner::resolve_file_path(w.root(), &adapter, "[shared]/../escape.py").is_err());
     #[cfg(unix)]
     {

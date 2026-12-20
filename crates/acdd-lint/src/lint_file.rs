@@ -65,24 +65,7 @@ fn parse_lint_file(rel_path: &str, yaml: &str) -> Result<ParsedLintFile, AcddErr
 
 /// Validate one standalone `.acdd/lint/*.yaml` file's YAML schema, settings, and rule syntax (cross-file zones checked on merge).
 pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> Result<(), AcddError> {
-    let parsed = parse_lint_file(rel_path, yaml)?;
-    ArchitectureConfig {
-        zones: parsed.zones,
-        ..ArchitectureConfig::default()
-    }
-    .validate()?;
-    RuleSettings::from(parsed.settings).validate()?;
-    let mut seen_ids = BTreeSet::new();
-    for rule in parsed.rules {
-        if !seen_ids.insert(rule.id.clone()) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("duplicate rule id '{}' in lint file '{rel_path}'", rule.id),
-            ));
-        }
-        rule.validate(None)?;
-    }
-    Ok(())
+    architecture_from_lint_yaml(&[(rel_path, yaml)]).map(|_| ())
 }
 
 /// Declaring `path:line` of the zones and rules of one lint file (entries without a recorded position are omitted).

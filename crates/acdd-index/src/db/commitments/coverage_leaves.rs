@@ -258,6 +258,22 @@ pub(super) fn canonical_coverage_leaves(
     Ok(Some(leaves))
 }
 
+fn hash_owner_coverage_group<T>(
+    table: &str,
+    owner: &str,
+    mut rows: Vec<T>,
+    sort: impl FnMut(&T, &T) -> std::cmp::Ordering,
+    encode_row: impl Fn(&mut sha2::Sha256, &str, &T),
+) -> (String, String) {
+    rows.sort_unstable_by(sort);
+    let mut hasher = new_leaf_hasher(table, owner);
+    for row in &rows {
+        hasher.update([0xff]);
+        encode_row(&mut hasher, owner, row);
+    }
+    (key(table, owner), hex::encode(hasher.finalize()))
+}
+
 pub(super) fn canonical_owner_language_leaves(
     conn: &Connection,
     owners: Option<&BTreeSet<String>>,
@@ -332,32 +348,28 @@ pub(super) fn canonical_owner_language_leaves(
                 language: language.to_owned(),
             });
     }
-    let hash_owner = |(owner, mut rows): (&str, Vec<OwnerLanguageRow<'_>>)| {
-        rows.sort_unstable_by(|left, right| {
-            cmp_coverage_prefix(
-                (left.line, left.expression, &left.status, left.evidence),
-                (right.line, right.expression, &right.status, right.evidence),
-            )
-            .then_with(|| left.language.as_bytes().cmp(right.language.as_bytes()))
-        });
-        let mut hasher = new_leaf_hasher("coverage_owner_language", owner);
-        for row in rows {
-            hasher.update([0xff]);
-            encode_coverage_fields(
-                &mut hasher,
-                owner,
-                row.line,
-                [row.expression, &row.status, row.evidence],
-            );
-            hasher.encode_text(&row.language);
-        }
-        (
-            key("coverage_owner_language", owner),
-            hex::encode(hasher.finalize()),
+    let leaves = collect_hashed_leaves(by_owner.into_iter().collect(), false, |(owner, rows)| {
+        hash_owner_coverage_group(
+            "coverage_owner_language",
+            owner,
+            rows,
+            |left, right| {
+                cmp_coverage_prefix(
+                    (left.line, left.expression, &left.status, left.evidence),
+                    (right.line, right.expression, &right.status, right.evidence),
+                )
+                .then_with(|| left.language.as_bytes().cmp(right.language.as_bytes()))
+            },
+            |hasher, owner, row| {
+                encode_coverage_fields(
+                    hasher,
+                    owner,
+                    row.line,
+                    [row.expression, &row.status, row.evidence],
+                );
+                hasher.encode_text(&row.language);
+            },
         )
-    };
-    let leaves = collect_hashed_leaves(by_owner.into_iter().collect(), false, |(o, r)| {
-        hash_owner((o, r))
     });
     Ok(Some(leaves))
 }

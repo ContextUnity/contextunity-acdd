@@ -267,7 +267,8 @@ impl CallableImports {
             ),
             ExpectedCold::SourceInventory(registry) => {
                 let adapter =
-                    acdd_index::scanner::load_adapter(self.workspace.root(), None).unwrap();
+                    acdd_index::scanner::load_adapter_with_lint(self.workspace.root(), None)
+                        .unwrap();
                 assert!(
                     adapter.linked_workspaces.is_empty(),
                     "RAM fixture inventory requires a single self.workspace"
