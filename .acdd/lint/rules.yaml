@@ -1501,7 +1501,7 @@ rules:
             export function good(): Result<void, AcddError> { return ok(); }
 
   - id: ARCH-TYPED-DOMAIN-ID
-    severity: warn
+    severity: error
     kind: type_contract
     from:
       zones:
