@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use tree_sitter::Node as Syntax;
 
 mod declaration;
+pub(crate) mod integrity_facts;
 use declaration::{classify_declaration_kind, emit_node_references};
 pub(super) mod model;
 mod publication;
@@ -226,8 +227,11 @@ impl<'a> ScopeTraversal<'_, 'a> {
                 .has(ProfileFlags::SUSPENDED_MODULE_SCOPE),
             node,
         );
-        if let Some(frame) = self.frames.pop_if(|frame| frame.root.id() == node.id()) {
+        if let Some(mut frame) = self.frames.pop_if(|frame| frame.root.id() == node.id()) {
             let named_scope = frame.name.is_some();
+            if let Some(parent) = self.frames.last_mut() {
+                frame.fold_into(parent);
+            }
             if context.deferred_visit {
                 if let Some(hook) = self.hook.as_deref_mut() {
                     let index = self.deferred_publications.len();

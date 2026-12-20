@@ -241,6 +241,8 @@ node_detail_keys! {
         CallSites CALL_SITES => "call_sites",
         CallSitesTruncated CALL_SITES_TRUNCATED => "call_sites_truncated",
         CallSitesUnrecorded CALL_SITES_UNRECORDED => "call_sites_unrecorded",
+        TestFacts TEST_FACTS => "test_facts",
+        Suppressions SUPPRESSIONS => "suppressions",
         FactLimitExceeded FACT_LIMIT_EXCEEDED => "fact_limit_exceeded",
         Bindings BINDINGS => "bindings",
         Rebindings REBINDINGS => "rebindings",

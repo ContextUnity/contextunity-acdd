@@ -72,7 +72,17 @@ pub struct LintReport {
     rules_evaluated: usize,
     violations: Vec<LintViolation>,
     reuse_hints: Vec<String>,
+    /// Enabled diff-scoped rules that could not compare against a baseline revision, with why.
+    #[serde(default)]
+    skipped_rules: Vec<SkippedRule>,
     generation: String,
+}
+
+/// A diff-scoped rule that did not run, and why.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct SkippedRule {
+    rule_id: String,
+    reason: String,
 }
 
 /// Evaluates the request once without the reader cache and returns one page (direct-connection callers and tests).
@@ -192,6 +202,7 @@ fn evaluate_lint(
         rules_evaluated: active_rules.len(),
         violations,
         reuse_hints: diff_reuse_hints,
+        skipped_rules: registry::skipped_rules(&passes, &inputs.baseline, diff),
         generation,
     })
 }
@@ -409,6 +420,7 @@ fn build_lint_response(
         categories,
         rules_evaluated,
         reuse_hints: diff_reuse_hints,
+        skipped_rules,
         generation,
         ..
     } = report;
@@ -460,6 +472,9 @@ fn build_lint_response(
     });
     if suppressed > 0 {
         response["summary"]["suppressed"] = json!(suppressed);
+    }
+    if !skipped_rules.is_empty() {
+        response["skipped_rules"] = json!(skipped_rules);
     }
     if !diff_reuse_hints.is_empty() {
         response["diff_reuse_hints"] = json!(diff_reuse_hints);

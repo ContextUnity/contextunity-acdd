@@ -69,13 +69,15 @@ impl<'a> Contracts<'a> {
             .filter(|(_, node)| node.kind != crate::models::tags::NodeKind::Component)
         {
             let mut details = self.details(node, facts.semantic.state(index));
-            // Call sites and their truncated and unrecorded markers are body facts for lints; they never
+            // Call sites, test facts, suppressions, and their markers are body facts for lints; they never
             // change how references to the node resolve.
             if let Some(details) = details.as_object_mut() {
                 use crate::models::details::NodeDetailKey;
                 details.remove(NodeDetailKey::CALL_SITES);
                 details.remove(NodeDetailKey::CALL_SITES_TRUNCATED);
                 details.remove(NodeDetailKey::CALL_SITES_UNRECORDED);
+                details.remove(NodeDetailKey::TEST_FACTS);
+                details.remove(NodeDetailKey::SUPPRESSIONS);
             }
             let mut hasher = ResolutionHasher::default();
             serde_json::to_writer(

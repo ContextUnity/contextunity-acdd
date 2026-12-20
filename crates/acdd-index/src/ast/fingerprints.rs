@@ -1,6 +1,6 @@
 //! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and call sites.
 
-use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
+use crate::languages::types::{CallSyntax, CompiledSyntaxGrammar, KindFlag};
 use crate::models::{
     stable_hash64, CallableFingerprints, Node, NodeDetailKey, StatementFingerprint,
 };
@@ -278,6 +278,27 @@ fn is_identifier_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+/// The callee node of the call `node`, with declared callee wrappers (`foo::<T>`) unwrapped.
+pub(super) fn callee_node<'t>(
+    node: Syntax<'t>,
+    call: &CallSyntax,
+    syntax: &CompiledSyntaxGrammar,
+) -> Option<Syntax<'t>> {
+    let mut callee = node.child_by_field_name(call.callee)?;
+    while let Some(field) = syntax.callee_wrapper(callee.kind()) {
+        callee = callee.child_by_field_name(field)?;
+    }
+    Some(callee)
+}
+
+/// The name a callee ends in (`expect(a).toBe` is `toBe`); `None` when it does not end in a name.
+pub(super) fn last_name<'s>(callee: Syntax<'_>, source: &'s str) -> Option<&'s str> {
+    super::syntax::text(callee, source)
+        .rsplit(|c: char| !is_identifier_char(c))
+        .next()
+        .filter(|segment| !segment.is_empty())
+}
+
 /// The call a `kind` node makes, read through the profile's declared call syntax; `None` when the node is not
 /// a declared call, its callee does not end in a name (`(a < b ? f : g)(x)`), its argument list holds a parse
 /// error or exceeds the argument cap, or a callee or keyword name exceeds [`MAX_SITE_NAME`].
@@ -291,15 +312,10 @@ fn call_site(
     let args = node
         .child_by_field_name(call.arguments)
         .filter(|args| !args.has_error() && args.named_child_count() <= MAX_CALL_ARGS)?;
-    let mut callee = node.child_by_field_name(call.callee)?;
-    while let Some(field) = syntax.callee_wrapper(callee.kind()) {
-        callee = callee.child_by_field_name(field)?;
-    }
+    let callee = callee_node(node, call, syntax)?;
     let mut site = CallSite {
-        callee: super::syntax::text(callee, source)
-            .rsplit(|c: char| !is_identifier_char(c))
-            .next()
-            .filter(|segment| !segment.is_empty() && segment.len() <= MAX_SITE_NAME)?
+        callee: last_name(callee, source)
+            .filter(|segment| segment.len() <= MAX_SITE_NAME)?
             .to_owned(),
         line: node.start_position().row + offset + 1,
         args: Vec::new(),

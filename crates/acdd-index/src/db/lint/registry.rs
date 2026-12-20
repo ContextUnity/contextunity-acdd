@@ -46,7 +46,7 @@ pub(super) enum Evaluator {
     FileProdLines,
     TestLines,
     CognitiveComplexity,
-    WeakenedAssertions,
+    DiffIntegrity,
     Tangle,
     ShallowModule,
     WideDirectory,
@@ -73,7 +73,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::SyntaxFileProdLinesExceeded => E::FileProdLines,
         R::SyntaxTestFileLinesExceeded | R::SyntaxTestFunctionLinesExceeded => E::TestLines,
         R::SyntaxCognitiveComplexityExceeded => E::CognitiveComplexity,
-        R::SyntaxWeakenedAssertion => E::WeakenedAssertions,
+        R::SyntaxWeakenedAssertion | R::SyntaxSuppressionGrowth => E::DiffIntegrity,
         R::DesignDepthTangle => E::Tangle,
         R::DesignDepthShallowModule => E::ShallowModule,
         R::DesignDepthWideDirectory => E::WideDirectory,
@@ -159,7 +159,10 @@ impl Evaluator {
                 };
                 syntax::collect_cognitive_complexity_violations(conn, cx.index, arch, &ratchet, out)
             }
-            Self::WeakenedAssertions => {
+            Self::DiffIntegrity => {
+                if cx.baseline.unavailable(cx.diff).is_some() {
+                    return Ok(());
+                }
                 let sources = cx.sources;
                 let paths: Vec<&str> = match sources {
                     ArchSourceProvider::InMemory(files) => {
@@ -172,14 +175,35 @@ impl Evaluator {
                         .map(String::as_str)
                         .collect(),
                 };
-                let current = |rel: &str| match sources {
-                    ArchSourceProvider::InMemory(files) => files.get(rel).cloned(),
-                    ArchSourceProvider::Disk(root) => {
-                        acdd_core::fs::confined_io::read_confined_utf8(root?, Path::new(rel)).ok()
-                    }
+                // Staged runs read the selected paths' index blobs in one batch; an unselected path is unknown, never read.
+                let index_blobs = |root: &Path, rels: &[&str]| {
+                    let specs: Vec<(&str, &str)> = rels.iter().map(|&r| ("", r)).collect();
+                    let blobs = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]);
+                    let blobs = blobs.unwrap_or_default().into_iter();
+                    blobs.map(|b| b.map_err(drop))
                 };
-                let weakened = hygiene::weakened_assertions::collect_weakened_assertion_violations;
-                weakened(conn, cx.index, &paths, &cx.baseline, current, out)
+                let staged_root = cx.sources.root().filter(|_| cx.diff.is_some_and(|d| d.staged));
+                let staged: std::collections::HashMap<&str, Result<Option<String>, ()>> = staged_root
+                    .map(|root| paths.iter().copied().zip(index_blobs(root, &paths)).collect())
+                    .unwrap_or_default();
+                let current = |rel: &str| match sources {
+                    ArchSourceProvider::InMemory(files) => Ok(files.get(rel).cloned()),
+                    ArchSourceProvider::Disk(_) if staged_root.is_some() => match staged.get(rel) {
+                        Some(blob) => blob.clone(),
+                        None => Err(()),
+                    },
+                    ArchSourceProvider::Disk(root) => Ok(root.and_then(|r| {
+                        acdd_core::fs::confined_io::read_confined_utf8(r, Path::new(rel)).ok()
+                    })),
+                };
+                let revisions = (&cx.baseline, current);
+                hygiene::integrity_rules::collect_integrity_violations(
+                    conn,
+                    cx.index,
+                    &paths,
+                    (revisions, enabled),
+                    out,
+                )
             }
             Self::Tangle => design_depth::tangle(conn, cx.index, arch, out),
             Self::ShallowModule => design_depth::shallow_module(conn, cx.index, arch, out),
@@ -452,4 +476,25 @@ fn open_pinned(db: &Path, generation: &str) -> Option<Connection> {
         .ok()?;
     let current = read_metadata(&conn, MetadataKey::OutputRoot).ok()?;
     (current == generation).then_some(conn)
+}
+
+/// The enabled diff-scoped rules of `passes` and why each cannot compare, so a run without a baseline lists them
+/// instead of reporting nothing.
+pub(super) fn skipped_rules(
+    passes: &[Pass],
+    baseline: &BaselineSource<'_>,
+    diff: Option<&LintDiffContext<'_>>,
+) -> Vec<super::SkippedRule> {
+    let Some(reason) = baseline.unavailable(diff) else {
+        return Vec::new();
+    };
+    let diff_scoped = passes
+        .iter()
+        .filter(|p| p.evaluator == Evaluator::DiffIntegrity);
+    let ids = diff_scoped.flat_map(|p| &p.family);
+    ids.map(|id| super::SkippedRule {
+        rule_id: id.to_string(),
+        reason: reason.clone(),
+    })
+    .collect()
 }

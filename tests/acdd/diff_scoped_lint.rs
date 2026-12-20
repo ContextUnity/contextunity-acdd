@@ -328,6 +328,53 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             concat!("it.", "skip('a', () => {\n  expect(1).toBe(1);\n});\n"),
             true,
         ),
+        (
+            "ts_matcher_relaxed_inside_callback",
+            "tests/unit.test.ts",
+            "it('a', () => {\n  expect(1).toBe(1);\n});\n",
+            "it('a', () => {\n  expect(1).toBeTruthy();\n});\n",
+            true,
+        ),
+        (
+            "expected_literal_changed",
+            "tests/unit_test.rs",
+            "#[test]\nfn a() {\n    assert_eq!(name(), \"alpha\");\n}\n",
+            "#[test]\nfn a() {\n    assert_eq!(name(), \"beta\");\n}\n",
+            true,
+        ),
+        (
+            "assertion_gained_with_production_change",
+            "tests/unit_test.rs",
+            "#[test]\nfn a() {\n    assert_eq!(1, 1);\n}\n",
+            "#[test]\nfn a() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n",
+            false,
+        ),
+        (
+            "weakened_without_production_change",
+            "tests/unit_test.rs",
+            WEAKENED_BASELINE,
+            "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n",
+            false,
+        ),
+        ("staged_ignores_unstaged_production", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", false),
+        ("unresolvable_base", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {}\n", false),
+        ("signature_only_production_change", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
+        ("renamed_test_same_facts", "tests/unit_test.rs", "#[test]\nfn a() {\n    assert_eq!(1, 1);\n}\n", "#[test]\nfn renamed() {\n    assert_eq!(1, 1);\n}\n", false),
+        ("parse_error_keeps_assertions", "tests/unit_test.rs", "#[test]\nfn a() {\n    assert_eq!(1, 1);\n}\n", "#[test]\nfn a() {\n    assert_eq!(1, 1);\n}\nfn broken( {\n", false),
+        ("diagnostic_message_only", "tests/unit_test.rs", "#[test]\nfn a() {\n    assert_eq!(name(), \"ok\", \"msg-a\");\n}\n", "#[test]\nfn a() {\n    assert_eq!(name(), \"ok\", \"msg-b\");\n}\n", false),
+        ("suppress_added_without_reason", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code)]\npub fn g() {}\n", true),
+        ("suppress_reason_stated", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code, reason = \"kept for FFI\")]\npub fn g() {}\n", false),
+        ("suppress_empty_reason", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code, reason = \"\")]\npub fn g() {}\n", true),
+        ("suppress_bare_reason_key", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code, reason)]\npub fn g() {}\n", true),
+        ("suppress_pure_move", "src/other.rs", "#[allow(dead_code)]\npub fn g() {}\n", "#[allow(dead_code)]\npub fn g() {}\n", false),
+        ("suppress_comment_lookalike", "src/other.py", "def g():\n    pass\n", "def g():\n    pass  # noqa_extra\n", false),
+        ("suppress_unreadable_baseline", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code)]\npub fn g() {}\n", false),
+        ("staged_ignores_unstaged_edit", "tests/unit_test.rs", WEAKENED_BASELINE, "// staged\n#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n", false),
+        ("staged_ignores_unstaged_deletion", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", false),
+        ("staged_weakened_staged_prod", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
+        ("staged_weakened_staged_deletion", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
+        ("staged_unreadable_staged_prod", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", false),
+        ("staged_suppress_staged_prod", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code)]\npub fn g() {}\n", true),
     ];
     #[cfg(feature = "lang-go")]
     cases.push((
@@ -350,11 +397,11 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
     ));
     #[cfg(feature = "lang-kotlin")]
     cases.push((
-        "kotlin_assert",
+        "kotlin_has_no_assertion_facts",
         "tests/UnitTest.kt",
         "class UnitTest { fun a() { assertEquals(1, 1) } }\n",
         "class UnitTest { fun a() { } }\n",
-        true,
+        false,
     ));
     #[cfg(feature = "lang-ruby")]
     cases.push((
@@ -380,20 +427,95 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             "tests/shared.rs",
             "pub fn check() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n",
         );
-        ws.write(rel_path, base);
+        match name {
+            "suppress_unreadable_baseline" => ws.write_bytes(rel_path, b"pub fn g() {}\n// \xff\n"),
+            _ => ws.write(rel_path, base),
+        }
+        ws.write("src/lib.rs", "pub fn f() -> u32 {\n    1\n}\n");
         git_cmd(ws.root(), &["add", "."]);
         git_cmd(ws.root(), &["commit", "-m", "baseline"]);
+        let rel_path = if name == "suppress_pure_move" {
+            git_cmd(ws.root(), &["mv", rel_path, "src/moved.rs"]);
+            "src/moved.rs"
+        } else {
+            rel_path
+        };
+        let unreadable = name == "staged_unreadable_staged_prod";
+        if unreadable {
+            ws.write_bytes(rel_path, &[WEAKENED_BASELINE.as_bytes(), b"// \xff\n"].concat());
+            git_cmd(ws.root(), &["add", rel_path]);
+        }
         ws.write(rel_path, changed);
+        let staged = name.starts_with("staged_");
+        if staged && !unreadable {
+            git_cmd(ws.root(), &["add", rel_path]);
+        }
+        let production = match name {
+            "weakened_without_production_change" | "staged_weakened_staged_deletion" => None,
+            "signature_only_production_change" => Some("pub fn f() -> u64 {\n    1\n}\n"),
+            _ => Some("pub fn f() -> u32 {\n    2\n}\n"),
+        };
+        if let Some(production) = production {
+            ws.write("src/lib.rs", production);
+            if name.ends_with("_staged_prod") {
+                git_cmd(ws.root(), &["add", "src/lib.rs"]);
+            }
+        }
+        match name {
+            // Worktree-only edits of staged paths stay out of a staged run.
+            "staged_ignores_unstaged_edit" => ws.write(
+                rel_path,
+                &WEAKENED_BASELINE.replace("    assert_eq!(2 + 2, 4);\n", ""),
+            ),
+            "staged_weakened_staged_deletion" => {
+                git_cmd(ws.root(), &["rm", "src/lib.rs"]);
+            }
+            "staged_ignores_unstaged_deletion" => {
+                std::fs::remove_file(ws.root().join("src/lib.rs")).unwrap()
+            }
+            _ => {}
+        }
         let build = run_acdd(ws.root(), &["build"]);
         assert!(build.status.success(), "{name}: build failed");
-        let out = run_acdd(ws.root(), &["--format", "json", "lint", "--changed"]);
-        let hit = parse_lint_json(&out)["items"]
-            .as_array()
-            .is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|i| i["rule_id"] == "syntax.weakened_assertion" && i["path"] == rel_path)
-            });
+        let mode: &[&str] = match name {
+            "unresolvable_base" => &["--base", "no-such-ln006-ref"],
+            _ if staged => &["--staged"],
+            _ => &["--changed"],
+        };
+        let out = run_acdd(
+            ws.root(),
+            &[&["--format", "json", "lint"][..], mode].concat(),
+        );
+        let rule = if name.contains("suppress_") {
+            "syntax.suppression_growth"
+        } else {
+            "syntax.weakened_assertion"
+        };
+        let report = parse_lint_json(&out);
+        let items = report["items"].as_array().into_iter().flatten();
+        let hit = { items }.any(|i| i["rule_id"] == rule);
         assert_eq!(hit, flagged, "{name}");
+        if name == "unresolvable_base" {
+            let reasons: Vec<&str> = (report["skipped_rules"].as_array().into_iter().flatten())
+                .filter_map(|r| r["reason"].as_str())
+                .collect();
+            assert_eq!(reasons.len(), 2, "{report}");
+            assert!(
+                reasons.iter().all(|r| r.contains("cannot be resolved")),
+                "{reasons:?}"
+            );
+        }
+        if name == "removed" {
+            let skipped = (parse_lint_json(&out)).get("skipped_rules").cloned();
+            assert!(skipped.is_none(), "a diff-scoped run has a baseline");
+            let full = parse_lint_json(&run_acdd(ws.root(), &["--format", "json", "lint"]));
+            let ids: Vec<&str> = (full["skipped_rules"].as_array().into_iter().flatten())
+                .filter_map(|r| r["rule_id"].as_str())
+                .collect();
+            assert_eq!(
+                ids,
+                ["syntax.weakened_assertion", "syntax.suppression_growth"]
+            );
+        }
     }
 }

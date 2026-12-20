@@ -1,0 +1,239 @@
+//! Diff-scoped integrity rules: test weakening and suppression growth, compared per scope with the baseline revision.
+
+use super::baseline_source::BaselineSource;
+use super::revision_scopes::Revisions;
+use crate::ast::visitor::integrity_facts::TestFacts;
+use crate::db::lint::syntax::Identity;
+use crate::db::lint::types::{IndexedNode, LintIndexData, LintViolation};
+use acdd_core::contracts::facts::{EdgeKind, TestRole};
+use acdd_lint::BuiltinRuleId;
+use anyhow::Result;
+use rusqlite::Connection;
+use std::collections::{HashMap, HashSet};
+
+/// Most changed production symbols a finding names.
+const MAX_NAMED_SYMBOLS: usize = 5;
+
+/// A test's callees: each indexed node with the facts of the test helper it is, `None` for any other callee.
+type Callees<'i> = Vec<(&'i IndexedNode, Option<TestFacts>)>;
+
+/// Reports the `enabled` diff-scoped integrity rules for `paths`, extracting both revisions of the changed files once.
+pub(in crate::db::lint) fn collect_integrity_violations(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    paths: &[&str],
+    ((baseline, current), enabled): (
+        (&BaselineSource<'_>, impl Fn(&str) -> Result<Option<String>, ()>),
+        &[BuiltinRuleId],
+    ),
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let Some(revs) = Revisions::load(baseline, paths, current) else {
+        return Ok(());
+    };
+    if enabled.contains(&BuiltinRuleId::SyntaxWeakenedAssertion) {
+        test_weakening(conn, index, (&revs, baseline.label()), violations)?;
+    }
+    if enabled.contains(&BuiltinRuleId::SyntaxSuppressionGrowth) {
+        suppression_growth(&revs, baseline.label(), violations);
+    }
+    Ok(())
+}
+
+/// Test scopes whose assertions weakened against the baseline revision while the diff changes production
+/// callables: fewer strict or total assertions, a changed expected literal, or an added skip marker. Assertions a test
+/// gained through helpers it newly calls count as its own; a removed test counts as fully weakened.
+fn test_weakening(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    (revs, label): (&Revisions, &str),
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let production = revs.changed_production();
+    if production.is_empty() {
+        return Ok(());
+    }
+    index.ensure_nodes(conn)?;
+    index.ensure_edges(conn)?;
+    let calls = test_callees(conn, index, revs)?;
+    let mut weakened =
+        |(id, line): (&Identity, usize), reasons: &[String], reached: Vec<&Identity>| {
+            let named = if reached.is_empty() {
+                production.iter().copied().collect::<Vec<_>>()
+            } else {
+                reached
+            };
+            let named: Vec<&str> = (named.into_iter().take(MAX_NAMED_SYMBOLS))
+                .map(|id| id.1.as_str())
+                .collect();
+            let message = format!(
+                "test '{}' weakened vs {} ({}) while the diff changes production: {}",
+                id.1,
+                label,
+                reasons.join(", "),
+                named.join(", ")
+            );
+            let rule = BuiltinRuleId::SyntaxWeakenedAssertion;
+            report(violations, rule, (id, line), message);
+        };
+    for (id, scope) in revs.current.iter().filter(|(_, s)| s.is_test) {
+        let Some(base) = revs.origin(id) else {
+            continue;
+        };
+        let (mut now, mut reached) = (scope.tests.clone(), Vec::new());
+        for (callee, helper) in calls.get(id).into_iter().flatten() {
+            match helper {
+                Some(facts) if !base.callees.contains(&callee.name) => now.credit(facts),
+                Some(_) => {}
+                None => {
+                    reached.extend(production.get(&(callee.path.clone(), callee.qualname.clone())))
+                }
+            }
+        }
+        let reasons = weakening(&base.tests, &now);
+        if !reasons.is_empty() {
+            weakened((id, scope.line), &reasons, reached);
+        }
+    }
+    let moved_from: HashSet<&Identity> = revs.moved.values().collect();
+    let removed = revs.baseline.iter().filter(|(id, s)| {
+        let gone = !revs.current.contains_key(*id) && !moved_from.contains(id);
+        s.is_test && !s.tests.is_empty() && gone
+    });
+    for (id, base) in removed {
+        weakened((id, base.line), &["test removed".to_owned()], Vec::new());
+    }
+    Ok(())
+}
+
+/// Suppressions the diff adds without a stated reason, per scope against the baseline revision; a moved scope keeps
+/// the suppressions it had.
+fn suppression_growth(revs: &Revisions, label: &str, violations: &mut Vec<LintViolation>) {
+    for (id, scope) in &revs.current {
+        let base = revs.origin(id).into_iter().flat_map(|b| &b.suppressions);
+        let mut had: Vec<_> = base.map(|s| (&s.marker, s.reason)).collect();
+        for added in scope.suppressions.iter().filter(|s| !s.reason) {
+            if let Some(at) = had.iter().position(|h| *h == (&added.marker, false)) {
+                had.swap_remove(at);
+                continue;
+            }
+            let message = format!(
+                "suppression '{}' added without a stated reason vs {}",
+                added.marker, label
+            );
+            let rule = BuiltinRuleId::SyntaxSuppressionGrowth;
+            report(violations, rule, (id, added.line), message);
+        }
+    }
+}
+
+/// Reports `message` for scope `id` under `rule`; the registry applies the rule's resolved severity and invariant.
+fn report(
+    violations: &mut Vec<LintViolation>,
+    rule: BuiltinRuleId,
+    ((path, symbol), line): (&Identity, usize),
+    message: String,
+) {
+    let decl = rule.decl();
+    violations.push(LintViolation {
+        category: decl.category,
+        rule_id: rule.to_string(),
+        path: path.clone(),
+        line: Some(line),
+        message,
+        symbol: Some(symbol.clone()),
+        suggestion: Some(decl.fix.to_owned()),
+        fix: Some(decl.fix.to_owned()),
+        ..Default::default()
+    });
+}
+
+/// What a test's facts lost against its baseline.
+fn weakening(base: &TestFacts, now: &TestFacts) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let (base_all, now_all) = (base.strict + base.other, now.strict + now.other);
+    for (what, was, is) in [
+        ("strict assertions", base.strict, now.strict),
+        ("assertions", base_all, now_all),
+    ] {
+        if is < was {
+            reasons.push(format!("{what} {was} -> {is}"));
+        }
+    }
+    if now.skips > base.skips {
+        reasons.push(format!("skip markers {} -> {}", base.skips, now.skips));
+    }
+    let lost = unmatched(&base.literals, &now.literals);
+    let gained = unmatched(&now.literals, &base.literals);
+    if let (Some(old), Some(new)) = (lost.first(), gained.first()) {
+        reasons.push(format!("expected literal {old:?} -> {new:?}"));
+    }
+    reasons
+}
+
+/// Entries of `from` left after removing one match in `other` per entry of `other`.
+fn unmatched<'a>(from: &'a [String], other: &[String]) -> Vec<&'a String> {
+    let mut left: Vec<&String> = other.iter().collect();
+    let mut rest = Vec::new();
+    for item in from {
+        match left.iter().position(|l| *l == item) {
+            Some(at) => drop(left.swap_remove(at)),
+            None => rest.push(item),
+        }
+    }
+    rest
+}
+
+/// The callees of every current test scope from indexed call edges, with the test facts of the helpers among them.
+fn test_callees<'i>(
+    conn: &Connection,
+    index: &'i LintIndexData,
+    revs: &Revisions,
+) -> Result<HashMap<Identity, Callees<'i>>> {
+    let (Some(nodes), Some(by_path), Some(edges)) =
+        (&index.nodes, &index.nodes_by_path, &index.edges)
+    else {
+        return Ok(HashMap::new());
+    };
+    let mut tests: HashMap<i64, &Identity> = HashMap::new();
+    for id in (revs.current.iter()).filter_map(|(id, s)| s.is_test.then_some(id)) {
+        let hashes = by_path.get(&id.0).into_iter().flatten();
+        let node = hashes
+            .filter_map(|h| nodes.get(h))
+            .find(|n| n.qualname == id.1);
+        tests.extend(node.map(|n| (n.hash, id)));
+    }
+    let is_helper = |n: &IndexedNode| n.is_test && n.test_role != Some(TestRole::TestCase);
+    let calls = (edges.iter()).filter(|e| e.kind == EdgeKind::Calls);
+    let pairs: Vec<(&Identity, &IndexedNode)> = calls
+        .filter_map(|e| Some((*tests.get(&e.src_hash)?, nodes.get(&e.dst_hash)?)))
+        .collect();
+    let helper_ids: Vec<&str> = (pairs.iter())
+        .filter(|(_, n)| is_helper(n))
+        .map(|(_, n)| n.id.as_str())
+        .collect();
+    let facts = helper_facts(conn, &helper_ids)?;
+    let mut by_test: HashMap<Identity, Callees<'i>> = HashMap::new();
+    for (test, callee) in pairs {
+        let helper = is_helper(callee).then(|| facts.get(&callee.id).cloned().unwrap_or_default());
+        let callees = by_test.entry(test.clone()).or_default();
+        callees.push((callee, helper));
+    }
+    Ok(by_test)
+}
+
+/// The test facts of the indexed nodes `ids`, read once.
+fn helper_facts(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, TestFacts>> {
+    let mut stmt = conn.prepare(
+        "SELECT n.id, json_extract(n.details, '$.test_facts') FROM nodes n
+         WHERE n.id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let mut rows = stmt.query([serde_json::to_string(ids)?])?;
+    let mut facts = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let raw: Option<String> = row.get(1)?;
+        let parsed = raw.and_then(|raw| serde_json::from_str(&raw).ok());
+        facts.extend(parsed.map(|parsed| (row.get::<_, String>(0).unwrap_or_default(), parsed)));
+    }
+    Ok(facts)
+}

@@ -72,6 +72,13 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "function",
         "arguments",
     )],
+    test_facts: Some(&crate::languages::types::TestFactSpec {
+        strict_assertions: &["Equal", "EqualValues", "Equalf"],
+        expected_operands: &[1, 2],
+        assertions: &["True", "False", "Nil", "NotNil", "NoError", "Error", "Contains", "Len", "Empty", "Panics", "Fatal", "Fatalf", "Errorf"],
+        skip_callees: &["Skip", "Skipf", "SkipNow"],
+        ..crate::languages::types::TestFactSpec::NONE
+    }),
     pattern_wrappers: &["source_file"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["source_file"],
@@ -129,18 +136,6 @@ impl LanguageProfile for Go {
             "type", "struct", "interface", "const", "var", "defer", "go", "chan", "select",
             "range", "map", "fallthrough", "switch", "case", "default", "true", "false", "nil",
         ]
-    }
-    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
-        const VOCABULARY: crate::languages::types::TestVocabulary =
-            crate::languages::types::TestVocabulary {
-                comment_prefixes: crate::languages::types::C_STYLE_COMMENTS,
-                skip_prefixes: &[],
-                skip_markers: &["t.Skip("],
-                strict_assertions: &["require.Equal", "assert.Equal"],
-                assertions: &["assert.", "require.", "t.Error", "t.Fatal"],
-                callable_keyword: "func",
-            };
-        Some(&VOCABULARY)
     }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &["go.mod"]

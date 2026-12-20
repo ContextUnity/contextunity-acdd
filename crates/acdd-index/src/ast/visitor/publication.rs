@@ -222,6 +222,7 @@ pub(super) struct ScopePublication<'tree> {
     pub(super) flow: Option<Box<crate::semantic::types::model::ValueFlowFacts>>,
     pub(super) bindings: ScopeBindings,
     pub(super) metrics: Option<crate::ast::fingerprints::CallableMetrics>,
+    pub(super) integrity: crate::ast::visitor::integrity_facts::IntegrityTracker,
     pub(super) module_outputs: Option<(
         Vec<crate::semantic::types::model::ExportBinding>,
         serde_json::Value,
@@ -406,6 +407,7 @@ impl ScopePublication<'_> {
             flow: mut prepared_flow,
             reserved_flow_slot,
             metrics,
+            integrity,
         } = self;
         let Some(node) = node_index
             .and_then(|index| facts.nodes.get_mut(index))
@@ -478,6 +480,7 @@ impl ScopePublication<'_> {
 
         node.ensure_details_object();
         let fingerprints = metrics.and_then(|metrics| metrics.publish(node));
+        integrity.publish(node, context.syntax.as_deref(), context.profile);
         if fact_limit_exceeded {
             node.set_detail(NodeDetailKey::FACT_LIMIT_EXCEEDED, json!(true));
         }

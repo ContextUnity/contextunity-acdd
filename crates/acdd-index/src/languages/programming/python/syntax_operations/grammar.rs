@@ -3,7 +3,28 @@
 use super::super::{lexical, mutations};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallSyntax, MetricsGrammarSpec,
-    SyntaxGrammarSpec,
+    SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
+};
+
+#[rustfmt::skip]
+static PYTHON_TEST_FACTS: TestFactSpec = TestFactSpec {
+    strict_assertions: &["assertEqual", "assertEquals", "assertNotEqual"],
+    expected_operands: &[0, 1],
+    assertions: &[
+        "assertTrue", "assertFalse", "assertIs", "assertIsNone", "assertIsNotNone", "assertIn", "assertNotIn",
+        "assertIsInstance", "assertRaises", "assertRaisesRegex", "assertGreater", "assertLess", "assertRegex", "raises",
+    ],
+    assertion_statements: &["assert_statement"],
+    skip_callees: &["skip", "skipTest"],
+    skip_attributes: &["pytest.mark.skip", "unittest.skip"],
+    ..TestFactSpec::NONE
+};
+
+#[rustfmt::skip]
+static PYTHON_SUPPRESSIONS: SuppressionSpec = SuppressionSpec {
+    comment_markers: &["noqa", "type: ignore", "pylint: disable"],
+    comment_reason_separator: "--",
+    ..SuppressionSpec::NONE
 };
 
 static PYTHON_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
@@ -94,6 +115,8 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
     call_syntax: &[CallSyntax::new("call", "function", "arguments")],
     keyword_argument: Some(("keyword_argument", "name")),
     lone_arguments: &["generator_expression"],
+    test_facts: Some(&PYTHON_TEST_FACTS),
+    suppressions: Some(&PYTHON_SUPPRESSIONS),
     pattern_wrappers: &["module"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["module"],

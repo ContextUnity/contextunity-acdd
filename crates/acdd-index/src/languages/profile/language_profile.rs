@@ -448,11 +448,6 @@ pub trait LanguageProfile: Send + Sync {
     fn receiver(&self, name: &str, _owner: &Node) -> bool {
         name == "self" || name == "this" || name == "cls"
     }
-    /// Declares the assertion, skip-marker, and comment vocabulary of this language's test sources; languages
-    /// without one are not measured by the weakened-assertion lint.
-    fn test_vocabulary(&self) -> Option<&'static languages::TestVocabulary> {
-        None
-    }
     /// Names of collection methods whose first argument is a per-element callback.
     fn collection_callbacks(&self) -> &'static [&'static str] {
         &[]

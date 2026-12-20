@@ -32,6 +32,7 @@ closed_lint_enum! {
         SyntaxTestFunctionLinesExceeded => "syntax.test_function_lines_exceeded",
         SyntaxCognitiveComplexityExceeded => "syntax.cognitive_complexity_exceeded",
         SyntaxWeakenedAssertion => "syntax.weakened_assertion",
+        SyntaxSuppressionGrowth => "syntax.suppression_growth",
         DesignDepthTangle => "arch.design_depth.tangle",
         DesignDepthShallowModule => "arch.design_depth.shallow_module",
         DesignDepthWideDirectory => "arch.design_depth.wide_directory",
@@ -243,7 +244,8 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
         at_least: &[(RuleOption::MaxCognitiveComplexityCeiling, RuleOption::MaxCognitiveComplexity)],
         ..rule("syntax.cognitive_complexity_exceeded", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable cognitive complexity exceeds the configured ratchet limit.", "Decompose deeply nested control flow into cohesive domain helpers.")
     },
-    rule("syntax.weakened_assertion", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Changed test file removed, relaxed, or skipped assertions vs diff baseline.", "Restore removed/relaxed assertions or remove added skip/ignore markers."),
+    rule("syntax.weakened_assertion", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Test whose assertions were removed, relaxed, re-expected, or skipped while the same diff changes production code.", "Restore the removed or relaxed assertions, or state why the contract changed; remove added skip/ignore markers."),
+    rule("syntax.suppression_growth", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Diagnostic suppression (lint, type-check, or warning) added without a stated reason vs diff baseline.", "Fix the underlying diagnostic, or give the suppression its reason in the form the language supports."),
     RuleDecl {
         options: &[count(RuleOption::MaxMembers, OptionKind::Count(7))],
         ..rule("arch.design_depth.tangle", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Cross-module dependency cycle or oversized intra-module SCC detected.", "Break circular module dependencies or extract shared abstractions into a lower layer.")
