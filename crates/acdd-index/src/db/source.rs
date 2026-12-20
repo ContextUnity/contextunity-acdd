@@ -310,7 +310,7 @@ impl LiveSourceOverlay {
     /// sources, or extraction failures.
     pub fn load(&mut self, rel: &str) -> Option<&Facts> {
         if !self.facts.contains_key(rel) {
-            let (digest, typed) = self.read_typed(rel).ok()?;
+            let (digest, typed) = self.read_typed(rel).ok()?; // allow-discard: documented None for unreadable/unparseable source
             self.digests.insert(rel.to_owned(), digest);
             self.facts.insert(rel.to_owned(), typed.into_public());
         }

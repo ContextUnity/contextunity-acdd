@@ -76,7 +76,7 @@ pub(crate) fn handle_submit_dyn(
     let inspect_flags = |loaded_opt: Option<&LoadedRunGraph>| -> (bool, bool, bool) {
         loaded_opt
             .and_then(|loaded| {
-                let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node).ok()?;
+                let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node).ok()?; // allow-discard: invalid cursor takes locked submit path where validation fails closed
                 let node_id = cursor.to_node_id().ok()?;
                 let node = loaded
                     .snapshot
@@ -84,20 +84,23 @@ pub(crate) fn handle_submit_dyn(
                     .iter()
                     .find(|n| n.node_id == node_id)?;
                 let gate =
-                    find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node).ok()?;
+                    find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node).ok()?; // allow-discard: unresolved gate takes locked submit path
                 let is_none = gate.save == crate::workflow::SavePolicy::None;
                 let skip_tree = loaded.machine_profile.save_none_skips_git_tree(gate);
-                let closes =
+                let Ok(closes) =
                     loaded
                         .machine_profile
-                        .gate_closes_container(&loaded.snapshot, node, gate);
+                        .gate_closes_container(&loaded.snapshot, node, gate)
+                else {
+                    return None;
+                };
                 Some((is_none, skip_tree, closes))
             })
             .unwrap_or((false, false, false))
     };
     let resolve_save_none = || {
         let loaded_opt =
-            load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())
+            load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref()) // allow-discard: failed fast-path falls through to locked submit error path
                 .ok();
         let (is_save_none, skip_git_tree, closes_container) = inspect_flags(loaded_opt.as_ref());
         (loaded_opt, is_save_none, skip_git_tree, closes_container)
@@ -249,7 +252,7 @@ fn execute_fresh_post_save(
         submit_input,
     )?;
     let closes_container =
-        effective_machine_profile.gate_closes_container(pf.snapshot, pf.node, pf.machine_gate);
+        effective_machine_profile.gate_closes_container(pf.snapshot, pf.node, pf.machine_gate)?;
     enforce_blueprint_max_net_loc(pf, effective_machine_profile, obs)?;
     if skip_post_save_git {
         return Ok((None, None, None));
@@ -272,6 +275,7 @@ fn append_ready_swarm_cursors(added_nodes: &[GateNodeRecord], unblocked_nodes: &
         {
             continue;
         }
+        // allow-discard: skip unparseable swarm cursor
         if let Ok(c) = NodeCursor::from_node_id(&added.node_id) {
             let s = c.to_string();
             if !unblocked_nodes.contains(&s) {
@@ -394,7 +398,7 @@ fn submit_inner(
     )?;
 
     let closes_container =
-        effective_machine_profile.gate_closes_container(snapshot, node, machine_gate);
+        effective_machine_profile.gate_closes_container(snapshot, node, machine_gate)?;
     attach_container_blackboard_cleanup(
         config,
         backend,
@@ -441,8 +445,8 @@ fn submit_inner(
     let mut unblocked_nodes = collect_unblocked_cursors(&plan, &node_id);
     append_ready_swarm_cursors(&swarm_eval.added_nodes, &mut unblocked_nodes);
 
-    #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
-    let _ = append_trace_event(
+    let mut warnings = Vec::new();
+    if let Err(err) = append_trace_event(
         trace_layout,
         &pf.primary,
         &snapshot.run.run_id,
@@ -457,7 +461,9 @@ fn submit_inner(
             "report_path": report_path_written,
             "timestamp": obs.now_utc,
         }),
-    );
+    ) {
+        warnings.push(format!("post-commit trace event append failed: {err}"));
+    }
 
     let new_node_status = plan
         .node_patches
@@ -477,6 +483,7 @@ fn submit_inner(
         archive_path: archive_path_written,
         report_path: report_path_written,
         unblocked_nodes,
+        warnings,
     })
 }
 

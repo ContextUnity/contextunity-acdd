@@ -100,12 +100,19 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
                 None,
             )?;
             if !out.status.success() {
-                #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
-                let _ = run_git_output(&req.worktree, &["rebase", "--abort"], None, &[], None);
+                let abort_note =
+                    match run_git_output(&req.worktree, &["rebase", "--abort"], None, &[], None) {
+                        Ok(ab) if !ab.status.success() => format!(
+                            "; rebase --abort failed: {}",
+                            String::from_utf8_lossy(&ab.stderr).trim()
+                        ),
+                        Err(e) => format!("; rebase --abort error: {e}"),
+                        Ok(_) => String::new(),
+                    };
                 return Err(AcddError::new(
                     ErrorCode::ExternalGitDrift,
                     format!(
-                        "linear repack rebase failed: {}",
+                        "linear repack rebase failed: {}{abort_note}",
                         String::from_utf8_lossy(&out.stderr).trim()
                     ),
                 ));

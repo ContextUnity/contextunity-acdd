@@ -224,7 +224,7 @@ pub fn create_managed_worktree(
         copy_uncommitted_files(copy_source, &target_wt, &req.copy_uncommitted_paths)
     {
         #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
-        let _ =
+        let _ = // allow-discard: best-effort cleanup before returning copy_err
             remove_worktree_and_branch(&primary, Some(&target_wt), Some(&req.branch_name), true);
         return Err(copy_err);
     }
@@ -378,7 +378,7 @@ pub fn remove_worktree_and_branch(
         }
         if wt.exists() {
             #[expect(clippy::let_underscore_must_use, reason = "removal reports failures")]
-            let _ = super::integrate::abort_in_progress_git_ops(wt);
+            let _ = super::integrate::abort_in_progress_git_ops(wt); // allow-discard: removal reports real failure below
             let wt_str = can_wt.to_string_lossy().into_owned();
             let mut args = vec!["worktree", "remove"];
             if force {
@@ -388,6 +388,7 @@ pub fn remove_worktree_and_branch(
             run_git_checked(&primary, &args, None, None, ErrorCode::ExternalGitDrift)?;
         }
         #[expect(clippy::let_underscore_must_use, reason = "prune retried later")]
+        // allow-discard: prune retried on next op
         let _ = run_git_output(&primary, &["worktree", "prune"], None, &[], None);
     }
 

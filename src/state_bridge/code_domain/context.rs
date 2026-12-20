@@ -4,7 +4,7 @@ use super::super::common::{
     CODE_TESTS_LENS_PAGE_SIZE, CODE_TESTS_LENS_SCOPED_FILE_LIMIT, CODE_TESTS_MAX_ITEMS,
     CODE_TESTS_PER_FILE_GRAPH_LIMIT,
 };
-use super::super::worktree_db::{open_code_db_readonly, resolve_worktree_config};
+use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config};
 use super::super::worktree_scope::collect_scoped_worktree_files;
 use super::common::{
     collect_deleted_scoped_files, collect_git_diff_paths, effective_baseline_ref,
@@ -177,7 +177,7 @@ impl CodeDomainProvider {
         let live_digests: BTreeMap<String, String> = files
             .iter()
             .filter(|rel| languages::for_path(Path::new(rel)).is_some())
-            .filter_map(|rel| Some((rel.clone(), overlay.read(rel).ok()?.digest)))
+            .filter_map(|rel| Some((rel.clone(), overlay.read(rel).ok()?.digest))) // allow-discard: deleted/unreadable files omitted from digest map
             .collect();
 
         if let Ok(guard) = self.snapshot_cache.lock() {
@@ -257,7 +257,8 @@ impl CodeDomainProvider {
                     .map(str::to_owned)
             })
             .collect();
-        let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let reader =
+            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
         let rrf_items =
             Self::collect_rrf_orientation_symbols(req, reader.as_ref(), &mut seen_qualnames)?;
 
@@ -347,7 +348,7 @@ impl CodeDomainProvider {
             exact: false,
             page: &page,
         };
-        let mut hits: Vec<SearchSignatureHit> = reader
+        let mut hits: Vec<SearchSignatureHit> = reader // allow-discard: orientation hits are best-effort
             .search_signature_hits(&orientation_query, &search_opts, CODE_SYMBOLS_MAX_SIG_CHARS)
             .unwrap_or_default();
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.callers));
@@ -375,7 +376,8 @@ impl CodeDomainProvider {
 
     pub(super) fn provide_tests(&self, req: &DomainContextReq) -> Result<Value> {
         let snapshot = self.scoped_code_snapshot(req)?;
-        let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let conn =
+            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
         let mut ranked_items = Vec::new();
         let mut seen = BTreeSet::new();
 
@@ -403,7 +405,8 @@ impl CodeDomainProvider {
         let snapshot = self.scoped_code_snapshot(req)?;
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
-        let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let conn =
+            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
         let scope_for_external: Vec<String> = if req.admitted_scope.is_empty() {
             snapshot.files.clone()
         } else {
@@ -493,10 +496,10 @@ impl CodeDomainProvider {
             let Some(lang) = languages::for_path(Path::new(rel)) else {
                 continue;
             };
-            let head_nodes: Vec<Node> = read_git_blob_utf8(worktree, baseline, rel)
+            let head_nodes: Vec<Node> = read_git_blob_utf8(worktree, baseline, rel) // allow-discard: new files have no baseline blob
                 .ok()
                 .flatten()
-                .and_then(|head_src| overlay.extract_typed(rel, lang.id(), &head_src).ok())
+                .and_then(|head_src| overlay.extract_typed(rel, lang.id(), &head_src).ok()) // allow-discard: unparseable baseline yields no head nodes
                 .map(|typed| external_caller_target_nodes(&typed.into_public(), lang.id()))
                 .unwrap_or_default();
             let head_sigs: BTreeMap<(String, String), String> = head_nodes

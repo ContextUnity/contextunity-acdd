@@ -216,7 +216,7 @@ pub(crate) fn plan_sync(
         {
             continue;
         }
-        sync.instantiate_new_task(effective_profile, obs, pre_ok, t_task);
+        sync.instantiate_new_task(effective_profile, obs, pre_ok, t_task)?;
     }
 
     // 4. Reconcile root-level readiness when `rebind_workflow == true`.
@@ -229,7 +229,7 @@ pub(crate) fn plan_sync(
             &mut sync.acc,
             &mut sync.added_nodes,
             pre_ok,
-        );
+        )?;
         reject_root_deferred_swarm_promotion(snapshot, &sync, pre_ok)?;
     }
 
@@ -301,8 +301,8 @@ fn rebind_root_node<'a>(
             .nodes
             .iter()
             .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()));
-        let old_def = resolve_gate_def_in_snapshot(snapshot, current_profile, node).ok();
-        let new_def = resolve_gate_def_in_snapshot(snapshot, effective_profile, node).ok();
+        let old_def = resolve_gate_def_in_snapshot(snapshot, current_profile, node).ok(); // allow-discard: missing old def treated as deferred
+        let new_def = resolve_gate_def_in_snapshot(snapshot, effective_profile, node).ok(); // allow-discard: missing new def triggers rebind error
         let is_deferred = old_def.is_some_and(|g| is_deferred_swarm_def(node, g))
             || new_def.is_some_and(|g| is_deferred_swarm_def(node, g))
             || new_def.is_none();

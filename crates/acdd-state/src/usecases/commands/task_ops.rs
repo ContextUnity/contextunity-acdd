@@ -691,7 +691,7 @@ pub(crate) fn handle_blackboard_post_dyn(
                 &machine_profile,
                 &req.payload,
                 target,
-            )
+            )?
         {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,

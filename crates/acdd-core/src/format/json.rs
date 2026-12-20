@@ -70,7 +70,7 @@ pub fn canonical_json_sha256(value: &Value) -> String {
         clippy::let_underscore_must_use,
         reason = "SHA-256 hashing implements io::Write infallibly"
     )]
-    let _ = write_canonical_json_io(value, &mut hasher);
+    let _ = write_canonical_json_io(value, &mut hasher); // allow-discard: Sha256 io::Write is infallible
     hex::encode(hasher.finalize())
 }
 

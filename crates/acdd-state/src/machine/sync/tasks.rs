@@ -256,7 +256,7 @@ impl<'a> SyncPlanBuilder<'a> {
                 &mut task_added_gates,
                 &mut self.acc,
                 Some(target_profile),
-            );
+            )?;
         }
         let promoted_deferred = existing_descendants.iter().find(|child| {
             rebind_profile
@@ -299,10 +299,11 @@ impl<'a> SyncPlanBuilder<'a> {
                     n.parent_id.as_deref(),
                 )
         }) {
-            if resolve_gate_def_in_snapshot(self.target, target_profile, t_gate)
-                .ok()
-                .is_some_and(gate_has_dynamic_when)
-            {
+            if gate_has_dynamic_when(resolve_gate_def_in_snapshot(
+                self.target,
+                target_profile,
+                t_gate,
+            )?) {
                 return Err(rebind_active_subtree_err(format!(
                     "cannot introduce dynamic when: gate '{}' on active shard '{}'",
                     t_gate.node_id, existing_task.node_id
@@ -352,14 +353,18 @@ impl<'a> SyncPlanBuilder<'a> {
                         .flatten()
                 })
         });
-        if target_parent.is_some_and(|tp| {
-            is_static_spec_swarm_materialized(
-                self.target,
-                target_profile,
-                tp,
-                self.spec_tasks_empty,
-            )
-        }) {
+        if target_parent
+            .map(|tp| {
+                is_static_spec_swarm_materialized(
+                    self.target,
+                    target_profile,
+                    tp,
+                    self.spec_tasks_empty,
+                )
+            })
+            .transpose()?
+            == Some(true)
+        {
             self.acc.cancel_subtree(
                 self.snapshot,
                 existing_task,
@@ -392,13 +397,23 @@ impl<'a> SyncPlanBuilder<'a> {
                 .nodes
                 .iter()
                 .any(|n| n.parent_id.as_deref() == Some(child.node_id.as_str()))
-            && resolve_gate_def_in_snapshot(self.snapshot, current_profile, child).ok()
-                != resolve_gate_def_in_snapshot(self.snapshot, target_profile, child).ok()
         {
-            return Err(rebind_active_subtree_err(format!(
-                "cannot rebind active 0-child deferred swarm container '{}'",
-                child.node_id
-            )));
+            let old_def = resolve_gate_def_in_snapshot(self.snapshot, current_profile, child)?;
+            let new_def = if self.target_by_id.contains_key(child.node_id.as_str()) {
+                Some(resolve_gate_def_in_snapshot(
+                    self.target,
+                    target_profile,
+                    child,
+                )?)
+            } else {
+                None
+            };
+            if Some(old_def) != new_def {
+                return Err(rebind_active_subtree_err(format!(
+                    "cannot rebind active 0-child deferred swarm container '{}'",
+                    child.node_id
+                )));
+            }
         }
         let Some(t_node) = self.target_by_id.get(child.node_id.as_str()).copied() else {
             self.acc.cancel_node(
@@ -411,13 +426,23 @@ impl<'a> SyncPlanBuilder<'a> {
             return Ok(());
         };
         ensure_rebind_target_compatible(self.snapshot, self.target, child, t_node)?;
-        let old_when = resolve_gate_def_in_snapshot(self.snapshot, current_profile, child)
-            .ok()
-            .and_then(|g| g.when.as_deref());
-        if resolve_gate_def_in_snapshot(self.target, target_profile, t_node)
-            .ok()
-            .is_some_and(|g| gate_has_dynamic_when(g) && old_when != g.when.as_deref())
-        {
+        let old_when = if child.is_shard_root() {
+            None
+        } else {
+            resolve_gate_def_in_snapshot(self.snapshot, current_profile, child)?
+                .when
+                .as_deref()
+        };
+        let new_gate = if t_node.is_shard_root() {
+            None
+        } else {
+            Some(resolve_gate_def_in_snapshot(
+                self.target,
+                target_profile,
+                t_node,
+            )?)
+        };
+        if new_gate.is_some_and(|g| gate_has_dynamic_when(g) && old_when != g.when.as_deref()) {
             return Err(rebind_active_subtree_err(format!(
                 "cannot introduce dynamic when: on active shard node '{}'",
                 child.node_id
@@ -463,13 +488,13 @@ impl<'a> SyncPlanBuilder<'a> {
         obs: &ValidatedObservations,
         pre_ok: bool,
         t_task: &GateNodeRecord,
-    ) {
+    ) -> Result<(), AcddError> {
         if self.acc.has_completed_or_cancelled_ancestor(
             self.snapshot,
             &self.target_by_id,
             t_task.parent_id.as_deref(),
         ) {
-            return;
+            return Ok(());
         }
         let tref = t_task.task_ref.as_ref().expect("task nodes have task_ref");
         self.ensure_parent_block_for_new_task(t_task.parent_id.as_deref(), pre_ok);
@@ -525,9 +550,10 @@ impl<'a> SyncPlanBuilder<'a> {
                 &mut new_shard_children,
                 &mut self.acc,
                 Some(profile),
-            );
+            )?;
         }
         self.added_nodes.extend(new_shard_children);
+        Ok(())
     }
 }
 

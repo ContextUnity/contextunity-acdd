@@ -179,7 +179,7 @@ pub(crate) fn collect_external_satisfied_deps_cached(
     let owned = match owned {
         Some(cached) => cached,
         None => {
-            owned_buf = list_owned_worktrees(&primary).unwrap_or_default();
+            owned_buf = list_owned_worktrees(&primary).unwrap_or_default(); // allow-discard: non-git repo has no owned worktrees
             &owned_buf
         }
     };
@@ -469,6 +469,7 @@ fn resolve_dep_workspace_target(
     let canon =
         resolve_linked_workspace_root(ws_alias, trimmed, &config.linked_workspaces, spec_repos)?;
     if same_repository(primary, &canon) {
+        // allow-discard: fall back to loading checkout adapter
         let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
             acdd_spec::effective_spec_collections(&config.spec_collections)
         } else {
@@ -641,8 +642,8 @@ fn effective_active_run_config<'a>(
     let checkout = run
         .worktree
         .as_deref()
-        .and_then(|path| canonical_root(Path::new(path)).ok())
-        .filter(|path| canonical_root(&config.worktree).ok().as_ref() != Some(path))
+        .and_then(|path| canonical_root(Path::new(path)).ok()) // allow-discard: missing worktree borrows base config
+        .filter(|path| canonical_root(&config.worktree).ok().as_ref() != Some(path)) // allow-discard: uncanonicalized config wt compared as unequal
         .filter(|path| match owned {
             Some(list) => list.contains(path),
             None => list_owned_worktrees(primary).is_ok_and(|list| list.contains(path)),

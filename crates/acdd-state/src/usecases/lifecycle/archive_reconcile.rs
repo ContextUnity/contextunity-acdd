@@ -213,6 +213,7 @@ pub(crate) fn reconcile_restored_runs_with_archives(
         };
 
         let closed_commit = if let Some(ref git_ref) = matched_ref {
+            // allow-discard: optional closed_commit lookup
             git_stdout(
                 ws_root,
                 &["log", "-n", "1", "--format=%H", git_ref, "--", &archive_rel],

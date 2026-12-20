@@ -68,6 +68,7 @@ impl PreloadedReadData {
         let codemap_enabled = codemap_lint.is_some();
         let mut data = Self {
             gov: codemap_lint.and_then(|lint| {
+                // allow-discard: governance hints are optional on read
                 preload_governance(
                     conn,
                     Some(lint),
@@ -155,6 +156,7 @@ impl PreloadedReadData {
             .collect();
             if matches!(mode, ReadMode::Lines | ReadMode::Search) {
                 let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                // allow-discard: enclosing symbol labels are optional
                 data.enclosing_symbols = batch_enclosing_for_paths(conn, &refs).unwrap_or_default();
             }
         }

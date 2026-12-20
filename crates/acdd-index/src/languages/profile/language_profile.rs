@@ -420,7 +420,7 @@ pub trait LanguageProfile: Send + Sync {
     fn bindings(&self, node: Syntax<'_>, source: &str) -> ScopeBindings {
         let syntax = self
             .syntax_grammar_spec_for_language(&node.language())
-            .and_then(|s| s.compile_cached(&node.language()).ok());
+            .and_then(|s| s.compile_cached(&node.language()).ok()); // allow-discard: bindings fall back without grammar
         scope_bindings(node, source, syntax)
     }
     /// Extracts bounded local value-flow facts from a syntax node.

@@ -240,8 +240,8 @@ impl VerifyEnv<'_> {
             Ok(())
         })?;
 
-        #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
-        let _ = append_trace_event(
+        let mut warnings = Vec::new();
+        if let Err(err) = append_trace_event(
             self.layout.as_ref(),
             &self.primary,
             &snapshot.run.run_id,
@@ -254,7 +254,9 @@ impl VerifyEnv<'_> {
                 "trace_status": eval.trace_finish.status.as_str(),
                 "timestamp": eval.trace_finish.finished_at,
             }),
-        );
+        ) {
+            warnings.push(format!("post-commit trace event append failed: {err}"));
+        }
 
         let passed = if eval.outcome.is_ok() {
             true
@@ -275,6 +277,7 @@ impl VerifyEnv<'_> {
             log_relpath: eval.trace_start.log_relpath,
             passed,
             budget: None,
+            warnings,
         })
     }
 
@@ -580,9 +583,9 @@ impl VerifyEnv<'_> {
 
 /// Whether the addressed gate is `save: none` (no verify-wide repo lock).
 fn is_save_none_gate(loaded: &LoadedRunGraph, raw_cursor: &str) -> bool {
-    parse_cursor_for_snapshot(&loaded.snapshot, raw_cursor)
+    parse_cursor_for_snapshot(&loaded.snapshot, raw_cursor) // allow-discard: invalid cursor takes locked verify path
         .ok()
-        .and_then(|c| c.to_node_id().ok())
+        .and_then(|c| c.to_node_id().ok()) // allow-discard: invalid node id takes normal locked verify path
         .and_then(|nid| loaded.snapshot.nodes.iter().find(|n| n.node_id == nid))
         .and_then(|node| find_profile_gate_def_for_node(&loaded.snapshot, &loaded.profile, node))
         .is_some_and(|g| g.save == crate::workflow::SavePolicy::None)

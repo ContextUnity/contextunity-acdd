@@ -9,8 +9,22 @@ fn source_has_decoded_escape(spec: &StringLiteralSpec, source: &str) -> bool {
         w[0] == b'\\'
             && (matches!(
                 w[1],
-                b'n' | b't' | b'r' | b'b' | b'f' | b'v' | b'0' | b'x' | b'u' | b'U' | b'N'
-                    | b'\\' | b'\'' | b'"' | b'`' | b'\n' | b'\r'
+                b'n' | b't'
+                    | b'r'
+                    | b'b'
+                    | b'f'
+                    | b'v'
+                    | b'0'
+                    | b'x'
+                    | b'u'
+                    | b'U'
+                    | b'N'
+                    | b'\\'
+                    | b'\''
+                    | b'"'
+                    | b'`'
+                    | b'\n'
+                    | b'\r'
             ) || (spec.bell_escape && w[1] == b'a')
                 || (spec.octal_escapes && (b'0'..=b'7').contains(&w[1]))
                 || spec.identity_unknown_escapes)
@@ -76,7 +90,7 @@ pub(super) fn extract_required_anchors(
     let capabilities = profile.ast_search_capabilities();
     let syntax = profile
         .syntax_grammar_spec_for_language(&root.language())
-        .and_then(|spec| spec.compile_cached(&root.language()).ok());
+        .and_then(|spec| spec.compile_cached(&root.language()).ok()); // allow-discard: anchor extraction falls back without grammar
     let mut anchors = Vec::new();
 
     struct AnchorWalkContext<'a> {

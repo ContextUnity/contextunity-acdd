@@ -91,7 +91,7 @@ impl WorkspacePathPolicy {
         self.max_snapshot_file_bytes = max_file_bytes;
         self.allowed_binary_extensions = allowed_binary_extensions.map(|exts| {
             exts.into_iter()
-                .filter_map(|ext| normalize_binary_extension(&ext).ok())
+                .filter_map(|ext| normalize_binary_extension(&ext).ok()) // allow-discard: drop unnormalizable extensions; config validation rejects invalid ones
                 .collect()
         });
         self

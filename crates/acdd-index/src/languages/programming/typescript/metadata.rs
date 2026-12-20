@@ -277,7 +277,7 @@ pub(super) fn metadata_with_documented(
 ) -> SymbolMetadata {
     let (param_types, params) =
         extract_param_types_with_documented(javascript, node, source, file, &documented);
-    let syntax = super::grammar::spec_for(javascript)
+    let syntax = super::grammar::spec_for(javascript) // allow-discard: metadata falls back without grammar
         .compile_cached(&node.language())
         .ok();
     let decorators = syntax

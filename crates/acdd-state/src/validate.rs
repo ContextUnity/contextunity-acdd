@@ -42,7 +42,7 @@ fn resolve_validation_state_db(
     match try_resolve_effective_state_db(root, None) {
         Ok(path) => Ok(Some(path)),
         Err(err) if err.code == ErrorCode::WorkflowSchemaInvalid => {
-            let root_canon = acdd_core::fs::workspace_paths::canonical_root(root)
+            let root_canon = acdd_core::fs::workspace_paths::canonical_root(root) // allow-discard: fall back to raw root path
                 .unwrap_or_else(|_| root.to_path_buf());
             let primary = acdd_core::git::primary_worktree_root(&root_canon)
                 .unwrap_or_else(|| root_canon.clone());

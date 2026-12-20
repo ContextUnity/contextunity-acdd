@@ -548,9 +548,9 @@ fn handle_next(
     let ready_gates = ready_cursors
         .iter()
         .filter_map(|raw| {
-            let cursor = parse_cursor_for_snapshot(&graph, raw).ok()?;
+            let cursor = parse_cursor_for_snapshot(&graph, raw).ok()?; // allow-discard: skip unparseable ready cursor
             let node_id = cursor.to_node_id().ok()?;
-            let target_node = crate::machine::graph::find_node(&graph, &node_id).ok()?;
+            let target_node = crate::machine::graph::find_node(&graph, &node_id).ok()?; // allow-discard: skip missing node in dispatch info
             let gate = find_profile_gate_def_for_node_ref(&graph, &profile, target_node)?;
             Some(profile.gate_dispatch_info(raw.clone(), gate, true))
         })
@@ -737,7 +737,7 @@ fn collect_ready_cursors_for_schedule(
     schedule: &crate::machine::schedule::ScheduleReport,
     include_fallback_tref: bool,
 ) -> Result<Vec<String>, AcddError> {
-    let profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run);
+    let profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run)?;
     let mut out = Vec::new();
     for nid in &schedule.ready_root_nodes {
         out.push(NodeCursor::from_node_id(nid)?.to_string());
@@ -768,14 +768,18 @@ fn collect_ready_cursors_for_schedule(
                     .as_ref()
                     .is_some_and(|tref| ready_task_refs.contains(tref))
                 && !crate::machine::graph::has_settled_ancestor(graph, n)
-                && crate::machine::claim::find_in_place_blocking_node(graph, profile.as_ref(), n)
-                    .is_none()
         })
-        .map(|gate| {
-            Ok((
-                gate.seq_order,
-                NodeCursor::from_node_id(&gate.node_id)?.to_string(),
-            ))
+        .filter_map(|gate| {
+            match crate::machine::claim::find_in_place_blocking_node(graph, profile.as_ref(), gate)
+            {
+                Ok(Some(_)) => None,
+                Ok(None) => Some(
+                    NodeCursor::from_node_id(&gate.node_id)
+                        .map(|c| (gate.seq_order, c.to_string()))
+                        .map_err(AcddError::from),
+                ),
+                Err(e) => Some(Err(e)),
+            }
         })
         .collect::<Result<Vec<_>, AcddError>>()?;
 
@@ -915,6 +919,7 @@ pub fn find_profile_gate_def_for_node_ref<'a>(
         return None;
     }
     if node.task_ref.is_some() {
+        // allow-discard: fall through to gate_id lookup
         if let Ok(NodeCursor::Task { gates, .. }) = NodeCursor::from_node_id(&node.node_id) {
             return find_shard_gate_def_in_container(snapshot, profile, node, &gates).or_else(
                 || {
@@ -931,6 +936,7 @@ pub fn find_profile_gate_def_for_node_ref<'a>(
             _ => find_swarm_container_in_workflow(&profile.gates, &node.gate_id),
         };
     }
+    // allow-discard: unparseable node id returns None
     match NodeCursor::from_node_id(&node.node_id).ok()? {
         NodeCursor::Root(gates) => find_root_gate_def_ref(profile, &gates, false),
         NodeCursor::Task { gates, .. } => {

@@ -77,6 +77,7 @@ where
         if !accept(&rel) || !seen.insert(rel.clone()) {
             continue;
         }
+        // allow-discard: skip paths failing worktree confinement
         if let Ok(abs) = checked_child(worktree, Path::new(&rel)) {
             if fs::symlink_metadata(&abs)
                 .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
@@ -114,6 +115,7 @@ fn partition_glob_walk_targets(
                 return;
             }
             let prefix = literal_segs.join("/");
+            // allow-discard: skip glob prefixes failing worktree confinement
             if let Ok(abs) = checked_child(worktree, Path::new(&prefix)) {
                 if abs.is_dir() {
                     walk_roots.insert(abs);
@@ -195,6 +197,7 @@ fn collect_pattern_agent_dirs(
         if has_wildcard && prefix.is_empty() {
             walk_roots.insert(worktree.to_path_buf());
         } else if !prefix.is_empty() {
+            // allow-discard: skip pattern dirs failing worktree confinement
             if let Ok(abs) = checked_child(worktree, Path::new(&prefix)) {
                 if abs.is_dir() {
                     walk_roots.insert(abs);

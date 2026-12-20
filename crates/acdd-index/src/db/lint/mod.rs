@@ -300,7 +300,7 @@ impl LintReportCache {
         paths: &[String],
     ) -> Option<std::collections::BTreeMap<String, crate::db::reader::LintCounts>> {
         let policy = acdd_core::response::ResponsePolicy::default();
-        let page = QueryOptions::resolve(&policy, Some(1), 0, None, None).ok()?;
+        let page = QueryOptions::resolve(&policy, Some(1), 0, None, None).ok()?; // allow-discard: cache peek returns None on error
         let (categories, _) = LintCategory::gate_docs(None, docs_enabled);
         let request = LintRequest {
             target: None,
@@ -313,7 +313,7 @@ impl LintReportCache {
             page: &page,
         };
         let db = conn.path().filter(|p| !p.is_empty()).map(Path::new)?;
-        let key = report_key(conn, &request, Some(&LintDiffContext::default()), true).ok()?;
+        let key = report_key(conn, &request, Some(&LintDiffContext::default()), true).ok()?; // allow-discard: cache peek returns None on error
         let memory = self.0.lock().ok().and_then(|slot| {
             slot.as_ref()
                 .filter(|(cached, _)| *cached == key)

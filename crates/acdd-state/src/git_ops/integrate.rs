@@ -183,15 +183,23 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
     if !rebase_out.status.success() {
         let conflicts = collect_conflicting_paths(rebase_wt);
         acdd_core::platform::failpoint::hit("git_integrate_before_abort");
-        #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
-        let _ = run_git_output(rebase_wt, &["rebase", "--abort"], None, &[], None);
+        let abort_note = match run_git_output(rebase_wt, &["rebase", "--abort"], None, &[], None) {
+            Ok(out) if !out.status.success() => format!(
+                "; rebase --abort failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Err(e) => format!("; rebase --abort error: {e}"),
+            Ok(_) => String::new(),
+        };
         drop(temp_wt_guard);
-        return Err(integration_conflict_error(
+        let mut err = integration_conflict_error(
             "rebase-ff",
             &conflicts,
             &req.source_branch,
             target_branch.as_deref(),
-        ));
+        );
+        err.message.push_str(&abort_note);
+        return Err(err);
     }
 
     let rebased_tip = current_head_commit(rebase_wt)?;
@@ -230,15 +238,19 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
         )?;
         if !ff_out.status.success() {
             let conflicts = collect_conflicting_paths(&req.target_worktree);
-            #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
-            let _ = abort_in_progress_git_ops(&req.target_worktree);
+            let abort_note = abort_in_progress_git_ops(&req.target_worktree)
+                .err()
+                .map(|e| format!("; abort cleanup failed: {e}"))
+                .unwrap_or_default();
             drop(temp_wt_guard);
-            return Err(integration_conflict_error(
+            let mut err = integration_conflict_error(
                 "rebase-ff",
                 &conflicts,
                 &req.source_branch,
                 target_branch.as_deref(),
-            ));
+            );
+            err.message.push_str(&abort_note);
+            return Err(err);
         }
     }
     drop(temp_wt_guard);
@@ -495,6 +507,7 @@ fn integration_conflict_error(
 fn find_branch_worktree(repo_worktree: &Path, branch: &str) -> Option<PathBuf> {
     let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
     let expected_ref = format!("refs/heads/{short}");
+    // allow-discard: unavailable worktree list returns None
     let out = run_git_stdout(
         repo_worktree,
         &["worktree", "list", "--porcelain"],
@@ -546,8 +559,9 @@ impl TempRebaseWorktree {
 impl Drop for TempRebaseWorktree {
     #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
     fn drop(&mut self) {
-        let _ = abort_in_progress_git_ops(&self.worktree_dir);
+        let _ = abort_in_progress_git_ops(&self.worktree_dir); // allow-discard: Drop cannot propagate
         let wt_str = self.worktree_dir.to_string_lossy().into_owned();
+        // allow-discard: Drop cannot propagate
         let _ = run_git_output(
             &self.primary_worktree,
             &["worktree", "remove", "--force", &wt_str],
@@ -555,6 +569,7 @@ impl Drop for TempRebaseWorktree {
             &[],
             None,
         );
+        // allow-discard: Drop cannot propagate
         let _ = run_git_output(
             &self.primary_worktree,
             &["worktree", "prune"],

@@ -21,7 +21,7 @@ pub(crate) fn lexical_binding_owner<'tree>(
             || scope_bindings(
                 scope,
                 source,
-                super::PYTHON_SPEC.compile_cached(&scope.language()).ok(),
+                super::PYTHON_SPEC.compile_cached(&scope.language()).ok(), // allow-discard: bindings fall back without grammar
             )
             .all
             .iter()

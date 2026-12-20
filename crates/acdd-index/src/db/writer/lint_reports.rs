@@ -40,7 +40,7 @@ pub(crate) fn load_or_store<T: Serialize + DeserializeOwned>(
         report: &report,
     };
     if let Ok(bytes) = serde_json::to_vec(&payload) {
-        acdd_core::fs::atomic::atomic_write(&path, &bytes, false).ok();
+        acdd_core::fs::atomic::atomic_write(&path, &bytes, false).ok(); // allow-discard: best-effort sidecar cache write; report already computed
     }
     Ok(report)
 }

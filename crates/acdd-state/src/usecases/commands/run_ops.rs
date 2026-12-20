@@ -248,9 +248,10 @@ fn write_rebound_profile_mirror(primary: &Path, run_id: &RunId, rebound: &Resolv
         return;
     };
     let rel = format!("{ACDD_DIR}/run/{run_id}/profile.resolved.yaml");
+    // allow-discard: audit mirror is optional
     if let Ok(dest) = checked_child(primary, Path::new(&rel)) {
         #[expect(clippy::let_underscore_must_use, reason = "write-only audit mirror")]
-        let _ = atomic_write(&dest, resolved_yaml.as_bytes(), false);
+        let _ = atomic_write(&dest, resolved_yaml.as_bytes(), false); // allow-discard: write-only audit mirror
     }
 }
 

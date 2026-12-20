@@ -102,34 +102,40 @@ pub(crate) enum ScopeContention {
     Reserved,
 }
 
-/// Yield shard roots contended by `excluding` under `contention`.
+/// Return shard roots contended by `excluding` under `contention`.
 pub(crate) fn contended_task_nodes<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: Option<&'a MachineProfileInput>,
     excluding: &'a str,
     worktree: Option<&'a str>,
     contention: ScopeContention,
-) -> impl Iterator<Item = &'a GateNodeRecord> + 'a {
-    let mine = super::graph::find_node(snapshot, excluding).ok();
+) -> Result<Vec<&'a GateNodeRecord>, AcddError> {
+    let mine = super::graph::find_node(snapshot, excluding).ok(); // allow-discard: missing node yields no task_ref exclusion
     let my_task_ref = mine.and_then(|m| m.task_ref.as_ref());
-    snapshot.nodes.iter().filter(move |o| {
-        o.is_shard_root()
-            && o.node_id != excluding
-            && !(my_task_ref.is_some() && o.task_ref.as_ref() == my_task_ref)
-            && match contention {
-                ScopeContention::ClaimedUnfinished => {
-                    is_task_mutating_claimed_unfinished(snapshot, profile, o)
-                        && !mine.is_some_and(|m| {
-                            super::contention::tasks_have_distinct_worktrees(
-                                snapshot, m, worktree, o,
-                            )
-                        })
-                }
-                ScopeContention::Reserved => {
-                    !matches!(o.status, NodeStatus::Completed | NodeStatus::Cancelled)
-                }
+    let mut out = Vec::new();
+    for o in &snapshot.nodes {
+        if !o.is_shard_root()
+            || o.node_id == excluding
+            || (my_task_ref.is_some() && o.task_ref.as_ref() == my_task_ref)
+        {
+            continue;
+        }
+        let contended = match contention {
+            ScopeContention::ClaimedUnfinished => {
+                is_task_mutating_claimed_unfinished(snapshot, profile, o)?
+                    && !mine.is_some_and(|m| {
+                        super::contention::tasks_have_distinct_worktrees(snapshot, m, worktree, o)
+                    })
             }
-    })
+            ScopeContention::Reserved => {
+                !matches!(o.status, NodeStatus::Completed | NodeStatus::Cancelled)
+            }
+        };
+        if contended {
+            out.push(o);
+        }
+    }
+    Ok(out)
 }
 
 /// Reject `candidate_scope` if it overlaps another task selected by `contention`.
@@ -150,7 +156,7 @@ pub(crate) fn check_task_scope_overlap(
     } else {
         "already-claimed unfinished"
     };
-    for other in contended_task_nodes(snapshot, profile, excluding, candidate_worktree, contention)
+    for other in contended_task_nodes(snapshot, profile, excluding, candidate_worktree, contention)?
     {
         if scopes_overlap(candidate_scope, &container_scope(snapshot, other)) {
             let err = AcddError::new(
@@ -167,36 +173,40 @@ pub(crate) fn check_task_scope_overlap(
 pub(crate) fn claimed_unfinished_mutating_scopes(
     snapshot: &RunGraphSnapshot,
     profile: Option<&MachineProfileInput>,
-) -> Vec<(TaskRef, Vec<String>)> {
-    snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.is_shard_root() && is_task_mutating_claimed_unfinished(snapshot, profile, n))
-        .filter_map(|n| {
-            n.task_ref
-                .clone()
-                .map(|tr| (tr, container_scope(snapshot, n)))
-        })
-        .collect()
+) -> Result<Vec<(TaskRef, Vec<String>)>, AcddError> {
+    let mut out = Vec::new();
+    for n in &snapshot.nodes {
+        if n.is_shard_root() && is_task_mutating_claimed_unfinished(snapshot, profile, n)? {
+            if let Some(tr) = n.task_ref.clone() {
+                out.push((tr, container_scope(snapshot, n)));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn is_task_mutating_claimed_unfinished(
     snapshot: &RunGraphSnapshot,
     profile: Option<&MachineProfileInput>,
     task_node: &GateNodeRecord,
-) -> bool {
+) -> Result<bool, AcddError> {
     if !is_task_claimed_unfinished(snapshot, task_node) {
-        return false;
+        return Ok(false);
     }
     let Some(profile) = profile else {
-        return true;
+        return Ok(true);
     };
-    snapshot.nodes.iter().any(|n| {
-        n.kind == NodeKind::Gate
+    for n in &snapshot.nodes {
+        if n.kind == NodeKind::Gate
             && n.task_ref == task_node.task_ref
+            && n.status != NodeStatus::Cancelled
             && (n.claim_revision >= 1
                 || matches!(n.status, NodeStatus::InProgress | NodeStatus::Completed))
-            && resolve_gate_def_in_snapshot(snapshot, profile, n)
-                .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
-    })
+            && resolve_gate_def_in_snapshot(snapshot, profile, n)?.save
+                != crate::workflow::SavePolicy::None
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

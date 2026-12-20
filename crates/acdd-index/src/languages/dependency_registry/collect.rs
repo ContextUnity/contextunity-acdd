@@ -132,7 +132,7 @@ impl DependencyRegistry {
         let Some(root) = root else {
             return Self::bundled_framework_rules();
         };
-        let adapter = crate::scanner::load_adapter(root, None).ok();
+        let adapter = crate::scanner::load_adapter(root, None).ok(); // allow-discard: collect works without acdd.yaml
         Self::collect_with_scan_config(root, adapter.as_ref())
     }
 
@@ -141,7 +141,7 @@ impl DependencyRegistry {
         root: &Path,
         adapter: Option<&crate::scanner::Adapter>,
     ) -> Self {
-        Self::try_collect_with_scan_config(root, adapter).unwrap_or_default()
+        Self::try_collect_with_scan_config(root, adapter).unwrap_or_default() // allow-discard: infallible wrapper falls back to default
     }
 
     /// Collects dependency metadata and framework manifests, returning explicit parse errors.

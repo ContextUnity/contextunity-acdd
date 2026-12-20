@@ -48,6 +48,7 @@ fn relativize_db_path(
 fn push_run_managed_paths(config: &StateEngineConfig, run: &RunRecord, managed: &mut Vec<String>) {
     if let Some(ref sp) = run.spec_path {
         managed.push(sp.clone());
+        // allow-discard: skip archive path when collection invalid
         if let Ok(archive_rel) = compute_archive_relpath(config, run.collection.as_deref(), sp) {
             managed.push(archive_rel);
         }

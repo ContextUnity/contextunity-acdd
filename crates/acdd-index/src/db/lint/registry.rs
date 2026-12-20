@@ -195,6 +195,7 @@ impl Evaluator {
                         None => Err(()),
                     },
                     ArchSourceProvider::Disk(root) => Ok(root.and_then(|r| {
+                        // allow-discard: deleted/unreadable file yields None
                         acdd_core::fs::confined_io::read_confined_utf8(r, Path::new(rel)).ok()
                     })),
                 };
@@ -491,10 +492,10 @@ fn run_lane(
 
 /// A read-only connection holding one read transaction on `db` at `generation`.
 fn open_pinned(db: &Path, generation: &str) -> Option<Connection> {
-    let conn = open_raw_confined_readonly(db).ok()?;
+    let conn = open_raw_confined_readonly(db).ok()?; // allow-discard: pinned reader falls back to primary conn
     conn.execute_batch("PRAGMA mmap_size=268435456; BEGIN DEFERRED")
         .ok()?;
-    let current = read_metadata(&conn, MetadataKey::OutputRoot).ok()?;
+    let current = read_metadata(&conn, MetadataKey::OutputRoot).ok()?; // allow-discard: missing metadata falls back to primary conn
     (current == generation).then_some(conn)
 }
 

@@ -161,7 +161,7 @@ pub fn render_archive_markdown_with_collections(
         })?;
 
     let task_token =
-        crate::schema::resolve_spec_schema(parsed.spec.as_deref(), owning_col, collections)
+        crate::schema::resolve_spec_schema(parsed.spec.as_deref(), owning_col, collections) // allow-discard: fall back to default "task" item token
             .ok()
             .and_then(|s| s.items.get("tasks").and_then(|t| t.item.clone()))
             .unwrap_or_else(|| "task".to_owned());

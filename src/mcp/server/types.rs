@@ -574,7 +574,7 @@ impl Server {
 
     /// Invocation config rebased onto `root` for `WorkspaceServices::load_adapter`.
     pub(crate) fn invocation_config(&self, root: &std::path::Path) -> Option<PathBuf> {
-        let root = scanner::canonical_root(root).ok()?;
+        let root = scanner::canonical_root(root).ok()?; // allow-discard: uncanonicalizable root uses default config
         rebase_invocation_settings(self.invocation.as_deref()?, &root).config
     }
 

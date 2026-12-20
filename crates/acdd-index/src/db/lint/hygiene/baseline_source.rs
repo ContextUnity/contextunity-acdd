@@ -103,8 +103,7 @@ fn load_git_blobs(
     let bref = git_ref.unwrap_or("HEAD");
     // `cat-file` reports every path of an unresolvable revision missing, so resolve it first.
     if acdd_core::git::resolve_git_commit(root, bref).is_err() {
-        let unborn_head =
-            bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
+        let unborn_head = bref == "HEAD" && matches!(acdd_core::git::git_head_oid(root), Ok(None));
         for &path in paths.iter().filter(|_| unborn_head) {
             on_source(path, None);
         }

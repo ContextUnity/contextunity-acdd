@@ -31,7 +31,7 @@ impl Server {
                     let adapter_ref = match root_adapter {
                         Some(adapter) => Some(adapter),
                         None => {
-                            loaded_owned = self.adapter_for(&root).ok();
+                            loaded_owned = self.adapter_for(&root).ok(); // allow-discard: allow root resolution without adapter
                             loaded_owned.as_ref()
                         }
                     };
@@ -152,6 +152,7 @@ fn is_owned_worktree_path(
         if canon == rcd || canon.starts_with(rcd) {
             return false;
         }
+        // allow-discard: non-git path fails ownership check
         if let Ok(cand_common) = acdd_core::git::git_common_dir(canon) {
             if canonicalize_macos_var(&cand_common) == rcd {
                 return true;
@@ -189,7 +190,7 @@ fn resolve_explicit_worktree_with_linked(
         return Ok(root);
     }
 
-    let repo_common_dir = acdd_core::git::git_common_dir(&repository)
+    let repo_common_dir = acdd_core::git::git_common_dir(&repository) // allow-discard: non-git repo has no common dir
         .ok()
         .map(|p| canonicalize_macos_var(&p));
 

@@ -535,7 +535,7 @@ fn check_matched_symbol_claim_range(
         *ctx.line_count_cache
             .entry(claim.target_path.clone())
             .or_insert_with(|| {
-                ctx.source_loader
+                ctx.source_loader // allow-discard: unreadable source skips range check
                     .read(ctx.conn, root, &claim.target_path)
                     .ok()
                     .map(|src| src.lines().count().max(1))
@@ -610,7 +610,7 @@ fn check_symbol_claims(
         indexed_code_paths,
     } = load_symbol_claim_targets_for_paths(conn, &target_paths)?;
     let resolved_root: Option<PathBuf> = workspace_root.map(Path::to_path_buf).or_else(|| {
-        read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
+        read_metadata_optional(conn, MetadataKey::WorkspaceRoot) // allow-discard: optional metadata fallback
             .ok()
             .flatten()
             .map(PathBuf::from)

@@ -856,7 +856,7 @@ pub(super) fn extract_with_frontier(
                     else {
                         return false;
                     };
-                    keyword(parent, ctx.source, &attachment.keyword)
+                    keyword(parent, ctx.source, &attachment.keyword) // allow-discard: missing/ambiguous keyword does not match
                         .ok()
                         .flatten()
                         == Some(call)

@@ -44,8 +44,8 @@ fn enumerate_worktree_roots(
 ) -> Vec<(String, PathBuf)> {
     let mut seen = BTreeSet::new();
     let mut roots = Vec::new();
-    let cur_canon = canonical_root(current_root).unwrap_or_else(|_| current_root.to_path_buf());
-    let pri_canon = canonical_root(primary_root).unwrap_or_else(|_| primary_root.to_path_buf());
+    let cur_canon = canonical_root(current_root).unwrap_or_else(|_| current_root.to_path_buf()); // allow-discard: fall back to raw path
+    let pri_canon = canonical_root(primary_root).unwrap_or_else(|_| primary_root.to_path_buf()); // allow-discard: fall back to raw path
 
     if cur_canon.is_dir() && seen.insert(cur_canon.clone()) {
         roots.push(cur_canon.clone());
@@ -217,6 +217,7 @@ fn preload_archive_fingerprints_and_cleanliness(
             .filter_map(|info| info.head.as_deref())
             .flat_map(|head| dirs.iter().map(move |path| (head, path.as_str())))
             .collect();
+        // allow-discard: cache preload miss falls back to live reads
         if let Ok(ids) = git_object_ids_at_paths_batch(primary_canon, &queries) {
             for (info, chunk) in worktree_info
                 .iter()
@@ -249,7 +250,7 @@ fn preload_archive_fingerprints_and_cleanliness(
                 s.spawn(move || {
                     *slot = Some((
                         wt.clone(),
-                        git_paths_clean_against_head(wt, refs).unwrap_or(false),
+                        git_paths_clean_against_head(wt, refs).unwrap_or(false), // allow-discard: assume dirty on git error so disk is read
                     ));
                 });
             }
@@ -426,6 +427,7 @@ impl ArchiveCollector<'_> {
                 .unwrap_or_else(|| {
                     literal_archive_dirs(collections).is_some_and(|dirs| {
                         let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+                        // allow-discard: assume dirty on git error so disk is read
                         git_paths_clean_against_head(wt_path, &refs).unwrap_or(false)
                     })
                 });

@@ -763,7 +763,7 @@ impl LanguageProfile for Rust {
             } else {
                 Default::default()
             };
-        let syntax = grammar::RUST_SPEC.compile_cached(&node.language()).ok();
+        let syntax = grammar::RUST_SPEC.compile_cached(&node.language()).ok(); // allow-discard: metadata falls back without grammar
         let param_bindings =
             crate::ast::bindings::callable_param_bindings(node, source, syntax.as_deref());
         if node.kind() == "enum_variant" {

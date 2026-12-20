@@ -61,11 +61,11 @@ pub fn build_roadmap(
     let primary = acdd_core::git::primary_worktree_root(config.workspace_root)
         .unwrap_or_else(|| config.workspace_root.to_path_buf());
     let current_root =
-        canonical_root(config.worktree).unwrap_or_else(|_| config.worktree.to_path_buf());
-    let primary_canon = canonical_root(&primary).unwrap_or(primary);
+        canonical_root(config.worktree).unwrap_or_else(|_| config.worktree.to_path_buf()); // allow-discard: fall back to raw path
+    let primary_canon = canonical_root(&primary).unwrap_or(primary); // allow-discard: fall back to raw path
     let collections = effective_spec_collections(config.spec_collections);
 
-    let worktree_info = list_owned_worktrees_info(&primary_canon).unwrap_or_default();
+    let worktree_info = list_owned_worktrees_info(&primary_canon).unwrap_or_default(); // allow-discard: empty worktrees outside git repos
     let owned_worktrees: Vec<PathBuf> = worktree_info.iter().map(|w| w.path.clone()).collect();
     let active_runs_by_spec = overlay.load_roadmap_active_runs()?;
 

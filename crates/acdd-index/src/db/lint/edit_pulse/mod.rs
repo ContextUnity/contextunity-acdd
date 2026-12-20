@@ -237,6 +237,7 @@ fn extract_live_files(
             .get(&rel)
             .and_then(Option::as_ref)
             .and_then(|base_src| {
+                // allow-discard: skip unparseable baseline file
                 crate::ast::extract_typed_with_role(&rel, lang, base_src, roles.classify(&rel)).ok()
             });
         let unchanged_callables = base_typed.as_ref().map(callable_baseline_set);

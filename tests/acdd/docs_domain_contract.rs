@@ -478,6 +478,41 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         matches!(specs_fail, DomainCheckOutcome::Failed { .. }),
         "invalid spec should fail docs.specs: {specs_fail:?}"
     );
+    // Failed open of an existing corrupt code-map DB must return an error, not silently act absent.
+    let bad_db = root.join(".acdd/code-map.sqlite");
+    fs::create_dir_all(bad_db.parent().unwrap()).unwrap();
+    fs::write(&bad_db, b"not a valid sqlite database").unwrap();
+    let bad_db_err = cfg_provider
+        .provide_context(
+            "code.symbols",
+            &DomainContextReq {
+                run_id: RunId::new("r1").unwrap(),
+                node_cursor: "t1.build".parse().unwrap(),
+                gate_id: "build".parse().unwrap(),
+                workspace_root: root.to_path_buf(),
+                worktree: root.to_path_buf(),
+                admitted_scope: Vec::new(),
+                target: None,
+                max_bytes: 8_192,
+                path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
+                baseline_ref: None,
+                candidate_tree: None,
+                candidate_object_dir: None,
+                rejected_claim_trees: Vec::new(),
+                reserved_task_scopes: Vec::new(),
+                lens_globs: Vec::new(),
+                citation_text: None,
+                params: serde_json::Value::Null,
+            },
+        )
+        .expect_err("corrupt existing code-map.sqlite must error instead of returning empty");
+    assert!(
+        bad_db_err
+            .to_string()
+            .contains("failed to open code-map database candidate"),
+        "unexpected error for corrupt code-map DB: {bad_db_err:#}"
+    );
+    fs::remove_file(&bad_db).unwrap();
 }
 
 #[test]

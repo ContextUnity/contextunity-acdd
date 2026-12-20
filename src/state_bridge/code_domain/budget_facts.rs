@@ -16,7 +16,7 @@ impl CodeDomainProvider {
     ) -> Option<BudgetTestFacts> {
         let (wt, alt) = (req.worktree.as_path(), req.alt_object_dir.as_deref());
         let tree = req.candidate_tree.as_str();
-        let names = git_diff_z(wt, "--name-only", &req.baseline, tree, alt).ok()?;
+        let names = git_diff_z(wt, "--name-only", &req.baseline, tree, alt).ok()?; // allow-discard: caller falls back when git diff unavailable
         let mut facts = BudgetTestFacts {
             candidate_tree: req.candidate_tree.clone(),
             baseline_spans: Default::default(),
@@ -43,13 +43,14 @@ impl CodeDomainProvider {
             .iter()
             .flat_map(|(rel, _)| [(req.baseline.as_str(), rel.as_str()), (tree, rel.as_str())])
             .collect();
-        let mut blobs = git_blobs_at_paths(wt, &specs, alt).ok()?.into_iter();
+        let mut blobs = git_blobs_at_paths(wt, &specs, alt).ok()?.into_iter(); // allow-discard: caller falls back when git blobs unavailable
         for (rel, lang) in &sources {
             for spans in [&mut facts.baseline_spans, &mut facts.candidate_spans] {
                 let found = blobs
                     .next()
                     .and_then(|blob| blob.ok().flatten())
                     .and_then(|src| {
+                        // allow-discard: unparseable file contributes no test spans
                         acdd_index::db::test_scope::source_test_spans(rel, lang, &src).ok()
                     })
                     .filter(|found| !found.is_empty());
@@ -65,7 +66,7 @@ impl CodeDomainProvider {
 impl BudgetSpansProvider for CodeDomainProvider {
     fn budget_test_facts(&self, req: &BudgetFactsReq) -> Option<BudgetTestFacts> {
         let classifier =
-            acdd_index::pipeline::workspace_file_role_classifier(&req.worktree, &self.config)
+            acdd_index::pipeline::workspace_file_role_classifier(&req.worktree, &self.config) // allow-discard: fall back when role classifier unavailable
                 .ok()?;
         Self::budget_facts_with(&classifier, req)
     }

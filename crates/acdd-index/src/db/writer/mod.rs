@@ -293,6 +293,7 @@ fn reset_existing_tables(tx: &Connection) -> Result<()> {
         "INSERT INTO node_search(node_search) VALUES('delete-all')",
         [],
     )?;
+    // allow-discard: doc_search FTS table may be absent on older schemas
     cached(
         tx,
         "INSERT INTO doc_search(doc_search) VALUES('delete-all')",

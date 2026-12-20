@@ -469,7 +469,7 @@ pub(super) fn collect_file_prod_lines_violations(
         baseline.read(&over_err, |path, src| {
             let base_end = src.and_then(|source| {
                 let lang = crate::languages::for_path(Path::new(path))?;
-                let typed = crate::ast::extract_typed(path, lang.id(), source).ok()?;
+                let typed = crate::ast::extract_typed(path, lang.id(), source).ok()?; // allow-discard: unparseable baseline skips ratchet
                 typed_prod_max_end(&typed.facts)
             });
             baseline_max_end.insert(path.to_owned(), base_end);

@@ -132,6 +132,7 @@ pub(super) fn node_value_flow<'a>(
     {
         return Some(std::borrow::Cow::Borrowed(facts.as_ref()));
     }
+    // allow-discard: corrupt/absent value flow yields None
     ValueFlowFacts::deserialize_for_scope(
         node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW),
         false,

@@ -264,43 +264,40 @@ impl MachineProfileInput {
         snapshot: &RunGraphSnapshot,
         node: &GateNodeRecord,
         gate: &MachineGateDef,
-    ) -> bool {
+    ) -> Result<bool, AcddError> {
         if node.kind != NodeKind::Gate {
-            return false;
+            return Ok(false);
         }
         if node.task_ref.is_some() {
             if gate.is_leaf_swarm() {
-                return true;
+                return Ok(true);
             }
             if gate.pass.is_some() {
-                return false;
+                return Ok(false);
             }
-            let Some(parent) = node
-                .parent_id
-                .as_deref()
-                .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
-            else {
-                return false;
+            let Some(pid) = node.parent_id.as_deref() else {
+                return Ok(false);
             };
+            let parent = crate::machine::graph::find_node(snapshot, pid)?;
             if !parent.is_shard_root() {
-                return false;
+                return Ok(false);
             }
-            return gate.save.produces_receipt()
+            return Ok(gate.save.produces_receipt()
                 || !crate::machine::tree::linear::has_next_non_recovery_linear_sibling(
                     snapshot,
                     self,
                     &[],
                     node,
-                );
+                )?);
         }
-        gate.pass.is_none()
+        Ok(gate.pass.is_none()
             && node.parent_id.is_none()
             && (gate.save.produces_receipt()
                 || (!crate::machine::graph::is_pre_task_root_node(snapshot, node)
                     && self.gates.last().is_some_and(|g| {
                         g.id == gate.id && g.swarm.is_none() && g.children.is_empty()
                     })
-                    && !gate.need.is_empty()))
+                    && !gate.need.is_empty())))
     }
 
     /// Return `true` when a `save: none` gate skips Git `TreeOid` snapshots (`claim`/`verify`/`submit`),
@@ -921,11 +918,26 @@ fn convert_gate_def(
 /// Decode [`MachineProfileInput`] once from `run.profile_json` for scheduling/overlay queries.
 pub(crate) fn decode_machine_profile_from_run(
     run: &crate::types::RunRecord,
-) -> Option<MachineProfileInput> {
-    if run.profile_json.is_empty() {
-        return None;
+) -> Result<Option<MachineProfileInput>, AcddError> {
+    if run.profile_json.is_empty() || run.profile_json.trim() == "{}" {
+        return Ok(None);
     }
-    let workflow =
-        serde_json::from_str::<crate::workflow::ResolvedWorkflow>(&run.profile_json).ok()?;
-    to_machine_profile(&workflow, None).ok()
+    let workflow = crate::workflow::ResolvedWorkflow::from_persisted_json(&run.profile_json)
+        .map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("corrupt runs.profile_json for '{}': {err}", run.run_id),
+            )
+        })?;
+    to_machine_profile(&workflow, None)
+        .map(Some)
+        .map_err(|err| {
+            AcddError::new(
+                err.code,
+                format!(
+                    "invalid machine profile in runs.profile_json for '{}': {}",
+                    run.run_id, err.message
+                ),
+            )
+        })
 }

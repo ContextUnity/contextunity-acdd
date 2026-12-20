@@ -49,7 +49,7 @@ pub(super) fn collect_profile_dir_files(
         ..WalkOptions::default()
     };
     dirs.iter()
-        .filter_map(|dir| checked_child(worktree, Path::new(dir)).ok())
+        .filter_map(|dir| checked_child(worktree, Path::new(dir)).ok()) // allow-discard: skip unconfined profile dir
         .filter(|abs_dir| abs_dir.is_dir())
         .flat_map(|abs_dir| {
             nested_files_ignoring(worktree, &abs_dir, options, ignored_names.clone())
@@ -73,6 +73,7 @@ pub(super) fn compute_specs_digest(
 ) -> String {
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     let mut record_file = |rel: &str| {
+        // allow-discard: skip unconfined file in specs digest
         if let Ok(abs) = checked_child(worktree, Path::new(rel)) {
             if fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file()) {
                 if let Ok(bytes) = fs::read(&abs) {
@@ -97,7 +98,7 @@ pub(super) fn compute_specs_digest(
     let col_dirs: Vec<(&SpecConfig, PathBuf)> = effective_cols
         .values()
         .flat_map(|col| {
-            let dirs = col.resolve_dirs(worktree).unwrap_or_default();
+            let dirs = col.resolve_dirs(worktree).unwrap_or_default(); // allow-discard: skip unresolvable spec dir in digest
             dirs.into_iter().map(move |dir| (col, dir))
         })
         .collect();

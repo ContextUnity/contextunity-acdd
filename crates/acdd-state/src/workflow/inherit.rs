@@ -423,6 +423,7 @@ fn collect_when_tags(gates: &[WorkingGate]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for gate in gates {
         if let Some(ref w) = gate.gate.when {
+            // allow-discard: invalid `when` expr is rejected by workflow validation
             if let Ok(expr) = WhenExpr::parse(w) {
                 out.extend(expr.referenced_tags());
             }

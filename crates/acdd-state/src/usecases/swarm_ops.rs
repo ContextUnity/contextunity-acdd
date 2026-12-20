@@ -122,9 +122,9 @@ pub(crate) fn extract_blackboard_mentions(
                 }
             }
             acdd_core::BlackboardRecipient::Node(cursor) => {
-                parse_cursor_for_snapshot(snapshot, &cursor)
+                parse_cursor_for_snapshot(snapshot, &cursor) // allow-discard: unparseable mention stays literal
                     .ok()
-                    .and_then(|c| c.to_node_id().ok())
+                    .and_then(|c| c.to_node_id().ok()) // allow-discard: invalid node id stays literal
                     .map_or_else(|| format!("@{cursor}"), |nid| format!("@{nid}"))
             }
             other => other.to_string(),
@@ -153,12 +153,11 @@ fn resolve_recipient_filter(
                 ));
             };
             if let Some(g) = graph_opt {
-                if let Ok(profile) = parse_profile_from_run(&g.run) {
-                    let (coord_agent, coord_container, _) =
-                        resolve_nearest_coordinator_and_thread(g, &profile, Some(ctx_nid));
-                    if let (Some(agent), Some(cid)) = (coord_agent, coord_container) {
-                        return Ok(scoped_coordinator_mention(&agent, &cid));
-                    }
+                let profile = parse_profile_from_run(&g.run)?;
+                let (coord_agent, coord_container, _) =
+                    resolve_nearest_coordinator_and_thread(g, &profile, Some(ctx_nid));
+                if let (Some(agent), Some(cid)) = (coord_agent, coord_container) {
+                    return Ok(scoped_coordinator_mention(&agent, &cid));
                 }
             }
             Err(AcddError::new(
@@ -168,7 +167,9 @@ fn resolve_recipient_filter(
         }
         acdd_core::BlackboardRecipient::Node(cursor) => {
             if let Some(g) = graph_opt {
+                // allow-discard: fall back to literal mention
                 if let Ok(c) = parse_cursor_for_snapshot(g, &cursor) {
+                    // allow-discard: fall back to literal mention
                     if let Ok(nid) = c.to_node_id() {
                         return Ok(format!("@{nid}"));
                     }
@@ -187,15 +188,18 @@ fn resolve_blackboard_thread_id(
     run_id: &acdd_core::contracts::ids::RunId,
 ) -> Result<String, AcddError> {
     if let Some(g) = graph_opt {
+        // allow-discard: fall through to cursor match
         if let Ok((cid, _)) = resolve_container_node_id(g, raw) {
             return Ok(cid);
         }
+        // allow-discard: fall through to raw thread id
         if let Ok(nid) = normalize_cursor_opt(Some(g), raw) {
             if g.nodes.iter().any(|n| n.node_id == nid) {
                 return Ok(nid);
             }
         }
         if !require_exists {
+            // allow-discard: optional normalization keeps raw id
             return Ok(normalize_cursor_opt(Some(g), raw).unwrap_or_else(|_| raw.to_owned()));
         }
         return Err(AcddError::new(
@@ -209,7 +213,7 @@ fn resolve_blackboard_thread_id(
             format!("blackboard wait thread_id '{raw}' does not exist in run '{run_id}'"),
         ));
     }
-    Ok(normalize_cursor_opt(None, raw).unwrap_or_else(|_| raw.to_owned()))
+    Ok(normalize_cursor_opt(None, raw).unwrap_or_else(|_| raw.to_owned())) // allow-discard: optional normalization keeps raw id
 }
 
 pub(crate) fn handle_blackboard_read(
@@ -404,6 +408,7 @@ fn resolve_container_node_id(
     snapshot: &RunGraphSnapshot,
     raw: &str,
 ) -> Result<(String, String), AcddError> {
+    // allow-discard: fall through to gate_id lookup
     if let Ok(cursor) = parse_cursor_for_snapshot(snapshot, raw) {
         let nid = cursor.to_node_id()?;
         if snapshot.nodes.iter().any(|n| n.node_id == nid) {

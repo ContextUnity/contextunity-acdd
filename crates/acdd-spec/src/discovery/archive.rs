@@ -371,7 +371,8 @@ pub fn collect_archived_specs(
             let owning = collections
                 .get_key_value(col_name)
                 .map(|(k, v)| (k.as_str(), v));
-            let schema = owning.and_then(|o| resolve_spec_schema(None, Some(o), collections).ok());
+            let schema = owning.and_then(|o| resolve_spec_schema(None, Some(o), collections).ok()); // allow-discard: fall back to schema-less roadmap parse
+                                                                                                    // allow-discard: contract ignores unparseable legacy archive frontmatter
             if let Ok(doc) = parse_spec_for_roadmap(raw, schema.as_ref(), owning, collections) {
                 out.push((col_name.to_owned(), rel_posix, doc));
             }

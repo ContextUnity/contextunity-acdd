@@ -641,7 +641,7 @@ impl CodeMapReader {
     }
     /// Classify free text with SQLite's parser (the single owner of "is this SQL?").
     pub fn classify_sql(&self, text: &str) -> reader::SqlStatementClass {
-        reader::diagnostics::classify_sql_statement(self.conn(), text)
+        reader::diagnostics::classify_sql_statement(self.conn(), text) // allow-discard: parse failure classifies text as NotSql
             .unwrap_or(reader::SqlStatementClass::NotSql)
     }
     /// Execute `code_map_analyze` / `acdd query analyze` with the requested mode.

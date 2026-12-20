@@ -184,7 +184,7 @@ pub(super) fn rebind_active_subtree_err(msg: impl Into<String>) -> AcddError {
 pub(super) fn gate_has_dynamic_when(gate: &MachineGateDef) -> bool {
     gate.when
         .as_deref()
-        .and_then(|w| WhenExpr::parse(w).ok())
+        .and_then(|w| WhenExpr::parse(w).ok()) // allow-discard: invalid `when` expr rejected by workflow validation
         .is_some_and(|e| e.references_dynamic_when())
 }
 
@@ -192,7 +192,7 @@ pub(super) fn swarm_has_runtime_when(gates: &[MachineGateDef]) -> bool {
     gates.iter().any(|g| {
         g.when
             .as_deref()
-            .and_then(|w| WhenExpr::parse(w).ok())
+            .and_then(|w| WhenExpr::parse(w).ok()) // allow-discard: invalid `when` expr rejected by workflow validation
             .is_some_and(|e| e.references_runtime_namespace())
             || swarm_has_runtime_when(&g.children)
     })
@@ -213,27 +213,25 @@ pub(super) fn is_static_spec_swarm_materialized(
     profile: &MachineProfileInput,
     target_swarm: &GateNodeRecord,
     spec_tasks_empty: bool,
-) -> bool {
+) -> Result<bool, AcddError> {
     if target_swarm.parent_id.is_some() || !is_swarm_container_node(target, target_swarm) {
-        return false;
+        return Ok(false);
     }
-    let Ok(gate_def) = resolve_gate_def_in_snapshot(target, profile, target_swarm) else {
-        return false;
-    };
+    let gate_def = resolve_gate_def_in_snapshot(target, profile, target_swarm)?;
     let Some(ref sw) = gate_def.swarm else {
-        return false;
+        return Ok(false);
     };
     if !sw_over_spec_tasks(&sw.over, false) {
-        return false;
+        return Ok(false);
     }
     if target
         .nodes
         .iter()
         .any(|n| n.parent_id.as_deref() == Some(target_swarm.node_id.as_str()) && n.is_shard_root())
     {
-        return true;
+        return Ok(true);
     }
-    spec_tasks_empty && gate_def.when.is_none() && !swarm_has_runtime_when(&sw.gates)
+    Ok(spec_tasks_empty && gate_def.when.is_none() && !swarm_has_runtime_when(&sw.gates))
 }
 
 pub(super) fn dep_satisfied_for_sync(

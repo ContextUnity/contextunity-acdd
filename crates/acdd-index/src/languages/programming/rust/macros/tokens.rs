@@ -11,7 +11,7 @@ pub(in crate::languages::programming::rust) fn unquote_rust_string(
     node: Syntax<'_>,
     source: &str,
 ) -> Option<String> {
-    let grammar = RUST_SPEC.compile_cached(&node.language()).ok()?;
+    let grammar = RUST_SPEC.compile_cached(&node.language()).ok()?; // allow-discard: grammar failure returns None
     crate::ast::string_literal::decode_string_literal(&grammar, node, source)
 }
 

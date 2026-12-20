@@ -123,7 +123,7 @@ fn append_initial_swarm_container(
     let sw_has_runtime_gate_when = sw.gates.iter().any(|g| {
         g.when
             .as_deref()
-            .and_then(|w| WhenExpr::parse(w).ok())
+            .and_then(|w| WhenExpr::parse(w).ok()) // allow-discard: invalid `when` expr rejected by workflow validation
             .is_some_and(|e| e.references_runtime_namespace())
     });
     let defer_static_swarm = !container_ready && (gate.when.is_some() || sw_has_runtime_gate_when);

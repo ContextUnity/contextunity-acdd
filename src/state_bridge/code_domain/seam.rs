@@ -1,6 +1,6 @@
 use super::super::common::CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT;
 use super::super::specs_digest::combine_file_hashes;
-use super::super::worktree_db::{open_code_db_readonly, resolve_worktree_config};
+use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config};
 use super::super::worktree_scope::{collect_scoped_worktree_files, index_generation};
 use super::common::{contains_identifier, is_callable_kind, CodeDomainProvider};
 use acdd_core::fs::confined_io::checked_child;
@@ -48,7 +48,8 @@ impl PreparedSeamState {
 impl CodeDomainProvider {
     pub(super) fn prepare_seam_state(&self, req: &DomainCheckReq) -> Result<PreparedSeamState> {
         let policy = &req.path_policy;
-        let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let conn =
+            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
         let index_gen = index_generation(conn.as_ref());
 
         let adapter =

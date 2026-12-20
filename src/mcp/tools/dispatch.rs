@@ -379,7 +379,7 @@ fn invalid_format_policy(
 }
 
 fn active_tool_count(server: &Server) -> usize {
-    let adapter = server.adapter_for(&server.root).unwrap_or_default();
+    let adapter = server.adapter_for(&server.root).unwrap_or_default(); // allow-discard: ServerConfig instructions fall back to default modules
     let static_tools = Server::tool_router().list_all();
     let active_static = acdd_core::subsystems::filter_subsystem_tools(
         static_tools.iter().map(|tool| tool.name.as_ref()),
@@ -411,19 +411,19 @@ pub(super) fn get_info(server: &Server) -> rmcp::model::ServerConfig {
 }
 
 pub(super) fn get_tool(server: &Server, name: &str) -> Option<rmcp::model::Tool> {
-    let adapter = server.adapter_for(&server.root).ok()?;
+    let adapter = server.adapter_for(&server.root).ok()?; // allow-discard: get_tool returns None when adapter fails
     if acdd_core::subsystems::disabled_tool_error(name, &adapter.modules).is_some() {
         return None;
     }
     if let Some(tool) = Server::tool_router().get(name).cloned() {
         return Some(tool);
     }
-    let providers = server.domain_providers(&adapter).ok()?;
+    let providers = server.domain_providers(&adapter).ok()?; // allow-discard: get_tool returns None without providers
     providers
         .plugin_tools()
         .into_iter()
         .find(|(full_name, _)| full_name == name)
-        .and_then(|(full_name, def)| plugin_tool_to_rmcp(full_name, def).ok())
+        .and_then(|(full_name, def)| plugin_tool_to_rmcp(full_name, def).ok()) // allow-discard: omit malformed plugin tool schema
 }
 
 pub(super) async fn list_tools(
@@ -591,7 +591,7 @@ fn prepare_tool_call_blocking(
     // Lazily build CompositeDomainProvider only for dynamic plugin tools.
     let providers = if !is_static_route {
         loaded_adapter.as_ref().and_then(|a| {
-            server_prep
+            server_prep // allow-discard: static tool dispatch continues without providers
                 .domain_providers_for(&ws_root, Some(&target_db), a)
                 .ok()
         })
@@ -628,6 +628,7 @@ fn prepare_tool_call_blocking(
         a.modules
             .is_subsystem_enabled(SubsystemId::State)
             .then(|| {
+                // allow-discard: tracing span context is optional
                 crate::state_bridge::resolve_worktree_span_context(
                     &ws_root,
                     &target_root,
@@ -693,7 +694,7 @@ async fn execute_plugin_tool_route(
             run_id: span_ctx.as_ref().map(|c| c.run_id.clone()),
             node_cursor: span_ctx
                 .as_ref()
-                .and_then(|c| NodeCursor::from_node_id(&c.node_id).ok()),
+                .and_then(|c| NodeCursor::from_node_id(&c.node_id).ok()), // allow-discard: omit cursor when node id unparseable
         };
         providers.call_tool(&tool_name_owned, &Value::Object(filtered_args), &req)
     })
@@ -779,7 +780,7 @@ pub(super) async fn call_tool(
         None => OutputFormat::default(),
         Some(value) => match value
             .as_str()
-            .and_then(|requested| OutputFormat::parse(requested).ok())
+            .and_then(|requested| OutputFormat::parse(requested).ok()) // allow-discard: None branch returns invalid-format error
         {
             Some(format) => format,
             None => {
@@ -854,6 +855,7 @@ pub(super) async fn call_tool(
         });
     let span_state_db = prep.loaded_adapter.as_ref().and_then(|_| {
         let ws_root = primary_workspace_root_for(&server.root, &prep.target_root);
+        // allow-discard: tracing retention db is optional
         acdd_state::usecases::deps::try_resolve_effective_state_db(&ws_root, server.state_db()).ok()
     });
     let mut span_guard = crate::telemetry::SpanGuard::from_worktree_context(

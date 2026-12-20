@@ -626,7 +626,7 @@ pub(super) fn collect_public_surface_violations(
     }
 
     let resolved_root = workspace_root.map(Path::to_path_buf).or_else(|| {
-        read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
+        read_metadata_optional(conn, MetadataKey::WorkspaceRoot) // allow-discard: optional metadata fallback
             .ok()
             .flatten()
             .map(PathBuf::from)

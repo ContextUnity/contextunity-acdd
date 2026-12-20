@@ -46,7 +46,7 @@ fn plan_reopen(
     obs: &ValidatedObservations,
     input: &ReopenInput,
 ) -> Result<TransitionPlan, acdd_core::errors::AcddError> {
-    let (dummy_profile, _) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, false);
+    let (dummy_profile, _) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
     let TransitionOutcome::Plan(plan) = evaluate_transition(
         snapshot,
         &dummy_profile,

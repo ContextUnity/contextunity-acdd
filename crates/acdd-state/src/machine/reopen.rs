@@ -55,10 +55,9 @@ fn reset_container_children<'a>(
     force_pending: bool,
     watch_ids: &mut BTreeSet<&'a str>,
     transition: &mut TransitionPlan,
-) {
-    let limit = find_node(snapshot, container_id).ok().map_or(1, |parent| {
-        subtree_activation_limit(snapshot, profile, parent)
-    });
+) -> Result<(), AcddError> {
+    let parent = find_node(snapshot, container_id)?;
+    let limit = subtree_activation_limit(snapshot, profile, parent)?;
 
     let mut children: Vec<&GateNodeRecord> = snapshot
         .nodes
@@ -93,9 +92,10 @@ fn reset_container_children<'a>(
                 !ready,
                 watch_ids,
                 transition,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 fn push_reopen_patch_once(
@@ -243,7 +243,7 @@ fn reset_following_sequential_siblings<'a>(
     cur: &GateNodeRecord,
     watch_ids: &mut BTreeSet<&'a str>,
     transition: &mut TransitionPlan,
-) {
+) -> Result<(), AcddError> {
     for sib in &snapshot.nodes {
         let same_phase = cur.parent_id.is_some()
             || is_pre_task_root_node(snapshot, cur) == is_pre_task_root_node(snapshot, sib);
@@ -267,9 +267,10 @@ fn reset_following_sequential_siblings<'a>(
                 true,
                 watch_ids,
                 transition,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 fn reopen_parent_container_node<'a>(
@@ -317,11 +318,11 @@ fn reopen_ancestors<'a>(
     while let Some(ref parent_id) = cur.parent_id {
         let parent = find_node(snapshot, parent_id)?;
         let parent_is_swarm = is_swarm_container_node(snapshot, parent);
-        let parent_is_parallel = resolve_parallel_parent(snapshot, profile, cur).is_some();
+        let parent_is_parallel = resolve_parallel_parent(snapshot, profile, cur)?.is_some();
         if !parent_is_parallel && !parent_is_swarm {
             reset_following_sequential_siblings(
                 snapshot, profile, now_utc, cur, watch_ids, transition,
-            );
+            )?;
         }
         reopen_parent_container_node(snapshot, parent, cur, watch_ids, transition);
         cur = parent;
@@ -364,7 +365,7 @@ pub(crate) fn plan_reopen(
             false,
             &mut watch_ids,
             &mut transition,
-        );
+        )?;
     }
     reopen_ancestors(
         snapshot,

@@ -261,7 +261,7 @@ pub(super) fn build_state_engine_config(
         response_policy: adapter.response.clone(),
         retain_traces: adapter.retain_traces,
         max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
-        allowed_binary_extensions: adapter
+        allowed_binary_extensions: adapter // allow-discard: invalid extensions already rejected by adapter load
             .limits
             .normalized_allowed_binary_extensions()
             .ok()

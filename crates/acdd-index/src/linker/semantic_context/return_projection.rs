@@ -35,7 +35,7 @@ impl<'a> Context<'a> {
                 let spec = match compiled {
                     Some(spec) => spec,
                     None => {
-                        parsed = ReturnTypeSpec::parse(base).ok()?;
+                        parsed = ReturnTypeSpec::parse(base).ok()?; // allow-discard: unparseable return spec returns None
                         &parsed
                     }
                 };

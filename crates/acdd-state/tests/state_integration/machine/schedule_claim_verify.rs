@@ -1205,3 +1205,101 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
         ErrorCode::TaskScopeConflict
     );
 }
+
+#[test]
+fn ac06_error_propagation_matrix() {
+    let (profile, mut snap) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
+    let obs = ValidatedObservations::default();
+    // Corrupt stored workflow JSON fails schedule instead of silently returning empty profile.
+    snap.run.profile_json = "{not-valid-workflow".to_owned();
+    let err = compute_schedule(&snap, &obs).unwrap_err();
+    assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+    assert!(
+        err.message.contains(snap.run.run_id.as_str()),
+        "expected run id in error message, got: {}",
+        err.message
+    );
+    // Shard root whose parent_id points to a missing enclosing swarm container fails closed.
+    let mut bad_parent_snap = snap.clone();
+    let shard_node = bad_parent_snap
+        .nodes
+        .iter_mut()
+        .find(|n| n.is_shard_root())
+        .expect("sample graph has shard root");
+    shard_node.parent_id = Some("missing-swarm-parent".to_owned());
+    let child_gate = bad_parent_snap
+        .nodes
+        .iter()
+        .find(|n| n.parent_id.as_deref() == Some("task:T1"))
+        .expect("sample graph has child gate")
+        .clone();
+    let err = acdd_state::machine::graph::resolve_gate_def_in_snapshot(
+        &bad_parent_snap,
+        &profile,
+        &child_gate,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+    assert!(
+        err.message.contains("missing-swarm-parent"),
+        "expected missing parent id in error message, got: {}",
+        err.message
+    );
+    // Precompleted linear sibling with unresolvable gate definition fails gate_closes_container.
+    let (_, mut bad_sib_snap) =
+        RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
+    let mut t1_children: Vec<_> = bad_sib_snap
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.parent_id.as_deref() == Some("task:T1"))
+        .map(|(i, n)| (i, n.seq_order))
+        .collect();
+    t1_children.sort_by_key(|&(_, seq)| seq);
+    let (first_idx, sib_idx) = (t1_children[0].0, t1_children[1].0);
+    let first_gate = bad_sib_snap.nodes[first_idx].clone();
+    let mut first_def = acdd_state::machine::graph::resolve_gate_def_in_snapshot(
+        &bad_sib_snap,
+        &profile,
+        &first_gate,
+    )
+    .expect("first gate resolves")
+    .clone();
+    first_def.pass = None;
+    first_def.save = acdd_state::workflow::SavePolicy::None;
+    let sib = &mut bad_sib_snap.nodes[sib_idx];
+    sib.status = NodeStatus::Completed;
+    sib.claim_revision = 0;
+    sib.accepted_tree = None;
+    sib.node_id = "task:T1:missing-sibling-gate".to_owned();
+    sib.gate_id = "missing-sibling-gate".to_owned();
+    let err = profile
+        .gate_closes_container(&bad_sib_snap, &first_gate, &first_def)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+    assert!(
+        err.message.contains("missing-sibling-gate"),
+        "expected missing sibling gate id in error message, got: {}",
+        err.message
+    );
+    // R5-01: Earlier cancelled removed sibling gate is skipped during recovery classification.
+    let (_, mut cancelled_snap) =
+        RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
+    let mut removed = first_gate.clone();
+    removed.node_id = "task:T1:removed-earlier-gate".to_owned();
+    removed.gate_id = "removed-earlier-gate".to_owned();
+    removed.status = NodeStatus::Cancelled;
+    removed.seq_order = first_gate.seq_order - 1;
+    cancelled_snap.nodes.push(removed);
+    assert!(!profile
+        .gate_closes_container(&cancelled_snap, &first_gate, &first_def)
+        .expect("cancelled removed sibling is skipped"));
+    // R5-02: Task gate with present dangling parent_id fails gate_closes_container.
+    let mut dangling = first_gate.clone();
+    dangling.parent_id = Some("missing-parent-container".to_owned());
+    let err = profile
+        .gate_closes_container(&bad_sib_snap, &dangling, &first_def)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+    assert!(err.message.contains("missing-parent-container"));
+}

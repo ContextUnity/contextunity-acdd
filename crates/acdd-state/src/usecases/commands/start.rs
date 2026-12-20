@@ -1,6 +1,6 @@
 //! `start` command handler and initial run worktree/dependency resolution.
 
-use crate::git_ops::commit::{current_branch_name, current_head_commit};
+use crate::git_ops::commit::{current_branch_name, current_head_commit_opt};
 use crate::git_ops::worktree::{
     canonicalize_macos_var, create_managed_worktree, remove_worktree_and_branch, CreateWorktreeReq,
     RepoWorktreeLayout,
@@ -284,7 +284,10 @@ fn start_holding_repo_lock(
         None if layout.is_some() => current_branch_name(source)?,
         None => None,
     };
-    let target_base_commit = layout.and_then(|_| current_head_commit(source).ok());
+    let target_base_commit = layout
+        .map(|_| current_head_commit_opt(source))
+        .transpose()?
+        .flatten();
 
     let worktree_base = target_base
         .as_deref()
@@ -395,6 +398,7 @@ fn start_holding_repo_lock(
     }) {
         if let Some((wt, br)) = created_managed {
             #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
+            // allow-discard: error-path cleanup before returning err
             let _ = remove_worktree_and_branch(primary, Some(&wt), Some(&br), true);
         }
         return Err(err);
@@ -422,6 +426,7 @@ fn start_holding_repo_lock(
     })?;
 
     #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
+    // allow-discard: post-commit trace JSONL is best-effort
     let _ = append_trace_event(
         layout,
         primary,
@@ -980,17 +985,15 @@ static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 fn generate_run_id(prefix: &str) -> Result<RunId, AcddError> {
     let seq = RUN_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     let ts = Utc::now().format("%Y%m%d%H%M%S");
-    let pid = std::process::id();
-    let clean_prefix: String = prefix
+    let clean: String = prefix
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
         .take(20)
         .collect();
-    let head = if clean_prefix.is_empty() || !clean_prefix.as_bytes()[0].is_ascii_alphanumeric() {
-        "run"
+    let head = if clean.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        clean.as_str()
     } else {
-        clean_prefix.as_str()
+        "run"
     };
-    let raw = format!("{head}-{ts}-{pid}-{seq}");
-    RunId::new(raw).map_err(AcddError::from)
+    RunId::new(format!("{head}-{ts}-{}-{seq}", std::process::id())).map_err(AcddError::from)
 }

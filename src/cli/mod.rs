@@ -440,7 +440,7 @@ impl Cli {
         output: &mut dyn io::Write,
     ) -> Result<()> {
         let explicit_config = self.config.as_deref().map(|p| root.join(p));
-        let modules = acdd_core::config::load_adapter_report(root, explicit_config.as_deref())
+        let modules = acdd_core::config::load_adapter_report(root, explicit_config.as_deref()) // allow-discard: validate reports config errors itself
             .ok()
             .map(|report| report.adapter.modules);
         if modules
@@ -739,6 +739,7 @@ fn build_cli_span_guard(
         .modules
         .is_subsystem_enabled(SubsystemId::State)
         .then(|| {
+            // allow-discard: tracing span context is optional
             crate::state_bridge::resolve_worktree_span_context(
                 root,
                 span_worktree,
@@ -756,6 +757,7 @@ fn build_cli_span_guard(
         adapter.retain_traces,
     );
     if span_ctx.is_some() {
+        // allow-discard: tracing retention db is optional
         if let Ok(db) = acdd_state::usecases::deps::try_resolve_effective_state_db(root, state_db) {
             span = span.with_state_db(db);
         }

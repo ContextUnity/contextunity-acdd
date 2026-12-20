@@ -43,7 +43,7 @@ fn resolve_graph_counts(
     }
     let stats = db.edge_stats_for_path_or_id(id, path)?;
     let page = super::QueryOptions::resolve(&adapter.response, Some(1), 0, None, None)?;
-    let tests = db
+    let tests = db // allow-discard: covering test counts are optional pulse enrichment
         .tests_paged_with_path(
             if id.is_empty() { path } else { id },
             None,
@@ -179,6 +179,7 @@ pub(super) fn attach_delta_edit_pulse(
         adapter: Some(adapter),
         link_fn: None,
     };
+    // allow-discard: delta edit_pulse hints are optional
     if let Ok(report) = crate::db::evaluate_edit_pulse(db, &request) {
         if !report.lines.is_empty() {
             value["edit_pulse"] = json!({
@@ -414,7 +415,7 @@ pub(super) fn render_search_hits(
         db.and_then(|c| {
             let missing = collect_missing_enclosing_paths(hits, default_path);
             (!missing.is_empty())
-                .then(|| c.batch_enclosing_for_paths(&missing).ok())
+                .then(|| c.batch_enclosing_for_paths(&missing).ok()) // allow-discard: enclosing headers are optional
                 .flatten()
         })
         .unwrap_or_default()

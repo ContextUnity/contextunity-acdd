@@ -220,7 +220,7 @@ pub(in crate::usecases) fn cleanup_tombstone(
                 let force = entry.force
                     || (tomb.terminal_status == TerminalStatus::Completed
                         && tomb.closed_commit.as_ref().is_some_and(|closed| {
-                            is_branch_merged_into_ref(&primary, &entry.path_or_ref, closed.as_str())
+                            is_branch_merged_into_ref(&primary, &entry.path_or_ref, closed.as_str()) // allow-discard: failed merge probe does not force-delete
                                 .unwrap_or(false)
                         }));
                 remove_worktree_and_branch(&primary, None, Some(&entry.path_or_ref), force).is_ok()
@@ -237,7 +237,7 @@ pub(in crate::usecases) fn cleanup_tombstone(
         Err(_) => all_ok = false,
     }
     #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
-    let _ = prune_old_run_trace_dirs(&primary, backend, config.retain_traces, None, None);
+    let _ = prune_old_run_trace_dirs(&primary, backend, config.retain_traces, None, None); // allow-discard: trace pruning retried on next cleanup
     if all_ok {
         exec_tx_with(backend, |tx| tx.mark_tombstone_cleaned(&tomb.run_id))?;
     }

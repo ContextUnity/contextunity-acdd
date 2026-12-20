@@ -46,28 +46,36 @@ fn try_reserve_swarm_slot<'a>(
     node_patches: &[NodeStatusPatch],
     task_node: &'a GateNodeRecord,
     active_by_container: &mut std::collections::BTreeMap<&'a str, usize>,
-) -> bool {
+) -> Result<bool, AcddError> {
     let Some(ref pid) = task_node.parent_id else {
-        return true;
+        return Ok(true);
     };
-    let parent_container = snapshot.nodes.iter().find(|c| &c.node_id == pid);
-    if parent_container.is_some_and(|c| {
-        effective_node_status(snapshot, node_patches, &c.node_id) == Some(NodeStatus::Pending)
-    }) {
-        return false;
+    let Some(parent_container) = snapshot.nodes.iter().find(|c| &c.node_id == pid) else {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "missing swarm parent container '{pid}' for task '{}'",
+                task_node.node_id
+            ),
+        ));
+    };
+    if effective_node_status(snapshot, node_patches, &parent_container.node_id)
+        == Some(NodeStatus::Pending)
+    {
+        return Ok(false);
     }
-    let max_conc = parent_container
-        .and_then(|c| resolve_gate_def_in_snapshot(snapshot, profile, c).ok())
-        .and_then(|g| g.swarm.as_ref())
+    let max_conc = resolve_gate_def_in_snapshot(snapshot, profile, parent_container)?
+        .swarm
+        .as_ref()
         .and_then(|sw| sw.max_concurrency);
     if let Some(limit) = max_conc {
         let active = active_by_container.get(pid.as_str()).copied().unwrap_or(0);
         if active >= limit {
-            return false;
+            return Ok(false);
         }
         *active_by_container.entry(pid.as_str()).or_insert(0) += 1;
     }
-    true
+    Ok(true)
 }
 
 fn activate_first_task_gate<'a>(
@@ -91,11 +99,11 @@ fn activate_first_task_gate<'a>(
             == Some(NodeStatus::Pending)
             && !activate_node_and_parallel_children(
                 snapshot, profile, first_gate, watch_ids, plan,
-            ));
+            )?);
     if need_chain {
-        let first_pass = resolve_gate_def_in_snapshot(snapshot, profile, first_gate)
-            .ok()
-            .and_then(|d| d.pass.as_deref());
+        let first_pass = resolve_gate_def_in_snapshot(snapshot, profile, first_gate)?
+            .pass
+            .as_deref();
         activate_pass_chain(snapshot, profile, first_gate, first_pass, watch_ids, plan)?;
     }
     Ok(())
@@ -140,7 +148,7 @@ fn unlock_eligible_pending_tasks<'a>(
                 &plan.node_patches,
                 task_node,
                 &mut active_by_container,
-            )
+            )?
         {
             continue;
         }

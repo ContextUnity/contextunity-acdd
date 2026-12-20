@@ -385,9 +385,10 @@ impl ManagedChild {
             };
         }
         let pid = i32::try_from(self.child.id()).map_err(io::Error::other)?;
-        let should_force = force_kill || !self.poll_exited().unwrap_or(false);
+        let should_force = force_kill || !self.poll_exited().unwrap_or(false); // allow-discard: poll error assumes still running and forces kill
         if should_force {
             Self::signal_process_group(pid)?;
+            // allow-discard: poll error falls back to child.kill
             if self.reaped.is_none() && !self.poll_exited().unwrap_or(false) {
                 if let Err(err) = self.child.kill() {
                     if !Self::is_harmless_kill_err(&err) {
@@ -398,7 +399,7 @@ impl ManagedChild {
         } else {
             // Even after leader exit, ensure any lingering group descendants are terminated.
             #[expect(clippy::let_underscore_must_use, reason = "leader exited; best-effort")]
-            let _ = Self::signal_process_group(pid);
+            let _ = Self::signal_process_group(pid); // allow-discard: leader exited; best-effort group cleanup
         }
 
         if let Some(status) = self.reaped {
@@ -422,7 +423,7 @@ impl Drop for ManagedChild {
     fn drop(&mut self) {
         if !self.cleaned_up {
             #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
-            let _ = self.terminate_group_and_reap(true);
+            let _ = self.terminate_group_and_reap(true); // allow-discard: Drop cannot propagate
         }
     }
 }
@@ -491,7 +492,7 @@ fn drain_pipe_events(
 
     loop {
         if !child_exited {
-            child_exited = managed.poll_exited().unwrap_or(false);
+            child_exited = managed.poll_exited().unwrap_or(false); // allow-discard: poll error continues draining until timeout
         }
         if child_exited && ended_streams >= 2 {
             break;

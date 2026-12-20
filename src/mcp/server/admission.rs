@@ -109,7 +109,7 @@ impl Server {
         if !std::fs::symlink_metadata(&self.db).is_ok_and(|metadata| metadata.is_file()) {
             return None;
         }
-        cache::identity(&self.db)
+        cache::identity(&self.db) // allow-discard: cache miss forces fresh reader open
             .ok()
             .filter(|identity| *identity == cached.identity)
     }

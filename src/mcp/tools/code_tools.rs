@@ -247,6 +247,7 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             let source = p
                 .source_input
                 .resolve_with(policy, p.page.generation.as_deref(), None)?;
+            // allow-discard: read works without active node context
             let node_ctx = crate::state_bridge::active_node_context(
                 &server.root,
                 adapter,

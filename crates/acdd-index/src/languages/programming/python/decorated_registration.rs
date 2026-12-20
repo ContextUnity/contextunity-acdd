@@ -28,7 +28,7 @@ fn decorator_binds_at_module(
             if scope_bindings(
                 node,
                 source,
-                super::PYTHON_SPEC.compile_cached(&node.language()).ok(),
+                super::PYTHON_SPEC.compile_cached(&node.language()).ok(), // allow-discard: bindings fall back without grammar
             )
             .all
             .iter()

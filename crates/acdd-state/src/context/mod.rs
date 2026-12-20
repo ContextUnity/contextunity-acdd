@@ -115,7 +115,8 @@ impl GateContextAssembler {
             .map(|c| c.claim_tree.clone())
             .collect();
         let reserved_task_scopes = if let Some(root) = shard_root {
-            contended_task_nodes(snapshot, None, &root.node_id, None, Reserved)
+            contended_task_nodes(snapshot, None, &root.node_id, None, Reserved)?
+                .into_iter()
                 .filter_map(|other| {
                     Some(DomainTaskScope {
                         task_ref: other.task_ref.clone()?,

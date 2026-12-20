@@ -724,7 +724,7 @@ pub fn build_rich_graph(
             None,
             NodeKind::Container,
             None,
-            "tasks#0",
+            "tasks",
             0,
             NodeStatus::Ready,
             Vec::new(),

@@ -173,7 +173,7 @@ pub(crate) fn workspace_dependency_registry(
     explicit_root
         .map(Path::to_path_buf)
         .or_else(|| {
-            read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
+            read_metadata_optional(conn, MetadataKey::WorkspaceRoot) // allow-discard: optional metadata fallback
                 .ok()
                 .flatten()
                 .map(PathBuf::from)

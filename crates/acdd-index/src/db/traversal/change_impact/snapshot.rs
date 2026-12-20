@@ -270,7 +270,7 @@ fn load_change_postimage(
         let output = git::git_command(root, &["show", &format!(":0:{path}")])?;
         Ok(output.status.success().then_some(output.stdout))
     } else {
-        Ok(worktree_postimage(root, adapter, path).ok())
+        Ok(worktree_postimage(root, adapter, path).ok()) // allow-discard: deleted/unreadable worktree file yields None postimage
     }
 }
 

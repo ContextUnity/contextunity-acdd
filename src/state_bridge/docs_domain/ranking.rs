@@ -2,7 +2,7 @@
 
 use super::super::diff_paths::collect_active_diff_paths;
 use super::super::spec_collection::{candidate_matches_diff_symbols, is_global_wildcard};
-use super::super::worktree_db::open_code_db_readonly;
+use super::super::worktree_db::open_code_db_readonly_result;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, scopes_overlap, WorkspacePathPolicy,
@@ -49,11 +49,13 @@ pub(super) fn rank_and_budget_candidates(
                 BTreeSet::new(),
                 BTreeSet::new(),
             )
-        } else if let Some(reader) = open_code_db_readonly(root, &req.worktree, code_db) {
+        } else if let Some(reader) = open_code_db_readonly_result(root, &req.worktree, code_db)? {
             let (symbols, changed_hashes) = if !diff_paths.is_empty() {
-                reader
-                    .changed_symbol_seeds(&req.worktree, req.baseline_ref.as_deref(), &diff_paths)
-                    .unwrap_or_default()
+                reader.changed_symbol_seeds(
+                    &req.worktree,
+                    req.baseline_ref.as_deref(),
+                    &diff_paths,
+                )?
             } else {
                 (BTreeSet::new(), BTreeSet::new())
             };
