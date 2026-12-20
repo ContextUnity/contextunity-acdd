@@ -78,6 +78,9 @@ fn node_fact_predicates_require_every_listed_fact() {
         test_role: role.parse().ok(),
         entrypoint: entry.parse().ok(),
         details_keys: vec![],
+        field_type: None,
+        param_types: vec![],
+        return_type: None,
     };
     let keyed = |keys: &[NodeDetailKey]| IndexedNode {
         details_keys: keys.to_vec(),

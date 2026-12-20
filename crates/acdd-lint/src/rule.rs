@@ -14,14 +14,16 @@ use std::fmt;
 use std::str::FromStr;
 
 closed_lint_enum! {
-    /// Closed set of 8 language-agnostic architectural rule primitives.
+    /// Closed set of language-agnostic architectural rule primitives.
     pub enum ArchRuleKind {
         ForbidDependency => "forbid_dependency",
         AllowOnlyDependencies => "allow_only_dependencies",
         SingleOwner => "single_owner",
+        TableSingleWriter => "table_single_writer",
         ForbidCycles => "forbid_cycles",
         BoundaryEntry => "boundary_entry",
         MustImplement => "must_implement",
+        TypeContract => "type_contract",
         DocIntegrity => "doc_integrity",
         AstPattern => "ast_pattern",
         Builtin => "builtin",
@@ -56,6 +58,12 @@ pub struct ArchRuleSpec {
     pub edge_kinds: Vec<EdgeKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confidences: Vec<EdgeConfidence>,
+    /// Optional loop-site predicate for call edges (`true`: inside loop body, `false`: outside loop body).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_loop: Option<bool>,
+    /// Require nominal-type consistency across same-named parameters in matching callables (`type_contract`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consistent_param_types: bool,
     #[serde(default)]
     pub include_tests: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,6 +146,10 @@ impl ArchRuleSpec {
                 format!("{rule_ctx}.depth must be at least 1"),
             ));
         }
+        self.validate_kind_fields(&rule_ctx)
+    }
+
+    fn validate_kind_fields(&self, rule_ctx: &str) -> Result<(), AcddError> {
         match self.kind {
             ArchRuleKind::ForbidDependency
             | ArchRuleKind::AllowOnlyDependencies
@@ -152,9 +164,30 @@ impl ArchRuleSpec {
                     ));
                 }
             }
-            ArchRuleKind::SingleOwner => {
+            ArchRuleKind::SingleOwner | ArchRuleKind::TableSingleWriter => {
                 if self.owner_paths.is_empty() || self.to.is_none() {
-                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("{rule_ctx} (single_owner) requires non-empty 'owner_paths' and 'to' selector")));
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!(
+                            "{rule_ctx} ({}) requires non-empty 'owner_paths' and 'to' selector",
+                            self.kind
+                        ),
+                    ));
+                }
+            }
+            ArchRuleKind::TypeContract => {
+                let has_tp = self
+                    .from
+                    .as_ref()
+                    .and_then(|f| f.type_patterns.as_ref())
+                    .is_some_and(|tp| !tp.is_empty());
+                if self.from.is_none() || (!has_tp && !self.consistent_param_types) {
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!(
+                            "{rule_ctx} (type_contract) requires 'from' selector with non-empty 'type_patterns' or 'consistent_param_types: true'"
+                        ),
+                    ));
                 }
             }
             ArchRuleKind::BoundaryEntry => {

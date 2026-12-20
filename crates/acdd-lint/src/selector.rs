@@ -9,6 +9,65 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Persisted type-fact patterns keyed by fact slot (`field`, `parameter`, `return_type`).
+/// Unknown keys fail closed at deserialize time listing the valid keys.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TypePatterns {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub return_type: Vec<String>,
+}
+
+impl TypePatterns {
+    /// Return `true` when no type patterns are configured in any slot.
+    pub fn is_empty(&self) -> bool {
+        self.field.is_empty() && self.parameter.is_empty() && self.return_type.is_empty()
+    }
+
+    /// Validate that no pattern string is empty.
+    pub fn validate(&self, ctx: &str) -> Result<(), AcddError> {
+        validate_non_empty_strings(&self.field, &format!("{ctx}.field"))?;
+        validate_non_empty_strings(&self.parameter, &format!("{ctx}.parameter"))?;
+        validate_non_empty_strings(&self.return_type, &format!("{ctx}.return_type"))?;
+        Ok(())
+    }
+
+    /// Match a single `pattern` against a rendered `type_text` on identifier-segment boundaries (or glob when `*`/`?` is present).
+    pub fn matches_text(pattern: &str, type_text: &str) -> bool {
+        let pat = pattern.trim();
+        let ty = type_text.trim();
+        if pat.is_empty() || ty.is_empty() {
+            return false;
+        }
+        if pat == ty {
+            return true;
+        }
+        if pat.contains('*') || pat.contains('?') {
+            return glob_matches(pat, ty);
+        }
+        if pat.contains("::") || pat.contains('.') {
+            return ty.match_indices(pat).any(|(start, _)| {
+                let end = start + pat.len();
+                let before_ok = ty[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                let after_ok = ty[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                before_ok && after_ok
+            });
+        }
+        ty.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|seg| seg == pat)
+    }
+}
+
 /// Language-agnostic selector matching zones, path globs, symbols, external prefixes, decorators, or languages.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +101,9 @@ pub struct ZoneSelector {
     /// Persisted details keys; a node matches when it carries any listed key. Unknown keys fail closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details_keys: Vec<NodeDetailKey>,
+    /// Type-pattern predicates over persisted `field`, `parameter`, and `return_type` facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_patterns: Option<TypePatterns>,
 }
 
 impl ZoneSelector {
@@ -61,13 +123,17 @@ impl ZoneSelector {
         !self.symbols.is_empty() || !self.decorators.is_empty() || self.has_node_fact_predicates()
     }
 
-    /// Return `true` when the selector constrains node kind, visibility, test role, entrypoint category, or details key.
+    /// Return `true` when the selector constrains node kind, visibility, test role, entrypoint category, details key, or type patterns.
     pub fn has_node_fact_predicates(&self) -> bool {
         !(self.node_kinds.is_empty()
             && self.visibility.is_empty()
             && self.test_roles.is_empty()
             && self.entrypoint_categories.is_empty()
-            && self.details_keys.is_empty())
+            && self.details_keys.is_empty()
+            && self
+                .type_patterns
+                .as_ref()
+                .is_none_or(TypePatterns::is_empty))
     }
 
     /// Return `true` when every configured node-fact predicate lists the node's fact.
@@ -145,6 +211,9 @@ impl ZoneSelector {
         validate_non_empty_strings(&self.external_symbols, &format!("{ctx}.external_symbols"))?;
         validate_non_empty_strings(&self.decorators, &format!("{ctx}.decorators"))?;
         validate_non_empty_strings(&self.languages, &format!("{ctx}.languages"))?;
+        if let Some(tp) = &self.type_patterns {
+            tp.validate(&format!("{ctx}.type_patterns"))?;
+        }
         Ok(())
     }
 }

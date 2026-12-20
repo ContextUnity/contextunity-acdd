@@ -3,6 +3,21 @@ use super::relations::{reference, strip_receiver, RelationSpan};
 use super::syntax::{text, Syntax};
 use crate::models::{details::NodeDetailKey, Edge, Facts, Node};
 
+/// Extract a persisted `field_type` annotation from a field declaration node's `type` child.
+pub(super) fn extract_field_type(
+    node: Syntax<'_>,
+    source: &str,
+    type_syntax: &crate::languages::types::TypeSyntax,
+) -> Option<serde_json::Value> {
+    let type_node = node.child_by_field_name("type")?;
+    let raw = text(type_node, source).trim();
+    let cleaned = raw
+        .strip_prefix(':')
+        .filter(|rest| !rest.starts_with(':'))
+        .map_or(raw, str::trim);
+    (!cleaned.is_empty()).then(|| serde_json::json!(type_syntax.annotation(cleaned)))
+}
+
 struct FieldOwner<'a> {
     id: &'a str,
     qualname: &'a str,
@@ -17,6 +32,7 @@ fn add_field(
     name: &str,
     line: usize,
     end_line: usize,
+    field_type: Option<serde_json::Value>,
 ) -> String {
     let qualname = format!("{}.{name}", owner.qualname);
     if let Some(n) = facts.nodes.iter().find(|n| {
@@ -27,6 +43,10 @@ fn add_field(
         return n.id.clone();
     }
     let id = crate::models::NodeId::new("field", owner.path, line, &qualname).to_string();
+    let details = match field_type {
+        Some(ft) => serde_json::json!({ "field_type": ft }),
+        None => serde_json::Value::Null,
+    };
     facts.push_node(Node {
         native_semantic: None,
         id: id.clone(),
@@ -40,7 +60,7 @@ fn add_field(
         language: crate::models::tags::LanguageId::parse(owner.language)
             .expect("recognized language profile"),
         generated: false,
-        details: serde_json::Value::Null,
+        details,
     });
     facts.push_edge(Edge {
         src: owner.id.into(),
@@ -78,6 +98,7 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
     facts: &mut Facts,
     shape: &MutationShape,
     syntax: Option<&crate::languages::types::CompiledSyntaxGrammar>,
+    type_syntax: &crate::languages::types::TypeSyntax,
     (mut places, ancestors): (PlaceScopes<'_, F>, &[Syntax<'_>]),
 ) {
     let node = span.node;
@@ -129,6 +150,7 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
                 field_text,
                 line,
                 node.end_position().row + offset + 1,
+                extract_field_type(node, source, type_syntax),
             );
         }
     }
@@ -173,6 +195,7 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
             field_name,
             line,
             node.end_position().row + offset + 1,
+            extract_field_type(node, source, type_syntax),
         );
         // Annotation-only declarations (`balance: int`) declare the field but store nothing.
         if stores {
@@ -275,7 +298,7 @@ pub(crate) fn implicit_fields(facts: &mut Facts, ambient_receivers: &[&str]) {
             is_test,
             language: language.as_str(),
         };
-        add_field(facts, &owner_meta, &name, line, line);
+        add_field(facts, &owner_meta, &name, line, line, None);
     }
 }
 

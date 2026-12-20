@@ -109,6 +109,8 @@ fn rule(
         depth: None,
         edge_kinds: vec![],
         confidences: vec![],
+        in_loop: None,
+        consistent_param_types: false,
         ast_pattern: None,
         include_tests: false,
         message: Some(id.into()),

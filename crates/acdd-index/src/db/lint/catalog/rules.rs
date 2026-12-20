@@ -528,6 +528,10 @@ pub(in crate::db::lint) fn node_matches_selector(
 
 pub(in crate::db::lint) fn node_matches_symbols(node: &IndexedNode, symbols: &[String]) -> bool {
     symbols.iter().any(|sym| {
+        if sym.contains('*') || sym.contains('?') {
+            return acdd_core::path_policy::glob_matches(sym, &node.name)
+                || acdd_core::path_policy::glob_matches(sym, &node.qualname);
+        }
         node.id == *sym
             || external_symbol_matches_prefix(&node.qualname, sym)
             || SymbolSelector::new(sym).matches(&node.name, &node.qualname)
@@ -553,6 +557,7 @@ pub(in crate::db::lint) fn edge_kind_and_confidence_match_rule(
     let kind_ok = if rule.edge_kinds.is_empty() {
         match rule.kind {
             ArchRuleKind::ForbidCycles => matches!(kind, EdgeKind::Calls | EdgeKind::Imports),
+            ArchRuleKind::TableSingleWriter => kind == EdgeKind::MutatesTable,
             ArchRuleKind::MustImplement => matches!(
                 kind,
                 EdgeKind::Implements | EdgeKind::Inherits | EdgeKind::Bases | EdgeKind::Extends
@@ -654,6 +659,12 @@ fn spec_selectors_value(spec: &ArchRuleSpec) -> Option<Value> {
     }
     if spec.include_tests {
         map.insert("include_tests".into(), serde_json::json!(true));
+    }
+    if let Some(in_loop) = spec.in_loop {
+        map.insert("in_loop".into(), serde_json::json!(in_loop));
+    }
+    if spec.consistent_param_types {
+        map.insert("consistent_param_types".into(), serde_json::json!(true));
     }
     (!map.is_empty()).then_some(Value::Object(map))
 }
