@@ -50,6 +50,7 @@ pub(super) enum Evaluator {
     ProductionPaths,
     StubAndEquality,
     ErrorHandling,
+    TestStrength,
     Tangle,
     ShallowModule,
     WideDirectory,
@@ -80,6 +81,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::SyntaxSpecialCase | R::SyntaxTestWithoutProductionPath => E::ProductionPaths,
         R::SyntaxReachableStub | R::SyntaxAlwaysTrueEquality => E::StubAndEquality,
         R::SyntaxSwallowedError => E::ErrorHandling,
+        R::SyntaxTestStrength => E::TestStrength,
         R::DesignDepthTangle => E::Tangle,
         R::DesignDepthShallowModule => E::ShallowModule,
         R::DesignDepthWideDirectory => E::WideDirectory,
@@ -226,6 +228,9 @@ impl Evaluator {
                 &cx.index.scope,
                 out,
             ),
+            Self::TestStrength => {
+                hygiene::test_strength::collect_test_strength_violations(conn, cx.index, out)
+            }
             Self::Tangle => design_depth::tangle(conn, cx.index, arch, out),
             Self::ShallowModule => design_depth::shallow_module(conn, cx.index, arch, out),
             Self::WideDirectory => {

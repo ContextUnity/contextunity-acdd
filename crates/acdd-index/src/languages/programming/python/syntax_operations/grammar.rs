@@ -12,12 +12,14 @@ static PYTHON_TEST_FACTS: TestFactSpec = TestFactSpec {
     strict_assertions: &["assertEqual", "assertEquals", "assertNotEqual"],
     expected_operands: &[0, 1],
     assertions: &[
-        "assertTrue", "assertFalse", "assertIs", "assertIsNone", "assertIsNotNone", "assertIn", "assertNotIn",
-        "assertIsInstance", "assertRaises", "assertRaisesRegex", "assertGreater", "assertLess", "assertRegex", "raises",
+        "assertIs", "assertIn", "assertNotIn", "assertIsInstance", "assertRaises",
+        "assertRaisesRegex", "assertGreater", "assertLess", "assertRegex", "raises",
     ],
+    presence_assertions: &["assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone"],
     assertion_statements: &["assert_statement"],
     skip_callees: &["skip", "skipTest"],
     skip_attributes: &["pytest.mark.skip", "unittest.skip"],
+    sleep_callees: &["sleep"],
     ..TestFactSpec::NONE
 };
 
@@ -99,6 +101,7 @@ static PYTHON_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
         "except_clause",
         "conditional_expression",
     ],
+    loop_kinds: &["for_statement", "while_statement"],
     if_branches: &["if_statement"],
     else_clause: Some("else_clause"),
     elif_clause: Some("elif_clause"),

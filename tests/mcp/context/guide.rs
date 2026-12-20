@@ -718,6 +718,7 @@ fn rule_catalog_and_docs_check_matrix() {
         "syntax.reachable_stub",
         "syntax.always_true_equality",
         "syntax.swallowed_error",
+        "syntax.test_strength",
         "dead_tails.unreachable",
         "duplicates.exact",
         "duplicates.block",

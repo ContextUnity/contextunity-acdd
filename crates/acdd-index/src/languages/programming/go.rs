@@ -75,8 +75,12 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     test_facts: Some(&crate::languages::types::TestFactSpec {
         strict_assertions: &["Equal", "EqualValues", "Equalf"],
         expected_operands: &[1, 2],
-        assertions: &["True", "False", "Nil", "NotNil", "NoError", "Error", "Contains", "Len", "Empty", "Panics", "Fatal", "Fatalf", "Errorf"],
+        assertions: &["Contains", "Len", "Panics", "Fatal", "Fatalf", "Errorf"],
+        presence_assertions: &[
+            "True", "False", "Nil", "NotNil", "NoError", "Error", "Empty",
+        ],
         skip_callees: &["Skip", "Skipf", "SkipNow"],
+        sleep_callees: &["Sleep"],
         ..crate::languages::types::TestFactSpec::NONE
     }),
     pattern_wrappers: &["source_file"],
@@ -94,6 +98,7 @@ static GO_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
     statement_containers: &["block"],
     ignored_stmts: &["empty_statement"],
     branch_and_nest: &["for_statement"],
+    loop_kinds: &["for_statement"],
     if_branches: &["if_statement"],
     logical_binary: &["binary_expression"],
     logical_ops: &["&&", "||"],

@@ -123,10 +123,11 @@ const JS_TS_TEST_FACTS: crate::languages::types::TestFactSpec = crate::languages
     strict_assertions: &["toBe", "toEqual", "toStrictEqual", "toMatchObject", "equal", "strictEqual", "deepEqual"],
     expected_operands: &[0, 1],
     assertions: &[
-        "toBeTruthy", "toBeFalsy", "toBeNull", "toBeDefined", "toBeUndefined", "toContain", "toMatch", "toThrow",
-        "toHaveLength", "toHaveBeenCalled", "toHaveBeenCalledWith", "ok", "throws",
+        "toContain", "toMatch", "toThrow", "toHaveLength", "toHaveBeenCalled", "toHaveBeenCalledWith", "throws",
     ],
+    presence_assertions: &["toBeTruthy", "toBeFalsy", "toBeNull", "toBeDefined", "toBeUndefined", "ok"],
     skip_callees: &["skip", "xit", "xdescribe", "xtest"],
+    sleep_callees: &["setTimeout"],
     ..crate::languages::types::TestFactSpec::NONE
 };
 
@@ -197,6 +198,12 @@ static JS_TS_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
         "switch_statement",
         "catch_clause",
         "ternary_expression",
+    ],
+    loop_kinds: &[
+        "for_statement",
+        "for_in_statement",
+        "while_statement",
+        "do_statement",
     ],
     if_branches: &["if_statement"],
     else_clause: Some("else_clause"),

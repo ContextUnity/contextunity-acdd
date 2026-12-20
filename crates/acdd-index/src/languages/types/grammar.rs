@@ -738,6 +738,7 @@ fn compile_metrics(
         (m.ignored_stmts, KindFlag::IgnoredStmt),
         (m.case_headers, KindFlag::CaseHeader),
         (m.branch_and_nest, KindFlag::BranchAndNest),
+        (m.loop_kinds, KindFlag::Loop),
         (m.if_branches, KindFlag::IfBranch),
         (m.else_clause.as_slice(), KindFlag::ElseClause),
         (m.elif_clause.as_slice(), KindFlag::ElifClause),

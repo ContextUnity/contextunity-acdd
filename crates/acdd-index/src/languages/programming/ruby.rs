@@ -71,8 +71,10 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     test_facts: Some(&crate::languages::types::TestFactSpec {
         strict_assertions: &["assert_equal", "eq", "eql"],
         expected_operands: &[0, 1],
-        assertions: &["assert", "assert_nil", "assert_raises", "expect"],
+        assertions: &["assert", "assert_raises", "expect"],
+        presence_assertions: &["assert_nil"],
         skip_callees: &["skip", "xit"],
+        sleep_callees: &["sleep"],
         ..crate::languages::types::TestFactSpec::NONE
     }),
     pattern_wrappers: &["program"],
@@ -89,6 +91,7 @@ static RUBY_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
     statement_containers: &["block"],
     ignored_stmts: &["empty_statement"],
     branch_and_nest: &["rescue"],
+    loop_kinds: &["for", "while", "until", "while_modifier", "until_modifier"],
     closures: &["lambda"],
     call_excludes: &["call"],
     ident_normalize: Some("identifier"),

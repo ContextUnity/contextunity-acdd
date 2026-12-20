@@ -15,12 +15,18 @@ use tree_sitter::Node as Syntax;
 const MAX_LITERALS: usize = 16;
 const MAX_LITERAL_BYTES: usize = 256;
 const MAX_SUPPRESSIONS: usize = 64;
+const MAX_SLEEP_LINES: usize = 16;
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
 
 /// What one test marker of a scope is.
 #[derive(Clone, Copy)]
 enum Mark {
     Strict,
     Other,
+    Presence,
     Skip,
 }
 
@@ -29,26 +35,38 @@ enum Mark {
 pub(crate) struct TestFacts {
     pub(crate) strict: usize,
     pub(crate) other: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) presence: usize,
     pub(crate) skips: usize,
     pub(crate) literals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sleep_lines: Vec<usize>,
 }
 
 impl TestFacts {
     pub(crate) fn is_empty(&self) -> bool {
-        self.strict + self.other + self.skips == 0
+        self.strict + self.other + self.presence + self.skips == 0 && self.sleep_lines.is_empty()
     }
 
     /// Counts the assertions of a helper the scope calls as its own.
     pub(crate) fn credit(&mut self, helper: &Self) {
         self.strict += helper.strict;
         self.other += helper.other;
+        self.presence += helper.presence;
     }
 
     fn mark(&mut self, mark: Mark) {
         match mark {
             Mark::Strict => self.strict += 1,
             Mark::Other => self.other += 1,
+            Mark::Presence => self.presence += 1,
             Mark::Skip => self.skips += 1,
+        }
+    }
+
+    fn add_sleep(&mut self, line: usize) {
+        if self.sleep_lines.len() < MAX_SLEEP_LINES && !self.sleep_lines.contains(&line) {
+            self.sleep_lines.push(line);
         }
     }
 
@@ -61,6 +79,9 @@ impl TestFacts {
     fn absorb(&mut self, inner: Self) {
         self.credit(&inner);
         self.skips += inner.skips;
+        for line in inner.sleep_lines {
+            self.add_sleep(line);
+        }
         let room = MAX_LITERALS.saturating_sub(self.literals.len());
         self.literals.extend(inner.literals.into_iter().take(room));
     }
@@ -125,9 +146,17 @@ impl IntegrityTracker {
         syntax: &CompiledSyntaxGrammar,
         (source, offset): (&str, usize),
         profile: &dyn LanguageProfile,
+        in_loop: bool,
     ) {
         if let Some(test) = syntax.test_facts {
-            self.observe_test(node, kind, (test, syntax), source);
+            self.observe_test(
+                node,
+                kind,
+                (test, syntax),
+                (source, offset),
+                profile,
+                in_loop,
+            );
         }
         if self.stub_marker.is_none() {
             if let Some(spec) = syntax.stub_equality {
@@ -158,9 +187,12 @@ impl IntegrityTracker {
         node: Syntax<'_>,
         kind: &str,
         (test, syntax): (&TestFactSpec, &CompiledSyntaxGrammar),
-        source: &str,
+        (source, offset): (&str, usize),
+        profile: &dyn LanguageProfile,
+        in_loop: bool,
     ) {
-        let (callee, args) = if let Some(call) = test.macro_call.filter(|m| m.kind == kind) {
+        let macro_call = test.macro_call.filter(|m| m.kind == kind);
+        let (callee, args) = if let Some(call) = macro_call {
             let mut cursor = node.walk();
             let args = node
                 .named_children(&mut cursor)
@@ -181,13 +213,36 @@ impl IntegrityTracker {
         let Some(name) = name else {
             return;
         };
-        if test.skip_callees.contains(&name) {
+        if test.sleep_callees.contains(&name) {
+            if !in_loop {
+                self.tests.add_sleep(node.start_position().row + offset + 1);
+            }
+        } else if test.skip_callees.contains(&name) {
             self.tests.mark(Mark::Skip);
         } else if test.strict_assertions.contains(&name) {
             self.tests.mark(Mark::Strict);
             self.expected_literals(args, (test.expected_operands, syntax), source);
+        } else if test.macro_call.is_none() && test.presence_assertions.contains(&name) {
+            self.tests.mark(Mark::Presence);
         } else if test.assertions.contains(&name) {
-            self.tests.mark(Mark::Other);
+            let comparison_ops = profile
+                .syntax_grammar_spec()
+                .and_then(|s| s.special_case)
+                .map_or(&[][..], |s| s.comparison_ops);
+            let is_presence = macro_call.zip(args).is_some_and(|(call, a)| {
+                is_presence_macro_args(
+                    a,
+                    test.presence_assertions,
+                    comparison_ops,
+                    (call.separator, call.arguments, call.call_open),
+                    source,
+                )
+            });
+            self.tests.mark(if is_presence {
+                Mark::Presence
+            } else {
+                Mark::Other
+            });
         }
     }
 
@@ -237,15 +292,21 @@ impl IntegrityTracker {
         (root, source): (Syntax<'_>, &str),
     ) {
         if let Some(test) = syntax.and_then(|s| s.test_facts) {
-            let decorators = node.detail_get(NodeDetailKey::DECORATORS);
-            let skipping = decorators
+            let decorators: Vec<&str> = node
+                .detail_get(NodeDetailKey::DECORATORS)
                 .and_then(|d| d.as_array())
                 .into_iter()
                 .flatten()
                 .filter_map(|d| d.as_str())
-                .filter(|raw| test.skip_attributes.contains(&decorator_name(profile, raw)));
-            for _ in skipping {
-                self.tests.mark(Mark::Skip);
+                .map(|raw| decorator_name(profile, raw))
+                .collect();
+            for name in decorators {
+                if test.skip_attributes.contains(&name) {
+                    self.tests.mark(Mark::Skip);
+                }
+                if test.expect_error_attributes.contains(&name) {
+                    self.tests.mark(Mark::Other);
+                }
             }
         }
         if !self.tests.is_empty() {
@@ -270,6 +331,76 @@ impl IntegrityTracker {
         }
         self.error_handling.publish(node);
     }
+}
+
+/// Whether a macro invocation's condition argument only invokes `presence` predicates without value comparisons.
+fn is_presence_macro_args(
+    args: Syntax<'_>,
+    presence: &[&str],
+    comparison_ops: &[&str],
+    (separator, args_kind, call_open): (&str, &str, &str),
+    source: &str,
+) -> bool {
+    if presence.is_empty()
+        || comparison_ops.is_empty()
+        || separator.is_empty()
+        || args_kind.is_empty()
+        || call_open.is_empty()
+    {
+        return false;
+    }
+    fn walk(
+        node: Syntax<'_>,
+        presence: &[&str],
+        comparison_ops: &[&str],
+        (separator, args_kind, call_open): (&str, &str, &str),
+        source: &str,
+        depth: usize,
+        found: &mut bool,
+    ) -> bool {
+        let mut cursor = node.walk();
+        let mut prev_presence = false;
+        for child in node.children(&mut cursor) {
+            let k = child.kind();
+            if depth == 1 && k == separator {
+                break;
+            }
+            if comparison_ops.contains(&k) {
+                return false;
+            }
+            if prev_presence
+                && k == args_kind
+                && child.child(0).is_some_and(|open| open.kind() == call_open)
+            {
+                *found = true;
+            }
+            prev_presence = child.child_count() == 0 && presence.contains(&text(child, source));
+            if child.child_count() > 0
+                && !walk(
+                    child,
+                    presence,
+                    comparison_ops,
+                    (separator, args_kind, call_open),
+                    source,
+                    depth + 1,
+                    found,
+                )
+            {
+                return false;
+            }
+        }
+        true
+    }
+    let mut found = false;
+    walk(
+        args,
+        presence,
+        comparison_ops,
+        (separator, args_kind, call_open),
+        source,
+        1,
+        &mut found,
+    ) && found
 }
 
 fn observe_stub_marker(
@@ -652,7 +783,7 @@ mod tests {
                 .unwrap_or_default();
             sum = (
                 sum.0 + tests.strict,
-                sum.1 + tests.other,
+                sum.1 + tests.other + tests.presence,
                 sum.2 + tests.skips,
             );
             let found = node.details.get(NodeDetailKey::SUPPRESSIONS).cloned();

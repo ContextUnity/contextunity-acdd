@@ -31,10 +31,13 @@ enum ControlFlowEffect {
     None,
 }
 
+const FRAME_NEST: u8 = 1;
+const FRAME_LOOP: u8 = 2;
+
 #[derive(Debug, Clone, Copy)]
 struct MetricsNodeFrame {
     node_id: usize,
-    pushed_nest: bool,
+    nest_flags: u8,
     is_else_clause: bool,
     logical_op: Option<&'static str>,
     is_stmt_container: bool,
@@ -44,7 +47,7 @@ struct MetricsNodeFrame {
 impl MetricsNodeFrame {
     const EMPTY: Self = Self {
         node_id: 0,
-        pushed_nest: false,
+        nest_flags: 0,
         is_else_clause: false,
         logical_op: None,
         is_stmt_container: false,
@@ -58,6 +61,7 @@ pub(crate) struct CallableMetricsTracker {
     pub(crate) cognitive_complexity: usize,
     pub(crate) max_nesting_depth: usize,
     current_depth: usize,
+    loop_depth: usize,
     pub(crate) statements: Vec<StatementFingerprint>,
     /// Every body call of the callable, from profile-declared call syntax.
     call_sites: Vec<CallSite>,
@@ -147,13 +151,18 @@ impl CallableMetricsTracker {
             ControlFlowEffect::NestOnly => CallableMetricsTracker::push_nest(self),
             ControlFlowEffect::None => {}
         }
+        let is_loop = flag(KindFlag::Loop);
+        if is_loop {
+            self.loop_depth = self.loop_depth.saturating_add(1);
+        }
+        let nest_flags = (u8::from(pushed_nest) * FRAME_NEST) | (u8::from(is_loop) * FRAME_LOOP);
         let is_stmt_container = flag(KindFlag::StatementContainer);
         let case_value_id = flag(KindFlag::CaseHeader)
             .then(|| node.child_by_field_name("value").map(|n| n.id()))
             .flatten();
         self.stack.push(MetricsNodeFrame {
             node_id,
-            pushed_nest,
+            nest_flags,
             is_else_clause: flag(KindFlag::ElseClause),
             logical_op,
             is_stmt_container,
@@ -190,15 +199,26 @@ impl CallableMetricsTracker {
         }
     }
 
+    /// Whether the walker is currently inside a profile-declared loop construct.
+    pub(crate) fn in_loop(&self) -> bool {
+        self.loop_depth > 0
+    }
+
     /// Observes exiting an AST node inside a callable's scope.
     pub(crate) fn exit(&mut self, node_id: usize) {
         if self
             .stack
             .last()
             .is_some_and(|frame| frame.node_id == node_id)
-            && self.stack.pop().is_some_and(|frame| frame.pushed_nest)
         {
-            self.current_depth = self.current_depth.saturating_sub(1);
+            if let Some(frame) = self.stack.pop() {
+                if frame.nest_flags & FRAME_NEST != 0 {
+                    self.current_depth = self.current_depth.saturating_sub(1);
+                }
+                if frame.nest_flags & FRAME_LOOP != 0 {
+                    self.loop_depth = self.loop_depth.saturating_sub(1);
+                }
+            }
         }
     }
 

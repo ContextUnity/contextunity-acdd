@@ -42,8 +42,11 @@ static RUST_TEST_FACTS: TestFactSpec = TestFactSpec {
     strict_assertions: &["assert_eq", "assert_ne", "assert_matches", "debug_assert_eq", "debug_assert_ne"],
     expected_operands: &[0, 1],
     assertions: &["assert", "debug_assert"],
+    presence_assertions: &["is_ok", "is_err", "is_some", "is_none", "is_empty"],
     skip_attributes: &["ignore"],
-    macro_call: Some(MacroCallSyntax { kind: "macro_invocation", name: "macro", arguments: "token_tree" }),
+    expect_error_attributes: &["should_panic"],
+    sleep_callees: &["sleep"],
+    macro_call: Some(MacroCallSyntax { kind: "macro_invocation", name: "macro", arguments: "token_tree", separator: ",", call_open: "(" }),
     ..TestFactSpec::NONE
 };
 
@@ -165,6 +168,7 @@ static RUST_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
         "loop_expression",
         "match_expression",
     ],
+    loop_kinds: &["for_expression", "while_expression", "loop_expression"],
     if_branches: &["if_expression"],
     else_clause: Some("else_clause"),
     closures: &["closure_expression"],

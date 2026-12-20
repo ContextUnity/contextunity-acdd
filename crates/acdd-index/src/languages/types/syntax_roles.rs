@@ -66,6 +66,7 @@ pub struct MetricsGrammarSpec {
     pub ignored_stmts: &'static [&'static str],
     pub case_headers: &'static [&'static str],
     pub branch_and_nest: &'static [&'static str],
+    pub loop_kinds: &'static [&'static str],
     pub if_branches: &'static [&'static str],
     pub else_clause: Option<&'static str>,
     pub elif_clause: Option<&'static str>,
@@ -90,6 +91,7 @@ impl MetricsGrammarSpec {
         ignored_stmts: &[],
         case_headers: &[],
         branch_and_nest: &[],
+        loop_kinds: &[],
         if_branches: &[],
         else_clause: None,
         elif_clause: None,
@@ -164,4 +166,5 @@ pub(crate) enum KindFlag {
     AssignmentParent = 1 << 50,
     AnonymousCallableScope = 1 << 51,
     SearchLiteral = 1 << 52,
+    Loop = 1 << 53,
 }

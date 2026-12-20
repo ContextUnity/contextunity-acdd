@@ -139,8 +139,12 @@ impl<'a> ScopeFrame<'a> {
     ) {
         if let Some(syntax) = context.syntax.as_deref() {
             let at = (context.source, context.offset);
+            let in_loop = self
+                .metrics
+                .as_ref()
+                .is_some_and(crate::ast::fingerprints::CallableMetricsTracker::in_loop);
             self.integrity
-                .observe(node, node_kind, syntax, at, context.profile);
+                .observe(node, node_kind, syntax, at, context.profile, in_loop);
         }
         if let Some(metrics) = &mut self.metrics {
             crate::ast::fingerprints::CallableMetricsTracker::enter(

@@ -82,8 +82,10 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     test_facts: Some(&crate::languages::types::TestFactSpec {
         strict_assertions: &["assertEquals", "assertNotEquals", "assertSame"],
         expected_operands: &[0, 1],
-        assertions: &["assertTrue", "assertFalse", "assertThrows", "assertNull", "assertNotNull"],
+        assertions: &["assertThrows"],
+        presence_assertions: &["assertTrue", "assertFalse", "assertNull", "assertNotNull"],
         skip_attributes: &["Disabled", "Ignore"],
+        sleep_callees: &["sleep"],
         ..crate::languages::types::TestFactSpec::NONE
     }),
     suppressions: Some(&crate::languages::types::SuppressionSpec {
@@ -116,6 +118,12 @@ static JAVA_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
         "switch_expression",
         "catch_clause",
         "ternary_expression",
+    ],
+    loop_kinds: &[
+        "for_statement",
+        "enhanced_for_statement",
+        "while_statement",
+        "do_statement",
     ],
     if_branches: &["if_statement"],
     logical_binary: &["binary_expression"],
