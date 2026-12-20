@@ -212,6 +212,9 @@ impl<'a> SourceReader<'a> {
                 .as_deref()
                 .map(Cow::Borrowed);
         }
+        if matches!(self.sources, ArchSourceProvider::Disk(None)) {
+            return None;
+        }
         let read = self.sources.read_source(conn, &mut self.cache, index, path);
         // allow-discard: unreadable/unverified source returns None to skip scanning
         read.ok()

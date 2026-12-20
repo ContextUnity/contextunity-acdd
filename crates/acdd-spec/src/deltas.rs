@@ -216,8 +216,8 @@ fn verify_single_spec_delta<S: DeltaSpecView>(
     }
     let entries = match extract_target_entries(candidates[0], &delta.field, &prefix) {
         Ok(entries) => entries,
-        Err(diag) => {
-            diagnostics.push(diag);
+        Err(err) => {
+            diagnostics.push(err.message);
             return;
         }
     };
@@ -258,7 +258,7 @@ fn extract_target_entries<S: DeltaSpecView>(
     doc: &S,
     field: &str,
     prefix: &str,
-) -> Result<BTreeMap<String, Vec<Value>>, String> {
+) -> Result<BTreeMap<String, Vec<Value>>, AcddError> {
     let mut entries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let target_id = doc.delta_spec_id();
     if let Some(val) = doc.delta_field(field) {
@@ -272,8 +272,11 @@ fn extract_target_entries<S: DeltaSpecView>(
                         }
                         Value::Object(map) => {
                             let Some((id_key, id_val)) = extract_object_entry_id(map) else {
-                                return Err(format!(
-                                    "{prefix}: entry [{pos}] in '{target_id}.{field}' must be a string or object with string 'id'/'ref'/'name'/'key'",
+                                return Err(AcddError::new(
+                                    ErrorCode::SpecSchemaInvalid,
+                                    format!(
+                                        "{prefix}: entry [{pos}] in '{target_id}.{field}' must be a string or object with string 'id'/'ref'/'name'/'key'"
+                                    ),
                                 ));
                             };
                             let mut payload = map.clone();
@@ -284,9 +287,12 @@ fn extract_target_entries<S: DeltaSpecView>(
                                 .push(Value::Object(payload));
                         }
                         other => {
-                            return Err(format!(
-                                "{prefix}: entry [{pos}] in '{target_id}.{field}' has unsupported type {}",
-                                json_type_name(other)
+                            return Err(AcddError::new(
+                                ErrorCode::SpecSchemaInvalid,
+                                format!(
+                                    "{prefix}: entry [{pos}] in '{target_id}.{field}' has unsupported type {}",
+                                    json_type_name(other)
+                                ),
                             ));
                         }
                     }
@@ -300,9 +306,12 @@ fn extract_target_entries<S: DeltaSpecView>(
                 return Ok(entries);
             }
             other => {
-                return Err(format!(
-                    "{prefix}: target field '{target_id}.{field}' must be a list or mapping, got {}",
-                    json_type_name(other)
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!(
+                        "{prefix}: target field '{target_id}.{field}' must be a list or mapping, got {}",
+                        json_type_name(other)
+                    ),
                 ));
             }
         }
@@ -313,8 +322,9 @@ fn extract_target_entries<S: DeltaSpecView>(
         }
         return Ok(entries);
     }
-    Err(format!(
-        "{prefix}: target field '{field}' not found on '{target_id}'"
+    Err(AcddError::new(
+        ErrorCode::SpecSchemaInvalid,
+        format!("{prefix}: target field '{field}' not found on '{target_id}'"),
     ))
 }
 

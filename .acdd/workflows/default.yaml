@@ -128,6 +128,7 @@ guidance:
       - "Reuse owners: `code_domain/{common,signature_scope,seam}.rs` (signatures, callers, seam files), `symbols/test_discovery.rs` (covering tests); move host owners down, never copy."
       - "Route all Spec consumers through one `acdd-spec` resolver and cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."
       - "Before submitting `tasks.build`, run `acdd context <node_cursor>` (and `code_map_analyze(mode=\"diff\")`) to re-check `specs.memories` against the live diff."
+      - "Before submitting `tasks.build`, run `cargo fmt` (or `rustfmt --edition 2021` on changed `.rs` files) and `acdd lint` on changed files (fixing errors and inspecting new rule warnings on the live repo)."
   repo.tests:
     description: "REPOSITORY TEST BUDGETS"
     criteria:

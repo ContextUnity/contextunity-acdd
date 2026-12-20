@@ -230,10 +230,11 @@ impl WorkspacePathPolicy {
     }
 }
 
-fn normalize_binary_extension(raw: &str) -> Result<String, String> {
+fn normalize_binary_extension(raw: &str) -> Result<String, crate::errors::AcddError> {
     if raw.chars().any(char::is_whitespace) {
-        return Err(format!(
-            "limits.allowed_binary_extensions entry '{raw}' must not contain whitespace"
+        return Err(crate::errors::AcddError::new(
+            crate::errors::ErrorCode::WorkflowSchemaInvalid,
+            format!("limits.allowed_binary_extensions entry '{raw}' must not contain whitespace"),
         ));
     }
     let stripped = raw.strip_prefix('.').unwrap_or(raw);
@@ -242,15 +243,20 @@ fn normalize_binary_extension(raw: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'_'))
     {
-        return Err(format!(
-            "limits.allowed_binary_extensions entry '{raw}' must be a single extension (ASCII alphanumeric, '+', '-', or '_', optional leading '.')"
+        return Err(crate::errors::AcddError::new(
+            crate::errors::ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "limits.allowed_binary_extensions entry '{raw}' must be a single extension (ASCII alphanumeric, '+', '-', or '_', optional leading '.')"
+            ),
         ));
     }
     Ok(stripped.to_ascii_lowercase())
 }
 
 /// Validate and normalize an `allowed_binary_extensions` list into a lowercase [`BTreeSet`].
-pub fn normalize_binary_extensions<I, S>(exts: I) -> Result<BTreeSet<String>, String>
+pub fn normalize_binary_extensions<I, S>(
+    exts: I,
+) -> Result<BTreeSet<String>, crate::errors::AcddError>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,

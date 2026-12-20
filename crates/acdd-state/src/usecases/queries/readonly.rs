@@ -101,15 +101,9 @@ pub fn max_spec_numbers_readonly(
     state_db: &Path,
     keys: &[(String, String)],
 ) -> BTreeMap<(String, String), u32> {
-    let mut out = BTreeMap::new();
     let Some(reader) = readonly_reader_if_file(state_db) else {
-        return out;
+        return BTreeMap::new();
     };
-    for (collection, prefix) in keys {
-        // allow-discard: fall back to file-only spec numbering
-        if let Ok(Some(num)) = reader.max_spec_number(collection, prefix) {
-            out.insert((collection.clone(), prefix.clone()), num);
-        }
-    }
-    out
+    // allow-discard: fall back to file-only spec numbering
+    reader.max_spec_numbers(keys).unwrap_or_default()
 }

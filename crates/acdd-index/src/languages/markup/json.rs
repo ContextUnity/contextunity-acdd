@@ -2,7 +2,8 @@ use crate::ast::declarations::symbol_name;
 use crate::ast::syntax::text;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
-    DeclarationRole, ImportPath, SpecialCaseSpec, StringLiteralSpec, SyntaxContext, SyntaxGrammarSpec,
+    DeclarationRole, ImportPath, SpecialCaseSpec, StringLiteralSpec, SyntaxContext,
+    SyntaxGrammarSpec,
 };
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;

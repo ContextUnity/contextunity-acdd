@@ -79,6 +79,11 @@ impl TestProvider {
                         input_schema: SchemaDef::object(),
                         observes_changed_paths: false,
                     },
+                    CheckCapability {
+                        name: "claims".to_owned(),
+                        input_schema: SchemaDef::object(),
+                        observes_changed_paths: false,
+                    },
                 ],
                 context: vec![
                     ContextCapability {

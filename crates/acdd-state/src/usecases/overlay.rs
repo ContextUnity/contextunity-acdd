@@ -414,7 +414,10 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             .filter(|n| n.status == NodeStatus::Completed)
             .filter_map(|n| n.task_ref.clone())
             .collect();
-        let machine_profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run)?;
+        let machine_profile = crate::machine::inputs::decode_machine_profile_from_run_with_specs(
+            &graph.run,
+            Some(&config.spec_collections),
+        )?;
         let claimed_scopes = claimed_unfinished_mutating_scopes(&graph, machine_profile.as_ref())?;
         let mut projected_tasks = Vec::with_capacity(task_nodes.len());
         for node in &task_nodes {

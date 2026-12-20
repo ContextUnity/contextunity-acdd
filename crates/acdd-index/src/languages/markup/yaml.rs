@@ -12,7 +12,11 @@ static CONFIG_VALUES: SpecialCaseSpec = SpecialCaseSpec {
 };
 
 static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
-    kinds: &["double_quote_scalar", "single_quote_scalar", "string_scalar"],
+    kinds: &[
+        "double_quote_scalar",
+        "single_quote_scalar",
+        "string_scalar",
+    ],
     content: &[],
     escapes: &["escape_sequence"],
     interpolations: &[],

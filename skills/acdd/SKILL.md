@@ -56,8 +56,9 @@ acdd search "query terms" --scope docs [--doc-type architecture]
 acdd docs get docs/guide.md [--detail compact | --section "Heading Title"]
 acdd docs check
 
-# 3. Hygiene, lint & index refresh
-acdd delta src/mod.rs                                  # or: acdd build
+# 3. Hygiene, lint & index refresh (prefer `acdd delta` after edits; reserve `acdd build` for initial/schema rebuilds)
+acdd delta [src/mod.rs ...]                            # fast incremental index update for changed files (preferred after edits)
+acdd build                                             # full cold/warm rebuild (only when DB is missing or schema/config changed)
 acdd lint [src/] --categories all                     # at most one positional [TARGET]
 acdd lint --list-rules                                 # list active repo + embedded rules with origin and fix text
 acdd lint --categories syntax --no-baseline          # full cognitive-complexity debt without Git baseline suppression (ceiling breaches always report)

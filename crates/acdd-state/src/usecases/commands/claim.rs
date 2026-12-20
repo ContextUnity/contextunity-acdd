@@ -8,7 +8,7 @@ use crate::git_ops::worktree::{
     canonicalize_macos_var, create_task_worktree, remove_worktree_and_branch, CreateWorktreeReq,
     RepoWorktreeLayout,
 };
-use crate::machine::compute_schedule;
+use crate::machine::schedule::compute_schedule_with_specs;
 use crate::machine::{
     evaluate_transition, ClaimDecision, ClaimInput, TransitionInput, TransitionOutcome,
 };
@@ -63,6 +63,7 @@ pub(crate) fn handle_swarm_claim_dyn(
 }
 
 fn resolve_claim_cursor(
+    config: &StateEngineConfig,
     snapshot: &crate::types::RunGraphSnapshot,
     sched_obs: &ValidatedObservations,
     node: Option<&str>,
@@ -71,7 +72,7 @@ fn resolve_claim_cursor(
     if let Some(raw) = node {
         return parse_cursor_for_snapshot(snapshot, raw);
     }
-    auto_select_ready_cursor_in(snapshot, sched_obs, container)
+    auto_select_ready_cursor_in(config, snapshot, sched_obs, container)
 }
 
 fn handle_claim_with_container(
@@ -99,8 +100,13 @@ fn handle_claim_with_container(
             now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
-        let cursor =
-            resolve_claim_cursor(&loaded.snapshot, &sched_obs, req.node.as_deref(), container)?;
+        let cursor = resolve_claim_cursor(
+            config,
+            &loaded.snapshot,
+            &sched_obs,
+            req.node.as_deref(),
+            container,
+        )?;
         let node_id = cursor.to_node_id()?;
         let lock_free_save_none = loaded
             .snapshot
@@ -143,8 +149,13 @@ fn handle_claim_with_container(
             now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
-        let cursor =
-            resolve_claim_cursor(&loaded.snapshot, &sched_obs, req.node.as_deref(), container)?;
+        let cursor = resolve_claim_cursor(
+            config,
+            &loaded.snapshot,
+            &sched_obs,
+            req.node.as_deref(),
+            container,
+        )?;
         let mut resolved_req = req.clone();
         resolved_req.node = Some(cursor.to_string());
         let repo = ClaimRepo {
@@ -184,7 +195,7 @@ fn claim_with_loaded(
     };
     let cursor = match req.node {
         Some(ref raw) => parse_cursor_for_snapshot(&loaded.snapshot, raw)?,
-        None => auto_select_ready_cursor_in(&loaded.snapshot, &sched_obs_base, None)?,
+        None => auto_select_ready_cursor_in(config, &loaded.snapshot, &sched_obs_base, None)?,
     };
     let node_id = cursor.to_node_id()?;
     let node = loaded
@@ -865,6 +876,7 @@ fn plan_claim_worktree(
 
 /// Auto-select the next ready gate cursor, optionally restricted to a swarm container subtree.
 fn auto_select_ready_cursor_in(
+    config: &StateEngineConfig,
     snapshot: &RunGraphSnapshot,
     obs: &ValidatedObservations,
     container: Option<&str>,
@@ -874,7 +886,7 @@ fn auto_select_ready_cursor_in(
         .transpose()?;
     let in_scope = |nid: &str| scope.as_ref().is_none_or(|s| s.contains(nid));
 
-    let schedule = compute_schedule(snapshot, obs)?;
+    let schedule = compute_schedule_with_specs(snapshot, obs, Some(&config.spec_collections))?;
     if let Some(root_node_id) = schedule.ready_root_nodes.iter().find(|nid| in_scope(nid)) {
         return NodeCursor::from_node_id(root_node_id).map_err(AcddError::from);
     }

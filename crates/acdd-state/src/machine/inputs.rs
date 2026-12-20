@@ -916,8 +916,9 @@ fn convert_gate_def(
 }
 
 /// Decode [`MachineProfileInput`] once from `run.profile_json` for scheduling/overlay queries.
-pub(crate) fn decode_machine_profile_from_run(
+pub(crate) fn decode_machine_profile_from_run_with_specs(
     run: &crate::types::RunRecord,
+    spec_collections: Option<&BTreeMap<String, SpecConfig>>,
 ) -> Result<Option<MachineProfileInput>, AcddError> {
     if run.profile_json.is_empty() || run.profile_json.trim() == "{}" {
         return Ok(None);
@@ -929,7 +930,7 @@ pub(crate) fn decode_machine_profile_from_run(
                 format!("corrupt runs.profile_json for '{}': {err}", run.run_id),
             )
         })?;
-    to_machine_profile(&workflow, None)
+    to_machine_profile(&workflow, spec_collections)
         .map(Some)
         .map_err(|err| {
             AcddError::new(

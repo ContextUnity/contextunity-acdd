@@ -3,7 +3,7 @@ use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::ErrorCode;
 use acdd_spec::SubtaskStatus;
 use acdd_state::machine::graph::is_post_task_root_node;
-use acdd_state::machine::schedule::task_dependencies_satisfied;
+use acdd_state::machine::schedule::{compute_schedule_with_specs, task_dependencies_satisfied};
 use acdd_state::types::{IsolationMode, NodeKind, NodeStatus, TaskDependencyRecord};
 
 fn plan_sync(
@@ -715,7 +715,7 @@ fn transitive_cascade_reopen_keeps_downstream_task_blocked_until_dependency_comp
     .unwrap();
     apply_plan_in_memory(&mut chain_snap, &reopen_t4);
     assert!(!task_dependencies_satisfied(&chain_snap, &t4, &obs));
-    assert!(!compute_schedule(&chain_snap, &obs)
+    assert!(!compute_schedule_with_specs(&chain_snap, &obs, None)
         .unwrap()
         .ready_tasks
         .contains(&t4));

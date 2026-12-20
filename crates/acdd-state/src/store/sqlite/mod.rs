@@ -316,6 +316,15 @@ impl SqliteStateReader {
         };
         f(&conn, schema_version)
     }
+
+    pub(crate) fn max_spec_numbers(
+        &self,
+        keys: &[(String, String)],
+    ) -> Result<std::collections::BTreeMap<(String, String), u32>, AcddError> {
+        self.with_conn_or_default(std::collections::BTreeMap::new(), |conn| {
+            reader::reporting::max_spec_numbers(conn, keys)
+        })
+    }
 }
 
 impl StateReader for SqliteStateReader {
