@@ -56,7 +56,7 @@ limits:
 "#,
     );
 
-    let adapter = scanner::load_adapter(workspace.root(), None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     assert_eq!(adapter.limits.max_files, 50);
     assert_eq!(adapter.limits.max_file_bytes, 1000);
     assert_eq!(adapter.limits.max_total_bytes, 50000);
@@ -120,7 +120,7 @@ limits:
         }
 
         let canonical = scanner::canonical_root(workspace.root()).unwrap();
-        let adapter = scanner::load_adapter(&canonical, None).unwrap();
+        let adapter = scanner::load_adapter_with_lint(&canonical, None).unwrap();
         match (scanner::scan_with_adapter(&canonical, &adapter), expected) {
             (Err(err), Expected::Error(expected_msg)) => {
                 assert!(
@@ -181,7 +181,7 @@ limits:
         acdd_core::config::constants::DEFAULT_MAX_FILES + 1
     );
     let canonical = scanner::canonical_root(workspace.root()).unwrap();
-    let default_adapter = scanner::load_adapter(&canonical, None).unwrap();
+    let default_adapter = scanner::load_adapter_with_lint(&canonical, None).unwrap();
     let error = scanner::scan_with_adapter(&canonical, &default_adapter)
         .map(|report| report.files)
         .expect_err("one path beyond the default limit must be rejected");
@@ -216,7 +216,7 @@ limits:
     }
 
     let canonical = scanner::canonical_root(workspace.root()).unwrap();
-    let adapter = scanner::load_adapter(&canonical, None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(&canonical, None).unwrap();
     let report = scanner::scan_with_adapter(&canonical, &adapter).unwrap();
     let scanner::ColdScanResult {
         candidates: mut collected,
@@ -437,7 +437,7 @@ fn exact_path_requires_reported_component_spelling() {
     let workspace = Workspace::new();
     workspace.write("Parent/Foo.rs", "");
     let root = workspace.canonical_root();
-    let adapter = scanner::load_adapter(&root, None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(&root, None).unwrap();
     let exists = |path: &str| {
         scanner::exact_paths_exist(&root, &adapter, [path])
             .unwrap()
@@ -468,7 +468,7 @@ fn watched_inventory_entries() {
     workspace.write("acdd.yaml", "ignore: [ignored.rs]\n");
     workspace.write("ignored.rs", "pub fn ignored() {}\n");
     let root = workspace.canonical_root();
-    let adapter = scanner::load_adapter(&root, None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(&root, None).unwrap();
     for (case_id, paths, rejected_key) in [
         (
             "watched_excluded_entries_are_collected_by_inventory_walk",
@@ -511,7 +511,7 @@ fn build_scan_excludes_ignored_manifests_from_source_root_ancestors() {
     workspace.write("packages/pkg/src/index.ts", "export const value = 1;\n");
 
     let root = workspace.canonical_root();
-    let adapter = scanner::load_adapter(&root, None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(&root, None).unwrap();
     let manifests = scanner::dependency_manifests_for_build(&root, &adapter).unwrap();
 
     assert!(
@@ -541,7 +541,7 @@ fn scan_respects_modules_code_and_docs_flags() {
         ("modules:\n  code: false\n  docs: false\n", false, false),
     ] {
         workspace.write("acdd.yaml", cfg_yaml);
-        let adapter = scanner::load_adapter(&root, None).unwrap();
+        let adapter = scanner::load_adapter_with_lint(&root, None).unwrap();
         let report = scanner::scan_with_adapter(&root, &adapter).unwrap();
         let has_code = report.entries.iter().any(|e| !e.is_doc);
         let has_docs = report.entries.iter().any(|e| e.is_doc);

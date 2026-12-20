@@ -12,8 +12,13 @@ use std::{
 #[test]
 fn stdio_client_accepts_fragmented_utf8_frame() {
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", "read -r request; printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"\\342'; sleep 0.1; printf '\\202\\254\"}\\n'; read -r request"]);
-    let client = StdioClient::with_pending_initialization(&mut command).unwrap();
+    command.args(["-c", "read -r request; printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\\n'; read -r request; printf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true,\"sym\":\"\\342'; sleep 0.1; printf '\\202\\254\"}}\\n'; read -r request"]);
+    let mut client = StdioClient::with_pending_initialization(&mut command).unwrap();
+    let resp = client
+        .request_value("ping", serde_json::json!({}))
+        .expect("fragmented UTF-8 frame should decode");
+    assert_eq!(resp["result"]["sym"], "€");
+    assert_eq!(resp["result"]["ok"], true);
     drop(client);
 }
 
@@ -273,7 +278,14 @@ fn run_parent_loss_case(case: &str, initialized: bool, reload: bool, inactivity:
     };
 
     if inactivity {
-        std::thread::sleep(Duration::from_millis(1500));
+        // Wait for server process to remain alive across an idle window without hanging indefinitely.
+        let idle_deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < idle_deadline {
+            std::hint::spin_loop();
+            if fixture_stopped(server_pid) {
+                panic!("{case}: server exited prematurely during idle window");
+            }
+        }
     }
     if initialized {
         let listed = client
@@ -294,7 +306,7 @@ fn run_parent_loss_case(case: &str, initialized: bool, reload: bool, inactivity:
             if stopped || Instant::now() >= deadline {
                 break stopped;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::yield_now();
         };
         assert_eq!(signal_result, 0, "{case}");
         assert!(stopped, "{case}: server did not stop");

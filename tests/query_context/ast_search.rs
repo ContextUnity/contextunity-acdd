@@ -21,7 +21,7 @@ fn search_paged(
 ) -> Result<Value> {
     let canon_root = scanner::canonical_root(root)?;
     let explicit_config = std::env::var_os("ACDD_CONFIG").map(std::path::PathBuf::from);
-    let adapter = scanner::load_adapter(&canon_root, explicit_config.as_deref())?;
+    let adapter = scanner::load_adapter_with_lint(&canon_root, explicit_config.as_deref())?;
     ast_search::search_paged_languages_with_adapter(
         conn,
         &canon_root,

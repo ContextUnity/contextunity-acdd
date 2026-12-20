@@ -52,8 +52,8 @@ use cargo::{
     normalize_self_relative_import, normalize_super_relative_import, rust_std_members,
 };
 use items::{
-    method_owner, relate_function_item, relate_impl_item, relate_macro_definition, relate_mod_item,
-    relate_nominal_item, relate_type_item, set_owner_flag, static_module_path,
+    relate_function_item, relate_impl_item, relate_macro_definition, relate_mod_item,
+    relate_nominal_item, relate_type_item, rust_method_owner, set_owner_flag, static_module_path,
 };
 use macros::tokens::extract_macro_invocation_paths;
 use patterns::collect_use;
@@ -63,7 +63,7 @@ fn language() -> tree_sitter::Language {
     tree_sitter_rust::language()
 }
 
-fn kind(kind: &str) -> Option<&'static str> {
+fn rust_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "function_item" => Some("function"),
         "function_signature_item" => Some("function"),
@@ -167,7 +167,7 @@ fn call_result_hint(node: Syntax<'_>, source: &str) -> Option<(ReceiverHint, boo
     if member.kind() != "field_identifier" {
         return None;
     }
-    let value = value_flow::value(receiver, source);
+    let value = value_flow::rust_value_expr(receiver, source);
     let clear_dynamic = matches!(
         value,
         crate::semantic::types::model::ValueExpr::Annotated { .. }
@@ -330,11 +330,11 @@ impl LanguageProfile for Rust {
         LanguageFamily("rust")
     }
     fn symbol_kind(&self, k: &str) -> Option<&'static str> {
-        kind(k)
+        rust_kind(k)
     }
     fn symbol(&self, node: Syntax<'_>) -> Option<&'static str> {
         if matches!(node.kind(), "function_item" | "function_signature_item")
-            && method_owner(node).is_some()
+            && rust_method_owner(node).is_some()
         {
             Some("method")
         } else {
@@ -470,7 +470,7 @@ impl LanguageProfile for Rust {
         node: Syntax<'_>,
         source: &str,
     ) -> crate::semantic::types::model::ValueFlowFacts {
-        value_flow::extract(node, source)
+        value_flow::extract_rust_value_flow(node, source)
     }
     fn scope_analysis<'source, 'tree>(
         &self,
@@ -780,7 +780,7 @@ impl LanguageProfile for Rust {
                 ..Default::default()
             };
         }
-        let Some(owner) = method_owner(node) else {
+        let Some(owner) = rust_method_owner(node) else {
             return SymbolMetadata {
                 return_type,
                 return_annotation,
@@ -858,7 +858,7 @@ impl LanguageProfile for Rust {
         name: &str,
         _file: &FileContext,
     ) -> Option<crate::models::tags::EntrypointBase> {
-        if node.kind() != "function_item" || method_owner(node).is_some() {
+        if node.kind() != "function_item" || rust_method_owner(node).is_some() {
             return None;
         }
         let root = node

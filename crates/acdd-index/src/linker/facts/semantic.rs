@@ -120,7 +120,9 @@ type FileSemanticFacts<'a> = (
     Vec<(usize, String, String)>,
 );
 
-fn collect_file_semantic_facts<'a>(source: &'a crate::models::Facts) -> FileSemanticFacts<'a> {
+pub(crate) fn collect_file_semantic_facts<'a>(
+    source: &'a crate::models::Facts,
+) -> FileSemanticFacts<'a> {
     let mut facts = Vec::new();
     let mut errors = Vec::new();
     if source.semantic.is_complete() {

@@ -73,7 +73,7 @@ pub(in crate::linker) fn emit_render_targets(
     }
 }
 
-fn is_route_param(segment: &str) -> bool {
+fn is_html_route_param(segment: &str) -> bool {
     (segment.starts_with('<') && segment.ends_with('>'))
         || segment.starts_with(':')
         || (segment.starts_with('{') && segment.ends_with('}'))
@@ -97,7 +97,7 @@ fn has_client_route_mismatch(client_url: &str, route_node: &Node) -> bool {
     loop {
         match (client_iter.next(), route_iter.next()) {
             (Some(cs), Some(rs)) => {
-                if !is_route_param(rs) && !cs.eq_ignore_ascii_case(rs) {
+                if !is_html_route_param(rs) && !cs.eq_ignore_ascii_case(rs) {
                     return true;
                 }
             }

@@ -23,7 +23,7 @@ roots:
   - "."
 "#,
     );
-    let adapter_no_debug = scanner::load_adapter(ws.root(), None).unwrap();
+    let adapter_no_debug = scanner::load_adapter_with_lint(ws.root(), None).unwrap();
     assert!(!adapter_no_debug.debug);
 
     // 2. Adapter with DEBUG: true
@@ -35,7 +35,7 @@ roots:
   - "."
 "#,
     );
-    let adapter_debug_caps = scanner::load_adapter(ws.root(), None).unwrap();
+    let adapter_debug_caps = scanner::load_adapter_with_lint(ws.root(), None).unwrap();
     assert!(adapter_debug_caps.debug);
 
     // 3. Adapter with debug: true
@@ -47,7 +47,7 @@ roots:
   - "."
 "#,
     );
-    let adapter_debug_lower = scanner::load_adapter(ws.root(), None).unwrap();
+    let adapter_debug_lower = scanner::load_adapter_with_lint(ws.root(), None).unwrap();
     assert!(adapter_debug_lower.debug);
 
     // Digest must NOT change when toggling debug mode!

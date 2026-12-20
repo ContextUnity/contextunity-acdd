@@ -70,15 +70,15 @@ fn response_only_default_config_is_outside_source_inventory() {
 fn only_acdd_yaml_is_auto_discovered_as_adapter() {
     let workspace = Workspace::new();
     workspace.write("manuals/guide.md", "guide\n");
-    let default = scanner::load_adapter(workspace.root(), None).unwrap();
+    let default = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     let config = "roots: [.]\ndocs: [manuals]\nignore: [custom-excluded]\n";
     workspace.write("forge-mcp.yaml", config);
-    let legacy = scanner::load_adapter(workspace.root(), None).unwrap();
+    let legacy = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     assert_eq!(legacy.roots, default.roots);
     assert_eq!(legacy.ignored_names, default.ignored_names);
     assert_eq!(legacy.digest, default.digest);
     workspace.write("acdd.yaml", config);
-    let current = scanner::load_adapter(workspace.root(), None).unwrap();
+    let current = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     assert!(current.roots.contains(&workspace.path("manuals")));
     assert!(current.ignored_names.contains("custom-excluded"));
     assert_ne!(current.digest, default.digest);
@@ -92,16 +92,16 @@ fn only_acdd_yaml_is_auto_discovered_as_adapter() {
         )
     };
     workspace.write("acdd.yaml", &lw_cfg(""));
-    let lw_omitted = scanner::load_adapter(workspace.root(), None).unwrap();
+    let lw_omitted = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     assert_eq!(lw_omitted.linked_workspaces.len(), 1);
     assert!(!lw_omitted.linked_workspaces[0].lint);
 
     workspace.write("acdd.yaml", &lw_cfg("    lint: false\n"));
-    let lw_false = scanner::load_adapter(workspace.root(), None).unwrap();
+    let lw_false = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     assert!(!lw_false.linked_workspaces[0].lint);
 
     workspace.write("acdd.yaml", &lw_cfg("    lint: true\n"));
-    let lw_true = scanner::load_adapter(workspace.root(), None).unwrap();
+    let lw_true = scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     assert!(lw_true.linked_workspaces[0].lint);
     assert_ne!(lw_true.digest, lw_omitted.digest);
     assert_ne!(lw_true.digest, lw_false.digest);
@@ -113,7 +113,7 @@ fn only_acdd_yaml_is_auto_discovered_as_adapter() {
         "    lint: \"yes\"\n",
     ] {
         workspace.write("acdd.yaml", &lw_cfg(bad_lint));
-        let err = scanner::load_adapter(workspace.root(), None).unwrap_err();
+        let err = scanner::load_adapter_with_lint(workspace.root(), None).unwrap_err();
         assert_eq!(
             err.code,
             acdd_core::errors::ErrorCode::WorkflowSchemaInvalid,
@@ -174,7 +174,7 @@ fn custom_adapter_exclusion_survives_delta_and_linked_configs_remain_sources() {
         json!(paths),
         json!([{"path":"[library]/acdd.yaml"},{"path":"src/settings.yaml"}])
     );
-    let adapter = scanner::load_adapter(workspace.root(), Some(&config)).unwrap();
+    let adapter = scanner::load_adapter_with_lint(workspace.root(), Some(&config)).unwrap();
     assert_eq!(adapter.adapter_path, Some(config.canonicalize().unwrap()));
 }
 

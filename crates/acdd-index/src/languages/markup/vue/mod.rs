@@ -180,7 +180,7 @@ impl VueSetupState {
     }
 }
 
-fn extract_file_impl(
+fn extract_vue_file_impl(
     path: &str,
     source: &str,
     module: &str,
@@ -798,7 +798,7 @@ pub(crate) fn extract_typed(
     file_role: FileRole,
     tree_extract: TreeExtractor,
 ) -> Result<()> {
-    extract_file_impl(path, source, module, typed, rules, file_role, tree_extract)?;
+    extract_vue_file_impl(path, source, module, typed, rules, file_role, tree_extract)?;
     VUE.finish(&mut typed.facts);
     typed.project_named_selectors();
     Ok(())

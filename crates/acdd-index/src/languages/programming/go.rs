@@ -14,7 +14,7 @@ fn language() -> tree_sitter::Language {
     tree_sitter_go::language()
 }
 
-fn kind(kind: &str) -> Option<&'static str> {
+fn go_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "function_declaration" => Some("function"),
         "method_declaration" => Some("method"),
@@ -37,6 +37,7 @@ static SIG: SignatureSpec = SignatureSpec {
 };
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    sibling_visibility: crate::languages::types::SiblingVisibility::SameDirectory,
     declaration_roles: &[
         ("function_declaration", DeclarationRole::Function),
         ("method_declaration", DeclarationRole::Method),
@@ -216,7 +217,7 @@ impl LanguageProfile for Go {
         LanguageFamily("go")
     }
     fn symbol_kind(&self, k: &str) -> Option<&'static str> {
-        kind(k)
+        go_kind(k)
     }
     fn symbol(&self, node: Syntax<'_>) -> Option<&'static str> {
         if node.kind() == "type_spec" {
@@ -267,11 +268,6 @@ impl LanguageProfile for Go {
         } else {
             dir.replace('/', ".")
         }
-    }
-    fn sibling_accessible(&self, path_a: &str, path_b: &str) -> bool {
-        let dir_a = path_a.rsplit_once('/').map_or("", |(d, _)| d);
-        let dir_b = path_b.rsplit_once('/').map_or("", |(d, _)| d);
-        dir_a == dir_b
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let (node, source) = (ctx.node, ctx.source);

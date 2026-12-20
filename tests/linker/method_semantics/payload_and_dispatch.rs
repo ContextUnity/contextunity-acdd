@@ -262,8 +262,9 @@ fn explicit_wrapper_payload_operations_resolve_while_ordinary_receivers_stay_unr
             ));
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );
@@ -358,8 +359,9 @@ fn awaited_async_factory_payloads_resolve_while_unawaited_factories_stay_unresol
             );
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );
@@ -385,14 +387,20 @@ fn custom_types_methods_and_futures_do_not_receive_standard_adapter_behavior() {
             neg_rust_src.push('\n');
         }
         let neg_ts_src = "class Service { work() {} } async function make() { return unknown(); } async function caller() { const payload_4 = await make(); payload_4.work(); }";
-        assert!(ast::extract("lib.rs", "rust", &neg_rust_src)
-            .unwrap()
-            .errors
-            .is_empty());
-        assert!(ast::extract("factory.ts", "typescript", neg_ts_src)
-            .unwrap()
-            .errors
-            .is_empty());
+        assert_eq!(
+            ast::extract("lib.rs", "rust", &neg_rust_src)
+                .unwrap()
+                .errors
+                .len(),
+            0
+        );
+        assert_eq!(
+            ast::extract("factory.ts", "typescript", neg_ts_src)
+                .unwrap()
+                .errors
+                .len(),
+            0
+        );
         static CUSTOM_NEG_SNAPSHOT: std::sync::OnceLock<crate::common::sqlite::PersistedSnapshot> =
             std::sync::OnceLock::new();
         let neg_conn = cached_snapshot(
@@ -420,8 +428,9 @@ fn custom_types_methods_and_futures_do_not_receive_standard_adapter_behavior() {
             }
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );
@@ -621,8 +630,9 @@ fn iterator_and_reference_adapters_resolve_element_payloads_only_when_unwrapped(
             ));
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );
@@ -637,11 +647,12 @@ fn standard_wrapper_members_are_external_and_shadowed_wrappers_stay_unresolved()
         fn result_member(outcome: Result<Service, Error>) { outcome.is_ok(); }\n\
         mod shadowed { struct Service; struct Option<T>(T);\n\
         fn custom_option(shadow: Option<Service>) { shadow.is_some(); } }";
-    assert!(
+    assert_eq!(
         ast::extract("lib.rs", "rust", wrapper_source)
             .unwrap()
             .errors
-            .is_empty(),
+            .len(),
+        0,
         "{wrapper_source}"
     );
     static WRAPPER_SNAPSHOT: std::sync::OnceLock<crate::common::sqlite::PersistedSnapshot> =
@@ -661,8 +672,9 @@ fn standard_wrapper_members_are_external_and_shadowed_wrappers_stay_unresolved()
             ));
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );
@@ -693,8 +705,9 @@ fn custom_methods_named_like_adapters_keep_their_nominal_return_contract() {
             failures.push("custom method lost its explicit nominal return contract".into());
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );
@@ -834,8 +847,9 @@ fn trait_object_dispatch_stays_bounded_and_marks_analysis_gaps() {
                 ));
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );
@@ -846,10 +860,13 @@ fn macro_transcription_records_owned_references_without_executing_calls() {
     let mut failures = Vec::new();
 
     let macro_source = "fn macro_target() {}\nstruct MacroType;\nmacro_rules! invoke { ($value:expr) => {{ macro_target(); let typed = MacroType {}; $value; }}; }\nfn caller() { invoke!(unknown()); }\n";
-    assert!(ast::extract("lib.rs", "rust", macro_source)
-        .unwrap()
-        .errors
-        .is_empty());
+    assert_eq!(
+        ast::extract("lib.rs", "rust", macro_source)
+            .unwrap()
+            .errors
+            .len(),
+        0
+    );
     static MACRO_SNAPSHOT: std::sync::OnceLock<crate::common::sqlite::PersistedSnapshot> =
         std::sync::OnceLock::new();
     let conn = cached_snapshot(&MACRO_SNAPSHOT, &[("lib.rs", macro_source)]).open();
@@ -886,8 +903,9 @@ fn macro_transcription_records_owned_references_without_executing_calls() {
         failures
             .push("macro invocation lost declaration navigation or opaque expansion gap".into());
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "contract readback failures:\n{}",
         failures.join("\n")
     );

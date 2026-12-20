@@ -1,4 +1,4 @@
-use super::super::common::module_scope;
+use super::super::common::is_common_module_scope;
 use super::super::template_loaders::BindingWrites;
 use super::prepared_state::PREPARED_SYNTAX_CONTEXT;
 use crate::ast::syntax::text;
@@ -363,7 +363,7 @@ pub(in super::super) fn is_receiver_registration(
     let Some(handler_argument) = handler_argument else {
         return false;
     };
-    if !module_scope(node) {
+    if !is_common_module_scope(node) {
         return false;
     }
     let Some(handler) =

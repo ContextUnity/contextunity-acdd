@@ -562,7 +562,7 @@ pub fn load_lint_config(
 }
 
 /// Load the workspace adapter with lint zones bound to its index identity.
-pub fn load_adapter(
+pub fn load_adapter_with_lint(
     root: &Path,
     adapter_path: Option<&Path>,
 ) -> Result<Adapter, acdd_core::errors::AcddError> {

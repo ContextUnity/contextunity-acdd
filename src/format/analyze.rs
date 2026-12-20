@@ -78,12 +78,15 @@ fn sym_ref(item: &Value) -> String {
     }
 }
 
-fn render_hotspots(out: &mut String, v: &Value) {
+fn write_analyze_header(out: &mut String, v: &Value, summary_fields: &[(&str, &str)]) {
     write_summary(out, v, &[("target", "target")]);
-    write_obj_summary(
+    write_obj_summary(out, v, "summary", summary_fields);
+}
+
+fn render_hotspots(out: &mut String, v: &Value) {
+    write_analyze_header(
         out,
         v,
-        "summary",
         &[
             ("total_symbols", "symbols"),
             ("tested_symbols", "tested"),
@@ -125,11 +128,9 @@ fn render_hotspots(out: &mut String, v: &Value) {
 }
 
 fn render_boundary(out: &mut String, v: &Value) {
-    write_summary(out, v, &[("target", "target")]);
-    write_obj_summary(
+    write_analyze_header(
         out,
         v,
-        "summary",
         &[
             ("scoped_symbols", "symbols"),
             ("public_symbols", "public"),

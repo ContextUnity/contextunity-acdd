@@ -360,3 +360,38 @@ fn normalize_milestone_digits(digits: &str) -> &str {
         digits
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_target_root_and_db_with_adapter_canonicalizes_root_and_preserves_db() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let expected_root = canonicalize_macos_var(
+            &manifest_dir
+                .canonicalize()
+                .expect("manifest dir should canonicalize"),
+        );
+        let db = expected_root.join(".acdd").join("code-map.sqlite");
+        let server = Server::new(manifest_dir, db.clone());
+
+        let (resolved_none, resolved_db_none) = server
+            .resolve_target_root_and_db_with_adapter(None, None)
+            .expect("None worktree should resolve to canonical root");
+        assert_eq!(resolved_none, expected_root);
+        assert_eq!(resolved_db_none, db);
+
+        let (resolved_dot, resolved_db_dot) = server
+            .resolve_target_root_and_db_with_adapter(Some("."), None)
+            .expect("dot worktree should resolve to canonical root");
+        assert_eq!(resolved_dot, expected_root);
+        assert_eq!(resolved_db_dot, db);
+
+        let (resolved_blank, resolved_db_blank) = server
+            .resolve_target_root_and_db_with_adapter(Some("   "), None)
+            .expect("blank worktree should resolve to canonical root");
+        assert_eq!(resolved_blank, expected_root);
+        assert_eq!(resolved_db_blank, db);
+    }
+}

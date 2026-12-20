@@ -487,7 +487,7 @@ fn test_mapping_assigns_test_roles_and_language_profile_call_paths() {
             ));
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(failures, Vec::<String>::new(), "{}", failures.join("\n"));
 }
 
 #[test]

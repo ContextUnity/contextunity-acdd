@@ -75,17 +75,22 @@ fn collect_new_spec_citations(
         else {
             continue;
         };
-        let baseline: std::collections::BTreeSet<_> = acdd_core::git::read_git_blob_utf8(
+        // allow-discard: missing or unreadable baseline blob treats all current citations as new
+        let baseline_blob = acdd_core::git::read_git_blob_utf8(
             worktree,
             check_req.baseline_ref.as_deref().unwrap_or("HEAD"),
             rel,
         )
         .ok()
-        .flatten()
-        .and_then(|raw| acdd_spec::extract_declared_citations(&raw, owning_col, collections).ok())
-        .into_iter()
-        .flatten()
-        .collect();
+        .flatten();
+        let baseline: std::collections::BTreeSet<_> = baseline_blob
+            .and_then(|raw| {
+                // allow-discard: malformed baseline spec treats current citations as new
+                acdd_spec::extract_declared_citations(&raw, owning_col, collections).ok()
+            })
+            .into_iter()
+            .flatten()
+            .collect();
         for entry in entries {
             if baseline.contains(&entry) {
                 continue;
@@ -121,8 +126,8 @@ fn read_spec_declared_citations(
     }
     let content =
         acdd_core::fs::confined_io::read_confined_utf8(worktree, std::path::Path::new(rel)).ok()?; // allow-discard: deleted or non-UTF8 files are not specs
+                                                                                                   // allow-discard: non-spec or schema-invalid markdown files are handled by docs.specs
     acdd_spec::extract_declared_citations(&content, owning_col, collections).ok()
-    // allow-discard: non-spec or schema-invalid markdown files are handled by docs.specs
 }
 
 /// Lazily load blackboard IDs and workspace spec items only when `cited` contains them.

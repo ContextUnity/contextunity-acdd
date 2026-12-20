@@ -3,7 +3,7 @@ use super::component_graph::components;
 use super::hooks::PipelineTestHooks;
 use super::runtime::ColdPipelineInputs;
 use super::shared::{BuildMode, NONCE};
-use crate::scanner::load_adapter;
+use crate::scanner::load_adapter_with_lint;
 use crate::{
     ast,
     db::{
@@ -432,7 +432,7 @@ fn build_inner_with_cache(
     validate_code_map_target(root, output)?;
     let started = Instant::now();
     let root = canonical_root(root)?;
-    let adapter = load_adapter(&root, adapter_path)?;
+    let adapter = load_adapter_with_lint(&root, adapter_path)?;
     let resolved = adapter.modules.resolve();
     if !resolved.contains(SubsystemId::Code) && !resolved.contains(SubsystemId::Docs) {
         return Err(AcddError::new(
@@ -498,9 +498,9 @@ fn check_configured_state_db_collision(
     output_abs: &Path,
 ) -> Result<()> {
     let state_adapter = if root.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
-        Some(load_adapter(root, None))
+        Some(load_adapter_with_lint(root, None))
     } else if base != root && base.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
-        Some(load_adapter(base, None))
+        Some(load_adapter_with_lint(base, None))
     } else {
         None
     };

@@ -29,7 +29,7 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
         );
     }
 
-    let adapter = scanner::load_adapter(workspace.root(), None)?;
+    let adapter = scanner::load_adapter_with_lint(workspace.root(), None)?;
     let scan = scanner::scan_with_adapter(workspace.root(), &adapter)?;
     let sources = &scan.entries;
     let extraction_pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;

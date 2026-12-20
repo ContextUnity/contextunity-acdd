@@ -725,12 +725,12 @@ impl TypeLinker for TypeScriptLinker {
         callee: &str,
         at: crate::semantic::types::primitives::SourcePosition,
     ) -> Option<TypeTarget<'a>> {
-        crate::linker::javascript::semantic_context::external_factory_result(
+        crate::linker::javascript::semantic_context::js_external_factory_result(
             context, owner, callee, at,
         )
     }
     fn receiver_access(&self, owner: &Node, head: &str) -> Option<(bool, bool)> {
-        crate::linker::javascript::semantic_context::receiver_access(owner, head)
+        crate::linker::javascript::semantic_context::js_receiver_access(owner, head)
     }
     fn builtin_type_symbol(
         &self,

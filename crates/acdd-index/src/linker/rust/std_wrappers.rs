@@ -19,7 +19,7 @@ pub(in crate::linker) fn nominal_application<'a>(
     }
 }
 
-pub(in crate::linker) fn admits_payload(
+pub(in crate::linker) fn rust_admits_payload(
     owner: &Node,
     wrapper: &TypeTarget<'_>,
     argument_count: usize,

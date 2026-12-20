@@ -418,7 +418,9 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
     fn collect_node_facts(&mut self, node: Node<'tree>, kind: &str, conditional: bool) {
         match kind {
             "call" => {
-                if let Some(context) = super::syntax_operations::extract(node, self.source) {
+                if let Some(context) =
+                    super::syntax_operations::extract_template_context(node, self.source)
+                {
                     self.core.facts_mut().push(context);
                 }
             }

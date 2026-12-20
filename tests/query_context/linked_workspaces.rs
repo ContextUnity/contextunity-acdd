@@ -229,7 +229,7 @@ linked_workspaces:
         ws_sibling.display()
     );
     fs::write(ws_main.join("acdd.yaml"), &adapter_disabled).unwrap();
-    let adapter = scanner::load_adapter(&ws_main, None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(&ws_main, None).unwrap();
     assert!(
         adapter.linked_workspaces.is_empty(),
         "disabled linked workspace must be skipped"
@@ -247,7 +247,7 @@ linked_workspaces:
         ws_sibling.display()
     );
     fs::write(ws_main.join("acdd.yaml"), &adapter_enabled).unwrap();
-    let adapter = scanner::load_adapter(&ws_main, None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(&ws_main, None).unwrap();
     assert_eq!(adapter.linked_workspaces.len(), 1);
     assert_eq!(adapter.linked_workspaces[0].name, "sibling");
 
@@ -262,7 +262,7 @@ linked_workspaces:
         ws_sibling.display()
     );
     fs::write(ws_main.join("acdd.yaml"), &adapter_default).unwrap();
-    let adapter = scanner::load_adapter(&ws_main, None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(&ws_main, None).unwrap();
     assert_eq!(adapter.linked_workspaces.len(), 1);
     assert_eq!(adapter.linked_workspaces[0].name, "sibling");
 }
@@ -315,11 +315,8 @@ linked_workspaces:
         Ok(ov)
     });
 
-    assert!(
-        res.is_ok(),
-        "server read must succeed without admission failure: {:?}",
-        res.err()
-    );
+    let ov = res.expect("server read must succeed without admission failure");
+    assert_eq!(ov["counts"]["files"], serde_json::json!(2), "{ov}");
 }
 
 #[test]

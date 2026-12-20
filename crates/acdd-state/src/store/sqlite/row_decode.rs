@@ -198,23 +198,64 @@ fn col_json<T: DeserializeOwned>(row: &Row<'_>, idx: usize, field: &str) -> Resu
     parse_json_col(&col::<String>(row, idx, field)?, field)
 }
 
+struct RunCommonCols {
+    run_id: RunId,
+    run_name: RunName,
+    collection: Option<String>,
+    workspace: String,
+    profile_id: ProfileId,
+    spec_id: Option<SpecId>,
+    is_ephemeral: bool,
+    target_base: Option<String>,
+    target_base_commit: Option<CommitOid>,
+    generation: u64,
+}
+
+fn decode_run_common(
+    row: &Row<'_>,
+    table: &str,
+    cols: [usize; 6],
+) -> Result<RunCommonCols, AcddError> {
+    let [profile_col, spec_col, ephemeral_col, target_base_col, target_base_commit_col, generation_col] =
+        cols;
+    let f = |name: &str| format!("{table}.{name}");
+    Ok(RunCommonCols {
+        run_id: col_id(row, 0, RunId::new, &f("run_id"))?,
+        run_name: col_id(row, 1, RunName::new, &f("run_name"))?,
+        collection: col(row, 2, &f("collection"))?,
+        workspace: col(row, 3, &f("workspace"))?,
+        profile_id: col_id(row, profile_col, ProfileId::new, &f("profile_id"))?,
+        spec_id: col_opt_id(row, spec_col, SpecId::new, &f("spec_id"))?,
+        is_ephemeral: col_bool(row, ephemeral_col, &f("is_ephemeral"))?,
+        target_base: col(row, target_base_col, &f("target_base"))?,
+        target_base_commit: col_opt_id(
+            row,
+            target_base_commit_col,
+            CommitOid::new,
+            &f("target_base_commit"),
+        )?,
+        generation: col_u64(row, generation_col, &f("generation"))?,
+    })
+}
+
 impl FromRow for RunRecord {
     fn from_row(row: &Row<'_>) -> Result<Self, AcddError> {
+        let c = decode_run_common(row, "runs", [4, 7, 9, 11, 12, 19])?;
         Ok(RunRecord {
-            run_id: col_id(row, 0, RunId::new, "runs.run_id")?,
-            run_name: col_id(row, 1, RunName::new, "runs.run_name")?,
-            collection: col(row, 2, "runs.collection")?,
-            workspace: col(row, 3, "runs.workspace")?,
-            profile_id: col_id(row, 4, ProfileId::new, "runs.profile_id")?,
+            run_id: c.run_id,
+            run_name: c.run_name,
+            collection: c.collection,
+            workspace: c.workspace,
+            profile_id: c.profile_id,
             profile_json: col(row, 5, "runs.profile_json")?,
             spec_path: col(row, 6, "runs.spec_path")?,
-            spec_id: col_opt_id(row, 7, SpecId::new, "runs.spec_id")?,
+            spec_id: c.spec_id,
             spec_digest: col(row, 8, "runs.spec_digest")?,
             attached_specs: col_json(row, 22, "runs.attached_specs_json")?,
-            is_ephemeral: col_bool(row, 9, "runs.is_ephemeral")?,
+            is_ephemeral: c.is_ephemeral,
             isolation: col_enum(row, 10, "runs.isolation")?,
-            target_base: col(row, 11, "runs.target_base")?,
-            target_base_commit: col_opt_id(row, 12, CommitOid::new, "runs.target_base_commit")?,
+            target_base: c.target_base,
+            target_base_commit: c.target_base_commit,
             branch: col(row, 13, "runs.branch")?,
             worktree: col(row, 14, "runs.worktree")?,
             trace_id: col::<String>(row, 15, "runs.trace_id")?
@@ -228,7 +269,7 @@ impl FromRow for RunRecord {
             status: col_enum(row, 16, "runs.status")?,
             cancellation_reason: col(row, 17, "runs.cancellation_reason")?,
             root_cycle_count: col_u32(row, 18, "runs.root_cycle_count")?,
-            generation: col_u64(row, 19, "runs.generation")?,
+            generation: c.generation,
             created_at: col(row, 20, "runs.created_at")?,
             completed_at: col(row, 21, "runs.completed_at")?,
         })
@@ -451,24 +492,20 @@ impl FromRow for BlackboardRecord {
 
 impl FromRow for RunTombstoneRecord {
     fn from_row(row: &Row<'_>) -> Result<Self, AcddError> {
+        let c = decode_run_common(row, "run_tombstones", [6, 4, 7, 10, 11, 8])?;
         Ok(RunTombstoneRecord {
-            run_id: col_id(row, 0, RunId::new, "run_tombstones.run_id")?,
-            run_name: col_id(row, 1, RunName::new, "run_tombstones.run_name")?,
-            collection: col(row, 2, "run_tombstones.collection")?,
-            workspace: col(row, 3, "run_tombstones.workspace")?,
-            spec_id: col_opt_id(row, 4, SpecId::new, "run_tombstones.spec_id")?,
+            run_id: c.run_id,
+            run_name: c.run_name,
+            collection: c.collection,
+            workspace: c.workspace,
+            spec_id: c.spec_id,
             title: col(row, 5, "run_tombstones.title")?,
-            profile_id: col_id(row, 6, ProfileId::new, "run_tombstones.profile_id")?,
-            is_ephemeral: col_bool(row, 7, "run_tombstones.is_ephemeral")?,
-            generation: col_u64(row, 8, "run_tombstones.generation")?,
+            profile_id: c.profile_id,
+            is_ephemeral: c.is_ephemeral,
+            generation: c.generation,
             terminal_status: col_enum(row, 9, "run_tombstones.terminal_status")?,
-            target_base: col(row, 10, "run_tombstones.target_base")?,
-            target_base_commit: col_opt_id(
-                row,
-                11,
-                CommitOid::new,
-                "run_tombstones.target_base_commit",
-            )?,
+            target_base: c.target_base,
+            target_base_commit: c.target_base_commit,
             archive_path: col(row, 12, "run_tombstones.archive_path")?,
             closed_commit: col_opt_id(row, 13, CommitOid::new, "run_tombstones.closed_commit")?,
             cleanup_pending: col_bool(row, 14, "run_tombstones.cleanup_pending")?,

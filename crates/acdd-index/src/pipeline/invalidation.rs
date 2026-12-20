@@ -254,27 +254,12 @@ pub(super) fn route_include_closure(
 }
 
 fn collect_file_semantic_keys(typed: &TypedFacts, keys: &mut BTreeSet<String>) -> Result<()> {
-    for (_, entry) in typed.facts.semantic.entries() {
-        let crate::typed_facts::SemanticState::Valid { facts: values, .. } = &entry.state else {
-            if let crate::typed_facts::SemanticState::Invalid { error, .. } = &entry.state {
-                anyhow::bail!("{error}");
-            }
-            unreachable!();
-        };
-        for fact in values {
-            keys.insert(fact.identity.dependency_key());
-        }
+    let (facts, errors) = crate::linker::facts::semantic::collect_file_semantic_facts(&typed.facts);
+    if let Some((_, _, error)) = errors.into_iter().next() {
+        anyhow::bail!("{error}");
     }
-    if typed.facts.semantic.is_complete() {
-        return Ok(());
-    }
-    for (index, node) in typed.facts.nodes.iter().enumerate() {
-        if typed.facts.semantic.state(index).is_some() {
-            continue;
-        }
-        for fact in languages::semantic::decode(node)? {
-            keys.insert(fact.identity.dependency_key());
-        }
+    for fact in facts {
+        keys.insert(fact.identity.dependency_key());
     }
     Ok(())
 }

@@ -135,7 +135,7 @@ fn codemap_is_readonly_matched(root: &Path) -> bool {
     let config = root.join(acdd_core::config::ACDD_CONFIG_FILE);
     let selected_config = config.is_file().then_some(config.as_path());
     let (Ok(selected), Ok(persisted)) = (
-        acdd_index::scanner::load_adapter(root, selected_config),
+        acdd_index::scanner::load_adapter_with_lint(root, selected_config),
         reader.read_policy(root),
     ) else {
         return false;

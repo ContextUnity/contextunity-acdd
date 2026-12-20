@@ -14,7 +14,7 @@ fn language() -> Language {
     unsafe { tree_sitter_proto() }
 }
 
-fn kind(kind: &str) -> Option<&'static str> {
+fn proto_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "message" => Some("class"),
         "service" => Some("service"),
@@ -46,6 +46,7 @@ fn is_proto_primitive(name: &str) -> bool {
 }
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    sibling_visibility: crate::languages::types::SiblingVisibility::SameDirectory,
     declarations: &[
         ("message", "class"),
         ("service", "service"),
@@ -78,7 +79,7 @@ impl LanguageProfile for Proto {
         LanguageFamily("proto")
     }
     fn symbol_kind(&self, k: &str) -> Option<&'static str> {
-        kind(k)
+        proto_kind(k)
     }
     fn node_prefix(&self, kind: &str) -> &'static str {
         match kind {
@@ -93,11 +94,6 @@ impl LanguageProfile for Proto {
         crate::languages::types::parse_package_declaration(source, false)
             .map(str::to_owned)
             .unwrap_or_else(|| self.module_name(path))
-    }
-    fn sibling_accessible(&self, path_a: &str, path_b: &str) -> bool {
-        let dir_a = path_a.rsplit_once('/').map_or("", |(d, _)| d);
-        let dir_b = path_b.rsplit_once('/').map_or("", |(d, _)| d);
-        dir_a == dir_b
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let (node, source) = (ctx.node, ctx.source);

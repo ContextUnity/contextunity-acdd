@@ -1,7 +1,7 @@
 use crate::ast::declarations::symbol_name as syntax_symbol_name;
 use crate::ast::syntax::{field, text, Syntax};
 
-pub(super) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+pub(super) fn python_symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     if node.kind() == "assignment" {
         return field(node, source, "left");
     }
@@ -15,7 +15,7 @@ pub(super) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a s
     syntax_symbol_name(node, source, super::PYTHON_SPEC.name_parents)
 }
 
-pub(super) fn module_scope(node: Syntax<'_>) -> bool {
+pub(super) fn is_common_module_scope(node: Syntax<'_>) -> bool {
     let mut parent = node.parent();
     while let Some(ancestor) = parent {
         match ancestor.kind() {
@@ -112,7 +112,7 @@ pub(super) fn type_alias(node: Syntax<'_>, source: &str) -> bool {
         return false;
     }
     if node.kind() == "type_alias_statement" {
-        return module_scope(node);
+        return is_common_module_scope(node);
     }
     if !node
         .child_by_field_name("left")
@@ -123,7 +123,7 @@ pub(super) fn type_alias(node: Syntax<'_>, source: &str) -> bool {
     if field(node, source, "type")
         .is_some_and(|annotation| matches!(typing_name(annotation), "TypeAlias" | "TypeAliasType"))
     {
-        return module_scope(node);
+        return is_common_module_scope(node);
     }
     if node
         .child_by_field_name("right")
@@ -132,11 +132,11 @@ pub(super) fn type_alias(node: Syntax<'_>, source: &str) -> bool {
         .is_some_and(|callee| {
             matches!(typing_name(callee), "TypeVar" | "NewType" | "TypeAliasType")
         })
-        && module_scope(node)
+        && is_common_module_scope(node)
     {
         return true;
     }
-    if !module_scope(node) {
+    if !is_common_module_scope(node) {
         return false;
     }
     let Some(left) = node.child_by_field_name("left") else {

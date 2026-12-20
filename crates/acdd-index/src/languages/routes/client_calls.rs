@@ -1,4 +1,4 @@
-use super::bindings::{callee, literal};
+use super::bindings::{callee, route_literal};
 use crate::ast::syntax::text;
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
@@ -59,7 +59,8 @@ pub(crate) fn client_call(
         let Some(first) = args.named_child(0) else {
             continue;
         };
-        let url = literal(first, source).or_else(|| object_literal(first, source, url_key, false));
+        let url = route_literal(first, source)
+            .or_else(|| object_route_literal(first, source, url_key, false));
         let Some(url) = url.filter(|url| {
             relative_prefixes
                 .iter()
@@ -69,7 +70,7 @@ pub(crate) fn client_call(
         };
         let method = if direct {
             args.named_child(1)
-                .and_then(|options| object_literal(options, source, method_key, true))
+                .and_then(|options| object_route_literal(options, source, method_key, true))
                 .map(str::to_ascii_uppercase)
                 .filter(|value| methods.values().any(|allowed| allowed == value))
                 .unwrap_or_else(|| default.to_owned())
@@ -104,7 +105,7 @@ pub(crate) fn client_call(
     }
 }
 
-fn object_literal<'a>(
+fn object_route_literal<'a>(
     node: Syntax<'_>,
     source: &'a str,
     key: &str,
@@ -119,7 +120,7 @@ fn object_literal<'a>(
     {
         let name = text(pair.child_by_field_name("key")?, source).trim_matches(['\'', '"']);
         if name == key || (ignore_case && name.eq_ignore_ascii_case(key)) {
-            return literal(pair.child_by_field_name("value")?, source);
+            return route_literal(pair.child_by_field_name("value")?, source);
         }
     }
     None

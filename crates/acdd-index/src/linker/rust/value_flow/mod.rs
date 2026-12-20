@@ -429,7 +429,7 @@ pub(in crate::linker) fn project_deref_fields<'a>(
     }
 }
 
-pub(in crate::linker) fn visible(owner: &Node, candidate: &Node) -> Option<bool> {
+pub(in crate::linker) fn rust_visible(owner: &Node, candidate: &Node) -> Option<bool> {
     if candidate.language == crate::models::tags::LanguageId::Rust
         && candidate.kind == crate::models::tags::NodeKind::Impl
     {

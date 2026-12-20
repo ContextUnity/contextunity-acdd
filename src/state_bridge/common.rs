@@ -124,30 +124,47 @@ pub(crate) fn state_engine_config(
     let default_state_db = primary.join(".acdd/state.sqlite");
     let configured = resolve_effective_state_db_with_fallback(root, state_db, config)?;
     let state_db_override = (configured != default_state_db).then_some(configured);
-    let linked_workspaces = config
-        .linked_workspaces
-        .iter()
-        .map(|lw| (lw.name.clone(), lw.path.clone()))
-        .collect();
-    let code_db_path = (config.modules.is_subsystem_enabled(SubsystemId::Code)
-        || config.modules.is_subsystem_enabled(SubsystemId::Docs))
-    .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
     let allowed_binary_extensions = config.limits.normalized_allowed_binary_extensions()?;
-    Ok(StateEngineConfig {
+    Ok(assemble_state_engine_config(
+        primary,
+        worktree,
+        state_db_override,
+        code_db,
+        config,
+        allowed_binary_extensions,
+    ))
+}
+
+fn assemble_state_engine_config(
+    primary: PathBuf,
+    worktree: &Path,
+    state_db_override: Option<PathBuf>,
+    code_db: Option<&Path>,
+    adapter: &Adapter,
+    allowed_binary_extensions: Option<std::collections::BTreeSet<String>>,
+) -> StateEngineConfig {
+    let code_db_path = (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
+        || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
+    .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
+    StateEngineConfig {
         workspace_root: primary,
         worktree: worktree.to_path_buf(),
         state_db_override,
         code_db_path,
-        spec_collections: config.specs.clone(),
-        workflows_dirs: config.workflows_dirs.clone(),
-        linked_workspaces,
-        modules: config.modules.clone(),
-        response_policy: config.response.clone(),
-        retain_traces: config.retain_traces,
-        max_snapshot_file_bytes: config.limits.max_snapshot_file_bytes,
+        spec_collections: adapter.specs.clone(),
+        workflows_dirs: adapter.workflows_dirs.clone(),
+        linked_workspaces: adapter
+            .linked_workspaces
+            .iter()
+            .map(|lw| (lw.name.clone(), lw.path.clone()))
+            .collect(),
+        modules: adapter.modules.clone(),
+        response_policy: adapter.response.clone(),
+        retain_traces: adapter.retain_traces,
+        max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
         allowed_binary_extensions,
         claim_envelope_budget: None,
-    })
+    }
 }
 
 pub(crate) fn unsupported_domain_action(
@@ -242,30 +259,17 @@ pub(super) fn build_state_engine_config(
 ) -> StateEngineConfig {
     let default_state_db = primary.join(".acdd/state.sqlite");
     let state_db_override = (state_db != default_state_db).then(|| state_db.to_path_buf());
-    let code_db_path = (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
-        || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
-    .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
-    StateEngineConfig {
-        workspace_root: primary,
-        worktree: root.to_path_buf(),
+    let allowed_binary_extensions = adapter // allow-discard: invalid extensions already rejected by adapter load
+        .limits
+        .normalized_allowed_binary_extensions()
+        .ok()
+        .flatten();
+    assemble_state_engine_config(
+        primary,
+        root,
         state_db_override,
-        code_db_path,
-        spec_collections: adapter.specs.clone(),
-        workflows_dirs: adapter.workflows_dirs.clone(),
-        linked_workspaces: adapter
-            .linked_workspaces
-            .iter()
-            .map(|lw| (lw.name.clone(), lw.path.clone()))
-            .collect(),
-        modules: adapter.modules.clone(),
-        response_policy: adapter.response.clone(),
-        retain_traces: adapter.retain_traces,
-        max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
-        allowed_binary_extensions: adapter // allow-discard: invalid extensions already rejected by adapter load
-            .limits
-            .normalized_allowed_binary_extensions()
-            .ok()
-            .flatten(),
-        claim_envelope_budget: None,
-    }
+        code_db,
+        adapter,
+        allowed_binary_extensions,
+    )
 }

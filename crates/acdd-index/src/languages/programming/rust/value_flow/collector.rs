@@ -759,7 +759,7 @@ impl<'source, 'tree> ScopeVisitor<'source, 'tree> for RustValueFlowCollector<'so
     }
 }
 
-pub(in super::super) fn extract(node: Node<'_>, source: &str) -> ValueFlowFacts {
+pub(in super::super) fn extract_rust_value_flow(node: Node<'_>, source: &str) -> ValueFlowFacts {
     collect(node, RustValueFlowCollector::new(node, source))
 }
 

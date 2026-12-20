@@ -21,7 +21,7 @@ fn kid(done: &Evaluated, node: Node<'_>) -> ValueExpr {
     done.get(&node.id()).cloned().unwrap_or(ValueExpr::Unknown)
 }
 
-pub(in super::super) fn value(node: Node<'_>, source: &str) -> ValueExpr {
+pub(in super::super) fn rust_value_expr(node: Node<'_>, source: &str) -> ValueExpr {
     let file_facts = file_macro_facts(node, source);
     let shadows = collect_ancestor_shadows(node, &file_facts);
     value_depth(node, source, 0, &shadows)

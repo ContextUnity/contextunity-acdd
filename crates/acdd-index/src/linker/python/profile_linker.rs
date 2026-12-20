@@ -1,5 +1,5 @@
 use super::package_exports::{
-    package_exports, prefer_live_declaration, prefer_runtime_module, required_full_facts,
+    package_exports, prefer_live_declaration, prefer_runtime_module, python_required_full_facts,
     resolve_export,
 };
 use crate::interner::LinkerInterner;
@@ -182,7 +182,7 @@ impl ImportLinker for PythonLinker {
         affected: &BTreeSet<String>,
         catalog: &[(&str, &str)],
     ) -> BTreeSet<String> {
-        required_full_facts(facts, affected, catalog)
+        python_required_full_facts(facts, affected, catalog)
     }
 
     fn needs_reference_identity(&self, _path: &str, facts: &Facts) -> bool {

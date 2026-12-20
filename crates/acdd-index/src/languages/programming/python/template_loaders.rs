@@ -1,4 +1,4 @@
-use super::common::symbol_name as python_symbol_name;
+use super::common::python_symbol_name;
 use crate::ast::syntax::{field, text};
 use crate::languages::manifests::syntax::SyntaxRule;
 use crate::languages::types::SyntaxContext;

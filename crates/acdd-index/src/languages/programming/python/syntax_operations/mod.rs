@@ -249,7 +249,10 @@ fn is_prepared_receiver_registration_conflict(call_id: usize) -> bool {
     })
 }
 
-pub(super) fn extract(node: Node<'_>, source: &str) -> Option<TemplateContextFact> {
+pub(super) fn extract_template_context(
+    node: Node<'_>,
+    source: &str,
+) -> Option<TemplateContextFact> {
     PREPARED_SYNTAX_CONTEXT
         .with(|context| extract_prepared(node, source, context.borrow().as_ref()?))
 }

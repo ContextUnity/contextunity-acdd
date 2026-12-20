@@ -2,6 +2,7 @@ use super::signature_facts::SignatureSpec;
 use super::syntax_roles::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, KindFlag, MetricsGrammarSpec,
 };
+pub use super::syntax_roles::{ImportKind, SiblingVisibility};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 /// Typed declaration role mapped onto [`crate::models::tags::NodeKind`].
@@ -96,23 +97,6 @@ impl DeclarationRole {
             _ => None,
         }
     }
-}
-
-/// Typed import form for declarative grammar classification.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ImportKind {
-    /// Imports a module or namespace.
-    Module,
-    /// Imports a named member from a module/type.
-    Member,
-    /// Wildcard/glob import.
-    Wildcard,
-    /// Static member or type import.
-    Static,
-    /// Preprocessor or textual include.
-    Include,
-    /// Relative path import.
-    Relative,
 }
 
 /// Typed call form for declarative grammar classification.
@@ -365,6 +349,8 @@ pub struct SyntaxGrammarSpec {
     pub bindings: Option<&'static BindingGrammarSpec>,
     /// Non-`StringSkeleton` literal container kinds excluded from AST-search anchors (e.g. regex, heredoc).
     pub search_literal_kinds: &'static [&'static str],
+    /// Implicit declaration visibility to sibling files without explicit imports.
+    pub sibling_visibility: SiblingVisibility,
 }
 
 impl SyntaxGrammarSpec {
@@ -421,6 +407,7 @@ impl SyntaxGrammarSpec {
         metrics: None,
         bindings: None,
         search_literal_kinds: &[],
+        sibling_visibility: SiblingVisibility::None,
     };
 }
 

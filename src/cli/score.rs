@@ -23,7 +23,7 @@ pub struct ScoreArgs {
     pub suggest_rules: bool,
 }
 
-pub(super) fn run(ctx: &CliCodeCtx<'_>, args: ScoreArgs) -> Result<(Value, Option<String>)> {
+pub(super) fn run_score(ctx: &CliCodeCtx<'_>, args: ScoreArgs) -> Result<(Value, Option<String>)> {
     let session = ctx
         .services
         .open_fresh_codemap(ctx.explicit_config, ctx.cache_dir)?;

@@ -665,7 +665,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         rel_wt.canonicalize().unwrap(),
         workspace.root().canonicalize().unwrap(),
     );
-    let adapter = acdd_index::scanner::load_adapter(workspace.root(), None).unwrap();
+    let adapter = acdd_index::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     for (idx, (label, wt_sel, exp_wt)) in [
         ("rel", ".worktrees/wt-rel", &canon_wt),
         ("bare", "wt-rel", &canon_wt),

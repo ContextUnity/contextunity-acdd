@@ -4,7 +4,7 @@ use crate::linker::value_flow::types::{
 use crate::models::Node;
 use crate::semantic::types::primitives::SourcePosition;
 
-fn typed_dom_receiver(name: &str) -> Option<&'static str> {
+fn js_dom_receiver(name: &str) -> Option<&'static str> {
     #[cfg(feature = "lang-typescript")]
     {
         crate::languages::programming::typescript::typed_dom_receiver(name)
@@ -93,7 +93,7 @@ pub(in crate::linker) fn platform_member_return<'a>(
     let TypeTarget::Builtin(receiver) = receiver else {
         return None;
     };
-    let name = typed_dom_receiver(receiver).unwrap_or(receiver);
+    let name = js_dom_receiver(receiver).unwrap_or(receiver);
     let returned = match (name, member) {
         (
             "Array",
@@ -106,13 +106,13 @@ pub(in crate::linker) fn platform_member_return<'a>(
             "querySelector" | "closest" | "appendChild" | "removeChild" | "cloneNode"
             | "insertBefore" | "replaceChild",
         ) if matches!(name, "Element" | "HTMLElement" | "Node")
-            || typed_dom_receiver(name) == Some("Element") =>
+            || js_dom_receiver(name) == Some("Element") =>
         {
             "Element"
         }
         (name, "getBoundingClientRect")
             if matches!(name, "Element" | "HTMLElement")
-                || typed_dom_receiver(name) == Some("Element") =>
+                || js_dom_receiver(name) == Some("Element") =>
         {
             "DOMRect"
         }

@@ -4,6 +4,7 @@ use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_c
 use super::super::worktree_scope::index_generation;
 use super::common::CodeDomainProvider;
 use acdd_core::{
+    contracts::ids::GitOid,
     format::hash::sha256_serde_json_hex,
     git::{materialize_git_tree, resolve_git_tree_or_commit},
     ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
@@ -29,7 +30,7 @@ const SCORE_EPSILON: f64 = 1e-9;
 /// Typed result of running `AnalyzeMode::Score` on both candidate and materialized baseline ref.
 pub(crate) struct BaselineScoreReport {
     pub(crate) baseline_ref: String,
-    pub(crate) baseline_oid: String,
+    pub(crate) baseline_oid: GitOid,
     pub(crate) before: Scorecard,
     pub(crate) after: Scorecard,
     pub(crate) delta: ScoreDelta,
@@ -40,7 +41,7 @@ impl BaselineScoreReport {
         let mut value = serde_json::to_value(&self.after)?;
         if let Some(obj) = value.as_object_mut() {
             obj.insert("baseline_ref".to_owned(), json!(self.baseline_ref));
-            obj.insert("baseline_oid".to_owned(), json!(self.baseline_oid));
+            obj.insert("baseline_oid".to_owned(), json!(self.baseline_oid.as_str()));
             obj.insert("baseline".to_owned(), serde_json::to_value(&self.before)?);
             obj.insert("regressions".to_owned(), json!(self.delta.regressed_axes));
             obj.insert("delta".to_owned(), json!(self.delta));
@@ -91,6 +92,8 @@ pub(crate) fn run_score_with_baseline_typed(
     drop(base_reader);
     drop(tmp_dir);
 
+    let baseline_oid = GitOid::new(baseline_oid)
+        .context("materialize_git_tree returned an invalid baseline Git OID")?;
     let delta = compute_score_delta(&before, &after);
     Ok(BaselineScoreReport {
         baseline_ref: base_trimmed.to_owned(),
@@ -202,7 +205,12 @@ impl CodeDomainProvider {
             baseline_ref,
             &page,
         )?;
-        let salt = score_freshness_salt(&index_gen, &report.baseline_oid, &wt_cfg.lint, min_delta)?;
+        let salt = score_freshness_salt(
+            &index_gen,
+            report.baseline_oid.as_str(),
+            &wt_cfg.lint,
+            min_delta,
+        )?;
         let receipt = serde_json::to_string(&json!({
             "baseline_ref": report.baseline_ref,
             "baseline_oid": report.baseline_oid,

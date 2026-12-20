@@ -312,7 +312,7 @@ pub(in crate::languages) fn spec_for_language(
     }
 }
 
-pub(super) fn syntax_for_language(
+pub(super) fn ts_syntax_for_language(
     language: &tree_sitter::Language,
 ) -> std::sync::Arc<crate::languages::types::CompiledSyntaxGrammar> {
     spec_for_language(language)

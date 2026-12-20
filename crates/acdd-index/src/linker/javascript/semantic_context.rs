@@ -3,7 +3,7 @@ use crate::semantic::types::primitives::SourcePosition;
 
 use crate::linker::{semantic_context::Context, value_flow::TypeTarget};
 
-pub(in crate::linker) fn external_factory_result<'a>(
+pub(in crate::linker) fn js_external_factory_result<'a>(
     context: &Context<'a>,
     owner: &'a Node,
     callee: &str,
@@ -17,7 +17,7 @@ pub(in crate::linker) fn external_factory_result<'a>(
     .then(|| TypeTarget::Builtin("Web.Response".to_owned()))
 }
 
-pub(in crate::linker) fn receiver_access(owner: &Node, head: &str) -> Option<(bool, bool)> {
+pub(in crate::linker) fn js_receiver_access(owner: &Node, head: &str) -> Option<(bool, bool)> {
     (matches!(owner.language.as_str(), "javascript" | "typescript")
         && head == "this"
         && owner

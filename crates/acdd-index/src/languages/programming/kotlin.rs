@@ -36,6 +36,7 @@ static SIG: SignatureSpec = SignatureSpec {
 };
 
 static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    sibling_visibility: crate::languages::types::SiblingVisibility::AnyFile,
     declaration_roles: &[
         ("class_declaration", DeclarationRole::Class),
         ("object_declaration", DeclarationRole::Class),
@@ -197,9 +198,6 @@ impl LanguageProfile for Kotlin {
     }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
         Some(&SPEC)
-    }
-    fn sibling_accessible(&self, _path_a: &str, _path_b: &str) -> bool {
-        true
     }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
         syntax::named(node, source, &["simple_identifier", "type_identifier"])

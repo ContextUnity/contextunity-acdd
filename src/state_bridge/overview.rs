@@ -87,7 +87,7 @@ fn active_runs(root: &Path, adapter: Option<&Adapter>, page: &QueryOptions) -> V
     let owned_adapter;
     let cfg = match adapter {
         Some(a) => a,
-        None => match scanner::load_adapter(root, None) {
+        None => match scanner::load_adapter_with_lint(root, None) {
             Ok(a) => {
                 owned_adapter = a;
                 &owned_adapter

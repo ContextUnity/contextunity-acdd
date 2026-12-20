@@ -617,7 +617,7 @@ fn attach_codemap_and_scope(
     mode: ReadMode,
     path: &str,
     value: &mut Value,
-) -> Result<()> {
+) -> Result<bool> {
     let preloaded_gov = env.preloaded.and_then(|p| p.gov.as_ref());
     if let Some(conn) = env
         .conn
@@ -633,6 +633,7 @@ fn attach_codemap_and_scope(
             value["governance"] = serde_json::to_value(summary)?;
         }
     }
+    let mut out_of_scope = false;
     if let Some(ctx) = env.node_ctx {
         let root_unscoped = [String::from("**")];
         let scope = if ctx.admitted_scope.is_empty() && ctx.is_root_gate {
@@ -643,9 +644,10 @@ fn attach_codemap_and_scope(
         let allowed = ctx
             .path_policy
             .is_agent_writable(path, scope, &ctx.protected_paths);
+        out_of_scope = !allowed;
         value["in_write_scope"] = json!(if allowed { "ALLOWED" } else { "OUT_OF_SCOPE" });
     }
-    Ok(())
+    Ok(out_of_scope)
 }
 
 fn acdd_read_single(
@@ -691,7 +693,7 @@ fn acdd_read_single(
         .unwrap_or("")
         .to_owned();
     let preloaded_gov = preloaded.and_then(|p| p.gov.as_ref());
-    attach_codemap_and_scope(env, mode, &path, &mut value)?;
+    let out_of_scope = attach_codemap_and_scope(env, mode, &path, &mut value)?;
     let footer_hint = match (mode, conn, request.start_line) {
         (ReadMode::Lines, Some(conn), Some(start_line)) => {
             enclosing_symbol_footer(conn, preloaded, &path, start_line, request.line_count)?
@@ -717,7 +719,6 @@ fn acdd_read_single(
         value["footer"] = json!(footer);
     }
     if request.include_hints {
-        let out_of_scope = value["in_write_scope"] == "OUT_OF_SCOPE";
         let hints = render_read_hints(env, &path, &value, out_of_scope)?;
         let hints = footer_hint
             .iter()
@@ -882,10 +883,22 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(sensitive_with_case(&adapter, ".env.local", false).is_err());
-        assert!(sensitive_with_case(&adapter, ".ENV.local", false).is_ok());
-        assert!(sensitive_with_case(&adapter, ".ENV.local", true).is_err());
-        assert!(sensitive_with_case(&adapter, "SECRETS/token.txt", true).is_err());
-        assert!(sensitive_with_case(&adapter, "src/lib.rs", true).is_ok());
+        assert_eq!(
+            sensitive_with_case(&adapter, ".env.local", false).ok(),
+            None
+        );
+        assert_eq!(
+            sensitive_with_case(&adapter, ".ENV.local", false).ok(),
+            Some(())
+        );
+        assert_eq!(sensitive_with_case(&adapter, ".ENV.local", true).ok(), None);
+        assert_eq!(
+            sensitive_with_case(&adapter, "SECRETS/token.txt", true).ok(),
+            None
+        );
+        assert_eq!(
+            sensitive_with_case(&adapter, "src/lib.rs", true).ok(),
+            Some(())
+        );
     }
 }

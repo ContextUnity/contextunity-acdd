@@ -1,6 +1,6 @@
 use super::bindings::{
-    callee, callee_matches, literal, positional_argument, positional_arguments, prefixed_path,
-    RouteContext,
+    callee, callee_matches, positional_argument, positional_arguments, prefixed_path,
+    route_literal, RouteContext,
 };
 use crate::ast::syntax::text;
 use crate::ast::{declarations, relations};
@@ -47,7 +47,7 @@ fn rule_methods(
                         let mut cursor = values.walk();
                         return values
                             .named_children(&mut cursor)
-                            .filter_map(|value| literal(value, source))
+                            .filter_map(|value| route_literal(value, source))
                             .map(str::to_ascii_uppercase)
                             .collect();
                     }
@@ -192,7 +192,7 @@ pub(crate) fn declaration_candidate(
                 .any(|rule| {
                     callee_matches(actual, &rule.callee)
                         && positional_argument(call, ctx.source, rule.path_argument)
-                            .and_then(|argument| literal(argument, ctx.source))
+                            .and_then(|argument| route_literal(argument, ctx.source))
                             .is_some_and(|path| {
                                 route_path_is_allowed(path, rule.allow_relative_path)
                             })
@@ -239,7 +239,7 @@ pub(crate) fn declaration_with_context(
                 continue;
             }
             let Some(path) = positional_argument(call, source, rule.path_argument)
-                .and_then(|argument| literal(argument, source))
+                .and_then(|argument| route_literal(argument, source))
             else {
                 continue;
             };
@@ -308,7 +308,7 @@ pub(crate) fn registration_with_context_filtered(
     }
     for rule in matching {
         let Some(path) = positional_argument(node, source, rule.path_argument)
-            .and_then(|argument| literal(argument, source))
+            .and_then(|argument| route_literal(argument, source))
         else {
             continue;
         };
@@ -332,7 +332,7 @@ pub(crate) fn registration_with_context_filtered(
                 .into_iter()
                 .skip(first)
                 .map(unwrapped)
-                .filter(|handler| !literal_handler(*handler))
+                .filter(|handler| !route_literal_handler(*handler))
                 .map(Some)
                 .collect(),
             None => vec![None],
@@ -341,7 +341,7 @@ pub(crate) fn registration_with_context_filtered(
         let route_name = rule
             .name_keyword
             .as_deref()
-            .and_then(|keyword| keyword_literal(node, source, keyword))
+            .and_then(|keyword| keyword_route_literal(node, source, keyword))
             .map(str::to_owned);
         for method in rule_methods(node, source, rule.methods_keyword.as_deref(), &rule.method) {
             for &handler in &handlers {
@@ -377,7 +377,7 @@ pub(crate) fn registration_with_context_filtered(
     }
 }
 
-fn keyword_literal<'source>(
+fn keyword_route_literal<'source>(
     call: Syntax<'_>,
     source: &'source str,
     keyword: &str,
@@ -390,7 +390,7 @@ fn keyword_literal<'source>(
                 .child_by_field_name("name")
                 .is_some_and(|name| text(name, source) == keyword)
     });
-    literal(argument?.child_by_field_name("value")?, source)
+    route_literal(argument?.child_by_field_name("value")?, source)
 }
 
 pub(crate) fn object_registration(
@@ -423,7 +423,7 @@ pub(crate) fn object_registration(
         let Some((path, handler)) = object_route_fields(node, source, path_key, handler_key) else {
             continue;
         };
-        if literal_handler(handler) {
+        if route_literal_handler(handler) {
             return;
         }
         add(
@@ -473,7 +473,7 @@ fn object_route_fields<'a, 'tree>(
         };
         let key = text(key, source).trim_matches(['\'', '"']);
         if key == path_key {
-            path = literal(value, source);
+            path = route_literal(value, source);
         }
         if key == handler_key {
             handler = Some(unwrapped(value));
@@ -497,9 +497,9 @@ fn include_target(
     {
         return (None, None);
     }
-    let module =
-        positional_argument(node, source, rule.argument).and_then(|value| literal(value, source));
-    let namespace = keyword_literal(node, source, &rule.namespace_keyword);
+    let module = positional_argument(node, source, rule.argument)
+        .and_then(|value| route_literal(value, source));
+    let namespace = keyword_route_literal(node, source, &rule.namespace_keyword);
     (module.map(str::to_owned), namespace.map(str::to_owned))
 }
 
@@ -546,7 +546,7 @@ pub(crate) fn dependency_injection(
     }
 }
 
-fn literal_handler(node: Syntax<'_>) -> bool {
+fn route_literal_handler(node: Syntax<'_>) -> bool {
     matches!(
         node.kind(),
         "string"
@@ -569,7 +569,7 @@ fn literal_handler(node: Syntax<'_>) -> bool {
     ) || (matches!(node.kind(), "unary_operator" | "unary_expression")
         && node
             .named_child(0)
-            .is_some_and(|child| literal_handler(unwrapped(child))))
+            .is_some_and(|child| route_literal_handler(unwrapped(child))))
 }
 
 fn unwrapped(mut node: Syntax<'_>) -> Syntax<'_> {

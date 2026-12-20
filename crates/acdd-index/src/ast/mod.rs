@@ -593,6 +593,6 @@ mod legacy_hook_tests {
                 failures.push(format!("offset={offset}: public serialized typed flow"));
             }
         }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert_eq!(failures, Vec::<String>::new(), "{}", failures.join("\n"));
     }
 }

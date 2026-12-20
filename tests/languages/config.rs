@@ -149,7 +149,7 @@ fn config_syntax_errors_are_recorded_and_repaired_by_delta() {
     ));
     let conn = w.open();
     assert!(rows(&conn, "SELECT message FROM errors").is_empty());
-    let adapter = scanner::load_adapter(w.root(), None).unwrap();
+    let adapter = scanner::load_adapter_with_lint(w.root(), None).unwrap();
     let scan = scanner::scan_with_adapter(w.root(), &adapter).unwrap();
     assert!(scan.entries.iter().any(|entry| entry.language == "yaml"));
     assert!(scan.entries.iter().any(|entry| entry.language == "toml"));

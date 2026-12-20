@@ -243,8 +243,21 @@ pub trait LanguageProfile: Send + Sync {
         self.module_name(path)
     }
     /// Reports whether a declaration in one file is visible to a sibling file.
-    fn sibling_accessible(&self, _path_a: &str, _path_b: &str) -> bool {
-        false
+    fn sibling_accessible(&self, path_a: &str, path_b: &str) -> bool {
+        let visibility = self
+            .syntax_grammar_spec()
+            .map_or(crate::languages::types::SiblingVisibility::None, |s| {
+                s.sibling_visibility
+            });
+        match visibility {
+            crate::languages::types::SiblingVisibility::None => false,
+            crate::languages::types::SiblingVisibility::SameDirectory => {
+                let dir_a = path_a.rsplit_once('/').map_or("", |(d, _)| d);
+                let dir_b = path_b.rsplit_once('/').map_or("", |(d, _)| d);
+                dir_a == dir_b
+            }
+            crate::languages::types::SiblingVisibility::AnyFile => true,
+        }
     }
     /// Normalizes an import expression against its owning source path.
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath>;

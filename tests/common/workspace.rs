@@ -518,6 +518,7 @@ impl Drop for Workspace {
                 clippy::let_underscore_must_use,
                 reason = "permission repair is best-effort; remove_dir_all below reports the decisive error"
             )]
+            // allow-discard: best-effort permission repair before remove_dir_all reports decisive error
             let _ = make_writable(&self.root);
             match fs::remove_dir_all(&self.root) {
                 Ok(()) => return,

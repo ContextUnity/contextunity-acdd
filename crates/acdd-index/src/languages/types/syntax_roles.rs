@@ -1,5 +1,34 @@
 //! Declarative binding, complexity/fingerprint metrics, and compiled bitflags for [`super::SyntaxGrammarSpec`].
 
+/// Visibility of declarations to sibling files without an explicit import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SiblingVisibility {
+    /// No implicit cross-file visibility.
+    #[default]
+    None,
+    /// Declarations are visible to sibling files in the same directory.
+    SameDirectory,
+    /// Declarations are visible to any file in the project/namespace.
+    AnyFile,
+}
+
+/// Typed import form for declarative grammar classification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImportKind {
+    /// Imports a module or namespace.
+    Module,
+    /// Imports a named member from a module/type.
+    Member,
+    /// Wildcard/glob import.
+    Wildcard,
+    /// Static member or type import.
+    Static,
+    /// Preprocessor or textual include.
+    Include,
+    /// Relative path import.
+    Relative,
+}
+
 /// Binding-name extraction rule for a grammar node kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingRule {
