@@ -1,0 +1,24 @@
+settings:
+  docs.invariant_without_test_reach:
+    enabled: true
+    severity: error
+  syntax.swallowed_error:
+    enabled: true
+    severity: error
+  syntax.reachable_stub:
+    enabled: true
+    severity: error
+  syntax.special_case:
+    enabled: true
+    severity: error
+  syntax.test_strength:
+    enabled: true
+    severity: error
+  duplicates.parallel_helper:
+    enabled: true
+    severity: error
+    min_callees: 3
+    min_similar_percent: 75
+  duplicates.signature_homonym:
+    enabled: true
+    severity: error
