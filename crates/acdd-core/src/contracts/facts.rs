@@ -245,6 +245,7 @@ node_detail_keys! {
         Suppressions SUPPRESSIONS => "suppressions",
         StubKind STUB_KIND => "stub_kind",
         ParamReads PARAM_READS => "param_reads",
+        ErrorHandlingFacts ERROR_HANDLING_FACTS => "error_handling_facts",
         FactLimitExceeded FACT_LIMIT_EXCEEDED => "fact_limit_exceeded",
         Bindings BINDINGS => "bindings",
         Rebindings REBINDINGS => "rebindings",

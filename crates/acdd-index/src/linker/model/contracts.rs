@@ -80,6 +80,7 @@ impl<'a> Contracts<'a> {
                 details.remove(NodeDetailKey::SUPPRESSIONS);
                 details.remove(NodeDetailKey::STUB_KIND);
                 details.remove(NodeDetailKey::PARAM_READS);
+                details.remove(NodeDetailKey::ERROR_HANDLING_FACTS);
             }
             let mut hasher = ResolutionHasher::default();
             serde_json::to_writer(

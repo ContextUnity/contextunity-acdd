@@ -163,6 +163,21 @@ const JS_TS_STUB_EQUALITY: crate::languages::types::StubEqualitySpec =
         ..crate::languages::types::StubEqualitySpec::NONE
     };
 
+const JS_TS_ERROR_HANDLING: crate::languages::types::ErrorHandlingSpec =
+    crate::languages::types::ErrorHandlingSpec {
+        wrapper_expr_kinds: &[
+            "parenthesized_expression",
+            "expression_statement",
+            "await_expression",
+        ],
+        handler_kinds: &["catch_clause"],
+        propagate_statements: &["throw_statement", "return_statement"],
+        log_callees: &["log", "warn", "error", "debug", "info", "trace"],
+        explicit_discard_markers: &["allow-discard", "ignore-error"],
+        explicit_discard_separator: ":",
+        ..crate::languages::types::ErrorHandlingSpec::NONE
+    };
+
 static JS_TS_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
     nested_decls: &[
         "function_declaration",
@@ -353,6 +368,7 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     test_facts: Some(&JS_TS_TEST_FACTS),
     special_case: Some(&JS_TS_SPECIAL_CASE),
     stub_equality: Some(&JS_TS_STUB_EQUALITY),
+    error_handling: Some(&JS_TS_ERROR_HANDLING),
     suppressions: Some(&crate::languages::types::SuppressionSpec {
         casts: &[("as_expression", "any")],
         ..JS_TS_SUPPRESSIONS
@@ -430,6 +446,7 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     test_facts: Some(&JS_TS_TEST_FACTS),
     special_case: Some(&JS_TS_SPECIAL_CASE),
     stub_equality: Some(&JS_TS_STUB_EQUALITY),
+    error_handling: Some(&JS_TS_ERROR_HANDLING),
     suppressions: Some(&JS_TS_SUPPRESSIONS),
     pattern_wrappers: &["program"],
     expression_wrappers: &["expression_statement"],

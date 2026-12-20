@@ -37,6 +37,7 @@ closed_lint_enum! {
         SyntaxTestWithoutProductionPath => "syntax.test_without_production_path",
         SyntaxReachableStub => "syntax.reachable_stub",
         SyntaxAlwaysTrueEquality => "syntax.always_true_equality",
+        SyntaxSwallowedError => "syntax.swallowed_error",
         DesignDepthTangle => "arch.design_depth.tangle",
         DesignDepthShallowModule => "arch.design_depth.shallow_module",
         DesignDepthWideDirectory => "arch.design_depth.wide_directory",
@@ -258,6 +259,7 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
     },
     rule("syntax.reachable_stub", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable carrying a profile-declared stub marker or constant-returning body reachable from a production entrypoint (feature-gated and test-only stubs are skipped).", "Implement the production behavior, remove the unreachable stub, or gate it behind a declared feature flag."),
     rule("syntax.always_true_equality", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Profile-declared equality method whose body returns a constant literal or never reads its other-operand parameter.", "Compare the relevant fields against the other operand instead of returning a constant or ignoring it."),
+    rule("syntax.swallowed_error", Syntax, BuiltinRuleKind::Builtin, Warn, Some("INV-ERROR-DISCARD-EXPLICIT"), "Fallible error result discarded without propagation, handling, or a reasoned explicit-discard marker, or an empty/log-only error handler.", "Propagate the error, handle it meaningfully, or add a profile-declared explicit-discard comment with a reason (e.g. `allow-discard: <why>`)."),
     RuleDecl {
         options: &[count(RuleOption::MaxMembers, OptionKind::Count(7))],
         ..rule("arch.design_depth.tangle", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Cross-module dependency cycle or oversized intra-module SCC detected.", "Break circular module dependencies or extract shared abstractions into a lower layer.")

@@ -2,9 +2,9 @@
 
 use super::{mutations, string_forms};
 use crate::languages::types::{
-    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportKind,
-    MacroCallSyntax, MetricsGrammarSpec, SpecialCaseSpec, StubEqualitySpec, SuppressionSpec,
-    SyntaxGrammarSpec, TestFactSpec, Visibility,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ErrorHandlingSpec,
+    ImportKind, MacroCallSyntax, MetricsGrammarSpec, SpecialCaseSpec, StubEqualitySpec,
+    SuppressionSpec, SyntaxGrammarSpec, TestFactSpec, Visibility,
 };
 
 /// Iterator, collection, and slice methods whose first argument is a per-element callback.
@@ -63,7 +63,12 @@ static RUST_SPECIAL_CASE: SpecialCaseSpec = SpecialCaseSpec {
         ("binary_expression", None, Some("operator")),
     ],
     comparison_ops: &["==", "!=", "<", "<=", ">", ">="],
-    value_wrappers: &["parenthesized_expression", "if_expression", "else_clause", "reference_expression"],
+    value_wrappers: &[
+        "parenthesized_expression",
+        "if_expression",
+        "else_clause",
+        "reference_expression",
+    ],
     tail_containers: &["block"],
     ..SpecialCaseSpec::NONE
 };
@@ -98,6 +103,42 @@ static RUST_STUB_EQUALITY: StubEqualitySpec = StubEqualitySpec {
     equality_methods: &[("eq", 0), ("ne", 0)],
     identifier_kinds: &["identifier"],
     ..StubEqualitySpec::NONE
+};
+
+static RUST_ERROR_HANDLING: ErrorHandlingSpec = ErrorHandlingSpec {
+    fallible_return_patterns: &["Result"],
+    discard_binding_kinds: &["let_declaration"],
+    discard_methods: &["ok", "unwrap_or_default", "unwrap_or"],
+    closure_discard_methods: &["unwrap_or_else"],
+    closure_kinds: &["closure_expression"],
+    propagation_kinds: &["try_expression"],
+    wrapper_expr_kinds: &[
+        "parenthesized_expression",
+        "reference_expression",
+        "await_expression",
+        "expression_statement",
+    ],
+    ok_if_let_kinds: &["if_expression"],
+    result_arms: Some(("Ok", "Err")),
+    match_arm_kinds: &["match_arm"],
+    log_callees: &[
+        "eprintln", "println", "warn", "error", "debug", "info", "trace",
+    ],
+    cleanup_callees: &[
+        "remove_file",
+        "remove_dir",
+        "remove_dir_all",
+        "kill",
+        "wait",
+        "drop",
+        "flush",
+        "sync_all",
+    ],
+    wildcard_pattern_kinds: &["_", "remaining_field_pattern"],
+    ignored_binding_prefix: "_",
+    explicit_discard_markers: &["allow-discard", "ignore-error"],
+    explicit_discard_separator: ":",
+    ..ErrorHandlingSpec::NONE
 };
 
 static RUST_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
@@ -230,6 +271,7 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     suppressions: Some(&RUST_SUPPRESSIONS),
     special_case: Some(&RUST_SPECIAL_CASE),
     stub_equality: Some(&RUST_STUB_EQUALITY),
+    error_handling: Some(&RUST_ERROR_HANDLING),
     pattern_wrappers: &["source_file"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["source_file"],

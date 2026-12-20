@@ -717,6 +717,7 @@ fn rule_catalog_and_docs_check_matrix() {
         "syntax.test_without_production_path",
         "syntax.reachable_stub",
         "syntax.always_true_equality",
+        "syntax.swallowed_error",
         "dead_tails.unreachable",
         "duplicates.exact",
         "duplicates.block",

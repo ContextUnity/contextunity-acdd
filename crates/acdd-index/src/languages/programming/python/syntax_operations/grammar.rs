@@ -2,8 +2,9 @@
 
 use super::super::{lexical, mutations};
 use crate::languages::types::{
-    BindingGrammarSpec, BindingLhsRule, BindingRule, CallSyntax, MetricsGrammarSpec,
-    SpecialCaseSpec, StubEqualitySpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallSyntax, ErrorHandlingSpec,
+    MetricsGrammarSpec, SpecialCaseSpec, StubEqualitySpec, SuppressionSpec, SyntaxGrammarSpec,
+    TestFactSpec,
 };
 
 #[rustfmt::skip]
@@ -59,6 +60,26 @@ static PYTHON_STUB_EQUALITY: StubEqualitySpec = StubEqualitySpec {
     equality_methods: &[("__eq__", 0), ("__ne__", 0)],
     identifier_kinds: &["identifier"],
     ..StubEqualitySpec::NONE
+};
+
+static PYTHON_ERROR_HANDLING: ErrorHandlingSpec = ErrorHandlingSpec {
+    wrapper_expr_kinds: &["parenthesized_expression", "expression_statement", "await"],
+    handler_kinds: &["except_clause"],
+    noop_statements: &["pass_statement"],
+    propagate_statements: &["raise_statement", "return_statement"],
+    log_callees: &[
+        "print",
+        "debug",
+        "info",
+        "warning",
+        "warn",
+        "error",
+        "exception",
+        "critical",
+    ],
+    explicit_discard_markers: &["allow-discard", "ignore-error"],
+    explicit_discard_separator: ":",
+    ..ErrorHandlingSpec::NONE
 };
 
 static PYTHON_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
@@ -153,6 +174,7 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
     suppressions: Some(&PYTHON_SUPPRESSIONS),
     special_case: Some(&PYTHON_SPECIAL_CASE),
     stub_equality: Some(&PYTHON_STUB_EQUALITY),
+    error_handling: Some(&PYTHON_ERROR_HANDLING),
     pattern_wrappers: &["module"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["module"],

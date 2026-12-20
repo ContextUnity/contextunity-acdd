@@ -286,6 +286,8 @@ pub struct SyntaxGrammarSpec {
     pub special_case: Option<&'static super::SpecialCaseSpec>,
     /// Stub markers, constant-body kinds, feature gates, and equality methods.
     pub stub_equality: Option<&'static super::StubEqualitySpec>,
+    /// Fallible return types, discard forms, cleanup callees, and handler shapes.
+    pub error_handling: Option<&'static super::ErrorHandlingSpec>,
     /// Kinds that own lexical binding summaries.
     pub scopes: &'static [&'static str],
     /// Kinds passed to the import hook.
@@ -380,6 +382,7 @@ impl SyntaxGrammarSpec {
         suppressions: None,
         special_case: None,
         stub_equality: None,
+        error_handling: None,
         scopes: &[],
         imports: &[],
         import_forms: &[],
@@ -439,6 +442,7 @@ pub(crate) struct CompiledSyntaxGrammar {
     /// Declared suppression forms.
     pub(crate) suppressions: Option<&'static super::SuppressionSpec>,
     pub(crate) stub_equality: Option<&'static super::StubEqualitySpec>,
+    pub(crate) error_handling: Option<&'static super::ErrorHandlingSpec>,
 }
 
 /// Role of a syntax kind in string literals.
@@ -907,7 +911,8 @@ impl SyntaxGrammarSpec {
         let integrity = (self.test_facts.iter().flat_map(|t| t.kinds()))
             .chain(self.suppressions.iter().flat_map(|s| s.kinds()))
             .chain(self.special_case.iter().flat_map(|s| s.kinds()))
-            .chain(self.stub_equality.iter().flat_map(|s| s.kinds()));
+            .chain(self.stub_equality.iter().flat_map(|s| s.kinds()))
+            .chain(self.error_handling.iter().flat_map(|e| e.kinds()));
         for name in integrity {
             kind(name)?;
         }
@@ -961,6 +966,7 @@ impl SyntaxGrammarSpec {
             test_facts: self.test_facts,
             suppressions: self.suppressions,
             stub_equality: self.stub_equality,
+            error_handling: self.error_handling,
         })
     }
 

@@ -3,6 +3,7 @@
 pub(in crate::db::lint) mod baseline_source;
 pub(super) mod cycles;
 pub(in crate::db::lint) mod dead_tails;
+pub(in crate::db::lint) mod error_handling;
 pub(in crate::db::lint) mod integrity_rules;
 pub(in crate::db::lint) mod parallel_helpers;
 pub(in crate::db::lint) mod production_paths;
