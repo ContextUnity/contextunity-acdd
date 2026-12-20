@@ -75,6 +75,7 @@ pub(in crate::db::lint) fn collect_cycle_violations(
             ),
             fix: None,
             escalated: false,
+            duplicated_lines: None,
         });
     }
     Ok(())

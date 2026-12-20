@@ -461,7 +461,7 @@ fn structural_headroom(
         .enabled()
         .then(|| lines.count(RuleOption::MaxFileProdLines));
     let dir_limit = dirs.enabled().then(|| dirs.limit(RuleOption::MaxEntries));
-    let prod = crate::db::lint::prod_max_end_by_path(
+    let prod = crate::db::test_scope::prod_max_end_by_path(
         conn,
         &paths.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;

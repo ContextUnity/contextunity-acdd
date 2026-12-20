@@ -57,7 +57,7 @@ ACDD already computes every low-level structural, design-depth, duplication, dea
 
 ```yaml
 task_ref: cleanliness-score-engine-and-hotspots
-target: "Implement deterministic 6-axis Architecture Cleanliness / AI-Slop Index scoring (0-100, grade A-F, size-normalized densities, and centrality-weighted Top-N highest-ROI remediation hotspots) in crates/acdd-index/src/db/analyze/score.rs reusing existing lint, duplicates, dead_tails, and map-centrality owners, plus diff-delta scoring against --base <ref>"
+target: "Implement deterministic 6-axis Architecture Cleanliness / AI-Slop Index scoring (0-100, grade A-F, size-normalized densities, and centrality-weighted Top-N highest-ROI remediation hotspots) in crates/acdd-index/src/db/analyze/score.rs reusing existing lint, duplicates, dead_tails, and map-centrality owners (with explicit partial-coverage metadata when built without feature='lint'), plus a pure compute_score_delta(before, after) function over two scorecards"
 contract_revision: 1
 depends_on: []
 tags: [default]
@@ -70,13 +70,13 @@ scope:
 status: planned
 ```
 
-- **Wave**: `0` | **Budget**: `~400` net prod LOC. Pure deterministic aggregation over existing graph & lint outputs (`INV-SINGLE-OWNER-SCORE-METRICS`).
+- **Wave**: `0` | **Budget**: `~420` net prod LOC. Pure deterministic aggregation over existing graph & lint outputs (`INV-SINGLE-OWNER-SCORE-METRICS`).
 
 ### task: score-cli-mcp-and-rule-suggestions
 
 ```yaml
 task_ref: score-cli-mcp-and-rule-suggestions
-target: "Expose acdd score [--format markdown|json] [--base <ref>] [--top N] [--suggest-rules] on CLI (and read-only code_map_analyze mode='score' on MCP without adding a new MCP tool) plus deterministic candidate .acdd/lint/ rule synthesis from recurring repo smells, with contract tests proving generated rule drafts pass acdd validate"
+target: "Implement confined host-side baseline snapshot materialization/indexing (src/state_bridge/code_domain/score_baseline.rs) and the code.score host domain check (DomainCheckReq.baseline_ref, with.min_delta, freshness, CheckResultRecord before/after scorecard), expose acdd score [--format markdown|json] [--base <ref>] [--top N] [--suggest-rules] on CLI (and read-only code_map_analyze mode='score' on MCP without adding a new MCP tool), plus single-owner deterministic candidate .acdd/lint/ rule synthesis in crates/acdd-index/src/db/analyze/score_suggest.rs validated via acdd-lint read-only validators"
 contract_revision: 1
 depends_on:
   - cleanliness-score-engine-and-hotspots
@@ -84,6 +84,7 @@ tags: [default]
 scope:
   - crates/acdd-lint/src/
   - crates/acdd-index/src/db/analyze/
+  - src/state_bridge/
   - src/cli/
   - src/mcp/
   - src/format/
@@ -92,20 +93,20 @@ scope:
 status: planned
 ```
 
-- **Wave**: `1` | **Budget**: `~350` net prod LOC. Zero new MCP tools (uses `code_map_analyze(mode="score")`).
+- **Wave**: `1` | **Budget**: `~440` net prod LOC. Zero new MCP tools (uses `code_map_analyze(mode="score")`).
 
 ### task: builtin-debloat-workflow
 
 ```yaml
 task_ref: builtin-debloat-workflow
-target: "Ship embedded crates/acdd-state/src/workflow/embedded/debloat.yaml (audit -> plan -> remediate -> lock_rules -> verify_score -> handoff) wired to acdd score --suggest-rules and score-non-regression verification, update workflow catalog/docs/website, and prove end-to-end debloat run on a synthetic bloated fixture repository"
+target: "Ship embedded crates/acdd-state/src/workflow/embedded/debloat.yaml (audit -> plan -> remediate -> lock_rules [lint.lint] -> verify_score [code.score + verify_all] -> handoff receipt with before/after scorecard), update workflow catalog/docs/website, and prove end-to-end debloat run on a synthetic bloated fixture repository"
 contract_revision: 1
 depends_on:
   - score-cli-mcp-and-rule-suggestions
 tags: [default]
 scope:
   - crates/acdd-state/src/workflow/
-  - src/state_bridge/
+  - crates/acdd-state/tests/
   - tests/
   - docs/reference/
   - ROADMAP.md

@@ -158,3 +158,59 @@ pub fn public_callable_nodes<'a, 'b>(
             && NodeDetailFlags::from_value(&node.details).is_public
     })
 }
+
+/// A declaration that extends a file's production lines unless it starts inside an inline test span.
+pub(crate) fn is_prod_extent_node(is_test: bool, generated: bool, kind: &str) -> bool {
+    !is_test && !generated && !matches!(kind, "module" | "file")
+}
+
+/// The `syntax.file_prod_lines_exceeded` metric of the indexed files at or under each of `prefixes` (`""` = the
+/// workspace), shared by lint, analyze, and pre-edit headroom: the last line of a production declaration outside
+/// inline test spans; test, documentation, and archive files have none.
+pub(crate) fn prod_max_end_by_path(
+    conn: &Connection,
+    prefixes: &[&str],
+) -> Result<std::collections::BTreeMap<String, usize>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.path, f.file_role, n.line, n.end_line, n.is_test, n.generated, n.kind,
+                CASE WHEN n.is_test != 0 OR n.details LIKE '%cfg(%test%' THEN n.details END
+         FROM json_each(?1) j
+         JOIN path_dictionary p ON j.value = '' OR p.path = j.value
+           OR (p.path >= j.value || '/' AND p.path < j.value || '0')
+         JOIN files f ON f.path = p.path
+         JOIN nodes n ON n.path_id = p.path_id",
+    )?;
+    let mut rows = stmt.query([serde_json::to_string(prefixes)?])?;
+    type LineRanges = Vec<(usize, usize)>;
+    let mut files: std::collections::BTreeMap<String, (String, LineRanges, LineRanges)> =
+        std::collections::BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let (role, line, end_line) = (row.get(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?);
+        let (line, end_line) = (
+            crate::models::sql_usize(line, 1),
+            crate::models::sql_usize(end_line, 1),
+        );
+        let (is_test, details) = (row.get::<_, bool>(4)?, row.get::<_, Option<String>>(7)?);
+        let (_, spans, nodes) = files
+            .entry(row.get(0)?)
+            .or_insert_with(|| (role, Vec::new(), Vec::new()));
+        let flags = details.map(|d| NodeDetailFlags::from_json(&d));
+        spans.extend(flags.and_then(|f| test_span(is_test, &f, line, end_line)));
+        if is_prod_extent_node(is_test, row.get(5)?, &row.get::<_, String>(6)?) {
+            nodes.push((line, end_line));
+        }
+    }
+    Ok(files
+        .into_iter()
+        .filter(|(_, (role, ..))| {
+            let role = FileRole::parse(role).unwrap_or_default();
+            !(role.is_test() || role.is_doc() || role.is_archive())
+        })
+        .filter_map(|(path, (_, spans, nodes))| {
+            let prod = nodes
+                .into_iter()
+                .filter(|(line, _)| !is_test_line(&spans, false, *line));
+            Some((path, prod.map(|(_, end)| end).max()?))
+        })
+        .collect())
+}
