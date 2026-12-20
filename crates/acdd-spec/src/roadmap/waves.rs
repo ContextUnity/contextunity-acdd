@@ -67,7 +67,12 @@ pub(super) fn apply_spec_overlaps<'a>(
                 overlaps.insert(other.spec_id.clone());
             }
         }
-        entries[i].set_scope_overlaps(overlaps.into_iter().collect());
+        entries[i].set_scope_overlaps(
+            overlaps
+                .into_iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+        );
     }
 }
 
@@ -320,7 +325,12 @@ pub(super) fn apply_task_overlaps(entries: &mut [RoadmapTaskEntry]) {
                 overlaps.insert(other.task_ref.clone());
             }
         }
-        entries[i].set_scope_overlaps(overlaps.into_iter().collect());
+        entries[i].set_scope_overlaps(
+            overlaps
+                .into_iter()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+        );
     }
 }
 
@@ -353,7 +363,7 @@ mod roadmap_graph_tests {
         ))
         .unwrap();
         SpecInfo {
-            spec_id: id.to_owned(),
+            spec_id: acdd_core::contracts::ids::SpecId::new(id).unwrap(),
             effective_spec: "milestones".to_owned(),
             roadmap_visible: true,
             path: format!("docs/milestones/{id}.md"),

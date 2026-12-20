@@ -32,7 +32,7 @@ pub(super) struct SpecCollectionEntry {
 
 #[cfg(feature = "lint")]
 pub(super) struct SpecMemoryOverlap {
-    pub(super) spec_id: String,
+    pub(super) spec_id: acdd_core::contracts::ids::SpecId,
     pub(super) item_ref: String,
     pub(super) summary: String,
     pub(super) path: String,
@@ -419,12 +419,14 @@ pub(super) fn collect_memory_owner_overlaps(
         let symbol_hit = !target_symbols.is_empty()
             && candidate_matches_diff_symbols(&entry.explicit_symbols, target_symbols);
         if scope_hit || symbol_hit {
-            overlaps.push(SpecMemoryOverlap {
-                spec_id: entry.doc_id.clone(),
-                item_ref: entry.item_ref.unwrap_or(entry.doc_id),
-                summary: entry.title,
-                path: entry.rel_path,
-            });
+            if let Ok(spec_id) = acdd_core::contracts::ids::SpecId::new(&entry.doc_id) {
+                overlaps.push(SpecMemoryOverlap {
+                    spec_id,
+                    item_ref: entry.item_ref.unwrap_or(entry.doc_id),
+                    summary: entry.title,
+                    path: entry.rel_path,
+                });
+            }
         }
     }
     overlaps

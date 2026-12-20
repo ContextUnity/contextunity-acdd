@@ -12,7 +12,7 @@ pub fn find_node<'a>(
     snapshot
         .nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -30,8 +30,8 @@ pub(crate) fn ancestors<'a>(
 ) -> impl Iterator<Item = &'a GateNodeRecord> {
     std::iter::successors(Some(start), |cur| {
         cur.parent_id
-            .as_deref()
-            .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+            .as_ref()
+            .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == *pid))
     })
 }
 
@@ -61,7 +61,9 @@ pub(crate) fn active_claim_for_node<'a>(
     snapshot
         .claims
         .iter()
-        .filter(|c| c.node_id == node_id && c.outcome == crate::types::ClaimOutcome::Active)
+        .filter(|c| {
+            c.node_id.as_str() == node_id && c.outcome == crate::types::ClaimOutcome::Active
+        })
         .max_by_key(|c| c.claim_revision)
 }
 
@@ -76,7 +78,9 @@ pub(crate) fn collect_descendant_nodes_with_added<'a>(
     let mut frontier = vec![root_id];
     while let Some(pid) = frontier.pop() {
         for n in snapshot.nodes.iter().chain(added.iter()) {
-            if n.parent_id.as_deref() == Some(pid) && seen.insert(n.node_id.as_str()) {
+            if n.parent_id.as_ref().map(|p| p.as_str()) == Some(pid)
+                && seen.insert(n.node_id.as_str())
+            {
                 out.push(n);
                 frontier.push(n.node_id.as_str());
             }

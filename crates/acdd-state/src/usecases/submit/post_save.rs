@@ -51,8 +51,8 @@ fn format_gate_commit_message(
     let spec_line = snapshot
         .run
         .spec_id
-        .as_deref()
-        .map(str::trim)
+        .as_ref()
+        .map(|s| s.as_str().trim())
         .filter(|s| !s.is_empty());
 
     if let Some(summary) = req
@@ -382,7 +382,7 @@ fn repack_handoff_worktree(
         if let Some(parent) = head_parent_if_exact_claim_commit(
             target_worktree,
             &snapshot.run.run_id,
-            &node.node_id,
+            node.node_id.as_str(),
             node.claim_revision,
         )? {
             return Ok(Some(parent));
@@ -434,7 +434,7 @@ fn expand_report_relpath(
     protected_paths: &[String],
     policy: &WorkspacePathPolicy,
 ) -> Result<String, AcddError> {
-    let spec_id = snapshot.run.spec_id.as_deref().unwrap_or("goal");
+    let spec_id = snapshot.run.spec_id.as_ref().map_or("goal", |s| s.as_str());
     for (label, value) in [
         ("run_id", snapshot.run.run_id.as_str()),
         ("run_name", snapshot.run.run_name.as_str()),
@@ -735,7 +735,7 @@ pub(super) fn attach_container_blackboard_cleanup(
         return Ok(());
     };
     let all_items = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?;
-    let patches = plan_container_blackboard_cleanup(snapshot, container_id, &all_items);
+    let patches = plan_container_blackboard_cleanup(snapshot, container_id.as_str(), &all_items);
 
     let mut seen_patch_ids: BTreeSet<i64> = plan.blackboard_patches.iter().map(|p| p.id).collect();
     for patch in patches {
@@ -853,7 +853,7 @@ mod tests {
                 tx.insert_blackboard(&BlackboardRecord {
                     id: None,
                     run_id: run_id.clone(),
-                    node_id: Some("task:T1".to_owned()),
+                    node_id: Some(acdd_core::contracts::ids::NodeId::new("task:T1").unwrap()),
                     recipient_node_id: None,
                     subtask_ref: None,
                     gate: None,
@@ -870,7 +870,7 @@ mod tests {
             tx.insert_blackboard(&BlackboardRecord {
                 id: None,
                 run_id: run_id.clone(),
-                node_id: Some("task:T1".to_owned()),
+                node_id: Some(acdd_core::contracts::ids::NodeId::new("task:T1").unwrap()),
                 recipient_node_id: None,
                 subtask_ref: Some(s1.clone()),
                 gate: None,

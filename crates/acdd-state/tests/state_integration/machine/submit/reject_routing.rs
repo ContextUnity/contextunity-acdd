@@ -162,7 +162,7 @@ fn latest_review_findings(snap: &RunGraphSnapshot) -> serde_json::Value {
     let art = snap
         .artifacts
         .iter()
-        .filter(|a| a.node_id == "task:T1:review" && a.kind == ArtifactKind::Findings)
+        .filter(|a| a.node_id.as_str() == "task:T1:review" && a.kind == ArtifactKind::Findings)
         .max_by_key(|a| a.claim_revision)
         .unwrap();
     serde_json::from_str(&art.payload_json).unwrap()
@@ -199,10 +199,12 @@ fn drift_review_rejected() -> (MachineProfileInput, RunGraphSnapshot) {
 /// Drift reject after `rearchitect` was excluded by `when:` falls back to the `fail` route (`build`).
 fn drift_fallback_rejected() -> (MachineProfileInput, RunGraphSnapshot) {
     let (profile, mut snap) = drift_review_rejected();
-    snap.nodes.retain(|n| n.node_id != "task:T1:rearchitect");
-    snap.claims.retain(|c| c.node_id != "task:T1:rearchitect");
+    snap.nodes
+        .retain(|n| n.node_id.as_str() != "task:T1:rearchitect");
+    snap.claims
+        .retain(|c| c.node_id.as_str() != "task:T1:rearchitect");
     snap.artifacts
-        .retain(|a| a.node_id != "task:T1:rearchitect");
+        .retain(|a| a.node_id.as_str() != "task:T1:rearchitect");
     let build = find_node_mut(&mut snap, "task:T1:build");
     build.status = NodeStatus::Completed;
     build.accepted_tree = Some(tree('a'));
@@ -696,7 +698,7 @@ fn when_excluded_leaf_recovery_targets_fall_back_or_fail_closed() {
         let art = w_snap
             .artifacts
             .iter()
-            .rfind(|a| a.node_id == "root:review" && a.kind == ArtifactKind::Findings)
+            .rfind(|a| a.node_id.as_str() == "root:review" && a.kind == ArtifactKind::Findings)
             .unwrap();
         let aval: serde_json::Value = serde_json::from_str(&art.payload_json).unwrap();
         assert_eq!(

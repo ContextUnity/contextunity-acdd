@@ -223,7 +223,7 @@ fn evaluate_write(
         .iter()
         .map(|(path, writable)| {
             let shield = shields.get(path).cloned();
-            decision::decide_write(path, node, *writable, shield, surface, mode)
+            decision::decide_write(path, &node.to_string(), *writable, shield, surface, mode)
         })
         .reduce(|a, b| match (a, b) {
             (HookDecision::Advisory(a), HookDecision::Advisory(b)) => {

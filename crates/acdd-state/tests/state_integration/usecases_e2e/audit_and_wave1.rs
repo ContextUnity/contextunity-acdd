@@ -642,7 +642,7 @@ fn seam_wave1_managed_claim_rollback_plugin_worktree_clear_and_force_reclaim() {
     let parent_t1 = snap_after_force
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:t1")
+        .find(|n| n.node_id.as_str() == "task:t1")
         .unwrap();
     assert_eq!(parent_t1.branch.as_deref(), Some("feat/alt-t1"));
     assert_eq!(

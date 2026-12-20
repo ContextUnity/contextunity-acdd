@@ -28,7 +28,7 @@ impl WaitTarget {
                     return false;
                 }
                 if let Some(tid) = thread_id {
-                    if rec.thread_id.as_deref() != Some(tid.as_str()) {
+                    if rec.thread_id.as_ref() != Some(tid) {
                         return false;
                     }
                 }

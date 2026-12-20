@@ -630,7 +630,7 @@ pub fn sample_tombstone(
         run_name: RunName::new(run_name).unwrap(),
         collection: Some("milestones".to_owned()),
         workspace: "default".to_owned(),
-        spec_id: spec_id.map(str::to_owned),
+        spec_id: spec_id.map(|s| acdd_core::contracts::ids::SpecId::new(s).unwrap()),
         title: format!("{run_name} title"),
         profile_id: "default".to_owned(),
         is_ephemeral: false,
@@ -841,8 +841,8 @@ pub fn build_rich_graph(
                      status: NodeStatus,
                      scope: Vec<String>| GateNodeRecord {
         run_id: run_id.clone(),
-        node_id: node_id.to_owned(),
-        parent_id: parent_id.map(str::to_owned),
+        node_id: acdd_core::contracts::ids::NodeId::new(node_id).unwrap(),
+        parent_id: parent_id.map(|p| acdd_core::contracts::ids::NodeId::new(p).unwrap()),
         kind,
         task_ref,
         gate_id: gate_id.to_owned(),
@@ -959,7 +959,7 @@ pub fn build_rich_graph(
         }],
         subtasks: vec![SubtaskRecord {
             run_id,
-            node_id: "task:t1".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t1").unwrap(),
             subtask_ref: SubtaskRef::new("s1").unwrap(),
             seq_order: 0,
             title: "Implement seam".to_owned(),

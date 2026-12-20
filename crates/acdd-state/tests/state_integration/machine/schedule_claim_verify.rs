@@ -60,7 +60,7 @@ fn graph_construction_node_ids_and_when_filtering() {
     let t3_build = snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:T3:build")
+        .find(|n| n.node_id.as_str() == "task:T3:build")
         .expect("when:false shard gate must be emitted as pre-completed");
     assert_eq!(t3_build.status, NodeStatus::Completed);
     assert_eq!(t3_build.claim_revision, 0);
@@ -72,7 +72,7 @@ fn graph_construction_node_ids_and_when_filtering() {
     assert_eq!(
         snap.nodes
             .iter()
-            .find(|n| n.node_id == "root:blueprint_synthesis.synthesize")
+            .find(|n| n.node_id.as_str() == "root:blueprint_synthesis.synthesize")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -80,7 +80,7 @@ fn graph_construction_node_ids_and_when_filtering() {
     assert_eq!(
         snap.nodes
             .iter()
-            .find(|n| n.node_id == "task:T1")
+            .find(|n| n.node_id.as_str() == "task:T1")
             .unwrap()
             .status,
         NodeStatus::Pending
@@ -131,7 +131,7 @@ fn schedule_waves_scope_overlap_and_in_place_constraints() {
     wt_snap
         .nodes
         .iter_mut()
-        .find(|n| n.node_id == "task:T3")
+        .find(|n| n.node_id.as_str() == "task:T3")
         .unwrap()
         .scope = vec!["crates/a/docs.md".to_owned()];
     let obs = obs_with_tree(tree('a'));
@@ -308,7 +308,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
     }
     snap.nodes
         .iter_mut()
-        .find(|n| n.node_id == "task:T3")
+        .find(|n| n.node_id.as_str() == "task:T3")
         .unwrap()
         .scope = vec!["crates/a/sub/**".to_owned()];
     let claim_t3 = ClaimInput {
@@ -343,7 +343,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
     shared_snap
         .nodes
         .iter_mut()
-        .find(|n| n.node_id == "task:T3")
+        .find(|n| n.node_id.as_str() == "task:T3")
         .unwrap()
         .scope = vec!["crates/disjoint/**".to_owned()];
     let c3_shared = admit_claim(&shared_snap, &profile, &obs, &claim_t3_shared).unwrap();
@@ -351,12 +351,12 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
     let t1_build = shared_snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:T1:build")
+        .find(|n| n.node_id.as_str() == "task:T1:build")
         .unwrap();
     let t3_build = shared_snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:T3:build")
+        .find(|n| n.node_id.as_str() == "task:T3:build")
         .unwrap();
     assert_eq!(
         acdd_state::machine::scope::effective_scope_mode(&shared_snap, t1_build),
@@ -394,7 +394,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
         0,
         GateNodeRecord {
             run_id: ip_snap.run.run_id.clone(),
-            node_id: "root:audit".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("root:audit").unwrap(),
             parent_id: None,
             kind: NodeKind::Gate,
             task_ref: None,
@@ -647,7 +647,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
     root_snap
         .nodes
         .iter_mut()
-        .find(|n| n.node_id == "root:verify")
+        .find(|n| n.node_id.as_str() == "root:verify")
         .unwrap()
         .status = NodeStatus::Ready;
     for cycle in 1..=3u32 {
@@ -708,7 +708,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
         let v_node = root_snap
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:verify")
+            .find(|n| n.node_id.as_str() == "root:verify")
             .unwrap();
         if cycle < 3 {
             assert_eq!(v_node.status, NodeStatus::Pending);
@@ -716,7 +716,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
                 root_snap
                     .nodes
                     .iter()
-                    .find(|n| n.node_id == "root:polish")
+                    .find(|n| n.node_id.as_str() == "root:polish")
                     .unwrap()
                     .status,
                 NodeStatus::Ready
@@ -725,13 +725,13 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
             root_snap
                 .nodes
                 .iter_mut()
-                .find(|n| n.node_id == "root:polish")
+                .find(|n| n.node_id.as_str() == "root:polish")
                 .unwrap()
                 .status = NodeStatus::Pending;
             root_snap
                 .nodes
                 .iter_mut()
-                .find(|n| n.node_id == "root:verify")
+                .find(|n| n.node_id.as_str() == "root:verify")
                 .unwrap()
                 .status = NodeStatus::Ready;
         } else {
@@ -749,7 +749,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
     let v_node = call_snap
         .nodes
         .iter_mut()
-        .find(|n| n.node_id == "root:verify")
+        .find(|n| n.node_id.as_str() == "root:verify")
         .unwrap();
     v_node.status = NodeStatus::InProgress;
     v_node.claim_revision = 1;
@@ -902,13 +902,13 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
         ] {
             snap.nodes
                 .iter_mut()
-                .find(|n| n.node_id == nid)
+                .find(|n| n.node_id.as_str() == nid)
                 .unwrap()
                 .status = status;
         }
         snap.nodes
             .iter_mut()
-            .find(|n| n.node_id == "task:T1")
+            .find(|n| n.node_id.as_str() == "task:T1")
             .unwrap()
             .claim_revision = 1;
         (profile, snap)
@@ -966,7 +966,7 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
             check_snap
                 .nodes
                 .iter_mut()
-                .find(|n| n.node_id == "task:T3:review.impl_review")
+                .find(|n| n.node_id.as_str() == "task:T3:review.impl_review")
                 .unwrap()
                 .status = NodeStatus::Ready;
         }
@@ -996,7 +996,7 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
         mut_snap
             .nodes
             .iter_mut()
-            .find(|n| n.node_id == nid)
+            .find(|n| n.node_id.as_str() == nid)
             .unwrap()
             .status = status;
     }
@@ -1082,7 +1082,7 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
         0,
         GateNodeRecord {
             run_id: ip_snap.run.run_id.clone(),
-            node_id: "root:audit".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("root:audit").unwrap(),
             parent_id: None,
             kind: NodeKind::Gate,
             task_ref: None,
@@ -1180,7 +1180,7 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
         ip_mut_snap
             .nodes
             .iter_mut()
-            .find(|n| n.node_id == nid)
+            .find(|n| n.node_id.as_str() == nid)
             .unwrap()
             .status = status;
     }
@@ -1233,11 +1233,12 @@ fn ac06_error_propagation_matrix() {
         .iter_mut()
         .find(|n| n.is_shard_root())
         .expect("sample graph has shard root");
-    shard_node.parent_id = Some("missing-swarm-parent".to_owned());
+    shard_node.parent_id =
+        Some(acdd_core::contracts::ids::NodeId::new("missing-swarm-parent").unwrap());
     let child_gate = bad_parent_snap
         .nodes
         .iter()
-        .find(|n| n.parent_id.as_deref() == Some("task:T1"))
+        .find(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some("task:T1"))
         .expect("sample graph has child gate")
         .clone();
     let err = acdd_state::machine::graph::resolve_gate_def_in_snapshot(
@@ -1259,7 +1260,7 @@ fn ac06_error_propagation_matrix() {
         .nodes
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.parent_id.as_deref() == Some("task:T1"))
+        .filter(|(_, n)| n.parent_id.as_ref().map(|p| p.as_str()) == Some("task:T1"))
         .map(|(i, n)| (i, n.seq_order))
         .collect();
     t1_children.sort_by_key(|&(_, seq)| seq);
@@ -1278,7 +1279,7 @@ fn ac06_error_propagation_matrix() {
     sib.status = NodeStatus::Completed;
     sib.claim_revision = 0;
     sib.accepted_tree = None;
-    sib.node_id = "task:T1:missing-sibling-gate".to_owned();
+    sib.node_id = acdd_core::contracts::ids::NodeId::new("task:T1:missing-sibling-gate").unwrap();
     sib.gate_id = "missing-sibling-gate".to_owned();
     let err = profile
         .gate_closes_container(&bad_sib_snap, &first_gate, &first_def)
@@ -1293,7 +1294,8 @@ fn ac06_error_propagation_matrix() {
     let (_, mut cancelled_snap) =
         RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
     let mut removed = first_gate.clone();
-    removed.node_id = "task:T1:removed-earlier-gate".to_owned();
+    removed.node_id =
+        acdd_core::contracts::ids::NodeId::new("task:T1:removed-earlier-gate").unwrap();
     removed.gate_id = "removed-earlier-gate".to_owned();
     removed.status = NodeStatus::Cancelled;
     removed.seq_order = first_gate.seq_order - 1;
@@ -1303,7 +1305,8 @@ fn ac06_error_propagation_matrix() {
         .expect("cancelled removed sibling is skipped"));
     // R5-02: Task gate with present dangling parent_id fails gate_closes_container.
     let mut dangling = first_gate.clone();
-    dangling.parent_id = Some("missing-parent-container".to_owned());
+    dangling.parent_id =
+        Some(acdd_core::contracts::ids::NodeId::new("missing-parent-container").unwrap());
     let err = profile
         .gate_closes_container(&bad_sib_snap, &dangling, &first_def)
         .unwrap_err();

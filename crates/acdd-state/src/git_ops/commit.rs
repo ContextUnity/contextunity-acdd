@@ -27,7 +27,7 @@ pub struct ScopedCommitReq {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Node identifier embedded in the `Acdd-Claim` trailer.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Active claim revision embedded in the `Acdd-Claim` trailer.
     pub claim_revision: u32,
     /// Expected parent commit OID (`baseline_commit` / `HEAD`).
@@ -61,7 +61,7 @@ pub struct ArchiveCommitReq {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Closing root gate node ID.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Closing claim revision.
     pub claim_revision: u32,
     /// Base commit captured at run start (`run_base_head..HEAD` idempotency scan).
@@ -201,7 +201,7 @@ pub fn create_scoped_commit_with_expected(
     req: &ScopedCommitReq,
     expected_scoped_tree: Option<&TreeOid>,
 ) -> Result<ScopedCommitResp, AcddError> {
-    let claim_trailer = format_claim_trailer(&req.run_id, &req.node_id, req.claim_revision);
+    let claim_trailer = format_claim_trailer(&req.run_id, req.node_id.as_str(), req.claim_revision);
 
     ensure_branch_writable(&req.worktree, req.allow_main)?;
     let actual_head = current_head_commit(&req.worktree)?;

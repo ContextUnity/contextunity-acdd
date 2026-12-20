@@ -35,7 +35,7 @@ fn build_claim_admission(
         claimed_at: claimed_at.to_owned(),
     };
 
-    let mut patch = NodeStatusPatch::status_only(&node.node_id, NodeStatus::InProgress);
+    let mut patch = NodeStatusPatch::status_only(node.node_id.as_str(), NodeStatus::InProgress);
     patch.claim_revision = Some(new_claim_rev);
     patch.worker_id = Some(Some(input.worker_id.clone()));
     patch.session_fingerprint = Some(input.session_fingerprint.clone());
@@ -107,7 +107,7 @@ fn admit_reclaim_in_progress(
         p.worktree.as_deref() != Some(input.worktree.as_str()) || p.branch != input.branch
     }) {
         let mut parent_patch =
-            NodeStatusPatch::status_only(&parent_task.node_id, parent_task.status);
+            NodeStatusPatch::status_only(parent_task.node_id.as_str(), parent_task.status);
         parent_patch.worktree = Some(Some(input.worktree.clone()));
         parent_patch.branch = Some(input.branch.clone());
         node_patches.push(parent_patch);
@@ -148,7 +148,7 @@ fn collect_active_mutating_leaves<'a>(
 ) -> Result<(), AcddError> {
     if branch.kind == NodeKind::Container {
         for child in &snapshot.nodes {
-            if child.parent_id.as_deref() == Some(branch.node_id.as_str())
+            if child.parent_id.as_ref().map(|p| p.as_str()) == Some(branch.node_id.as_str())
                 && crate::machine::submit::is_branch_in_progress(snapshot, child)
             {
                 collect_active_mutating_leaves(snapshot, profile, child, out)?;
@@ -181,9 +181,9 @@ fn pre_task_barrier_error(snapshot: &RunGraphSnapshot, node_id: &str) -> AcddErr
             )
         })
         .map(|n| {
-            acdd_core::contracts::ids::NodeCursor::from_node_id(&n.node_id)
+            acdd_core::contracts::ids::NodeCursor::from_node_id(n.node_id.as_str())
                 .map(|c| c.to_string())
-                .unwrap_or_else(|_| n.node_id.clone())
+                .unwrap_or_else(|_| n.node_id.as_str().to_owned())
         });
     match pending_cursor {
         Some(cursor) => AcddError::new(
@@ -206,8 +206,8 @@ fn active_sibling_branches<'a>(
     branch_id: &'a str,
 ) -> impl Iterator<Item = &'a GateNodeRecord> + 'a {
     snapshot.nodes.iter().filter(move |n| {
-        n.parent_id.as_deref() == Some(parent_id)
-            && n.node_id != branch_id
+        n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id)
+            && n.node_id.as_str() != branch_id
             && crate::machine::submit::is_branch_in_progress(snapshot, n)
     })
 }
@@ -228,7 +228,9 @@ fn check_parallel_branch_scope_isolation(
     }
     let mut active_leaves = Vec::new();
     for &(branch_id, parent_node, _) in parallel_ancestors {
-        for other_branch in active_sibling_branches(snapshot, &parent_node.node_id, branch_id) {
+        for other_branch in
+            active_sibling_branches(snapshot, parent_node.node_id.as_str(), branch_id)
+        {
             collect_active_mutating_leaves(snapshot, profile, other_branch, &mut active_leaves)?;
         }
     }
@@ -268,7 +270,7 @@ fn check_parallel_claim_constraints(
     let mut ancestors = Vec::new();
     let mut cur = node;
     while let Some(ref pid) = cur.parent_id {
-        let parent_node = find_node(snapshot, pid)?;
+        let parent_node = find_node(snapshot, pid.as_str())?;
         if !parent_node.is_shard_root() {
             let parent_gate = crate::machine::graph::resolve_gate_def_in_snapshot(
                 snapshot,
@@ -289,7 +291,7 @@ fn check_parallel_claim_constraints(
         else {
             continue;
         };
-        if active_sibling_branches(snapshot, &parent_node.node_id, branch_id).count()
+        if active_sibling_branches(snapshot, parent_node.node_id.as_str(), branch_id).count()
             >= limit.max(1)
         {
             return Err(AcddError::new(
@@ -341,7 +343,7 @@ fn prepare_task_claim_patch<'a>(
         check_task_scope_overlap(
             snapshot,
             Some(profile),
-            &parent_task.node_id,
+            parent_task.node_id.as_str(),
             Some(input.worktree.as_str()),
             &my_scope,
             &format!("task '{task_ref}' scope overlaps"),
@@ -356,7 +358,7 @@ fn prepare_task_claim_patch<'a>(
     }
 
     let mut parent_patch =
-        NodeStatusPatch::status_only(&parent_task.node_id, NodeStatus::InProgress);
+        NodeStatusPatch::status_only(parent_task.node_id.as_str(), NodeStatus::InProgress);
     if parent_task.status == NodeStatus::Ready {
         parent_patch.claim_revision = Some(parent_task.claim_revision.max(1));
     }
@@ -392,7 +394,7 @@ pub fn admit_claim(
         && matches!(node.status, NodeStatus::Pending | NodeStatus::Ready)
         && !pre_task_barrier_satisfied(snapshot)
     {
-        return Err(pre_task_barrier_error(snapshot, &node_id));
+        return Err(pre_task_barrier_error(snapshot, node_id.as_str()));
     }
 
     if node.status != NodeStatus::Ready {
@@ -482,7 +484,7 @@ pub(crate) fn find_in_place_blocking_node<'a>(
     }
     for n in &snapshot.nodes {
         if n.node_id == node.node_id
-            || Some(n.node_id.as_str()) == node.parent_id.as_deref()
+            || Some(n.node_id.as_str()) == node.parent_id.as_ref().map(|p| p.as_str())
             || n.kind == NodeKind::Container
             || n.status != NodeStatus::InProgress
         {

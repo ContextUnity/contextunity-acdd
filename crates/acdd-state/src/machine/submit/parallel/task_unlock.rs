@@ -59,7 +59,7 @@ fn try_reserve_swarm_slot<'a>(
             ),
         ));
     };
-    if effective_node_status(snapshot, node_patches, &parent_container.node_id)
+    if effective_node_status(snapshot, node_patches, parent_container.node_id.as_str())
         == Some(NodeStatus::Pending)
     {
         return Ok(false);
@@ -88,14 +88,14 @@ fn activate_first_task_gate<'a>(
     let Some(first_gate) = snapshot
         .nodes
         .iter()
-        .filter(|n| n.parent_id.as_deref() == Some(task_node.node_id.as_str()))
+        .filter(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(task_node.node_id.as_str()))
         .min_by_key(|n| n.seq_order)
     else {
         return Ok(());
     };
     let skip = is_precompleted_skip(snapshot, &plan.node_patches, first_gate);
     let need_chain = skip
-        || (effective_node_status(snapshot, &plan.node_patches, &first_gate.node_id)
+        || (effective_node_status(snapshot, &plan.node_patches, first_gate.node_id.as_str())
             == Some(NodeStatus::Pending)
             && !activate_node_and_parallel_children(
                 snapshot, profile, first_gate, watch_ids, plan,
@@ -121,7 +121,7 @@ fn unlock_eligible_pending_tasks<'a>(
 
     for task_node in &snapshot.nodes {
         if !task_node.is_shard_root()
-            || effective_node_status(snapshot, &plan.node_patches, &task_node.node_id)
+            || effective_node_status(snapshot, &plan.node_patches, task_node.node_id.as_str())
                 != Some(NodeStatus::Pending)
         {
             continue;
@@ -155,7 +155,7 @@ fn unlock_eligible_pending_tasks<'a>(
 
         watch_ids.push(task_node.node_id.as_str());
         plan.push_node_patch(NodeStatusPatch::status_only(
-            &task_node.node_id,
+            task_node.node_id.as_str(),
             NodeStatus::Ready,
         ));
         activate_first_task_gate(snapshot, profile, task_node, watch_ids, plan)?;
@@ -177,7 +177,8 @@ fn collect_task_statuses<'a>(
                 let st = if just_completed == Some(tr) {
                     NodeStatus::Completed
                 } else {
-                    effective_node_status(snapshot, node_patches, &n.node_id).unwrap_or(n.status)
+                    effective_node_status(snapshot, node_patches, n.node_id.as_str())
+                        .unwrap_or(n.status)
                 };
                 (tr, st)
             })
@@ -216,7 +217,7 @@ pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
     {
         watch_ids.push(block.node_id.as_str());
         plan.push_node_patch(NodeStatusPatch::status_only(
-            &block.node_id,
+            block.node_id.as_str(),
             NodeStatus::Ready,
         ));
     }
@@ -263,7 +264,11 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
         ..
     } = ctx;
     let (watch_ids, transition) = sink.split();
-    if is_terminal_eff(snapshot, &transition.node_patches, &shard_root.node_id) {
+    if is_terminal_eff(
+        snapshot,
+        &transition.node_patches,
+        shard_root.node_id.as_str(),
+    ) {
         return Ok(());
     }
     let task_ref = shard_root.task_ref.as_ref().ok_or_else(|| {
@@ -282,7 +287,8 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
             .filter(|s| s.node_id == shard_root.node_id),
     )?;
 
-    let mut task_patch = NodeStatusPatch::status_only(&shard_root.node_id, NodeStatus::Completed);
+    let mut task_patch =
+        NodeStatusPatch::status_only(shard_root.node_id.as_str(), NodeStatus::Completed);
     // Preserve the latest non-zero accepted_tree from the shard root or a completed gate
     // in the shard when the closing gate itself uses `save: none` (zero TreeOid).
     let is_non_zero = |t: &TreeOid| !t.as_str().bytes().all(|b| b == b'0');
@@ -314,20 +320,26 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
         }
     }
     task_patch.invariants = Some(inv.clone());
-    upsert_patch(watch_ids, transition, &shard_root.node_id, task_patch, None);
+    upsert_patch(
+        watch_ids,
+        transition,
+        shard_root.node_id.as_str(),
+        task_patch,
+        None,
+    );
 
     for sibling in &snapshot.nodes {
         if sibling.task_ref.as_ref() == Some(task_ref)
             && !sibling.is_shard_root()
             && sibling.node_id != trigger_node.node_id
-            && effective_node_status(snapshot, &transition.node_patches, &sibling.node_id)
+            && effective_node_status(snapshot, &transition.node_patches, sibling.node_id.as_str())
                 == Some(NodeStatus::Pending)
         {
             upsert_patch(
                 watch_ids,
                 transition,
-                &sibling.node_id,
-                NodeStatusPatch::status_only(&sibling.node_id, NodeStatus::Cancelled),
+                sibling.node_id.as_str(),
+                NodeStatusPatch::status_only(sibling.node_id.as_str(), NodeStatus::Cancelled),
                 Some(NodeStatus::Cancelled),
             );
         }

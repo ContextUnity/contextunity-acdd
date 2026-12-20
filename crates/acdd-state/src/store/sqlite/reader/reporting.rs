@@ -80,11 +80,11 @@ fn list_blackboard_inner(
     let mut bind_values = vec![SqlValue::Text(run_id.as_str().to_owned())];
     if let Some(node_id) = &req.node_id {
         clauses.push("node_id = ?");
-        bind_values.push(SqlValue::Text(node_id.clone()));
+        bind_values.push(SqlValue::Text(node_id.as_str().to_owned()));
     }
     if let Some(recipient_node_id) = &req.recipient_node_id {
         clauses.push("recipient_node_id = ?");
-        bind_values.push(SqlValue::Text(recipient_node_id.clone()));
+        bind_values.push(SqlValue::Text(recipient_node_id.as_str().to_owned()));
     }
     if let Some(topic) = req.topic {
         clauses.push("topic = ?");
@@ -96,7 +96,7 @@ fn list_blackboard_inner(
     }
     if let Some(thread_id) = &req.thread_id {
         clauses.push("thread_id = ?");
-        bind_values.push(SqlValue::Text(thread_id.clone()));
+        bind_values.push(SqlValue::Text(thread_id.as_str().to_owned()));
     }
     if let Some(since_seq) = req.since_seq {
         clauses.push("seq > ?");

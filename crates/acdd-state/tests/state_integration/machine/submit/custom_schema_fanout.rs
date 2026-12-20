@@ -63,7 +63,7 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
         .expect("pre-task synthesize node")
         .node_id
         .clone();
-    let syn_cursor = NodeCursor::from_node_id(&syn_node_id).unwrap();
+    let syn_cursor = NodeCursor::from_node_id(syn_node_id.as_str()).unwrap();
 
     let t_a = tree('1');
     let obs_a = obs_with_tree(t_a.clone());
@@ -212,14 +212,15 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
     .unwrap();
     apply_plan_in_memory(&mut snap, &syn_ok);
     let rev_cursor = NodeCursor::from_node_id(
-        &snap
-            .nodes
+        snap.nodes
             .iter()
             .find(|n| {
-                n.gate_id == "review" && n.parent_id.as_deref() == Some("root:blueprint_synthesis")
+                n.gate_id == "review"
+                    && n.parent_id.as_ref().map(|p| p.as_str()) == Some("root:blueprint_synthesis")
             })
             .unwrap()
-            .node_id,
+            .node_id
+            .as_str(),
     )
     .unwrap();
     let rev_bp_claim = admit_claim(

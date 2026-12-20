@@ -87,7 +87,7 @@ fn completed_run_digest_builds_canonical_summary_and_metrics_matrix() {
     graph.claims.push(GateClaimRecord {
         claim_id: Some(1),
         run_id: graph.run.run_id.clone(),
-        node_id: "task:t1:build".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
         claim_revision: 1,
         worker_id: WorkerId::new("w1").unwrap(),
         session_fingerprint: None,
@@ -101,7 +101,7 @@ fn completed_run_digest_builds_canonical_summary_and_metrics_matrix() {
     graph.traces.push(GateTraceRecord {
         trace_row_id: Some(1),
         run_id: graph.run.run_id.clone(),
-        node_id: "task:t1:build".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
         claim_revision: 1,
         contract_revision: 1,
         execution_digest: "c".repeat(64),
@@ -167,7 +167,7 @@ fn completed_run_digest_builds_canonical_summary_and_metrics_matrix() {
         run_name: RunName::new("obs-run").unwrap(),
         collection: Some("milestones".to_owned()),
         workspace: "/tmp/ws".to_owned(),
-        spec_id: Some("AC-005".to_owned()),
+        spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-005").unwrap()),
         title: "Obs".to_owned(),
         profile_id: "code".to_owned(),
         is_ephemeral: false,

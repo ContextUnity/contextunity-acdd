@@ -72,7 +72,7 @@ fn verify_active_node_cas<'a>(
     let node = snapshot
         .nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -414,7 +414,7 @@ impl VerifyEnv<'_> {
             .is_ok_and(|c| c.mutating)
             && self
                 .backend
-                .latest_trace(run_id, &node.node_id, node.claim_revision)?
+                .latest_trace(run_id, node.node_id.as_str(), node.claim_revision)?
                 .is_some_and(|t| {
                     t.status == TraceStatus::Running
                         && t.action_id.as_deref() == Some(call_ref.as_str())
@@ -587,7 +587,13 @@ fn is_save_none_gate(loaded: &LoadedRunGraph, raw_cursor: &str) -> bool {
     parse_cursor_for_snapshot(&loaded.snapshot, raw_cursor) // allow-discard: invalid cursor takes locked verify path
         .ok()
         .and_then(|c| c.to_node_id().ok()) // allow-discard: invalid node id takes normal locked verify path
-        .and_then(|nid| loaded.snapshot.nodes.iter().find(|n| n.node_id == nid))
+        .and_then(|nid| {
+            loaded
+                .snapshot
+                .nodes
+                .iter()
+                .find(|n| n.node_id.as_str() == nid)
+        })
         .and_then(|node| find_profile_gate_def_for_node(&loaded.snapshot, &loaded.profile, node))
         .is_some_and(|g| g.save == crate::workflow::SavePolicy::None)
 }

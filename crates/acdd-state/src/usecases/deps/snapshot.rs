@@ -86,7 +86,7 @@ pub(super) fn find_latest_matching_tombstone<'a>(
         .filter(|t| {
             t.run_id.as_str() == sel
                 || t.run_name.as_str() == sel
-                || t.spec_id.as_deref() == Some(sel)
+                || t.spec_id.as_ref().map(|s| s.as_str()) == Some(sel)
         })
         .max_by(|a, b| compare_tombstones(a, b))
 }
@@ -108,7 +108,7 @@ pub(super) fn tombstone_superseded_by_cleared(
     let Some(ref spec_id) = tomb.spec_id else {
         return false;
     };
-    find_latest_matching_tombstone(tombs, spec_id)
+    find_latest_matching_tombstone(tombs, spec_id.as_str())
         .is_some_and(|latest| latest.terminal_status == TerminalStatus::Cleared)
 }
 

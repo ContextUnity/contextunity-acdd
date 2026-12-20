@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeVersionExpectation {
     /// Target `node_id`.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Expected `gate_nodes.node_version` prior to mutation.
     pub expected_version: u64,
 }
@@ -23,7 +23,7 @@ pub struct NodeVersionExpectation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PredecessorTreeExpectation {
     /// Predecessor `node_id`.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Expected `accepted_tree` recorded on the predecessor.
     pub expected_accepted_tree: TreeOid,
 }
@@ -49,7 +49,7 @@ pub struct StoragePreconditions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeStatusPatch {
     /// Target `node_id` to update.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// New node status.
     pub new_status: NodeStatus,
     /// Updated `attempt` counter if changed.
@@ -98,7 +98,8 @@ impl NodeStatusPatch {
     /// Construct a minimal patch that transitions `node_id` to `new_status` without changing other fields.
     pub fn status_only(node_id: impl Into<String>, new_status: NodeStatus) -> Self {
         Self {
-            node_id: node_id.into(),
+            node_id: acdd_core::contracts::ids::NodeId::new(node_id.into())
+                .expect("validated node_id"),
             new_status,
             attempt: None,
             cycle_count: None,
@@ -139,7 +140,7 @@ pub struct DependencySatisfiedPatch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClaimOutcomePatch {
     /// Target `node_id`.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Target `claim_revision`.
     pub claim_revision: u32,
     /// Terminal outcome for this claim revision.
@@ -203,7 +204,7 @@ impl StoragePreconditions {
     /// Expects the snapshot version of each existing node in `node_ids`, in first-seen order.
     pub fn expect_snapshot_versions(&mut self, snapshot: &RunGraphSnapshot, node_ids: &[&str]) {
         for &id in node_ids {
-            if let Some(n) = snapshot.nodes.iter().find(|n| n.node_id == id) {
+            if let Some(n) = snapshot.nodes.iter().find(|n| n.node_id.as_str() == id) {
                 self.expect_node_version(NodeVersionExpectation {
                     node_id: n.node_id.clone(),
                     expected_version: n.node_version,
@@ -257,7 +258,11 @@ impl TransitionPlan {
 
     /// Sets the pending status of `node_id`, adding a status-only patch when none exists.
     pub fn set_node_status(&mut self, node_id: &str, status: NodeStatus) {
-        match self.node_patches.iter_mut().find(|p| p.node_id == node_id) {
+        match self
+            .node_patches
+            .iter_mut()
+            .find(|p| p.node_id.as_str() == node_id)
+        {
             Some(existing) => existing.new_status = status,
             None => self
                 .node_patches
@@ -318,7 +323,7 @@ impl TransitionPlan {
         }
         for patch in barrier.node_patches {
             if patch.new_status == NodeStatus::Ready {
-                on_ready(&patch.node_id);
+                on_ready(patch.node_id.as_str());
             }
             self.merge_node_patch(patch);
         }
@@ -365,7 +370,7 @@ pub struct ValidatedObservations {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClaimInsertInput {
     /// Target `node_id`.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// New `claim_revision` (`previous + 1`).
     pub claim_revision: u32,
     /// Claiming worker identity.
@@ -392,7 +397,7 @@ pub struct TraceStartInput {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Target `node_id`.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Active claim revision (`>= 1`).
     pub claim_revision: u32,
     /// Active contract revision (`>= 1`).
@@ -484,7 +489,7 @@ mod tests {
         assert_eq!(plan.dependency_patches.len(), 2);
 
         let exp = |v| NodeVersionExpectation {
-            node_id: "n".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("n").unwrap(),
             expected_version: v,
         };
         plan.preconditions.expect_node_version(exp(1));

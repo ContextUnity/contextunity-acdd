@@ -244,7 +244,7 @@ fn seam_git_e2e_p7_cross_checkout_worktree_override_rejected() {
         wt_snap
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:t1")
+            .find(|n| n.node_id.as_str() == "task:t1")
             .unwrap()
             .extended_scope
             .is_empty(),
@@ -334,7 +334,7 @@ fn seam_git_e2e_p7_in_place_selector_budget_and_candidate_drift() {
         .unwrap()
         .nodes
         .into_iter()
-        .find(|n| n.node_id == "task:t1:build")
+        .find(|n| n.node_id.as_str() == "task:t1:build")
         .unwrap();
     assert_eq!(
         (t1b_after_budget.status, t1b_after_budget.claim_revision),
@@ -387,7 +387,7 @@ fn seam_git_e2e_p7_in_place_selector_budget_and_candidate_drift() {
             .unwrap()
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:t1:build")
+            .find(|n| n.node_id.as_str() == "task:t1:build")
             .unwrap()
             .status,
         NodeStatus::Stale

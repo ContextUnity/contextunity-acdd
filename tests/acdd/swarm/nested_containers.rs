@@ -93,7 +93,7 @@ gates:
     assert_eq!(
         snap.nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub")
+            .find(|n| n.node_id.as_str() == "root:checks.sub")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -101,7 +101,7 @@ gates:
     assert_eq!(
         snap.nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub.x")
+            .find(|n| n.node_id.as_str() == "root:checks.sub.x")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -109,7 +109,7 @@ gates:
     assert_eq!(
         snap.nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub.y")
+            .find(|n| n.node_id.as_str() == "root:checks.sub.y")
             .unwrap()
             .status,
         NodeStatus::Pending
@@ -140,7 +140,7 @@ gates:
             snap_done
                 .nodes
                 .iter()
-                .find(|n| n.node_id == node_id)
+                .find(|n| n.node_id.as_str() == node_id)
                 .unwrap()
                 .status,
             expected,
@@ -245,7 +245,7 @@ gates:
         snap_parked
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub.x")
+            .find(|n| n.node_id.as_str() == "root:checks.sub.x")
             .unwrap()
             .status,
         NodeStatus::InProgress
@@ -254,7 +254,7 @@ gates:
         snap_parked
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.a")
+            .find(|n| n.node_id.as_str() == "root:checks.a")
             .unwrap()
             .status,
         NodeStatus::Pending
@@ -287,7 +287,7 @@ gates:
         snap_r2
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks")
+            .find(|n| n.node_id.as_str() == "root:checks")
             .unwrap()
             .cycle_count,
         1
@@ -296,7 +296,7 @@ gates:
         snap_r2
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub")
+            .find(|n| n.node_id.as_str() == "root:checks.sub")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -305,7 +305,7 @@ gates:
         snap_r2
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub.x")
+            .find(|n| n.node_id.as_str() == "root:checks.sub.x")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -314,7 +314,7 @@ gates:
         snap_r2
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.a")
+            .find(|n| n.node_id.as_str() == "root:checks.a")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -323,7 +323,7 @@ gates:
         snap_r2
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.b")
+            .find(|n| n.node_id.as_str() == "root:checks.b")
             .unwrap()
             .status,
         NodeStatus::Pending
@@ -343,7 +343,7 @@ gates:
         snap_promoted
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub")
+            .find(|n| n.node_id.as_str() == "root:checks.sub")
             .unwrap()
             .status,
         NodeStatus::Completed
@@ -352,7 +352,7 @@ gates:
         snap_promoted
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.b")
+            .find(|n| n.node_id.as_str() == "root:checks.b")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -478,7 +478,7 @@ gates:
         snap_esc
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks")
+            .find(|n| n.node_id.as_str() == "root:checks")
             .unwrap()
             .status,
         NodeStatus::Escalated
@@ -487,7 +487,7 @@ gates:
         snap_esc
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.sub")
+            .find(|n| n.node_id.as_str() == "root:checks.sub")
             .unwrap()
             .status,
         NodeStatus::Completed
@@ -496,7 +496,7 @@ gates:
         snap_esc
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.b")
+            .find(|n| n.node_id.as_str() == "root:checks.b")
             .unwrap()
             .status,
         NodeStatus::Cancelled
@@ -554,7 +554,7 @@ gates:
             snap3
                 .nodes
                 .iter()
-                .find(|n| n.node_id == nid)
+                .find(|n| n.node_id.as_str() == nid)
                 .unwrap()
                 .status,
             NodeStatus::Cancelled,
@@ -761,7 +761,7 @@ gates:
         g5_mid
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:par_box")
+            .find(|n| n.node_id.as_str() == "root:par_box")
             .unwrap()
             .status,
         NodeStatus::Completed
@@ -771,7 +771,7 @@ gates:
         .iter()
         .find(|n| n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id == "top_swarm")
         .unwrap();
-    let top_cursor = NodeCursor::from_node_id(&top_shard_gate.node_id)
+    let top_cursor = NodeCursor::from_node_id(top_shard_gate.node_id.as_str())
         .unwrap()
         .to_string();
     h5.execute(

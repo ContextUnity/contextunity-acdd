@@ -41,11 +41,13 @@ impl<'a> PatchAccumulator<'a> {
         self.watch_ids.insert(node.node_id.as_str());
         let idx = *self
             .index_by_id
-            .entry(node.node_id.clone())
+            .entry(node.node_id.as_str().to_owned())
             .or_insert_with(|| {
                 let idx = self.patches.len();
-                self.patches
-                    .push(NodeStatusPatch::status_only(&node.node_id, node.status));
+                self.patches.push(NodeStatusPatch::status_only(
+                    node.node_id.as_str(),
+                    node.status,
+                ));
                 idx
             });
         mutate(&mut self.patches[idx]);
@@ -53,7 +55,7 @@ impl<'a> PatchAccumulator<'a> {
 
     pub(super) fn effective_status(&self, node: &GateNodeRecord) -> NodeStatus {
         self.index_by_id
-            .get(&node.node_id)
+            .get(node.node_id.as_str())
             .map_or(node.status, |&i| self.patches[i].new_status)
     }
 
@@ -65,9 +67,14 @@ impl<'a> PatchAccumulator<'a> {
     ) -> Option<NodeStatus> {
         snap.nodes
             .iter()
-            .find(|n| n.node_id == id)
+            .find(|n| n.node_id.as_str() == id)
             .map(|n| self.effective_status(n))
-            .or_else(|| added.iter().find(|n| n.node_id == id).map(|n| n.status))
+            .or_else(|| {
+                added
+                    .iter()
+                    .find(|n| n.node_id.as_str() == id)
+                    .map(|n| n.status)
+            })
     }
 
     pub(super) fn set_status(
@@ -77,9 +84,9 @@ impl<'a> PatchAccumulator<'a> {
         id: &str,
         status: NodeStatus,
     ) {
-        if let Some(n) = snap.nodes.iter().find(|n| n.node_id == id) {
+        if let Some(n) = snap.nodes.iter().find(|n| n.node_id.as_str() == id) {
             self.upsert(n, |patch| patch.new_status = status);
-        } else if let Some(n) = added.iter_mut().find(|n| n.node_id == id) {
+        } else if let Some(n) = added.iter_mut().find(|n| n.node_id.as_str() == id) {
             n.status = status;
         }
     }
@@ -112,7 +119,7 @@ impl<'a> PatchAccumulator<'a> {
         if matches!(node.status, NodeStatus::Completed | NodeStatus::Cancelled) {
             return;
         }
-        if let Some(active) = active_claim_for_node(snapshot, &node.node_id) {
+        if let Some(active) = active_claim_for_node(snapshot, node.node_id.as_str()) {
             claim_patches.push(ClaimOutcomePatch {
                 node_id: node.node_id.clone(),
                 claim_revision: active.claim_revision,
@@ -139,7 +146,7 @@ impl<'a> PatchAccumulator<'a> {
         claim_patches: &mut Vec<ClaimOutcomePatch>,
     ) {
         self.cancel_node(snapshot, node, now_utc, claim_patches, None);
-        for child in collect_descendant_nodes(snapshot, &node.node_id) {
+        for child in collect_descendant_nodes(snapshot, node.node_id.as_str()) {
             self.cancel_node(snapshot, child, now_utc, claim_patches, None);
         }
     }
@@ -153,16 +160,16 @@ impl<'a> PatchAccumulator<'a> {
         mut parent_id: Option<&'b str>,
     ) -> bool {
         while let Some(pid) = parent_id {
-            if let Some(parent) = snapshot.nodes.iter().find(|n| n.node_id == pid) {
+            if let Some(parent) = snapshot.nodes.iter().find(|n| n.node_id.as_str() == pid) {
                 if matches!(
                     self.effective_status(parent),
                     NodeStatus::Completed | NodeStatus::Cancelled
                 ) {
                     return true;
                 }
-                parent_id = parent.parent_id.as_deref();
+                parent_id = parent.parent_id.as_ref().map(|p| p.as_str());
             } else if let Some(t_parent) = target_by_id.get(pid) {
-                parent_id = t_parent.parent_id.as_deref();
+                parent_id = t_parent.parent_id.as_ref().map(|p| p.as_str());
             } else {
                 break;
             }
@@ -224,11 +231,10 @@ pub(super) fn is_static_spec_swarm_materialized(
     if !sw_over_spec_tasks(&sw.over, false) {
         return Ok(false);
     }
-    if target
-        .nodes
-        .iter()
-        .any(|n| n.parent_id.as_deref() == Some(target_swarm.node_id.as_str()) && n.is_shard_root())
-    {
+    if target.nodes.iter().any(|n| {
+        n.parent_id.as_ref().map(|p| p.as_str()) == Some(target_swarm.node_id.as_str())
+            && n.is_shard_root()
+    }) {
         return Ok(true);
     }
     Ok(spec_tasks_empty && gate_def.when.is_none() && !swarm_has_runtime_when(&sw.gates))

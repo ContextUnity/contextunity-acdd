@@ -87,7 +87,7 @@ pub struct WorktreeSpanContext {
     /// Active run identifier.
     pub run_id: RunId,
     /// Active `in_progress` node ID bound to the worktree.
-    pub node_id: String,
+    pub node_id: crate::contracts::ids::NodeId,
     /// Run root W3C 32-hex trace ID.
     pub trace_id: TraceId,
     /// Active node W3C 16-hex span ID.

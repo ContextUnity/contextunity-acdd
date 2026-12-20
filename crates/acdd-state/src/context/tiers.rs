@@ -35,7 +35,7 @@ fn latest_container_findings<'a>(
         .filter(|n| {
             (n.parent_id == node.parent_id
                 && matches!(n.kind, NodeKind::Gate | NodeKind::Container))
-                || (node.parent_id.as_deref() == Some(n.node_id.as_str())
+                || (node.parent_id.as_ref().map(|p| p.as_str()) == Some(n.node_id.as_str())
                     && n.kind == NodeKind::Container)
         })
         .map(|n| n.node_id.as_str())
@@ -318,7 +318,9 @@ fn blackboard_target_matches_node(
     node: &GateNodeRecord,
     include_task_siblings: bool,
 ) -> bool {
-    if candidate == node.node_id || node.parent_id.as_deref() == Some(candidate) {
+    if candidate == node.node_id.as_str()
+        || node.parent_id.as_ref().map(|p| p.as_str()) == Some(candidate)
+    {
         return true;
     }
     node.task_ref.as_ref().is_some_and(|tref| {
@@ -335,7 +337,7 @@ fn is_blackboard_relevant_to_node(item: &BlackboardRecord, node: &GateNodeRecord
     if !(node.kind == NodeKind::Gate && node.task_ref.is_some()) {
         return true;
     }
-    let Some(source_node) = item.node_id.as_deref() else {
+    let Some(source_node) = item.node_id.as_ref().map(|n| n.as_str()) else {
         return true;
     };
     if source_node.starts_with("root:") {
@@ -344,8 +346,8 @@ fn is_blackboard_relevant_to_node(item: &BlackboardRecord, node: &GateNodeRecord
     blackboard_target_matches_node(source_node, node, true)
         || item
             .recipient_node_id
-            .as_deref()
-            .is_some_and(|rec| blackboard_target_matches_node(rec, node, true))
+            .as_ref()
+            .is_some_and(|rec| blackboard_target_matches_node(rec.as_str(), node, true))
 }
 
 fn is_budget_decision_payload(trimmed: &str) -> bool {
@@ -358,8 +360,9 @@ fn blackboard_dedup_key(item: &BlackboardRecord) -> (String, String) {
     if item.topic == BlackboardTopic::Decisions && is_budget_decision_payload(trimmed) {
         let scope_key = match item
             .node_id
-            .as_deref()
-            .or(item.recipient_node_id.as_deref())
+            .as_ref()
+            .or(item.recipient_node_id.as_ref())
+            .map(|n| n.as_str())
         {
             Some(nid) if nid.starts_with("task:") => {
                 let rest = &nid["task:".len()..];
@@ -431,12 +434,12 @@ const MAX_BLACKBOARD_POINTER_CHARS: usize = 120;
 
 fn is_blackboard_targeting_claimed_node(item: &BlackboardRecord, node: &GateNodeRecord) -> bool {
     item.node_id
-        .as_deref()
-        .is_some_and(|c| blackboard_target_matches_node(c, node, false))
+        .as_ref()
+        .is_some_and(|c| blackboard_target_matches_node(c.as_str(), node, false))
         || item
             .recipient_node_id
-            .as_deref()
-            .is_some_and(|c| blackboard_target_matches_node(c, node, false))
+            .as_ref()
+            .is_some_and(|c| blackboard_target_matches_node(c.as_str(), node, false))
 }
 
 fn compact_blackboard_summary(payload: &str) -> String {

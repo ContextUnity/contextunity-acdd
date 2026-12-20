@@ -209,7 +209,7 @@ impl RunHarness {
 
         let mut nodes = vec![GateNodeRecord {
             run_id: rid.clone(),
-            node_id: "tasks#0".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("tasks#0")?,
             parent_id: None,
             kind: NodeKind::Container,
             task_ref: None,
@@ -247,8 +247,8 @@ impl RunHarness {
             let task_node_id = format!("task:{tref}");
             nodes.push(GateNodeRecord {
                 run_id: rid.clone(),
-                node_id: task_node_id.clone(),
-                parent_id: Some("tasks#0".to_owned()),
+                node_id: acdd_core::contracts::ids::NodeId::new(task_node_id.clone())?,
+                parent_id: Some(acdd_core::contracts::ids::NodeId::new("tasks#0")?),
                 kind: NodeKind::Container,
                 task_ref: Some(task_ref.clone()),
                 gate_id: "__task__".to_owned(),
@@ -282,8 +282,8 @@ impl RunHarness {
 
             nodes.push(GateNodeRecord {
                 run_id: rid.clone(),
-                node_id: format!("task:{tref}:build"),
-                parent_id: Some(task_node_id),
+                node_id: acdd_core::contracts::ids::NodeId::new(format!("task:{tref}:build"))?,
+                parent_id: Some(acdd_core::contracts::ids::NodeId::new(task_node_id)?),
                 kind: NodeKind::Gate,
                 task_ref: Some(task_ref),
                 gate_id: "build".to_owned(),

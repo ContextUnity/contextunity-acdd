@@ -42,8 +42,13 @@ fn nominal_type_key(ann: &TypeAnnotation) -> Option<String> {
     })
 }
 
+/// Return `true` when `base` is listed in the rule's `skip_containers` config.
+fn is_skipped_container(base: &str, skip_containers: &[String]) -> bool {
+    skip_containers.iter().any(|c| c == base)
+}
+
 /// Match `pattern` against a parsed `TypeExpr`'s typed segments/nodes (respecting qualified boundaries).
-fn expr_matches_pattern(expr: &TypeExpr, pattern: &str) -> bool {
+fn expr_matches_pattern(expr: &TypeExpr, pattern: &str, skip_containers: &[String]) -> bool {
     let pat = pattern.trim();
     match expr {
         TypeExpr::Path { segments, args, .. } => {
@@ -57,26 +62,48 @@ fn expr_matches_pattern(expr: &TypeExpr, pattern: &str) -> bool {
                 {
                     return true;
                 }
+                if segments
+                    .last()
+                    .is_some_and(|last| is_skipped_container(last, skip_containers))
+                {
+                    return false;
+                }
             }
-            args.iter().any(|a| expr_matches_pattern(a, pat))
+            args.iter()
+                .any(|a| expr_matches_pattern(a, pat, skip_containers))
         }
         TypeExpr::Named { name } => name == pat || TypePatterns::matches_text(pat, name),
         TypeExpr::Applied { base, args } => {
-            base == pat
-                || TypePatterns::matches_text(pat, base)
-                || args.iter().any(|a| expr_matches_pattern(a, pat))
+            if base == pat || TypePatterns::matches_text(pat, base) {
+                return true;
+            }
+            if base
+                .rsplit("::")
+                .next()
+                .is_some_and(|last| is_skipped_container(last, skip_containers))
+            {
+                return false;
+            }
+            args.iter()
+                .any(|a| expr_matches_pattern(a, pat, skip_containers))
         }
-        TypeExpr::Array { item } | TypeExpr::Range { item } => expr_matches_pattern(item, pat),
+        TypeExpr::Array { item } | TypeExpr::Range { item } => {
+            expr_matches_pattern(item, pat, skip_containers)
+        }
         TypeExpr::CallArguments { .. } | TypeExpr::Unknown => false,
     }
 }
 
-fn first_annotation_match<'a>(patterns: &'a [String], ann: &TypeAnnotation) -> Option<&'a str> {
+fn first_annotation_match<'a>(
+    patterns: &'a [String],
+    skip_containers: &[String],
+    ann: &TypeAnnotation,
+) -> Option<&'a str> {
     patterns.iter().map(String::as_str).find(|pat| {
         if pat.contains('*') || pat.contains('?') || matches!(ann.expr, TypeExpr::Unknown) {
             TypePatterns::matches_text(pat, &ann.text)
         } else {
-            expr_matches_pattern(&ann.expr, pat)
+            expr_matches_pattern(&ann.expr, pat, skip_containers)
         }
     })
 }
@@ -99,11 +126,9 @@ fn check_node_type_patterns(
         );
     };
     if !tp.field.is_empty() && node.kind == NodeKind::Field.as_str() {
-        if let Some((ty, pat)) = node
-            .field_type
-            .as_ref()
-            .and_then(|ann| first_annotation_match(&tp.field, ann).map(|p| (&ann.text, p)))
-        {
+        if let Some((ty, pat)) = node.field_type.as_ref().and_then(|ann| {
+            first_annotation_match(&tp.field, &tp.skip_containers, ann).map(|p| (&ann.text, p))
+        }) {
             report(format!(
                 "field '{}' has disallowed type '{ty}' (matches pattern '{pat}')",
                 node.qualname
@@ -112,7 +137,8 @@ fn check_node_type_patterns(
     }
     if !tp.parameter.is_empty() {
         for (param, param_ty) in &node.param_types {
-            if let Some(pat) = first_annotation_match(&tp.parameter, param_ty) {
+            if let Some(pat) = first_annotation_match(&tp.parameter, &tp.skip_containers, param_ty)
+            {
                 report(format!(
                     "parameter '{param}' of '{}' has disallowed type '{}' (matches pattern '{pat}')",
                     node.qualname, param_ty.text
@@ -123,7 +149,10 @@ fn check_node_type_patterns(
     if let Some((ty, pat)) = (!tp.return_type.is_empty())
         .then_some(node.return_type.as_ref())
         .flatten()
-        .and_then(|ann| first_annotation_match(&tp.return_type, ann).map(|p| (&ann.text, p)))
+        .and_then(|ann| {
+            first_annotation_match(&tp.return_type, &tp.skip_containers, ann)
+                .map(|p| (&ann.text, p))
+        })
     {
         report(format!(
             "return_type of '{}' is '{ty}' (matches pattern '{pat}')",
@@ -276,10 +305,74 @@ mod tests {
             },
         };
         let pats = vec!["pkg::Id".to_owned()];
-        assert_eq!(first_annotation_match(&pats, &pkg_id), Some("pkg::Id"));
-        assert_eq!(first_annotation_match(&pats, &pkg_ident), None);
+        assert_eq!(first_annotation_match(&pats, &[], &pkg_id), Some("pkg::Id"));
+        assert_eq!(first_annotation_match(&pats, &[], &pkg_ident), None);
         assert!(TypePatterns::matches_text("pkg::Id", "Option<pkg::Id>"));
         assert!(!TypePatterns::matches_text("pkg::Id", "pkg::Identifier"));
+
+        // Configured `skip_containers` do not trigger inner key/value scalar matches, while
+        // unconfigured containers (Option/Vec or empty list) still match, and matching the
+        // container name itself still fires.
+        let string_ty = TypeExpr::Named {
+            name: "String".into(),
+        };
+        let btree_map_ann = TypeAnnotation {
+            text: "std::collections::BTreeMap<String, usize>".into(),
+            expr: TypeExpr::Path {
+                segments: vec!["std".into(), "collections".into(), "BTreeMap".into()],
+                args: vec![
+                    string_ty.clone(),
+                    TypeExpr::Named {
+                        name: "usize".into(),
+                    },
+                ],
+                reference: false,
+                mutable: false,
+            },
+        };
+        let hash_map_ann = TypeAnnotation {
+            text: "&HashMap<&str, usize>".into(),
+            expr: TypeExpr::Applied {
+                base: "HashMap".into(),
+                args: vec![
+                    TypeExpr::Named { name: "str".into() },
+                    TypeExpr::Named {
+                        name: "usize".into(),
+                    },
+                ],
+            },
+        };
+        let option_str_ann = TypeAnnotation {
+            text: "Option<String>".into(),
+            expr: TypeExpr::Path {
+                segments: vec!["Option".into()],
+                args: vec![string_ty],
+                reference: false,
+                mutable: false,
+            },
+        };
+        let str_pats = vec!["String".to_owned(), "str".to_owned()];
+        let skip = vec!["BTreeMap".to_owned(), "HashMap".to_owned()];
+        assert_eq!(
+            first_annotation_match(&str_pats, &skip, &btree_map_ann),
+            None
+        );
+        assert_eq!(
+            first_annotation_match(&str_pats, &skip, &hash_map_ann),
+            None
+        );
+        assert_eq!(
+            first_annotation_match(&str_pats, &[], &btree_map_ann),
+            Some("String")
+        );
+        assert_eq!(
+            first_annotation_match(&str_pats, &skip, &option_str_ann),
+            Some("String")
+        );
+        assert_eq!(
+            first_annotation_match(&["BTreeMap".to_owned()], &skip, &btree_map_ann),
+            Some("BTreeMap")
+        );
 
         let conn = Connection::open_in_memory().unwrap();
         crate::db::schema::initialize_code_map_schema(&conn).unwrap();

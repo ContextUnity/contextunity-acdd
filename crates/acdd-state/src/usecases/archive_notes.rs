@@ -24,7 +24,7 @@ pub(super) fn build_provisional_receipt(
 ) -> Result<Receipt, AcddError> {
     Ok(Receipt {
         run_id: snapshot.run.run_id.clone(),
-        node_cursor: NodeCursor::from_node_id(&node.node_id)?,
+        node_cursor: NodeCursor::from_node_id(node.node_id.as_str())?,
         gate_id: GateId::new(&node.gate_id)?,
         worker_id: req.worker_id.clone(),
         claim_revision: node.claim_revision,
@@ -80,7 +80,7 @@ fn latest_task_receipt(
         .iter()
         .filter(|g| {
             g.kind == NodeKind::Gate
-                && (g.task_ref.as_ref() == Some(tref) || g.node_id.starts_with(&prefix))
+                && (g.task_ref.as_ref() == Some(tref) || g.node_id.as_str().starts_with(&prefix))
         })
         .map(|g| (g.node_id.as_str(), g))
         .collect();
@@ -89,7 +89,7 @@ fn latest_task_receipt(
         .iter()
         .enumerate()
         .filter_map(|(idx, a)| {
-            if a.kind != ArtifactKind::Receipt || !a.node_id.starts_with(&prefix) {
+            if a.kind != ArtifactKind::Receipt || !a.node_id.as_str().starts_with(&prefix) {
                 return None;
             }
             let seq_order = if let Some(gate_node) = task_gates.get(a.node_id.as_str()) {
@@ -322,7 +322,7 @@ pub(crate) mod tests {
             nodes: vec![
                 GateNodeRecord {
                     run_id: run_id.clone(),
-                    node_id: "task:T1".to_owned(),
+                    node_id: acdd_core::contracts::ids::NodeId::new("task:T1").unwrap(),
                     parent_id: None,
                     kind: NodeKind::Container,
                     task_ref: Some(TaskRef::new("T1").expect("task_ref")),
@@ -355,8 +355,8 @@ pub(crate) mod tests {
                 },
                 GateNodeRecord {
                     run_id: run_id.clone(),
-                    node_id: "task:T1:deliver".to_owned(),
-                    parent_id: Some("task:T1".to_owned()),
+                    node_id: acdd_core::contracts::ids::NodeId::new("task:T1:deliver").unwrap(),
+                    parent_id: Some(acdd_core::contracts::ids::NodeId::new("task:T1").unwrap()),
                     kind: NodeKind::Gate,
                     task_ref: Some(TaskRef::new("T1").expect("task_ref")),
                     gate_id: "deliver".to_owned(),
@@ -392,7 +392,7 @@ pub(crate) mod tests {
             traces: vec![],
             artifacts: vec![GateArtifactRecord {
                 run_id: run_id.clone(),
-                node_id: "task:T1:deliver".to_owned(),
+                node_id: acdd_core::contracts::ids::NodeId::new("task:T1:deliver").unwrap(),
                 claim_revision: 1,
                 kind: ArtifactKind::Receipt,
                 payload_json: serde_json::to_string(&Receipt {
@@ -422,7 +422,7 @@ pub(crate) mod tests {
             }],
             subtasks: vec![SubtaskRecord {
                 run_id: run_id.clone(),
-                node_id: "task:T1".to_owned(),
+                node_id: acdd_core::contracts::ids::NodeId::new("task:T1").unwrap(),
                 subtask_ref: SubtaskRef::new("S1").expect("subtask_ref"),
                 seq_order: 1,
                 title: "Sub".to_owned(),
@@ -443,7 +443,7 @@ pub(crate) mod tests {
             BlackboardRecord {
                 id: Some(1),
                 run_id: run_id.clone(),
-                node_id: Some("task:T1".to_owned()),
+                node_id: Some(acdd_core::contracts::ids::NodeId::new("task:T1").unwrap()),
                 recipient_node_id: None,
                 subtask_ref: None,
                 gate: None,

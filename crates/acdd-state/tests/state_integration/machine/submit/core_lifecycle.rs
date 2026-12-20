@@ -309,13 +309,13 @@ fn reopened_review_pass_then_deliver_requires_evidence_and_unblocks_dependents()
     assert!(snap
         .artifacts
         .iter()
-        .any(|a| a.node_id == "task:T1:deliver" && a.kind == ArtifactKind::Receipt));
+        .any(|a| a.node_id.as_str() == "task:T1:deliver" && a.kind == ArtifactKind::Receipt));
 
     // Verify blackboard cleanup helper (notes/draft -> Resolved, deferred -> CarriedOver).
     let bb_item = |id: i64, node: &str, topic: BlackboardTopic, payload: &str| BlackboardRecord {
         id: Some(id),
         run_id: snap.run.run_id.clone(),
-        node_id: Some(node.to_owned()),
+        node_id: Some(acdd_core::contracts::ids::NodeId::new(node).unwrap()),
         recipient_node_id: None,
         subtask_ref: None,
         gate: None,

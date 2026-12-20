@@ -150,7 +150,7 @@ fn agent_reuse_policy_and_usage_input_tokens_matrix() {
         );
         let node = GateNodeRecord {
             run_id: RunId::new("run-1").unwrap(),
-            node_id: "root:work".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("root:work").unwrap(),
             parent_id: None,
             kind: NodeKind::Gate,
             task_ref: None,
@@ -318,7 +318,7 @@ gates:
         let build_node = snap
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:build")
+            .find(|n| n.node_id.as_str() == "root:build")
             .unwrap();
         assert_eq!(
             build_node.last_session_id.as_deref(),
@@ -899,7 +899,7 @@ gates:
         snap2_init
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:g2")
+            .find(|n| n.node_id.as_str() == "root:g2")
             .map(|n| n.status),
         Some(NodeStatus::Pending),
         "conditional downstream root gate must be retained as Pending"
@@ -1059,7 +1059,7 @@ gates:
                 g_defer
                     .nodes
                     .iter()
-                    .find(|n| n.node_id == "task:T-01:build")
+                    .find(|n| n.node_id.as_str() == "task:T-01:build")
                     .unwrap()
                     .status,
                 NodeStatus::Ready
@@ -1069,7 +1069,7 @@ gates:
                 g_defer
                     .nodes
                     .iter()
-                    .find(|n| n.node_id == "tasks#0")
+                    .find(|n| n.node_id.as_str() == "tasks#0")
                     .unwrap()
                     .status,
                 NodeStatus::Completed
@@ -1126,7 +1126,7 @@ gates:
         g_mutex
             .nodes
             .iter()
-            .find(|n| n.node_id == "tasks#0")
+            .find(|n| n.node_id.as_str() == "tasks#0")
             .unwrap()
             .status,
         NodeStatus::Completed
@@ -1135,7 +1135,7 @@ gates:
         g_mutex
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:T-01:alt_build")
+            .find(|n| n.node_id.as_str() == "task:T-01:alt_build")
             .unwrap()
             .status,
         NodeStatus::Ready

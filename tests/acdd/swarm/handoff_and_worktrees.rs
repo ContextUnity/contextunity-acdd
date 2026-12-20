@@ -99,7 +99,10 @@ fn handoff_scope_mode_and_worktree_repack_matrix() {
             &ScopedCommitReq {
                 worktree: task_wt.worktree.clone(),
                 run_id: run_id.clone(),
-                node_id: format!("task:{task_name}:deliver"),
+                node_id: acdd_core::contracts::ids::NodeId::new(format!(
+                    "task:{task_name}:deliver"
+                ))
+                .unwrap(),
                 claim_revision: 1,
                 base_head: task_wt.head_commit.clone(),
                 admitted_scope: vec!["src/**".to_owned()],
@@ -288,7 +291,7 @@ fn handoff_scope_mode_and_worktree_repack_matrix() {
         &ScopedCommitReq {
             worktree: wt.worktree,
             run_id: rid1,
-            node_id: "root:handoff".into(),
+            node_id: acdd_core::contracts::ids::NodeId::new("root:handoff").unwrap(),
             claim_revision: 1,
             base_head: oid,
             admitted_scope: vec!["**".into()],
@@ -351,7 +354,7 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
     let err = archive_spec_with_git(&ArchiveCommitReq {
         worktree: run_wt.worktree.clone(),
         run_id: run_id.clone(),
-        node_id: "root:handoff".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("root:handoff").unwrap(),
         claim_revision: 1,
         run_base_head: Some(run_wt.head_commit.clone()),
         spec_relpath: "docs/milestones/AC-005.md".to_owned(),
@@ -374,7 +377,7 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
     let resp = archive_spec_with_git(&ArchiveCommitReq {
         worktree: run_wt.worktree.clone(),
         run_id,
-        node_id: "root:handoff".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("root:handoff").unwrap(),
         claim_revision: 1,
         run_base_head: Some(run_wt.head_commit),
         spec_relpath: "docs/milestones/AC-005.md".to_owned(),
@@ -1035,7 +1038,7 @@ gates:
             g_wt_start
                 .nodes
                 .iter()
-                .find(|n| n.node_id == nid)
+                .find(|n| n.node_id.as_str() == nid)
                 .unwrap()
                 .worktree
                 .is_none(),
@@ -1260,7 +1263,7 @@ gates:
         g8_reopen
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:0:s1")
+            .find(|n| n.node_id.as_str() == "task:0:s1")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -1283,7 +1286,7 @@ gates:
         g8_after
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:after_diff")
+            .find(|n| n.node_id.as_str() == "root:after_diff")
             .unwrap()
             .status,
         NodeStatus::Ready,
@@ -1353,7 +1356,7 @@ gates:
         g_dirty
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:g2")
+            .find(|n| n.node_id.as_str() == "root:g2")
             .unwrap()
             .status,
         NodeStatus::Ready

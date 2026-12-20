@@ -1121,7 +1121,7 @@ fn seam_readonly_queries_matrix_and_zero_db_creation() {
     {
         StateQueryOutput::Show(s) => {
             assert_eq!(s.run.run_id.as_str(), "run-ro-001");
-            assert_eq!(s.node.unwrap().node_id, "task:t1:build");
+            assert_eq!(s.node.unwrap().node_id.as_str(), "task:t1:build");
             assert!(s.context_preview.is_some());
         }
         other => panic!("unexpected Show output: {other:?}"),
@@ -1148,7 +1148,7 @@ fn seam_readonly_queries_matrix_and_zero_db_creation() {
     let rev_before = graph_before
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:t1:build")
+        .find(|n| n.node_id.as_str() == "task:t1:build")
         .map(|n| n.claim_revision)
         .unwrap_or(0);
     match ro_pop
@@ -1174,7 +1174,7 @@ fn seam_readonly_queries_matrix_and_zero_db_creation() {
     let rev_after = graph_after
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:t1:build")
+        .find(|n| n.node_id.as_str() == "task:t1:build")
         .map(|n| n.claim_revision)
         .unwrap_or(0);
     assert_eq!(rev_before, rev_after);

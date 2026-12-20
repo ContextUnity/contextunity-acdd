@@ -260,7 +260,13 @@ scope: [src/lib.rs]
     };
     assert!(listed.page.runs.is_empty());
     assert_eq!(listed.page.tombstones.len(), 1);
-    assert_eq!(listed.page.tombstones[0].spec_id.as_deref(), Some("AC-010"));
+    assert_eq!(
+        listed.page.tombstones[0]
+            .spec_id
+            .as_ref()
+            .map(|s| s.as_str()),
+        Some("AC-010")
+    );
     assert!(ws.path(".git/acdd/state.bak.sqlite").is_file());
 }
 

@@ -28,7 +28,7 @@ pub struct AttachedSpecItemSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachedSpecRecord {
     /// Specification ID (e.g. `AC-006`, `RES-001`, `MEM-001`).
-    pub spec_id: String,
+    pub spec_id: acdd_core::contracts::ids::SpecId,
     /// Specification type selector (resolved `spec:` or collection/doc type).
     pub spec_type: String,
     /// Owning collection key (`specs:` registry key), if matched.
@@ -68,7 +68,7 @@ pub struct RunRecord {
     pub spec_path: Option<String>,
     /// Source spec ID (e.g. `AC-005`) preserved without truncation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spec_id: Option<String>,
+    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
     /// SHA-256 digest of the source spec content.
     pub spec_digest: String,
     /// Attached primary/secondary specifications bound to this run (`attached_specs_json`).
@@ -108,9 +108,9 @@ pub struct GateNodeRecord {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Canonical node ID (`root:<g>`, `tasks#<idx>`, `task:<t>`, `task:<t>:<g>`).
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Parent node ID (`None` for top-level root nodes/containers).
-    pub parent_id: Option<String>,
+    pub parent_id: Option<acdd_core::contracts::ids::NodeId>,
     /// Structural node kind.
     pub kind: NodeKind,
     /// Owning task/shard reference (`None` for root nodes, `Some(task_ref)` inside a task/swarm shard).
@@ -217,7 +217,7 @@ pub struct SubtaskRecord {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Owning task container `node_id` (`task:<task_ref>`).
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Subtask identifier within the task.
     pub subtask_ref: SubtaskRef,
     /// Declaration order index.
@@ -240,7 +240,7 @@ pub struct GateClaimRecord {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Claimed node ID.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Claim revision (`>= 1`).
     pub claim_revision: u32,
     /// Claiming worker identity.
@@ -269,7 +269,7 @@ pub struct GateTraceRecord {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Target node ID.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Claim revision under which this trace ran (`>= 1`).
     pub claim_revision: u32,
     /// Contract revision under which this trace ran (`>= 1`).
@@ -314,7 +314,7 @@ pub struct GateArtifactRecord {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Target node ID.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Claim revision associated with the artifact (`>= 0`).
     pub claim_revision: u32,
     /// Artifact category.
@@ -335,9 +335,9 @@ pub struct BlackboardRecord {
     /// Owning run identifier.
     pub run_id: RunId,
     /// Optional source node ID.
-    pub node_id: Option<String>,
+    pub node_id: Option<acdd_core::contracts::ids::NodeId>,
     /// Optional targeted recipient node ID.
-    pub recipient_node_id: Option<String>,
+    pub recipient_node_id: Option<acdd_core::contracts::ids::NodeId>,
     /// Optional subtask reference.
     pub subtask_ref: Option<SubtaskRef>,
     /// Optional gate cursor/label.
@@ -357,7 +357,7 @@ pub struct BlackboardRecord {
     pub mentions: Vec<String>,
     #[doc = "Optional enclosing container cursor (`thread_id`)."]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
+    pub thread_id: Option<acdd_core::contracts::ids::ThreadId>,
     #[doc = "Monotonic per-run sequence number."]
     #[serde(default)]
     pub seq: i64,
@@ -395,7 +395,7 @@ pub struct RunTombstoneRecord {
     /// Canonical primary workspace path.
     pub workspace: String,
     /// Specification document ID (e.g. `AC-001`) if present.
-    pub spec_id: Option<String>,
+    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
     /// Run/spec title.
     pub title: String,
     /// Profile identifier used by the run.
@@ -467,7 +467,11 @@ pub struct RunGraphSnapshot {
 
 impl RunRecord {
     /// Binds the source spec ID and the attached specifications.
-    pub fn bind_specs(&mut self, spec_id: String, attached_specs: Vec<AttachedSpecRecord>) {
+    pub fn bind_specs(
+        &mut self,
+        spec_id: acdd_core::contracts::ids::SpecId,
+        attached_specs: Vec<AttachedSpecRecord>,
+    ) {
         self.spec_id = Some(spec_id);
         self.attached_specs = attached_specs;
     }

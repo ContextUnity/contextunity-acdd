@@ -85,7 +85,7 @@ fn seam_run_workflow_runner_required_and_dry_run_in_place() {
         .unwrap()
         .nodes
         .into_iter()
-        .find(|n| n.node_id == "task:t1:build")
+        .find(|n| n.node_id.as_str() == "task:t1:build")
         .unwrap();
     assert_eq!(t1_build.status, NodeStatus::Ready);
     assert_eq!(t1_build.claim_revision, 0);

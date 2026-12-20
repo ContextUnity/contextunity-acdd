@@ -599,7 +599,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         profile_id: wf.workflow_id.clone(),
         profile_json: "{}".to_owned(),
         spec_path: Some("docs/milestones/AC-999.md".to_owned()),
-        spec_id: Some("AC-999".to_owned()),
+        spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-999").unwrap()),
         spec_digest: "a".repeat(64),
         attached_specs: Vec::new(),
         is_ephemeral: false,
@@ -619,8 +619,8 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
     let gate_def = wf.gates[0].swarm.as_ref().unwrap().gates[0].clone();
     let node = GateNodeRecord {
         run_id: run_id.clone(),
-        node_id: "task:t1:build".to_owned(),
-        parent_id: Some("task:t1".to_owned()),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
+        parent_id: Some(acdd_core::contracts::ids::NodeId::new("task:t1").unwrap()),
         kind: NodeKind::Gate,
         task_ref: Some(TaskRef::new("t1").unwrap()),
         gate_id: "build".to_owned(),

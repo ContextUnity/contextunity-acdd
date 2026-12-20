@@ -41,7 +41,7 @@ impl SqliteTx<'_> {
                     run.profile_id,
                     run.profile_json,
                     run.spec_path,
-                    run.spec_id,
+                    run.spec_id.as_ref().map(|s| s.as_str()),
                     run.spec_digest,
                     i64::from(run.is_ephemeral),
                     run.isolation.as_str(),
@@ -96,7 +96,7 @@ impl SqliteTx<'_> {
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         claim.run_id.as_str(),
-                        claim.node_id,
+                        claim.node_id.as_str(),
                         i64::from(claim.claim_revision),
                         claim.worker_id.as_str(),
                         claim.session_fingerprint,
@@ -132,7 +132,7 @@ impl SqliteTx<'_> {
                     )",
                     params![
                         trace.run_id.as_str(),
-                        trace.node_id,
+                        trace.node_id.as_str(),
                         i64::from(trace.claim_revision),
                         i64::from(trace.contract_revision),
                         trace.execution_digest,
@@ -265,7 +265,7 @@ impl SqliteTx<'_> {
                         cp.outcome.as_str(),
                         cp.ended_at,
                         run_id.as_str(),
-                        cp.node_id,
+                        cp.node_id.as_str(),
                         i64::from(cp.claim_revision),
                     ],
                 )

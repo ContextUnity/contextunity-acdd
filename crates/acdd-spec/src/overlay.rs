@@ -28,7 +28,7 @@ pub enum RuntimeDepResolution {
         /// Matched active run ID.
         run_id: RunId,
         /// Optional specification ID bound to the active run.
-        spec_id: Option<String>,
+        spec_id: Option<acdd_core::contracts::ids::SpecId>,
         /// Whether the requested `task_ref` exists on the run graph.
         task_exists: bool,
         /// Whether the requested `task_ref` is completed (`false` for run-level deps).
@@ -88,7 +88,7 @@ pub struct RuntimeActiveRun {
     /// Active run ID.
     pub run_id: RunId,
     /// Bound specification document ID, if any.
-    pub spec_id: Option<String>,
+    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
     /// Bound specification file relative path, if any.
     pub spec_path: Option<String>,
     /// Canonical or raw worktree path recorded on the run, if any.

@@ -35,7 +35,7 @@ pub enum WaitTarget {
         /// Target run ID.
         run_id: RunId,
         /// Optional thread ID filter.
-        thread_id: Option<String>,
+        thread_id: Option<acdd_core::contracts::ids::ThreadId>,
         /// Optional canonical `@mention` recipient filter (matches exact or `@all`).
         recipient: Option<String>,
         /// When `recipient` is `None`, require non-empty `mentions`.

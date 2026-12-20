@@ -41,7 +41,7 @@ impl DependencyGraphBuilder<'_> {
         annotation_run: Option<&RunId>,
         config: &RoadmapConfig<'_>,
     ) -> Result<(Option<ParsedDepSyntax>, RoadmapDepEntry), AcddError> {
-        let source_spec_id = &source.spec_id;
+        let source_spec_id = source.spec_id.as_str();
         let record_in_graph = !source.is_archived && annotation_run.is_none();
         let mut parsed = match parse_dep_syntax(raw, local_refs) {
             Ok(p) => p,
@@ -133,11 +133,14 @@ impl DependencyGraphBuilder<'_> {
                 ParsedDepSyntax::LocalSpec {
                     spec_id: target_spec,
                     ..
-                } if self.discovered.specs_by_id.contains_key(target_spec)
-                    && (target_spec != source_spec_id || source_task_ref.is_none()) =>
+                } if self
+                    .discovered
+                    .specs_by_id
+                    .contains_key(target_spec.as_str())
+                    && (target_spec.as_str() != source_spec_id || source_task_ref.is_none()) =>
                 {
                     self.graph.record_unsatisfied_edge(
-                        target_spec,
+                        target_spec.as_str(),
                         source_spec_id,
                         source_task_ref.is_none(),
                     );
@@ -174,7 +177,7 @@ pub(super) fn build_dependency_graph(
     let planned = discovered
         .specs_by_id
         .values()
-        .filter(|info| !discovered.has_active_run(&info.spec_id, active_runs_by_spec))
+        .filter(|info| !discovered.has_active_run(info.spec_id.as_str(), active_runs_by_spec))
         .chain(
             discovered
                 .archived_by_id
@@ -235,7 +238,7 @@ pub(super) fn build_dependency_graph(
         }
         builder
             .graph
-            .record_spec_deps(&info.spec_id, run.map(|run| &run.run_id), deps_out);
+            .record_spec_deps(info.spec_id.as_str(), run.map(|run| &run.run_id), deps_out);
         if run.is_some() {
             continue;
         }
@@ -252,7 +255,7 @@ pub(super) fn build_dependency_graph(
             }
             builder
                 .graph
-                .record_task_deps(&info.spec_id, t_ref, t_entries);
+                .record_task_deps(info.spec_id.as_str(), t_ref, t_entries);
         }
     }
 
@@ -359,7 +362,7 @@ fn record_external_active_dep(
             snapshots.values().copied().find(|(spec_id, target)| {
                 (spec_id.as_str() == selector
                     || target.run_id.as_str() == selector
-                    || target.spec_id.as_deref() == Some(selector))
+                    || target.spec_id.as_ref().map(|id| id.as_str()) == Some(selector))
                     && in_scope(target)
             })
         });
@@ -517,7 +520,7 @@ impl DependencyGraphBuilder<'_> {
                     let outcome = self.resolve_linked_dep(
                         raw,
                         ws_alias,
-                        spec_id,
+                        spec_id.as_str(),
                         target_ref.as_deref(),
                         checkout,
                     )?;
@@ -557,7 +560,7 @@ impl DependencyGraphBuilder<'_> {
         };
         let resolved = self.resolve_target_with_sibling_fallback(
             scope,
-            spec_id,
+            spec_id.as_str(),
             task_ref.as_deref(),
             raw,
             qualified.as_ref().map(|(c, _)| c.as_path()),
@@ -587,12 +590,12 @@ impl DependencyGraphBuilder<'_> {
             && self
                 .discovered
                 .specs_by_id
-                .get(spec_id)
+                .get(spec_id.as_str())
                 .is_some_and(|info| info.checkout == checkout);
         if local_vertex {
             let taken = task_ref.take();
             *parsed = ParsedDepSyntax::LocalSpec {
-                spec_id: std::mem::take(spec_id),
+                spec_id: spec_id.clone(),
                 task_ref: (!is_item_ref).then_some(taken.clone()).flatten(),
                 item_ref: is_item_ref.then_some(taken).flatten(),
             };
@@ -609,7 +612,7 @@ impl DependencyGraphBuilder<'_> {
     ) -> Result<Option<PathBuf>, AcddError> {
         let key = (
             source.checkout.clone(),
-            source.spec_id.clone(),
+            source.spec_id.as_str().to_owned(),
             config.worktree.to_path_buf(),
             ws_alias.to_owned(),
         );

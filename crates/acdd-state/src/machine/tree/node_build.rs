@@ -44,7 +44,7 @@ impl SubtreeEmitState<'_> {
     pub(crate) fn push_node(&mut self, node: GateNodeRecord, shard_input: Option<&Value>) -> usize {
         if let Some(input) = shard_input {
             self.shard_inputs
-                .push((node.node_id.clone(), input.clone()));
+                .push((node.node_id.as_str().to_owned(), input.clone()));
         }
         self.nodes.push(node);
         self.nodes.len() - 1
@@ -76,8 +76,8 @@ impl SubtreeEmitState<'_> {
 
 /// Per-node fields of a materialized graph node; the rest is inherited from the [`SubtreeOwner`].
 pub(crate) struct NodeSpec {
-    pub node_id: String,
-    pub parent_id: Option<String>,
+    pub node_id: acdd_core::contracts::ids::NodeId,
+    pub parent_id: Option<acdd_core::contracts::ids::NodeId>,
     pub kind: NodeKind,
     pub gate_id: String,
     pub seq_order: u32,

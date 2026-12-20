@@ -59,7 +59,7 @@ fn rebind_root_nodes_in_sync<'a>(
                 && !sync.acc.has_completed_or_cancelled_ancestor(
                     snapshot,
                     &sync.target_by_id,
-                    t.parent_id.as_deref(),
+                    t.parent_id.as_ref().map(|p| p.as_str()),
                 )
         })
         .collect();
@@ -282,7 +282,7 @@ fn rebind_root_node<'a>(
         })
     };
     let matched_target =
-        if node.node_id.starts_with("tasks#") && !node.gate_id.starts_with("tasks#") {
+        if node.node_id.as_str().starts_with("tasks#") && !node.gate_id.starts_with("tasks#") {
             semantic_target()
         } else {
             sync.target_by_id
@@ -300,7 +300,7 @@ fn rebind_root_node<'a>(
         let zero_children = !snapshot
             .nodes
             .iter()
-            .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()));
+            .any(|c| c.parent_id.as_ref().map(|p| p.as_str()) == Some(node.node_id.as_str()));
         let old_def = resolve_gate_def_in_snapshot(snapshot, current_profile, node).ok(); // allow-discard: missing old def treated as deferred
         let new_def = resolve_gate_def_in_snapshot(snapshot, effective_profile, node).ok(); // allow-discard: missing new def triggers rebind error
         let is_deferred = old_def.is_some_and(|g| is_deferred_swarm_def(node, g))
@@ -353,7 +353,7 @@ fn reject_root_deferred_swarm_promotion(
                 .nodes
                 .iter()
                 .chain(sync.added_nodes.iter())
-                .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
+                .any(|c| c.parent_id.as_ref().map(|p| p.as_str()) == Some(node.node_id.as_str()))
             && (sync.acc.effective_status(node) == NodeStatus::Ready
                 || (node.parent_id.is_none() && pre_ok && !earlier_root_active(node)))
     });

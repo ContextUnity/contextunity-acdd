@@ -561,9 +561,11 @@ pub(super) fn skipped_rules(
         )
     });
     let ids = diff_scoped.flat_map(|p| &p.family);
-    ids.map(|id| super::SkippedRule {
-        rule_id: id.to_string(),
-        reason: reason.clone(),
+    ids.filter_map(|id| {
+        Some(super::SkippedRule {
+            rule_id: id.to_string().parse().ok()?,
+            reason: reason.clone(),
+        })
     })
     .collect()
 }

@@ -75,12 +75,12 @@ fn evaluate_parallel_reject(
     if super::parallel::has_in_progress_sibling_branch(
         snapshot,
         parent_node.node_id.as_str(),
-        &node.node_id,
+        node.node_id.as_str(),
         &mut watch_ids,
     ) {
         let artifact = super::parallel::build_findings_artifact(
             &snapshot.run.run_id,
-            &node.node_id,
+            node.node_id.as_str(),
             claim_revision,
             findings,
             FindingsMeta {
@@ -92,7 +92,7 @@ fn evaluate_parallel_reject(
             &obs.now_utc,
         )?;
         let mut park_patch =
-            crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Pending, true);
+            crate::machine::clear_claim_patch(node.node_id.as_str(), NodeStatus::Pending, true);
         park_patch.attempt = Some(node.attempt + 1);
         let preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
         return Ok(SubmitEvaluation::Apply(TransitionPlan {
@@ -199,7 +199,7 @@ pub(super) fn evaluate_reject(
 
     let artifact = super::parallel::build_findings_artifact(
         &snapshot.run.run_id,
-        &node.node_id,
+        node.node_id.as_str(),
         claim_revision,
         findings,
         FindingsMeta {
@@ -243,7 +243,7 @@ pub(super) fn evaluate_reject(
 
     if escalated {
         let mut patch =
-            crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Escalated, false);
+            crate::machine::clear_claim_patch(node.node_id.as_str(), NodeStatus::Escalated, false);
         patch.attempt = Some(new_attempt);
         patch.cycle_count = new_cycle_count;
         plan.push_node_patch(patch);
@@ -268,7 +268,7 @@ pub(super) fn evaluate_reject(
 
         if target.node_id != node.node_id {
             let mut cur_patch =
-                crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Pending, true);
+                crate::machine::clear_claim_patch(node.node_id.as_str(), NodeStatus::Pending, true);
             cur_patch.attempt = Some(new_attempt);
             cur_patch.cycle_count = new_cycle_count;
             plan.push_node_patch(cur_patch);
@@ -280,7 +280,7 @@ pub(super) fn evaluate_reject(
     } else {
         // Reject without explicit `fail:`: keep node ready for retry.
         let mut cur_patch =
-            crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Ready, false);
+            crate::machine::clear_claim_patch(node.node_id.as_str(), NodeStatus::Ready, false);
         cur_patch.attempt = Some(new_attempt);
         plan.push_node_patch(cur_patch);
     }

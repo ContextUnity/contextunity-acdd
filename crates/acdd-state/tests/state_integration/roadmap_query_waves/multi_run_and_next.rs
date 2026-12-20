@@ -181,7 +181,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
         roadmap_query(
             &fx.ro,
             RoadmapReq {
-                spec_id: Some("AC-MULTI".to_owned()),
+                spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-MULTI").unwrap()),
                 ..RoadmapReq::default()
             },
         )
@@ -289,7 +289,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
             .waves
             .iter()
             .flat_map(|wave| &wave.specs)
-            .find(|spec| spec.spec_id == id)
+            .find(|spec| spec.spec_id.as_str() == id)
             .unwrap()
     };
     let consumer = planned("AC-CHECKOUT");
@@ -339,7 +339,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
         .waves
         .iter()
         .flat_map(|wave| &wave.specs)
-        .find(|spec| spec.spec_id == "AC-CHECKOUT")
+        .find(|spec| spec.spec_id.as_str() == "AC-CHECKOUT")
         .unwrap();
     for deps in [&consumer.depends_on, &consumer.tasks[0].depends_on] {
         let outcomes: Vec<_> = deps
@@ -379,7 +379,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
     let StateQueryOutput::Roadmap(duplicates) = fx
         .ro
         .query(StateQuery::Roadmap(RoadmapReq {
-            spec_id: Some("AC-CHECKOUT".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-CHECKOUT").unwrap()),
             ..RoadmapReq::default()
         }))
         .unwrap()
@@ -416,7 +416,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
         acdd_state::types::IsolationMode::InPlace,
     );
     tomb_graph.run.run_name = RunName::new("tomb-local").unwrap();
-    tomb_graph.run.spec_id = Some("AC-TOMB".to_owned());
+    tomb_graph.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-TOMB").unwrap());
     tomb_graph.run.worktree = None;
     let tomb_record = sample_tombstone(
         "run-tomb-local",
@@ -471,12 +471,12 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
         .waves
         .iter()
         .flat_map(|w| &w.specs)
-        .any(|s| s.spec_id == "AC-ORPHAN"));
+        .any(|s| s.spec_id.as_str() == "AC-ORPHAN"));
     let consumer_tomb = tomb_isolation
         .waves
         .iter()
         .flat_map(|w| &w.specs)
-        .find(|s| s.spec_id == "AC-CHECKOUT")
+        .find(|s| s.spec_id.as_str() == "AC-CHECKOUT")
         .unwrap();
     assert_eq!(
         (
@@ -496,7 +496,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
     let invalid_cfg = fx
         .ro
         .query(StateQuery::Roadmap(RoadmapReq {
-            spec_id: Some("AC-MULTI".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-MULTI").unwrap()),
             current_only: true,
             ..RoadmapReq::default()
         }))
@@ -716,7 +716,8 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
         .iter()
         .flat_map(|wave| &wave.specs)
         .find(|spec| {
-            spec.spec_id == "AC-MULTI" && spec.blocks.iter().any(|label| label == legacy_bind)
+            spec.spec_id.as_str() == "AC-MULTI"
+                && spec.blocks.iter().any(|label| label == legacy_bind)
         })
         .expect("planned sibling target");
     assert!(planned_target.tasks.iter().any(|task| {
@@ -966,7 +967,7 @@ fn seam_next_recursive_ready_gates_in_nested_parallel_tasks() {
         settled_snap
             .nodes
             .iter_mut()
-            .find(|n| n.node_id == "task:T-01:review.sub")
+            .find(|n| n.node_id.as_str() == "task:T-01:review.sub")
             .unwrap()
             .status = settled;
         let harness = RunHarness::in_memory().unwrap();
@@ -1003,7 +1004,7 @@ fn seam_next_recursive_ready_gates_in_nested_parallel_tasks() {
     ip_snap
         .nodes
         .iter_mut()
-        .find(|n| n.node_id == "root:verify")
+        .find(|n| n.node_id.as_str() == "root:verify")
         .unwrap()
         .status = NodeStatus::Ready;
     // With T-01.review.impl_review InProgress in InPlace mode, parallel sibling sec_review stays
@@ -1048,7 +1049,7 @@ fn seam_next_recursive_ready_gates_in_nested_parallel_tasks() {
         ip_snap
             .nodes
             .iter_mut()
-            .find(|n| n.node_id == nid)
+            .find(|n| n.node_id.as_str() == nid)
             .unwrap()
             .status = status;
     }

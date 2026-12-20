@@ -145,11 +145,11 @@ fn resolve_commands_context_reset_and_v060_compat_unit() {
     let impl_node = reset_snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:t1:build")
+        .find(|n| n.node_id.as_str() == "task:t1:build")
         .unwrap()
         .clone();
     reset_snap.nodes.push(crate::types::GateNodeRecord {
-        node_id: "task:t1:review".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:review").unwrap(),
         gate_id: "review".to_owned(),
         seq_order: impl_node.seq_order + 1,
         ..impl_node.clone()
@@ -161,7 +161,7 @@ fn resolve_commands_context_reset_and_v060_compat_unit() {
     };
     reset_snap.artifacts.push(crate::types::GateArtifactRecord {
         run_id: loc_rid.clone(),
-        node_id: "task:t1:review".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:review").unwrap(),
         claim_revision: 9,
         kind: crate::types::ArtifactKind::Findings,
         payload_json: json!({

@@ -147,7 +147,7 @@ pub fn draft_spec(
     })?;
 
     Ok(DraftResp {
-        spec_id,
+        spec_id: acdd_core::contracts::ids::SpecId::new(spec_id)?,
         spec_path: spec_rel,
         spec: req.spec.clone(),
     })

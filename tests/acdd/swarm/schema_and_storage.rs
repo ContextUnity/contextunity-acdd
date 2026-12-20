@@ -134,7 +134,10 @@ fn legacy_and_invalid_swarm_schemas_fail_closed_matrix() {
         },
     )
     .expect("machine graph must admit root gate when:");
-    assert!(snap.nodes.iter().any(|n| n.node_id == "root:handoff"));
+    assert!(snap
+        .nodes
+        .iter()
+        .any(|n| n.node_id.as_str() == "root:handoff"));
 
     let cases: &[(&str, &str)] = &[
         (
@@ -278,7 +281,7 @@ fn core_swarm_and_blackboard_dtos_roundtrip_and_parse_matrix() {
     let wait_req = BlackboardWaitReq {
         since_seq: 42,
         mentions_only: true,
-        thread_id: Some("tasks".to_owned()),
+        thread_id: Some(acdd_core::contracts::ids::ThreadId::new("tasks").unwrap()),
         recipient: Some(BlackboardRecipient::Coordinator),
         timeout_seconds: 15,
     };

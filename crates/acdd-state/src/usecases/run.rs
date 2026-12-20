@@ -121,7 +121,7 @@ fn execute_first_ready_root(
     let node = snapshot
         .nodes
         .iter()
-        .find(|node| node.node_id == root_id)
+        .find(|node| node.node_id.as_str() == root_id)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -342,7 +342,7 @@ fn drive_task_gates(
         let Some(task_node) = current
             .nodes
             .iter()
-            .find(|n| n.node_id == parent_id && n.is_shard_root())
+            .find(|n| n.node_id.as_str() == parent_id && n.is_shard_root())
         else {
             break;
         };
@@ -435,7 +435,7 @@ pub(crate) fn execute_gate_node(
     session_cache: &Mutex<BTreeMap<(RunId, String, String), String>>,
 ) -> Result<StepOutcome, AcddError> {
     let profile = parse_profile_from_run(&snapshot.run)?;
-    let cursor = NodeCursor::from_node_id(&node.node_id)?;
+    let cursor = NodeCursor::from_node_id(node.node_id.as_str())?;
     let gate_def =
         find_profile_gate_def_for_node_ref(snapshot, &profile, node).ok_or_else(|| {
             AcddError::new(
@@ -448,7 +448,10 @@ pub(crate) fn execute_gate_node(
         .iter()
         .any(|candidate| candidate.node_id == node.node_id));
 
-    let container_id = node.parent_id.as_deref().unwrap_or(&node.node_id);
+    let container_id = node
+        .parent_id
+        .as_ref()
+        .map_or(node.node_id.as_str(), |p| p.as_str());
 
     if let Some(ref role_name) = gate_def.agent {
         let role_def = profile.agents.get(role_name).ok_or_else(|| {
@@ -569,7 +572,7 @@ pub(crate) fn execute_gate_node(
         let completed_now = check_post_runner_completion(
             backend,
             &snapshot.run.run_id,
-            &node.node_id,
+            node.node_id.as_str(),
             claim_resp.claim_revision,
             &outcome,
         )?;
@@ -583,12 +586,16 @@ pub(crate) fn execute_gate_node(
                 return Ok(());
             };
             let mut patch =
-                NodeStatusPatch::status_only(current_node.node_id.clone(), current_node.status);
+                NodeStatusPatch::status_only(current_node.node_id.as_str(), current_node.status);
             patch.last_session_id = Some(Some(outcome.agent_session_id.clone()));
             patch.reuse_count = Some(reuse_decision.next_reuse_count);
             patch.last_context_tokens = Some(parsed_tokens);
             let plan = TransitionPlan {
-                preconditions: build_preconditions(&after_graph, &[&current_node.node_id], None),
+                preconditions: build_preconditions(
+                    &after_graph,
+                    &[current_node.node_id.as_str()],
+                    None,
+                ),
                 bump_run_generation: false,
                 new_run_status: None,
                 new_root_cycle_count: None,
@@ -703,13 +710,13 @@ pub(crate) fn check_post_runner_completion(
         let outcome_after = g
             .claims
             .iter()
-            .filter(|c| c.node_id == node_id && c.claim_revision == claim_revision)
+            .filter(|c| c.node_id.as_str() == node_id && c.claim_revision == claim_revision)
             .map(|c| c.outcome)
             .next_back();
         let done = g
             .nodes
             .iter()
-            .find(|n| n.node_id == node_id)
+            .find(|n| n.node_id.as_str() == node_id)
             .is_some_and(|n| n.status == NodeStatus::Completed);
         (outcome_after, done)
     } else if backend
@@ -844,13 +851,13 @@ fn maybe_unblock_first_post_task_node(
         return Ok(());
     };
     let plan = TransitionPlan {
-        preconditions: build_preconditions(snapshot, &[&first_post.node_id], None),
+        preconditions: build_preconditions(snapshot, &[first_post.node_id.as_str()], None),
         bump_run_generation: true,
         new_run_status: None,
         new_root_cycle_count: None,
         completed_at: None,
         node_patches: vec![NodeStatusPatch::status_only(
-            &first_post.node_id,
+            first_post.node_id.as_str(),
             NodeStatus::Ready,
         )],
         dependency_patches: Vec::new(),

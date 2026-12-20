@@ -611,7 +611,12 @@ pub(crate) fn active_worker_claims(
         |row| {
             Ok(ActiveWorkerClaim {
                 run_id: col_id(row, 0, RunId::new, "runs.run_id")?,
-                node_id: col(row, 1, "gate_nodes.node_id")?,
+                node_id: col_id(
+                    row,
+                    1,
+                    acdd_core::contracts::ids::NodeId::new,
+                    "gate_nodes.node_id",
+                )?,
                 worktree: col(row, 2, "gate_nodes.worktree")?,
             })
         },

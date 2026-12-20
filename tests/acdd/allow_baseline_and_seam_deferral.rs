@@ -115,13 +115,13 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     // 0. LintAllowFile schema validation & roundtrip matrix.
     let allow = acdd_lint::LintAllowFile::from_entries(vec![
         acdd_lint::LintAllowEntry::from_parts(
-            "dead_tails.unreachable",
+            "dead_tails.unreachable".parse().unwrap(),
             "./src\\lib.rs",
             Some("src.lib.old"),
             None,
         ),
         acdd_lint::LintAllowEntry::from_parts(
-            "dead_tails.unreachable",
+            "dead_tails.unreachable".parse().unwrap(),
             "src/lib.rs",
             Some("src.lib.old"),
             None,
@@ -323,13 +323,13 @@ fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
     // 0. LintAllowFile schema validation & roundtrip matrix.
     let allow = acdd_lint::LintAllowFile::from_entries(vec![
         acdd_lint::LintAllowEntry::from_parts(
-            "dead_tails.unreachable",
+            "dead_tails.unreachable".parse().unwrap(),
             "./src\\lib.rs",
             Some("src.lib.old"),
             None,
         ),
         acdd_lint::LintAllowEntry::from_parts(
-            "dead_tails.unreachable",
+            "dead_tails.unreachable".parse().unwrap(),
             "src/lib.rs",
             Some("src.lib.old"),
             None,

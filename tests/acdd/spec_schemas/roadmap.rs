@@ -234,12 +234,12 @@ fn roadmap_display_config_api_hides_roadmap_false_specs_and_renders_badges() {
     )
     .unwrap();
     assert_eq!(default_resp.waves.len(), 2);
-    assert_eq!(default_resp.waves[0].specs[0].spec_id, "AC-001");
+    assert_eq!(default_resp.waves[0].specs[0].spec_id.as_str(), "AC-001");
     assert!(
         default_resp.waves[0].specs[0].parallel_safe,
         "hidden roadmap: false MEM-001 must not cause false scope overlaps"
     );
-    assert_eq!(default_resp.waves[1].specs[0].spec_id, "AC-002");
+    assert_eq!(default_resp.waves[1].specs[0].spec_id.as_str(), "AC-002");
     assert_eq!(
         default_resp.waves[0].specs[0]
             .badges

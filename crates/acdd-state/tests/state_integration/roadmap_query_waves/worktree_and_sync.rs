@@ -83,7 +83,10 @@ fn seam_roadmap_query_waves_glob_roots_and_worktree_trailing_whitespace() {
         },
     );
     assert_eq!(space_resp.archived_count, 1);
-    assert_eq!(space_resp.waves[0].specs[0].spec_id, "AC-USES-SPACE");
+    assert_eq!(
+        space_resp.waves[0].specs[0].spec_id.as_str(),
+        "AC-USES-SPACE"
+    );
     assert!(space_resp.waves[0].specs[0].depends_on[0].satisfied);
 
     // Round 9a: `literal_git_prefix` trailing whitespace (`extensions/pkg /*/docs` ->
@@ -115,7 +118,10 @@ fn seam_roadmap_query_waves_glob_roots_and_worktree_trailing_whitespace() {
     let pfx_ro = StateQueryEngine::open_read_only(pfx_cfg, adv_provider.clone()).unwrap();
     let pfx_resp = roadmap_query(&pfx_ro, RoadmapReq::default());
     assert_eq!(pfx_resp.archived_count, 1);
-    assert_eq!(pfx_resp.waves[0].specs[0].spec_id, "AC-USES-PREFIX-SPACE");
+    assert_eq!(
+        pfx_resp.waves[0].specs[0].spec_id.as_str(),
+        "AC-USES-PREFIX-SPACE"
+    );
     assert!(pfx_resp.waves[0].specs[0].depends_on[0].satisfied);
 
     // Round 11: Primary repo directory ending with `\n` (`owner\n`) and `\r` (`owner\r`)
@@ -320,7 +326,7 @@ fn seam_roadmap_query_waves_stale_and_same_basename_sibling_checkouts() {
         .waves
         .iter()
         .flat_map(|w| w.specs.iter())
-        .find(|s| s.spec_id == "AC-DIV")
+        .find(|s| s.spec_id.as_str() == "AC-DIV")
         .unwrap();
     assert_eq!(div_spec.divergence.len(), 2);
     assert_ne!(
@@ -361,7 +367,7 @@ fn seam_roadmap_query_waves_pre_task_barrier_and_worktree_scope_overlap() {
     let before_resp = roadmap_query(
         &bp_ro,
         RoadmapReq {
-            spec_id: Some("AC-BP-001".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-BP-001").unwrap()),
             include_tasks: true,
             ..RoadmapReq::default()
         },
@@ -403,7 +409,7 @@ fn seam_roadmap_query_waves_pre_task_barrier_and_worktree_scope_overlap() {
     let after_resp = roadmap_query(
         &bp_ro,
         RoadmapReq {
-            spec_id: Some("AC-BP-001".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-BP-001").unwrap()),
             include_tasks: true,
             ..RoadmapReq::default()
         },
@@ -450,7 +456,7 @@ fn seam_roadmap_query_waves_pre_task_barrier_and_worktree_scope_overlap() {
     let claimed_resp = roadmap_query(
         &ov_ro,
         RoadmapReq {
-            spec_id: Some("AC-OV-001".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-OV-001").unwrap()),
             include_tasks: true,
             ..RoadmapReq::default()
         },
@@ -507,7 +513,7 @@ fn seam_roadmap_query_waves_pre_task_barrier_and_worktree_scope_overlap() {
     let done_resp = roadmap_query(
         &ov_ro,
         RoadmapReq {
-            spec_id: Some("AC-OV-001".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-OV-001").unwrap()),
             include_tasks: true,
             ..RoadmapReq::default()
         },
@@ -623,12 +629,12 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
     let consumer = unsynced_resp
         .in_progress
         .iter()
-        .find(|s| s.spec_id == "AC-SYNC-001")
+        .find(|s| s.spec_id.as_str() == "AC-SYNC-001")
         .unwrap();
     let producer_row = unsynced_resp
         .in_progress
         .iter()
-        .find(|s| s.spec_id == "AC-SYNC-000")
+        .find(|s| s.spec_id.as_str() == "AC-SYNC-000")
         .unwrap();
     assert_eq!(consumer.total_tasks, 2);
     assert_eq!(consumer.depends_on[0].raw, "AC-PREREQ");
@@ -673,12 +679,12 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
     let consumer = synced_resp
         .in_progress
         .iter()
-        .find(|s| s.spec_id == "AC-SYNC-001")
+        .find(|s| s.spec_id.as_str() == "AC-SYNC-001")
         .unwrap();
     let producer_row = synced_resp
         .in_progress
         .iter()
-        .find(|s| s.spec_id == "AC-SYNC-000")
+        .find(|s| s.spec_id.as_str() == "AC-SYNC-000")
         .unwrap();
     assert!(consumer.tasks[0].blocks.is_empty());
     assert_eq!(consumer.depends_on.len(), 1);
@@ -845,7 +851,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
         StateQueryEngine::open_read_only(lw_main_cfg.clone(), sync_provider.clone()).unwrap();
     let lw_resp = roadmap_query(&lw_ro, RoadmapReq::default());
     assert_eq!(lw_resp.waves[0].wave, 0);
-    assert_eq!(lw_resp.waves[0].specs[0].spec_id, "MAIN-001");
+    assert_eq!(lw_resp.waves[0].specs[0].spec_id.as_str(), "MAIN-001");
     assert!(lw_resp.waves[0].specs[0].depends_on[0].satisfied);
     assert!(lw_resp
         .warnings

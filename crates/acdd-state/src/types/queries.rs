@@ -58,9 +58,9 @@ pub struct ListRunsPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BlackboardListReq {
     /// Optional filter by source `node_id`.
-    pub node_id: Option<String>,
+    pub node_id: Option<acdd_core::contracts::ids::NodeId>,
     /// Optional filter by `recipient_node_id`.
-    pub recipient_node_id: Option<String>,
+    pub recipient_node_id: Option<acdd_core::contracts::ids::NodeId>,
     /// Optional filter by topic.
     pub topic: Option<BlackboardTopic>,
     /// Optional filter by item status.
@@ -72,7 +72,7 @@ pub struct BlackboardListReq {
     /// Optional expected `runs.generation` for stable pagination (`BackendConflict` on drift).
     pub generation: Option<u64>,
     /// Optional thread cursor filter.
-    pub thread_id: Option<String>,
+    pub thread_id: Option<acdd_core::contracts::ids::ThreadId>,
     /// Optional monotonic sequence lower bound (`seq > since_seq`).
     pub since_seq: Option<i64>,
     /// Optional `@mention` recipient filter.
@@ -144,7 +144,7 @@ pub struct CompletedRunDigest {
     /// Collection name (`None` if ephemeral).
     pub collection: Option<String>,
     /// Specification document ID if applicable.
-    pub spec_id: Option<String>,
+    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
     /// Run/spec title.
     pub title: String,
     /// Terminal disposition (`completed` or `cleared`).
@@ -163,7 +163,7 @@ pub struct ActiveWorkerClaim {
     /// Active run identifier owning the claimed gate.
     pub run_id: RunId,
     /// Claimed gate node identifier (`root:<gate>` or `task:<ref>:<gate>`).
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Effective worktree path resolved from node, parent task, or run (`None` when unset).
     pub worktree: Option<String>,
 }

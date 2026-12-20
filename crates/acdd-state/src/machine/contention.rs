@@ -86,7 +86,7 @@ pub(crate) fn is_task_claimed_unfinished(
         return true;
     }
     snapshot.nodes.iter().any(|n| {
-        n.parent_id.as_deref() == Some(task_node.node_id.as_str())
+        n.parent_id.as_ref().map(|p| p.as_str()) == Some(task_node.node_id.as_str())
             && (n.claim_revision >= 1 || n.status == NodeStatus::InProgress)
     })
 }
@@ -115,7 +115,7 @@ pub(crate) fn contended_task_nodes<'a>(
     let mut out = Vec::new();
     for o in &snapshot.nodes {
         if !o.is_shard_root()
-            || o.node_id == excluding
+            || o.node_id.as_str() == excluding
             || (my_task_ref.is_some() && o.task_ref.as_ref() == my_task_ref)
         {
             continue;

@@ -190,7 +190,7 @@ fn collect_ready_root_nodes(
             continue;
         }
         if !any_active_in_place || has_parallel_active_in_place(snapshot, profile, node, false)? {
-            ready_root_nodes.push(node.node_id.clone());
+            ready_root_nodes.push(node.node_id.as_str().to_owned());
         }
     }
     Ok(ready_root_nodes)

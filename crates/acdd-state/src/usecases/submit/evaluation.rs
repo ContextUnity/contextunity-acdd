@@ -23,7 +23,11 @@ pub(super) fn handle_reject(
     req: SubmitReq,
 ) -> Result<SubmitResp, AcddError> {
     let node_id = cursor.to_node_id()?;
-    if let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == node_id) {
+    if let Some(node) = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.node_id.as_str() == node_id)
+    {
         resolve_bound_node_worktree(config, snapshot, node, req.worktree.as_deref())?;
     }
     let obs = ValidatedObservations {
@@ -65,7 +69,7 @@ pub(super) fn handle_reject(
     let new_node_status = plan
         .node_patches
         .iter()
-        .find(|p| p.node_id == node_id)
+        .find(|p| p.node_id.as_str() == node_id)
         .map(|p| p.new_status)
         .unwrap_or(NodeStatus::Pending);
     let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id);
@@ -157,7 +161,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
                 let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == patch.node_id) else {
                     continue;
                 };
-                if node.kind != NodeKind::Container || node.node_id == "root:tasks#0" {
+                if node.kind != NodeKind::Container || node.node_id.as_str() == "root:tasks#0" {
                     continue;
                 }
                 let mut mentions = vec!["@all".to_owned(), format!("@{}", node.node_id)];
@@ -169,7 +173,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
                         crate::usecases::swarm_ops::resolve_nearest_coordinator_and_thread(
                             snapshot,
                             &profile,
-                            Some(&node.node_id),
+                            Some(node.node_id.as_str()),
                         );
                     if let Some(coord) = coord_agent {
                         mentions.extend(crate::machine::swarm::coordinator_mentions(
@@ -195,7 +199,9 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
                     ),
                     created_at: obs.now_utc.clone(),
                     mentions,
-                    thread_id: Some(node.node_id.clone()),
+                    thread_id: Some(acdd_core::contracts::ids::ThreadId::from(
+                        node.node_id.clone(),
+                    )),
                     seq: 0,
                 });
             }
@@ -261,9 +267,9 @@ pub(super) fn collect_unblocked_cursors(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for patch in &plan.node_patches {
-        if patch.node_id != submitted_node_id && patch.new_status == NodeStatus::Ready {
+        if patch.node_id.as_str() != submitted_node_id && patch.new_status == NodeStatus::Ready {
             // allow-discard: skip unparseable unblocked cursor
-            if let Ok(c) = NodeCursor::from_node_id(&patch.node_id) {
+            if let Ok(c) = NodeCursor::from_node_id(patch.node_id.as_str()) {
                 out.push(c.to_string());
             }
         }

@@ -108,7 +108,7 @@ pub struct DraftReq {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DraftResp {
     /// Generated sequential spec ID (e.g. `"AC-008"`).
-    pub spec_id: String,
+    pub spec_id: acdd_core::contracts::ids::SpecId,
     /// Relative filesystem path of the created spec Markdown file.
     pub spec_path: String,
     /// Spec key that owns the file.
@@ -190,7 +190,7 @@ pub struct ValidateResp {
 pub struct RoadmapReq {
     /// Optional spec ID filter / drill-down selector (including archived specs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spec_id: Option<String>,
+    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
     /// Optional spec key display filter applied after building the full cross-spec DAG.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
@@ -318,7 +318,7 @@ impl RoadmapTaskEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RoadmapSpecEntry {
     /// Specification document ID.
-    pub spec_id: String,
+    pub spec_id: acdd_core::contracts::ids::SpecId,
     /// Specification title.
     pub title: String,
     /// Spec key (`plans`, `milestones`, `specs`, etc.).

@@ -121,7 +121,8 @@ pub(super) fn build_attached_spec_record(
         .or_else(|| collection.clone())
         .unwrap_or_else(|| doc.doc_type.clone());
     AttachedSpecRecord {
-        spec_id: doc.id.clone(),
+        spec_id: acdd_core::contracts::ids::SpecId::new(&doc.id)
+            .expect("validated spec document id"),
         spec_type,
         collection,
         path: rel_path.to_owned(),

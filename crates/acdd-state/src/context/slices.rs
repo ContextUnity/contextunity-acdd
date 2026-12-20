@@ -92,7 +92,7 @@ pub(crate) fn collect_dependency_receipts(
             .iter()
             .enumerate()
             .filter(|(_, art)| {
-                art.kind == ArtifactKind::Receipt && art.node_id.starts_with(&prefix)
+                art.kind == ArtifactKind::Receipt && art.node_id.as_str().starts_with(&prefix)
             })
             .max_by(|(idx_a, a), (idx_b, b)| {
                 a.claim_revision
@@ -358,7 +358,11 @@ pub(crate) fn extract_slice_and_proof_pointers(
     if !predecessors.is_empty() {
         let mut proofs = serde_json::Map::new();
         for (pred, val) in predecessors {
-            push_proof_pointer(&mut pointers, graph.run.run_id.as_str(), &pred.node_id);
+            push_proof_pointer(
+                &mut pointers,
+                graph.run.run_id.as_str(),
+                pred.node_id.as_str(),
+            );
             proofs.insert(pred.gate_id.clone(), val);
         }
         let pred_val = serde_json::Value::Object(proofs);
@@ -389,7 +393,8 @@ mod tests {
         let run_id = RunId::new("run-slice").expect("run_id");
         let rev1 = GateArtifactRecord {
             run_id: run_id.clone(),
-            node_id: "blueprint_synthesis.synthesize".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("blueprint_synthesis.synthesize")
+                .unwrap(),
             claim_revision: 1,
             kind: ArtifactKind::Proof,
             payload_json: r#"{"tasks":{"T1":{"ver":"stale-rev-1"}}}"#.to_owned(),
@@ -398,7 +403,8 @@ mod tests {
         };
         let rev2 = GateArtifactRecord {
             run_id: run_id.clone(),
-            node_id: "blueprint_synthesis.synthesize".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("blueprint_synthesis.synthesize")
+                .unwrap(),
             claim_revision: 2,
             kind: ArtifactKind::Proof,
             payload_json: r#"{"tasks":{"T1":{"ver":"accepted-rev-2"}}}"#.to_owned(),
@@ -407,13 +413,14 @@ mod tests {
         };
 
         let mut rejected_snap = crate::usecases::archive_notes::tests::sample_snapshot(&run_id);
-        rejected_snap.nodes[0].node_id = "blueprint_synthesis.synthesize".to_owned();
+        rejected_snap.nodes[0].node_id =
+            acdd_core::contracts::ids::NodeId::new("blueprint_synthesis.synthesize").unwrap();
         rejected_snap.nodes[0].kind = NodeKind::Gate;
         rejected_snap.nodes[0].task_ref = None;
         rejected_snap.nodes[0].gate_id = "synthesize".to_owned();
         rejected_snap.nodes[0].status = NodeStatus::Stale;
         rejected_snap.nodes[0].claim_revision = 1;
-        rejected_snap.nodes[1].node_id = "tasks#1".to_owned();
+        rejected_snap.nodes[1].node_id = acdd_core::contracts::ids::NodeId::new("tasks#1").unwrap();
         rejected_snap.nodes[1].parent_id = None;
         rejected_snap.nodes[1].kind = NodeKind::Container;
         rejected_snap.nodes[1].task_ref = None;

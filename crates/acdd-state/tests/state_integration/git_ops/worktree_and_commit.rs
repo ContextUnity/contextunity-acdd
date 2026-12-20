@@ -280,7 +280,7 @@ fn scoped_commit_plumbing_and_archive_matrix() {
         &ScopedCommitReq {
             worktree: repo.clone(),
             run_id: run_id.clone(),
-            node_id: "task:t1:deliver".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t1:deliver").unwrap(),
             claim_revision: 1,
             base_head: base_head.clone(),
             admitted_scope: vec!["src/**".to_owned()],
@@ -311,7 +311,7 @@ fn scoped_commit_plumbing_and_archive_matrix() {
         &ScopedCommitReq {
             worktree: repo.clone(),
             run_id: run_id.clone(),
-            node_id: "task:t1:deliver".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t1:deliver").unwrap(),
             claim_revision: 1,
             base_head: base_head.clone(),
             admitted_scope: vec!["src/**".to_owned()],
@@ -352,7 +352,7 @@ fn scoped_commit_plumbing_and_archive_matrix() {
         &ScopedCommitReq {
             worktree: repo.clone(),
             run_id: run_id.clone(),
-            node_id: "task:t1:broad".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t1:broad").unwrap(),
             claim_revision: 4,
             base_head: plumbing_oid,
             admitted_scope: vec!["**".to_owned()],
@@ -405,7 +405,7 @@ fn scoped_commit_plumbing_and_archive_matrix() {
         &ScopedCommitReq {
             worktree: repo.clone(),
             run_id: run_id.clone(),
-            node_id: "task:t1:drift".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t1:drift").unwrap(),
             claim_revision: 5,
             base_head: broad_oid.clone(),
             admitted_scope: vec!["src/**".to_owned()],
@@ -436,7 +436,7 @@ fn scoped_commit_plumbing_and_archive_matrix() {
         &ScopedCommitReq {
             worktree: repo.clone(),
             run_id: run_id.clone(),
-            node_id: "task:t1:git-mv".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t1:git-mv").unwrap(),
             claim_revision: 6,
             base_head: broad_oid.clone(),
             admitted_scope: vec!["src/**".to_owned()],
@@ -492,7 +492,7 @@ fn scoped_commit_plumbing_and_archive_matrix() {
     let arch_resp = archive_spec_with_git(&ArchiveCommitReq {
         worktree: repo.clone(),
         run_id,
-        node_id: "root:handoff".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("root:handoff").unwrap(),
         claim_revision: 1,
         run_base_head: Some(base_head),
         spec_relpath: "docs/milestones/AC-002.md".to_owned(),

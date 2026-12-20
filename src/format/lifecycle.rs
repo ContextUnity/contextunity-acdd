@@ -303,7 +303,8 @@ fn render_list_markdown(resp: &ListResp) -> String {
         for run in &page.runs {
             let spec = run
                 .spec_id
-                .as_deref()
+                .as_ref()
+                .map(|s| s.as_str())
                 .or(run.spec_path.as_deref())
                 .unwrap_or("-");
             out.push_str(&format!(
@@ -323,7 +324,8 @@ fn render_list_markdown(resp: &ListResp) -> String {
         for tomb in &page.tombstones {
             let spec = tomb
                 .spec_id
-                .as_deref()
+                .as_ref()
+                .map(|s| s.as_str())
                 .or(tomb.archive_path.as_deref())
                 .unwrap_or("-");
             out.push_str(&format!(

@@ -17,7 +17,7 @@ fn span_guard_writes_w3c_traces_and_enforces_retention() {
     let parent = TraceParent::new(TraceId::new(), SpanId::new());
     let ctx = WorktreeSpanContext {
         run_id: RunId::new("run-new").unwrap(),
-        node_id: "t1.build".into(),
+        node_id: acdd_core::contracts::ids::NodeId::new("t1.build").unwrap(),
         trace_id: parent.trace_id,
         span_id: parent.span_id,
     };

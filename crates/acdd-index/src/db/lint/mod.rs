@@ -81,7 +81,7 @@ pub struct LintReport {
 /// A diff-scoped rule that did not run, and why.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SkippedRule {
-    rule_id: String,
+    rule_id: acdd_core::contracts::ids::RuleId,
     reason: String,
 }
 

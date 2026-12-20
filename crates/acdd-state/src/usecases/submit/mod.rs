@@ -84,7 +84,7 @@ pub(crate) fn handle_submit_dyn(
                     .snapshot
                     .nodes
                     .iter()
-                    .find(|n| n.node_id == node_id)?;
+                    .find(|n| n.node_id.as_str() == node_id)?;
                 let gate =
                     find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node).ok()?; // allow-discard: unresolved gate takes locked submit path
                 let is_none = gate.save == crate::workflow::SavePolicy::None;
@@ -324,7 +324,7 @@ fn append_ready_swarm_cursors(added_nodes: &[GateNodeRecord], unblocked_nodes: &
             continue;
         }
         // allow-discard: skip unparseable swarm cursor
-        if let Ok(c) = NodeCursor::from_node_id(&added.node_id) {
+        if let Ok(c) = NodeCursor::from_node_id(added.node_id.as_str()) {
             let s = c.to_string();
             if !unblocked_nodes.contains(&s) {
                 unblocked_nodes.push(s);
@@ -373,7 +373,7 @@ fn submit_inner(
     let node = snapshot
         .nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -516,7 +516,7 @@ fn submit_inner(
     let new_node_status = plan
         .node_patches
         .iter()
-        .find(|p| p.node_id == node_id)
+        .find(|p| p.node_id.as_str() == node_id)
         .map(|p| p.new_status)
         .unwrap_or(NodeStatus::Completed);
 

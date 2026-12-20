@@ -282,7 +282,7 @@ fn render_in_progress_spec(spec: &RoadmapSpecEntry, ansi: bool) -> String {
         .map(|w| format!(" | worktree: `{w}`"))
         .unwrap_or_default();
     let badges = format_badges(&spec.badges, ansi);
-    let id_label = paint(ansi, "1", &spec.spec_id);
+    let id_label = paint(ansi, "1", spec.spec_id.as_str());
     let mut block = format!(
         "- **{id_label}** — {}{badges} ({}/{} tasks){wt}\n",
         spec.title, spec.completed_tasks, spec.total_tasks
@@ -350,7 +350,7 @@ fn render_planned_line(
         String::new()
     };
     let badges = format_badges(&spec.badges, ansi);
-    let id_label = paint(ansi, "1", &spec.spec_id);
+    let id_label = paint(ansi, "1", spec.spec_id.as_str());
 
     format!(
         "{prefix}**{id_label}** — {}{badges} (_unblocks_: {} specs / {} tasks) — {overlap}{waiting}\n",
@@ -431,7 +431,7 @@ mod tests {
 
     fn spec(id: &str, overlaps: Vec<&str>) -> RoadmapSpecEntry {
         RoadmapSpecEntry {
-            spec_id: id.into(),
+            spec_id: acdd_core::contracts::ids::SpecId::new(id).unwrap(),
             title: "Title".into(),
             spec: "milestones".into(),
             path: format!("docs/milestones/{id}.md"),
@@ -583,7 +583,7 @@ mod tests {
             waves: vec![RoadmapWave {
                 wave: 1,
                 specs: vec![RoadmapSpecEntry {
-                    spec_id: "AC-003".into(),
+                    spec_id: acdd_core::contracts::ids::SpecId::new("AC-003").unwrap(),
                     title: "Leaf".into(),
                     spec: "milestones".into(),
                     path: "docs/milestones/AC-003.md".into(),

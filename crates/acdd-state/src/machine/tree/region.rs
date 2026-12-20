@@ -11,13 +11,13 @@ pub(crate) fn is_swarm_container_node(snapshot: &RunGraphSnapshot, node: &GateNo
     if node.kind != NodeKind::Container || node.is_shard_root() {
         return false;
     }
-    if node.node_id.starts_with("tasks#") {
+    if node.node_id.as_str().starts_with("tasks#") {
         return true;
     }
-    !snapshot
-        .nodes
-        .iter()
-        .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()) && !c.is_shard_root())
+    !snapshot.nodes.iter().any(|c| {
+        c.parent_id.as_ref().map(|p| p.as_str()) == Some(node.node_id.as_str())
+            && !c.is_shard_root()
+    })
 }
 
 pub(super) fn is_root_region_candidate(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {

@@ -596,7 +596,7 @@ fn verify_single_run_level_dep(
             archived_specs: None,
         },
         &overlay,
-        &run_sel,
+        run_sel.as_str(),
         task_sel.as_deref(),
         trimmed,
         (trimmed.contains('/')

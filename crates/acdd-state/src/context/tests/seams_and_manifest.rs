@@ -121,11 +121,12 @@ fn profile_gates_claim_context_window_budget_matrix() {
             req.gate = gate;
             req.node.kind = NodeKind::Gate;
             req.node.task_ref = is_task.then(|| TaskRef::new("t1").unwrap());
-            req.node.node_id = if is_task {
+            req.node.node_id = acdd_core::contracts::ids::NodeId::new(if is_task {
                 format!("task:t1:{}", req.gate.id)
             } else {
                 format!("root:{gate_label}")
-            };
+            })
+            .unwrap();
             req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
             let resp = build_claim_context(&req, &provider)
                 .unwrap_or_else(|e| panic!("{label}/{gate_label} failed: {e}"));
@@ -485,8 +486,8 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
     use crate::types::{ArtifactKind, GateArtifactRecord, GateClaimRecord};
     let mut base = base_request();
     base.node.isolation = IsolationMode::InPlace;
-    base.node.node_id = "task:t1:build".to_owned();
-    base.node.parent_id = Some("task:t1".to_owned());
+    base.node.node_id = acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap();
+    base.node.parent_id = Some(acdd_core::contracts::ids::NodeId::new("task:t1").unwrap());
     let zero = TreeOid::new("0".repeat(40)).unwrap();
     let t1 = TreeOid::new("1".repeat(40)).unwrap();
     let t2 = TreeOid::new("2".repeat(40)).unwrap();
@@ -496,7 +497,7 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
     base.node.baseline_commit = Some(commit.clone());
 
     let task_container = GateNodeRecord {
-        node_id: "task:t1".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1").unwrap(),
         parent_id: None,
         kind: NodeKind::Container,
         gate_id: "__task__".to_owned(),
@@ -504,12 +505,12 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         ..base.node.clone()
     };
     let review_node = GateNodeRecord {
-        node_id: "task:t1:review".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:review").unwrap(),
         gate_id: "review".to_owned(),
         ..base.node.clone()
     };
     let t2_open = GateNodeRecord {
-        node_id: "task:t2".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t2").unwrap(),
         parent_id: None,
         kind: NodeKind::Container,
         task_ref: Some(TaskRef::new("t2").unwrap()),
@@ -518,7 +519,7 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         ..base.node.clone()
     };
     let t3_done = GateNodeRecord {
-        node_id: "task:t3".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t3").unwrap(),
         parent_id: None,
         kind: NodeKind::Container,
         task_ref: Some(TaskRef::new("t3").unwrap()),
@@ -527,8 +528,11 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         ..base.node.clone()
     };
     let pre_gate = GateNodeRecord {
-        node_id: "root:blueprint_synthesis.synthesize".to_owned(),
-        parent_id: Some("root:blueprint_synthesis".to_owned()),
+        node_id: acdd_core::contracts::ids::NodeId::new("root:blueprint_synthesis.synthesize")
+            .unwrap(),
+        parent_id: Some(
+            acdd_core::contracts::ids::NodeId::new("root:blueprint_synthesis").unwrap(),
+        ),
         task_ref: None,
         gate_id: "synthesize".to_owned(),
         seq_order: 0,
@@ -536,7 +540,7 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         ..base.node.clone()
     };
     let pre_cont = GateNodeRecord {
-        node_id: "root:blueprint_synthesis".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("root:blueprint_synthesis").unwrap(),
         parent_id: None,
         kind: NodeKind::Container,
         task_ref: None,
@@ -546,7 +550,7 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         ..base.node.clone()
     };
     let tasks_cont = GateNodeRecord {
-        node_id: "tasks#0".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("tasks#0").unwrap(),
         parent_id: None,
         kind: NodeKind::Container,
         task_ref: None,
@@ -555,7 +559,7 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         ..base.node.clone()
     };
     let integration = GateNodeRecord {
-        node_id: "root:integration_review".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("root:integration_review").unwrap(),
         parent_id: None,
         task_ref: None,
         gate_id: "integration_review".to_owned(),
@@ -564,7 +568,7 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
     let mk_claim = |id, nid: &str, rev, tree: &TreeOid, at: &str| GateClaimRecord {
         claim_id: Some(id),
         run_id: base.run.run_id.clone(),
-        node_id: nid.to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new(nid).unwrap(),
         claim_revision: rev,
         worker_id: base.worker_id.clone(),
         session_fingerprint: None,
@@ -602,7 +606,8 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         artifacts: vec![GateArtifactRecord {
             snapshot_commit: None,
             run_id: base.run.run_id.clone(),
-            node_id: "root:blueprint_synthesis.synthesize".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("root:blueprint_synthesis.synthesize")
+                .unwrap(),
             claim_revision: 1,
             kind: ArtifactKind::Proof,
             payload_json: json!({

@@ -182,7 +182,8 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             return reconciled_statuses;
         };
         let Some(run) = runs.into_iter().find(|r| {
-            r.spec_id.as_deref() == Some(spec_id) || r.spec_path.as_deref() == Some(rel_path)
+            r.spec_id.as_ref().map(|s| s.as_str()) == Some(spec_id)
+                || r.spec_path.as_deref() == Some(rel_path)
         }) else {
             return reconciled_statuses;
         };
@@ -298,7 +299,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
                 }
                 None => (0, 0, Vec::new(), BTreeSet::new(), Vec::new(), false),
             };
-            out.entry(spec_id.clone())
+            out.entry(spec_id.as_str().to_owned())
                 .or_default()
                 .push(RuntimeActiveRun {
                     run_id: run.run_id.clone(),

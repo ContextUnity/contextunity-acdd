@@ -440,7 +440,7 @@ fn multi_spec_start_sqlite_v3_and_claim_contract_matrix() {
     let mut snap =
         RunHarness::build_sample_graph("run-mem-1", "mem-1", ".", None, &["t1"]).unwrap();
     snap.run.attached_specs.push(AttachedSpecRecord {
-        spec_id: "RES-001".to_owned(),
+        spec_id: acdd_core::contracts::ids::SpecId::new("RES-001").unwrap(),
         spec_type: "research".to_owned(),
         collection: Some("research".to_owned()),
         path: "docs/research/RES-001.md".to_owned(),
@@ -528,9 +528,9 @@ status: planned
     };
     assert_eq!(started.run.profile_id, ".acdd/workflows/default.yaml");
     assert_eq!(started.run.attached_specs.len(), 3);
-    assert_eq!(started.run.attached_specs[0].spec_id, "AUD-001");
-    assert_eq!(started.run.attached_specs[1].spec_id, "AC-006");
-    assert_eq!(started.run.attached_specs[2].spec_id, "RES-001");
+    assert_eq!(started.run.attached_specs[0].spec_id.as_str(), "AUD-001");
+    assert_eq!(started.run.attached_specs[1].spec_id.as_str(), "AC-006");
+    assert_eq!(started.run.attached_specs[2].spec_id.as_str(), "RES-001");
     assert_eq!(
         started.run.attached_specs[2].items["probes"][0].item_ref,
         "probe-a"
@@ -794,7 +794,10 @@ acceptance_criteria: [ok]
     else {
         panic!("expected StartResp");
     };
-    assert_eq!(dep_started.run.spec_id.as_deref(), Some("AC-008"));
+    assert_eq!(
+        dep_started.run.spec_id.as_ref().map(|s| s.as_str()),
+        Some("AC-008")
+    );
 
     fs::write(
         root.join("docs/milestones/AC-009.md"),
