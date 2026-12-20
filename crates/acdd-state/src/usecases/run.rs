@@ -7,9 +7,9 @@ use crate::git_ops::integrate::{
     abort_in_progress_git_ops, integrate_task_branch, verify_tasks_integrated, IntegrateTaskReq,
 };
 use crate::git_ops::worktree::canonicalize_macos_var;
-use crate::machine::compute_schedule;
 use crate::machine::graph::{build_preconditions, is_post_task_root_node};
 use crate::machine::schedule::all_non_cancelled_tasks_completed;
+use crate::machine::schedule::compute_schedule_with_specs;
 use crate::runner::{
     spawn_role_runner_borrowed, verify_runner_submitted, RoleSpawnBorrow, WaveExecutionReport,
 };
@@ -50,7 +50,7 @@ fn build_dry_run_report(
         .load_run_graph(&run_id)?
         .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
     let obs = build_schedule_observations(config, &snapshot)?;
-    let schedule = compute_schedule(&snapshot, &obs)?;
+    let schedule = compute_schedule_with_specs(&snapshot, &obs, Some(&config.spec_collections))?;
     Ok(RunResp {
         run_id,
         report: WaveExecutionReport {
@@ -169,7 +169,7 @@ fn step_run_iteration(
     }
 
     let obs = build_schedule_observations(config, &snapshot)?;
-    let schedule = compute_schedule(&snapshot, &obs)?;
+    let schedule = compute_schedule_with_specs(&snapshot, &obs, Some(&config.spec_collections))?;
 
     if let Some(root_id) = schedule.ready_root_nodes.first() {
         let outcome = execute_first_ready_root(

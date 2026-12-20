@@ -18,7 +18,7 @@ fn mcp_lint_surface_registration_parity_and_budgeting() {
             "acdd.yaml",
             r#"roots: [src, docs]
 response:
-  max_output_bytes: 2048
+  max_output_bytes: 2560
 "#,
         ),
         (

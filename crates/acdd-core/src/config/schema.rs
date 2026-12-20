@@ -643,7 +643,8 @@ impl ScannerLimits {
             anyhow::bail!("limits.max_snapshot_file_bytes must be >= 1");
         }
         if let Some(ref exts) = self.allowed_binary_extensions {
-            crate::path_policy::normalize_binary_extensions(exts).map_err(anyhow::Error::msg)?;
+            crate::path_policy::normalize_binary_extensions(exts)
+                .map_err(|err| anyhow::Error::msg(err.message))?;
         }
         Ok(())
     }
@@ -656,7 +657,6 @@ impl ScannerLimits {
             .as_ref()
             .map(crate::path_policy::normalize_binary_extensions)
             .transpose()
-            .map_err(|msg| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg))
     }
 }
 

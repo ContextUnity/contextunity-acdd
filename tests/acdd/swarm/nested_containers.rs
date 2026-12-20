@@ -7,7 +7,7 @@ use acdd_core::errors::ErrorCode;
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_state::harness::RunHarness;
-use acdd_state::machine::compute_schedule;
+use acdd_state::machine::schedule::compute_schedule_with_specs;
 use acdd_state::types::{ClaimOutcome, NodeKind, NodeStatus, RunStatus, ValidatedObservations};
 use acdd_state::usecases::dto::StateCommandOutput;
 use std::fs;
@@ -216,7 +216,8 @@ gates:
         )
         .unwrap();
     let snap_mid = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
-    let sched_mid = compute_schedule(&snap_mid, &ValidatedObservations::default()).unwrap();
+    let sched_mid =
+        compute_schedule_with_specs(&snap_mid, &ValidatedObservations::default(), None).unwrap();
     assert!(
         sched_mid.ready_root_nodes.iter().any(|id| id == "root:checks.a"),
         "InPlace parallel sibling checks.a must remain ready while checks.sub.x is InProgress: {:?}",
@@ -500,7 +501,8 @@ gates:
             .status,
         NodeStatus::Cancelled
     );
-    let sched = compute_schedule(&snap_esc, &ValidatedObservations::default()).unwrap();
+    let sched =
+        compute_schedule_with_specs(&snap_esc, &ValidatedObservations::default(), None).unwrap();
     assert!(
         sched.ready_root_nodes.is_empty(),
         "escalated container must leave zero ready_root_nodes: {:?}",

@@ -175,68 +175,97 @@ fn extract_spec_number(candidate: &str, prefix: &str) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
+pub(crate) fn max_spec_numbers(
+    conn: &Connection,
+    keys: &[(String, String)],
+) -> Result<BTreeMap<(String, String), u32>, AcddError> {
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut prefixes_by_col: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (collection, prefix) in keys {
+        prefixes_by_col
+            .entry(collection.as_str())
+            .or_default()
+            .push(prefix.as_str());
+    }
+    with_read_tx(conn, "begin max_spec_numbers", || {
+        let mut out: BTreeMap<(String, String), u32> = BTreeMap::new();
+        let mut update = |collection: &str, candidates: &[Option<String>]| {
+            let Some(prefixes) = prefixes_by_col.get(collection) else {
+                return;
+            };
+            for candidate in candidates.iter().flatten() {
+                for prefix in prefixes {
+                    if let Some(num) = extract_spec_number(candidate, prefix) {
+                        let key = (collection.to_owned(), (*prefix).to_owned());
+                        out.entry(key)
+                            .and_modify(|cur| *cur = (*cur).max(num))
+                            .or_insert(num);
+                    }
+                }
+            }
+        };
+
+        let cols: Vec<SqlValue> = prefixes_by_col
+            .keys()
+            .map(|c| SqlValue::Text((*c).to_owned()))
+            .collect();
+        let placeholders = vec!["?"; cols.len()].join(", ");
+
+        let runs_sql = format!(
+            "SELECT collection, run_name, spec_path FROM runs WHERE collection IN ({placeholders})"
+        );
+        let mut runs_stmt = conn
+            .prepare(&runs_sql)
+            .map_err(|err| map_sql_err(err, "prepare max_spec_numbers(runs)"))?;
+        let runs_rows = runs_stmt
+            .query_map(params_from_iter(cols.iter()), |row| {
+                let collection: String = row.get(0)?;
+                let run_name: String = row.get(1)?;
+                let spec_path: Option<String> = row.get(2)?;
+                Ok((collection, run_name, spec_path))
+            })
+            .map_err(|err| map_sql_err(err, "max_spec_numbers(runs)"))?;
+        for row in runs_rows {
+            let (collection, run_name, spec_path) =
+                row.map_err(|err| map_sql_err(err, "max_spec_numbers(runs row)"))?;
+            update(&collection, &[Some(run_name), spec_path]);
+        }
+
+        let tomb_sql = format!(
+            "SELECT collection, run_name, spec_id, archive_path FROM run_tombstones WHERE collection IN ({placeholders})"
+        );
+        let mut tomb_stmt = conn
+            .prepare(&tomb_sql)
+            .map_err(|err| map_sql_err(err, "prepare max_spec_numbers(run_tombstones)"))?;
+        let tomb_rows = tomb_stmt
+            .query_map(params_from_iter(cols.iter()), |row| {
+                let collection: String = row.get(0)?;
+                let run_name: String = row.get(1)?;
+                let spec_id: Option<String> = row.get(2)?;
+                let archive_path: Option<String> = row.get(3)?;
+                Ok((collection, run_name, spec_id, archive_path))
+            })
+            .map_err(|err| map_sql_err(err, "max_spec_numbers(run_tombstones)"))?;
+        for row in tomb_rows {
+            let (collection, run_name, spec_id, archive_path) =
+                row.map_err(|err| map_sql_err(err, "max_spec_numbers(run_tombstones row)"))?;
+            update(&collection, &[Some(run_name), spec_id, archive_path]);
+        }
+
+        Ok(out)
+    })
+}
+
 pub(crate) fn max_spec_number(
     conn: &Connection,
     collection: &str,
     prefix: &str,
 ) -> Result<Option<u32>, AcddError> {
-    with_read_tx(conn, "begin max_spec_number", || {
-        max_spec_number_inner(conn, collection, prefix)
-    })
-}
-
-fn max_spec_number_inner(
-    conn: &Connection,
-    collection: &str,
-    prefix: &str,
-) -> Result<Option<u32>, AcddError> {
-    let mut best: Option<u32> = None;
-
-    let mut runs_stmt = conn
-        .prepare("SELECT run_name, spec_path FROM runs WHERE collection = ?1")
-        .map_err(|err| map_sql_err(err, "prepare max_spec_number(runs)"))?;
-    let runs_rows = runs_stmt
-        .query_map(params![collection], |row| {
-            let run_name: String = row.get(0)?;
-            let spec_path: Option<String> = row.get(1)?;
-            Ok((run_name, spec_path))
-        })
-        .map_err(|err| map_sql_err(err, "max_spec_number(runs)"))?;
-    for row in runs_rows {
-        let (run_name, spec_path) =
-            row.map_err(|err| map_sql_err(err, "max_spec_number(runs row)"))?;
-        for candidate in [Some(run_name), spec_path].into_iter().flatten() {
-            if let Some(num) = extract_spec_number(&candidate, prefix) {
-                best = Some(best.map_or(num, |cur| cur.max(num)));
-            }
-        }
-    }
-
-    let mut tomb_stmt = conn
-        .prepare("SELECT run_name, spec_id, archive_path FROM run_tombstones WHERE collection = ?1")
-        .map_err(|err| map_sql_err(err, "prepare max_spec_number(run_tombstones)"))?;
-    let tomb_rows = tomb_stmt
-        .query_map(params![collection], |row| {
-            let run_name: String = row.get(0)?;
-            let spec_id: Option<String> = row.get(1)?;
-            let archive_path: Option<String> = row.get(2)?;
-            Ok((run_name, spec_id, archive_path))
-        })
-        .map_err(|err| map_sql_err(err, "max_spec_number(run_tombstones)"))?;
-    for row in tomb_rows {
-        let (run_name, spec_id, archive_path) =
-            row.map_err(|err| map_sql_err(err, "max_spec_number(run_tombstones row)"))?;
-        for candidate in [Some(run_name), spec_id, archive_path]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(num) = extract_spec_number(&candidate, prefix) {
-                best = Some(best.map_or(num, |cur| cur.max(num)));
-            }
-        }
-    }
-
-    Ok(best)
+    let key = (collection.to_string(), prefix.to_string());
+    let mut map = max_spec_numbers(conn, std::slice::from_ref(&key))?;
+    Ok(map.remove(&key))
 }
 
 pub(crate) fn observability_snapshot(

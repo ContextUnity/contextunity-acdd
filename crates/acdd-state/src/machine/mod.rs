@@ -32,7 +32,6 @@ pub use inputs::{
 };
 pub(crate) use reopen::plan_reopen;
 pub(crate) use review_cycles::task_review_cycles;
-pub use schedule::compute_schedule;
 pub use submit::{evaluate_submit, plan_container_blackboard_cleanup};
 pub(crate) use sync::plan_sync;
 pub use tree::gate_def::container_scope;

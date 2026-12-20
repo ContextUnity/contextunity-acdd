@@ -1,6 +1,7 @@
 use super::helpers::*;
 use acdd_core::contracts::ids::{NodeCursor, RunName};
 use acdd_core::errors::ErrorCode;
+use acdd_state::machine::schedule::compute_schedule_with_specs;
 use acdd_state::machine::verify::ExecutionDigestInput;
 use acdd_state::types::{CheckResultRecord, IsolationMode, NodeKind, NodeStatus, TraceStatus};
 use serde_json::json;
@@ -132,7 +133,7 @@ fn schedule_waves_scope_overlap_and_in_place_constraints() {
         .unwrap()
         .scope = vec!["crates/a/docs.md".to_owned()];
     let obs = obs_with_tree(tree('a'));
-    let wt_sched = compute_schedule(&wt_snap, &obs).unwrap();
+    let wt_sched = compute_schedule_with_specs(&wt_snap, &obs, None).unwrap();
     assert!(wt_sched.pre_task_satisfied);
     assert_eq!(wt_sched.waves.len(), 2);
     assert_eq!(wt_sched.waves[0], vec![t("T1")]);
@@ -140,7 +141,7 @@ fn schedule_waves_scope_overlap_and_in_place_constraints() {
 
     // 3. In-place isolation caps every wave at 1 task.
     let (_, ip_snap) = RunHarness::build_machine_sample_graph(IsolationMode::InPlace, false);
-    let ip_sched = compute_schedule(&ip_snap, &obs).unwrap();
+    let ip_sched = compute_schedule_with_specs(&ip_snap, &obs, None).unwrap();
     assert!(ip_sched.waves.iter().all(|w| w.len() == 1));
     assert_eq!(ip_sched.waves.len(), 3);
 
@@ -152,7 +153,7 @@ fn schedule_waves_scope_overlap_and_in_place_constraints() {
     }
     let mut unint_obs = obs.clone();
     unint_obs.unintegrated_tasks = vec![t("T1")];
-    let blocked_sched = compute_schedule(&wt_snap, &unint_obs).unwrap();
+    let blocked_sched = compute_schedule_with_specs(&wt_snap, &unint_obs, None).unwrap();
     assert_eq!(
         blocked_sched.post_task_blocked_reason,
         Some(ErrorCode::TaskNotIntegrated)
@@ -1212,7 +1213,7 @@ fn ac06_error_propagation_matrix() {
     let obs = ValidatedObservations::default();
     // Corrupt stored workflow JSON fails schedule instead of silently returning empty profile.
     snap.run.profile_json = "{not-valid-workflow".to_owned();
-    let err = compute_schedule(&snap, &obs).unwrap_err();
+    let err = compute_schedule_with_specs(&snap, &obs, None).unwrap_err();
     assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
     assert!(
         err.message.contains(snap.run.run_id.as_str()),

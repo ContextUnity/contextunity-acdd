@@ -670,6 +670,7 @@ scope: [docs/architecture/guide.md]
         ),
     ]);
     init_lint_repo(&doc_ws, "docs/run-ar902");
+    doc_ws.build();
 
     let engine = open_real_engine(&doc_ws);
     let StateCommandOutput::Start(doc_started) = engine

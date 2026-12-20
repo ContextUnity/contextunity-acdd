@@ -334,6 +334,12 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
             "syntax.test_file_lines_exceeded",
             "syntax.test_function_lines_exceeded",
             "syntax.cognitive_complexity_exceeded",
+            "syntax.special_case",
+            "syntax.test_without_production_path",
+            "syntax.reachable_stub",
+            "syntax.always_true_equality",
+            "syntax.swallowed_error",
+            "syntax.test_strength",
             "arch.design_depth.tangle",
             "arch.design_depth.shallow_module",
             "arch.design_depth.wide_directory",
@@ -342,7 +348,8 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
             "arch.design_depth.test_only_param",
             "arch.design_depth.over_wide_visibility",
             "arch.unresolved_import",
-            "duplicates.parallel_helper"
+            "duplicates.parallel_helper",
+            "duplicates.signature_homonym"
         ])
     );
 

@@ -2,6 +2,7 @@
 
 use super::constants::DEFAULT_IGNORED_NAMES;
 use super::schema::{LinkedWorkspace, LinkedWorkspaceConfig};
+use crate::errors::{AcddError, ErrorCode};
 use crate::fs::workspace_paths::safe_relative;
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,9 +20,12 @@ pub(super) fn validate_linked_workspace_target(
     canonical_root: &Path,
     lw_name: &str,
     raw_path_str: &str,
-) -> std::result::Result<PathBuf, String> {
+) -> std::result::Result<PathBuf, AcddError> {
     if raw_path_str.trim().is_empty() {
-        return Err(format!("linked workspace '{lw_name}' has an empty path"));
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("linked workspace '{lw_name}' has an empty path"),
+        ));
     }
     let raw_path = Path::new(raw_path_str);
     let abs_target = if raw_path.is_relative() && safe_relative(raw_path) {
@@ -32,14 +36,22 @@ pub(super) fn validate_linked_workspace_target(
     verify_linked_workspace_dir(&abs_target, raw_path.is_absolute(), lw_name, raw_path_str)?;
 
     let canonical_ws = abs_target.canonicalize().map_err(|err| {
-        format!("failed to canonicalize linked workspace '{lw_name}' path '{raw_path_str}': {err}")
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "failed to canonicalize linked workspace '{lw_name}' path '{raw_path_str}': {err}"
+            ),
+        )
     })?;
     if raw_path.is_relative()
         && safe_relative(raw_path)
         && !canonical_ws.starts_with(canonical_root)
     {
-        return Err(format!(
-            "linked workspace '{lw_name}' path '{raw_path_str}' escapes workspace root via symlink"
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "linked workspace '{lw_name}' path '{raw_path_str}' escapes workspace root via symlink"
+            ),
         ));
     }
     Ok(canonical_ws)
@@ -50,34 +62,42 @@ fn resolve_safe_relative_target(
     lw_name: &str,
     raw_path_str: &str,
     raw_path: &Path,
-) -> std::result::Result<PathBuf, String> {
+) -> std::result::Result<PathBuf, AcddError> {
     let mut cursor = canonical_root.to_path_buf();
     for comp in raw_path.components() {
         let name = match comp {
             std::path::Component::CurDir => continue,
             std::path::Component::Normal(n) => n,
             _ => {
-                return Err(format!(
-                    "linked workspace '{lw_name}' path '{raw_path_str}' is invalid"
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("linked workspace '{lw_name}' path '{raw_path_str}' is invalid"),
                 ));
             }
         };
         cursor.push(name);
         match fs::symlink_metadata(&cursor) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(format!(
-                    "linked workspace '{lw_name}' path '{raw_path_str}' traverses or targets a symlink"
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "linked workspace '{lw_name}' path '{raw_path_str}' traverses or targets a symlink"
+                    ),
                 ));
             }
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "linked workspace '{lw_name}' path '{raw_path_str}' does not exist"
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("linked workspace '{lw_name}' path '{raw_path_str}' does not exist"),
                 ));
             }
             Err(err) => {
-                return Err(format!(
-                    "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
+                    ),
                 ));
             }
         }
@@ -90,7 +110,7 @@ fn resolve_external_target(
     lw_name: &str,
     raw_path_str: &str,
     raw_path: &Path,
-) -> std::result::Result<PathBuf, String> {
+) -> std::result::Result<PathBuf, AcddError> {
     let mut abs_target = if raw_path.is_absolute() {
         crate::fs::normalize_path(raw_path)
     } else {
@@ -102,7 +122,12 @@ fn resolve_external_target(
         }
     }
     crate::fs::confined_dirs::check_ancestors_no_symlinks_abs(&abs_target).map_err(|err| {
-        format!("linked workspace '{lw_name}' path '{raw_path_str}' traverses a symlink: {err}")
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "linked workspace '{lw_name}' path '{raw_path_str}' traverses a symlink: {err}"
+            ),
+        )
     })?;
     Ok(abs_target)
 }
@@ -112,25 +137,31 @@ fn verify_linked_workspace_dir(
     is_absolute: bool,
     lw_name: &str,
     raw_path_str: &str,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), AcddError> {
     let target_meta = if is_absolute {
         fs::metadata(abs_target)
     } else {
         fs::symlink_metadata(abs_target)
     };
     match target_meta {
-        Ok(meta) if !is_absolute && meta.file_type().is_symlink() => Err(format!(
-            "linked workspace '{lw_name}' path '{raw_path_str}' must not be a symlink"
+        Ok(meta) if !is_absolute && meta.file_type().is_symlink() => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("linked workspace '{lw_name}' path '{raw_path_str}' must not be a symlink"),
         )),
-        Ok(meta) if !meta.is_dir() => Err(format!(
-            "linked workspace '{lw_name}' path '{raw_path_str}' is not a directory"
+        Ok(meta) if !meta.is_dir() => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("linked workspace '{lw_name}' path '{raw_path_str}' is not a directory"),
         )),
         Ok(_) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(format!(
-            "linked workspace '{lw_name}' path '{raw_path_str}' does not exist"
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("linked workspace '{lw_name}' path '{raw_path_str}' does not exist"),
         )),
-        Err(err) => Err(format!(
-            "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
+        Err(err) => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "linked workspace '{lw_name}' path '{raw_path_str}' could not be inspected: {err}"
+            ),
         )),
     }
 }
@@ -194,8 +225,8 @@ pub(super) fn resolve_linked_workspaces(
         let canonical_ws =
             match validate_linked_workspace_target(canonical_root, trimmed_name, &lw_cfg.path) {
                 Ok(p) => p,
-                Err(msg) => {
-                    linked_workspace_errors.push(msg);
+                Err(err) => {
+                    linked_workspace_errors.push(err.message);
                     continue;
                 }
             };

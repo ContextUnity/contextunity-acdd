@@ -7,7 +7,7 @@ use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::response::Detail;
 use acdd_state::harness::RunHarness;
-use acdd_state::machine::compute_schedule;
+use acdd_state::machine::schedule::compute_schedule_with_specs;
 use acdd_state::types::{
     ArtifactKind, ClaimOutcome, FindingItem, FindingSeverity, NodeStatus, RejectionFindings,
     RejectionKind, SubmitAction, ValidatedObservations,
@@ -168,7 +168,8 @@ gates:
     };
     let ready_cursors = |run_id: &RunId| -> Vec<String> {
         let snap = h.reader().load_run_graph(run_id).unwrap().unwrap();
-        let sched = compute_schedule(&snap, &ValidatedObservations::default()).unwrap();
+        let sched =
+            compute_schedule_with_specs(&snap, &ValidatedObservations::default(), None).unwrap();
         sched
             .ready_root_nodes
             .into_iter()

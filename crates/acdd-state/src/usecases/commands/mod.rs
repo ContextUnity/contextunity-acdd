@@ -5,6 +5,7 @@ mod claim;
 pub(crate) mod common;
 mod run_ops;
 mod start;
+mod start_spec;
 pub(super) mod task_ops;
 
 pub(crate) use crate::context::is_context_reset_required;

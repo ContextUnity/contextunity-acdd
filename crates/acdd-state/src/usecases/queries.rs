@@ -5,7 +5,7 @@
 use crate::context::slices::read_spec_readonly;
 use crate::context::{GateContextAssembler, SnapshotContextInput};
 use crate::git_ops::snapshot::preview_scope_tree;
-use crate::machine::compute_schedule;
+use crate::machine::schedule::compute_schedule_with_specs;
 use crate::observability::PrometheusText;
 use crate::store::traits::StateReader;
 use crate::types::{
@@ -155,7 +155,7 @@ fn handle_status(
         ..ValidatedObservations::default()
     };
 
-    let ready_nodes = collect_ready_cursors(&graph, &obs)?;
+    let ready_nodes = collect_ready_cursors(config, &graph, &obs)?;
     let spec_status = Some(read_spec_status_readonly(config, &graph));
     let limit = parse_profile_from_run(&graph.run)?.limits.max_review_cycles;
     let review_cycles = graph
@@ -538,9 +538,15 @@ fn handle_next(
         now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
-    let schedule = compute_schedule(&graph, &obs)?;
+    let schedule = compute_schedule_with_specs(&graph, &obs, Some(&config.spec_collections))?;
 
-    let mut ready_cursors = collect_ready_cursors_for_schedule(&graph, &obs, &schedule, true)?;
+    let mut ready_cursors = collect_ready_cursors_for_schedule(
+        &config.spec_collections,
+        &graph,
+        &obs,
+        &schedule,
+        true,
+    )?;
     if let Some(limit) = req.limit {
         ready_cursors.truncate(limit);
     }
@@ -701,12 +707,19 @@ fn handle_context(
 }
 
 pub(crate) fn collect_ready_cursors_with_fallback(
+    spec_collections: &std::collections::BTreeMap<String, acdd_core::config::SpecConfig>,
     graph: &RunGraphSnapshot,
     obs: &ValidatedObservations,
     include_fallback_tref: bool,
 ) -> Result<Vec<String>, AcddError> {
-    let schedule = compute_schedule(graph, obs)?;
-    collect_ready_cursors_for_schedule(graph, obs, &schedule, include_fallback_tref)
+    let schedule = compute_schedule_with_specs(graph, obs, Some(spec_collections))?;
+    collect_ready_cursors_for_schedule(
+        spec_collections,
+        graph,
+        obs,
+        &schedule,
+        include_fallback_tref,
+    )
 }
 
 fn append_fallback_ready_task_gates(
@@ -732,12 +745,16 @@ fn append_fallback_ready_task_gates(
 }
 
 fn collect_ready_cursors_for_schedule(
+    spec_collections: &std::collections::BTreeMap<String, acdd_core::config::SpecConfig>,
     graph: &RunGraphSnapshot,
     obs: &ValidatedObservations,
     schedule: &crate::machine::schedule::ScheduleReport,
     include_fallback_tref: bool,
 ) -> Result<Vec<String>, AcddError> {
-    let profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run)?;
+    let profile = crate::machine::inputs::decode_machine_profile_from_run_with_specs(
+        &graph.run,
+        Some(spec_collections),
+    )?;
     let mut out = Vec::new();
     for nid in &schedule.ready_root_nodes {
         out.push(NodeCursor::from_node_id(nid)?.to_string());
@@ -794,10 +811,11 @@ fn collect_ready_cursors_for_schedule(
 }
 
 fn collect_ready_cursors(
+    config: &StateEngineConfig,
     graph: &RunGraphSnapshot,
     obs: &ValidatedObservations,
 ) -> Result<Vec<String>, AcddError> {
-    collect_ready_cursors_with_fallback(graph, obs, true)
+    collect_ready_cursors_with_fallback(&config.spec_collections, graph, obs, true)
 }
 
 fn read_spec_status_readonly(config: &StateEngineConfig, graph: &RunGraphSnapshot) -> SpecStatus {

@@ -200,7 +200,7 @@ fn collect_archive_candidate_docs(
     }
     if archive_dir != spec_dir {
         for rel in collect_markdown_in_dir(worktree, archive_dir, norm_spec, norm_archive) {
-            push_doc(rel, true, true);
+            push_doc(rel, true, false);
         }
     }
     for rel in collect_tracked_markdown_docs(worktree, norm_spec, norm_archive) {

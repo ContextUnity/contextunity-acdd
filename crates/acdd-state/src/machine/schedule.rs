@@ -6,7 +6,7 @@ use crate::machine::graph::{
     container_scope, has_settled_ancestor, is_post_task_root_node, is_pre_task_root_node,
     resolve_gate_def_in_snapshot, shares_parallel_ancestor,
 };
-use crate::machine::inputs::{decode_machine_profile_from_run, MachineProfileInput};
+use crate::machine::inputs::{decode_machine_profile_from_run_with_specs, MachineProfileInput};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunGraphSnapshot, ValidatedObservations,
 };
@@ -131,12 +131,14 @@ pub fn check_post_task_integration_barrier(
     Ok(())
 }
 
-/// Compute ready nodes, post-task barrier status, and topological execution waves.
-pub fn compute_schedule(
+/// Compute ready nodes, post-task barrier status, and topological execution waves using live
+/// `spec_collections` to expand `specs.<name>` references in persisted `runs.profile_json`.
+pub fn compute_schedule_with_specs(
     snapshot: &RunGraphSnapshot,
     obs: &ValidatedObservations,
+    spec_collections: Option<&BTreeMap<String, acdd_core::config::SpecConfig>>,
 ) -> Result<ScheduleReport, AcddError> {
-    let decoded = decode_machine_profile_from_run(&snapshot.run)?;
+    let decoded = decode_machine_profile_from_run_with_specs(&snapshot.run, spec_collections)?;
     compute_schedule_with_profile(snapshot, decoded.as_ref(), obs)
 }
 

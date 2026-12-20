@@ -116,12 +116,14 @@ impl PipelineDbSession {
 
     pub fn ensure_temp_frontier_tables(&self) -> Result<TempFrontierTables<'_>> {
         let _write = TempFrontierWriteGuard::enter(&self.connection)?;
-        let temp_store: i64 = self
-            .connection
-            .query_row("PRAGMA temp_store", [], |r| r.get(0))?;
-        if temp_store != 2 {
-            self.connection
-                .execute_batch("PRAGMA temp_store = MEMORY;")?;
+        if self.connection.is_autocommit() {
+            let temp_store: i64 = self
+                .connection
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))?;
+            if temp_store != 2 {
+                self.connection
+                    .execute_batch("PRAGMA temp_store = MEMORY;")?;
+            }
         }
         let mut tables = Vec::new();
         for (name, schema) in [
