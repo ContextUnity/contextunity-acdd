@@ -148,7 +148,7 @@ impl E2e {
             .unwrap()
             .nodes
             .iter()
-            .find(|n| n.node_id == node_id)
+            .find(|n| n.node_id.as_str() == node_id)
             .unwrap()
             .status
     }
@@ -319,7 +319,7 @@ fn seam_git_e2e_pre_verify_ownership_unobserved_proof_and_interrupted_trace_reco
     let pre_node = pre_snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "root:pre_verify")
+        .find(|n| n.node_id.as_str() == "root:pre_verify")
         .unwrap()
         .clone();
     pre_backend
@@ -412,7 +412,7 @@ fn seam_git_e2e_build_protected_scope_lazy_admission_and_immutable_candidate() {
         after_mixed_reject
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:t1")
+            .find(|n| n.node_id.as_str() == "task:t1")
             .unwrap()
             .extended_scope
             .is_empty(),
@@ -699,7 +699,10 @@ fn seam_git_e2e_handoff_integration_pre_verify_drift_reopen_and_archive_landing(
     {
         StateQueryOutput::List(l) => {
             assert_eq!((l.page.total_runs, l.page.total_tombstones), (0, 1));
-            assert_eq!(l.page.tombstones[0].spec_id.as_deref(), Some("AC-020"));
+            assert_eq!(
+                l.page.tombstones[0].spec_id.as_ref().map(|s| s.as_str()),
+                Some("AC-020")
+            );
             assert_eq!(
                 l.page.tombstones[0].terminal_status,
                 TerminalStatus::Completed

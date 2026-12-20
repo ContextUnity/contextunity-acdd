@@ -6,7 +6,7 @@ use crate::types::{
     TaskDependencyRecord,
 };
 use acdd_core::contracts::ids::{
-    CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
+    CommitOid, NodeId, RunId, RunName, SpecId, SubtaskRef, TaskRef, ThreadId, TreeOid, WorkerId,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::platform::telemetry::{SpanId, TraceId};
@@ -207,7 +207,7 @@ impl FromRow for RunRecord {
             profile_id: col(row, 4, "runs.profile_id")?,
             profile_json: col(row, 5, "runs.profile_json")?,
             spec_path: col(row, 6, "runs.spec_path")?,
-            spec_id: col(row, 7, "runs.spec_id")?,
+            spec_id: col_opt_id(row, 7, SpecId::new, "runs.spec_id")?,
             spec_digest: col(row, 8, "runs.spec_digest")?,
             attached_specs: col_json(row, 22, "runs.attached_specs_json")?,
             is_ephemeral: col_bool(row, 9, "runs.is_ephemeral")?,
@@ -249,8 +249,8 @@ impl FromRow for GateNodeRecord {
     fn from_row(row: &Row<'_>) -> Result<Self, AcddError> {
         Ok(GateNodeRecord {
             run_id: col_id(row, 0, RunId::new, "gate_nodes.run_id")?,
-            node_id: col(row, 1, "gate_nodes.node_id")?,
-            parent_id: col(row, 2, "gate_nodes.parent_id")?,
+            node_id: col_id(row, 1, NodeId::new, "gate_nodes.node_id")?,
+            parent_id: col_opt_id(row, 2, NodeId::new, "gate_nodes.parent_id")?,
             kind: parse_node_kind_compat(&col::<String>(row, 3, "gate_nodes.kind")?)?,
             task_ref: col_opt_id(row, 4, TaskRef::new, "gate_nodes.task_ref")?,
             gate_id: col(row, 5, "gate_nodes.gate_id")?,
@@ -309,7 +309,7 @@ impl FromRow for TaskDependencyRecord {
             task_ref: col_id(row, 1, TaskRef::new, "task_dependencies.task_ref")?,
             depends_on_workspace: col(row, 2, "task_dependencies.depends_on_workspace")?,
             depends_on_run_id: col_id(row, 3, RunId::new, "task_dependencies.depends_on_run_id")?,
-            depends_on_ref: if depends_on_ref_raw == TaskRef::WHOLE_SPEC {
+            depends_on_ref: if depends_on_ref_raw == TaskRef::whole_spec().as_str() {
                 TaskRef::whole_spec()
             } else {
                 parse_id(
@@ -327,7 +327,7 @@ impl FromRow for SubtaskRecord {
     fn from_row(row: &Row<'_>) -> Result<Self, AcddError> {
         Ok(SubtaskRecord {
             run_id: col_id(row, 0, RunId::new, "subtasks.run_id")?,
-            node_id: col(row, 1, "subtasks.node_id")?,
+            node_id: col_id(row, 1, NodeId::new, "subtasks.node_id")?,
             subtask_ref: col_id(row, 2, SubtaskRef::new, "subtasks.subtask_ref")?,
             seq_order: col_u32(row, 3, "subtasks.seq_order")?,
             title: col(row, 4, "subtasks.title")?,
@@ -343,7 +343,7 @@ impl FromRow for GateClaimRecord {
         Ok(GateClaimRecord {
             claim_id: Some(col(row, 0, "gate_claims.claim_id")?),
             run_id: col_id(row, 1, RunId::new, "gate_claims.run_id")?,
-            node_id: col(row, 2, "gate_claims.node_id")?,
+            node_id: col_id(row, 2, NodeId::new, "gate_claims.node_id")?,
             claim_revision: col_u32(row, 3, "gate_claims.claim_revision")?,
             worker_id: col_id(row, 4, WorkerId::new, "gate_claims.worker_id")?,
             session_fingerprint: col(row, 5, "gate_claims.session_fingerprint")?,
@@ -369,7 +369,7 @@ impl FromRow for GateTraceRecord {
         Ok(GateTraceRecord {
             trace_row_id: Some(col(row, 0, "gate_traces.trace_row_id")?),
             run_id: col_id(row, 1, RunId::new, "gate_traces.run_id")?,
-            node_id: col(row, 2, "gate_traces.node_id")?,
+            node_id: col_id(row, 2, NodeId::new, "gate_traces.node_id")?,
             claim_revision: col_u32(row, 3, "gate_traces.claim_revision")?,
             contract_revision: col_u32(row, 4, "gate_traces.contract_revision")?,
             execution_digest: col(row, 5, "gate_traces.execution_digest")?,
@@ -410,7 +410,7 @@ impl FromRow for GateArtifactRecord {
     fn from_row(row: &Row<'_>) -> Result<Self, AcddError> {
         Ok(GateArtifactRecord {
             run_id: col_id(row, 0, RunId::new, "gate_artifacts.run_id")?,
-            node_id: col(row, 1, "gate_artifacts.node_id")?,
+            node_id: col_id(row, 1, NodeId::new, "gate_artifacts.node_id")?,
             claim_revision: col_u32(row, 2, "gate_artifacts.claim_revision")?,
             kind: col_enum(row, 3, "gate_artifacts.kind")?,
             payload_json: col(row, 4, "gate_artifacts.payload_json")?,
@@ -432,8 +432,8 @@ impl FromRow for BlackboardRecord {
         Ok(BlackboardRecord {
             id: Some(col(row, 0, "blackboard.id")?),
             run_id: col_id(row, 1, RunId::new, "blackboard.run_id")?,
-            node_id: col(row, 2, "blackboard.node_id")?,
-            recipient_node_id: col(row, 3, "blackboard.recipient_node_id")?,
+            node_id: col_opt_id(row, 2, NodeId::new, "blackboard.node_id")?,
+            recipient_node_id: col_opt_id(row, 3, NodeId::new, "blackboard.recipient_node_id")?,
             subtask_ref: col_opt_id(row, 4, SubtaskRef::new, "blackboard.subtask_ref")?,
             gate: col(row, 5, "blackboard.gate")?,
             author: col(row, 6, "blackboard.author")?,
@@ -442,7 +442,7 @@ impl FromRow for BlackboardRecord {
             payload: col(row, 9, "blackboard.payload")?,
             created_at: col(row, 10, "blackboard.created_at")?,
             mentions,
-            thread_id: col(row, 12, "blackboard.thread_id")?,
+            thread_id: col_opt_id(row, 12, ThreadId::new, "blackboard.thread_id")?,
             seq: col(row, 13, "blackboard.seq")?,
         })
     }
@@ -455,7 +455,7 @@ impl FromRow for RunTombstoneRecord {
             run_name: col_id(row, 1, RunName::new, "run_tombstones.run_name")?,
             collection: col(row, 2, "run_tombstones.collection")?,
             workspace: col(row, 3, "run_tombstones.workspace")?,
-            spec_id: col(row, 4, "run_tombstones.spec_id")?,
+            spec_id: col_opt_id(row, 4, SpecId::new, "run_tombstones.spec_id")?,
             title: col(row, 5, "run_tombstones.title")?,
             profile_id: col(row, 6, "run_tombstones.profile_id")?,
             is_ephemeral: col_bool(row, 7, "run_tombstones.is_ephemeral")?,

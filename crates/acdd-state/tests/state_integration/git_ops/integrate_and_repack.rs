@@ -126,7 +126,7 @@ fn integrate_rebase_ff_lands_with_trailer_and_completeness_check() {
         &ScopedCommitReq {
             worktree: created_task.worktree.clone(),
             run_id: run_id.clone(),
-            node_id: "task:t0:deliver".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t0:deliver").unwrap(),
             claim_revision: 1,
             base_head: created_task.head_commit.clone(),
             admitted_scope: vec!["src/**".to_owned()],
@@ -480,7 +480,7 @@ fn verify_tasks_integrated_acdd_claim_deliver_trailer_rule_a_fallback() {
             &ScopedCommitReq {
                 worktree: crepo.to_path_buf(),
                 run_id: claim_run_id.clone(),
-                node_id,
+                node_id: acdd_core::contracts::ids::NodeId::new(node_id).unwrap(),
                 claim_revision: 1,
                 base_head,
                 admitted_scope: vec!["src/**".to_owned()],

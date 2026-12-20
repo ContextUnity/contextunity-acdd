@@ -101,7 +101,7 @@ fn check_expected_node_versions(
         let observed: Option<i64> = conn
             .query_row(
                 "SELECT node_version FROM gate_nodes WHERE run_id = ?1 AND node_id = ?2",
-                params![run_id.as_str(), exp.node_id],
+                params![run_id.as_str(), exp.node_id.as_str()],
                 |row| row.get(0),
             )
             .optional()
@@ -226,7 +226,7 @@ pub(super) fn order_nodes_parent_first_with_existing<'a>(
         let mut next_remaining = Vec::new();
         let mut progressed = false;
         for node in remaining {
-            let ready = match node.parent_id.as_deref() {
+            let ready = match node.parent_id.as_ref().map(|p| p.as_str()) {
                 None => true,
                 Some(pid) => inserted.contains(pid),
             };
@@ -372,7 +372,7 @@ impl SqliteTx<'_> {
                 .conn
                 .query_row(
                     "SELECT accepted_tree FROM gate_nodes WHERE run_id = ?1 AND node_id = ?2",
-                    params![run_id.as_str(), pred.node_id],
+                    params![run_id.as_str(), pred.node_id.as_str()],
                     |r| r.get(0),
                 )
                 .optional()
@@ -437,8 +437,8 @@ impl SqliteTx<'_> {
         )",
                 params![
                     node.run_id.as_str(),
-                    node.node_id,
-                    node.parent_id,
+                    node.node_id.as_str(),
+                    node.parent_id.as_ref().map(|p| p.as_str()),
                     node.kind.as_str(),
                     node.task_ref.as_ref().map(|t| t.as_str()),
                     node.gate_id,
@@ -485,7 +485,7 @@ impl SqliteTx<'_> {
             created_at = excluded.created_at",
                 params![
                     art.run_id.as_str(),
-                    art.node_id,
+                    art.node_id.as_str(),
                     i64::from(art.claim_revision),
                     art.kind.as_str(),
                     art.payload_json,
@@ -511,7 +511,7 @@ impl SqliteTx<'_> {
             updated_at = excluded.updated_at",
                 params![
                     subtask.run_id.as_str(),
-                    subtask.node_id,
+                    subtask.node_id.as_str(),
                     subtask.subtask_ref.as_str(),
                     i64::from(subtask.seq_order),
                     subtask.title,
@@ -548,8 +548,8 @@ impl SqliteTx<'_> {
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             item.run_id.as_str(),
-            item.node_id,
-            item.recipient_node_id,
+            item.node_id.as_ref().map(|n| n.as_str()),
+            item.recipient_node_id.as_ref().map(|n| n.as_str()),
             item.subtask_ref.as_ref().map(|s| s.as_str()),
             item.gate,
             item.author,
@@ -558,7 +558,7 @@ impl SqliteTx<'_> {
             item.payload,
             item.created_at,
             mentions_json,
-            item.thread_id,
+            item.thread_id.as_ref().map(|t| t.as_str()),
             next_seq,
         ],
     )
@@ -646,7 +646,7 @@ impl SqliteTx<'_> {
             sets.join(", ")
         );
         values.push(run_id.as_str().to_owned().into());
-        values.push(patch.node_id.clone().into());
+        values.push(patch.node_id.as_str().to_owned().into());
 
         if let Some(ver) = expected_version {
             let ver_i64 = i64::try_from(ver).map_err(|_| {

@@ -522,7 +522,10 @@ pub(super) async fn acdd_blackboard(server: &Server, p: BlackboardInput) -> Call
                 limit: p.limit,
                 offset: p.offset.unwrap_or(0),
                 generation: p.generation,
-                thread_id: p.thread_id,
+                thread_id: p
+                    .thread_id
+                    .map(acdd_core::contracts::ids::ThreadId::new)
+                    .transpose()?,
                 since_seq: p.since_seq,
                 recipient: p.recipient,
                 mentions_only: p.mentions_only.unwrap_or(false),
@@ -586,7 +589,10 @@ pub(super) async fn acdd_blackboard(server: &Server, p: BlackboardInput) -> Call
                 wait: acdd_core::BlackboardWaitReq {
                     since_seq: p.since_seq.unwrap_or(0),
                     mentions_only: p.mentions_only.unwrap_or(true),
-                    thread_id: p.thread_id,
+                    thread_id: p
+                        .thread_id
+                        .map(acdd_core::contracts::ids::ThreadId::new)
+                        .transpose()?,
                     recipient,
                     timeout_seconds,
                 },

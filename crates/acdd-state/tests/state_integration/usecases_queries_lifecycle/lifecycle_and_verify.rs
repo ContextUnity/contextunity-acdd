@@ -113,14 +113,14 @@ impl Checkout {
         let mut producer = build_rich_graph(&primary, "producer-id", IsolationMode::InPlace);
         producer.run.worktree = Some(linked.display().to_string());
         producer.run.run_name = RunName::new("producer-case").unwrap();
-        producer.run.spec_id = Some("AC-PRODUCER".to_owned());
+        producer.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-PRODUCER").unwrap());
         let mut completed = producer
             .nodes
             .iter()
-            .find(|node| node.node_id == "task:t1")
+            .find(|node| node.node_id.as_str() == "task:t1")
             .unwrap()
             .clone();
-        completed.node_id = "task:build".into();
+        completed.node_id = acdd_core::contracts::ids::NodeId::new("task:build").unwrap();
         completed.task_ref = Some(TaskRef::new("build").unwrap());
         completed.status = NodeStatus::Completed;
         producer.nodes.push(completed);
@@ -621,19 +621,23 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
     if let Some(n) = graph
         .nodes
         .iter_mut()
-        .find(|n| n.node_id == "task:t2:build")
+        .find(|n| n.node_id.as_str() == "task:t2:build")
     {
         n.status = NodeStatus::InProgress;
         n.claim_revision = 1;
         n.worker_id = Some(WorkerId::new("worker-b").unwrap());
     }
-    if let Some(n) = graph.nodes.iter_mut().find(|n| n.node_id == "task:t2") {
+    if let Some(n) = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_id.as_str() == "task:t2")
+    {
         n.status = NodeStatus::InProgress;
     }
     graph.claims.push(GateClaimRecord {
         claim_id: None,
         run_id: RunId::new("run-life-001").unwrap(),
-        node_id: "task:t2:build".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t2:build").unwrap(),
         claim_revision: 1,
         worker_id: WorkerId::new("worker-b").unwrap(),
         session_fingerprint: Some("host:1:1".to_owned()),
@@ -825,11 +829,15 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
         .unwrap();
     harness
         .exec_tx(|tx| {
-            let t1_n = snap.nodes.iter().find(|n| n.node_id == "task:t1").unwrap();
+            let t1_n = snap
+                .nodes
+                .iter()
+                .find(|n| n.node_id.as_str() == "task:t1")
+                .unwrap();
             let t1_b = snap
                 .nodes
                 .iter()
-                .find(|n| n.node_id == "task:t1:build")
+                .find(|n| n.node_id.as_str() == "task:t1:build")
                 .unwrap();
             let tree = TreeOid::new("fedcba9876543210fedcba9876543210fedcba98").unwrap();
             let mut p1 = NodeStatusPatch::status_only("task:t1", NodeStatus::Completed);
@@ -928,7 +936,7 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
     let done_id = RunId::new("run-life-done").unwrap();
     done_graph.run.run_id = done_id.clone();
     done_graph.run.run_name = RunName::new("done-run").unwrap();
-    done_graph.run.spec_id = Some("AC-DONE".to_owned());
+    done_graph.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-DONE").unwrap());
     done_graph.run.worktree = None;
     done_graph.run.branch = None;
     for node in &mut done_graph.nodes {

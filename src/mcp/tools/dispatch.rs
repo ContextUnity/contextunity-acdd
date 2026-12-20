@@ -694,7 +694,7 @@ async fn execute_plugin_tool_route(
             run_id: span_ctx.as_ref().map(|c| c.run_id.clone()),
             node_cursor: span_ctx
                 .as_ref()
-                .and_then(|c| NodeCursor::from_node_id(&c.node_id).ok()), // allow-discard: omit cursor when node id unparseable
+                .and_then(|c| NodeCursor::from_node_id(c.node_id.as_str()).ok()), // allow-discard: omit cursor when node id unparseable
         };
         providers.call_tool(&tool_name_owned, &Value::Object(filtered_args), &req)
     })

@@ -112,7 +112,7 @@ fn load_and_validate_existing_archive(
         .run
         .spec_id
         .as_ref()
-        .is_some_and(|expected| &existing_doc.id != expected)
+        .is_some_and(|expected| existing_doc.id != expected.as_str())
     {
         return Err(AcddError::new(
             ErrorCode::ExternalGitDrift,
@@ -120,7 +120,7 @@ fn load_and_validate_existing_archive(
                 "existing archive '{}' spec_id '{}' does not match active run spec_id '{}'",
                 archive_abs.display(),
                 existing_doc.id,
-                snapshot.run.spec_id.as_deref().unwrap_or("")
+                snapshot.run.spec_id.as_ref().map_or("", |s| s.as_str())
             ),
         ));
     }
@@ -556,7 +556,7 @@ pub(super) fn finalize_with_prune(
     );
     let spec_id = spec_doc
         .as_ref()
-        .map(|d| d.id.clone())
+        .and_then(|d| acdd_core::contracts::ids::SpecId::new(&d.id).ok())
         .or_else(|| snapshot.run.spec_id.clone());
     let title = spec_doc
         .as_ref()

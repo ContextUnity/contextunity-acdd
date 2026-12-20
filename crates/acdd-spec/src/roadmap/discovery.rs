@@ -311,8 +311,11 @@ fn resolve_spec_copies_and_divergence(
                 divergence_warnings,
             )
         };
+        let Ok(spec_id_typed) = acdd_core::contracts::ids::SpecId::new(&spec_id) else {
+            continue;
+        };
         let to_info = |chosen: DiscoveredCopy, source_worktree| SpecInfo {
-            spec_id: spec_id.clone(),
+            spec_id: spec_id_typed.clone(),
             effective_spec: chosen.effective_spec,
             roadmap_visible: chosen.roadmap_visible,
             path: chosen.rel_path,
@@ -706,7 +709,7 @@ pub(super) fn materialize_checkout_spec(
     let (effective_spec, roadmap_visible) =
         resolve_effective_spec_meta(doc, &collection, &scoped.collections);
     Some(SpecInfo {
-        spec_id: doc.id.clone(),
+        spec_id: acdd_core::contracts::ids::SpecId::new(&doc.id).ok()?,
         effective_spec,
         roadmap_visible,
         path,

@@ -50,7 +50,10 @@ fn swarm_fallback_resolves_unique_definitions_and_fails_closed_on_ambiguity() {
     let unlinked = sample_snapshot(&RunId::new("run-swarm-fallback").unwrap());
     let mut linked = unlinked.clone();
     let mut swarm_node = linked.nodes[0].clone();
-    (swarm_node.node_id, swarm_node.gate_id) = ("tasks#0".to_owned(), "b".to_owned());
+    (swarm_node.node_id, swarm_node.gate_id) = (
+        acdd_core::contracts::ids::NodeId::new("tasks#0").unwrap(),
+        "b".to_owned(),
+    );
     (swarm_node.kind, swarm_node.task_ref) = (NodeKind::Container, None);
     linked.nodes[0].parent_id = Some(swarm_node.node_id.clone());
     linked.nodes.push(swarm_node);
@@ -76,7 +79,7 @@ fn swarm_fallback_resolves_unique_definitions_and_fails_closed_on_ambiguity() {
         let node = snapshot
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:T1:deliver")
+            .find(|n| n.node_id.as_str() == "task:T1:deliver")
             .unwrap();
         match resolve_gate_def_in_snapshot(snapshot, &profile, node) {
             Ok(found) => assert!(resolves && found.id.as_str() == "deliver"),

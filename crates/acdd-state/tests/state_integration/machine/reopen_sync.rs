@@ -78,7 +78,8 @@ fn blueprint_done_fixture() -> Fixture {
     );
     snap.artifacts.push(acdd_state::types::GateArtifactRecord {
         run_id: snap.run.run_id.clone(),
-        node_id: "root:blueprint_synthesis.synthesize".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("root:blueprint_synthesis.synthesize")
+            .unwrap(),
         claim_revision: 1,
         kind: ArtifactKind::Proof,
         payload_json: r#"{"tasks":{"T1":{}}}"#.to_owned(),
@@ -253,7 +254,7 @@ fn plan_rebind_sync_after_reopen(
     let t1_sub = snap
         .subtasks
         .iter_mut()
-        .find(|s| s.node_id == "task:T1")
+        .find(|s| s.node_id.as_str() == "task:T1")
         .unwrap();
     t1_sub.status = SubtaskStatus::InProgress;
     t1_sub.evidence = Some("runtime wip".to_owned());
@@ -305,7 +306,7 @@ fn rebind_t1_only(
     let spec = t1_only_spec(snap, digest);
     snap.nodes
         .retain(|n| n.task_ref.as_ref().is_none_or(|tr| *tr == t("T1")));
-    snap.subtasks.retain(|s| s.node_id == "task:T1");
+    snap.subtasks.retain(|s| s.node_id.as_str() == "task:T1");
     let plan = plan_sync(
         snap,
         base,
@@ -341,8 +342,8 @@ fn completed_t4_node(
 ) -> GateNodeRecord {
     GateNodeRecord {
         run_id: run_id.clone(),
-        node_id: node_id.to_owned(),
-        parent_id: Some(parent_id.to_owned()),
+        node_id: acdd_core::contracts::ids::NodeId::new(node_id).unwrap(),
+        parent_id: Some(acdd_core::contracts::ids::NodeId::new(parent_id).unwrap()),
         kind,
         task_ref: Some(t("T4")),
         gate_id: gate_id.to_owned(),
@@ -485,13 +486,13 @@ fn extend_scope_supports_non_terminal_root_polish_only() {
     if let Some(existing) = polish_snap
         .nodes
         .iter_mut()
-        .find(|n| n.node_id == "root:polish")
+        .find(|n| n.node_id.as_str() == "root:polish")
     {
         existing.status = NodeStatus::Ready;
         existing.scope = polish_scope;
     } else {
         let mut polish_node = find_node(&polish_snap, "root:handoff").clone();
-        polish_node.node_id = "root:polish".to_owned();
+        polish_node.node_id = acdd_core::contracts::ids::NodeId::new("root:polish").unwrap();
         polish_node.gate_id = "polish".to_owned();
         polish_node.status = NodeStatus::Ready;
         polish_node.scope = polish_scope;
@@ -579,7 +580,7 @@ fn reopen_cascade_stales_dependents_and_stale_overlap_does_not_block_claim() {
 fn sync_rebind_after_reopening_synthesize_adds_nodes_and_preserves_runtime_state() {
     let (profile, mut snap, obs) = cascade_reopened_fixture();
     let (sync_ok, _) = plan_rebind_sync_after_reopen(&mut snap, &profile, &obs);
-    let added = |id: &str| sync_ok.added_nodes.iter().any(|n| n.node_id == id);
+    let added = |id: &str| sync_ok.added_nodes.iter().any(|n| n.node_id.as_str() == id);
     assert!(added("task:T4"));
     assert!(added("task:T1:lint"));
     assert!(added("task:T2:lint"));
@@ -593,14 +594,14 @@ fn sync_rebind_after_reopening_synthesize_adds_nodes_and_preserves_runtime_state
         .transition
         .node_patches
         .iter()
-        .any(|p| p.node_id == "task:T3"));
+        .any(|p| p.node_id.as_str() == "task:T3"));
 
     apply_sync_plan_in_memory(&mut snap, &sync_ok);
     // Runtime subtask status/evidence survived sync.
     let t1_sub = snap
         .subtasks
         .iter()
-        .find(|s| s.node_id == "task:T1")
+        .find(|s| s.node_id.as_str() == "task:T1")
         .unwrap();
     assert_eq!(t1_sub.status, SubtaskStatus::InProgress);
     assert_eq!(t1_sub.evidence.as_deref(), Some("runtime wip"));
@@ -856,7 +857,7 @@ fn rebind_profile_fails_closed_on_kind_change_and_skips_children_under_completed
     assert!(!done_sync
         .added_nodes
         .iter()
-        .any(|n| n.node_id == "root:blueprint_synthesis.late_extra"));
+        .any(|n| n.node_id.as_str() == "root:blueprint_synthesis.late_extra"));
 }
 
 #[test]
@@ -921,7 +922,7 @@ fn unified_tree_nested_shards_when_empty_and_reopen_sync_matrix() {
         snap(&rid)
             .nodes
             .into_iter()
-            .find(|n| n.node_id == id)
+            .find(|n| n.node_id.as_str() == id)
             .unwrap()
             .status
     };
@@ -1062,5 +1063,8 @@ fn unified_tree_nested_shards_when_empty_and_reopen_sync_matrix() {
         }
     }
     let sp_t = run_sync(&term, true, |p| push_sw(&mut p.gates[0], "lint")).unwrap();
-    assert!(sp_t.added_nodes.iter().any(|n| n.node_id == "task:S1:lint"));
+    assert!(sp_t
+        .added_nodes
+        .iter()
+        .any(|n| n.node_id.as_str() == "task:S1:lint"));
 }

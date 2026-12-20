@@ -317,7 +317,7 @@ gates:
     assert_eq!(
         snap.nodes
             .iter()
-            .find(|n| n.node_id == "root:build")
+            .find(|n| n.node_id.as_str() == "root:build")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -325,7 +325,7 @@ gates:
     let c_round2 = snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "root:checks.c")
+        .find(|n| n.node_id.as_str() == "root:checks.c")
         .unwrap();
     assert_eq!(c_round2.status, NodeStatus::Pending);
     assert_eq!(
@@ -335,7 +335,7 @@ gates:
     let consolidated = snap
         .artifacts
         .iter()
-        .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+        .rfind(|a| a.node_id.as_str() == "root:checks" && a.kind == ArtifactKind::Findings)
         .expect("consolidated findings artifact on root:checks");
     let val: serde_json::Value = serde_json::from_str(&consolidated.payload_json).unwrap();
     assert_eq!(val["kind"], "architectural_drift");
@@ -375,7 +375,7 @@ gates:
         snap_r2
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.c")
+            .find(|n| n.node_id.as_str() == "root:checks.c")
             .unwrap()
             .status,
         NodeStatus::Pending
@@ -471,7 +471,7 @@ gates:
         snap3
             .nodes
             .iter()
-            .find(|n| n.node_id == id)
+            .find(|n| n.node_id.as_str() == id)
             .map(|n| n.status)
             .unwrap()
     };
@@ -583,7 +583,7 @@ fn parallel_barrier_declarative_priority_matrix() {
         let node_a = unchanged
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:checks.a")
+            .find(|n| n.node_id.as_str() == "root:checks.a")
             .unwrap();
         assert_eq!(node_a.status, NodeStatus::InProgress, "{label}");
         assert_eq!(node_a.attempt, 0, "{label}");
@@ -591,7 +591,7 @@ fn parallel_barrier_declarative_priority_matrix() {
             unchanged
                 .claims
                 .iter()
-                .any(|c| c.node_id == "root:checks.a" && c.outcome == ClaimOutcome::Active),
+                .any(|c| c.node_id.as_str() == "root:checks.a" && c.outcome == ClaimOutcome::Active),
             "{label}: active claim must remain intact"
         );
         assert!(
@@ -721,7 +721,7 @@ gates:
         assert_eq!(
             snap.nodes
                 .iter()
-                .find(|n| n.node_id == expected_ready_node)
+                .find(|n| n.node_id.as_str() == expected_ready_node)
                 .unwrap()
                 .status,
             NodeStatus::Ready,
@@ -730,7 +730,7 @@ gates:
         let art = snap
             .artifacts
             .iter()
-            .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+            .rfind(|a| a.node_id.as_str() == "root:checks" && a.kind == ArtifactKind::Findings)
             .unwrap();
         let val: serde_json::Value = serde_json::from_str(&art.payload_json).unwrap();
         assert_eq!(val["kind"], expected_kind, "{label}");
@@ -829,7 +829,7 @@ gates:
         assert_eq!(
             snap.nodes
                 .iter()
-                .find(|n| n.node_id == "root:build")
+                .find(|n| n.node_id.as_str() == "root:build")
                 .unwrap()
                 .status,
             NodeStatus::Ready,
@@ -838,7 +838,7 @@ gates:
         assert_eq!(
             snap.nodes
                 .iter()
-                .find(|n| n.node_id == "root:checks.b")
+                .find(|n| n.node_id.as_str() == "root:checks.b")
                 .unwrap()
                 .status,
             NodeStatus::Pending,
@@ -847,7 +847,7 @@ gates:
         let art = snap
             .artifacts
             .iter()
-            .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+            .rfind(|a| a.node_id.as_str() == "root:checks" && a.kind == ArtifactKind::Findings)
             .unwrap();
         let val: serde_json::Value = serde_json::from_str(&art.payload_json).unwrap();
         assert_eq!(val["kind"], "bugfix", "{label}");
@@ -940,7 +940,7 @@ gates:
         assert_eq!(
             snap.nodes
                 .iter()
-                .find(|n| n.node_id == "root:build")
+                .find(|n| n.node_id.as_str() == "root:build")
                 .unwrap()
                 .status,
             NodeStatus::Ready,
@@ -949,7 +949,7 @@ gates:
         assert_eq!(
             snap.nodes
                 .iter()
-                .find(|n| n.node_id == "root:done")
+                .find(|n| n.node_id.as_str() == "root:done")
                 .unwrap()
                 .status,
             NodeStatus::Pending,
@@ -958,7 +958,7 @@ gates:
         let art = snap
             .artifacts
             .iter()
-            .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+            .rfind(|a| a.node_id.as_str() == "root:checks" && a.kind == ArtifactKind::Findings)
             .unwrap();
         let val: serde_json::Value = serde_json::from_str(&art.payload_json).unwrap();
         assert_eq!(val["reset_worker_context"], true, "{label}");
@@ -1062,7 +1062,7 @@ gates:
         g6_done
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:1:work")
+            .find(|n| n.node_id.as_str() == "task:1:work")
             .unwrap()
             .status,
         NodeStatus::Cancelled,

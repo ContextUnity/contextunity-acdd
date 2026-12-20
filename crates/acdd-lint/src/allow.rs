@@ -1,5 +1,6 @@
 //! The lint allow baseline file and the deferred public-seam matching shared by lint gates.
 
+use acdd_core::contracts::ids::RuleId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::normalize_rel_path;
 use schemars::JsonSchema;
@@ -20,7 +21,7 @@ const fn default_allow_version() -> u32 {
 )]
 #[serde(deny_unknown_fields)]
 pub struct LintAllowEntry {
-    pub rule_id: String,
+    pub rule_id: RuleId,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
@@ -34,7 +35,7 @@ pub struct LintAllowEntry {
 impl LintAllowEntry {
     /// Construct a normalized allow-baseline entry excluding line numbers.
     pub fn from_parts(
-        rule_id: &str,
+        rule_id: RuleId,
         path: &str,
         symbol: Option<&str>,
         target: Option<&str>,
@@ -46,7 +47,7 @@ impl LintAllowEntry {
         };
         let p = path.trim();
         Self {
-            rule_id: rule_id.trim().to_owned(),
+            rule_id,
             path: normalize_rel_path(p).unwrap_or_else(|| p.to_owned()),
             symbol: trim_opt(symbol),
             target: trim_opt(target),
@@ -64,12 +65,6 @@ impl LintAllowEntry {
 
     /// Validate entry fields fail-closed.
     pub fn validate(&self) -> Result<(), AcddError> {
-        if self.rule_id.trim().is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "lint allow entry 'rule_id' must not be empty",
-            ));
-        }
         if normalize_rel_path(&self.path).is_none() {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -122,7 +117,7 @@ impl LintAllowFile {
             *e = LintAllowEntry {
                 reason: e.reason.take(),
                 ..LintAllowEntry::from_parts(
-                    &e.rule_id,
+                    e.rule_id.clone(),
                     &e.path,
                     e.symbol.as_deref(),
                     e.target.as_deref(),

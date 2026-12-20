@@ -276,7 +276,7 @@ impl MachineProfileInput {
             if gate.pass.is_some() {
                 return Ok(false);
             }
-            let Some(pid) = node.parent_id.as_deref() else {
+            let Some(pid) = node.parent_id.as_ref().map(|p| p.as_str()) else {
                 return Ok(false);
             };
             let parent = crate::machine::graph::find_node(snapshot, pid)?;

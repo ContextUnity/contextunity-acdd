@@ -538,10 +538,9 @@ fn seam_review_cycle_limit_is_cumulative_across_reopen_and_sync() {
         };
         assert_eq!(status.review_cycles["task:t1"].count, cycles_at_claim + 1);
         assert_eq!(
-            status
-                .nodes
-                .iter()
-                .any(|n| n.node_id == "task:t1:review" && n.status == NodeStatus::Escalated),
+            status.nodes.iter().any(
+                |n| n.node_id.as_str() == "task:t1:review" && n.status == NodeStatus::Escalated
+            ),
             escalates,
             "reopen={reopen:?}"
         );

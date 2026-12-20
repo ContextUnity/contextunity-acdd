@@ -102,7 +102,7 @@ fn archive_matches_run(doc: &SpecDocument, row: &RestoredActiveRun) -> bool {
         return false;
     }
     if let Some(ref expected_spec_id) = row.spec_id {
-        if &doc.id != expected_spec_id {
+        if doc.id != expected_spec_id.as_str() {
             return false;
         }
     }
@@ -205,7 +205,9 @@ pub(crate) fn reconcile_restored_runs_with_archives(
             continue;
         };
 
-        let spec_id = Some(doc.id).or_else(|| row.spec_id.clone());
+        let spec_id = acdd_core::contracts::ids::SpecId::new(doc.id)
+            .ok()
+            .or_else(|| row.spec_id.clone());
         let title = if doc.title.trim().is_empty() {
             row.run_name.clone()
         } else {

@@ -629,7 +629,7 @@ fn in_memory_run_lifecycle_claims_subtasks_scope_reopen_sync_and_clear_matrix() 
     else {
         panic!("expected DraftResp");
     };
-    assert_eq!(drafted.spec_id, "AC-006");
+    assert_eq!(drafted.spec_id.as_str(), "AC-006");
     assert!(ws.path(&drafted.spec_path).is_file());
     super::support::git_cmd(ws.root(), &["add", &drafted.spec_path]);
     super::support::git_cmd(ws.root(), &["commit", "-m", "commit drafted spec"]);

@@ -146,7 +146,7 @@ fn wait_query(
         wait: BlackboardWaitReq {
             since_seq,
             mentions_only: true,
-            thread_id: thread_id.map(str::to_owned),
+            thread_id: thread_id.map(|t| acdd_core::contracts::ids::ThreadId::new(t).unwrap()),
             recipient,
             timeout_seconds,
         },
@@ -267,7 +267,10 @@ fn nested_coordinator_mention_resolves_only_to_inner_coordinator() {
     let (fx, run) = BbFx::nested();
     let inner_post = fx.seed_posts(&run, 1).remove(0);
     assert_eq!(inner_post.seq, 1);
-    assert_eq!(inner_post.thread_id.as_deref(), Some("root:outer.inner"));
+    assert_eq!(
+        inner_post.thread_id.as_ref().map(|t| t.as_str()),
+        Some("root:outer.inner")
+    );
     assert_eq!(
         inner_post.mentions,
         vec!["@agent:inner_coord@root:outer.inner"]
@@ -406,7 +409,10 @@ fn swarm_container_resolves_coordinator_and_thread_id_on_wait() {
     )) else {
         panic!("expected BlackboardPost");
     };
-    assert_eq!(sw_post.entry.thread_id.as_deref(), Some("tasks#0"));
+    assert_eq!(
+        sw_post.entry.thread_id.as_ref().map(|t| t.as_str()),
+        Some("tasks#0")
+    );
     assert_eq!(sw_post.entry.mentions, vec!["@agent:coord@tasks#0"]);
     let sw_wait = fx.wait(wait_query(
         &sw_run,

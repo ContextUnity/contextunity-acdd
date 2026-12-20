@@ -171,14 +171,20 @@ pub(super) fn make_task(
 }
 
 pub(super) fn find_node<'a>(snap: &'a RunGraphSnapshot, id: &str) -> &'a GateNodeRecord {
-    snap.nodes.iter().find(|n| n.node_id == id).unwrap()
+    snap.nodes
+        .iter()
+        .find(|n| n.node_id.as_str() == id)
+        .unwrap()
 }
 
 pub(super) fn find_node_mut<'a>(
     snap: &'a mut RunGraphSnapshot,
     id: &str,
 ) -> &'a mut GateNodeRecord {
-    snap.nodes.iter_mut().find(|n| n.node_id == id).unwrap()
+    snap.nodes
+        .iter_mut()
+        .find(|n| n.node_id.as_str() == id)
+        .unwrap()
 }
 
 pub(super) fn set_nodes_status(

@@ -36,8 +36,12 @@ pub(crate) fn parse_task_dependency_with_db(
             task_ref,
             item_ref,
         } => {
-            let rid =
-                resolve_external_run_id(Path::new(current_workspace), &spec_id, local_db, false)?;
+            let rid = resolve_external_run_id(
+                Path::new(current_workspace),
+                spec_id.as_str(),
+                local_db,
+                false,
+            )?;
             let tref = match task_ref.or(item_ref) {
                 Some(t) => TaskRef::new(&t)?,
                 None => TaskRef::whole_spec(),
@@ -66,7 +70,7 @@ pub(crate) fn parse_task_dependency_with_db(
             let scoped = primary.is_some_and(|root| {
                 acdd_core::git::primary_worktree_root(&canon_ws).as_ref() == Some(&root)
             });
-            let rid = resolve_external_run_id(&canon_ws, &spec_id, local_db, scoped)?;
+            let rid = resolve_external_run_id(&canon_ws, spec_id.as_str(), local_db, scoped)?;
             let tref = match task_ref.or(item_ref) {
                 Some(t) => TaskRef::new(&t)?,
                 None => TaskRef::whole_spec(),
@@ -156,7 +160,7 @@ pub(crate) fn run_in_checkout(run: &RunRecord, checkout: &Path) -> bool {
 pub(crate) fn run_matches_selector(run: &RunRecord, selector: &str) -> bool {
     run.run_id.as_str() == selector
         || run.run_name.as_str() == selector
-        || run.spec_id.as_deref() == Some(selector)
+        || run.spec_id.as_ref().map(|s| s.as_str()) == Some(selector)
 }
 
 /// Persisted run id, or that run's spec id when the run lies outside an explicit checkout.
@@ -167,7 +171,7 @@ pub(crate) fn checkout_scoped_target_selector<'a>(
 ) -> &'a str {
     persisted
         .filter(|run| checkout.is_some_and(|checkout| !run_in_checkout(run, checkout)))
-        .and_then(|run| run.spec_id.as_deref())
+        .and_then(|run| run.spec_id.as_ref().map(|s| s.as_str()))
         .unwrap_or(persisted_id)
 }
 

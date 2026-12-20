@@ -131,7 +131,7 @@ gates:
         snap_count
             .nodes
             .iter()
-            .any(|n| n.node_id.starts_with("task:0:") && n.status == NodeStatus::Ready),
+            .any(|n| n.node_id.as_str().starts_with("task:0:") && n.status == NodeStatus::Ready),
         "over: {{ count: 1 }} must materialize shard 0"
     );
 
@@ -174,22 +174,22 @@ gates:
     let final_node = snap_after_plan
         .nodes
         .iter()
-        .find(|n| n.node_id == "root:final_gate")
+        .find(|n| n.node_id.as_str() == "root:final_gate")
         .unwrap();
     let s1_gate = snap_after_plan
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:s1:check")
+        .find(|n| n.node_id.as_str() == "task:s1:check")
         .unwrap();
     let s0_task = snap_after_plan
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:s0")
+        .find(|n| n.node_id.as_str() == "task:s0")
         .unwrap();
     let s1_task = snap_after_plan
         .nodes
         .iter()
-        .find(|n| n.node_id == "task:s1")
+        .find(|n| n.node_id.as_str() == "task:s1")
         .unwrap();
     assert!(
         final_node.seq_order > s1_gate.seq_order,
@@ -288,7 +288,7 @@ gates:
         g1_after_rej
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:0:poll")
+            .find(|n| n.node_id.as_str() == "task:0:poll")
             .unwrap()
             .status,
         NodeStatus::Ready,
@@ -309,7 +309,7 @@ gates:
         g1_after_poll
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:triage")
+            .find(|n| n.node_id.as_str() == "root:triage")
             .unwrap()
             .status,
         NodeStatus::Ready,
@@ -395,7 +395,7 @@ gates:
         g2_start
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:blueprint")
+            .find(|n| n.node_id.as_str() == "root:blueprint")
             .unwrap()
             .status,
         NodeStatus::Completed
@@ -404,7 +404,7 @@ gates:
         g2_start
             .nodes
             .iter()
-            .find(|n| n.node_id == "task:T-01:build")
+            .find(|n| n.node_id.as_str() == "task:T-01:build")
             .unwrap()
             .status,
         NodeStatus::Ready,
@@ -479,7 +479,7 @@ fn run_graph(h: &RunHarness, run: &str) -> RunGraphSnapshot {
 fn node_status(g: &RunGraphSnapshot, node_id: &str) -> NodeStatus {
     g.nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .unwrap()
         .status
 }
@@ -597,7 +597,7 @@ gates:
         g4_start
             .nodes
             .iter()
-            .find(|n| n.node_id == node_id)
+            .find(|n| n.node_id.as_str() == node_id)
             .unwrap()
     };
     let inner_node = find("root:outer_par.inner_swarm");
@@ -643,7 +643,7 @@ gates:
         .find(|n| n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id == "second_swarm")
         .expect("sequential second_swarm must materialize and activate");
     assert_eq!(second_shard_gate.status, NodeStatus::Ready);
-    let second_cursor = NodeCursor::from_node_id(&second_shard_gate.node_id)
+    let second_cursor = NodeCursor::from_node_id(second_shard_gate.node_id.as_str())
         .unwrap()
         .to_string();
     fx.claim_pass(&h4, &run4, &second_cursor, "agent_b");
@@ -807,7 +807,7 @@ gates:
         g11_after
             .artifacts
             .iter()
-            .any(|a| a.node_id == "root:par" && a.kind == ArtifactKind::Findings),
+            .any(|a| a.node_id.as_str() == "root:par" && a.kind == ArtifactKind::Findings),
         "consolidated Findings artifact must be emitted on root:par"
     );
 }

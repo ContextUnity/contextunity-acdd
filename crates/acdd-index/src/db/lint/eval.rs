@@ -66,7 +66,7 @@ const NOT_APPLICABLE: &str = "not_applicable";
 
 #[derive(Debug, Clone, Serialize)]
 struct FixtureEvalResult {
-    rule_id: String,
+    rule_id: acdd_core::contracts::ids::RuleId,
     expected: &'static str,
     actual: &'static str,
     passed: bool,
@@ -81,7 +81,8 @@ struct FixtureEvalResult {
 impl FixtureEvalResult {
     fn not_applicable(rule_id: &str, reason: String) -> Self {
         Self {
-            rule_id: rule_id.to_owned(),
+            rule_id: acdd_core::contracts::ids::RuleId::new(rule_id)
+                .expect("valid built-in or repository rule_id"),
             expected: NOT_APPLICABLE,
             actual: NOT_APPLICABLE,
             passed: true,
@@ -357,7 +358,8 @@ fn eval_single_fixture(
     });
 
     Ok(FixtureEvalResult {
-        rule_id: target.id().to_owned(),
+        rule_id: acdd_core::contracts::ids::RuleId::new(target.id())
+            .map_err(|e| anyhow::anyhow!("invalid rule_id '{}': {e}", target.id()))?,
         expected: expectation.as_str(),
         actual,
         passed,

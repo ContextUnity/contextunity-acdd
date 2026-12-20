@@ -198,7 +198,7 @@ fn pre(
     StoragePreconditions {
         expected_run_generation: generation,
         expected_node_versions: vec![NodeVersionExpectation {
-            node_id: T1_BUILD.to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new(T1_BUILD).unwrap(),
             expected_version: node_version,
         }],
         expected_claim_revision: claim_revision,
@@ -239,7 +239,7 @@ fn admit_t1_build(
                 &RunId::new("run-cas-1").unwrap(),
                 &preconditions,
                 &ClaimInsertInput {
-                    node_id: T1_BUILD.to_owned(),
+                    node_id: acdd_core::contracts::ids::NodeId::new(T1_BUILD).unwrap(),
                     claim_revision,
                     worker_id: worker.clone(),
                     session_fingerprint: Some(fingerprint.to_owned()),
@@ -359,7 +359,7 @@ fn cas_claim_supersede_resolution_and_conflict_matrix() {
     // Table-driven CAS conflict matrix for apply_transition_plan.
     let mut missing_predecessor = pre(5, 5, Some(3), Some(&worker1));
     missing_predecessor.required_predecessor_trees = vec![PredecessorTreeExpectation {
-        node_id: T1_BUILD.to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new(T1_BUILD).unwrap(),
         expected_accepted_tree: oid_tree('f'),
     }];
     let stale_cases: Vec<(&str, StoragePreconditions)> = vec![
@@ -400,7 +400,7 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
                 &pre(5, 5, Some(3), Some(&worker1)),
                 &TraceStartInput {
                     run_id: rid.clone(),
-                    node_id: T1_BUILD.to_owned(),
+                    node_id: acdd_core::contracts::ids::NodeId::new(T1_BUILD).unwrap(),
                     claim_revision: 3,
                     contract_revision: 1,
                     execution_digest: "exec1".to_owned(),
@@ -446,7 +446,7 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
     let bb_item = BlackboardRecord {
         id: None,
         run_id: rid.clone(),
-        node_id: Some(T1_BUILD.to_owned()),
+        node_id: Some(acdd_core::contracts::ids::NodeId::new(T1_BUILD).unwrap()),
         recipient_node_id: None,
         subtask_ref: None,
         gate: Some("build".to_owned()),
@@ -466,14 +466,14 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
         satisfied: true,
     }];
     transition.claim_patches = vec![ClaimOutcomePatch {
-        node_id: T1_BUILD.to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new(T1_BUILD).unwrap(),
         claim_revision: 3,
         outcome: ClaimOutcome::Passed,
         ended_at: "2026-11-17T10:02:06.000Z".to_owned(),
     }];
     transition.new_artifacts = vec![GateArtifactRecord {
         run_id: rid.clone(),
-        node_id: T1_BUILD.to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new(T1_BUILD).unwrap(),
         claim_revision: 3,
         kind: ArtifactKind::Proof,
         payload_json: r#"{"ok":true}"#.to_owned(),
@@ -487,7 +487,7 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
     }];
     transition.new_subtasks = vec![SubtaskRecord {
         run_id: rid.clone(),
-        node_id: "task:T1".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:T1").unwrap(),
         subtask_ref: SubtaskRef::new("S1").unwrap(),
         seq_order: 0,
         title: "implement store".to_owned(),
@@ -567,7 +567,7 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
                     run_name: RunName::new("AC-002-cas").unwrap(),
                     collection: Some("milestones".to_owned()),
                     workspace: "/repo".to_owned(),
-                    spec_id: Some("AC-002".to_owned()),
+                    spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-002").unwrap()),
                     title: "CAS".to_owned(),
                     profile_id: "code".to_owned(),
                     is_ephemeral: false,

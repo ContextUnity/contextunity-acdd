@@ -70,7 +70,7 @@ impl StateTx for SqliteTx<'_> {
                     "UPDATE gate_claims
                      SET outcome = 'superseded', ended_at = ?3
                      WHERE run_id = ?1 AND node_id = ?2 AND outcome = 'active'",
-                    params![run_id.as_str(), claim.node_id, claim.claimed_at],
+                    params![run_id.as_str(), claim.node_id.as_str(), claim.claimed_at],
                 )
                 .map_err(|err| map_write_err(err, "admit_claim supersede active claim"))?;
         }
@@ -115,7 +115,7 @@ impl StateTx for SqliteTx<'_> {
                     claim.claim_tree.as_str(),
                     claim.span_id.to_string(),
                     run_id.as_str(),
-                    claim.node_id,
+                    claim.node_id.as_str(),
                     expected_node_version,
                 ],
             )
@@ -138,7 +138,7 @@ impl StateTx for SqliteTx<'_> {
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
                 params![
                     run_id.as_str(),
-                    claim.node_id,
+                    claim.node_id.as_str(),
                     i64::from(claim.claim_revision),
                     claim.worker_id.as_str(),
                     claim.session_fingerprint,
@@ -202,7 +202,7 @@ impl StateTx for SqliteTx<'_> {
                 )",
                 params![
                     input.run_id.as_str(),
-                    input.node_id,
+                    input.node_id.as_str(),
                     i64::from(input.claim_revision),
                     i64::from(input.contract_revision),
                     input.execution_digest,
@@ -677,7 +677,7 @@ impl StateTx for SqliteTx<'_> {
                     tombstone.run_name.as_str(),
                     tombstone.collection,
                     tombstone.workspace,
-                    tombstone.spec_id,
+                    tombstone.spec_id.as_ref().map(|s| s.as_str()),
                     tombstone.title,
                     tombstone.profile_id,
                     i64::from(tombstone.is_ephemeral),

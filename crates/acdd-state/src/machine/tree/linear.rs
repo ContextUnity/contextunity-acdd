@@ -37,7 +37,9 @@ fn sibling_targets_candidate(
     candidate_id: &str,
     on_fail: bool,
 ) -> Result<bool, AcddError> {
-    for from_node in std::iter::once(sib).chain(collect_descendant_nodes(snapshot, &sib.node_id)) {
+    for from_node in
+        std::iter::once(sib).chain(collect_descendant_nodes(snapshot, sib.node_id.as_str()))
+    {
         if from_node.is_shard_root() || from_node.status == NodeStatus::Cancelled {
             continue;
         }
@@ -49,7 +51,7 @@ fn sibling_targets_candidate(
         };
         if selectors.into_iter().any(|selector_id| {
             resolve_relative_gate_target(snapshot, from_node, selector_id)
-                .is_some_and(|target| target.node_id == candidate_id)
+                .is_some_and(|target| target.node_id.as_str() == candidate_id)
         }) {
             return Ok(true);
         }
@@ -90,7 +92,7 @@ pub(crate) fn is_recovery_gate_sibling(
     };
     let mut targeted_by_earlier_fail = false;
     for s in &siblings[..cand_idx] {
-        if sibling_targets_candidate(snapshot, profile, s, &candidate.node_id, true)? {
+        if sibling_targets_candidate(snapshot, profile, s, candidate.node_id.as_str(), true)? {
             targeted_by_earlier_fail = true;
             break;
         }
@@ -99,7 +101,7 @@ pub(crate) fn is_recovery_gate_sibling(
         return Ok(false);
     }
     for s in &siblings {
-        if sibling_targets_candidate(snapshot, profile, s, &candidate.node_id, false)? {
+        if sibling_targets_candidate(snapshot, profile, s, candidate.node_id.as_str(), false)? {
             return Ok(false);
         }
     }
@@ -139,7 +141,7 @@ pub(crate) fn has_next_non_recovery_linear_sibling(
                 return Ok(false);
             }
             if !is_precompleted_skip(snapshot, patches, target)
-                && !is_terminal_eff(snapshot, patches, &target.node_id)
+                && !is_terminal_eff(snapshot, patches, target.node_id.as_str())
             {
                 return Ok(true);
             }
@@ -166,16 +168,16 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
         .nodes
         .iter()
         .filter(|n| {
-            n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
-                && n.node_id != exclude_id
-                && !is_terminal_eff(snapshot, &plan.node_patches, &n.node_id)
+            n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_node.node_id.as_str())
+                && n.node_id.as_str() != exclude_id
+                && !is_terminal_eff(snapshot, &plan.node_patches, n.node_id.as_str())
         })
         .collect();
     if incomplete.is_empty() {
         return Ok(false);
     }
     for n in &incomplete {
-        if effective_node_status(snapshot, &plan.node_patches, &n.node_id)
+        if effective_node_status(snapshot, &plan.node_patches, n.node_id.as_str())
             != Some(NodeStatus::Pending)
             || !is_recovery_gate_sibling(snapshot, profile, n)?
         {
@@ -187,7 +189,7 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
             watch_ids,
             plan,
             n.node_id.as_str(),
-            NodeStatusPatch::status_only(&n.node_id, NodeStatus::Cancelled),
+            NodeStatusPatch::status_only(n.node_id.as_str(), NodeStatus::Cancelled),
             Some(NodeStatus::Cancelled),
         );
     }
@@ -224,15 +226,15 @@ pub(crate) fn find_next_linear_sibling<'a>(
         pick_next_non_recovery(snapshot, profile, cur_node, |n| {
             same(n)
                 && (matches!(
-                    effective_node_status(snapshot, patches, &n.node_id),
+                    effective_node_status(snapshot, patches, n.node_id.as_str()),
                     Some(NodeStatus::Pending | NodeStatus::Stale)
                 ) || is_precompleted_skip(snapshot, patches, n))
         })
     };
     if let Some(ref pid) = cur_node.parent_id {
-        let parent = find_node(snapshot, pid)?;
+        let parent = find_node(snapshot, pid.as_str())?;
         return if is_linear_container(snapshot, profile, parent)? {
-            pick_next(&|n| n.parent_id.as_deref() == Some(pid.as_str()))
+            pick_next(&|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(pid.as_str()))
         } else {
             Ok(None)
         };

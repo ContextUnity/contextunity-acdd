@@ -383,7 +383,7 @@ gates:
     let triage_node = audit_snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "root:triage")
+        .find(|n| n.node_id.as_str() == "root:triage")
         .unwrap();
     assert!(audit_mprof
         .gate_closes_container(&audit_snap, triage_node, audit_mprof.gates.last().unwrap())
@@ -1041,12 +1041,12 @@ fn persisted_fail_drift_rejected_and_one_kind_map_routes_architectural_drift() {
         .unwrap();
         snap.nodes
             .iter_mut()
-            .find(|n| n.node_id == "task:T1:build")
+            .find(|n| n.node_id.as_str() == "task:T1:build")
             .unwrap()
             .status = NodeStatus::Completed;
         snap.nodes
             .iter_mut()
-            .find(|n| n.node_id == "task:T1:review")
+            .find(|n| n.node_id.as_str() == "task:T1:review")
             .unwrap()
             .status = NodeStatus::Ready;
         let obs = ValidatedObservations {
@@ -1124,7 +1124,7 @@ fn persisted_fail_drift_rejected_and_one_kind_map_routes_architectural_drift() {
             let ready_patch = plan
                 .node_patches
                 .iter()
-                .find(|p| p.node_id == expect_ready_node)
+                .find(|p| p.node_id.as_str() == expect_ready_node)
                 .unwrap();
             assert_eq!(ready_patch.new_status, NodeStatus::Ready, "{label}");
             if kind_str == "defect" {
@@ -1134,7 +1134,7 @@ fn persisted_fail_drift_rejected_and_one_kind_map_routes_architectural_drift() {
                     !plan
                         .node_patches
                         .iter()
-                        .any(|p| p.node_id == "task:T1:rearchitect"),
+                        .any(|p| p.node_id.as_str() == "task:T1:rearchitect"),
                     "{label}: defect retry must not activate rearchitect"
                 );
             } else {

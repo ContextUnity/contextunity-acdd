@@ -27,13 +27,13 @@ pub(crate) fn effective_node_status(
     patches: &[NodeStatusPatch],
     node_id: &str,
 ) -> Option<NodeStatus> {
-    if let Some(patch) = patches.iter().rev().find(|p| p.node_id == node_id) {
+    if let Some(patch) = patches.iter().rev().find(|p| p.node_id.as_str() == node_id) {
         return Some(patch.new_status);
     }
     snapshot
         .nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .map(|n| n.status)
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn reset_subtree<'a>(
     plan: &mut TransitionPlan,
 ) {
     if is_precompleted_skip(snapshot, &plan.node_patches, node)
-        || effective_node_status(snapshot, &plan.node_patches, &node.node_id)
+        || effective_node_status(snapshot, &plan.node_patches, node.node_id.as_str())
             == Some(NodeStatus::Cancelled)
     {
         return;
@@ -85,7 +85,7 @@ pub(crate) fn reset_subtree<'a>(
         for c in snapshot
             .nodes
             .iter()
-            .filter(|n| n.parent_id.as_deref() == Some(id))
+            .filter(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(id))
         {
             reset_subtree(
                 snapshot,
@@ -120,7 +120,8 @@ pub(crate) fn is_precompleted_skip(
     node: &GateNodeRecord,
 ) -> bool {
     !node.is_shard_root()
-        && effective_node_status(snapshot, patches, &node.node_id) == Some(NodeStatus::Completed)
+        && effective_node_status(snapshot, patches, node.node_id.as_str())
+            == Some(NodeStatus::Completed)
         && node.claim_revision == 0
         && node.accepted_tree.is_none()
         && !patches.iter().rev().any(|p| {

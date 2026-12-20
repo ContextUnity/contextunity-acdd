@@ -1519,6 +1519,16 @@ rules:
       symbols: ["*_id", "*_oid", "node_cursor"]
       type_patterns:
         field: ["String", "str", "string"]
+        skip_containers:
+          - HashMap
+          - BTreeMap
+          - IndexMap
+          - LinkedHashMap
+          - FxHashMap
+          - AHashMap
+          - DashMap
+          - Map
+          - Record
     message: "Prefer typed domain ID newtypes over raw String/*_id/*_oid/node_cursor fields outside wire-DTO zones (cli, mcp)"
     fix: "Use a domain ID newtype (or move the wire DTO to src/cli/ or src/mcp/)."
     examples:

@@ -42,7 +42,7 @@ pub(crate) fn resolve_nearest_coordinator_and_thread(
     let mut nearest_container: Option<&str> = None;
     let mut nearest_coord: Option<(&str, &str)> = None;
     while let Some(nid) = cur {
-        let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == nid) else {
+        let Some(node) = snapshot.nodes.iter().find(|n| n.node_id.as_str() == nid) else {
             break;
         };
         if node.kind == NodeKind::Container {
@@ -56,7 +56,7 @@ pub(crate) fn resolve_nearest_coordinator_and_thread(
                 }
             }
         }
-        cur = node.parent_id.as_deref();
+        cur = node.parent_id.as_ref().map(|p| p.as_str());
     }
     let thread_id = nearest_coord
         .map(|(cid, _)| cid.to_owned())
@@ -194,7 +194,7 @@ fn resolve_blackboard_thread_id(
         }
         // allow-discard: fall through to raw thread id
         if let Ok(nid) = normalize_cursor_opt(Some(g), raw) {
-            if g.nodes.iter().any(|n| n.node_id == nid) {
+            if g.nodes.iter().any(|n| n.node_id.as_str() == nid) {
                 return Ok(nid);
             }
         }
@@ -243,8 +243,12 @@ pub(crate) fn handle_blackboard_read(
         .transpose()?;
     let thread_id = req
         .thread_id
-        .as_deref()
-        .map(|raw| resolve_blackboard_thread_id(graph_opt.as_ref(), raw, false, &run.run_id))
+        .as_ref()
+        .map(|raw| {
+            resolve_blackboard_thread_id(graph_opt.as_ref(), raw.as_str(), false, &run.run_id)
+        })
+        .transpose()?
+        .map(acdd_core::contracts::ids::ThreadId::new)
         .transpose()?;
     let recipient = req
         .recipient
@@ -252,7 +256,9 @@ pub(crate) fn handle_blackboard_read(
         .map(|raw| {
             resolve_recipient_filter(
                 graph_opt.as_ref(),
-                node_id.as_deref().or(thread_id.as_deref()),
+                node_id
+                    .as_deref()
+                    .or_else(|| thread_id.as_ref().map(|t| t.as_str())),
                 raw,
             )
         })
@@ -261,8 +267,12 @@ pub(crate) fn handle_blackboard_read(
     let page = reader.list_blackboard(
         &run.run_id,
         &BlackboardListReq {
-            node_id,
-            recipient_node_id,
+            node_id: node_id
+                .map(acdd_core::contracts::ids::NodeId::new)
+                .transpose()?,
+            recipient_node_id: recipient_node_id
+                .map(acdd_core::contracts::ids::NodeId::new)
+                .transpose()?,
             topic: req.topic,
             status: req.status,
             limit: req.limit.unwrap_or(50).clamp(1, 100),
@@ -308,15 +318,25 @@ pub(crate) fn handle_blackboard_wait(
     let thread_id = req
         .wait
         .thread_id
-        .as_deref()
-        .map(|raw| resolve_blackboard_thread_id(graph_opt.as_ref(), raw, true, &run.run_id))
+        .as_ref()
+        .map(|raw| {
+            resolve_blackboard_thread_id(graph_opt.as_ref(), raw.as_str(), true, &run.run_id)
+        })
+        .transpose()?
+        .map(acdd_core::contracts::ids::ThreadId::new)
         .transpose()?;
 
     let recipient = req
         .wait
         .recipient
         .as_ref()
-        .map(|r| resolve_recipient_filter(graph_opt.as_ref(), thread_id.as_deref(), &r.to_string()))
+        .map(|r| {
+            resolve_recipient_filter(
+                graph_opt.as_ref(),
+                thread_id.as_ref().map(|t| t.as_str()),
+                &r.to_string(),
+            )
+        })
         .transpose()?;
 
     let list_req = BlackboardListReq {
@@ -382,7 +402,7 @@ impl<'a> ContainerScope<'a> {
         let parents = snapshot
             .nodes
             .iter()
-            .map(|n| (n.node_id.as_str(), n.parent_id.as_deref()))
+            .map(|n| (n.node_id.as_str(), n.parent_id.as_ref().map(|p| p.as_str())))
             .collect();
         Ok(Self {
             node_id,
@@ -411,17 +431,17 @@ fn resolve_container_node_id(
     // allow-discard: fall through to gate_id lookup
     if let Ok(cursor) = parse_cursor_for_snapshot(snapshot, raw) {
         let nid = cursor.to_node_id()?;
-        if snapshot.nodes.iter().any(|n| n.node_id == nid) {
+        if snapshot.nodes.iter().any(|n| n.node_id.as_str() == nid) {
             return Ok((nid, cursor.to_string()));
         }
     }
     let trimmed = raw.trim();
     if let Some(found) = snapshot.nodes.iter().find(|n| {
-        n.node_id == trimmed
-            || n.node_id == format!("{trimmed}#0")
+        n.node_id.as_str() == trimmed
+            || n.node_id.as_str() == format!("{trimmed}#0")
             || (n.kind == NodeKind::Container && n.gate_id == trimmed)
     }) {
-        return Ok((found.node_id.clone(), trimmed.to_owned()));
+        return Ok((found.node_id.as_str().to_owned(), trimmed.to_owned()));
     }
     Err(AcddError::new(
         ErrorCode::WorkflowSchemaInvalid,
@@ -469,7 +489,7 @@ pub(crate) fn handle_swarm_pulse(
     for node in &snapshot.nodes {
         if container
             .as_ref()
-            .is_some_and(|c| !c.contains(&node.node_id))
+            .is_some_and(|c| !c.contains(node.node_id.as_str()))
         {
             continue;
         }

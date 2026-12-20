@@ -354,7 +354,7 @@ fn design_depth_lints_matrix() {
         .iter()
         .map(|v| {
             LintAllowEntry::from_parts(
-                v["rule_id"].as_str().unwrap(),
+                v["rule_id"].as_str().unwrap().parse().unwrap(),
                 v["path"].as_str().unwrap(),
                 v["symbol"].as_str(),
                 v["target"].as_str(),

@@ -145,7 +145,7 @@ fn done_graph(resolved: &ResolvedWorkflow) -> RunGraphSnapshot {
             profile_id: "default".to_owned(),
             profile_json: resolved.to_canonical_json().unwrap(),
             spec_path: Some("docs/milestones/AC-092.md".to_owned()),
-            spec_id: Some("AC-092".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-092").unwrap()),
             spec_digest: "aa".repeat(32),
             attached_specs: Vec::new(),
             is_ephemeral: false,
@@ -166,7 +166,7 @@ fn done_graph(resolved: &ResolvedWorkflow) -> RunGraphSnapshot {
         },
         nodes: vec![GateNodeRecord {
             run_id,
-            node_id: "task:t1".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("task:t1").unwrap(),
             parent_id: None,
             kind: NodeKind::Container,
             task_ref: Some(TaskRef::new("t1").unwrap()),
@@ -461,7 +461,7 @@ fn validate_spec_for_run_legacy_archive_and_tombstone_precedence() {
         run_name: RunName::new("tomb-done").unwrap(),
         collection: Some("milestones".to_owned()),
         workspace: "default".to_owned(),
-        spec_id: Some("AC-092".to_owned()),
+        spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-092").unwrap()),
         title: "Done".to_owned(),
         profile_id: "default".to_owned(),
         is_ephemeral: false,
@@ -601,7 +601,7 @@ fn validate_workspace_reconciled_planned_spec_with_completed_task_passes() {
     g_rec.run.run_id = RunId::new("run-reconcile").unwrap();
     g_rec.run.run_name = RunName::new("ac-020").unwrap();
     g_rec.run.spec_path = Some("docs/milestones/AC-020-reconciled.md".to_owned());
-    g_rec.run.spec_id = Some("AC-020-reconciled".to_owned());
+    g_rec.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-020-reconciled").unwrap());
     g_rec.nodes[0].run_id = g_rec.run.run_id.clone();
     exec_tx_with(&disk_harness, |tx| tx.insert_run_graph(&g_rec)).unwrap();
     let rec_res = validate_workspace(disk_root, None, None, &providers).unwrap();

@@ -142,8 +142,8 @@ pub(super) fn base_request() -> ClaimContextRequest {
 
     let node = GateNodeRecord {
         run_id: run_id.clone(),
-        node_id: "task:t1:build".to_owned(),
-        parent_id: Some("task:t1".to_owned()),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
+        parent_id: Some(acdd_core::contracts::ids::NodeId::new("task:t1").unwrap()),
         kind: NodeKind::Gate,
         task_ref: Some(TaskRef::new("t1").unwrap()),
         gate_id: "build".to_owned(),

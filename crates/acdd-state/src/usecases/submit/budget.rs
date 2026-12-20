@@ -387,9 +387,9 @@ fn latest_container_budget_approval(
                 && item.topic == BlackboardTopic::Decisions
                 && item
                     .node_id
-                    .as_deref()
-                    .or(item.recipient_node_id.as_deref())
-                    .is_some_and(|nid| is_budget_target_of(node, nid))
+                    .as_ref()
+                    .or(item.recipient_node_id.as_ref())
+                    .is_some_and(|nid| is_budget_target_of(node, nid.as_str()))
         })
         .filter_map(|item| {
             let approved =
@@ -403,7 +403,8 @@ fn latest_container_budget_approval(
 
 /// Whether a decision targeting `target` binds the budget of `gate_node`: the gate itself or its own container.
 fn is_budget_target_of(gate_node: &GateNodeRecord, target: &str) -> bool {
-    gate_node.node_id == target || gate_node.parent_id.as_deref() == Some(target)
+    gate_node.node_id.as_str() == target
+        || gate_node.parent_id.as_ref().map(|p| p.as_str()) == Some(target)
 }
 
 /// Whether submitting `node` through `gate` enforces the blueprint budget (a mutable task implementation gate).

@@ -136,7 +136,7 @@ fn append_initial_swarm_container(
     let mut container_node = make_node_record(
         root_owner,
         NodeSpec {
-            node_id: block_node_id,
+            node_id: acdd_core::contracts::ids::NodeId::new(block_node_id)?,
             parent_id: None,
             kind: NodeKind::Container,
             gate_id: gate.id.as_str().to_owned(),

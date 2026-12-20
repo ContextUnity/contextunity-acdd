@@ -94,12 +94,17 @@ impl<'a> SyncPlanBuilder<'a> {
     }
 
     fn sync_missing_task_subtasks(&mut self, node_id: &str) {
-        for sub in self.target.subtasks.iter().filter(|s| s.node_id == node_id) {
+        for sub in self
+            .target
+            .subtasks
+            .iter()
+            .filter(|s| s.node_id.as_str() == node_id)
+        {
             if !self
                 .snapshot
                 .subtasks
                 .iter()
-                .any(|s| s.node_id == node_id && s.subtask_ref == sub.subtask_ref)
+                .any(|s| s.node_id.as_str() == node_id && s.subtask_ref == sub.subtask_ref)
             {
                 let mut inserted = sub.clone();
                 inserted.status = SubtaskStatus::Pending;
@@ -184,7 +189,7 @@ impl<'a> SyncPlanBuilder<'a> {
             return Ok(());
         }
 
-        self.sync_missing_task_subtasks(&existing_task.node_id);
+        self.sync_missing_task_subtasks(existing_task.node_id.as_str());
 
         let remaining_deps_satisfied = reconcile_task_dependencies(
             self.snapshot,
@@ -196,7 +201,7 @@ impl<'a> SyncPlanBuilder<'a> {
             &mut self.removed_dependencies,
         );
         let existing_descendants: Vec<&GateNodeRecord> =
-            collect_descendant_nodes(self.snapshot, &existing_task.node_id)
+            collect_descendant_nodes(self.snapshot, existing_task.node_id.as_str())
                 .into_iter()
                 .filter(|n| n.task_ref.as_ref() == Some(task_ref))
                 .collect();
@@ -224,11 +229,15 @@ impl<'a> SyncPlanBuilder<'a> {
         inv.applicable = t_task.invariants.applicable.clone();
         self.acc
             .upsert_reconciled_node(existing_task, new_task_status, t_task, &inv);
-        let pending_parent = existing_task.parent_id.as_deref().filter(|pid| {
-            new_task_status == NodeStatus::Ready
-                && self.acc.status(self.snapshot, &self.added_nodes, pid)
-                    == Some(NodeStatus::Pending)
-        });
+        let pending_parent = existing_task
+            .parent_id
+            .as_ref()
+            .map(|p| p.as_str())
+            .filter(|pid| {
+                new_task_status == NodeStatus::Ready
+                    && self.acc.status(self.snapshot, &self.added_nodes, pid)
+                        == Some(NodeStatus::Pending)
+            });
         if let Some(pid) = pending_parent {
             self.acc
                 .set_status(self.snapshot, &mut self.added_nodes, pid, NodeStatus::Ready);
@@ -249,7 +258,7 @@ impl<'a> SyncPlanBuilder<'a> {
         };
         if matches!(new_task_status, NodeStatus::Ready | NodeStatus::InProgress) {
             reconcile_container_children(
-                &existing_task.node_id,
+                existing_task.node_id.as_str(),
                 rebind_profile,
                 self.snapshot,
                 self.target,
@@ -269,7 +278,9 @@ impl<'a> SyncPlanBuilder<'a> {
                     .nodes
                     .iter()
                     .chain(task_added_gates.iter())
-                    .any(|n| n.parent_id.as_deref() == Some(child.node_id.as_str()))
+                    .any(|n| {
+                        n.parent_id.as_ref().map(|p| p.as_str()) == Some(child.node_id.as_str())
+                    })
         });
         if let Some(child) = promoted_deferred {
             return Err(rebind_active_subtree_err(format!(
@@ -296,7 +307,7 @@ impl<'a> SyncPlanBuilder<'a> {
                 && !self.acc.has_completed_or_cancelled_ancestor(
                     self.snapshot,
                     &self.target_by_id,
-                    n.parent_id.as_deref(),
+                    n.parent_id.as_ref().map(|p| p.as_str()),
                 )
         }) {
             if gate_has_dynamic_when(resolve_gate_def_in_snapshot(
@@ -335,8 +346,8 @@ impl<'a> SyncPlanBuilder<'a> {
         }
         let parent_swarm = existing_task
             .parent_id
-            .as_deref()
-            .and_then(|pid| self.existing_by_id.get(pid).copied());
+            .as_ref()
+            .and_then(|pid| self.existing_by_id.get(pid.as_str()).copied());
         let target_parent = parent_swarm.and_then(|p| {
             self.target_by_id
                 .get(p.node_id.as_str())
@@ -396,7 +407,7 @@ impl<'a> SyncPlanBuilder<'a> {
                 .snapshot
                 .nodes
                 .iter()
-                .any(|n| n.parent_id.as_deref() == Some(child.node_id.as_str()))
+                .any(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(child.node_id.as_str()))
         {
             let old_def = resolve_gate_def_in_snapshot(self.snapshot, current_profile, child)?;
             let new_def = if self.target_by_id.contains_key(child.node_id.as_str()) {
@@ -458,7 +469,10 @@ impl<'a> SyncPlanBuilder<'a> {
             return;
         };
         let is_missing = !self.existing_by_id.contains_key(block_id)
-            && !self.added_nodes.iter().any(|n| n.node_id == block_id);
+            && !self
+                .added_nodes
+                .iter()
+                .any(|n| n.node_id.as_str() == block_id);
         if is_missing {
             if let Some(t_block) = self.target_by_id.get(block_id) {
                 let mut block = (*t_block).clone();
@@ -492,12 +506,15 @@ impl<'a> SyncPlanBuilder<'a> {
         if self.acc.has_completed_or_cancelled_ancestor(
             self.snapshot,
             &self.target_by_id,
-            t_task.parent_id.as_deref(),
+            t_task.parent_id.as_ref().map(|p| p.as_str()),
         ) {
             return Ok(());
         }
         let tref = t_task.task_ref.as_ref().expect("task nodes have task_ref");
-        self.ensure_parent_block_for_new_task(t_task.parent_id.as_deref(), pre_ok);
+        self.ensure_parent_block_for_new_task(
+            t_task.parent_id.as_ref().map(|p| p.as_str()),
+            pre_ok,
+        );
         let task_deps: Vec<&TaskDependencyRecord> = self
             .target
             .dependencies
@@ -543,7 +560,7 @@ impl<'a> SyncPlanBuilder<'a> {
             .collect();
         if deps_satisfied {
             reconcile_container_children(
-                &t_task.node_id,
+                t_task.node_id.as_str(),
                 false,
                 self.snapshot,
                 self.target,

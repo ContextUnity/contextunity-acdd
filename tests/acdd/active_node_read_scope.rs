@@ -440,5 +440,5 @@ fn workspace_services_active_node_context_uses_target_root_for_linked_worktree()
         .unwrap()
         .expect("linked worktree target_root resolves active node");
     assert_eq!(linked_ctx.run_id.to_string(), run_id);
-    assert_eq!(linked_ctx.node_cursor, "verify");
+    assert_eq!(linked_ctx.node_cursor.to_string(), "verify");
 }

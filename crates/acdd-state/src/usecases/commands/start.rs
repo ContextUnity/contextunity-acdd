@@ -225,7 +225,7 @@ fn start_holding_repo_lock(
             &swarm_ctx,
         )?;
     graph.run.bind_specs(
-        prepared.spec_doc.id.clone(),
+        acdd_core::contracts::ids::SpecId::new(&prepared.spec_doc.id)?,
         prepared.attached_specs.clone(),
     );
 
@@ -636,18 +636,23 @@ fn apply_initial_external_dep_satisfaction(
                 .iter()
                 .filter(|d| &d.task_ref == tref)
                 .peekable();
-            (deps.peek().is_some() && deps.all(|d| d.satisfied)).then(|| n.node_id.clone())
+            (deps.peek().is_some() && deps.all(|d| d.satisfied))
+                .then(|| n.node_id.as_str().to_owned())
         })
         .collect();
 
     for task_node_id in newly_ready_tasks {
-        if let Some(t) = graph.nodes.iter_mut().find(|n| n.node_id == task_node_id) {
+        if let Some(t) = graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_id.as_str() == task_node_id.as_str())
+        {
             t.status = NodeStatus::Ready;
         }
         if let Some(first_gate) = graph
             .nodes
             .iter_mut()
-            .filter(|n| n.parent_id.as_deref() == Some(task_node_id.as_str()))
+            .filter(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(task_node_id.as_str()))
             .min_by_key(|n| n.seq_order)
         {
             if first_gate.status == NodeStatus::Pending {

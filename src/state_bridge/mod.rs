@@ -346,13 +346,13 @@ pub fn resolve_worktree_span_context(
             n.status == NodeStatus::InProgress && n.active_span_id.is_some()
         })?;
     Ok(resolved.and_then(|(run, _, node)| {
-        node.active_span_id
-            .as_ref()
-            .map(|span_id| WorktreeSpanContext {
-                run_id: run.run_id.clone(),
-                node_id: node.node_id.clone(),
-                trace_id: run.trace_id,
-                span_id: *span_id,
-            })
+        let span_id = node.active_span_id.as_ref()?;
+        let node_id = node.node_id.clone();
+        Some(WorktreeSpanContext {
+            run_id: run.run_id.clone(),
+            node_id,
+            trace_id: run.trace_id,
+            span_id: *span_id,
+        })
     }))
 }

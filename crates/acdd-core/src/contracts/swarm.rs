@@ -395,7 +395,7 @@ pub struct BlackboardWaitReq {
     pub mentions_only: bool,
     /// Optional container thread cursor (`thread_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
+    pub thread_id: Option<super::ids::ThreadId>,
     /// Optional recipient filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient: Option<BlackboardRecipient>,

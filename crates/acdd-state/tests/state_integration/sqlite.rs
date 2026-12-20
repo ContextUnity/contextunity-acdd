@@ -147,7 +147,10 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
             .load_run_graph(&RunId::new("run-1").expect("run_id"))
             .expect("load_run_graph")
             .expect("run present");
-        assert_eq!(loaded.run.spec_id.as_deref(), Some("AC-V2-SPEC"));
+        assert_eq!(
+            loaded.run.spec_id.as_ref().map(|s| s.as_str()),
+            Some("AC-V2-SPEC")
+        );
     }
 
     // 3. Ensure SQLite is in WAL mode, remove any `-shm` sidecar, make path read-only on Unix,
@@ -190,7 +193,10 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
             })
             .expect("reader opens read-only WAL db without -shm");
         assert_eq!(page.runs.len(), 1);
-        assert_eq!(page.runs[0].spec_id.as_deref(), Some("AC-V2-SPEC"));
+        assert_eq!(
+            page.runs[0].spec_id.as_ref().map(|s| s.as_str()),
+            Some("AC-V2-SPEC")
+        );
         assert!(!shm_path.exists(), "read-only path must not create -shm");
         assert_eq!(
             fs::read(&db_path).expect("read db bytes after"),
@@ -344,7 +350,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
         )
         .unwrap();
         r101.run.spec_path = Some("docs/milestones/AC-101.md".to_owned());
-        r101.run.spec_id = Some("AC-101".to_owned());
+        r101.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-101").unwrap());
         let mut r102 = RunHarness::build_sample_graph(
             "run-102",
             "AC-102",
@@ -354,7 +360,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
         )
         .unwrap();
         r102.run.spec_path = Some("docs/milestones/AC-102.md".to_owned());
-        r102.run.spec_id = Some("AC-102".to_owned());
+        r102.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-102").unwrap());
         let mut r103 = RunHarness::build_sample_graph(
             "run-103",
             "AC-103",
@@ -364,7 +370,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
         )
         .unwrap();
         r103.run.spec_path = Some("docs/milestones/AC-103.md".to_owned());
-        r103.run.spec_id = Some("AC-103".to_owned());
+        r103.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-103").unwrap());
         let mut r104 = RunHarness::build_sample_graph(
             "run-104",
             "AC-104",
@@ -374,7 +380,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
         )
         .unwrap();
         r104.run.spec_path = Some("docs/milestones/AC-104.md".to_owned());
-        r104.run.spec_id = Some("AC-104".to_owned());
+        r104.run.spec_id = Some(acdd_core::contracts::ids::SpecId::new("AC-104").unwrap());
         r104.run.branch = Some("milestone/AC-104".to_owned());
 
         // Test #17/#18 apply_sync_plan removes dependencies and updates seq_order in SQLite.
@@ -433,7 +439,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
             r101_after
                 .nodes
                 .iter()
-                .find(|n| n.node_id == "task:T1")
+                .find(|n| n.node_id.as_str() == "task:T1")
                 .unwrap()
                 .seq_order,
             9

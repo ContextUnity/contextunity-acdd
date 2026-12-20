@@ -79,7 +79,7 @@ fn build_extended_scope_plan(
         watch_ids.push(task_node.node_id.as_str());
     }
     let mut node_patches = Vec::new();
-    let mut task_patch = NodeStatusPatch::status_only(&task_node.node_id, task_node.status);
+    let mut task_patch = NodeStatusPatch::status_only(task_node.node_id.as_str(), task_node.status);
     task_patch.contract_revision = next_contract_rev;
     task_patch.extended_scope = Some(new_extended.clone());
     node_patches.push(task_patch);
@@ -92,7 +92,8 @@ fn build_extended_scope_plan(
             if child.node_id != primary.node_id {
                 watch_ids.push(child.node_id.as_str());
             }
-            let mut child_patch = NodeStatusPatch::status_only(&child.node_id, child.status);
+            let mut child_patch =
+                NodeStatusPatch::status_only(child.node_id.as_str(), child.status);
             child_patch.contract_revision = next_contract_rev;
             child_patch.extended_scope = Some(new_extended.clone());
             node_patches.push(child_patch);
@@ -156,7 +157,7 @@ pub fn plan_auto_admit_lazy_scope(
             snapshot,
             profile,
             &policy,
-            &task_node.node_id,
+            task_node.node_id.as_str(),
             &norm,
             owners,
         )?;
@@ -373,7 +374,7 @@ pub(crate) fn plan_extend_scope_with_obs(
             snapshot,
             profile,
             &policy,
-            &task_node.node_id,
+            task_node.node_id.as_str(),
             raw_path,
             &input.owners,
         )?);

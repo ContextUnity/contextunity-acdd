@@ -116,7 +116,7 @@ fn binary_files_and_snapshot_guards_matrix() {
             &ScopedCommitReq {
                 worktree: repo.clone(),
                 run_id: run_id.clone(),
-                node_id: format!("task:bin:{rev}"),
+                node_id: acdd_core::contracts::ids::NodeId::new(format!("task:bin:{rev}")).unwrap(),
                 claim_revision: rev,
                 base_head: head.clone(),
                 admitted_scope: vec![case.scope_pat.to_owned()],
@@ -302,7 +302,7 @@ fn run_failpoint_child(case: &str, repo: &Path) {
                 &ScopedCommitReq {
                     worktree: repo.to_path_buf(),
                     run_id,
-                    node_id: "task:t1:deliver".to_owned(),
+                    node_id: acdd_core::contracts::ids::NodeId::new("task:t1:deliver").unwrap(),
                     claim_revision: 1,
                     base_head,
                     admitted_scope: vec!["src/**".to_owned()],
@@ -335,7 +335,7 @@ fn run_failpoint_child(case: &str, repo: &Path) {
             let _ = archive_spec_with_git(&ArchiveCommitReq {
                 worktree: repo.to_path_buf(),
                 run_id,
-                node_id: "root:handoff".to_owned(),
+                node_id: acdd_core::contracts::ids::NodeId::new("root:handoff").unwrap(),
                 claim_revision: 1,
                 run_base_head,
                 spec_relpath: "docs/milestones/AC-FP.md".to_owned(),
@@ -409,7 +409,7 @@ fn failpoint_crash_recovery_matrix() {
             &ScopedCommitReq {
                 worktree: repo.clone(),
                 run_id: run_id.clone(),
-                node_id: "task:t1:deliver".to_owned(),
+                node_id: acdd_core::contracts::ids::NodeId::new("task:t1:deliver").unwrap(),
                 claim_revision: 1,
                 base_head: base_head.clone(),
                 admitted_scope: vec!["src/**".to_owned()],
@@ -432,7 +432,7 @@ fn failpoint_crash_recovery_matrix() {
             &ScopedCommitReq {
                 worktree: repo,
                 run_id: run_id.clone(),
-                node_id: "task:t1:deliver".to_owned(),
+                node_id: acdd_core::contracts::ids::NodeId::new("task:t1:deliver").unwrap(),
                 claim_revision: 1,
                 base_head,
                 admitted_scope: vec!["src/**".to_owned()],
@@ -547,7 +547,7 @@ fn failpoint_crash_recovery_matrix() {
         let retry = archive_spec_with_git(&ArchiveCommitReq {
             worktree: repo.clone(),
             run_id: run_id.clone(),
-            node_id: "root:handoff".to_owned(),
+            node_id: acdd_core::contracts::ids::NodeId::new("root:handoff").unwrap(),
             claim_revision: 1,
             run_base_head: Some(run_base_head),
             spec_relpath: "docs/milestones/AC-FP.md".to_owned(),

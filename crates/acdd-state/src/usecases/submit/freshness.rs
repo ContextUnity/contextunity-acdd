@@ -193,7 +193,12 @@ pub(super) fn inspect_submit_preflight<'a>(
 ) -> Result<Option<SubmitPreflight<'a>>, AcddError> {
     let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
     let node_id = cursor.to_node_id()?;
-    let Some(node) = loaded.snapshot.nodes.iter().find(|n| n.node_id == node_id) else {
+    let Some(node) = loaded
+        .snapshot
+        .nodes
+        .iter()
+        .find(|n| n.node_id.as_str() == node_id)
+    else {
         return Ok(None);
     };
     if node.status == NodeStatus::InProgress && node.worker_id.as_ref() != Some(&req.worker_id) {
@@ -478,7 +483,7 @@ fn mark_drifted_need_predecessors_stale(
         node.task_ref.is_some(),
     );
     let probe_input = SubmitInput {
-        node_cursor: NodeCursor::from_node_id(&node.node_id)?,
+        node_cursor: NodeCursor::from_node_id(node.node_id.as_str())?,
         action: SubmitAction::Pass,
         worker_id: req.worker_id.clone(),
         claim_revision: req.claim_revision,

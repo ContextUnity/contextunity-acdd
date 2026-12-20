@@ -53,9 +53,9 @@ fn try_settle_incomplete_siblings<'a>(
     let parent_id = parent_node.node_id.as_str();
     let has_incomplete = |patches: &[NodeStatusPatch]| {
         ctx.snapshot.nodes.iter().any(|n| {
-            n.parent_id.as_deref() == Some(parent_id)
+            n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id)
                 && n.node_id != cur_node.node_id
-                && !is_terminal_eff(ctx.snapshot, patches, &n.node_id)
+                && !is_terminal_eff(ctx.snapshot, patches, n.node_id.as_str())
         })
     };
     if !has_incomplete(&sink.plan.node_patches) {
@@ -158,7 +158,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     let mut cur_node = start_node;
 
     while let Some(ref parent_id) = cur_node.parent_id {
-        let parent_node = find_node(snapshot, parent_id)?;
+        let parent_node = find_node(snapshot, parent_id.as_str())?;
         match try_settle_incomplete_siblings(
             ctx,
             trigger,
@@ -199,7 +199,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     let any_other_incomplete = snapshot
         .nodes
         .iter()
-        .any(|n| !is_terminal_eff(snapshot, &sink.plan.node_patches, &n.node_id));
+        .any(|n| !is_terminal_eff(snapshot, &sink.plan.node_patches, n.node_id.as_str()));
     if !any_other_incomplete && sink.plan.new_run_status.is_none() {
         sink.plan.complete_run(&obs.now_utc);
     }
@@ -240,7 +240,7 @@ fn advance_linear_sibling<'a>(
         snapshot,
         profile,
         parent_node,
-        &cur_node.node_id,
+        cur_node.node_id.as_str(),
         watch_ids,
         plan,
     )?;
@@ -264,14 +264,14 @@ fn settle_parallel_branch<'a>(
         return Ok(None);
     };
     let grandparent_id = grandparent_node.node_id.as_str();
-    if !has_barrier_pending_siblings(snapshot, grandparent_id, Some(&cur_node.node_id)) {
+    if !has_barrier_pending_siblings(snapshot, grandparent_id, Some(cur_node.node_id.as_str())) {
         let (watch_ids, plan) = sink.split();
         promote_parallel_window(
             snapshot,
             profile,
             grandparent_id,
             grandparent_gate,
-            &cur_node.node_id,
+            cur_node.node_id.as_str(),
             watch_ids,
             plan,
         )?;
@@ -281,7 +281,7 @@ fn settle_parallel_branch<'a>(
     if has_in_progress_sibling_branch(
         snapshot,
         grandparent_id,
-        &cur_node.node_id,
+        cur_node.node_id.as_str(),
         &mut barrier_watch,
     ) {
         return Ok(None);
@@ -311,7 +311,7 @@ fn activate_next_root_swarm<'a>(
             n.parent_id.is_none()
                 && is_swarm_container_node(snapshot, n)
                 && n.seq_order > parent_node.seq_order
-                && effective_node_status(snapshot, &sink.plan.node_patches, &n.node_id)
+                && effective_node_status(snapshot, &sink.plan.node_patches, n.node_id.as_str())
                     == Some(NodeStatus::Pending)
         })
         .min_by_key(|n| n.seq_order)
@@ -320,7 +320,7 @@ fn activate_next_root_swarm<'a>(
     };
     sink.watch(next_swarm.node_id.as_str());
     sink.plan.push_node_patch(NodeStatusPatch::status_only(
-        &next_swarm.node_id,
+        next_swarm.node_id.as_str(),
         NodeStatus::Ready,
     ));
     true
@@ -351,7 +351,7 @@ fn unlock_next_root_phase<'a>(
         let other_pre_incomplete = snapshot.nodes.iter().any(|n| {
             is_pre_task_root_node(snapshot, n)
                 && n.node_id != trigger_node.node_id
-                && !is_terminal_eff(snapshot, &sink.plan.node_patches, &n.node_id)
+                && !is_terminal_eff(snapshot, &sink.plan.node_patches, n.node_id.as_str())
         });
         if !other_pre_incomplete {
             let (watch_ids, plan) = sink.split();
@@ -361,7 +361,7 @@ fn unlock_next_root_phase<'a>(
     }
 
     let all_shards_done = snapshot.nodes.iter().all(|n| {
-        !n.is_shard_root() || is_terminal_eff(snapshot, &sink.plan.node_patches, &n.node_id)
+        !n.is_shard_root() || is_terminal_eff(snapshot, &sink.plan.node_patches, n.node_id.as_str())
     });
     let integration_blocked =
         snapshot.run.isolation == IsolationMode::Worktree && !obs.unintegrated_tasks.is_empty();
@@ -373,7 +373,7 @@ fn unlock_next_root_phase<'a>(
         .iter()
         .filter(|n| {
             is_post_task_root_node(snapshot, n)
-                && effective_node_status(snapshot, &sink.plan.node_patches, &n.node_id)
+                && effective_node_status(snapshot, &sink.plan.node_patches, n.node_id.as_str())
                     == Some(NodeStatus::Pending)
         })
         .min_by_key(|n| n.seq_order)

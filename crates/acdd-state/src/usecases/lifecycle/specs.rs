@@ -106,7 +106,7 @@ pub fn auto_select_context_cursor(
     let to_cursors = |nodes: &[&GateNodeRecord]| -> Result<Vec<String>, AcddError> {
         nodes
             .iter()
-            .map(|n| NodeCursor::from_node_id(&n.node_id).map(|c| c.to_string()))
+            .map(|n| NodeCursor::from_node_id(n.node_id.as_str()).map(|c| c.to_string()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(AcddError::from)
     };
@@ -118,7 +118,7 @@ pub fn auto_select_context_cursor(
         .collect();
     claimed.sort_by_key(|n| n.seq_order);
     match claimed.len() {
-        1 => return NodeCursor::from_node_id(&claimed[0].node_id).map_err(AcddError::from),
+        1 => return NodeCursor::from_node_id(claimed[0].node_id.as_str()).map_err(AcddError::from),
         n if n > 1 => {
             let cursors = to_cursors(&claimed)?;
             return Err(AcddError::new(
@@ -139,7 +139,7 @@ pub fn auto_select_context_cursor(
         .collect();
     ready.sort_by_key(|n| n.seq_order);
     match ready.len() {
-        1 => NodeCursor::from_node_id(&ready[0].node_id).map_err(AcddError::from),
+        1 => NodeCursor::from_node_id(ready[0].node_id.as_str()).map_err(AcddError::from),
         n if n > 1 => {
             let cursors = to_cursors(&ready)?;
             Err(AcddError::new(

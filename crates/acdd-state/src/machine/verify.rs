@@ -394,7 +394,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
         target,
         NodeStatus::Ready,
         true,
-        Some(&node.node_id),
+        Some(node.node_id.as_str()),
         watch_ids,
         plan,
     );
@@ -411,7 +411,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
                     mid,
                     NodeStatus::Pending,
                     clear_mid_claims,
-                    Some(&node.node_id),
+                    Some(node.node_id.as_str()),
                     watch_ids,
                     plan,
                 );
@@ -438,7 +438,7 @@ fn build_mechanical_failure_transition(
     };
 
     let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(node)));
-    if let Some(active) = active_claim_for_node(snapshot, &node.node_id) {
+    if let Some(active) = active_claim_for_node(snapshot, node.node_id.as_str()) {
         plan.push_claim_patch(ClaimOutcomePatch {
             node_id: node.node_id.clone(),
             claim_revision: active.claim_revision,
@@ -450,7 +450,7 @@ fn build_mechanical_failure_transition(
     let mut watch_ids = vec![node.node_id.as_str()];
 
     let cleared_patch = |status: NodeStatus| {
-        let mut patch = super::clear_claim_patch(&node.node_id, status, false);
+        let mut patch = super::clear_claim_patch(node.node_id.as_str(), status, false);
         patch.cycle_count = new_node_cycle_count;
         patch
     };
@@ -541,7 +541,7 @@ mod tests {
             nodes: vec![
                 GateNodeRecord {
                     run_id: run_id.clone(),
-                    node_id: "task:T1".to_owned(),
+                    node_id: acdd_core::contracts::ids::NodeId::new("task:T1").unwrap(),
                     parent_id: None,
                     kind: NodeKind::Container,
                     task_ref: Some(t1.clone()),
@@ -574,8 +574,8 @@ mod tests {
                 },
                 GateNodeRecord {
                     run_id: run_id.clone(),
-                    node_id: node_id.to_owned(),
-                    parent_id: Some("task:T1".to_owned()),
+                    node_id: acdd_core::contracts::ids::NodeId::new(node_id).unwrap(),
+                    parent_id: Some(acdd_core::contracts::ids::NodeId::new("task:T1").unwrap()),
                     kind: NodeKind::Gate,
                     task_ref: Some(t1.clone()),
                     gate_id: "build".to_owned(),
@@ -610,7 +610,7 @@ mod tests {
             claims: vec![GateClaimRecord {
                 claim_id: Some(1),
                 run_id,
-                node_id: node_id.to_owned(),
+                node_id: acdd_core::contracts::ids::NodeId::new(node_id).unwrap(),
                 claim_revision: 1,
                 worker_id: WorkerId::new("w1").expect("worker_id"),
                 session_fingerprint: None,

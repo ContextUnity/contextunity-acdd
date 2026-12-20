@@ -62,7 +62,10 @@ fn collect_node_context_hints(
     out_of_scope: bool,
     calls: &mut Vec<(ToolId, String)>,
 ) {
-    let (run, node) = (json!(ctx.run_id.as_str()), json!(ctx.node_cursor));
+    let (run, node) = (
+        json!(ctx.run_id.as_str()),
+        json!(ctx.node_cursor.to_string()),
+    );
     if out_of_scope {
         calls.push(call(
             ToolId::AcddState,

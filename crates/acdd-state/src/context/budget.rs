@@ -49,7 +49,7 @@ fn pop_contract_array_row(contract: &mut Value, array_key: &str, omitted_key: &s
 pub(super) fn preflight_mandatory(
     req: &ClaimContextRequest,
 ) -> Result<(ClaimResp, NodeCursor, usize), AcddError> {
-    let node_cursor = NodeCursor::from_node_id(&req.node.node_id)?;
+    let node_cursor = NodeCursor::from_node_id(req.node.node_id.as_str())?;
     let inspect_cmd = format!("acdd show {} --run {}", node_cursor, req.run.run_id);
     let response_hard_cap = req.effective_hard_max_bytes();
     let tier1_cap = req.tier1_cap();
@@ -136,6 +136,7 @@ pub(super) fn is_pre_task_root_in_profile(
 ) -> bool {
     let top_id = node
         .node_id
+        .as_str()
         .strip_prefix("root:")
         .and_then(|rest| rest.split('.').next())
         .unwrap_or(&node.gate_id);

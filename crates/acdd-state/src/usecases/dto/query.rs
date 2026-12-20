@@ -165,7 +165,7 @@ pub struct BlackboardReadReq {
     pub generation: Option<u64>,
     /// Optional thread cursor filter (`thread_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
+    pub thread_id: Option<acdd_core::contracts::ids::ThreadId>,
     /// Optional monotonic sequence lower bound (`seq > since_seq`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_seq: Option<i64>,

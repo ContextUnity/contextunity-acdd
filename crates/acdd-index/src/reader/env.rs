@@ -27,7 +27,7 @@ pub struct ActiveNodeContext {
     /// Active run identifier.
     pub run_id: acdd_core::contracts::ids::RunId,
     /// Active node cursor (`<gate>` or `<task_ref>.<gate>`).
-    pub node_cursor: String,
+    pub node_cursor: acdd_core::contracts::ids::NodeCursor,
     /// Whether the active node is a root gate (unscoped root gates default to `**`).
     pub is_root_gate: bool,
     /// Whether the active node uses in-place isolation (`claim_tree` precedes `baseline_commit`).

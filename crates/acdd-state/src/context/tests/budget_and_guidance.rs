@@ -19,8 +19,8 @@ fn bb_rec(
     BlackboardRecord {
         id: Some(id),
         run_id: RunId::new("run-1").unwrap(),
-        node_id: node_id.map(str::to_owned),
-        recipient_node_id: recipient.map(str::to_owned),
+        node_id: node_id.map(|s| acdd_core::contracts::ids::NodeId::new(s).unwrap()),
+        recipient_node_id: recipient.map(|s| acdd_core::contracts::ids::NodeId::new(s).unwrap()),
         subtask_ref: None,
         gate: Some("build".to_owned()),
         author: author.to_owned(),
@@ -56,7 +56,7 @@ fn attached_spec(
     digest: char,
 ) -> crate::types::AttachedSpecRecord {
     crate::types::AttachedSpecRecord {
-        spec_id: spec_id.to_owned(),
+        spec_id: acdd_core::contracts::ids::SpecId::new(spec_id).unwrap(),
         spec_type: spec_type.to_owned(),
         collection: Some(collection.to_owned()),
         path: format!("docs/{collection}/{spec_id}.md"),

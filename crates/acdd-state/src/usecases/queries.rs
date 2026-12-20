@@ -163,7 +163,8 @@ fn handle_status(
         .iter()
         .filter(|n| n.is_shard_root())
         .filter_map(|n| {
-            crate::machine::task_review_cycles(&graph, n, limit).map(|c| (n.node_id.clone(), c))
+            crate::machine::task_review_cycles(&graph, n, limit)
+                .map(|c| (n.node_id.as_str().to_owned(), c))
         })
         .collect();
 
@@ -229,7 +230,7 @@ fn collect_show_artifacts(
             matches!(
                 art.kind,
                 ArtifactKind::Proof | ArtifactKind::Findings | ArtifactKind::Receipt
-            ) && node_id.is_none_or(|nid| art.node_id == nid)
+            ) && node_id.is_none_or(|nid| art.node_id.as_str() == nid)
         })
         .collect();
     rows.sort_by(|(idx_a, a), (idx_b, b)| {
@@ -246,7 +247,7 @@ fn collect_show_artifacts(
                     .unwrap_or_else(|_| serde_json::Value::String(art.payload_json.clone()))
             });
             GateArtifactEntry {
-                node_id: art.node_id.clone(),
+                node_id: art.node_id.as_str().to_owned(),
                 kind: art.kind,
                 claim_revision: art.claim_revision,
                 created_at: art.created_at.clone(),
@@ -300,7 +301,7 @@ fn handle_show(
     let node = graph
         .nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .cloned()
         .ok_or_else(|| {
             AcddError::new(
@@ -311,7 +312,7 @@ fn handle_show(
 
     let subtask_owner_id = if node.task_ref.is_some() {
         crate::machine::graph::find_shard_root(&graph, &node)
-            .map(|sr| sr.node_id.clone())
+            .map(|sr| sr.node_id.as_str().to_owned())
             .unwrap_or_default()
     } else {
         String::new()
@@ -322,12 +323,12 @@ fn handle_show(
         graph
             .subtasks
             .iter()
-            .filter(|s| s.node_id == subtask_owner_id)
+            .filter(|s| s.node_id.as_str() == subtask_owner_id.as_str())
             .cloned()
             .collect()
     };
 
-    let gate_artifacts = collect_show_artifacts(&graph, Some(&node.node_id), req.artifact);
+    let gate_artifacts = collect_show_artifacts(&graph, Some(node.node_id.as_str()), req.artifact);
     let context_preview = if node.kind == NodeKind::Gate {
         build_show_context_preview(config, reader, provider, &graph, &node)?
     } else {
@@ -490,7 +491,7 @@ fn build_show_context_preview(
     let swarm_state = reader.load_swarm_runtime_state(&graph.run.run_id)?;
     let inputs = swarm_state
         .node_inputs
-        .get(&node.node_id)
+        .get(node.node_id.as_str())
         .or(swarm_state.run_inputs.as_ref());
     match GateContextAssembler::assemble(&ctx_req, provider, inputs) {
         Ok(resp) => Ok(Some(serde_json::to_value(resp).map_err(|err| {
@@ -622,7 +623,7 @@ fn handle_context(
     let node = graph
         .nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -689,12 +690,16 @@ fn handle_context(
     let swarm_state = reader.load_swarm_runtime_state(&graph.run.run_id)?;
     let inputs = swarm_state
         .node_inputs
-        .get(&node.node_id)
+        .get(node.node_id.as_str())
         .or(swarm_state.run_inputs.as_ref());
     let resp = GateContextAssembler::assemble(&ctx_req, provider, inputs)?;
 
     if let Some(graph_after) = reader.load_run_graph(&run.run_id)? {
-        if let Some(after) = graph_after.nodes.iter().find(|n| n.node_id == node_id) {
+        if let Some(after) = graph_after
+            .nodes
+            .iter()
+            .find(|n| n.node_id.as_str() == node_id)
+        {
             if after.claim_revision != claim_revision {
                 return Err(AcddError::new(
                     ErrorCode::GateVerificationFailed,
@@ -791,7 +796,7 @@ fn collect_ready_cursors_for_schedule(
             {
                 Ok(Some(_)) => None,
                 Ok(None) => Some(
-                    NodeCursor::from_node_id(&gate.node_id)
+                    NodeCursor::from_node_id(gate.node_id.as_str())
                         .map(|c| (gate.seq_order, c.to_string()))
                         .map_err(AcddError::from),
                 ),
@@ -915,8 +920,8 @@ fn find_shard_gate_def_in_container<'a>(
     gates: &[acdd_core::contracts::ids::GateId],
 ) -> Option<&'a GateDef> {
     let container_node = crate::machine::graph::find_shard_root(snapshot, node)
-        .and_then(|sr| sr.parent_id.as_deref())
-        .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))?;
+        .and_then(|sr| sr.parent_id.as_ref())
+        .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == *pid))?;
     let container_def = find_profile_gate_def_for_node_ref(snapshot, profile, container_node)?;
     let sw = container_def.swarm.as_ref()?;
     if let Some(found) = find_gate_path_in(&sw.gates, gates) {
@@ -938,7 +943,8 @@ pub fn find_profile_gate_def_for_node_ref<'a>(
     }
     if node.task_ref.is_some() {
         // allow-discard: fall through to gate_id lookup
-        if let Ok(NodeCursor::Task { gates, .. }) = NodeCursor::from_node_id(&node.node_id) {
+        if let Ok(NodeCursor::Task { gates, .. }) = NodeCursor::from_node_id(node.node_id.as_str())
+        {
             return find_shard_gate_def_in_container(snapshot, profile, node, &gates).or_else(
                 || {
                     gates
@@ -949,13 +955,13 @@ pub fn find_profile_gate_def_for_node_ref<'a>(
         }
     }
     if node.kind == crate::types::NodeKind::Container {
-        return match NodeCursor::from_node_id(&node.node_id) {
+        return match NodeCursor::from_node_id(node.node_id.as_str()) {
             Ok(NodeCursor::Root(path)) => find_root_gate_def_ref(profile, &path, false),
             _ => find_swarm_container_in_workflow(&profile.gates, &node.gate_id),
         };
     }
     // allow-discard: unparseable node id returns None
-    match NodeCursor::from_node_id(&node.node_id).ok()? {
+    match NodeCursor::from_node_id(node.node_id.as_str()).ok()? {
         NodeCursor::Root(gates) => find_root_gate_def_ref(profile, &gates, false),
         NodeCursor::Task { gates, .. } => {
             find_task_block_gate_def_ref(profile, gates.last()?.as_str())

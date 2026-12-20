@@ -47,16 +47,16 @@ fn seam_roadmap_query_waves_missing_db_base_waves_overlay_detail() {
     assert_eq!(base_resp.waves.len(), 3);
     assert_eq!(base_resp.waves[0].specs.len(), 2);
     // AC-001 unblocks PLAN-001 and AC-003 -> ranked before AC-002 (0 unblocks).
-    assert_eq!(base_resp.waves[0].specs[0].spec_id, "AC-001");
+    assert_eq!(base_resp.waves[0].specs[0].spec_id.as_str(), "AC-001");
     assert_eq!(base_resp.waves[0].specs[0].unblocks_specs, 2);
     assert!(!base_resp.waves[0].specs[0].parallel_safe);
     assert_eq!(base_resp.waves[0].specs[0].scope_overlaps, vec!["AC-002"]);
     assert_eq!(base_resp.waves[0].specs[0].depends_on[0].status, "archived");
     assert!(base_resp.waves[0].specs[0].depends_on[0].satisfied);
-    assert_eq!(base_resp.waves[0].specs[1].spec_id, "AC-002");
-    assert_eq!(base_resp.waves[1].specs[0].spec_id, "PLAN-001");
+    assert_eq!(base_resp.waves[0].specs[1].spec_id.as_str(), "AC-002");
+    assert_eq!(base_resp.waves[1].specs[0].spec_id.as_str(), "PLAN-001");
     assert_eq!(base_resp.waves[1].specs[0].spec, "plans");
-    assert_eq!(base_resp.waves[2].specs[0].spec_id, "AC-003");
+    assert_eq!(base_resp.waves[2].specs[0].spec_id.as_str(), "AC-003");
 
     // 2. Overlay an active run for AC-004 and run table-driven filter matrix.
     fs::write(
@@ -132,7 +132,7 @@ fn seam_roadmap_query_waves_missing_db_base_waves_overlay_detail() {
         RoadmapCase {
             label: "archived_spec_detail",
             req: RoadmapReq {
-                spec_id: Some("AC-000".to_owned()),
+                spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-000").unwrap()),
                 ..RoadmapReq::default()
             },
             expect_in_progress: 0,
@@ -160,7 +160,7 @@ fn seam_roadmap_query_waves_missing_db_base_waves_overlay_detail() {
     let detail = roadmap_query(
         &ro_engine,
         RoadmapReq {
-            spec_id: Some("AC-003".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-003").unwrap()),
             ..RoadmapReq::default()
         },
     );
@@ -176,7 +176,7 @@ fn seam_roadmap_query_waves_missing_db_base_waves_overlay_detail() {
     let arch_detail = roadmap_query(
         &ro_engine,
         RoadmapReq {
-            spec_id: Some("AC-000".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-000").unwrap()),
             ..RoadmapReq::default()
         },
     );
@@ -259,13 +259,13 @@ fn seam_roadmap_query_waves_cross_worktree_dedup() {
         .waves
         .iter()
         .flat_map(|wave| &wave.specs)
-        .find(|spec| spec.spec_id == "AC-015")
+        .find(|spec| spec.spec_id.as_str() == "AC-015")
         .unwrap();
     assert_eq!(sibling_dep.depends_on[0].status, "planned");
     assert!(uncommitted
         .archived
         .iter()
-        .any(|spec| spec.spec_id == "AC-012"));
+        .any(|spec| spec.spec_id.as_str() == "AC-012"));
     let blocked = uncommitted
         .waves
         .iter()
@@ -273,7 +273,7 @@ fn seam_roadmap_query_waves_cross_worktree_dedup() {
         .unwrap()
         .specs
         .iter()
-        .find(|spec| spec.spec_id == "AC-013")
+        .find(|spec| spec.spec_id.as_str() == "AC-013")
         .unwrap();
     assert_eq!(blocked.depends_on[0].status, "missing");
     assert!(!blocked.depends_on[0].satisfied);
@@ -300,17 +300,26 @@ fn seam_roadmap_query_waves_cross_worktree_dedup() {
     ).unwrap();
     let cross_resp = query_cross_worktree();
     let all_w0: Vec<_> = cross_resp.waves[0].specs.iter().collect();
-    assert_eq!(all_w0.iter().filter(|s| s.spec_id == "AC-011").count(), 1);
+    assert_eq!(
+        all_w0
+            .iter()
+            .filter(|s| s.spec_id.as_str() == "AC-011")
+            .count(),
+        1
+    );
     assert!(
-        !all_w0.iter().any(|s| s.spec_id == "AC-010"),
+        !all_w0.iter().any(|s| s.spec_id.as_str() == "AC-010"),
         "Inactive planned spec in secondary worktree must not overlay onto main"
     );
     let ac14 = all_w0
         .iter()
-        .find(|s| s.spec_id == "AC-014")
+        .find(|s| s.spec_id.as_str() == "AC-014")
         .expect("AC-014 active in secondary worktree visible from main");
     assert_eq!(ac14.source_worktree.as_deref(), Some(".worktrees/feat-x"));
-    let ac01 = all_w0.iter().find(|s| s.spec_id == "AC-001").unwrap();
+    let ac01 = all_w0
+        .iter()
+        .find(|s| s.spec_id.as_str() == "AC-001")
+        .unwrap();
     assert_eq!(ac01.divergence.len(), 2);
     assert!(cross_resp.warnings.iter().any(|w| w.contains("AC-001")));
     assert!(cross_resp
@@ -319,7 +328,7 @@ fn seam_roadmap_query_waves_cross_worktree_dedup() {
         .any(|w| w.contains("AC-012") && w.contains("diverges")));
     let ac13 = all_w0
         .iter()
-        .find(|s| s.spec_id == "AC-013")
+        .find(|s| s.spec_id.as_str() == "AC-013")
         .expect("AC-013 unblocked by sibling-only archive AC-012");
     assert_eq!(ac13.depends_on[0].status, "archived");
     assert!(ac13.depends_on[0].satisfied);
@@ -334,11 +343,11 @@ fn seam_roadmap_query_waves_cross_worktree_dedup() {
     assert!(!cur_resp.waves[0]
         .specs
         .iter()
-        .any(|s| s.spec_id == "AC-010"));
+        .any(|s| s.spec_id.as_str() == "AC-010"));
     assert!(!cur_resp.waves[0]
         .specs
         .iter()
-        .any(|s| s.spec_id == "AC-014"));
+        .any(|s| s.spec_id.as_str() == "AC-014"));
     assert!(cur_resp.warnings.is_empty());
 
     let writer_cfg = base_config(main_root);
@@ -368,7 +377,7 @@ fn seam_roadmap_query_waves_cross_worktree_dedup() {
         .waves
         .iter()
         .flat_map(|wave| &wave.specs)
-        .find(|spec| spec.spec_id == "AC-013")
+        .find(|spec| spec.spec_id.as_str() == "AC-013")
         .unwrap();
     assert_eq!(dependency.depends_on[0].status, "cleared");
     assert!(!dependency.depends_on[0].satisfied);
@@ -463,7 +472,10 @@ fn seam_roadmap_query_waves_active_run_cycles_blockers() {
     );
     // Overlap detection ran BEFORE --collection filter: PLAN-101 overlaps AC-102 in Wave 0.
     assert_eq!(filtered_plans.waves[0].wave, 0);
-    assert_eq!(filtered_plans.waves[0].specs[0].spec_id, "PLAN-101");
+    assert_eq!(
+        filtered_plans.waves[0].specs[0].spec_id.as_str(),
+        "PLAN-101"
+    );
     assert!(!filtered_plans.waves[0].specs[0].parallel_safe);
     assert_eq!(
         filtered_plans.waves[0].specs[0].scope_overlaps,
@@ -483,7 +495,7 @@ fn seam_roadmap_query_waves_active_run_cycles_blockers() {
         let blocked_only = roadmap_query(
             &adv_ro,
             RoadmapReq {
-                spec_id: Some(blocked_id.to_owned()),
+                spec_id: Some(acdd_core::contracts::ids::SpecId::new(blocked_id).unwrap()),
                 ..RoadmapReq::default()
             },
         );
@@ -496,7 +508,7 @@ fn seam_roadmap_query_waves_active_run_cycles_blockers() {
         let blocked_ready = roadmap_query(
             &adv_ro,
             RoadmapReq {
-                spec_id: Some(blocked_id.to_owned()),
+                spec_id: Some(acdd_core::contracts::ids::SpecId::new(blocked_id).unwrap()),
                 ready_only: true,
                 ..RoadmapReq::default()
             },
@@ -529,7 +541,7 @@ fn seam_roadmap_query_waves_active_run_cycles_blockers() {
     let ac104_detail = roadmap_query(
         &adv_ro,
         RoadmapReq {
-            spec_id: Some("AC-104".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-104").unwrap()),
             ..RoadmapReq::default()
         },
     );
@@ -540,7 +552,7 @@ fn seam_roadmap_query_waves_active_run_cycles_blockers() {
     let ac104_ready = roadmap_query(
         &adv_ro,
         RoadmapReq {
-            spec_id: Some("AC-104".to_owned()),
+            spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-104").unwrap()),
             ready_only: true,
             ..RoadmapReq::default()
         },
@@ -731,7 +743,7 @@ fn seam_roadmap_query_waves_malformed_linked_deps() {
     assert_eq!(mal_resp.waves[0].wave, 0);
     assert_eq!(mal_resp.waves[0].specs.len(), 1);
     let ac201 = &mal_resp.waves[0].specs[0];
-    assert_eq!(ac201.spec_id, "AC-201");
+    assert_eq!(ac201.spec_id.as_str(), "AC-201");
     assert_eq!(ac201.tasks[0].task_ref, "T-01");
     assert_eq!(ac201.tasks[0].status, "ready");
     assert_eq!(ac201.tasks[0].wave, 0);
@@ -742,7 +754,7 @@ fn seam_roadmap_query_waves_malformed_linked_deps() {
     assert_eq!(mal_resp.waves[1].wave, 1);
     assert_eq!(mal_resp.waves[1].specs.len(), 1);
     let ac200 = &mal_resp.waves[1].specs[0];
-    assert_eq!(ac200.spec_id, "AC-200");
+    assert_eq!(ac200.spec_id.as_str(), "AC-200");
     assert_eq!(ac200.depends_on[0].status, "invalid");
     let mal_ready_resp = roadmap_query(
         &mal_ro,
@@ -754,7 +766,7 @@ fn seam_roadmap_query_waves_malformed_linked_deps() {
     assert_eq!(mal_ready_resp.waves.len(), 1);
     assert_eq!(mal_ready_resp.waves[0].wave, 0);
     assert_eq!(mal_ready_resp.waves[0].specs.len(), 1);
-    assert_eq!(mal_ready_resp.waves[0].specs[0].spec_id, "AC-201");
+    assert_eq!(mal_ready_resp.waves[0].specs[0].spec_id.as_str(), "AC-201");
 }
 
 #[test]

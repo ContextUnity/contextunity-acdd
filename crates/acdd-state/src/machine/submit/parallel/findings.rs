@@ -56,7 +56,7 @@ pub(in crate::machine::submit) fn build_findings_artifact(
     })?;
     Ok(GateArtifactRecord {
         run_id: run_id.clone(),
-        node_id: node_id.to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new(node_id)?,
         claim_revision,
         kind: ArtifactKind::Findings,
         payload_json,
@@ -93,7 +93,7 @@ pub(crate) fn has_barrier_pending_siblings(
     exclude_node_id: Option<&str>,
 ) -> bool {
     snapshot.nodes.iter().any(|n| {
-        n.parent_id.as_deref() == Some(parent_id)
+        n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id)
             && exclude_node_id != Some(n.node_id.as_str())
             && node_has_barrier_pending(snapshot, n)
     })

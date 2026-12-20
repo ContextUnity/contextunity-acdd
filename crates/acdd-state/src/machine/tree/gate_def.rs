@@ -27,8 +27,8 @@ pub(crate) fn resolve_relative_gate_target<'a>(
         }
         cur = node
             .parent_id
-            .as_deref()
-            .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid));
+            .as_ref()
+            .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == *pid));
     }
     None
 }
@@ -42,13 +42,13 @@ fn resolve_enclosing_swarm_gate_def<'a>(
     let Some(root) = find_shard_root(snapshot, node) else {
         return Ok(None);
     };
-    let Some(pid) = root.parent_id.as_deref() else {
+    let Some(pid) = root.parent_id.as_ref() else {
         return Ok(None);
     };
     let swarm_container = snapshot
         .nodes
         .iter()
-        .find(|n| n.node_id == pid)
+        .find(|n| n.node_id == *pid)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -109,12 +109,12 @@ pub fn resolve_gate_def_in_snapshot<'a>(
             ),
         ));
     }
-    if node.kind == NodeKind::Container && node.node_id.starts_with("tasks#") {
+    if node.kind == NodeKind::Container && node.node_id.as_str().starts_with("tasks#") {
         if let Some(found) = profile.gates.iter().find(|g| g.id.as_str() == node.gate_id) {
             return Ok(found);
         }
     }
-    match NodeCursor::from_node_id(&node.node_id) {
+    match NodeCursor::from_node_id(node.node_id.as_str()) {
         Ok(NodeCursor::Root(gates)) => {
             find_root_gate_def(&profile.gates, &gates).ok_or_else(|| {
                 AcddError::new(
@@ -186,7 +186,7 @@ pub fn container_scope(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> Ve
         push_node(node);
     } else if node.is_shard_root() {
         push_node(node);
-        for d in collect_descendant_nodes(snapshot, &node.node_id) {
+        for d in collect_descendant_nodes(snapshot, node.node_id.as_str()) {
             if d.task_ref == node.task_ref {
                 push_node(d);
             }

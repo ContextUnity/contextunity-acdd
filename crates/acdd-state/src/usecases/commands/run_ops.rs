@@ -308,7 +308,10 @@ fn clear_holding_repo_lock(
         run_name: snapshot.run.run_name.clone(),
         collection: snapshot.run.collection.clone(),
         workspace: snapshot.run.workspace.clone(),
-        spec_id: spec_doc.as_ref().map(|d| d.id.clone()),
+        spec_id: spec_doc
+            .as_ref()
+            .map(|d| acdd_core::contracts::ids::SpecId::new(&d.id))
+            .transpose()?,
         title: spec_doc
             .as_ref()
             .map(|d| d.title.clone())
@@ -421,7 +424,9 @@ fn handle_clear_purge(
             )
         })?;
     if let Some(active) = list_all_runs(backend, None)?.into_iter().find(|r| {
-        r.run_id.as_str() == sel || r.run_name.as_str() == sel || r.spec_id.as_deref() == Some(sel)
+        r.run_id.as_str() == sel
+            || r.run_name.as_str() == sel
+            || r.spec_id.as_ref().map(|s| s.as_str()) == Some(sel)
     }) {
         return Err(AcddError::new(
             ErrorCode::BackendConflict,
@@ -436,7 +441,7 @@ fn handle_clear_purge(
         .filter(|t| {
             t.run_id.as_str() == sel
                 || t.run_name.as_str() == sel
-                || t.spec_id.as_deref() == Some(sel)
+                || t.spec_id.as_ref().map(|s| s.as_str()) == Some(sel)
         })
         .collect();
     if matches.is_empty() {

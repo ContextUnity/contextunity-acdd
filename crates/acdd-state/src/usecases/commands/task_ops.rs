@@ -473,7 +473,12 @@ pub(crate) fn handle_extend_scope_dyn(
             .unwrap_or(1);
         let mut admitted_scope = Vec::new();
         let node_id = cursor.to_node_id()?;
-        if let Some(orig) = loaded.snapshot.nodes.iter().find(|n| n.node_id == node_id) {
+        if let Some(orig) = loaded
+            .snapshot
+            .nodes
+            .iter()
+            .find(|n| n.node_id.as_str() == node_id)
+        {
             let mut merged = container_scope(&loaded.snapshot, orig);
             if let Some(ext) = plan
                 .node_patches
@@ -536,7 +541,9 @@ pub(crate) fn handle_reopen_dyn(
                 plan.push_blackboard(BlackboardRecord {
                     id: None,
                     run_id: loaded.snapshot.run.run_id.clone(),
-                    node_id: Some(cursor.to_node_id()?),
+                    node_id: Some(acdd_core::contracts::ids::NodeId::new(
+                        cursor.to_node_id()?,
+                    )?),
                     recipient_node_id: None,
                     subtask_ref: None,
                     gate: None,
@@ -555,7 +562,7 @@ pub(crate) fn handle_reopen_dyn(
         let affected_nodes: Vec<String> = plan
             .node_patches
             .iter()
-            .map(|p| p.node_id.clone())
+            .map(|p| p.node_id.as_str().to_owned())
             .collect();
         exec_tx_with(backend, |tx| {
             tx.apply_transition_plan(&loaded.snapshot.run.run_id, &plan)
@@ -595,7 +602,11 @@ pub(crate) fn handle_subtask_dyn(
             .load_run_graph(&run.run_id)?
             .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
         let task_node_id = format!("task:{}", req.task_ref);
-        if !snapshot.nodes.iter().any(|n| n.node_id == task_node_id) {
+        if !snapshot
+            .nodes
+            .iter()
+            .any(|n| n.node_id.as_str() == task_node_id)
+        {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 format!(
@@ -608,14 +619,14 @@ pub(crate) fn handle_subtask_dyn(
         let existing = snapshot
             .subtasks
             .iter()
-            .find(|s| s.node_id == task_node_id && s.subtask_ref == req.subtask_ref);
+            .find(|s| s.node_id.as_str() == task_node_id && s.subtask_ref == req.subtask_ref);
         let (seq_order, title) = match existing {
             Some(s) => (s.seq_order, s.title.clone()),
             None => {
                 let next_seq = snapshot
                     .subtasks
                     .iter()
-                    .filter(|s| s.node_id == task_node_id)
+                    .filter(|s| s.node_id.as_str() == task_node_id)
                     .map(|s| s.seq_order + 1)
                     .max()
                     .unwrap_or(0);
@@ -625,7 +636,7 @@ pub(crate) fn handle_subtask_dyn(
 
         let record = SubtaskRecord {
             run_id: snapshot.run.run_id,
-            node_id: task_node_id,
+            node_id: acdd_core::contracts::ids::NodeId::new(task_node_id)?,
             subtask_ref: req.subtask_ref,
             seq_order,
             title,
@@ -713,8 +724,12 @@ pub(crate) fn handle_blackboard_post_dyn(
         let item = BlackboardRecord {
             id: None,
             run_id: snapshot.run.run_id,
-            node_id,
-            recipient_node_id,
+            node_id: node_id
+                .map(acdd_core::contracts::ids::NodeId::new)
+                .transpose()?,
+            recipient_node_id: recipient_node_id
+                .map(acdd_core::contracts::ids::NodeId::new)
+                .transpose()?,
             subtask_ref: req.subtask_ref,
             gate: req.gate,
             author: req.author,
@@ -723,7 +738,9 @@ pub(crate) fn handle_blackboard_post_dyn(
             payload: req.payload,
             created_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
             mentions,
-            thread_id,
+            thread_id: thread_id
+                .map(acdd_core::contracts::ids::ThreadId::new)
+                .transpose()?,
             seq: 0,
         };
 
@@ -761,7 +778,7 @@ fn resolve_plugin_tool_context(
         let node = snapshot
             .nodes
             .iter()
-            .find(|n| n.node_id == node_id)
+            .find(|n| n.node_id.as_str() == node_id)
             .ok_or_else(|| {
                 AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
@@ -771,8 +788,8 @@ fn resolve_plugin_tool_context(
         let inherited = (req.worktree.is_none() && node.worktree.is_none())
             .then(|| {
                 node.parent_id
-                    .as_deref()
-                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+                    .as_ref()
+                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == *pid))
                     .and_then(|p| p.worktree.as_deref())
                     .map(|p| canonicalize_macos_var(Path::new(p)))
             })

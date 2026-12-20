@@ -106,7 +106,9 @@ pub(super) fn assemble_roadmap_output(
         let entry = build_spec_entry(info, status, active_run, graph, counts, &req.badges, tasks);
         Ok(entry)
     };
-    let want_tasks = |spec_id: &str| req.include_tasks || req.spec_id.as_deref() == Some(spec_id);
+    let want_tasks = |spec_id: &str| {
+        req.include_tasks || req.spec_id.as_ref().map(|id| id.as_str()) == Some(spec_id)
+    };
 
     let mut in_progress_entries = collect_in_progress_entries(
         discovered,
@@ -142,9 +144,15 @@ pub(super) fn assemble_roadmap_output(
             })
             .collect::<Result<Vec<_>, _>>()?;
         sort_spec_entries(&mut entries);
-        apply_spec_overlaps(&mut entries, |e| discovered.specs_by_id.get(&e.spec_id));
+        apply_spec_overlaps(&mut entries, |e| {
+            discovered.specs_by_id.get(e.spec_id.as_str())
+        });
         entries.retain(|e| {
-            passes_display_filter(&discovered.specs_by_id[&e.spec_id], Some(status), req)
+            passes_display_filter(
+                &discovered.specs_by_id[e.spec_id.as_str()],
+                Some(status),
+                req,
+            )
         });
         if !entries.is_empty() {
             waves_out.push(RoadmapWave {
@@ -212,8 +220,8 @@ pub(super) fn assemble_roadmap_output(
             .iter()
             .filter(|(spec_id, _)| {
                 req.spec_id
-                    .as_deref()
-                    .is_none_or(|target| target == spec_id)
+                    .as_ref()
+                    .is_none_or(|target| target.as_str() == spec_id)
             })
             .map(|(_, warning)| warning.clone()),
     );
@@ -300,8 +308,8 @@ fn collect_archived_entries(
     if !req.archived
         && !req
             .spec_id
-            .as_deref()
-            .is_some_and(|id| discovered.archived_by_id.contains_key(id))
+            .as_ref()
+            .is_some_and(|id| discovered.archived_by_id.contains_key(id.as_str()))
     {
         return Ok(Vec::new());
     }
@@ -318,7 +326,7 @@ fn collect_archived_entries(
 fn passes_schema_visibility(info: &SpecInfo, req: &RoadmapReq) -> bool {
     req.all
         || req.spec.as_deref() == Some(info.effective_spec.as_str())
-        || req.spec_id.as_deref() == Some(info.spec_id.as_str())
+        || req.spec_id.as_ref().map(|id| id.as_str()) == Some(info.spec_id.as_str())
         || info.roadmap_visible
 }
 
@@ -405,7 +413,7 @@ fn resolve_spec_field_value(
         ),
         "doc_type" => Some(info.doc.doc_type.clone()),
         "workflow" => info.doc.workflow.clone(),
-        "id" => Some(info.spec_id.clone()),
+        "id" => Some(info.spec_id.as_str().to_owned()),
         "tags" => {
             let joined: Vec<String> = collect_spec_tags(&info.doc).into_iter().collect();
             (!joined.is_empty()).then(|| joined.join(", "))
@@ -427,7 +435,7 @@ fn spec_matches_field(
         "status" => status.unwrap_or_else(|| spec_status_str(info.doc.status)) == expected,
         "doc_type" => info.doc.doc_type == expected,
         "workflow" => info.doc.workflow.as_deref() == Some(expected),
-        "id" => info.spec_id == expected,
+        "id" => info.spec_id.as_str() == expected,
         "tags" => collect_spec_tags(&info.doc).contains(expected),
         other => match info.doc.fields.get(other) {
             Some(Value::Array(items)) => items
@@ -627,7 +635,7 @@ fn build_spec_entry(
     };
 
     let (unblocks_specs, unblocks_tasks) = unblocks_counts
-        .get(&info.spec_id)
+        .get(info.spec_id.as_str())
         .copied()
         .unwrap_or((0, 0));
 
@@ -651,18 +659,18 @@ fn build_spec_entry(
         scope_overlaps: Vec::new(),
         depends_on: match active_run {
             Some(run) => deps.active_spec_deps_resolved.get(&run.run_id),
-            None => deps.spec_deps_resolved.get(&info.spec_id),
+            None => deps.spec_deps_resolved.get(info.spec_id.as_str()),
         }
         .cloned()
         .unwrap_or_default(),
         blocks: {
-            let scoped_key = (info.checkout.clone(), info.spec_id.clone());
+            let scoped_key = (info.checkout.clone(), info.spec_id.as_str().to_owned());
             let blocks = if let Some(run) = active_run {
                 deps.active_spec_blocks.get(&run.run_id)
             } else if deps.scoped_planned.contains(&scoped_key) {
                 deps.scoped_spec_blocks.get(&scoped_key)
             } else {
-                deps.spec_blocks.get(&info.spec_id)
+                deps.spec_blocks.get(info.spec_id.as_str())
             };
             blocks
                 .map(|s| s.iter().cloned().collect())
@@ -752,7 +760,7 @@ fn collect_task_dep_blockers(info: &SpecInfo, projection: &DependencyGraphData) 
         let t_ref = task.task_ref.as_str().to_owned();
         let Some(resolved) = projection
             .task_deps_resolved
-            .get(&(info.spec_id.clone(), t_ref.clone()))
+            .get(&(info.spec_id.as_str().to_owned(), t_ref.clone()))
         else {
             continue;
         };
@@ -827,17 +835,17 @@ fn build_task_entries(
             wave: task_wave.get(&t_ref).copied().unwrap_or(0),
             depends_on: deps,
             blocks: {
-                let scoped_key = (info.checkout.clone(), info.spec_id.clone());
+                let scoped_key = (info.checkout.clone(), info.spec_id.as_str().to_owned());
                 let blocks = if projection.scoped_planned.contains(&scoped_key) {
                     projection.scoped_task_blocks.get(&(
                         info.checkout.clone(),
-                        info.spec_id.clone(),
+                        info.spec_id.as_str().to_owned(),
                         t_ref.clone(),
                     ))
                 } else {
                     projection
                         .task_blocks
-                        .get(&(info.spec_id.clone(), t_ref.clone()))
+                        .get(&(info.spec_id.as_str().to_owned(), t_ref.clone()))
                 };
                 blocks
                     .map(|s| s.iter().cloned().collect())

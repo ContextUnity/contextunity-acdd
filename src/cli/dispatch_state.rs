@@ -433,7 +433,9 @@ pub(super) fn dispatch(
                 group_by: effective_group_by.clone(),
             };
             let req = RoadmapReq {
-                spec_id,
+                spec_id: spec_id
+                    .map(acdd_core::contracts::ids::SpecId::new)
+                    .transpose()?,
                 spec,
                 all,
                 tags: tag,
@@ -664,7 +666,9 @@ pub(super) fn dispatch(
                         limit,
                         offset,
                         generation,
-                        thread_id,
+                        thread_id: thread_id
+                            .map(acdd_core::contracts::ids::ThreadId::new)
+                            .transpose()?,
                         since_seq,
                         recipient,
                         mentions_only: mentions_only.unwrap_or(false),
@@ -713,7 +717,9 @@ pub(super) fn dispatch(
                         wait: acdd_core::BlackboardWaitReq {
                             since_seq: since_seq.unwrap_or(0),
                             mentions_only: mentions_only.unwrap_or(true),
-                            thread_id,
+                            thread_id: thread_id
+                                .map(acdd_core::contracts::ids::ThreadId::new)
+                                .transpose()?,
                             recipient: parsed_recipient,
                             timeout_seconds,
                         },

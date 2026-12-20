@@ -321,7 +321,7 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
         &overlay,
     )
     .expect("draft_spec succeeds over NoopRuntimeOverlay");
-    assert_eq!(drafted.spec_id, "AC-001");
+    assert_eq!(drafted.spec_id.as_str(), "AC-001");
 
     let adapter = load_strict_adapter(root, None).expect("load_strict_adapter");
     let mut diagnostics = Vec::new();
@@ -368,7 +368,7 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
     .expect("build_roadmap succeeds over NoopRuntimeOverlay");
     assert_eq!(roadmap.waves.len(), 1);
     assert_eq!(roadmap.waves[0].specs.len(), 1);
-    assert_eq!(roadmap.waves[0].specs[0].spec_id, "AC-001");
+    assert_eq!(roadmap.waves[0].specs[0].spec_id.as_str(), "AC-001");
     assert!(
         !root.join(ACDD_DIR).join("state.sqlite").exists(),
         "NoopRuntimeOverlay spec seams must never initialize state.sqlite"
@@ -418,7 +418,7 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
             "AC-001".to_owned(),
             vec![RuntimeActiveRun {
                 run_id: RunId::new("run-local").unwrap(),
-                spec_id: Some("AC-001".to_owned()),
+                spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-001").unwrap()),
                 spec_path: Some(drafted.spec_path.clone()),
                 worktree: Some(canon_root.to_string_lossy().into_owned()),
                 branch: None,
@@ -434,7 +434,7 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
             "AC-999".to_owned(),
             vec![RuntimeActiveRun {
                 run_id: RunId::new("run-other-wt").unwrap(),
-                spec_id: Some("AC-999".to_owned()),
+                spec_id: Some(acdd_core::contracts::ids::SpecId::new("AC-999").unwrap()),
                 spec_path: Some("docs/milestones/AC-999.md".to_owned()),
                 worktree: Some("/nonexistent/other-wt".to_owned()),
                 branch: None,

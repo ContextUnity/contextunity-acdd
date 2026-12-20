@@ -81,8 +81,8 @@ pub fn build_roadmap(
 
     let mut req = req;
     if let Some(ref query) = req.spec_id {
-        if let Some(resolved) = resolve_spec_id_selector(&discovered, query) {
-            req.spec_id = Some(resolved);
+        if let Some(resolved) = resolve_spec_id_selector(&discovered, query.as_str()) {
+            req.spec_id = Some(acdd_core::contracts::ids::SpecId::new(resolved)?);
         }
     }
 
@@ -97,7 +97,7 @@ pub fn build_roadmap(
             || req
                 .spec_id
                 .as_ref()
-                .is_some_and(|id| discovered.archived_by_id.contains_key(id)),
+                .is_some_and(|id| discovered.archived_by_id.contains_key(id.as_str())),
     )?;
     discovered.warnings.extend(graph_warnings);
 

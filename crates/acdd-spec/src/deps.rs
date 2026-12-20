@@ -7,7 +7,7 @@ use crate::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
 use crate::spec::{is_safe_path_segment_id, SpecDocument, SpecStatus};
 use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{Adapter, SpecConfig};
-use acdd_core::contracts::ids::TaskRef;
+use acdd_core::contracts::ids::{SpecId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN};
 use acdd_core::fs::workspace_paths::canonical_root;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -21,7 +21,7 @@ pub enum ParsedDepSyntax {
     /// Cross-spec dependency within the primary/current workspace (`<spec_id>[:<task_ref>|#<item_ref>]`).
     LocalSpec {
         /// Target spec/run selector.
-        spec_id: String,
+        spec_id: SpecId,
         /// Optional target task reference (`<spec_id>:<task_ref>`).
         task_ref: Option<String>,
         /// Optional target named item reference (`<spec_id>#<item_ref>`).
@@ -32,7 +32,7 @@ pub enum ParsedDepSyntax {
         /// Linked workspace or repository alias.
         ws_alias: String,
         /// Target spec/run selector.
-        spec_id: String,
+        spec_id: SpecId,
         /// Optional target task reference (`<ws_alias>/<spec_id>:<task_ref>`).
         task_ref: Option<String>,
         /// Optional target named item reference (`<ws_alias>/<spec_id>#<item_ref>`).
@@ -42,6 +42,14 @@ pub enum ParsedDepSyntax {
 
 fn dep_syntax_err(msg: impl Into<String>) -> AcddError {
     AcddError::new(ErrorCode::SpecSchemaInvalid, msg).with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN)
+}
+
+fn parse_dep_spec_id(raw: &str, full: &str) -> Result<SpecId, AcddError> {
+    SpecId::new(raw).map_err(|err| {
+        dep_syntax_err(format!(
+            "invalid spec_id '{raw}' in depends_on entry '{full}': {err}"
+        ))
+    })
 }
 
 fn validate_dep_ref_token(raw: &str, full_entry: &str, label: &str) -> Result<(), AcddError> {
@@ -115,26 +123,23 @@ pub fn parse_dep_syntax(
             )));
         }
         validate_dep_ref_token(ws_alias, trimmed, "workspace alias")?;
-        validate_dep_ref_token(spec_part, trimmed, "spec_id")?;
         Ok(ParsedDepSyntax::LinkedSpec {
             ws_alias: ws_alias.to_owned(),
-            spec_id: spec_part.to_owned(),
+            spec_id: parse_dep_spec_id(spec_part, trimmed)?,
             task_ref,
             item_ref,
         })
     } else if task_ref.is_some() || item_ref.is_some() {
-        validate_dep_ref_token(left_part, trimmed, "spec_id")?;
         Ok(ParsedDepSyntax::LocalSpec {
-            spec_id: left_part.to_owned(),
+            spec_id: parse_dep_spec_id(left_part, trimmed)?,
             task_ref,
             item_ref,
         })
     } else if local_item_refs.contains(trimmed) {
         Ok(ParsedDepSyntax::LocalTask(trimmed.to_owned()))
     } else {
-        validate_dep_ref_token(trimmed, trimmed, "spec_id")?;
         Ok(ParsedDepSyntax::LocalSpec {
-            spec_id: trimmed.to_owned(),
+            spec_id: parse_dep_spec_id(trimmed, trimmed)?,
             task_ref: None,
             item_ref: None,
         })
@@ -156,7 +161,7 @@ pub enum DepTargetResolution {
         /// Active run ID.
         run_id: acdd_core::contracts::ids::RunId,
         /// Bound spec ID if present.
-        spec_id: Option<String>,
+        spec_id: Option<acdd_core::contracts::ids::SpecId>,
         /// Whether the requested task exists on the active run.
         task_exists: bool,
         /// Whether the requested task is completed.
@@ -521,7 +526,7 @@ impl<'a> ExternalDepResolver<'a> {
         };
 
         let self_spec_id = self.doc.id.as_str();
-        if *ws_path == self.local_checkout && run_sel == self_spec_id {
+        if *ws_path == self.local_checkout && run_sel.as_str() == self_spec_id {
             return Err(AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
                 format!("spec '{self_spec_id}' cannot depend on itself via '{trimmed}'"),
@@ -536,12 +541,12 @@ impl<'a> ExternalDepResolver<'a> {
                 archived_specs: Some(&workspace.archived),
             },
             self.overlay,
-            &run_sel,
+            run_sel.as_str(),
             task_sel.as_deref(),
             trimmed,
             workspace.checkout_scoped.then_some(ws_path.as_path()),
         )?;
-        check_dep_target(resolution, trimmed, &run_sel, task_sel.as_deref())
+        check_dep_target(resolution, trimmed, run_sel.as_str(), task_sel.as_deref())
     }
 
     /// Validates one item `depends_on` entry; `Ok(true)` marks an edge to a local item.
@@ -766,7 +771,7 @@ pub fn validate_spec_dependencies(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DepGraphNode {
     ws_root: PathBuf,
-    spec_id: String,
+    spec_id: acdd_core::contracts::ids::SpecId,
     task_ref: Option<String>,
 }
 
@@ -816,19 +821,19 @@ fn parse_dep_node(
         }
         Some(DepGraphNode {
             ws_root: target_ws,
-            spec_id: s.to_owned(),
+            spec_id: acdd_core::contracts::ids::SpecId::new(s).ok()?,
             task_ref: Some(t.to_owned()),
         })
     } else if allow_bare && default_spec.item_status(target_str).is_some() {
         Some(DepGraphNode {
             ws_root: target_ws,
-            spec_id: default_spec.id.clone(),
+            spec_id: acdd_core::contracts::ids::SpecId::new(&default_spec.id).ok()?,
             task_ref: Some(target_str.to_owned()),
         })
     } else {
         Some(DepGraphNode {
             ws_root: target_ws,
-            spec_id: target_str.to_owned(),
+            spec_id: acdd_core::contracts::ids::SpecId::new(target_str).ok()?,
             task_ref: None,
         })
     }
@@ -913,7 +918,7 @@ fn has_cross_spec_cycle(
         let loaded = ensure_ws_graph_entry(ws_cache, &node.ws_root).and_then(|entry| {
             entry
                 .specs
-                .get(&node.spec_id)
+                .get(node.spec_id.as_str())
                 .cloned()
                 .map(|spec_doc| (entry.linked_workspaces.clone(), spec_doc))
         });
@@ -968,15 +973,18 @@ fn has_cross_spec_cycle(
         neighbors
     }
 
+    let Ok(doc_spec_id) = acdd_core::contracts::ids::SpecId::new(&doc.id) else {
+        return false;
+    };
     let mut seeds = vec![DepGraphNode {
         ws_root: primary_key.clone(),
-        spec_id: doc.id.clone(),
+        spec_id: doc_spec_id.clone(),
         task_ref: None,
     }];
     for item_ref in doc.all_item_refs() {
         seeds.push(DepGraphNode {
             ws_root: primary_key.clone(),
-            spec_id: doc.id.clone(),
+            spec_id: doc_spec_id.clone(),
             task_ref: Some(item_ref.to_owned()),
         });
     }

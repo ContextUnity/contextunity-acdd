@@ -152,7 +152,7 @@ fn find_all_tasks_gate_nodes<'a>(
         .filter(|n| n.is_shard_root() && n.status != NodeStatus::Cancelled)
         .filter_map(|task_node| {
             let nid = format!("task:{}:{suffix}", task_node.task_ref.as_ref()?);
-            snapshot.nodes.iter().find(|n| n.node_id == nid)
+            snapshot.nodes.iter().find(|n| n.node_id.as_str() == nid)
         })
         .collect()
 }
@@ -237,7 +237,7 @@ fn resolve_local_selector<'a>(
     node: &GateNodeRecord,
     gates: &[acdd_core::contracts::ids::GateId],
 ) -> Result<&'a GateNodeRecord, AcddError> {
-    let mut candidates = NodeCursor::from_node_id(&node.node_id)
+    let mut candidates = NodeCursor::from_node_id(node.node_id.as_str())
         .map(|cursor| scoped_selector_candidates(cursor, gates))
         .unwrap_or_default();
     candidates.extend(
@@ -247,7 +247,7 @@ fn resolve_local_selector<'a>(
     );
     if let Some(found) = candidates
         .into_iter()
-        .find_map(|nid| snapshot.nodes.iter().find(|n| n.node_id == nid))
+        .find_map(|nid| snapshot.nodes.iter().find(|n| n.node_id.as_str() == nid))
     {
         return Ok(found);
     }
@@ -290,7 +290,7 @@ fn check_need_predecessors(
             stale_watch_ids.push(pred.node_id.as_str());
             match need_predecessor_expectation(pred, live_tree) {
                 Some(expectation) => required_predecessor_trees.push(expectation),
-                None => stale_node_ids.push(pred.node_id.clone()),
+                None => stale_node_ids.push(pred.node_id.as_str().to_owned()),
             }
         }
     }
@@ -328,7 +328,7 @@ fn try_advance_pass_chain<'a>(
     if is_leaf_swarm_gate || closes_container {
         return Ok((false, None));
     }
-    let in_linear_container = match node.parent_id.as_deref() {
+    let in_linear_container = match node.parent_id.as_ref().map(|p| p.as_str()) {
         Some(pid) => {
             let p = find_node(snapshot, pid)?;
             crate::machine::tree::linear::is_linear_container(snapshot, profile, p)?
@@ -441,7 +441,8 @@ fn evaluate_pass(
         ..TransitionPlan::new(build_preconditions(snapshot, &watch_ids, Some(node)))
     };
 
-    let mut complete_patch = NodeStatusPatch::status_only(&node.node_id, NodeStatus::Completed);
+    let mut complete_patch =
+        NodeStatusPatch::status_only(node.node_id.as_str(), NodeStatus::Completed);
     complete_patch.accepted_tree = Some(Some(current_tree.clone()));
     complete_patch.accepted_definition_digest = Some(Some(gate.definition_digest.clone()));
     complete_patch.worker_id = Some(Some(input.worker_id.clone()));
@@ -535,16 +536,16 @@ fn settle_parallel_parent<'a>(
                 .nodes
                 .iter()
                 .find(|n| n.node_id == p.node_id)
-                .is_some_and(|n| n.parent_id.as_deref() == Some(parent_id))
+                .is_some_and(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id))
     });
     let any_in_progress = newly_activated_sibling
         || parallel::has_in_progress_sibling_branch(
             snapshot,
             parent_id,
-            &node.node_id,
+            node.node_id.as_str(),
             sink.split().0,
         );
-    if has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id)) {
+    if has_barrier_pending_siblings(snapshot, parent_id, Some(node.node_id.as_str())) {
         if any_in_progress {
             return Ok(None);
         }
@@ -564,7 +565,7 @@ fn settle_parallel_parent<'a>(
         profile,
         parent_id,
         parent_gate,
-        &node.node_id,
+        node.node_id.as_str(),
         watch_ids,
         plan,
     )?;
@@ -941,7 +942,8 @@ pub fn plan_container_blackboard_cleanup(
         .nodes
         .iter()
         .filter(|n| {
-            n.node_id == container_node_id || n.parent_id.as_deref() == Some(container_node_id)
+            n.node_id.as_str() == container_node_id
+                || n.parent_id.as_ref().map(|p| p.as_str()) == Some(container_node_id)
         })
         .map(|n| n.node_id.as_str())
         .collect();
@@ -959,8 +961,8 @@ pub fn plan_container_blackboard_cleanup(
         }
         let in_container = item
             .node_id
-            .as_deref()
-            .is_some_and(|nid| owned_node_ids.contains(nid));
+            .as_ref()
+            .is_some_and(|nid| owned_node_ids.contains(nid.as_str()));
         if !in_container {
             continue;
         }

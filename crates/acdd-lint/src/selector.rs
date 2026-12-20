@@ -20,6 +20,10 @@ pub struct TypePatterns {
     pub parameter: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub return_type: Vec<String>,
+    /// Container type names whose generic arguments are skipped when matching scalar patterns
+    /// (e.g. lookup maps whose keys/values should not trigger scalar ID checks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_containers: Vec<String>,
 }
 
 impl TypePatterns {
@@ -33,6 +37,7 @@ impl TypePatterns {
         validate_non_empty_strings(&self.field, &format!("{ctx}.field"))?;
         validate_non_empty_strings(&self.parameter, &format!("{ctx}.parameter"))?;
         validate_non_empty_strings(&self.return_type, &format!("{ctx}.return_type"))?;
+        validate_non_empty_strings(&self.skip_containers, &format!("{ctx}.skip_containers"))?;
         Ok(())
     }
 

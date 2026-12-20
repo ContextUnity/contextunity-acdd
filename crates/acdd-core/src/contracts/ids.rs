@@ -23,12 +23,18 @@ impl From<IdError> for AcddError {
     }
 }
 
-/// Validate `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`.
-pub fn validate_standard_ident(raw: &str, kind: &'static str) -> Result<(), IdError> {
+/// Validate a non-empty bounded ASCII identifier composed of alphanumerics and `extra_chars`,
+/// starting with an ASCII alphanumeric character.
+fn validate_charset_ident(
+    raw: &str,
+    kind: &'static str,
+    max_len: usize,
+    extra_chars: &[u8],
+) -> Result<(), IdError> {
     let bytes = raw.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
+    if bytes.is_empty() || bytes.len() > max_len {
         return Err(IdError(format!(
-            "{kind} '{raw}' must be 1..=64 ASCII characters matching ^[A-Za-z0-9][A-Za-z0-9_-]{{0,63}}$"
+            "{kind} '{raw}' must be 1..={max_len} ASCII characters"
         )));
     }
     if !bytes[0].is_ascii_alphanumeric() {
@@ -38,13 +44,18 @@ pub fn validate_standard_ident(raw: &str, kind: &'static str) -> Result<(), IdEr
     }
     if !bytes[1..]
         .iter()
-        .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+        .all(|b| b.is_ascii_alphanumeric() || extra_chars.contains(b))
     {
         return Err(IdError(format!(
-            "{kind} '{raw}' contains invalid characters; only [A-Za-z0-9_-] are permitted"
+            "{kind} '{raw}' contains invalid characters"
         )));
     }
     Ok(())
+}
+
+/// Validate `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`.
+pub fn validate_standard_ident(raw: &str, kind: &'static str) -> Result<(), IdError> {
+    validate_charset_ident(raw, kind, 64, b"_-")
 }
 
 #[cfg(test)]
@@ -72,6 +83,9 @@ pub(crate) fn is_valid_short_hex_prefix(raw: &str) -> bool {
 
 macro_rules! define_ident_newtype {
     ($(#[$meta:meta])* $name:ident, $kind:expr) => {
+        define_ident_newtype!($(#[$meta])* $name, $kind, 64, b"_-");
+    };
+    ($(#[$meta:meta])* $name:ident, $kind:expr, $max_len:expr, $extra_chars:expr) => {
         $(#[$meta])*
         #[derive(
             Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema,
@@ -84,7 +98,7 @@ macro_rules! define_ident_newtype {
             /// Construct and validate a new identifier.
             pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
                 let s = raw.into();
-                validate_standard_ident(&s, $kind)?;
+                validate_charset_ident(&s, $kind, $max_len, $extra_chars)?;
                 Ok(Self(s))
             }
 
@@ -150,7 +164,7 @@ define_ident_newtype!(
 
 impl TaskRef {
     /// Internal sentinel representing a whole-spec external dependency (`<spec_id>` or `<ws>/<spec_id>`).
-    pub const WHOLE_SPEC: &'static str = "*";
+    const WHOLE_SPEC: &'static str = "*";
 
     /// Construct the whole-spec dependency sentinel `TaskRef`.
     pub fn whole_spec() -> Self {
@@ -172,6 +186,42 @@ define_ident_newtype!(
     WorkerId,
     "worker_id"
 );
+
+define_ident_newtype!(
+    /// Canonical execution-graph node identifier (`root:<gates>`, `task:<ref>[:<gates>]`, `tasks#<idx>`).
+    NodeId,
+    "node_id",
+    256,
+    b":._-#"
+);
+define_ident_newtype!(
+    /// Canonical specification identifier (e.g. `LN-006-typed-domain-ids`, `GOAL-...`).
+    SpecId,
+    "spec_id",
+    128,
+    b"-_."
+);
+define_ident_newtype!(
+    /// Canonical lint rule identifier (e.g. `syntax.swallowed_error`, `ARCH-TYPED-DOMAIN-ID`).
+    RuleId,
+    "rule_id",
+    128,
+    b".-_"
+);
+define_ident_newtype!(
+    /// Canonical blackboard thread identifier (e.g. `tasks#0`, `root`, `design-review`).
+    ThreadId,
+    "thread_id",
+    256,
+    b":._-#"
+);
+
+impl From<NodeId> for ThreadId {
+    fn from(node_id: NodeId) -> Self {
+        // Infallible: ThreadId matches NodeId's exact max length (256) and extra charset (":._-#").
+        Self(node_id.0)
+    }
+}
 
 /// Validated gate identifier forbidding reserved keywords (`__task__`, `__run__`, `__*`) and path/cursor separators.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema)]
@@ -868,5 +918,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn extended_domain_ids_validate_real_formats_and_roundtrip_json() {
+        for raw in [
+            "root:blueprint_synthesis.review",
+            "task:T1",
+            "task:AC-008:build",
+            "tasks#0",
+            "root",
+        ] {
+            let id = NodeId::from_str(raw).unwrap();
+            assert_eq!(id.as_str(), raw);
+            let json = serde_json::to_string(&id).unwrap();
+            assert_eq!(json, format!("\"{raw}\""));
+            assert_eq!(serde_json::from_str::<NodeId>(&json).unwrap(), id);
+        }
+        for bad in ["", "-bad", "has space", "a/b"] {
+            assert!(NodeId::from_str(bad).is_err(), "NodeId({bad:?})");
+        }
+
+        for raw in [
+            "LN-006-typed-domain-ids",
+            "PF-007",
+            "GOAL-goal-20261220153325-741811-1",
+            "spec_1.v2",
+        ] {
+            let id = SpecId::from_str(raw).unwrap();
+            assert_eq!(id.as_str(), raw);
+            assert_eq!(
+                serde_json::from_str::<SpecId>(&serde_json::to_string(&id).unwrap()).unwrap(),
+                id
+            );
+        }
+        for bad in ["", "-bad", "a:b", "a/b", "a b"] {
+            assert!(SpecId::from_str(bad).is_err(), "SpecId({bad:?})");
+        }
+
+        for raw in ["syntax.swallowed_error", "ARCH-TYPED-DOMAIN-ID", "rule_1"] {
+            let id = RuleId::from_str(raw).unwrap();
+            assert_eq!(id.as_str(), raw);
+            assert_eq!(
+                serde_json::from_str::<RuleId>(&serde_json::to_string(&id).unwrap()).unwrap(),
+                id
+            );
+        }
+        for bad in ["", ".bad", "a:b", "a/b", "a b"] {
+            assert!(RuleId::from_str(bad).is_err(), "RuleId({bad:?})");
+        }
+
+        for raw in ["tasks#0", "root", "task:T1", "design-review_1"] {
+            let id = ThreadId::from_str(raw).unwrap();
+            assert_eq!(id.as_str(), raw);
+            assert_eq!(
+                serde_json::from_str::<ThreadId>(&serde_json::to_string(&id).unwrap()).unwrap(),
+                id
+            );
+        }
+        for bad in ["", "#bad", "a/b", "a b"] {
+            assert!(ThreadId::from_str(bad).is_err(), "ThreadId({bad:?})");
+        }
+
+        let long_raw = format!("task:{}", "a".repeat(195));
+        assert_eq!(long_raw.len(), 200);
+        let long_node = NodeId::new(long_raw.clone()).unwrap();
+        let long_thread = ThreadId::from(long_node);
+        assert_eq!(long_thread.as_str(), long_raw);
     }
 }

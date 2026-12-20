@@ -80,8 +80,8 @@ fn all_children_terminal(
     snapshot
         .nodes
         .iter()
-        .filter(|n| n.parent_id.as_deref() == Some(parent_id))
-        .all(|n| is_terminal_eff(snapshot, patches, &n.node_id))
+        .filter(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id))
+        .all(|n| is_terminal_eff(snapshot, patches, n.node_id.as_str()))
 }
 
 /// Evaluate lazy `swarm.supervisor` state for `container_node_id` using effective
@@ -98,10 +98,10 @@ pub(crate) fn evaluate_swarm_supervisor(
     let children: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
-        .filter(|n| n.parent_id.as_deref() == Some(container_node_id))
+        .filter(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(container_node_id))
         .collect();
     let eff_status = |n: &GateNodeRecord| {
-        effective_node_status(snapshot, patches, &n.node_id).unwrap_or(n.status)
+        effective_node_status(snapshot, patches, n.node_id.as_str()).unwrap_or(n.status)
     };
     if settled_override
         || children.is_empty()
@@ -152,7 +152,7 @@ struct CascadeCtx<'a, 'b> {
 fn enqueue_ready_from(ctx: &mut CascadeCtx<'_, '_>, start: usize) {
     for patch in &ctx.plan.node_patches[start..] {
         if patch.new_status == NodeStatus::Ready {
-            ctx.queue.push_back(patch.node_id.clone());
+            ctx.queue.push_back(patch.node_id.as_str().to_owned());
         }
     }
 }
@@ -194,7 +194,7 @@ fn find_next_root_activation_target<'a>(
 
     let seq_of = |n: &GateNodeRecord| {
         ctx.live_seqs
-            .get(&n.node_id)
+            .get(n.node_id.as_str())
             .copied()
             .unwrap_or(n.seq_order)
     };
@@ -206,7 +206,7 @@ fn find_next_root_activation_target<'a>(
             && snapshot.nodes.iter().any(|n| {
                 is_pre_task_root_node(snapshot, n)
                     && n.node_id != current_node.node_id
-                    && !is_terminal_eff(snapshot, patches, &n.node_id)
+                    && !is_terminal_eff(snapshot, patches, n.node_id.as_str())
             });
         if other_pre_incomplete {
             return None;
@@ -218,7 +218,7 @@ fn find_next_root_activation_target<'a>(
                 n.parent_id.is_none()
                     && is_swarm_container_node(snapshot, n)
                     && (pre || seq_of(n) > cur_seq)
-                    && effective_node_status(snapshot, patches, &n.node_id)
+                    && effective_node_status(snapshot, patches, n.node_id.as_str())
                         == Some(NodeStatus::Pending)
             })
             .min_by_key(|n| seq_of(n))
@@ -230,7 +230,7 @@ fn find_next_root_activation_target<'a>(
     let others_tasks_done = snapshot.nodes.iter().all(|n| {
         (!n.is_shard_root() && !is_swarm_container_node(snapshot, n))
             || n.node_id == current_node.node_id
-            || is_terminal_eff(snapshot, patches, &n.node_id)
+            || is_terminal_eff(snapshot, patches, n.node_id.as_str())
     });
     if others_tasks_done
         && (snapshot.run.isolation != IsolationMode::Worktree
@@ -241,7 +241,7 @@ fn find_next_root_activation_target<'a>(
             .iter()
             .filter(|n| {
                 is_post_task_root_node(snapshot, n)
-                    && effective_node_status(snapshot, patches, &n.node_id)
+                    && effective_node_status(snapshot, patches, n.node_id.as_str())
                         == Some(NodeStatus::Pending)
             })
             .min_by_key(|n| seq_of(n));
@@ -269,10 +269,14 @@ fn try_skip_node_via_when(
         return Ok(false);
     }
     if complete_descendants {
-        for child in collect_descendant_nodes(ctx.eval.snapshot, &node.node_id) {
-            if !is_terminal_eff(ctx.eval.snapshot, &ctx.plan.node_patches, &child.node_id) {
+        for child in collect_descendant_nodes(ctx.eval.snapshot, node.node_id.as_str()) {
+            if !is_terminal_eff(
+                ctx.eval.snapshot,
+                &ctx.plan.node_patches,
+                child.node_id.as_str(),
+            ) {
                 ctx.plan
-                    .set_node_status(&child.node_id, NodeStatus::Completed);
+                    .set_node_status(child.node_id.as_str(), NodeStatus::Completed);
             }
         }
     }
@@ -319,11 +323,12 @@ fn try_cascade_pass_or_root(
     let Some(next) = find_next_root_activation_target(ctx, end_node) else {
         return Ok(false);
     };
-    if effective_node_status(snapshot, &ctx.plan.node_patches, &next.node_id)
+    if effective_node_status(snapshot, &ctx.plan.node_patches, next.node_id.as_str())
         == Some(NodeStatus::Pending)
     {
-        ctx.plan.set_node_status(&next.node_id, NodeStatus::Ready);
-        ctx.queue.push_back(next.node_id.clone());
+        ctx.plan
+            .set_node_status(next.node_id.as_str(), NodeStatus::Ready);
+        ctx.queue.push_back(next.node_id.as_str().to_owned());
     }
     Ok(true)
 }
@@ -335,15 +340,19 @@ fn cascade_parent_container(
 ) -> Result<bool, AcddError> {
     let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
     if let Some((parent_node, parent_gate)) = resolve_parallel_parent(snapshot, profile, node)? {
-        if !has_barrier_pending_siblings(snapshot, &parent_node.node_id, Some(&node.node_id)) {
+        if !has_barrier_pending_siblings(
+            snapshot,
+            parent_node.node_id.as_str(),
+            Some(node.node_id.as_str()),
+        ) {
             let before_len = ctx.plan.node_patches.len();
             let mut watch_ids = Vec::new();
             promote_parallel_window(
                 snapshot,
                 profile,
-                &parent_node.node_id,
+                parent_node.node_id.as_str(),
                 parent_gate,
-                &node.node_id,
+                node.node_id.as_str(),
                 &mut watch_ids,
                 ctx.plan,
             )?;
@@ -352,7 +361,11 @@ fn cascade_parent_container(
             return Ok(true);
         }
     }
-    let Some(parent_node) = snapshot.nodes.iter().find(|n| n.node_id == parent_id) else {
+    let Some(parent_node) = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.node_id.as_str() == parent_id)
+    else {
         return Ok(false);
     };
     let mut recovery_watches = Vec::new();
@@ -360,7 +373,7 @@ fn cascade_parent_container(
         snapshot,
         profile,
         parent_node,
-        &node.node_id,
+        node.node_id.as_str(),
         &mut recovery_watches,
         ctx.plan,
     )?;
@@ -385,19 +398,21 @@ fn cascade_next_activation(
     gate_def: &MachineGateDef,
     terminal_status: NodeStatus,
 ) -> Result<(), AcddError> {
-    ctx.plan.set_node_status(&node.node_id, terminal_status);
+    ctx.plan
+        .set_node_status(node.node_id.as_str(), terminal_status);
     if try_cascade_pass_or_root(ctx, node, gate_def)? {
         return Ok(());
     }
     if let Some(ref parent_id) = node.parent_id {
-        if cascade_parent_container(ctx, node, parent_id)? {
+        if cascade_parent_container(ctx, node, parent_id.as_str())? {
             return Ok(());
         }
     }
 
     let snapshot = ctx.eval.snapshot;
     let all_top_done = snapshot.nodes.iter().all(|n| {
-        n.parent_id.is_some() || is_terminal_eff(snapshot, &ctx.plan.node_patches, &n.node_id)
+        n.parent_id.is_some()
+            || is_terminal_eff(snapshot, &ctx.plan.node_patches, n.node_id.as_str())
     });
     if all_top_done && ctx.plan.new_run_status.is_none() {
         ctx.plan.complete_run(&ctx.eval.obs.now_utc);
@@ -413,10 +428,10 @@ fn fail_cascaded_parallel_barrier(
 ) -> Result<bool, AcddError> {
     let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
     let any_active_sibling = snapshot.nodes.iter().any(|n| {
-        n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
+        n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_node.node_id.as_str())
             && n.node_id != node.node_id
             && matches!(
-                effective_node_status(snapshot, &ctx.plan.node_patches, &n.node_id),
+                effective_node_status(snapshot, &ctx.plan.node_patches, n.node_id.as_str()),
                 Some(NodeStatus::Ready | NodeStatus::InProgress)
             )
     });
@@ -424,7 +439,7 @@ fn fail_cascaded_parallel_barrier(
         return Ok(false);
     }
     let submitted_gate = resolve_gate_def_in_snapshot(snapshot, profile, ctx.submitted_node)?;
-    let claim_rev = active_claim_for_node(snapshot, &ctx.submitted_node.node_id)
+    let claim_rev = active_claim_for_node(snapshot, ctx.submitted_node.node_id.as_str())
         .map_or(ctx.submitted_node.claim_revision, |c| c.claim_revision);
     let outcome = match ctx.action {
         SubmitAction::Pass => crate::types::ClaimOutcome::Passed,
@@ -480,11 +495,15 @@ fn close_cascaded_shard_root(
     close_shard_root(ctx.eval, node, shard_root, current_tree, None, &mut sink)?;
     let watch_ids = sink.watch_ids;
     enqueue_ready_watches(ctx, &watch_ids);
-    let Some(parent_id) = shard_root.parent_id.as_deref() else {
+    let Some(parent_id) = shard_root.parent_id.as_ref().map(|p| p.as_str()) else {
         return Ok(());
     };
     let swarm_node = find_node(snapshot, parent_id)?;
-    if !all_children_terminal(snapshot, &ctx.plan.node_patches, &swarm_node.node_id) {
+    if !all_children_terminal(
+        snapshot,
+        &ctx.plan.node_patches,
+        swarm_node.node_id.as_str(),
+    ) {
         return Ok(());
     }
     let swarm_def = resolve_gate_def_in_snapshot(snapshot, profile, swarm_node)?;
@@ -500,11 +519,11 @@ fn activate_ready_non_swarm_container(
     let has_active_child = snapshot
         .nodes
         .iter()
-        .filter(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
+        .filter(|c| c.parent_id.as_ref().map(|p| p.as_str()) == Some(node.node_id.as_str()))
         .any(|c| {
             c.claim_revision > 0
                 || matches!(
-                    effective_node_status(snapshot, &ctx.plan.node_patches, &c.node_id),
+                    effective_node_status(snapshot, &ctx.plan.node_patches, c.node_id.as_str()),
                     Some(
                         NodeStatus::Ready
                             | NodeStatus::InProgress
@@ -521,7 +540,8 @@ fn activate_ready_non_swarm_container(
     let kept_open =
         activate_node_and_parallel_children(snapshot, profile, node, &mut watch_ids, ctx.plan)?;
     enqueue_ready_from(ctx, before);
-    if !kept_open && all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id) {
+    if !kept_open && all_children_terminal(snapshot, &ctx.plan.node_patches, node.node_id.as_str())
+    {
         cascade_next_activation(ctx, node, gate_def, NodeStatus::Completed)?;
     }
     Ok(())
@@ -566,13 +586,13 @@ pub(crate) fn apply_post_submit_swarm_transitions(
     let mut live_seqs_owned: BTreeMap<String, u32> = snapshot
         .nodes
         .iter()
-        .map(|n| (n.node_id.clone(), n.seq_order))
+        .map(|n| (n.node_id.as_str().to_owned(), n.seq_order))
         .collect();
     let mut queue_owned: VecDeque<String> = plan
         .node_patches
         .iter()
         .filter(|p| p.new_status == NodeStatus::Ready)
-        .map(|p| p.node_id.clone())
+        .map(|p| p.node_id.as_str().to_owned())
         .collect();
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut ctx = CascadeCtx {
@@ -592,7 +612,11 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         {
             continue;
         }
-        let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == ready_id) else {
+        let Some(node) = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.node_id.as_str() == ready_id.as_str())
+        else {
             continue;
         };
         if node.is_shard_root() {
@@ -619,8 +643,8 @@ pub(crate) fn apply_post_submit_swarm_transitions(
     additions
         .seq_order_updates
         .extend(snapshot.nodes.iter().filter_map(|n| {
-            let &new_seq = live_seqs_owned.get(&n.node_id)?;
-            (new_seq != n.seq_order).then(|| (n.node_id.clone(), new_seq))
+            let &new_seq = live_seqs_owned.get(n.node_id.as_str())?;
+            (new_seq != n.seq_order).then(|| (n.node_id.as_str().to_owned(), new_seq))
         }));
 
     for container in enclosing_swarm_containers(snapshot, submitted_node) {
@@ -630,10 +654,10 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         };
         let prior = swarm_ctx
             .supervisor_interventions
-            .and_then(|m| m.get(&container.node_id))
+            .and_then(|m| m.get(container.node_id.as_str()))
             .copied()
             .unwrap_or(0);
-        let settled = is_terminal_eff(snapshot, &plan.node_patches, &container.node_id);
+        let settled = is_terminal_eff(snapshot, &plan.node_patches, container.node_id.as_str());
         let rej_id = (action == SubmitAction::Reject).then_some(submitted_node.node_id.as_str());
         if let SwarmSupervisorStatus::Wake {
             agent,
@@ -642,7 +666,7 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         } = evaluate_swarm_supervisor(
             snapshot,
             &plan.node_patches,
-            &container.node_id,
+            container.node_id.as_str(),
             sup,
             prior,
             rej_id,
@@ -662,13 +686,15 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                     "swarm.supervisor waking @agent:{agent}: reason={reason}, intervention={interventions}"
                 ),
                 created_at: obs.now_utc.clone(),
-                mentions: coordinator_mentions(&agent, Some(&container.node_id)),
-                thread_id: Some(container.node_id.clone()),
+                mentions: coordinator_mentions(&agent, Some(container.node_id.as_str())),
+                thread_id: Some(acdd_core::contracts::ids::ThreadId::from(
+                    container.node_id.clone(),
+                )),
                 seq: 0,
             });
             additions
                 .supervisor_interventions
-                .push((container.node_id.clone(), interventions));
+                .push((container.node_id.as_str().to_owned(), interventions));
         }
     }
 
@@ -696,11 +722,11 @@ fn activate_ready_swarm(
     if snapshot
         .nodes
         .iter()
-        .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
+        .any(|c| c.parent_id.as_ref().map(|p| p.as_str()) == Some(node.node_id.as_str()))
     {
         if !try_skip_node_via_when(ctx, node, gate_def, true)? {
             unblock_and_enqueue(ctx)?;
-            if all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id) {
+            if all_children_terminal(snapshot, &ctx.plan.node_patches, node.node_id.as_str()) {
                 cascade_next_activation(ctx, node, gate_def, NodeStatus::Completed)?;
             }
         }
@@ -708,7 +734,7 @@ fn activate_ready_swarm(
     }
     let container_seq = ctx
         .live_seqs
-        .get(&node.node_id)
+        .get(node.node_id.as_str())
         .copied()
         .unwrap_or(node.seq_order);
     let mut local_seq = container_seq + 1;
@@ -734,7 +760,8 @@ fn activate_ready_swarm(
             }
         }
         for added in &mat.added_nodes {
-            ctx.live_seqs.insert(added.node_id.clone(), added.seq_order);
+            ctx.live_seqs
+                .insert(added.node_id.as_str().to_owned(), added.seq_order);
         }
         additions.absorb(&mut mat);
         ctx.plan.extend_subtasks(mat.added_subtasks);

@@ -15,7 +15,7 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
     assert!(!graph.run.profile_json.is_empty());
     graph.artifacts.push(GateArtifactRecord {
         run_id: RunId::new(run).unwrap(),
-        node_id: "task:t1:build".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
         claim_revision: 1,
         kind: ArtifactKind::Proof,
         payload_json: r#"{"tasks":{"t1":{"summary":"done"}}}"#.to_owned(),
@@ -24,7 +24,7 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
     });
     graph.artifacts.push(GateArtifactRecord {
         run_id: RunId::new(run).unwrap(),
-        node_id: "task:t1:build".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
         claim_revision: 1,
         kind: ArtifactKind::Findings,
         payload_json: r#"{"summary":"fix"}"#.to_owned(),
@@ -33,7 +33,7 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
     });
     graph.artifacts.push(GateArtifactRecord {
         run_id: RunId::new(run).unwrap(),
-        node_id: "task:t1:build".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
         claim_revision: 1,
         kind: ArtifactKind::Receipt,
         payload_json: r#"{"status":"completed"}"#.to_owned(),
@@ -42,7 +42,7 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
     });
     graph.artifacts.push(GateArtifactRecord {
         run_id: RunId::new(run).unwrap(),
-        node_id: "task:t1:build".to_owned(),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
         claim_revision: 1,
         kind: ArtifactKind::AcceptedSnapshot,
         payload_json: r#"{"gate_id":"build"}"#.to_owned(),

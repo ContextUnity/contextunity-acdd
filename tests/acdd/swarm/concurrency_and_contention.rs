@@ -91,7 +91,7 @@ gates:
     assert_eq!(
         g7.nodes
             .iter()
-            .find(|n| n.node_id == "task:T-01:build")
+            .find(|n| n.node_id.as_str() == "task:T-01:build")
             .unwrap()
             .status,
         NodeStatus::Ready
@@ -99,7 +99,7 @@ gates:
     assert_eq!(
         g7.nodes
             .iter()
-            .find(|n| n.node_id == "task:T-02:build")
+            .find(|n| n.node_id.as_str() == "task:T-02:build")
             .unwrap()
             .status,
         NodeStatus::Pending,
@@ -191,7 +191,7 @@ gates:
         g_sql
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:par")
+            .find(|n| n.node_id.as_str() == "root:par")
             .unwrap()
             .status,
         NodeStatus::Escalated
@@ -200,7 +200,7 @@ gates:
         g_sql
             .nodes
             .iter()
-            .find(|n| n.node_id == "root:par.b3")
+            .find(|n| n.node_id.as_str() == "root:par.b3")
             .unwrap()
             .status,
         NodeStatus::Completed

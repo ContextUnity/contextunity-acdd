@@ -192,7 +192,7 @@ pub(crate) fn collect_gate_outputs_with_plan(
                 out.insert(gate_def.id.as_str().to_owned(), payload);
             }
         } else if let Some(container_node) = find_shard_root(snapshot, node)
-            .and_then(|sr| sr.parent_id.as_deref())
+            .and_then(|sr| sr.parent_id.as_ref().map(|p| p.as_str()))
             .and_then(|cid| node_by_id.get(cid).copied())
         {
             let entry = out
@@ -252,8 +252,8 @@ pub(crate) fn eval_node_when(
     let owned_out = (gate_outputs.is_none() && expr.references_dynamic_runtime())
         .then(|| collect_gate_outputs_with_plan(snapshot, &[], profile));
     let item = swarm_ctx.node_inputs.and_then(|m| {
-        m.get(&node.node_id)
-            .or_else(|| find_shard_root(snapshot, node).and_then(|sr| m.get(&sr.node_id)))
+        m.get(node.node_id.as_str())
+            .or_else(|| find_shard_root(snapshot, node).and_then(|sr| m.get(sr.node_id.as_str())))
             .and_then(|v| v.get("item"))
     });
     Ok(expr.eval_with(&WhenEvalContext {

@@ -130,8 +130,8 @@ fn sample_claim_request(
     };
     let node = GateNodeRecord {
         run_id,
-        node_id: "task:t1:build".to_owned(),
-        parent_id: Some("task:t1".to_owned()),
+        node_id: acdd_core::contracts::ids::NodeId::new("task:t1:build").unwrap(),
+        parent_id: Some(acdd_core::contracts::ids::NodeId::new("task:t1").unwrap()),
         kind: NodeKind::Gate,
         task_ref: Some(TaskRef::new("t1").unwrap()),
         gate_id: "build".to_owned(),
@@ -722,7 +722,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         .map(|i| BlackboardRecord {
             id: Some(i),
             run_id: RunId::new("run-1").unwrap(),
-            node_id: Some("task:t1".to_owned()),
+            node_id: Some(acdd_core::contracts::ids::NodeId::new("task:t1").unwrap()),
             recipient_node_id: None,
             subtask_ref: None,
             gate: Some("build".to_owned()),

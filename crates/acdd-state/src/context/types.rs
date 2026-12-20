@@ -269,8 +269,8 @@ pub(crate) fn baseline_ref_for_node(
     }
     let parent_task = node
         .parent_id
-        .as_deref()
-        .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid));
+        .as_ref()
+        .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == *pid));
     let earliest = snapshot
         .claims
         .iter()

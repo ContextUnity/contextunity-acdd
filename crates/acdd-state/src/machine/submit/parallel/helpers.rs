@@ -22,7 +22,7 @@ pub(crate) fn is_branch_in_progress(snapshot: &RunGraphSnapshot, branch: &GateNo
     }
     branch.kind == NodeKind::Container
         && snapshot.nodes.iter().any(|child| {
-            child.parent_id.as_deref() == Some(branch.node_id.as_str())
+            child.parent_id.as_ref().map(|p| p.as_str()) == Some(branch.node_id.as_str())
                 && is_branch_in_progress(snapshot, child)
         })
 }
@@ -35,7 +35,7 @@ fn collect_branch_watch_ids<'a>(
     watch_ids.push(branch.node_id.as_str());
     if branch.kind == NodeKind::Container {
         for child in &snapshot.nodes {
-            if child.parent_id.as_deref() == Some(branch.node_id.as_str()) {
+            if child.parent_id.as_ref().map(|p| p.as_str()) == Some(branch.node_id.as_str()) {
                 collect_branch_watch_ids(snapshot, child, watch_ids);
             }
         }
@@ -52,8 +52,8 @@ pub(crate) fn has_in_progress_sibling_branch<'a>(
 ) -> bool {
     let mut found = false;
     for child in &snapshot.nodes {
-        if child.parent_id.as_deref() == Some(parent_id)
-            && child.node_id != exclude_node_id
+        if child.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id)
+            && child.node_id.as_str() != exclude_node_id
             && is_branch_in_progress(snapshot, child)
         {
             found = true;
@@ -71,7 +71,7 @@ pub(crate) fn resolve_parallel_parent<'a>(
     profile: &'a MachineProfileInput,
     node: &GateNodeRecord,
 ) -> Result<Option<(&'a GateNodeRecord, &'a MachineGateDef)>, AcddError> {
-    let Some(parent_id) = node.parent_id.as_deref() else {
+    let Some(parent_id) = node.parent_id.as_ref().map(|p| p.as_str()) else {
         return Ok(None);
     };
     let parent_node = crate::machine::graph::find_node(snapshot, parent_id)?;
@@ -128,7 +128,7 @@ pub(crate) fn activate_node_and_parallel_children<'a>(
         let mut children: Vec<_> = snapshot
             .nodes
             .iter()
-            .filter(|n| n.parent_id.as_deref() == Some(tid))
+            .filter(|n| n.parent_id.as_ref().map(|p| p.as_str()) == Some(tid))
             .collect();
         children.sort_by_key(|n| n.seq_order);
         let mut activated = 0usize;
@@ -137,15 +137,15 @@ pub(crate) fn activate_node_and_parallel_children<'a>(
                 break;
             }
             if !is_precompleted_skip(snapshot, &plan.node_patches, c)
-                && !is_terminal_eff(snapshot, &plan.node_patches, &c.node_id)
+                && !is_terminal_eff(snapshot, &plan.node_patches, c.node_id.as_str())
                 && activate_node_and_parallel_children(snapshot, profile, c, watch_ids, plan)?
             {
                 activated += 1;
             }
         }
         if snapshot.nodes.iter().all(|c| {
-            c.parent_id.as_deref() != Some(tid)
-                || is_terminal_eff(snapshot, &plan.node_patches, &c.node_id)
+            c.parent_id.as_ref().map(|p| p.as_str()) != Some(tid)
+                || is_terminal_eff(snapshot, &plan.node_patches, c.node_id.as_str())
         }) {
             upsert_patch(
                 watch_ids,
@@ -250,7 +250,7 @@ pub(crate) fn activate_pass_chain<'a>(
         if !seen.insert(next_node.node_id.as_str()) {
             return Ok(PassChainOutcome::Exhausted(None));
         }
-        let eff = effective_node_status(snapshot, &plan.node_patches, &next_node.node_id);
+        let eff = effective_node_status(snapshot, &plan.node_patches, next_node.node_id.as_str());
         let skip = is_precompleted_skip(snapshot, &plan.node_patches, next_node);
         let backward = next_node.seq_order <= cur_node.seq_order;
         let can_advance = if backward {
@@ -287,10 +287,10 @@ pub(crate) fn promote_parallel_window<'a>(
         .nodes
         .iter()
         .filter(|n| {
-            n.parent_id.as_deref() == Some(parent_id)
-                && n.node_id != completed_node_id
+            n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id)
+                && n.node_id.as_str() != completed_node_id
                 && matches!(
-                    effective_node_status(snapshot, &plan.node_patches, &n.node_id),
+                    effective_node_status(snapshot, &plan.node_patches, n.node_id.as_str()),
                     Some(NodeStatus::Ready | NodeStatus::InProgress)
                 )
         })
@@ -299,9 +299,9 @@ pub(crate) fn promote_parallel_window<'a>(
         .nodes
         .iter()
         .filter(|n| {
-            n.parent_id.as_deref() == Some(parent_id)
-                && n.node_id != completed_node_id
-                && effective_node_status(snapshot, &plan.node_patches, &n.node_id)
+            n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_id)
+                && n.node_id.as_str() != completed_node_id
+                && effective_node_status(snapshot, &plan.node_patches, n.node_id.as_str())
                     == Some(NodeStatus::Pending)
                 && !node_has_barrier_pending(snapshot, n)
                 && !is_precompleted_skip(snapshot, &plan.node_patches, n)

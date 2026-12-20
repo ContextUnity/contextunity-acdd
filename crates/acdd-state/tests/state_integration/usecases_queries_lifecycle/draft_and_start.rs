@@ -303,7 +303,7 @@ gates:
     let deploy_node = before_snap
         .nodes
         .iter()
-        .find(|n| n.node_id == "root:deploy_gate")
+        .find(|n| n.node_id.as_str() == "root:deploy_gate")
         .unwrap();
     let precond = StoragePreconditions {
         expected_run_generation: before_snap.run.generation,
@@ -371,7 +371,7 @@ gates:
             .unwrap()
             .traces
             .into_iter()
-            .filter(|t| t.node_id == "root:deploy_gate")
+            .filter(|t| t.node_id.as_str() == "root:deploy_gate")
             .max_by_key(|t| t.trace_row_id.unwrap_or(0))
             .unwrap();
         assert_eq!(tr.status, TraceStatus::Running);
@@ -383,7 +383,7 @@ gates:
         .unwrap()
         .traces
         .into_iter()
-        .filter(|t| t.node_id == "root:deploy_gate")
+        .filter(|t| t.node_id.as_str() == "root:deploy_gate")
         .max_by_key(|t| t.trace_row_id.unwrap_or(0))
         .unwrap()
         .trace_row_id
@@ -446,7 +446,7 @@ fn seam_draft_sequential_numbering_and_archive_scan() {
         .unwrap()
     {
         StateCommandOutput::Draft(d) => {
-            assert_eq!(d.spec_id, "AC-008");
+            assert_eq!(d.spec_id.as_str(), "AC-008");
             assert_eq!(d.spec_path, "docs/milestones/AC-008-new-feature.md");
             assert!(tmp.path().join(&d.spec_path).is_file());
         }
@@ -631,7 +631,7 @@ fn seam_claim_context_hydrates_blueprint_slice_and_live_subtasks() {
     let root = graph
         .nodes
         .iter()
-        .find(|n| n.node_id == "root:handoff")
+        .find(|n| n.node_id.as_str() == "root:handoff")
         .unwrap()
         .clone();
     for node in &mut graph.nodes {
@@ -647,7 +647,9 @@ fn seam_claim_context_hydrates_blueprint_slice_and_live_subtasks() {
         (2, "other_review", json!({"tasks": []})),
     ] {
         let mut node = root.clone();
-        node.node_id = format!("root:blueprint_synthesis:{gate}");
+        node.node_id =
+            acdd_core::contracts::ids::NodeId::new(format!("root:blueprint_synthesis:{gate}"))
+                .unwrap();
         node.gate_id = gate.to_owned();
         node.status = NodeStatus::Completed;
         node.seq_order = seq;
@@ -812,7 +814,7 @@ fn seam_multi_path_draft_prefixless_and_whole_spec_deps() {
         StateCommandOutput::Draft(d) => d,
         other => panic!("unexpected Draft output: {other:?}"),
     };
-    assert_eq!(draft_plan.spec_id, "my-slug");
+    assert_eq!(draft_plan.spec_id.as_str(), "my-slug");
     assert_eq!(draft_plan.spec_path, "docs/plans/my-slug.md");
     assert!(engine
         .execute(StateCommand::Draft(DraftReq {
@@ -843,7 +845,7 @@ fn seam_multi_path_draft_prefixless_and_whole_spec_deps() {
         StateCommandOutput::Draft(d) => d,
         other => panic!("unexpected Draft output: {other:?}"),
     };
-    assert_eq!(draft_ms.spec_id, "AC-005");
+    assert_eq!(draft_ms.spec_id.as_str(), "AC-005");
     assert_eq!(draft_ms.spec_path, "docs/milestones/AC-005-next.md");
 
     // 3. Task-to-whole-spec dependency validation, cycle detection, and runtime satisfaction.

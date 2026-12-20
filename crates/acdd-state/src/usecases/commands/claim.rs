@@ -112,7 +112,7 @@ fn handle_claim_with_container(
             .snapshot
             .nodes
             .iter()
-            .find(|n| n.node_id == node_id)
+            .find(|n| n.node_id.as_str() == node_id)
             .and_then(|node| {
                 let gate_def =
                     find_profile_gate_def_for_node(&loaded.snapshot, &loaded.profile, node)?;
@@ -202,7 +202,7 @@ fn claim_with_loaded(
         .snapshot
         .nodes
         .iter()
-        .find(|n| n.node_id == node_id)
+        .find(|n| n.node_id.as_str() == node_id)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -470,7 +470,7 @@ fn execute_claim_in_worktree(
                 repo.primary,
                 backend,
                 &loaded.snapshot.run.run_id,
-                &node.node_id,
+                node.node_id.as_str(),
                 existing.claim_revision,
                 &worker_id,
                 prepared,
@@ -514,7 +514,7 @@ fn execute_claim_in_worktree(
                 repo.primary,
                 backend,
                 &loaded.snapshot.run.run_id,
-                &node.node_id,
+                node.node_id.as_str(),
                 claim.claim_revision,
                 &claim.worker_id,
                 prepared,
@@ -612,7 +612,7 @@ fn publish_prepared_claim_snapshot(
         let latest = backend.load_run_graph(run_id)?;
         Ok(latest.is_some_and(|snap| {
             snap.nodes.iter().any(|n| {
-                n.node_id == node_id
+                n.node_id.as_str() == node_id
                     && n.claim_revision == claim_revision
                     && n.worker_id.as_ref() == Some(worker_id)
                     && n.status == NodeStatus::InProgress
@@ -644,7 +644,7 @@ fn assemble_claim_response(
     let run_id = input.snapshot.run.run_id.clone();
     let node_id = input.node.node_id.clone();
     let (base_rel, md_rel, md_rel_str) =
-        claim_snapshot_paths(&run_id, &node_id, input.claim_revision);
+        claim_snapshot_paths(&run_id, node_id.as_str(), input.claim_revision);
     let budget = crate::usecases::submit::live_budget_status(
         (config, backend),
         provider,
@@ -663,7 +663,7 @@ fn assemble_claim_response(
     let swarm_state = backend.load_swarm_runtime_state(&run_id)?;
     let inputs = swarm_state
         .node_inputs
-        .get(&node_id)
+        .get(node_id.as_str())
         .or(swarm_state.run_inputs.as_ref());
     let resp = GateContextAssembler::assemble_with_envelope_budget(
         &ctx_req,
@@ -766,11 +766,11 @@ fn plan_override_worktree(
         node.branch.clone()
     };
     if profile.git.worktrees == WorktreeLifecycle::Managed {
-        let parent_wt = node.parent_id.as_deref().and_then(|pid| {
+        let parent_wt = node.parent_id.as_ref().and_then(|pid| {
             snapshot
                 .nodes
                 .iter()
-                .find(|n| n.node_id == pid)
+                .find(|n| n.node_id == *pid)
                 .and_then(|p| p.worktree.as_deref())
         });
         let existing = node
@@ -898,22 +898,24 @@ fn auto_select_ready_cursor_in(
                 n.kind == NodeKind::Gate
                     && n.task_ref.as_ref() == Some(task_ref)
                     && matches!(n.status, NodeStatus::Ready | NodeStatus::InProgress)
-                    && in_scope(&n.node_id)
+                    && in_scope(n.node_id.as_str())
             })
             .min_by_key(|n| n.seq_order)
         {
-            return NodeCursor::from_node_id(&gate_node.node_id).map_err(AcddError::from);
+            return NodeCursor::from_node_id(gate_node.node_id.as_str()).map_err(AcddError::from);
         }
     }
     if let Some(in_prog) = snapshot
         .nodes
         .iter()
         .filter(|n| {
-            n.kind == NodeKind::Gate && n.status == NodeStatus::Ready && in_scope(&n.node_id)
+            n.kind == NodeKind::Gate
+                && n.status == NodeStatus::Ready
+                && in_scope(n.node_id.as_str())
         })
         .min_by_key(|n| n.seq_order)
     {
-        return NodeCursor::from_node_id(&in_prog.node_id).map_err(AcddError::from);
+        return NodeCursor::from_node_id(in_prog.node_id.as_str()).map_err(AcddError::from);
     }
     if let Some(raw) = container {
         return Err(AcddError::new(

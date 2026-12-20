@@ -146,8 +146,7 @@ pub fn active_node_context(
     else {
         return Ok(None);
     };
-    let node_cursor =
-        acdd_core::contracts::ids::NodeCursor::from_node_id(&node.node_id)?.to_string();
+    let node_cursor = acdd_core::contracts::ids::NodeCursor::from_node_id(node.node_id.as_str())?;
     let admitted_scope = acdd_state::machine::container_scope(&graph, &node);
     let profile =
         serde_json::from_str::<acdd_state::workflow::ResolvedWorkflow>(&run.profile_json).ok();

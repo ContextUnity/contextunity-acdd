@@ -29,7 +29,7 @@ pub(super) type SpecWavesOutput = (Vec<(usize, Vec<String>)>, Vec<Vec<String>>);
 pub(super) type CommittedArchives = Vec<(String, String, SpecDocument)>;
 
 pub(super) struct SpecInfo {
-    pub(super) spec_id: String,
+    pub(super) spec_id: acdd_core::contracts::ids::SpecId,
     pub(super) effective_spec: String,
     pub(super) roadmap_visible: bool,
     pub(super) path: String,
@@ -181,16 +181,21 @@ impl DiscoveredWorkspace {
     ) -> Option<&SpecInfo> {
         if let Some(run_id) = entry.run_id.as_ref().map(|id| id.as_str()) {
             if let Some(run) = active_runs_by_spec
-                .get(&entry.spec_id)
+                .get(entry.spec_id.as_str())
                 .and_then(|runs| runs.iter().find(|r| r.run_id.as_str() == run_id))
             {
-                return self.active_run_spec(run, &entry.spec_id);
+                return self.active_run_spec(run, entry.spec_id.as_str());
             }
-            return self.resolve_run_spec(run_id, entry.worktree.as_deref(), None, &entry.spec_id);
+            return self.resolve_run_spec(
+                run_id,
+                entry.worktree.as_deref(),
+                None,
+                entry.spec_id.as_str(),
+            );
         }
-        self.specs_by_id.get(&entry.spec_id).or_else(|| {
+        self.specs_by_id.get(entry.spec_id.as_str()).or_else(|| {
             include_archived
-                .then(|| self.archived_by_id.get(&entry.spec_id))
+                .then(|| self.archived_by_id.get(entry.spec_id.as_str()))
                 .flatten()
         })
     }
@@ -334,7 +339,7 @@ impl DependencyGraphData {
             } => {
                 let label = source_label(source_spec_id, source_task_ref);
                 let target_item = task_ref.as_deref().or(item_ref.as_deref());
-                self.block_spec(spec_id, target_item, &label);
+                self.block_spec(spec_id.as_str(), target_item, &label);
             }
             ParsedDepSyntax::LinkedSpec { .. } => {}
         }

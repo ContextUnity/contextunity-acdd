@@ -418,7 +418,7 @@ pub(crate) struct RestoredActiveRun {
     pub workspace: String,
     pub profile_id: String,
     pub spec_path: Option<String>,
-    pub spec_id: Option<String>,
+    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
     pub is_ephemeral: bool,
     pub generation: i64,
     pub target_base: Option<String>,
@@ -508,7 +508,17 @@ where
                     workspace: row.get(3)?,
                     profile_id: row.get(4)?,
                     spec_path: row.get(5)?,
-                    spec_id: row.get(6)?,
+                    spec_id: row
+                        .get::<_, Option<String>>(6)?
+                        .map(acdd_core::contracts::ids::SpecId::new)
+                        .transpose()
+                        .map_err(|err| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                6,
+                                rusqlite::types::Type::Text,
+                                Box::new(err),
+                            )
+                        })?,
                     is_ephemeral: row.get::<_, i64>(7)? != 0,
                     generation: row.get(8)?,
                     target_base: row.get(9)?,
@@ -575,7 +585,7 @@ where
                 tombstone.run_name.as_str(),
                 tombstone.collection,
                 tombstone.workspace,
-                tombstone.spec_id,
+                tombstone.spec_id.as_ref().map(|s| s.as_str()),
                 tombstone.title,
                 tombstone.profile_id,
                 i64::from(tombstone.is_ephemeral),

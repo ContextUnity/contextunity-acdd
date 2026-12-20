@@ -39,7 +39,7 @@ impl SwarmMaterialization {
     /// Appends a shard root node together with its input payload and returns the node index.
     fn push_shard_root(&mut self, root: GateNodeRecord, input: &Value) -> usize {
         self.shard_inputs
-            .push((root.node_id.clone(), input.clone()));
+            .push((root.node_id.as_str().to_owned(), input.clone()));
         self.added_nodes.push(root);
         self.added_nodes.len() - 1
     }
@@ -328,7 +328,7 @@ fn emit_swarm_shard(
         make_node_record(
             &owner,
             NodeSpec {
-                node_id: task_node_id.clone(),
+                node_id: acdd_core::contracts::ids::NodeId::new(task_node_id.clone())?,
                 parent_id: Some(sctx.container.node_id.clone()),
                 kind: NodeKind::Container,
                 gate_id: "__task__".to_owned(),
@@ -373,11 +373,13 @@ fn emit_swarm_shard(
 
     let subtasks = spec_task.map_or_else(Vec::new, |task| {
         let updated_at = sctx.env.ctx.created_at.unwrap_or("");
+        let task_nid = acdd_core::contracts::ids::NodeId::new(task_node_id.as_str())
+            .expect("validated task node_id");
         (0u32..)
             .zip(&task.subtasks)
             .map(|(sub_idx, sub)| SubtaskRecord {
                 run_id: sctx.run_id.clone(),
-                node_id: task_node_id.clone(),
+                node_id: task_nid.clone(),
                 subtask_ref: sub.subtask_ref.clone(),
                 seq_order: sub_idx,
                 title: sub.title.clone(),
@@ -637,8 +639,10 @@ pub(crate) fn append_gate_subtree(
         make_node_record(
             owner,
             NodeSpec {
-                node_id: node_id.clone(),
-                parent_id: parent_id.map(str::to_owned),
+                node_id: acdd_core::contracts::ids::NodeId::new(node_id.clone())?,
+                parent_id: parent_id
+                    .map(acdd_core::contracts::ids::NodeId::new)
+                    .transpose()?,
                 kind,
                 gate_id: gate.id.as_str().to_owned(),
                 seq_order: seq,
