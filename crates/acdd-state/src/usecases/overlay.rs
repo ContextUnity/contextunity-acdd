@@ -534,7 +534,7 @@ fn project_task_deps(
 fn to_active_gate_entry(node: &GateNodeRecord) -> RoadmapActiveGateEntry {
     let cursor = match (&node.kind, &node.task_ref) {
         (NodeKind::Gate, Some(t_ref)) => format!("{t_ref}.{}", node.gate_id),
-        _ => node.gate_id.clone(),
+        _ => node.gate_id.as_str().to_owned(),
     };
     RoadmapActiveGateEntry {
         cursor,

@@ -366,7 +366,7 @@ operation = { kind = "template_symbols", requires_loader = false, tags = ["csrf_
     let legacy_rule = legacy_ctx
         .syntax_rules
         .iter()
-        .find(|rule| rule.pack == "legacy" && rule.id == "legacy-package")
+        .find(|rule| rule.pack == "legacy" && rule.id.as_str() == "legacy-package")
         .expect("legacy package activation rule must load");
     assert_eq!(
         legacy_rule.activation,
@@ -510,7 +510,7 @@ operation = { kind = "template_symbols", requires_loader = false, tags = ["a"], 
         let rule = ctx
             .syntax_rules
             .iter()
-            .find(|rule| rule.pack == "custom" && rule.id == "syntax-magic")
+            .find(|rule| rule.pack == "custom" && rule.id.as_str() == "syntax-magic")
             .expect("deferred syntax-gated rule must remain retained in LanguageContext");
         assert!(!ctx.is_syntax_rule_active(rule, "templates/page.html", &empty_signals));
         assert!(ctx.is_syntax_rule_active(rule, "templates/page.html", &x_data_signals));
@@ -529,7 +529,7 @@ operation = { kind = "template_symbols", requires_loader = false, tags = ["a"], 
             let pkg_rule = pkg_ctx
                 .syntax_rules
                 .iter()
-                .find(|rule| rule.pack == "custom" && rule.id == "syntax-magic")
+                .find(|rule| rule.pack == "custom" && rule.id.as_str() == "syntax-magic")
                 .expect("package-activated rule retained in LanguageContext");
             assert!(pkg_ctx.is_syntax_rule_active(pkg_rule, "app.js", &empty_signals));
         }

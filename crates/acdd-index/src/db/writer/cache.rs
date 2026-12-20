@@ -215,7 +215,7 @@ pub(super) fn decode_prepared_catalog_storage_payload(
 struct CacheIdentity<'a> {
     source_digest: &'a str,
     relative_path: &'a str,
-    grammar_id: &'a str,
+    grammar_id: crate::models::GrammarId<'a>,
     extractor_version: &'a str,
     effective_ruleset_hash: &'a str,
 }
@@ -231,7 +231,7 @@ pub(crate) fn key(
     let identity = CacheIdentity {
         source_digest,
         relative_path,
-        grammar_id,
+        grammar_id: crate::models::GrammarId(grammar_id),
         extractor_version,
         effective_ruleset_hash,
     };

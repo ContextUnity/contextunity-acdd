@@ -45,7 +45,7 @@ fn command_escaping_and_line_bounds_matrix() {
             claim_revision: 1,
             worktree: worktree.clone(),
             primary_worktree: worktree.clone(),
-            command_id: "test".to_owned(),
+            command_id: acdd_core::contracts::ids::CommandId::new("test").unwrap(),
             command: escape_cmd.clone(),
             scope: vec!["src/**".to_owned()],
             profile_scope_args: BTreeMap::new(),
@@ -78,7 +78,7 @@ fn command_escaping_and_line_bounds_matrix() {
         claim_revision: 2,
         worktree: worktree.clone(),
         primary_worktree: worktree.clone(),
-        command_id: "chained".to_owned(),
+        command_id: acdd_core::contracts::ids::CommandId::new("chained").unwrap(),
         command: CommandDef::Script("echo a && echo b".to_owned()),
         scope: vec!["src/**".to_owned()],
         profile_scope_args: BTreeMap::new(),
@@ -101,7 +101,7 @@ fn command_escaping_and_line_bounds_matrix() {
         claim_revision: 3,
         worktree: worktree.clone(),
         primary_worktree: worktree.clone(),
-        command_id: "build".to_owned(),
+        command_id: acdd_core::contracts::ids::CommandId::new("build").unwrap(),
         command: CommandDef::Detailed(Box::new(DetailedCommandDef {
             command: script.to_owned(),
             description: None,
@@ -169,7 +169,7 @@ fn command_escaping_and_line_bounds_matrix() {
         claim_revision: 4,
         worktree: worktree.clone(),
         primary_worktree: worktree.clone(),
-        command_id: "pat".to_owned(),
+        command_id: acdd_core::contracts::ids::CommandId::new("pat").unwrap(),
         command: pat_cmd,
         scope: vec!["crates/acdd-state/src/runner/**".to_owned()],
         profile_scope_args: BTreeMap::new(),
@@ -197,7 +197,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     let missing_runner = RoleSpawnBorrow {
         run_id: &run_id,
         node_cursor: &cursor,
-        node_container_id: "task:t1",
+        node_container_id: &acdd_core::contracts::ids::NodeId::new("task:t1").unwrap(),
         claim_revision: 1,
         role_name: "builder",
         role_def: &default_role,
@@ -244,7 +244,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     let mut builder_req = RoleSpawnBorrow {
         run_id: &run_id,
         node_cursor: &cursor,
-        node_container_id: "task:t1",
+        node_container_id: &acdd_core::contracts::ids::NodeId::new("task:t1").unwrap(),
         claim_revision: 1,
         role_name: "builder",
         role_def: &builder_role,
@@ -270,7 +270,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     .unwrap();
     assert!(log1.contains(&big_prompt.len().to_string()));
     assert!(log1.contains("ENV:run-runner-1|t1.build|1|w-build|"));
-    assert!(log1.contains(&b1.agent_session_id));
+    assert!(log1.contains(b1.agent_session_id.as_str()));
     assert!(log1.contains("|subagent|m1:high,m2|m1|high\n"), "{log1}");
 
     // Inline role with empty models clears optional model/reasoning vars cleanly.
@@ -345,7 +345,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     let ok_outcome = RoleSpawnOutcome {
         exit_code: Some(0),
         timed_out: false,
-        agent_session_id: "s1".to_owned(),
+        agent_session_id: acdd_core::contracts::ids::SessionId::new("s1").unwrap(),
         log_relpath: "logs/x.log".to_owned(),
     };
     let nonzero_outcome = RoleSpawnOutcome {
@@ -507,7 +507,7 @@ fn scope_args_pattern_expands_file_stem_and_path_skipping_globs() {
         claim_revision: 5,
         worktree: worktree.clone(),
         primary_worktree: worktree.clone(),
-        command_id: "scope-quote".to_owned(),
+        command_id: acdd_core::contracts::ids::CommandId::new("scope-quote").unwrap(),
         command: CommandDef::Detailed(Box::new(DetailedCommandDef {
             command: "printf 'ARG:%s\\n' {scope_target}".to_owned(),
             description: None,
@@ -560,7 +560,7 @@ fn command_and_spawner_timeout_kills_process_group_without_sleep() {
         claim_revision: 1,
         worktree: worktree.clone(),
         primary_worktree: worktree.clone(),
-        command_id: "hang".to_owned(),
+        command_id: acdd_core::contracts::ids::CommandId::new("hang").unwrap(),
         command: CommandDef::Script("while :; do :; done".to_owned()),
         scope: vec!["src/**".to_owned()],
         profile_scope_args: BTreeMap::new(),
@@ -588,7 +588,7 @@ fn command_and_spawner_timeout_kills_process_group_without_sleep() {
     let spawn_req = RoleSpawnBorrow {
         run_id: &spawn_run_id,
         node_cursor: &spawn_cursor,
-        node_container_id: "task:t1",
+        node_container_id: &acdd_core::contracts::ids::NodeId::new("task:t1").unwrap(),
         claim_revision: 1,
         role_name: "builder",
         role_def: &spawn_role_def,
@@ -616,7 +616,7 @@ fn command_and_spawner_timeout_kills_process_group_without_sleep() {
     // Exited group leader whose background descendant keeps stdout/stderr open must still trigger
     // process-group SIGKILL on timeout across Linux & macOS (waitid WNOWAIT, zero early try_wait reap).
     let descendant_req = CommandExecReq {
-        command_id: "orphan-descendant".to_owned(),
+        command_id: acdd_core::contracts::ids::CommandId::new("orphan-descendant").unwrap(),
         command: CommandDef::Script("(sleep 30) & exit 0".to_owned()),
         ..cmd_req
     };

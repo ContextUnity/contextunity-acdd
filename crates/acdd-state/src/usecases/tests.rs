@@ -34,7 +34,7 @@ fn check_post_runner_completion_tombstone_matrix() {
     let spawn_ok = crate::runner::RoleSpawnOutcome {
         exit_code: Some(0),
         timed_out: false,
-        agent_session_id: "sess-1".to_owned(),
+        agent_session_id: acdd_core::contracts::ids::SessionId::new("sess-1").unwrap(),
         log_relpath: "logs/run.log".to_owned(),
     };
     for (idx, (rid_str, rname, st, expect_ok)) in [
@@ -61,7 +61,7 @@ fn check_post_runner_completion_tombstone_matrix() {
             workspace: FAKE_WORKSPACE.to_owned(),
             spec_id: None,
             title: format!("{rname} title"),
-            profile_id: "default".to_owned(),
+            profile_id: acdd_core::contracts::ids::ProfileId::new("default").unwrap(),
             is_ephemeral: false,
             generation: 1,
             terminal_status: st,
@@ -150,7 +150,7 @@ fn resolve_commands_context_reset_and_v060_compat_unit() {
         .clone();
     reset_snap.nodes.push(crate::types::GateNodeRecord {
         node_id: acdd_core::contracts::ids::NodeId::new("task:t1:review").unwrap(),
-        gate_id: "review".to_owned(),
+        gate_id: acdd_core::contracts::ids::NodeGateId::new("review").unwrap(),
         seq_order: impl_node.seq_order + 1,
         ..impl_node.clone()
     });

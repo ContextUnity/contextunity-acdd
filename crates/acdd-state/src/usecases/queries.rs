@@ -247,7 +247,7 @@ fn collect_show_artifacts(
                     .unwrap_or_else(|_| serde_json::Value::String(art.payload_json.clone()))
             });
             GateArtifactEntry {
-                node_id: art.node_id.as_str().to_owned(),
+                node_id: art.node_id.clone(),
                 kind: art.kind,
                 claim_revision: art.claim_revision,
                 created_at: art.created_at.clone(),
@@ -957,7 +957,7 @@ pub fn find_profile_gate_def_for_node_ref<'a>(
     if node.kind == crate::types::NodeKind::Container {
         return match NodeCursor::from_node_id(node.node_id.as_str()) {
             Ok(NodeCursor::Root(path)) => find_root_gate_def_ref(profile, &path, false),
-            _ => find_swarm_container_in_workflow(&profile.gates, &node.gate_id),
+            _ => find_swarm_container_in_workflow(&profile.gates, node.gate_id.as_str()),
         };
     }
     // allow-discard: unparseable node id returns None

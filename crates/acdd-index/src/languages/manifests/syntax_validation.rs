@@ -17,10 +17,6 @@ impl SyntaxRule {
             }),
             "invalid syntax package family"
         );
-        ensure!(
-            !self.id.trim().is_empty(),
-            "syntax rule id must be nonempty"
-        );
         let lang = LanguageId::parse(&self.language).context("unsupported manifest language")?;
         ensure!(
             crate::languages::types::LanguageFamily::of_language(lang.as_str()).is_some(),

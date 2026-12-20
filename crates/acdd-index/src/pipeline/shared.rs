@@ -229,10 +229,10 @@ fn push_document_section_nodes(
     }
     nodes.push(Node {
         native_semantic: None,
-        id: doc.doc_id.clone(),
+        id: doc.doc_id.as_str().to_owned(),
         kind: crate::models::tags::NodeKind::Document,
         name: doc.section_title.clone(),
-        qualname: doc.doc_id.clone(),
+        qualname: doc.doc_id.as_str().to_owned(),
         path: doc.path.clone(),
         line,
         end_line,

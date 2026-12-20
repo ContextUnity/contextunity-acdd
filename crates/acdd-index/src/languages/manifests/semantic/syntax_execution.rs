@@ -54,7 +54,7 @@ pub(crate) fn bind_receiver_type(
             },
             ProjectionPayload::Factory { binding, members },
         ) => flow.push(FactoryResultFact {
-            origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
+            origin: ExtractionRuleOrigin::new(&rule.pack, rule.id.as_str()),
             position,
             binding,
             configured_module: configured_module.clone(),
@@ -146,7 +146,7 @@ fn emit_named_binding(
         NamedBindingRole::Reference
     };
     NamedBindingFact {
-        origin: ExtractionRuleOrigin::new(&req.rule.pack, &req.rule.id),
+        origin: ExtractionRuleOrigin::new(&req.rule.pack, req.rule.id.as_str()),
         position: req.position,
         domain: req.domain.to_owned(),
         key: req.key,
@@ -363,7 +363,7 @@ pub(crate) fn project_context_key(
         return None;
     }
     Some(TemplateContextFact {
-        origin: Some(ExtractionRuleOrigin::new(&rule.pack, &rule.id)),
+        origin: Some(ExtractionRuleOrigin::new(&rule.pack, rule.id.as_str())),
         import_alias: req.alias.to_owned(),
         target,
         target_path: None,

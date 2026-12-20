@@ -763,7 +763,7 @@ impl<'a> Context<'a> {
                         authority: std::sync::Arc::new(
                             super::super::value_flow::ConfiguredReceiverAuthority::Nominal {
                                 pack: pack.to_owned(),
-                                rule_id: rule_id.to_owned(),
+                                rule_id: rule_id.clone(),
                                 receiver: std::sync::Arc::new(
                                     super::super::value_flow::ConfiguredNominalReceiver {
                                         rule: nominal.clone(),

@@ -227,7 +227,7 @@ fn rebind_sync_workflow(
     collections: &std::collections::BTreeMap<String, SpecConfig>,
 ) -> Result<RebindWorkflowResult, AcddError> {
     let mut refreshed = resolve_workflow_for_rebind(
-        &run.profile_id,
+        run.profile_id.as_str(),
         Some(source),
         Some(&config.modules),
         Some(&checkout.workflows_dirs),
@@ -239,7 +239,7 @@ fn rebind_sync_workflow(
     );
     validate_profile_fail_closed(config, &refreshed, provider, true)?;
     let m = to_machine_profile(&refreshed, Some(collections))?;
-    let pair = (m.profile_id.clone(), m.profile_json.clone());
+    let pair = (m.profile_id.as_str().to_owned(), m.profile_json.clone());
     Ok((Some(m), Some(pair), Some(refreshed)))
 }
 

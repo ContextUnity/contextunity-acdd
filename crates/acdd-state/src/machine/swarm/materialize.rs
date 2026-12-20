@@ -331,7 +331,7 @@ fn emit_swarm_shard(
                 node_id: acdd_core::contracts::ids::NodeId::new(task_node_id.clone())?,
                 parent_id: Some(sctx.container.node_id.clone()),
                 kind: NodeKind::Container,
-                gate_id: "__task__".to_owned(),
+                gate_id: acdd_core::contracts::ids::NodeGateId::task_container(),
                 seq_order: task_seq,
                 status: if shard_ready {
                     NodeStatus::Ready
@@ -644,7 +644,7 @@ pub(crate) fn append_gate_subtree(
                     .map(acdd_core::contracts::ids::NodeId::new)
                     .transpose()?,
                 kind,
-                gate_id: gate.id.as_str().to_owned(),
+                gate_id: acdd_core::contracts::ids::NodeGateId::from(gate.id.clone()),
                 seq_order: seq,
                 status,
                 max_attempts: gate.max_attempts.max(1),

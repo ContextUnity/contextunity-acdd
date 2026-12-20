@@ -152,7 +152,7 @@ impl<'a> Context<'a> {
             let proven = self.value_flow(owner).is_some_and(|flow| {
                 flow.named_bindings().any(|fact| {
                     fact.origin.pack == rule.pack
-                        && fact.origin.rule == rule.id
+                        && fact.origin.rule == rule.id.as_str()
                         && fact.position.line == at.line
                         && matches!(fact.role, NamedBindingRole::Reference)
                         && matches!(&fact.key, StaticString::Literal { value } if value == key)

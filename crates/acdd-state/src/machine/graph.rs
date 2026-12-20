@@ -139,7 +139,7 @@ fn append_initial_swarm_container(
             node_id: acdd_core::contracts::ids::NodeId::new(block_node_id)?,
             parent_id: None,
             kind: NodeKind::Container,
-            gate_id: gate.id.as_str().to_owned(),
+            gate_id: acdd_core::contracts::ids::NodeGateId::from(gate.id.clone()),
             seq_order: block_seq,
             status: if container_ready {
                 NodeStatus::Ready

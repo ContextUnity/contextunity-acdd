@@ -389,7 +389,7 @@ pub(crate) fn handle_blackboard_wait(
 /// The subtree of one swarm container in a run graph.
 pub(crate) struct ContainerScope<'a> {
     /// Node id of the container.
-    node_id: String,
+    node_id: acdd_core::contracts::ids::NodeId,
     /// Container selector as resolved for display.
     label: String,
     parents: std::collections::HashMap<&'a str, Option<&'a str>>,
@@ -405,7 +405,7 @@ impl<'a> ContainerScope<'a> {
             .map(|n| (n.node_id.as_str(), n.parent_id.as_ref().map(|p| p.as_str())))
             .collect();
         Ok(Self {
-            node_id,
+            node_id: acdd_core::contracts::ids::NodeId::new(node_id)?,
             label,
             parents,
         })
@@ -415,7 +415,7 @@ impl<'a> ContainerScope<'a> {
     pub(crate) fn contains(&self, node_id: &str) -> bool {
         let mut cur = Some(node_id);
         while let Some(id) = cur {
-            if id == self.node_id {
+            if id == self.node_id.as_str() {
                 return true;
             }
             cur = self.parents.get(id).copied().flatten();
@@ -439,7 +439,7 @@ fn resolve_container_node_id(
     if let Some(found) = snapshot.nodes.iter().find(|n| {
         n.node_id.as_str() == trimmed
             || n.node_id.as_str() == format!("{trimmed}#0")
-            || (n.kind == NodeKind::Container && n.gate_id == trimmed)
+            || (n.kind == NodeKind::Container && n.gate_id.as_str() == trimmed)
     }) {
         return Ok((found.node_id.as_str().to_owned(), trimmed.to_owned()));
     }

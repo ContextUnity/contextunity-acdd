@@ -349,7 +349,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
     let build_node = snapshot
         .nodes
         .iter()
-        .find(|n| n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id == "build")
+        .find(|n| n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id.as_str() == "build")
         .unwrap();
     let effective_gate_scope = container_scope(&snapshot, build_node);
     assert_eq!(
@@ -623,7 +623,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         parent_id: Some(acdd_core::contracts::ids::NodeId::new("task:t1").unwrap()),
         kind: NodeKind::Gate,
         task_ref: Some(TaskRef::new("t1").unwrap()),
-        gate_id: "build".to_owned(),
+        gate_id: acdd_core::contracts::ids::NodeGateId::new("build").unwrap(),
         seq_order: 1,
         status: NodeStatus::InProgress,
         node_version: 1,

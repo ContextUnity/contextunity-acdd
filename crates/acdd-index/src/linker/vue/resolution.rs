@@ -16,7 +16,9 @@ pub(in crate::linker) fn component_macro_callable_origin(
     context
         .component_macro(producer)
         .filter(|(rule, role)| {
-            rule.pack == origin.pack && rule.id == origin.rule && *role == ComponentMacroRole::Emits
+            rule.pack == origin.pack
+                && rule.id.as_str() == origin.rule
+                && *role == ComponentMacroRole::Emits
         })
         .map(|(rule, _)| {
             format!(

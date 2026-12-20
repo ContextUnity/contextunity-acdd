@@ -1,6 +1,4 @@
-use crate::contracts::ids::{
-    validate_standard_ident, GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId,
-};
+use crate::contracts::ids::{DomainId, GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
 use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use crate::errors::{AcddError, ErrorCode, DIAG_PLUGIN_DOMAIN_DISABLED};
 use crate::path_policy::WorkspacePathPolicy;
@@ -392,7 +390,7 @@ struct RegisteredProvider {
 
 #[derive(Clone)]
 struct RegisteredPluginTool {
-    domain_id: String,
+    domain_id: DomainId,
     def: DomainToolDef,
 }
 
@@ -419,9 +417,8 @@ impl CompositeDomainProvider {
     ) -> std::result::Result<Self, AcddError> {
         let mut composite = Self::default();
         for provider in providers {
-            let domain_id = provider.domain_id().to_owned();
-            validate_standard_ident(&domain_id, "domain_id")?;
-            if composite.providers.contains_key(&domain_id) {
+            let domain_id = DomainId::new(provider.domain_id())?;
+            if composite.providers.contains_key(domain_id.as_str()) {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
                     format!("duplicate DomainProvider registration for domain '{domain_id}'"),
@@ -429,7 +426,7 @@ impl CompositeDomainProvider {
             }
 
             let caps = provider.capabilities();
-            caps.validate(&domain_id)?;
+            caps.validate(domain_id.as_str())?;
             if caps.supports_collection_context {
                 if let Some(ref existing) = composite.collection_context_domain {
                     return Err(AcddError::new(
@@ -439,7 +436,7 @@ impl CompositeDomainProvider {
                         ),
                     ));
                 }
-                composite.collection_context_domain = Some(domain_id.clone());
+                composite.collection_context_domain = Some(domain_id.as_str().to_owned());
             }
 
             for tool in &caps.tools {
@@ -479,13 +476,13 @@ impl CompositeDomainProvider {
             }
 
             let default_enabled =
-                crate::subsystems::SubsystemId::for_provider_domain(&domain_id).is_some();
+                crate::subsystems::SubsystemId::for_provider_domain(domain_id.as_str()).is_some();
             let enabled = enabled_flags
-                .get(&domain_id)
+                .get(domain_id.as_str())
                 .copied()
                 .unwrap_or(default_enabled);
             composite.providers.insert(
-                domain_id,
+                domain_id.as_str().to_owned(),
                 RegisteredProvider {
                     provider,
                     capabilities: caps,
@@ -519,7 +516,7 @@ impl CompositeDomainProvider {
     pub fn plugin_tools(&self) -> Vec<(String, DomainToolDef)> {
         self.plugin_tools
             .iter()
-            .filter(|(_, tool)| self.is_domain_enabled(&tool.domain_id))
+            .filter(|(_, tool)| self.is_domain_enabled(tool.domain_id.as_str()))
             .map(|(full_name, tool)| (full_name.clone(), tool.def.clone()))
             .collect()
     }
@@ -651,7 +648,7 @@ impl CompositeDomainProvider {
                 format!("plugin tool '{full_name}' is not registered"),
             ));
         };
-        if !self.is_domain_enabled(&tool.domain_id) {
+        if !self.is_domain_enabled(tool.domain_id.as_str()) {
             return Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!(
@@ -764,7 +761,7 @@ impl CompositeDomainProvider {
             )
             .into());
         };
-        let entry = self.active_provider(&tool.domain_id)?;
+        let entry = self.active_provider(tool.domain_id.as_str())?;
         tool.def
             .input_schema
             .validate_value(args, &format!("tool.{full_name}.args"))?;

@@ -318,7 +318,7 @@ pub(crate) fn extract_predecessor_gate_proofs(
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     let mut proofs = serde_json::Map::new();
     for (pred, val) in completed_predecessor_proof_entries(graph, node) {
-        proofs.insert(pred.gate_id.clone(), val);
+        proofs.insert(pred.gate_id.as_str().to_owned(), val);
     }
     (!proofs.is_empty()).then_some(proofs)
 }
@@ -363,7 +363,7 @@ pub(crate) fn extract_slice_and_proof_pointers(
                 graph.run.run_id.as_str(),
                 pred.node_id.as_str(),
             );
-            proofs.insert(pred.gate_id.clone(), val);
+            proofs.insert(pred.gate_id.as_str().to_owned(), val);
         }
         let pred_val = serde_json::Value::Object(proofs);
         slice = match slice {
@@ -417,14 +417,16 @@ mod tests {
             acdd_core::contracts::ids::NodeId::new("blueprint_synthesis.synthesize").unwrap();
         rejected_snap.nodes[0].kind = NodeKind::Gate;
         rejected_snap.nodes[0].task_ref = None;
-        rejected_snap.nodes[0].gate_id = "synthesize".to_owned();
+        rejected_snap.nodes[0].gate_id =
+            acdd_core::contracts::ids::NodeGateId::new("synthesize").unwrap();
         rejected_snap.nodes[0].status = NodeStatus::Stale;
         rejected_snap.nodes[0].claim_revision = 1;
         rejected_snap.nodes[1].node_id = acdd_core::contracts::ids::NodeId::new("tasks#1").unwrap();
         rejected_snap.nodes[1].parent_id = None;
         rejected_snap.nodes[1].kind = NodeKind::Container;
         rejected_snap.nodes[1].task_ref = None;
-        rejected_snap.nodes[1].gate_id = "tasks".to_owned();
+        rejected_snap.nodes[1].gate_id =
+            acdd_core::contracts::ids::NodeGateId::new("tasks").unwrap();
         rejected_snap.nodes[1].status = NodeStatus::Pending;
         rejected_snap.artifacts = vec![rev1.clone()];
         assert_eq!(extract_pre_task_slice(&rejected_snap, "T1"), None);

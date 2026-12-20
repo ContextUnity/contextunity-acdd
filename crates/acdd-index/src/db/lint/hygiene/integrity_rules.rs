@@ -140,7 +140,7 @@ pub(super) fn report(
     let decl = rule.decl();
     violations.push(LintViolation {
         category: decl.category,
-        rule_id: rule.to_string(),
+        rule_id: LintViolation::static_rule_id(rule.as_str()),
         path: path.clone(),
         line: Some(line),
         message,

@@ -447,7 +447,7 @@ fn classify_handler_attribute(
                     is_object_scope,
                     crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                         pack: rule.pack.clone(),
-                        rule: rule.id.clone(),
+                        rule: rule.id.to_string(),
                     },
                 )
             })
@@ -509,7 +509,7 @@ fn enrich_handler_named_bindings(
             flow.push(NamedBindingFact {
                 origin: ExtractionRuleOrigin {
                     pack: rule.pack.clone(),
-                    rule: rule.id.clone(),
+                    rule: rule.id.to_string(),
                 },
                 position: SourcePosition {
                     line: attribute.start_position().row + 1,

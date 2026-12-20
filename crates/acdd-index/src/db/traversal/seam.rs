@@ -46,7 +46,7 @@ pub(crate) fn seam_edge_kinds_sql() -> &'static str {
 #[derive(Debug, Clone)]
 pub struct DbSeamEdge {
     pub kind: String,
-    pub dst_id: String,
+    pub dst_id: crate::models::SymbolNodeId,
     pub dst_path: String,
     pub dst_kind: String,
     pub dst_name: String,
@@ -92,7 +92,7 @@ pub enum SeamReachabilityOutcome {
 struct Item {
     path: String,
     qualname: String,
-    node_id: String,
+    node_id: crate::models::SymbolNodeId,
     depth: usize,
     trace: Vec<String>,
 }
@@ -122,7 +122,7 @@ impl Walk<'_> {
             self.queue.push_back(Item {
                 path: node.path.clone(),
                 qualname: node.qualname.clone(),
-                node_id: node.id.clone(),
+                node_id: crate::models::SymbolNodeId::new(node.id.clone()),
                 depth: 0,
                 trace: vec![format!("{}::{}", node.path, node.qualname)],
             });
@@ -162,7 +162,7 @@ impl Walk<'_> {
             self.queue.push_back(Item {
                 path: dst.path.to_owned(),
                 qualname: dst.qualname.to_owned(),
-                node_id: dst.id.to_owned(),
+                node_id: crate::models::SymbolNodeId::new(dst.id),
                 depth: cur.depth + 1,
                 trace: trace(),
             });

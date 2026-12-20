@@ -464,7 +464,7 @@ fn prepare_start_spec(
         &run_id,
         &run_name,
         goal_text,
-        &resolved.workflow_id,
+        resolved.workflow_id.as_str(),
         &effective_scope,
         &[],
         has_tasks_block,
@@ -525,7 +525,7 @@ fn plan_start_worktree(
         if !prepared.is_ephemeral {
             copy_paths.extend(crate::workflow::inherit::workflow_lineage_paths(
                 ctx.spec_source,
-                &prepared.resolved_profile.workflow_id,
+                prepared.resolved_profile.workflow_id.as_str(),
                 &ctx.checkout.workflows_dirs,
             )?);
             copy_paths.extend((ctx.source != ctx.primary).then(|| ACDD_CONFIG_FILE.to_owned()));
@@ -683,7 +683,7 @@ fn resolve_managed_checkout_workflow(
 ) -> Result<(StateEngineConfig, ResolvedWorkflow), AcddError> {
     let destination = checkout_config(config, primary, worktree, source_override)?;
     let mut dest_profile = resolve_optional_workflow_ref_with_dirs(
-        Some(&source_profile.workflow_id),
+        Some(source_profile.workflow_id.as_str()),
         Some(worktree),
         Some(&config.modules),
         Some(&destination.workflows_dirs),

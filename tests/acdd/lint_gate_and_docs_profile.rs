@@ -685,7 +685,7 @@ scope: [docs/architecture/guide.md]
     };
     let rid = doc_started.run.run_id.to_string();
     let rid = rid.as_str();
-    assert_eq!(doc_started.run.profile_id, "documentation");
+    assert_eq!(doc_started.run.profile_id.as_str(), "documentation");
 
     let arch = WorkerId::new("doc-arch").unwrap();
     let doc_b = WorkerId::new("doc-builder").unwrap();

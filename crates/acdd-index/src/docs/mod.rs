@@ -410,7 +410,10 @@ fn build_doc_section_entry(
     let is_spec_doc = state.meta.spec.is_some() || is_spec_path(state.path, state.spec_paths);
     let inferred_doc_type = default_doc_type(state.path, state.spec_paths);
     let doc = DocSection {
-        doc_id: format!("doc:{}:{index}", state.path),
+        doc_id: acdd_core::contracts::ids::DocId::from_trusted(format!(
+            "doc:{}:{index}",
+            state.path
+        )),
         path: state.path.into(),
         section_title: title.to_owned(),
         doc_type: state

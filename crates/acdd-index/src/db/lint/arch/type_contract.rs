@@ -383,6 +383,7 @@ mod tests {
         )
         .unwrap();
         let loaded = LoadedRule {
+            rule_id: acdd_core::contracts::ids::RuleId::new(arch.rules[0].id.as_str()).unwrap(),
             spec: arch.rules[0].clone(),
             source: None,
         };

@@ -20,7 +20,10 @@ fn parse_findings_artifact_handles_reset_fields_and_malformed_json() {
 
     let parsed = parse_findings_artifact(&payload).expect("valid findings artifact");
     assert!(parsed.reset_worker_context);
-    assert_eq!(parsed.reset_gate_id.as_deref(), Some("build"));
+    assert_eq!(
+        parsed.reset_gate_id.as_ref().map(|g| g.as_str()),
+        Some("build")
+    );
     assert_eq!(parsed.findings.kind, RejectionKind::architectural_drift());
     assert!(parse_findings_artifact("not json").is_none());
 }
@@ -52,7 +55,7 @@ fn swarm_fallback_resolves_unique_definitions_and_fails_closed_on_ambiguity() {
     let mut swarm_node = linked.nodes[0].clone();
     (swarm_node.node_id, swarm_node.gate_id) = (
         acdd_core::contracts::ids::NodeId::new("tasks#0").unwrap(),
-        "b".to_owned(),
+        acdd_core::contracts::ids::NodeGateId::new("b").unwrap(),
     );
     (swarm_node.kind, swarm_node.task_ref) = (NodeKind::Container, None);
     linked.nodes[0].parent_id = Some(swarm_node.node_id.clone());

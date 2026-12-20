@@ -79,10 +79,10 @@ struct FixtureEvalResult {
 }
 
 impl FixtureEvalResult {
-    fn not_applicable(rule_id: &str, reason: String) -> Self {
-        Self {
+    fn not_applicable(rule_id: &str, reason: String) -> Result<Self> {
+        Ok(Self {
             rule_id: acdd_core::contracts::ids::RuleId::new(rule_id)
-                .expect("valid built-in or repository rule_id"),
+                .map_err(|e| anyhow::anyhow!("invalid rule_id '{rule_id}': {e}"))?,
             expected: NOT_APPLICABLE,
             actual: NOT_APPLICABLE,
             passed: true,
@@ -90,7 +90,7 @@ impl FixtureEvalResult {
             paths: Vec::new(),
             violations_count: 0,
             detail: Some(reason),
-        }
+        })
     }
 
     fn applicable(&self) -> bool {
@@ -231,7 +231,9 @@ fn evaluate_plan(
             }
         }
     }
-    results.extend(reason.map(|why| FixtureEvalResult::not_applicable(target.id(), why)));
+    if let Some(why) = reason {
+        results.push(FixtureEvalResult::not_applicable(target.id(), why)?);
+    }
     Ok(results)
 }
 
@@ -333,7 +335,7 @@ fn eval_single_fixture(
 
     let matched: Vec<&LintViolation> = violations
         .iter()
-        .filter(|v| v.rule_id == target.id())
+        .filter(|v| v.rule_id.as_str() == target.id())
         .collect();
     let count = matched.len();
     let passed = expectation.matches(count);
@@ -522,7 +524,7 @@ pub(super) fn populate_eval_db(
                 "INSERT OR IGNORE INTO doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, mtime, size, is_invariant)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
-                    sec.doc_id,
+                    sec.doc_id.as_str(),
                     sec.path,
                     sec.section_title,
                     sec.doc_type,

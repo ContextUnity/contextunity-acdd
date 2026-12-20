@@ -109,6 +109,26 @@ impl<T: BinaryDecode> BinaryDecode for Option<T> {
         }
     }
 }
+impl BinaryEncode for crate::models::SymbolNodeId {
+    fn encode(&self, buf: &mut Vec<u8>) {
+        self.0.encode(buf);
+    }
+}
+impl BinaryDecode for crate::models::SymbolNodeId {
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
+        String::decode(bytes, cursor).map(Self)
+    }
+}
+impl BinaryEncode for acdd_core::contracts::ids::DocId {
+    fn encode(&self, buf: &mut Vec<u8>) {
+        self.as_str().encode(buf);
+    }
+}
+impl BinaryDecode for acdd_core::contracts::ids::DocId {
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
+        String::decode(bytes, cursor).and_then(|s| Self::new(s).ok())
+    }
+}
 impl<T: BinaryEncode> BinaryEncode for [T] {
     fn encode(&self, buf: &mut Vec<u8>) {
         encode_items(self.iter(), buf);

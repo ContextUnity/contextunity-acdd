@@ -132,7 +132,7 @@ pub(super) fn phase_documentation(
         emit_doc_citations(
             all,
             path,
-            &doc.doc_id,
+            doc.doc_id.as_str(),
             document_node,
             document_details,
             graph,
@@ -161,13 +161,17 @@ pub(super) fn phase_documentation(
             };
             if let [node] = candidates.as_slice() {
                 for (src, dst, kind) in [
-                    (&doc.doc_id, &node.id, EdgeKind::Documents),
-                    (&node.id, &doc.doc_id, EdgeKind::ReferencesDoc),
+                    (doc.doc_id.as_str(), node.id.as_str(), EdgeKind::Documents),
+                    (
+                        node.id.as_str(),
+                        doc.doc_id.as_str(),
+                        EdgeKind::ReferencesDoc,
+                    ),
                 ] {
                     graph.push_edge(
                         path,
-                        src.clone(),
-                        dst.clone(),
+                        src.to_owned(),
+                        dst.to_owned(),
                         kind,
                         occurrence_line,
                         symbol.clone(),

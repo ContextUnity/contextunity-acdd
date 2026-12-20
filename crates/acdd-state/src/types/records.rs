@@ -60,7 +60,7 @@ pub struct RunRecord {
     /// Canonical primary workspace path.
     pub workspace: String,
     /// Resolved workflow identifier.
-    pub profile_id: String,
+    pub profile_id: acdd_core::contracts::ids::ProfileId,
     /// Canonical resolved `ResolvedWorkflow` JSON snapshot (omitted in compact node `show` responses unless requested).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile_json: String,
@@ -116,7 +116,7 @@ pub struct GateNodeRecord {
     /// Owning task/shard reference (`None` for root nodes, `Some(task_ref)` inside a task/swarm shard).
     pub task_ref: Option<TaskRef>,
     /// Gate identifier (`"__task__"` for shard-root container, block key for other nodes).
-    pub gate_id: String,
+    pub gate_id: acdd_core::contracts::ids::NodeGateId,
     /// Deterministic topological/declaration sequence order.
     pub seq_order: u32,
     /// Current node status.
@@ -163,7 +163,7 @@ pub struct GateNodeRecord {
     pub active_span_id: Option<SpanId>,
     /// Last agent session ID recorded for reuse policy evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_session_id: Option<String>,
+    pub last_session_id: Option<acdd_core::contracts::ids::SessionId>,
     /// Number of times the current agent session has been reused.
     #[serde(default)]
     pub reuse_count: u32,
@@ -180,7 +180,9 @@ impl GateNodeRecord {
 
     /// Return `true` when this node is a materialized shard-root container (`task:<task_ref>`).
     pub fn is_shard_root(&self) -> bool {
-        self.kind == NodeKind::Container && self.task_ref.is_some() && self.gate_id == "__task__"
+        self.kind == NodeKind::Container
+            && self.task_ref.is_some()
+            && self.gate_id.as_str() == acdd_core::contracts::ids::NodeGateId::TASK_CONTAINER
     }
 
     /// Claim-time tree OID as a string unless it is the all-zero placeholder.
@@ -279,11 +281,11 @@ pub struct GateTraceRecord {
     /// Idempotency key for mutating `call:` actions.
     pub idempotency_key: Option<String>,
     /// Configured command slot ID if a command ran.
-    pub command_id: Option<String>,
+    pub command_id: Option<acdd_core::contracts::ids::CommandId>,
     /// Rendered command line executed (if any).
     pub command_line: Option<String>,
     /// Domain action identifier `<domain>.<action>` if `call:` ran.
-    pub action_id: Option<String>,
+    pub action_id: Option<acdd_core::contracts::ids::ActionId>,
     /// Optional `--test` target passed to verification.
     pub test_target: Option<String>,
     /// Trace execution status.
@@ -399,7 +401,7 @@ pub struct RunTombstoneRecord {
     /// Run/spec title.
     pub title: String,
     /// Profile identifier used by the run.
-    pub profile_id: String,
+    pub profile_id: acdd_core::contracts::ids::ProfileId,
     /// Whether the run was ephemeral (`--goal`).
     pub is_ephemeral: bool,
     /// Final run generation counter at closure.

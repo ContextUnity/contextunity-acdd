@@ -31,7 +31,7 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LintViolation {
     pub category: LintCategory,
-    pub rule_id: String,
+    pub rule_id: acdd_core::contracts::ids::RuleId,
     pub severity: LintSeverity,
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,12 +57,23 @@ pub struct LintViolation {
     pub escalated: bool,
 }
 
+impl LintViolation {
+    /// Canonical typed conversion for static built-in rule identifier literals.
+    ///
+    /// Built-in IDs are statically declared in `acdd_lint::BuiltinRuleId` and always match `RuleId`.
+    pub(in crate::db::lint) fn static_rule_id(
+        id: &'static str,
+    ) -> acdd_core::contracts::ids::RuleId {
+        acdd_core::contracts::ids::RuleId::new(id).expect("static rule_id must be valid")
+    }
+}
+
 /// Base for struct update: every optional field unset; the caller sets the category, rule, severity, path, message.
 impl Default for LintViolation {
     fn default() -> Self {
         Self {
             category: LintCategory::Syntax,
-            rule_id: String::new(),
+            rule_id: Self::static_rule_id("unset"),
             severity: LintSeverity::Warn,
             path: String::new(),
             line: None,
@@ -83,7 +94,7 @@ impl LintViolation {
     /// The finding with its built-in rule's resolved severity (a rule-specific escalation keeps its own) and
     /// invariant; `None` when that rule is disabled. A finding of another rule is kept as it is.
     pub(super) fn with_rule_settings(mut self, arch: &ArchitectureConfig) -> Option<Self> {
-        let Ok(id) = self.rule_id.parse::<BuiltinRuleId>() else {
+        let Ok(id) = self.rule_id.as_str().parse::<BuiltinRuleId>() else {
             return Some(self);
         };
         let rule = arch.settings.rule(id);

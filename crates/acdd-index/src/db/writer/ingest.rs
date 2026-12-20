@@ -473,7 +473,7 @@ fn persist_file_docs_and_errors(
             (d.content.clone(), serde_json::to_string(&d.invariants)?)
         };
         doc_sections_batch.push([
-            BorrowedSqlValue::OwnedText(d.doc_id.clone()),
+            BorrowedSqlValue::OwnedText(d.doc_id.as_str().to_owned()),
             BorrowedSqlValue::OwnedText(d.path.clone()),
             BorrowedSqlValue::OwnedText(d.section_title.clone()),
             BorrowedSqlValue::OwnedText(d.doc_type.clone()),

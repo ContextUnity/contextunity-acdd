@@ -33,7 +33,7 @@ pub(in crate::db::lint) fn push_violation<'v>(
     let pushed = violations.len();
     violations.push(LintViolation {
         category: rule.decl.category,
-        rule_id: rule_id.to_string(),
+        rule_id: LintViolation::static_rule_id(rule_id.as_str()),
         severity: rule.severity(),
         path,
         line,

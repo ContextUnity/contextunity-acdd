@@ -57,3 +57,122 @@ impl fmt::Display for NodeId<'_> {
         f.write_str(self.name)
     }
 }
+
+/// Owned transparent wrapper for an indexed graph symbol/node identifier (`Node.id`).
+///
+/// Preserves wire-JSON and SQLite TEXT representation verbatim while distinguishing symbol IDs
+/// from arbitrary strings across internal models and metadata.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct SymbolNodeId(pub String);
+
+impl SymbolNodeId {
+    /// Wrap a raw symbol node identifier string.
+    pub fn new(raw: impl Into<String>) -> Self {
+        Self(raw.into())
+    }
+
+    /// Borrow the inner identifier string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SymbolNodeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for SymbolNodeId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SymbolNodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<String> for SymbolNodeId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SymbolNodeId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl PartialEq<str> for SymbolNodeId {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for SymbolNodeId {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<String> for SymbolNodeId {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<SymbolNodeId> for String {
+    fn eq(&self, other: &SymbolNodeId) -> bool {
+        *self == other.0
+    }
+}
+
+macro_rules! define_borrowed_id_ref {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+        #[serde(transparent)]
+        pub struct $name<'a>(pub &'a str);
+
+        impl<'a> $name<'a> {
+            /// Borrow the inner identifier slice.
+            pub fn as_str(self) -> &'a str {
+                self.0
+            }
+        }
+
+        impl AsRef<str> for $name<'_> {
+            fn as_ref(&self) -> &str {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+    };
+}
+
+define_borrowed_id_ref!(
+    /// Borrowed transparent wrapper for an indexed graph symbol/node identifier.
+    SymbolNodeIdRef
+);
+
+define_borrowed_id_ref!(
+    /// Borrowed transparent wrapper for an extraction grammar identifier (e.g. `rust`, `python`, `vue`).
+    GrammarId
+);
+
+define_borrowed_id_ref!(
+    /// Borrowed transparent wrapper for a syntax/extraction rule identifier.
+    RuleIdRef
+);

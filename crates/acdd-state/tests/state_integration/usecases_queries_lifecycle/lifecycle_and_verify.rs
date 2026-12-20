@@ -326,7 +326,7 @@ impl Checkout {
             let ready_nodes = started.ready_nodes.clone();
             let run = started.run;
             assert_eq!(run.collection.as_deref(), Some("custom"));
-            assert_eq!(run.profile_id, ".acdd/workflows/default.yaml");
+            assert_eq!(run.profile_id.as_str(), ".acdd/workflows/default.yaml");
             assert_eq!(
                 run.target_base.as_deref(),
                 Some(if name == "lineage" {
@@ -566,7 +566,7 @@ fn seam_start_with_relative_cwd_inherits_linked_target_base() {
         .expect("relative-cwd")
         .run;
         assert_eq!(run.collection.as_deref(), Some("custom"));
-        assert_eq!(run.profile_id, ".acdd/workflows/default.yaml");
+        assert_eq!(run.profile_id.as_str(), ".acdd/workflows/default.yaml");
         assert_eq!(run.target_base.as_deref(), Some("linked"));
         assert_eq!(run.target_base_commit.as_ref().unwrap().as_str(), head);
         assert_eq!(run.worktree.as_deref(), linked.to_str());

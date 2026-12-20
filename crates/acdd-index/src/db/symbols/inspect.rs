@@ -139,7 +139,7 @@ pub(crate) fn inspect_paged_response(
 
 #[derive(Deserialize, Serialize)]
 struct DocumentedInItemDto {
-    doc_id: String,
+    doc_id: acdd_core::contracts::ids::DocId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     content: Option<String>,
     #[serde(flatten)]
@@ -222,7 +222,7 @@ pub fn attach_inspect_document_contents(conn: &Connection, result: &mut Value) -
             .context("documented_in page item is missing doc_id")?;
         if attached.insert(dto.doc_id.clone()) {
             let content = contents
-                .get(&dto.doc_id)
+                .get(dto.doc_id.as_str())
                 .context("documented_in page has no matching document content")?;
             dto.content = Some(content.clone());
         } else {

@@ -678,7 +678,7 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                 node_id: Some(container.node_id.clone()),
                 recipient_node_id: None,
                 subtask_ref: None,
-                gate: Some(container.gate_id.clone()),
+                gate: Some(container.gate_id.as_str().to_owned()),
                 author: "swarm-supervisor".to_owned(),
                 topic: BlackboardTopic::Findings,
                 status: BlackboardStatus::Open,

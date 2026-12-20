@@ -90,8 +90,8 @@ pub(crate) fn is_context_reset_required(
     if !stored.reset_worker_context {
         return false;
     }
-    match stored.reset_gate_id.as_deref() {
-        Some(target_gate_id) => target_gate_id == node.gate_id.as_str(),
+    match stored.reset_gate_id.as_ref() {
+        Some(target_gate_id) => target_gate_id == &node.gate_id,
         None => node.parent_id.is_some() && gate.agent.as_deref() == Some("builder"),
     }
 }

@@ -379,7 +379,7 @@ fn filter_and_sort_violations(
         violations.retain(|v| scope.in_scope(&v.path));
     }
     if let Some(rule_ids) = request.rule_ids.filter(|ids| !ids.is_empty()) {
-        violations.retain(|v| rule_ids.iter().any(|id| id == &v.rule_id));
+        violations.retain(|v| rule_ids.iter().any(|id| id == v.rule_id.as_str()));
     }
     violations.retain(|v| v.severity.meets_threshold(minimum_severity));
     violations.sort_by(|a, b| {

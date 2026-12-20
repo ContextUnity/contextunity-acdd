@@ -26,7 +26,7 @@ pub struct RoleSpawnBorrow<'a> {
     /// Target node cursor.
     pub node_cursor: &'a NodeCursor,
     /// Owning container ID (`task:<t>` or `root:<c>`) for `reuse_on_reject` session scoping.
-    pub node_container_id: &'a str,
+    pub node_container_id: &'a acdd_core::contracts::ids::NodeId,
     /// Active claim revision.
     pub claim_revision: u32,
     /// Role name (`architect`, `builder`, `independent_reviewer`, etc.).
@@ -63,7 +63,7 @@ pub struct RoleSpawnOutcome {
     /// Whether the runner timed out.
     pub timed_out: bool,
     /// `ACDD_AGENT_SESSION_ID` assigned (or reused) for this invocation.
-    pub agent_session_id: String,
+    pub agent_session_id: acdd_core::contracts::ids::SessionId,
     /// Log path relative to `.acdd/run/<run_id>/`.
     pub log_relpath: String,
 }
@@ -109,7 +109,7 @@ pub(super) fn spawn_role_runner_borrowed_inner(
 
     let cache_key = (
         req.run_id.clone(),
-        req.node_container_id.to_owned(),
+        req.node_container_id.as_str().to_owned(),
         req.role_name.to_owned(),
     );
     let agent_session_id = if req.role_def.reuse.policy != AgentReuseMode::Never {
@@ -200,7 +200,7 @@ pub(super) fn spawn_role_runner_borrowed_inner(
     Ok(RoleSpawnOutcome {
         exit_code: outcome.exit_code,
         timed_out: outcome.timed_out,
-        agent_session_id,
+        agent_session_id: acdd_core::contracts::ids::SessionId::new(agent_session_id)?,
         log_relpath,
     })
 }

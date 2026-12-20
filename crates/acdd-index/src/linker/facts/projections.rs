@@ -96,7 +96,7 @@ pub(in crate::linker) fn compose<'a>(
             continue;
         }
         let rules = dependencies.language_context_for_path(&owner.path);
-        if rules.syntax_rules.iter().any(|rule| rule.pack == fact.origin.pack && rule.id == fact.origin.rule && matches!(&rule.operation, crate::languages::manifests::syntax::SyntaxOperation::NamedBinding { binding: crate::languages::manifests::projections::NamedBindingForm::MemberReference { .. }, .. })) { continue; }
+        if rules.syntax_rules.iter().any(|rule| rule.pack == fact.origin.pack && rule.id.as_str() == fact.origin.rule && matches!(&rule.operation, crate::languages::manifests::syntax::SyntaxOperation::NamedBinding { binding: crate::languages::manifests::projections::NamedBindingForm::MemberReference { .. }, .. })) { continue; }
         let (expression, target) = match &fact.key {
             StaticString::Literal { value } => (
                 value.clone(),

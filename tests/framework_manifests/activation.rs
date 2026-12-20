@@ -421,7 +421,7 @@ operation = { kind = \"attribute_registration\", modules = [\"sig\"], attributes
                     .language_context_for_path(path)
                     .syntax_rules
                     .iter()
-                    .any(|rule| rule.pack == "django" && rule.id == "template-symbols")
+                    .any(|rule| rule.pack == "django" && rule.id.as_str() == "template-symbols")
             };
             assert!(has_template_symbols(case.edge.0));
             assert!(!has_template_symbols("plain/probe.py"));

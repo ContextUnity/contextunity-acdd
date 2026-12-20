@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub(in crate::db::lint) struct LoadedRule {
+    pub(in crate::db::lint) rule_id: acdd_core::contracts::ids::RuleId,
     pub(in crate::db::lint) spec: ArchRuleSpec,
     /// Recorded declaration; `None` for rules built without a lint file (location not recorded).
     pub(in crate::db::lint) source: Option<RuleSource>,
@@ -115,7 +116,7 @@ fn doc_rule_violation(
 ) -> LintViolation {
     LintViolation {
         category: LintCategory::Docs,
-        rule_id: rule_id.to_string(),
+        rule_id: LintViolation::static_rule_id(rule_id.as_str()),
         severity: LintSeverity::Error,
         path: source.path.clone(),
         line: Some(source.line),
@@ -146,7 +147,7 @@ pub(in crate::db::lint) fn push_arch_violation(
     };
     violations.push(LintViolation {
         category: LintCategory::Arch,
-        rule_id: loaded.spec.id.clone(),
+        rule_id: loaded.rule_id.clone(),
         severity: loaded.spec.severity(),
         path,
         line,
@@ -196,8 +197,18 @@ fn push_config_rules(
 ) {
     for spec in &arch.rules {
         let source = arch.rule_sources.get(&spec.id).cloned();
+        let Ok(rule_id) = acdd_core::contracts::ids::RuleId::new(spec.id.as_str()) else {
+            continue;
+        };
         let spec = spec.clone();
-        result.push_repository(LoadedRule { spec, source }, seen_ids);
+        result.push_repository(
+            LoadedRule {
+                rule_id,
+                spec,
+                source,
+            },
+            seen_ids,
+        );
     }
 }
 
@@ -252,8 +263,21 @@ fn load_validated_doc_rules(
             );
             continue;
         }
+        let rule_id = match acdd_core::contracts::ids::RuleId::new(spec.id.as_str()) {
+            Ok(rule_id) => rule_id,
+            Err(err) => {
+                out.reject_doc_rule(
+                    BuiltinRuleId::DocsInvalidArchRule,
+                    source,
+                    format!("invalid acdd-rule id '{}': {err}", spec.id),
+                    spec.invariant().map(str::to_owned),
+                );
+                continue;
+            }
+        };
         out.push_repository(
             LoadedRule {
+                rule_id,
                 spec,
                 source: Some(source),
             },
@@ -287,7 +311,7 @@ fn append_unused_zone_violations(
         let declared = arch.zone_sources.get(zone);
         violations.push(LintViolation {
             category: LintCategory::Docs,
-            rule_id: BuiltinRuleId::DocsUnusedArchZone.to_string(),
+            rule_id: LintViolation::static_rule_id(BuiltinRuleId::DocsUnusedArchZone.as_str()),
             severity: LintSeverity::Warn,
             path: declared
                 .map_or(RuleSource::LINT_CONFIG, |s| s.path.as_str())
@@ -433,8 +457,15 @@ fn append_embedded_rules(
                 path: "<embedded>".to_owned(),
                 line: 1,
             });
+            let Ok(rule_id) = acdd_core::contracts::ids::RuleId::new(spec.id.as_str()) else {
+                continue;
+            };
             seen_ids.insert(spec.id.clone(), source.clone());
-            rules.push(LoadedRule { spec, source });
+            rules.push(LoadedRule {
+                rule_id,
+                spec,
+                source,
+            });
         }
     }
 }

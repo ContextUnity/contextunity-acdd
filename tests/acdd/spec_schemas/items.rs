@@ -526,7 +526,10 @@ status: planned
     else {
         panic!("expected StartResp");
     };
-    assert_eq!(started.run.profile_id, ".acdd/workflows/default.yaml");
+    assert_eq!(
+        started.run.profile_id.as_str(),
+        ".acdd/workflows/default.yaml"
+    );
     assert_eq!(started.run.attached_specs.len(), 3);
     assert_eq!(started.run.attached_specs[0].spec_id.as_str(), "AUD-001");
     assert_eq!(started.run.attached_specs[1].spec_id.as_str(), "AC-006");

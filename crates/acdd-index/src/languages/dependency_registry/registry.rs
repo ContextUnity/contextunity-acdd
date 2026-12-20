@@ -740,7 +740,7 @@ impl DependencyRegistry {
                         .workspace_activated_rules
                         .entry(cloned.pack.clone())
                         .or_default()
-                        .insert(cloned.id.clone());
+                        .insert(cloned.id.to_string());
                 }
                 context.syntax_rules.push(cloned);
             }

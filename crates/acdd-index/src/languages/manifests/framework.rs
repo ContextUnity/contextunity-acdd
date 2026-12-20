@@ -483,11 +483,13 @@ impl FrameworkManifest {
             }
             if let Some(guard) = &rule.registration_guard {
                 anyhow::ensure!(
-                    self.syntax_rules.iter().any(|syntax| syntax.id == *guard
-                        && matches!(
-                            syntax.operation,
-                            super::syntax::SyntaxOperation::ReceiverRegistration { .. }
-                        )),
+                    self.syntax_rules
+                        .iter()
+                        .any(|syntax| syntax.id.as_str() == *guard
+                            && matches!(
+                                syntax.operation,
+                                super::syntax::SyntaxOperation::ReceiverRegistration { .. }
+                            )),
                     "registration_guard must name a receiver_registration rule"
                 );
             }
@@ -498,13 +500,17 @@ impl FrameworkManifest {
         }
         let mut ids = BTreeSet::new();
         for rule in &self.syntax_rules {
-            anyhow::ensure!(ids.insert(&rule.id), "duplicate syntax rule id {}", rule.id);
+            anyhow::ensure!(
+                ids.insert(rule.id.as_str()),
+                "duplicate syntax rule id {}",
+                rule.id
+            );
             rule.validate()?;
         }
         ids.clear();
         for rule in &self.semantic_rules {
             anyhow::ensure!(
-                ids.insert(&rule.id),
+                ids.insert(rule.id.as_str()),
                 "duplicate semantic rule id {}",
                 rule.id
             );

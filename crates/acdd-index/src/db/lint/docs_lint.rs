@@ -52,7 +52,7 @@ struct DeclaredInvariantRef {
     id: String,
     doc_path: String,
     line: usize,
-    node_id: String,
+    node_id: crate::models::SymbolNodeId,
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +282,9 @@ fn collect_declared_invariants_from_details(
             id: id.to_owned(),
             doc_path: path.to_owned(),
             line: inv_line,
-            node_id: crate::models::NodeId::new("invariant", path, inv_line, id).to_string(),
+            node_id: crate::models::SymbolNodeId::new(
+                crate::models::NodeId::new("invariant", path, inv_line, id).to_string(),
+            ),
         };
         non_contract_by_id
             .entry(id.to_owned())
@@ -708,7 +710,7 @@ fn check_duplicate_and_orphan_invariants(
         if scope.is_some_and(|s| !s.in_scope(&inv.doc_path)) {
             continue;
         }
-        let node_hash = stable_hash64(&inv.node_id);
+        let node_hash = stable_hash64(inv.node_id.as_str());
         let Some(targets) = governed_targets.get(&node_hash) else {
             if !enforced_invariants.contains(&inv.id) {
                 let mut f = DocIntegrityFinding::new(
@@ -835,7 +837,7 @@ fn push_finding_violation(
     violations: &mut Vec<LintViolation>,
     f: &DocIntegrityFinding,
     category: LintCategory,
-    rule_id: String,
+    rule_id: acdd_core::contracts::ids::RuleId,
     severity: LintSeverity,
     rule: Option<&LoadedRule>,
 ) {
@@ -896,7 +898,7 @@ pub(super) fn evaluate_doc_integrity_rule(
             violations,
             f,
             LintCategory::Arch,
-            rule.spec.id.clone(),
+            rule.rule_id.clone(),
             severity,
             Some(rule),
         );
@@ -914,7 +916,7 @@ pub(super) fn evaluate_docs_lint(
                 violations,
                 f,
                 LintCategory::Docs,
-                f.rule_id.to_string(),
+                LintViolation::static_rule_id(f.rule_id.as_str()),
                 f.default_severity,
                 None,
             );

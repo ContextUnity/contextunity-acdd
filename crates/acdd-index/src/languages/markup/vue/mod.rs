@@ -603,7 +603,7 @@ fn annotate_vue_template_reference(
     if !setup_callable_shadowed(owner, binding, nodes) {
         reference.receiver_hint = Some(ReceiverHint::ConfiguredTypedMember {
             origin: (*origin).clone(),
-            field_id: (*field_id).to_owned(),
+            field_id: crate::models::SymbolNodeId::new(*field_id),
         });
     }
 }
@@ -691,7 +691,7 @@ fn extract_file_routes(path: &str, module: &str, facts: &mut Facts, rules: &Lang
         let id = format!("route:{path}:1:0:{method}:{route_path}");
         let origin = crate::semantic::types::framework_facts::ExtractionRuleOrigin {
             pack: rule.pack.clone(),
-            rule: rule.id.clone(),
+            rule: rule.id.to_string(),
         };
         if facts.nodes.iter().any(|node| node.id == id) {
             continue;

@@ -81,27 +81,9 @@ pub(crate) fn is_valid_short_hex_prefix(raw: &str) -> bool {
     (7..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-macro_rules! define_ident_newtype {
-    ($(#[$meta:meta])* $name:ident, $kind:expr) => {
-        define_ident_newtype!($(#[$meta])* $name, $kind, 64, b"_-");
-    };
-    ($(#[$meta:meta])* $name:ident, $kind:expr, $max_len:expr, $extra_chars:expr) => {
-        $(#[$meta])*
-        #[derive(
-            Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema,
-        )]
-        #[serde(transparent)]
-        #[schemars(transparent)]
-        pub struct $name(String);
-
+macro_rules! impl_validated_str_newtype {
+    ($name:ident) => {
         impl $name {
-            /// Construct and validate a new identifier.
-            pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
-                let s = raw.into();
-                validate_charset_ident(&s, $kind, $max_len, $extra_chars)?;
-                Ok(Self(s))
-            }
-
             /// Return the validated identifier as a string slice.
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -143,6 +125,32 @@ macro_rules! define_ident_newtype {
                 Self::new(raw).map_err(de::Error::custom)
             }
         }
+    };
+}
+
+macro_rules! define_ident_newtype {
+    ($(#[$meta:meta])* $name:ident, $kind:expr) => {
+        define_ident_newtype!($(#[$meta])* $name, $kind, 64, b"_-");
+    };
+    ($(#[$meta:meta])* $name:ident, $kind:expr, $max_len:expr, $extra_chars:expr) => {
+        $(#[$meta])*
+        #[derive(
+            Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema,
+        )]
+        #[serde(transparent)]
+        #[schemars(transparent)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Construct and validate a new identifier.
+            pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
+                let s = raw.into();
+                validate_charset_ident(&s, $kind, $max_len, $extra_chars)?;
+                Ok(Self(s))
+            }
+        }
+
+        impl_validated_str_newtype!($name);
     };
 }
 
@@ -215,6 +223,44 @@ define_ident_newtype!(
     256,
     b":._-#"
 );
+define_ident_newtype!(
+    /// Validated domain provider identifier (e.g. `code`, `docs`, `spec`).
+    DomainId,
+    "domain_id"
+);
+define_ident_newtype!(
+    /// Validated configured command slot identifier (e.g. `build_check`, `verify_all`).
+    CommandId,
+    "command_id"
+);
+
+impl CommandId {
+    /// Decode a previously persisted `gate_traces.command_id`, preserving legacy non-empty keys
+    /// such as `lint.fast` while new workflow definitions stay restricted to [`Self::new`].
+    pub fn from_persisted(raw: impl Into<String>) -> Result<Self, IdError> {
+        let s = raw.into();
+        if s.is_empty() || s.trim().is_empty() || s.chars().any(char::is_control) {
+            return Err(IdError(format!(
+                "command_id '{s}' must be non-blank and free of control characters"
+            )));
+        }
+        Ok(Self(s))
+    }
+}
+define_ident_newtype!(
+    /// Validated domain action identifier (`<domain>.<action>`, up to `64 + '.' + 64 = 129` chars).
+    ActionId,
+    "action_id",
+    129,
+    b"_-."
+);
+define_ident_newtype!(
+    /// Validated agent session identifier used for runner reuse tracking.
+    SessionId,
+    "session_id",
+    256,
+    b"_-.:/"
+);
 
 impl From<NodeId> for ThreadId {
     fn from(node_id: NodeId) -> Self {
@@ -222,6 +268,98 @@ impl From<NodeId> for ThreadId {
         Self(node_id.0)
     }
 }
+
+/// Validated workflow/profile identifier (`base`, `code`, `default`, or relative path such as `.acdd/workflows/default.yaml`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct ProfileId(String);
+
+impl ProfileId {
+    /// Construct and validate a `ProfileId`.
+    pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
+        let s = raw.into();
+        if s.is_empty() || s.len() > 256 || s.trim().is_empty() {
+            return Err(IdError(format!(
+                "profile_id '{s}' must be 1..=256 non-blank characters"
+            )));
+        }
+        if s.chars().any(char::is_control) {
+            return Err(IdError(format!(
+                "profile_id '{s}' contains control characters"
+            )));
+        }
+        Ok(Self(s))
+    }
+}
+
+impl_validated_str_newtype!(ProfileId);
+
+/// Validated `gate_nodes.gate_id` allowing reserved container sentinels (`__task__`, `__run__`) in addition to [`GateId`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct NodeGateId(String);
+
+impl NodeGateId {
+    /// Reserved sentinel for a task container node.
+    pub const TASK_CONTAINER: &'static str = "__task__";
+    /// Reserved sentinel for a run container node.
+    const RUN_CONTAINER: &'static str = "__run__";
+
+    /// Construct and validate a `NodeGateId`.
+    pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
+        let s = raw.into();
+        if s == Self::TASK_CONTAINER || s == Self::RUN_CONTAINER {
+            return Ok(Self(s));
+        }
+        if let Some(rest) = s.strip_prefix("tasks#") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                return Ok(Self(s));
+            }
+        }
+        GateId::new(s).map(|g| Self(g.0))
+    }
+
+    /// Construct the reserved `__task__` container sentinel.
+    pub fn task_container() -> Self {
+        Self(Self::TASK_CONTAINER.to_owned())
+    }
+}
+
+impl From<GateId> for NodeGateId {
+    fn from(id: GateId) -> Self {
+        Self(id.0)
+    }
+}
+
+impl_validated_str_newtype!(NodeGateId);
+
+/// Validated documentation section or spec document identifier (e.g. `doc:<path>:<index>`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct DocId(String);
+
+impl DocId {
+    /// Construct and validate a `DocId` (non-empty and free of NUL bytes).
+    pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
+        let s = raw.into();
+        if s.is_empty() || s.contains('\0') {
+            return Err(IdError(format!(
+                "doc_id '{s}' must be non-empty and free of NUL bytes"
+            )));
+        }
+        Ok(Self(s))
+    }
+
+    /// Construct a `DocId` from an already-validated internal string (panics if empty/NUL).
+    pub fn from_trusted(raw: impl Into<String>) -> Self {
+        Self::new(raw).expect("trusted doc_id must be non-empty and free of NUL bytes")
+    }
+}
+
+impl_validated_str_newtype!(DocId);
 
 /// Validated gate identifier forbidding reserved keywords (`__task__`, `__run__`, `__*`) and path/cursor separators.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema)]
@@ -246,48 +384,9 @@ impl GateId {
         validate_standard_ident(&s, "gate_id")?;
         Ok(Self(s))
     }
-
-    /// Return the validated gate identifier as a string slice.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
-impl AsRef<str> for GateId {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Borrow<str> for GateId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for GateId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for GateId {
-    type Err = IdError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::new(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for GateId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::new(raw).map_err(de::Error::custom)
-    }
-}
+impl_validated_str_newtype!(GateId);
 
 macro_rules! define_oid_newtype {
     ($(#[$meta:meta])* $name:ident, $kind:expr) => {
@@ -307,52 +406,13 @@ macro_rules! define_oid_newtype {
                 Ok(Self(s))
             }
 
-            /// Return the full lowercase hexadecimal OID.
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-
             /// Return the 7-character abbreviated prefix for human-facing inspection commands.
             pub fn short(&self) -> &str {
                 &self.0[..7]
             }
         }
 
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl Borrow<str> for $name {
-            fn borrow(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = IdError;
-
-            fn from_str(s: &str) -> Result<Self, Self::Err> {
-                Self::new(s)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                let raw = String::deserialize(deserializer)?;
-                Self::new(raw).map_err(de::Error::custom)
-            }
-        }
+        impl_validated_str_newtype!($name);
     };
 }
 
@@ -985,5 +1045,14 @@ mod tests {
         let long_node = NodeId::new(long_raw.clone()).unwrap();
         let long_thread = ThreadId::from(long_node);
         assert_eq!(long_thread.as_str(), long_raw);
+
+        let max_action = format!("{}.{}", "d".repeat(64), "a".repeat(64));
+        assert_eq!(max_action.len(), 129);
+        assert_eq!(
+            ActionId::from_str(&max_action).unwrap().as_str(),
+            max_action
+        );
+        let over_max_action = format!("{}.{}", "d".repeat(64), "a".repeat(65));
+        assert!(ActionId::from_str(&over_max_action).is_err());
     }
 }

@@ -769,7 +769,9 @@ gates:
     let top_shard_gate = g5_mid
         .nodes
         .iter()
-        .find(|n| n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id == "top_swarm")
+        .find(|n| {
+            n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id.as_str() == "top_swarm"
+        })
         .unwrap();
     let top_cursor = NodeCursor::from_node_id(top_shard_gate.node_id.as_str())
         .unwrap()

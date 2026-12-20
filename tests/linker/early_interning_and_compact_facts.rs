@@ -298,7 +298,7 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
     };
     let doc_id = doc.doc_id.clone();
     let document = make_node(
-        &doc_id,
+        doc_id.as_str(),
         "document",
         serde_json::json!({
             "symbol_claims": [{"name": "file0::function_0_0", "line": 3}]
@@ -306,9 +306,13 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
     );
     let invariant = make_node("invariant:guide", "invariant", serde_json::json!({}));
     let mut fallback_doc = doc.clone();
-    fallback_doc.doc_id = "doc:fallback".into();
+    fallback_doc.doc_id = acdd_core::contracts::ids::DocId::from_trusted("doc:fallback");
     fallback_doc.referenced_symbols = vec!["file2::function_2_0".into()];
-    let fallback = make_node(&fallback_doc.doc_id, "document", serde_json::json!({}));
+    let fallback = make_node(
+        fallback_doc.doc_id.as_str(),
+        "document",
+        serde_json::json!({}),
+    );
     large.insert(
         path.into(),
         TypedFacts::from_public(Facts {

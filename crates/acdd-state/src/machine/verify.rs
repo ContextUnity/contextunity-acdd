@@ -516,7 +516,7 @@ mod tests {
                 run_name: RunName::new("run-verify-call").expect("run_name"),
                 collection: None,
                 workspace: "/tmp/ws".to_owned(),
-                profile_id: "code".to_owned(),
+                profile_id: acdd_core::contracts::ids::ProfileId::new("code").unwrap(),
                 profile_json: "{}".to_owned(),
                 spec_path: None,
                 spec_id: None,
@@ -545,7 +545,7 @@ mod tests {
                     parent_id: None,
                     kind: NodeKind::Container,
                     task_ref: Some(t1.clone()),
-                    gate_id: "__task__".to_owned(),
+                    gate_id: acdd_core::contracts::ids::NodeGateId::task_container(),
                     seq_order: 1,
                     status: NodeStatus::InProgress,
                     node_version: 1,
@@ -578,7 +578,7 @@ mod tests {
                     parent_id: Some(acdd_core::contracts::ids::NodeId::new("task:T1").unwrap()),
                     kind: NodeKind::Gate,
                     task_ref: Some(t1.clone()),
-                    gate_id: "build".to_owned(),
+                    gate_id: acdd_core::contracts::ids::NodeGateId::new("build").unwrap(),
                     seq_order: 2,
                     status: NodeStatus::InProgress,
                     node_version: 1,
@@ -714,7 +714,7 @@ mod tests {
                 })
                 .collect();
             let profile = MachineProfileInput {
-                profile_id: "code".to_owned(),
+                profile_id: acdd_core::contracts::ids::ProfileId::new("code").unwrap(),
                 profile_json: "{}".to_owned(),
                 git: MachineGitPolicy::default(),
                 default_save: SaveAction::Commit,
@@ -737,10 +737,11 @@ mod tests {
                 worker_id: Some(WorkerId::new("w1").expect("worker_id")),
                 claim_revision: Some(1),
                 test_target: None,
-                command_id: has_cmd.then(|| "build_check".to_owned()),
+                command_id: has_cmd
+                    .then(|| acdd_core::contracts::ids::CommandId::new("build_check").unwrap()),
                 command_line: has_cmd.then(|| "cargo test".to_owned()),
                 resolved_commands: Vec::new(),
-                action_id: Some("http.deploy".to_owned()),
+                action_id: Some(acdd_core::contracts::ids::ActionId::new("http.deploy").unwrap()),
                 index_generation: None,
                 live_files_digest: None,
                 log_relpath: ".acdd/run/log.txt".to_owned(),
@@ -774,7 +775,7 @@ mod tests {
             "var/custom-code.sqlite",
         );
         let mut custom_profile = MachineProfileInput {
-            profile_id: "code".to_owned(),
+            profile_id: acdd_core::contracts::ids::ProfileId::new("code").unwrap(),
             profile_json: "{}".to_owned(),
             git: MachineGitPolicy::default(),
             default_save: SaveAction::Commit,

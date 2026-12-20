@@ -40,7 +40,7 @@ pub(in crate::linker) fn compose_file_relations<'a>(
         let active_rule = rules.syntax_rules.iter().any(|rule| {
             rule.language == "rust"
                 && rule.pack == dispatch.pack
-                && rule.id == dispatch.rule
+                && rule.id.as_str() == dispatch.rule
                 && matches!(
                     &rule.operation,
                     SyntaxOperation::CommandDispatch { parse_method, .. }
@@ -49,7 +49,7 @@ pub(in crate::linker) fn compose_file_relations<'a>(
                 && rules.is_syntax_rule_active(rule, path, &facts.activation_signals)
         });
         let Some(owner_fn) = active_rule
-            .then(|| interner.lookup_node(by_id, &dispatch.owner_id))
+            .then(|| interner.lookup_node(by_id, dispatch.owner_id.as_str()))
             .flatten()
         else {
             continue;

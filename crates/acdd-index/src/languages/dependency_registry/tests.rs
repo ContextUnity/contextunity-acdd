@@ -567,7 +567,7 @@ di_calls:
                     (
                         "project template rule is retained as typed data",
                         manifest.syntax_rules.iter().any(|rule| {
-                            rule.id == "project-template-symbols"
+                            rule.id.as_str() == "project-template-symbols"
                                 && matches!(
                                     &rule.operation,
                                     SyntaxOperation::TemplateSymbols { tags, filters, library_routes, .. }

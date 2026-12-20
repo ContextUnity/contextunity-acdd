@@ -307,7 +307,7 @@ impl CallableMetrics {
             );
         }
         (!self.statements.is_empty()).then(|| CallableFingerprints {
-            node_id: node.id.clone(),
+            node_id: crate::models::SymbolNodeId::new(node.id.clone()),
             statements: self.statements,
         })
     }

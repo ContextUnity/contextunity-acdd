@@ -350,8 +350,9 @@ impl Pass {
     pub(super) fn run(&self, cx: &mut Cx<'_>) -> Result<Vec<LintViolation>> {
         let mut found = Vec::new();
         self.evaluator.run(cx, &self.family, &mut found)?;
-        let member =
-            |v: &LintViolation| (v.rule_id.parse()).map_or(true, |id| self.family.contains(&id));
+        let member = |v: &LintViolation| {
+            (v.rule_id.as_str().parse()).map_or(true, |id| self.family.contains(&id))
+        };
         let found = found.into_iter().filter(member);
         Ok(found
             .filter_map(|v| v.with_rule_settings(cx.arch))

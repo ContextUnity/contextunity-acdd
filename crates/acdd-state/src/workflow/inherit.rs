@@ -314,7 +314,7 @@ fn resolve_recursive(
     let mut base = match parsed.inherit.as_deref() {
         None | Some("none") => WorkingWorkflow {
             resolved: ResolvedWorkflow {
-                workflow_id: workflow_id.to_owned(),
+                workflow_id: acdd_core::contracts::ids::ProfileId::new(workflow_id)?,
                 ..ResolvedWorkflow::default()
             },
             gates: Vec::new(),
@@ -398,7 +398,7 @@ fn resolve_recursive(
         }
     };
 
-    base.resolved.workflow_id = workflow_id.to_owned();
+    base.resolved.workflow_id = acdd_core::contracts::ids::ProfileId::new(workflow_id)?;
     let parent_declared_tags = base.resolved.tags.clone();
     let parent_when_tags = collect_when_tags(&base.gates);
     let explicit_tags_override = !matches!(parsed.tags, PatchField::Unset);

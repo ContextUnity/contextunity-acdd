@@ -251,7 +251,7 @@ pub(super) fn evaluate_reject(
         let target = crate::machine::verify::reset_fail_target_and_intermediates(
             snapshot,
             node,
-            resolved.fail_id,
+            resolved.fail_id.as_str(),
             true,
             &mut watch_ids,
             &mut plan,

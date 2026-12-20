@@ -416,7 +416,7 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
             path: "main.html".into(),
         },
         occurrence: crate::semantic::SemanticOccurrence {
-            owner_id: node_id.clone(),
+            owner_id: crate::models::SymbolNodeId::new(node_id.clone()),
             line: 1,
             column: 0,
         },

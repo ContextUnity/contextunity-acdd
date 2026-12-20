@@ -125,7 +125,7 @@ pub(super) fn collect_parse_violations(
         let message: String = row.get(2)?;
         violations.push(LintViolation {
             category: LintCategory::Syntax,
-            rule_id: BuiltinRuleId::SyntaxParse.to_string(),
+            rule_id: LintViolation::static_rule_id(BuiltinRuleId::SyntaxParse.as_str()),
             severity: LintSeverity::Error,
             path,
             line: Some(crate::models::sql_usize(line, 1)),
@@ -153,7 +153,7 @@ fn push_syntax(
 ) {
     violations.push(LintViolation {
         category: LintCategory::Syntax,
-        rule_id: rule.decl.id.to_owned(),
+        rule_id: LintViolation::static_rule_id(rule.decl.id),
         severity: if escalated {
             LintSeverity::Error
         } else {

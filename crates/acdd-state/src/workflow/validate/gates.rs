@@ -432,6 +432,7 @@ fn validate_gate_execution_refs(
         ));
     }
     if let Some(cmd_name) = &gate.command {
+        acdd_core::contracts::ids::CommandId::new(cmd_name)?;
         let cmd = profile.commands.get(cmd_name).ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -449,6 +450,7 @@ fn validate_gate_execution_refs(
         }
     }
     if let Some(call_ref) = &gate.call {
+        acdd_core::contracts::ids::ActionId::new(call_ref)?;
         let domain = call_ref.split('.').next().unwrap_or("");
         ensure_domain_enabled(domain, &profile.modules, opts.acdd_modules, ctx)?;
         let default_params = json!({});

@@ -416,7 +416,7 @@ fn hash_doc_sections<'a>(
         let invariants = serde_json::to_string(&doc.invariants)?;
         let referenced = serde_json::to_string(&doc.referenced_symbols)?;
         let hasher = row_hasher(docs, "doc_sections", &doc.path);
-        hasher.encode_text(&doc.doc_id);
+        hasher.encode_text(doc.doc_id.as_str());
         hasher.encode_text(&doc.path);
         hasher.encode_text(&doc.section_title);
         hasher.encode_text(&doc.doc_type);
@@ -496,7 +496,7 @@ fn project_shared_owner_entries<'a>(
             kind,
             key,
             ordinal,
-            node_id,
+            node_id: node_id.map(crate::models::SymbolNodeIdRef),
         });
     }
 

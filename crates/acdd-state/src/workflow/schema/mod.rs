@@ -93,7 +93,7 @@ pub struct ResolvedWorkflow {
     pub version: u32,
     /// Resolved workflow identifier (e.g. `"base"`, `"code"`, `"documentation"`, or workspace relative path).
     #[serde(alias = "profile_id")]
-    pub workflow_id: String,
+    pub workflow_id: acdd_core::contracts::ids::ProfileId,
     /// Resolved Git isolation/worktree policy.
     pub git: GitPolicy,
     /// Default terminal root-gate persistence action.
@@ -136,7 +136,8 @@ impl Default for ResolvedWorkflow {
     fn default() -> Self {
         Self {
             version: 2,
-            workflow_id: "code".to_owned(),
+            workflow_id: acdd_core::contracts::ids::ProfileId::new("code")
+                .expect("valid default profile_id"),
             git: GitPolicy::default(),
             save: SaveAction::Commit,
             goal_scope: GoalScopePolicy::Explicit,

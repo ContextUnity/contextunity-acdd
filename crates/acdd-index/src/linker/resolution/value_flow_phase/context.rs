@@ -276,7 +276,7 @@ where
                 .is_some_and(|state| match state {
                     FlowState::Valid { facts, .. } => facts.component_macros().any(|fact| {
                         fact.origin.pack == rule.pack
-                            && fact.origin.rule == rule.id
+                            && fact.origin.rule == rule.id.as_str()
                             && fact.role == role
                             && fact.position <= at
                     }),

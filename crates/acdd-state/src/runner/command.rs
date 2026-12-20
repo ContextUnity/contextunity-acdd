@@ -31,7 +31,7 @@ pub struct CommandExecReq {
     /// Primary workspace root holding `.acdd/run/<run_id>/logs/`.
     pub primary_worktree: PathBuf,
     /// Configured command slot name.
-    pub command_id: String,
+    pub command_id: acdd_core::contracts::ids::CommandId,
     /// Resolved command definition (`Script`, `Detailed`, or `Pattern`).
     pub command: CommandDef,
     /// Admitted scope globs/paths used for pattern matching and `{scope_target}`.

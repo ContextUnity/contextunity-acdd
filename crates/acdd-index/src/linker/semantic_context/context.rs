@@ -42,12 +42,18 @@ impl ReceiverTypes {
 
     pub(super) fn iter_with_meta(
         &self,
-    ) -> impl Iterator<Item = (&str, &str, &languages::manifests::syntax::ReceiverTypeRule)> {
+    ) -> impl Iterator<
+        Item = (
+            &str,
+            &acdd_core::contracts::ids::RuleId,
+            &languages::manifests::syntax::ReceiverTypeRule,
+        ),
+    > {
         self.indices.iter().filter_map(|&index| {
             let rule = &self.rules.syntax_rules[index];
             match &rule.operation {
                 languages::manifests::syntax::SyntaxOperation::ReceiverType { receiver } => {
-                    Some((rule.pack.as_str(), rule.id.as_str(), receiver))
+                    Some((rule.pack.as_str(), &rule.id, receiver))
                 }
                 _ => None,
             }
@@ -474,8 +480,15 @@ impl<'a> Context<'a> {
     pub(super) fn receiver_types_with_meta_for_path(
         &self,
         path: &str,
-    ) -> Option<impl Iterator<Item = (&str, &str, &languages::manifests::syntax::ReceiverTypeRule)>>
-    {
+    ) -> Option<
+        impl Iterator<
+            Item = (
+                &str,
+                &acdd_core::contracts::ids::RuleId,
+                &languages::manifests::syntax::ReceiverTypeRule,
+            ),
+        >,
+    > {
         let path = self.lookup_path(path)?;
         self.receiver_types
             .get(&path)
@@ -486,7 +499,11 @@ impl<'a> Context<'a> {
         &self,
         path: &str,
         name: &str,
-    ) -> Option<(&str, &str, &languages::manifests::syntax::ReceiverTypeRule)> {
+    ) -> Option<(
+        &str,
+        &acdd_core::contracts::ids::RuleId,
+        &languages::manifests::syntax::ReceiverTypeRule,
+    )> {
         let mut candidates = self
             .receiver_types_with_meta_for_path(path)?
             .filter(|(_, _, receiver)| receiver.name == name);

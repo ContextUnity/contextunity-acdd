@@ -122,7 +122,7 @@ impl TypedFacts {
 
         encode_len(self.facts.docs.len(), &mut body);
         for doc in &self.facts.docs {
-            table.intern(&doc.doc_id, &mut body);
+            table.intern(doc.doc_id.as_str(), &mut body);
             table.intern(&doc.path, &mut body);
             table.intern(&doc.section_title, &mut body);
             table.intern(&doc.doc_type, &mut body);
@@ -152,7 +152,7 @@ impl TypedFacts {
 
         encode_len(self.facts.statement_fingerprints.len(), &mut body);
         for entry in &self.facts.statement_fingerprints {
-            table.intern(&entry.node_id, &mut body);
+            table.intern(entry.node_id.as_str(), &mut body);
             entry.statements.encode(&mut body);
         }
 
@@ -268,7 +268,10 @@ impl TypedFacts {
         let mut docs = Vec::with_capacity(doc_count);
         for _ in 0..doc_count {
             docs.push(DocSection {
-                doc_id: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
+                doc_id: acdd_core::contracts::ids::DocId::new(decode_str_from_table(
+                    &table, bytes, cursor,
+                )?)
+                .ok()?,
                 path: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
                 section_title: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
                 doc_type: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
@@ -301,7 +304,9 @@ impl TypedFacts {
         let mut statement_fingerprints = Vec::with_capacity(fp_count);
         for _ in 0..fp_count {
             statement_fingerprints.push(CallableFingerprints {
-                node_id: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
+                node_id: crate::models::SymbolNodeId::new(decode_str_from_table(
+                    &table, bytes, cursor,
+                )?),
                 statements: Vec::decode(bytes, cursor)?,
             });
         }

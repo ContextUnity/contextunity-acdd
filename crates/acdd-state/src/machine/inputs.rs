@@ -213,7 +213,7 @@ impl MachineGateDef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineProfileInput {
     /// Profile identifier.
-    pub profile_id: String,
+    pub profile_id: acdd_core::contracts::ids::ProfileId,
     /// Canonical resolved profile JSON persisted on `runs.profile_json`.
     pub profile_json: String,
     /// Effective `git:` policy.
@@ -476,13 +476,13 @@ pub struct VerifyInput {
     /// Optional `--test` target supplied by caller.
     pub test_target: Option<String>,
     /// Configured command slot ID.
-    pub command_id: Option<String>,
+    pub command_id: Option<acdd_core::contracts::ids::CommandId>,
     /// Rendered command line executed.
     pub command_line: Option<String>,
     /// Deterministic resolved command strings hashed into `execution_digest`.
     pub resolved_commands: Vec<String>,
     /// Qualified `<domain>.<action>` identifier if `call:` ran.
-    pub action_id: Option<String>,
+    pub action_id: Option<acdd_core::contracts::ids::ActionId>,
     /// Optional live index generation salt hashed into `execution_digest`.
     pub index_generation: Option<String>,
     /// Optional live worktree files digest salt hashed into `execution_digest`.

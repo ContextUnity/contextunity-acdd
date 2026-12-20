@@ -349,7 +349,7 @@ impl RuleDecl {
             .filter_map(|decl| decl.id.rfind('.').map(|dot| &decl.id[..=dot]))
     }
 
-    /// Validate a repository rule id: non-empty and not reserved by a built-in rule.
+    /// Validate a repository rule id: non-empty, valid [`RuleId`], and not reserved by a built-in rule.
     pub fn validate_repository_rule_id(id: &str) -> Result<(), AcddError> {
         if id.trim().is_empty() {
             return Err(AcddError::new(
@@ -357,6 +357,7 @@ impl RuleDecl {
                 "arch rule 'id' must not be empty",
             ));
         }
+        acdd_core::contracts::ids::RuleId::new(id)?;
         match Self::find(id) {
             Some(_) => Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("duplicate rule id '{id}': it is a built-in rule id; rename the repository rule (built-in rules are configured under 'settings:')"))),
             None => Ok(()),
