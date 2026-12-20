@@ -217,13 +217,14 @@ pub(super) fn apply_tier2_findings(
 }
 
 /// Implementation-critical `pre_task_slice` keys kept when the full slice exceeds the claim budget.
-const PROJECTED_SLICE_KEYS: [&str; 6] = [
+const PROJECTED_SLICE_KEYS: [&str; 7] = [
     "max_net_loc",
     "canonical_owners",
     REFERENCE_PATTERNS_PARAM,
     "consumers",
     "edge_cases",
     "negative_boundaries",
+    "verification_seam",
 ];
 
 pub(super) fn apply_tier3_pre_task_slice(
@@ -312,6 +313,24 @@ pub(super) fn apply_tier4_receipts(
     Ok(())
 }
 
+fn blackboard_target_matches_node(
+    candidate: &str,
+    node: &GateNodeRecord,
+    include_task_siblings: bool,
+) -> bool {
+    if candidate == node.node_id || node.parent_id.as_deref() == Some(candidate) {
+        return true;
+    }
+    node.task_ref.as_ref().is_some_and(|tref| {
+        let prefix = format!("task:{tref}");
+        candidate == prefix
+            || (include_task_siblings
+                && candidate
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| rest.starts_with(':')))
+    })
+}
+
 fn is_blackboard_relevant_to_node(item: &BlackboardRecord, node: &GateNodeRecord) -> bool {
     if !(node.kind == NodeKind::Gate && node.task_ref.is_some()) {
         return true;
@@ -322,22 +341,11 @@ fn is_blackboard_relevant_to_node(item: &BlackboardRecord, node: &GateNodeRecord
     if source_node.starts_with("root:") {
         return true;
     }
-    if source_node == node.node_id || node.parent_id.as_deref() == Some(source_node) {
-        return true;
-    }
-    let matches_task = |candidate: &str| -> bool {
-        node.task_ref.as_ref().is_some_and(|tref| {
-            let prefix = format!("task:{tref}");
-            candidate == prefix
-                || candidate
-                    .strip_prefix(&prefix)
-                    .is_some_and(|rest| rest.starts_with(':'))
-        })
-    };
-    matches_task(source_node)
-        || item.recipient_node_id.as_deref().is_some_and(|rec| {
-            rec == node.node_id || node.parent_id.as_deref() == Some(rec) || matches_task(rec)
-        })
+    blackboard_target_matches_node(source_node, node, true)
+        || item
+            .recipient_node_id
+            .as_deref()
+            .is_some_and(|rec| blackboard_target_matches_node(rec, node, true))
 }
 
 fn is_budget_decision_payload(trimmed: &str) -> bool {
@@ -419,6 +427,54 @@ fn select_blackboard_items(req: &ClaimContextRequest) -> (Vec<&BlackboardRecord>
     (selected, relevant_total)
 }
 
+const MAX_BLACKBOARD_POINTER_CHARS: usize = 120;
+
+fn is_blackboard_targeting_claimed_node(item: &BlackboardRecord, node: &GateNodeRecord) -> bool {
+    item.node_id
+        .as_deref()
+        .is_some_and(|c| blackboard_target_matches_node(c, node, false))
+        || item
+            .recipient_node_id
+            .as_deref()
+            .is_some_and(|c| blackboard_target_matches_node(c, node, false))
+}
+
+fn compact_blackboard_summary(payload: &str) -> String {
+    const ELLIPSIS: &str = "...";
+    let body_limit = MAX_BLACKBOARD_POINTER_CHARS.saturating_sub(ELLIPSIS.len());
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for word in payload.split_whitespace() {
+        if !out.is_empty() {
+            if count >= MAX_BLACKBOARD_POINTER_CHARS {
+                truncated = true;
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= MAX_BLACKBOARD_POINTER_CHARS {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        let mut cut: String = out.chars().take(body_limit).collect();
+        cut.push_str(ELLIPSIS);
+        cut
+    } else {
+        out
+    }
+}
+
 pub(super) fn apply_tier5_blackboard(
     resp: &mut ClaimResp,
     running_bytes: &mut usize,
@@ -430,18 +486,45 @@ pub(super) fn apply_tier5_blackboard(
     if relevant_total == 0 {
         return Ok(0);
     }
+    let latest_target_decision_id = selected
+        .iter()
+        .rev()
+        .find(|item| {
+            item.topic == BlackboardTopic::Decisions
+                && is_blackboard_targeting_claimed_node(item, &req.node)
+        })
+        .and_then(|item| item.id);
     let optional_target_cap = req.optional_target_cap();
     for item in selected {
-        let truncated_payload: String = item.payload.chars().take(MAX_BLACKBOARD_CHARS).collect();
-        let entry = json!({
-            "id": item.id,
-            "author": item.author,
-            "topic": item.topic,
-            "status": item.status,
-            "gate": item.gate,
-            "payload": truncated_payload,
-            "created_at": item.created_at,
-        });
+        let keep_full = req.full_detail
+            || item.topic == BlackboardTopic::Blockers
+            || (item.topic == BlackboardTopic::Decisions
+                && (is_budget_decision_payload(item.payload.trim())
+                    || (item.id.is_some() && item.id == latest_target_decision_id)));
+        let entry = if keep_full {
+            let truncated_payload: String =
+                item.payload.chars().take(MAX_BLACKBOARD_CHARS).collect();
+            json!({
+                "id": item.id,
+                "author": item.author,
+                "topic": item.topic,
+                "status": item.status,
+                "gate": item.gate,
+                "payload": truncated_payload,
+                "created_at": item.created_at,
+            })
+        } else {
+            json!({
+                "id": item.id,
+                "author": item.author,
+                "topic": item.topic,
+                "status": item.status,
+                "gate": item.gate,
+                "payload": compact_blackboard_summary(&item.payload),
+                "compact": true,
+                "created_at": item.created_at,
+            })
+        };
         // `,"blackboard":[]` = 16 bytes on first element, `,` = 1 byte thereafter.
         let overhead = if resp.blackboard.is_empty() { 16 } else { 1 };
         let delta = overhead + estimate_json_bytes(&entry);
@@ -722,8 +805,7 @@ pub(super) fn apply_tier6_context_lenses(
             continue;
         }
         let remaining_lenses = req.gate.context.len().saturating_sub(idx).max(1);
-        let lens_budget =
-            (remaining / remaining_lenses).max(remaining.min(MIN_LENS_BUDGET_BYTES / 8));
+        let lens_budget = (remaining / remaining_lenses).max(remaining.min(MIN_LENS_BUDGET_BYTES));
         let val = fetch_context_lens_value(
             req,
             provider,

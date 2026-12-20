@@ -19,7 +19,7 @@ pub const MAX_BLACKBOARD_ITEMS: usize = 8;
 /// Maximum character length per blackboard payload in Tier 5 (`ADR-0006`).
 pub const MAX_BLACKBOARD_CHARS: usize = 1200;
 /// Minimum byte budget floor offered to each Tier 6 context lens when remaining response space permits.
-pub(crate) const MIN_LENS_BUDGET_BYTES: usize = 4_096;
+pub(crate) const MIN_LENS_BUDGET_BYTES: usize = 256;
 /// Maximum byte slice of Tier 1 remaining budget allocated to live subtask checklist rows.
 const SUBTASK_PROJECTION_BUDGET_CAP_BYTES: usize = 2_048;
 /// Maximum live subtask rows projected into `contract.subtasks`.
@@ -103,6 +103,7 @@ pub(super) fn preflight_mandatory(
         omitted_sections: Vec::new(),
         full_detail: req.full_detail,
         omitted_proof_pointers: Vec::new(),
+        full_claim_path: req.full_claim_path.clone(),
         total_bytes: 0,
     };
 
@@ -181,7 +182,7 @@ pub(super) fn add_live_subtask_evidence(
 
 impl ClaimResp {
     /// Converge `total_bytes` to its exact minimal serialized JSON byte length fixpoint.
-    pub(super) fn settle_total_bytes(&mut self) -> usize {
+    pub(crate) fn settle_total_bytes(&mut self) -> usize {
         self.total_bytes = 0;
         for _ in 0..4 {
             let len = estimate_json_bytes(self);

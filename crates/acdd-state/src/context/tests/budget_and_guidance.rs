@@ -298,6 +298,18 @@ fn context_markdown_rendering_default_and_custom_template() {
     );
     assert!(md_custom.contains("Run=run-1 Node=t1.build Rev=1"));
     assert!(md_custom.contains("\"gate_id\": \"build\""));
+
+    let mut with_saved = trimmed.clone();
+    with_saved.full_claim_path = Some(".acdd/run/run-1/claim-t1.build.md".to_owned());
+    let md_saved = render_claim_prompt_markdown(&with_saved, None);
+    assert!(
+        md_saved.contains("- Full Claim: `.acdd/run/run-1/claim-t1.build.md`"),
+        "{md_saved}"
+    );
+    assert!(
+        md_saved.contains("Read full saved claim: `.acdd/run/run-1/claim-t1.build.md`"),
+        "{md_saved}"
+    );
 }
 
 #[test]
@@ -379,6 +391,27 @@ fn context_blackboard_filters_sibling_notes_and_keeps_latest_budget_override() {
             BlackboardTopic::Decisions,
             "BUDGET_OVERRIDE: latest limit 300",
         ),
+        make_bb(
+            6,
+            Some("task:t1:build"),
+            None,
+            BlackboardTopic::Notes,
+            &format!("long note — café\nline two {}", "é".repeat(160)),
+        ),
+        make_bb(
+            7,
+            Some("task:t1:build"),
+            None,
+            BlackboardTopic::Decisions,
+            &format!("exact target decision {}", "d".repeat(160)),
+        ),
+        make_bb(
+            8,
+            Some("task:t1:review"),
+            None,
+            BlackboardTopic::Decisions,
+            &format!("sibling gate decision {}", "s".repeat(160)),
+        ),
     ];
     let bb_resp = build_claim_context(&bb_req, &empty_provider).unwrap();
     let bb_payloads: Vec<&str> = bb_resp
@@ -391,11 +424,111 @@ fn context_blackboard_filters_sibling_notes_and_keeps_latest_budget_override() {
     assert!(bb_payloads.contains(&"directed handoff note"));
     assert!(bb_payloads.contains(&"global arch decision"));
     assert!(bb_payloads.contains(&"BUDGET_OVERRIDE: latest limit 300"));
+    let long_note = bb_resp
+        .blackboard
+        .iter()
+        .find(|v| v["id"] == 6)
+        .expect("long note present");
+    assert_eq!(long_note["compact"], json!(true));
+    let long_note_text = long_note["payload"].as_str().unwrap();
+    assert!(long_note_text.ends_with("..."), "{long_note}");
+    assert!(
+        long_note_text.chars().count() <= 120,
+        "compact pointer must fit 120 chars including ellipsis, got {}: {long_note_text}",
+        long_note_text.chars().count()
+    );
+    assert!(
+        !long_note_text.contains('\n'),
+        "compact summary should collapse newlines: {long_note}"
+    );
+    let exact_decision = bb_resp
+        .blackboard
+        .iter()
+        .find(|v| v["id"] == 7)
+        .expect("exact-target decision present");
+    assert!(
+        exact_decision.get("compact").is_none(),
+        "older exact-target decision must remain full: {exact_decision}"
+    );
+    assert_eq!(
+        exact_decision["payload"].as_str().unwrap(),
+        format!("exact target decision {}", "d".repeat(160))
+    );
+    let sibling_decision = bb_resp
+        .blackboard
+        .iter()
+        .find(|v| v["id"] == 8)
+        .expect("sibling decision present");
+    assert_eq!(
+        sibling_decision["compact"],
+        json!(true),
+        "newer sibling-gate decision must not evict exact-target decision: {sibling_decision}"
+    );
+    let bb_md = render_claim_prompt_markdown(&bb_resp, None);
+    assert!(bb_md.contains("- #6 [notes] long note "), "{bb_md}");
     assert!(
         bb_resp.omitted_sections.is_empty(),
         "deduped relevant items all shown must not record omission: {:?}",
         bb_resp.omitted_sections
     );
+
+    // Explicit full detail / persisted snapshot keeps full multiline Unicode payloads verbatim.
+    let mut full_bb_req = bb_req;
+    full_bb_req.full_detail = true;
+    full_bb_req.response_max_bytes = CLAIM_FULL_MAX_BYTES;
+    full_bb_req.hard_max_bytes = Some(CLAIM_FULL_MAX_BYTES);
+    let full_bb_resp = build_claim_context(&full_bb_req, &empty_provider).unwrap();
+    let full_long_note = full_bb_resp
+        .blackboard
+        .iter()
+        .find(|v| v["id"] == 6)
+        .expect("full long note present");
+    assert!(
+        full_long_note.get("compact").is_none(),
+        "full detail must not compact payload: {full_long_note}"
+    );
+    assert_eq!(
+        full_long_note["payload"].as_str().unwrap(),
+        format!("long note — café\nline two {}", "é".repeat(160))
+    );
+
+    // Tight budget & caller envelope include `full_claim_path` inside assemble_with_envelope_budget.
+    let mut tight_req = base_request();
+    tight_req.gate.context.clear();
+    tight_req.full_claim_path = Some(".acdd/run/r-test/claim-task-t1-build.md".to_owned());
+    let base_bytes = tier1_only_bytes(&tight_req, &empty_provider);
+    tight_req.response_max_bytes = base_bytes;
+    tight_req.hard_max_bytes = Some(base_bytes);
+    let envelope = crate::usecases::config::ClaimEnvelopeBudget {
+        max_bytes: base_bytes,
+        measure: std::sync::Arc::new(|resp: &ClaimResp| {
+            serde_json::to_string(resp).map(|s| s.len()).unwrap_or(usize::MAX)
+        }),
+    };
+    let tight_resp = GateContextAssembler::assemble_with_envelope_budget(
+        &tight_req,
+        &empty_provider,
+        None,
+        Some(&envelope),
+    )
+    .expect("tight budget reserving full_claim_path must succeed");
+    assert_eq!(
+        tight_resp.full_claim_path.as_deref(),
+        Some(".acdd/run/r-test/claim-task-t1-build.md")
+    );
+    assert!(tight_resp.total_bytes <= base_bytes);
+    let tight_err_envelope = crate::usecases::config::ClaimEnvelopeBudget {
+        max_bytes: base_bytes.saturating_sub(1),
+        measure: envelope.measure,
+    };
+    let err = GateContextAssembler::assemble_with_envelope_budget(
+        &tight_req,
+        &empty_provider,
+        None,
+        Some(&tight_err_envelope),
+    )
+    .expect_err("envelope smaller than mandatory response with full_claim_path must fail closed");
+    assert_eq!(err.code, ErrorCode::GuidanceBudgetExceeded);
 }
 
 #[test]

@@ -208,6 +208,9 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
         claim.candidate_tree,
         claim.inspect_cmd,
     );
+    if let Some(ref path) = claim.full_claim_path {
+        out.push_str(&format!("- Full Claim: `{path}`\n"));
+    }
     if let Some(cycles) = claim.review_cycles {
         out.push_str(&format!(
             "- Review Cycles: `{}/{}` (cumulative rejections; reopen does not reset)\n",
@@ -306,7 +309,11 @@ fn render_blackboard_markdown(out: &mut String, items: &[Value]) {
             .get("payload")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        out.push_str(&format!("- {id} [{topic} | {author}]: {payload}\n"));
+        if item.get("compact").and_then(Value::as_bool) == Some(true) {
+            out.push_str(&format!("- {id} [{topic}] {payload}\n"));
+        } else {
+            out.push_str(&format!("- {id} [{topic} | {author}]: {payload}\n"));
+        }
     }
 }
 
@@ -358,14 +365,19 @@ fn render_omitted_sections_markdown(out: &mut String, claim: &ClaimResp) {
 }
 
 fn format_omitted_expand_hint(claim: &ClaimResp) -> String {
+    let saved_hint = claim
+        .full_claim_path
+        .as_deref()
+        .map(|p| format!(" Read full saved claim: `{p}`."))
+        .unwrap_or_default();
     if claim.full_detail {
         format!(
-            "Already at `--detail full` budget; inspect remaining details via `acdd show --artifact proof --run {}`, `acdd blackboard --action read --run {}`, or targeted `code_map_*` / `get_doc` queries.",
+            "Already at `--detail full` budget; inspect remaining details via `acdd show --artifact proof --run {}`, `acdd blackboard --action read --run {}`, or targeted `code_map_*` / `get_doc` queries.{saved_hint}",
             claim.run_id, claim.run_id
         )
     } else {
         format!(
-            "Expand omitted/truncated sections via `acdd claim {} --detail full --run {}` or `acdd context {} --run {} --detail full` (`acdd_state` / `acdd_claim` with `detail=\"full\"`).",
+            "Expand omitted/truncated sections via `acdd claim {} --detail full --run {}` or `acdd context {} --run {} --detail full` (`acdd_state` / `acdd_claim` with `detail=\"full\"`).{saved_hint}",
             claim.node_cursor, claim.run_id, claim.node_cursor, claim.run_id
         )
     }

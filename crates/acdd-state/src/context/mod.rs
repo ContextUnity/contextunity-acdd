@@ -183,6 +183,7 @@ impl GateContextAssembler {
             full_detail: matches!(detail, acdd_core::response::Detail::Full),
             proof_pointers,
             budget: None,
+            full_claim_path: None,
         })
     }
 

@@ -153,7 +153,8 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    receipt/commit gates).
    When the full slice exceeds the compact claim cap, `ClaimResp` attaches a
    projected core slice (`max_net_loc`, `canonical_owners`, `reference_patterns`
-   with compact symbol outlines, `consumers`, `edge_cases`, `negative_boundaries`)
+   with compact symbol outlines, `consumers`, `edge_cases`, `negative_boundaries`,
+   `verification_seam`)
    instead of dropping the blueprint whole. `*.build` claims and `acdd verify`
    also surface the live `budget` (`BudgetStatus`: `max_net_loc`, `approved`,
    `net_loc`, `remaining`), `modified_existing_tests`, caller-ranked reuse symbols,
@@ -164,9 +165,17 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    tasks, deduplicated to the latest `claim_revision` per dependency with compact
    coordinates (`node_cursor`, `candidate_tree`, `committed_oid?`, `accepted_at`).
 5. **Tier 5 (`blackboard`)**: Up to 8 open messages (`Open` only, excluding
-   `Findings` and `Deferred`; 1200 characters per payload), prioritizing
-   `Decisions` and `Blockers` before filling remaining slots with newest `Notes`;
-   records omitted counts in `omitted_sections` whenever `shown < relevant_total`.
+   `Findings` and `Deferred`), prioritizing `Decisions` and `Blockers` before
+   filling remaining slots with newest `Notes`. Full payloads (up to 1200 chars)
+   are kept for `Blockers`, budget decisions, and the latest `Decisions`
+   targeting the claimed node; older `Notes` and other-node decisions render as
+   compact 1-line pointers (`#id [topic] <summary>`). Omitted counts are recorded
+   in `omitted_sections` whenever `shown < relevant_total`.
+   Every `acdd claim` also persists the full `detail="full"` Markdown snapshot under
+   `.acdd/run/<run_id>/claim-<lowercase_slug>-<sha12>-r<rev>.md` (up to a 48-byte lowercase
+   ASCII slug plus the first 12 hex chars of SHA-256 over the original case-sensitive `node_id`,
+   omitting the slug prefix if empty, and `-r<claim_revision>`), linking that `.md` file by
+   default in `ClaimResp.full_claim_path` and Markdown output.
 6. **Tier 6 (`context_lenses`)**: `DomainProvider` lenses declared in `gate.context`
    (`specs.<name>`, `paths.<name>`, `docs.invariants`, `code.symbols`, `code.tests`, `code.external_callers`, `code.review_signals`)
    receive proportional per-lens budgets using domain-agnostic graph metadata from

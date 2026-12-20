@@ -63,7 +63,7 @@ agents:
       max_reuses: 1
       max_context_tokens: 200000
     models:
-      - gemini-4-neon-low
+      - gemini-4-helium-medium
       - gemini-4-neon-medium
   independent_reviewer:
     models:
@@ -94,20 +94,20 @@ agents:
     reuse: never
     models:
       - gemini-4-neon-xhigh
-      - gpt-6.2-sol
+      - gpt-6.3-sol
     guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect). Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer with concrete file/symbol/ADR/invariant proof for every rejection; audit whole-task, scope-wide completeness (goal fully met across the scope, not diff lines only); record (C) items as `deferred` notes."
   integration_reviewer:
     mode: subagent
     models:
       - gemini-4-neon-xhigh
-      - gpt-6.2-sol
+      - gpt-6.3-sol
   coordinator:
     mode: subagent
     reuse: always
     models:
       - gemini-4-neon-xhigh
       - gemini-4-hydrogen-xhigh
-    guidance: "Run as a dedicated coordinator agent: write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`: `gate_stats`, `problems`, `tool_usage`, optional `blueprint_quality`/`code_quality`) to primary repo `<primary_root>/docs/memories/.retro/<workflow>/<spec_or_run>.md` (NOT temporary `.worktrees/<run>/`) before submitting handoff."
+    guidance: "Run as a dedicated coordinator agent: write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`: `gate_stats`, `problems`, `tool_usage`, optional `blueprint_quality`/`code_quality`) to primary repo `<primary_root>/docs/memories/.retro/<workflow>/<spec_or_run>.md` (NOT temporary `.worktrees/<run>/`) before submitting handoff. Whenever `swarm.supervisor` posts a `Wake` message on `blackboard` (`@agent:supervisor`, e.g. `escalated`/`stuck`/`stalled`/`reject`/`failed`), manually launch the configured `swarm.supervisor.agent` model/agent to inspect and unblock the stalled/escalated work rather than leaving the wake unread."
   supervisor:
     mode: subagent
     reuse: on_reject
