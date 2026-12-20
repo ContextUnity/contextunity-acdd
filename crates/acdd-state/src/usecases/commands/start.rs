@@ -106,7 +106,7 @@ fn start_holding_repo_lock(
     };
     let checkout = checkout_config(config, primary, spec_source, source_override)?;
     let created_at = acdd_core::platform::telemetry::now_utc_iso_ms();
-    let trace_id = TraceId::new().to_string();
+    let trace_id = TraceId::new();
 
     let start_ctx = StartCtx {
         config,

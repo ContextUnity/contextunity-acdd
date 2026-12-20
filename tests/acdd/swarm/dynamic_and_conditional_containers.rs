@@ -115,7 +115,7 @@ gates:
             target_base_commit: None,
             branch: None,
             worktree: None,
-            trace_id: "t".to_owned(),
+            trace_id: "1".repeat(32).parse().expect("valid trace id"),
             created_at: "2026-12-06T00:00:00Z".to_owned(),
         },
     )

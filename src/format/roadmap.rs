@@ -208,7 +208,7 @@ fn render_detail(resp: &RoadmapResp, ansi: bool) -> String {
             format_badges(&spec.badges, ansi)
         ));
     }
-    if let Some(run_id) = spec.run_id.as_deref() {
+    if let Some(run_id) = spec.run_id.as_ref() {
         out.push_str(&format!("**run**: `{run_id}`\n"));
     }
     if let Some(wt) = spec.worktree.as_deref() {
@@ -224,7 +224,7 @@ fn render_detail(resp: &RoadmapResp, ansi: bool) -> String {
         for gate in &spec.active_gates {
             let worker = gate
                 .worker_id
-                .as_deref()
+                .as_ref()
                 .map(|w| format!(" (`{w}`)"))
                 .unwrap_or_default();
             out.push_str(&format!("- `{}` — {}{worker}\n", gate.cursor, gate.status));
@@ -270,7 +270,7 @@ fn render_in_progress_spec(spec: &RoadmapSpecEntry, ansi: bool) -> String {
         .map(|g| {
             let worker = g
                 .worker_id
-                .as_deref()
+                .as_ref()
                 .map(|w| format!("@{w}"))
                 .unwrap_or_default();
             format!("`{}`{worker}", g.cursor)

@@ -18,8 +18,8 @@ fn span_guard_writes_w3c_traces_and_enforces_retention() {
     let ctx = WorktreeSpanContext {
         run_id: RunId::new("run-new").unwrap(),
         node_id: "t1.build".into(),
-        trace_id: parent.trace_id.to_string(),
-        span_id: parent.span_id.to_string(),
+        trace_id: parent.trace_id,
+        span_id: parent.span_id,
     };
     let old_dir = root.join(".acdd/run/old-run");
     fs::create_dir_all(&old_dir).unwrap();

@@ -45,7 +45,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
                 spec_digest, is_ephemeral, isolation, worktree, trace_id, status, created_at
             ) VALUES (
                 'run-v1-ro', 'run-v1-ro', '/tmp/ws', 'code', '{}',
-                'digest-v1', 0, 'in_place', '/tmp/ws-v1', 'trace-v1', 'active', '2026-01-01T00:00:00Z'
+                'digest-v1', 0, 'in_place', '/tmp/ws-v1', '0123456789abcdef0123456789abcdef', 'active', '2026-01-01T00:00:00Z'
             )",
             [],
         )
@@ -129,7 +129,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
                         spec_digest, is_ephemeral, isolation, trace_id, status, created_at
                     ) VALUES (
                         'run-1', 'run-1', '/tmp/ws', 'code', '{}',
-                        'digest-1', 0, 'in_place', 'trace-1', 'active', '2026-01-01T00:00:00Z'
+                        'digest-1', 0, 'in_place', '0123456789abcdef0123456789abcdef', 'active', '2026-01-01T00:00:00Z'
                     )",
                     [],
                 )
@@ -523,10 +523,10 @@ fn v5_to_v6_migration_fk_restore_and_readonly_compat() {
     let seed = |p: &std::path::Path, bad: bool| {
         let mut c = open_fk(p);
         migrate_up_to(&mut c, 5).unwrap();
-        let sql = r#"INSERT INTO runs (run_id,run_name,collection,workspace,profile_id,profile_json,spec_path,spec_digest,is_ephemeral,isolation,worktree,trace_id,status,generation,created_at) VALUES ('run-v5','v5',NULL,'/r','code','{}',NULL,'d',0,'worktree','/r/.wt','t','active',1,'2026-01-01T00:00:00Z');
+        let sql = r#"INSERT INTO runs (run_id,run_name,collection,workspace,profile_id,profile_json,spec_path,spec_digest,is_ephemeral,isolation,worktree,trace_id,status,generation,created_at) VALUES ('run-v5','v5',NULL,'/r','code','{}',NULL,'d',0,'worktree','/r/.wt','0123456789abcdef0123456789abcdef','active',1,'2026-01-01T00:00:00Z');
 INSERT INTO gate_nodes (run_id,node_id,parent_id,kind,task_ref,gate_id,seq_order,status,isolation,max_attempts,claim_revision,worker_id,scope_json) VALUES ('run-v5','tasks#0',NULL,'container',NULL,'tasks',0,'in_progress','worktree',1,0,NULL,'[]'),('run-v5','task:t1','tasks#0','task','t1','__task__',1,'in_progress','worktree',3,0,NULL,'["src/**"]'),('run-v5','task:t1:build','task:t1','task_gate','t1','build',2,'completed','worktree',3,1,'w1','["src/**"]'),('run-v5','root:handoff',NULL,'root_gate',NULL,'handoff',3,'pending','in_place',1,0,NULL,'[]');
 INSERT INTO subtasks VALUES ('run-v5','task:t1','s1',0,'step','completed','done','2026-01-01T00:00:00Z');
-INSERT INTO gate_claims (run_id,node_id,claim_revision,worker_id,worktree,span_id,claim_tree,claimed_at,ended_at,outcome) VALUES ('run-v5','task:t1:build',1,'w1','/wt','sp','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','2026-01-01T00:00:00Z','2026-01-01T00:01:00Z','passed');
+INSERT INTO gate_claims (run_id,node_id,claim_revision,worker_id,worktree,span_id,claim_tree,claimed_at,ended_at,outcome) VALUES ('run-v5','task:t1:build',1,'w1','/wt','0123456789abcdef','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','2026-01-01T00:00:00Z','2026-01-01T00:01:00Z','passed');
 INSERT INTO gate_traces (run_id,node_id,claim_revision,contract_revision,execution_digest,status,candidate_tree_before,candidate_tree_after,log_relpath,started_at,finished_at) VALUES ('run-v5','task:t1:build',1,1,'dig','passed','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','l.log','2026-01-01T00:00:00Z','2026-01-01T00:00:30Z');
 INSERT INTO gate_artifacts (run_id,node_id,claim_revision,kind,payload_json,snapshot_commit,created_at) VALUES ('run-v5','task:t1:build',1,'proof','{"ok":true}',NULL,'2026-01-01T00:01:00Z');"#;
         c.execute_batch(sql).unwrap();

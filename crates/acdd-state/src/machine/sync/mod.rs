@@ -140,7 +140,7 @@ pub(crate) fn plan_sync(
             target_base_commit: snapshot.run.target_base_commit.clone(),
             branch: snapshot.run.branch.clone(),
             worktree: snapshot.run.worktree.clone(),
-            trace_id: snapshot.run.trace_id.clone(),
+            trace_id: snapshot.run.trace_id,
             created_at: obs.now_utc.clone(),
             spec: input.spec.clone(),
         },

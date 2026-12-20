@@ -270,9 +270,9 @@ pub(super) fn analyze_cochange(
     let graph_generation = read_metadata(conn, MetadataKey::OutputRoot)?;
     let fingerprint = cochange_fingerprint(
         &graph_generation,
-        snapshot.head_oid.as_deref(),
+        snapshot.head_oid.as_ref().map(|o| o.as_str()),
         base,
-        snapshot.base_oid.as_deref(),
+        snapshot.base_oid.as_ref().map(|o| o.as_str()),
         &scope,
         exposure.fingerprint(),
     );
@@ -316,12 +316,13 @@ pub(super) fn analyze_cochange(
     });
 
     ensure!(
-        git::git_head_oid(root)? == snapshot.head_oid,
+        git::git_head_oid(root)?.as_deref() == snapshot.head_oid.as_ref().map(|o| o.as_str()),
         "Git HEAD changed while computing cochange; restart at offset 0"
     );
     if let Some(rev) = base.map(str::trim).filter(|s| !s.is_empty()) {
         ensure!(
-            Some(git::resolve_git_commit(root, rev)?) == snapshot.base_oid,
+            Some(git::resolve_git_commit(root, rev)?).as_deref()
+                == snapshot.base_oid.as_ref().map(|o| o.as_str()),
             "Git base ref changed while computing cochange; restart at offset 0"
         );
     }

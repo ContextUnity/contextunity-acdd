@@ -131,7 +131,7 @@ pub(super) fn base_request() -> ClaimContextRequest {
         target_base_commit: Some(commit),
         branch: Some("milestone/r1".to_owned()),
         worktree: Some("/tmp/ws".to_owned()),
-        trace_id: "3".repeat(32),
+        trace_id: "3".repeat(32).parse().expect("valid trace id"),
         status: RunStatus::Active,
         cancellation_reason: None,
         root_cycle_count: 0,

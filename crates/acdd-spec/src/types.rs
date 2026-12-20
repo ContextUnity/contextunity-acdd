@@ -1,5 +1,6 @@
 //! Pure specification value types and stateless request/response DTOs.
 
+use acdd_core::contracts::ids::{RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -274,7 +275,7 @@ pub struct RoadmapActiveGateEntry {
     pub status: String,
     /// Claiming worker ID if claimed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker_id: Option<String>,
+    pub worker_id: Option<WorkerId>,
 }
 
 /// Task-level drill-down entry inside [`RoadmapSpecEntry`].
@@ -330,7 +331,7 @@ pub struct RoadmapSpecEntry {
     pub status: String,
     /// Active run ID if this spec has an active run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
+    pub run_id: Option<RunId>,
     /// Active run worktree path if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,

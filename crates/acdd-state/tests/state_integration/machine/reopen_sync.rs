@@ -875,7 +875,7 @@ fn unified_evaluate_transition_routes_all_variants() {
             branch: None,
             baseline_commit: None,
             claim_tree: tree('a'),
-            span_id: "0123456789abcdef".to_owned(),
+            span_id: "0123456789abcdef".parse().expect("valid span id"),
             force: false,
             steal_remote: false,
             previous_local_pid_alive: None,

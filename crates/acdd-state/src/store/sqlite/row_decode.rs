@@ -9,6 +9,7 @@ use acdd_core::contracts::ids::{
     CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::platform::telemetry::{SpanId, TraceId};
 use rusqlite::{Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
 use std::str::FromStr;
@@ -215,7 +216,14 @@ impl FromRow for RunRecord {
             target_base_commit: col_opt_id(row, 12, CommitOid::new, "runs.target_base_commit")?,
             branch: col(row, 13, "runs.branch")?,
             worktree: col(row, 14, "runs.worktree")?,
-            trace_id: col(row, 15, "runs.trace_id")?,
+            trace_id: col::<String>(row, 15, "runs.trace_id")?
+                .parse::<TraceId>()
+                .map_err(|e| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("invalid runs.trace_id: {e}"),
+                    )
+                })?,
             status: col_enum(row, 16, "runs.status")?,
             cancellation_reason: col(row, 17, "runs.cancellation_reason")?,
             root_cycle_count: col_u32(row, 18, "runs.root_cycle_count")?,
@@ -267,7 +275,16 @@ impl FromRow for GateNodeRecord {
             invariants: col_json(row, 24, "gate_nodes.invariants_json")?,
             scope: col_json(row, 25, "gate_nodes.scope_json")?,
             extended_scope: col_json(row, 26, "gate_nodes.extended_scope_json")?,
-            active_span_id: col(row, 27, "gate_nodes.active_span_id")?,
+            active_span_id: col::<Option<String>>(row, 27, "gate_nodes.active_span_id")?
+                .map(|s| {
+                    s.parse::<SpanId>().map_err(|e| {
+                        AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!("invalid gate_nodes.active_span_id: {e}"),
+                        )
+                    })
+                })
+                .transpose()?,
             last_session_id: col(row, 28, "gate_nodes.last_session_id")?,
             reuse_count: col_u32(row, 29, "gate_nodes.reuse_count")?,
             last_context_tokens: col::<Option<i64>>(row, 30, "gate_nodes.last_context_tokens")?
@@ -331,7 +348,14 @@ impl FromRow for GateClaimRecord {
             worker_id: col_id(row, 4, WorkerId::new, "gate_claims.worker_id")?,
             session_fingerprint: col(row, 5, "gate_claims.session_fingerprint")?,
             worktree: col(row, 6, "gate_claims.worktree")?,
-            span_id: col(row, 7, "gate_claims.span_id")?,
+            span_id: col::<String>(row, 7, "gate_claims.span_id")?
+                .parse::<SpanId>()
+                .map_err(|e| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("invalid gate_claims.span_id: {e}"),
+                    )
+                })?,
             claim_tree: col_id(row, 8, TreeOid::new, "gate_claims.claim_tree")?,
             claimed_at: col(row, 9, "gate_claims.claimed_at")?,
             ended_at: col(row, 10, "gate_claims.ended_at")?,

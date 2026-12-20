@@ -5,7 +5,7 @@ use super::specs::owning_collection_for;
 use crate::store::sqlite::backup::RestoredActiveRun;
 use crate::types::{RunTombstoneRecord, TerminalStatus};
 use acdd_core::config::SpecConfig;
-use acdd_core::contracts::ids::{CommitOid, RunId, RunName};
+use acdd_core::contracts::ids::{CommitOid, RunName};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::{git_common_dir, git_stdout, read_git_blob_utf8};
@@ -113,7 +113,7 @@ fn archive_matches_run(doc: &SpecDocument, row: &RestoredActiveRun) -> bool {
         if closure
             .task_receipts
             .values()
-            .any(|r| r.run_id.as_str() != row.run_id)
+            .any(|r| r.run_id != row.run_id)
         {
             return false;
         }
@@ -121,7 +121,7 @@ fn archive_matches_run(doc: &SpecDocument, row: &RestoredActiveRun) -> bool {
     !doc.tasks
         .iter()
         .filter_map(|t| t.receipt.as_ref())
-        .any(|r| r.run_id.as_str() != row.run_id)
+        .any(|r| r.run_id != row.run_id)
 }
 
 fn find_committed_matching_archive(
@@ -240,7 +240,7 @@ pub(crate) fn reconcile_restored_runs_with_archives(
             ws_root,
         );
 
-        let run_id = RunId::new(row.run_id.clone())?;
+        let run_id = row.run_id.clone();
         let run_name = RunName::new(row.run_name.clone())?;
         let generation = u64::try_from(row.generation).map_err(|_| {
             AcddError::new(

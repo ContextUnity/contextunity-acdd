@@ -610,7 +610,7 @@ fn build_spec_entry(
             } else {
                 run.total_tasks
             },
-            Some(run.run_id.as_str().to_owned()),
+            Some(run.run_id.clone()),
             run.worktree.clone(),
             run.completed_tasks,
             run.active_gates.clone(),

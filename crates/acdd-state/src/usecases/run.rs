@@ -32,7 +32,7 @@ use crate::usecases::submit::handle_submit_dyn;
 use crate::usecases::verify::handle_verify_with_failure_return;
 use acdd_core::contracts::ids::{NodeCursor, RunId, TaskRef, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::platform::telemetry::{SpanId, TraceId, TraceParent};
+use acdd_core::platform::telemetry::{SpanId, TraceParent};
 use acdd_core::ports::CompositeDomainProvider;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -488,11 +488,7 @@ pub(crate) fn execute_gate_node(
         let primary = primary_workspace_root(config);
         let worktree = std::path::PathBuf::from(&claim_resp.worktree);
         let (state_db_path, _) = config.resolved_state_db_path();
-        let trace_id = snapshot
-            .run
-            .trace_id
-            .parse::<TraceId>()
-            .unwrap_or_else(|_| TraceId::new());
+        let trace_id = snapshot.run.trace_id;
         let trace_parent = TraceParent::new(trace_id, SpanId::new()).to_string();
 
         let context_reset = claim_resp.context_reset_required

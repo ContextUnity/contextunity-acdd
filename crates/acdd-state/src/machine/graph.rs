@@ -332,7 +332,7 @@ pub(crate) fn build_initial_run_graph_with_context(
         target_base_commit: input.target_base_commit.clone(),
         branch: input.branch.clone(),
         worktree: input.worktree.clone(),
-        trace_id: input.trace_id.clone(),
+        trace_id: input.trace_id,
         status: run_status,
         cancellation_reason: None,
         root_cycle_count: 0,

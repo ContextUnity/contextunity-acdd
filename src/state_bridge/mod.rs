@@ -351,8 +351,8 @@ pub fn resolve_worktree_span_context(
             .map(|span_id| WorktreeSpanContext {
                 run_id: run.run_id.clone(),
                 node_id: node.node_id.clone(),
-                trace_id: run.trace_id.clone(),
-                span_id: span_id.clone(),
+                trace_id: run.trace_id,
+                span_id: *span_id,
             })
     }))
 }

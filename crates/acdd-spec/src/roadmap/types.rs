@@ -179,7 +179,7 @@ impl DiscoveredWorkspace {
         active_runs_by_spec: &ActiveRunMap,
         include_archived: bool,
     ) -> Option<&SpecInfo> {
-        if let Some(run_id) = entry.run_id.as_deref() {
+        if let Some(run_id) = entry.run_id.as_ref().map(|id| id.as_str()) {
             if let Some(run) = active_runs_by_spec
                 .get(&entry.spec_id)
                 .and_then(|runs| runs.iter().find(|r| r.run_id.as_str() == run_id))

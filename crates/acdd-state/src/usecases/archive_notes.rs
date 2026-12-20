@@ -309,7 +309,9 @@ pub(crate) mod tests {
                 target_base_commit: None,
                 branch: Some("run/submit-test".to_owned()),
                 worktree: Some("/tmp/wt".to_owned()),
-                trace_id: "tr".to_owned(),
+                trace_id: "0123456789abcdef0123456789abcdef"
+                    .parse()
+                    .expect("valid trace id"),
                 status: RunStatus::Active,
                 cancellation_reason: None,
                 root_cycle_count: 1,

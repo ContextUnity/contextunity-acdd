@@ -30,7 +30,7 @@ fn build_claim_admission(
         worktree: input.worktree.clone(),
         branch: input.branch.clone(),
         baseline_commit: input.baseline_commit.clone(),
-        span_id: input.span_id.clone(),
+        span_id: input.span_id,
         claim_tree: input.claim_tree.clone(),
         claimed_at: claimed_at.to_owned(),
     };
@@ -43,7 +43,7 @@ fn build_claim_admission(
     patch.branch = Some(input.branch.clone());
     patch.baseline_commit = Some(input.baseline_commit.clone());
     patch.claim_tree = Some(Some(input.claim_tree.clone()));
-    patch.active_span_id = Some(Some(input.span_id.clone()));
+    patch.active_span_id = Some(Some(input.span_id));
     (claim_insert, patch)
 }
 

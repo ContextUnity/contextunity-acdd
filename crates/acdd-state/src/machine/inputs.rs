@@ -13,6 +13,7 @@ use acdd_core::contracts::ids::{
 };
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::platform::telemetry::{SpanId, TraceId};
 use acdd_core::{GateMode, SwarmDef};
 use acdd_spec::{effective_spec_collections, ExtendedScopeEntry, SubtaskStatus};
 use serde::{Deserialize, Serialize};
@@ -383,7 +384,7 @@ pub struct BuildGraphInput {
     /// Optional run worktree path.
     pub worktree: Option<String>,
     /// Root W3C 32-hex trace ID.
-    pub trace_id: String,
+    pub trace_id: TraceId,
     /// UTC ISO-8601 creation timestamp.
     pub created_at: String,
     /// Parsed tasks and spec digest.
@@ -408,7 +409,7 @@ pub struct ClaimInput {
     /// Candidate tree OID observed at claim time.
     pub claim_tree: TreeOid,
     /// W3C 16-hex span ID generated for this claim.
-    pub span_id: String,
+    pub span_id: SpanId,
     /// Whether `--force` takeover was requested.
     pub force: bool,
     /// Whether `--steal-remote` was explicitly authorized by the operator.

@@ -369,7 +369,9 @@ gates:
             target_base_commit: None,
             branch: None,
             worktree: None,
-            trace_id: "t".to_owned(),
+            trace_id: "0123456789abcdef0123456789abcdef"
+                .parse()
+                .expect("valid trace id"),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             spec: acdd_state::machine::MachineSpecInput {
                 tasks: Vec::new(),
@@ -1018,7 +1020,9 @@ fn persisted_fail_drift_rejected_and_one_kind_map_routes_architectural_drift() {
                 target_base_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
                 branch: Some("run/AC-LEG".to_owned()),
                 worktree: Some("/repo/.worktrees/AC-LEG".to_owned()),
-                trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                trace_id: "0123456789abcdef0123456789abcdef"
+                    .parse()
+                    .expect("valid trace id"),
                 created_at: "2026-11-17T09:00:00.000Z".to_owned(),
                 spec: MachineSpecInput {
                     tasks: vec![MachineTaskSpec {
@@ -1065,7 +1069,7 @@ fn persisted_fail_drift_rejected_and_one_kind_map_routes_architectural_drift() {
                 branch: Some("task/T1".to_owned()),
                 baseline_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
                 claim_tree: TreeOid::new("a".repeat(40)).unwrap(),
-                span_id: "1000000000000302".to_owned(),
+                span_id: "1000000000000302".parse().expect("valid span id"),
                 force: false,
                 steal_remote: false,
                 previous_local_pid_alive: None,

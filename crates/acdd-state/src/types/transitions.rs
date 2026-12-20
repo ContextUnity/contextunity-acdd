@@ -5,6 +5,7 @@ use super::enums::{
 };
 use super::records::{BlackboardRecord, GateArtifactRecord, RunGraphSnapshot, SubtaskRecord};
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid, WorkerId};
+use acdd_core::platform::telemetry::SpanId;
 use acdd_spec::{ExtendedScopeEntry, InvariantsState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -84,7 +85,7 @@ pub struct NodeStatusPatch {
     /// Updated `extended_scope` if changed.
     pub extended_scope: Option<Vec<ExtendedScopeEntry>>,
     /// Updated `active_span_id` (`Some(None)` clears it).
-    pub active_span_id: Option<Option<String>>,
+    pub active_span_id: Option<Option<SpanId>>,
     /// Updated `last_session_id` (`Some(None)` clears it).
     pub last_session_id: Option<Option<String>>,
     /// Updated `reuse_count` if changed.
@@ -378,7 +379,7 @@ pub struct ClaimInsertInput {
     /// Baseline commit OID recorded at claim.
     pub baseline_commit: Option<CommitOid>,
     /// W3C 16-hex span ID generated for this claim.
-    pub span_id: String,
+    pub span_id: SpanId,
     /// Candidate tree OID captured at claim admission.
     pub claim_tree: TreeOid,
     /// UTC ISO-8601 timestamp when the claim was admitted.

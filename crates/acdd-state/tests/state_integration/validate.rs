@@ -154,7 +154,9 @@ fn done_graph(resolved: &ResolvedWorkflow) -> RunGraphSnapshot {
             target_base_commit: None,
             branch: None,
             worktree: None,
-            trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            trace_id: "0123456789abcdef0123456789abcdef"
+                .parse()
+                .expect("valid trace id"),
             status: RunStatus::Active,
             cancellation_reason: None,
             root_cycle_count: 0,

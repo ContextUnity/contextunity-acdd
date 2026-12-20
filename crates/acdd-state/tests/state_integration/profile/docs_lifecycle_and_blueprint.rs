@@ -146,7 +146,9 @@ impl DocFlow {
                 target_base_commit: None,
                 branch: None,
                 worktree: None,
-                trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                trace_id: "0123456789abcdef0123456789abcdef"
+                    .parse()
+                    .expect("valid trace id"),
                 created_at: obs.now_utc.clone(),
                 spec: MachineSpecInput {
                     tasks: vec![MachineTaskSpec {
@@ -215,7 +217,7 @@ impl DocFlow {
                 branch: None,
                 baseline_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
                 claim_tree: self.tree_a.clone(),
-                span_id: "0123456789abcdef".to_owned(),
+                span_id: "0123456789abcdef".parse().expect("valid span id"),
                 force: false,
                 steal_remote: false,
                 previous_local_pid_alive: None,
@@ -547,7 +549,9 @@ fn blueprint_behavior_contract_matrix() {
             target_base_commit: None,
             branch: Some("main".to_owned()),
             worktree: Some("/repo".to_owned()),
-            trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            trace_id: "0123456789abcdef0123456789abcdef"
+                .parse()
+                .expect("valid trace id"),
             created_at: obs.now_utc.clone(),
             spec: MachineSpecInput {
                 tasks: vec![MachineTaskSpec {
@@ -581,7 +585,7 @@ fn blueprint_behavior_contract_matrix() {
                 branch: Some("main".to_owned()),
                 baseline_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
                 claim_tree: tree_a.clone(),
-                span_id: span_id.to_owned(),
+                span_id: span_id.parse().expect("valid span id"),
                 force: false,
                 steal_remote: false,
                 previous_local_pid_alive: None,
