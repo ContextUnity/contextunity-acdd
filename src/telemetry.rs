@@ -48,7 +48,7 @@ impl SpanGuard {
     ) -> Self {
         let env_parent = std::env::var("TRACEPARENT")
             .ok()
-            .and_then(|raw| TraceParent::parse(raw.trim()).ok());
+            .and_then(|raw| TraceParent::parse(raw.trim()).ok()); // allow-discard: ignore malformed TRACEPARENT env var
         let (trace_id, parent_span_id) = match (ctx, env_parent) {
             (Some(c), Some(tp)) => {
                 let ctx_trace_id = c.trace_id.parse::<TraceId>().ok();
@@ -212,7 +212,7 @@ struct SpanFlushPayload {
 }
 
 fn flush_payload_sync(payload: SpanFlushPayload) {
-    let layout = resolve_repo_layout(&payload.root).ok();
+    let layout = resolve_repo_layout(&payload.root).ok(); // allow-discard: best-effort trace flush outside git repo
     let primary = layout
         .as_ref()
         .map(|l| l.primary_worktree.clone())
@@ -254,6 +254,7 @@ fn flush_payload_sync(payload: SpanFlushPayload) {
                 use std::os::unix::fs::OpenOptionsExt;
                 open_opts.mode(0o600);
             }
+            // allow-discard: best-effort trace persistence
             if let Ok(mut file) = open_confined(&primary, &rel, &mut open_opts) {
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -283,7 +284,7 @@ fn resolve_retention_state_db(primary: &Path, explicit_state_db: Option<&Path>) 
     if let Some(explicit) = acdd_core::config::resolve_custom_db_path(primary, explicit_state_db) {
         return Some(explicit);
     }
-    let adapter = acdd_core::config::load_adapter(primary, None).ok()?;
+    let adapter = acdd_core::config::load_adapter(primary, None).ok()?; // allow-discard: fail closed on retention if config unreadable
     Some(adapter.resolve_state_db_path(primary))
 }
 
@@ -304,6 +305,7 @@ fn enforce_trace_retention(
         clippy::let_underscore_must_use,
         reason = "retention is best-effort; failures keep traces"
     )]
+    // allow-discard: best-effort retention; failures keep traces
     let _ = prune_old_run_trace_dirs_for_state_db(
         primary,
         resolved_state_db,

@@ -27,18 +27,17 @@ thread_local! {
     static LINE_FTS: RefCell<Option<Connection>> = const { RefCell::new(None) };
 }
 
-fn with_line_fts<T>(f: impl FnOnce(&mut Connection) -> Option<T>) -> Option<T> {
+fn with_line_fts<T>(f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
     LINE_FTS.with(|slot| {
         let mut guard = slot.borrow_mut();
         if guard.is_none() {
-            let conn = Connection::open_in_memory().ok()?;
+            let conn = Connection::open_in_memory()?;
             conn.execute_batch(
                 "CREATE VIRTUAL TABLE _line USING fts5(body, tokenize='unicode61 separators ''._-/''');",
-            )
-            .ok()?;
+            )?;
             *guard = Some(conn);
         }
-        let conn = guard.as_mut()?;
+        let conn = guard.as_mut().expect("LINE_FTS initialized above");
         let result = f(conn);
         if conn.execute("DELETE FROM _line", []).is_err() {
             *guard = None;
@@ -53,11 +52,11 @@ pub(super) fn resolve_indexed_text_match(
     end_line: usize,
     pattern: &str,
     max_bytes: usize,
-) -> Option<IndexedTextMatch> {
+) -> Result<Option<IndexedTextMatch>> {
     const SNIPPET_CHAR_LIMIT: usize = 180;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     if lines.is_empty() {
-        return None;
+        return Ok(None);
     }
     let lo = start_line.max(1).min(lines.len());
     let hi = end_line.max(lo).min(lines.len());
@@ -70,7 +69,7 @@ pub(super) fn resolve_indexed_text_match(
         .map(str::to_ascii_lowercase)
         .collect();
     if tokens.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let quoted: Vec<String> = tokens
@@ -83,34 +82,40 @@ pub(super) fn resolve_indexed_text_match(
     // Delegate line matching to a reusable thread-local SQLite FTS5 handle with identical
     // `unicode61 separators '._-/'` tokenization so diacritics, Unicode case folding, and
     // separator boundaries match `node_search` identically without per-hit DDL.
-    let matched_line = with_line_fts(|fts| {
-        fts.execute("DELETE FROM _line", []).ok()?;
-        let tx = fts.transaction().ok()?;
-        {
-            let mut insert = tx
-                .prepare_cached("INSERT INTO _line(rowid, body) VALUES (?1, ?2)")
-                .ok()?;
-            for ln in lo..=hi {
-                insert.execute(rusqlite::params![ln, lines[ln - 1]]).ok()?;
+    let fts_res = with_line_fts(
+        |fts: &mut rusqlite::Connection| -> rusqlite::Result<Option<usize>> {
+            fts.execute("DELETE FROM _line", [])?;
+            let tx = fts.transaction()?;
+            {
+                let mut insert =
+                    tx.prepare_cached("INSERT INTO _line(rowid, body) VALUES (?1, ?2)")?;
+                for ln in lo..=hi {
+                    insert.execute(rusqlite::params![ln, lines[ln - 1]])?;
+                }
             }
-        }
-        tx.commit().ok()?;
-        let mut query_stmt = fts
-            .prepare_cached("SELECT rowid FROM _line WHERE _line MATCH ?1 ORDER BY rowid LIMIT 1")
-            .ok()?;
-        let matched = query_stmt
-            .query_row([and_query.as_str()], |row| row.get::<_, usize>(0))
-            .ok();
-        matched.or_else(|| {
-            (is_natural_query && tokens.len() > 1)
-                .then(|| {
-                    query_stmt
-                        .query_row([or_query.as_str()], |row| row.get::<_, usize>(0))
-                        .ok()
-                })
-                .flatten()
-        })
-    })?;
+            tx.commit()?;
+            let mut query_stmt = fts.prepare_cached(
+                "SELECT rowid FROM _line WHERE _line MATCH ?1 ORDER BY rowid LIMIT 1",
+            )?;
+            let query_one = |stmt: &mut rusqlite::CachedStatement<'_>, q: &str| match stmt
+                .query_row([q], |row| row.get::<_, usize>(0))
+            {
+                Ok(line) => Ok(Some(line)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(err) => Err(err),
+            };
+            if let Some(line) = query_one(&mut query_stmt, and_query.as_str())? {
+                return Ok(Some(line));
+            }
+            if is_natural_query && tokens.len() > 1 {
+                return query_one(&mut query_stmt, or_query.as_str());
+            }
+            Ok(None)
+        },
+    );
+    let Some(matched_line) = fts_res.context("preview line FTS5 match failed")? else {
+        return Ok(None);
+    };
 
     let raw_line = lines[matched_line - 1].trim();
     let mut snippet: String = raw_line.chars().take(SNIPPET_CHAR_LIMIT).collect();
@@ -119,11 +124,11 @@ pub(super) fn resolve_indexed_text_match(
     }
 
     let preview = build_centered_preview(&lines, matched_line, max_bytes);
-    Some(IndexedTextMatch {
+    Ok(Some(IndexedTextMatch {
         line: matched_line,
         snippet,
         preview,
-    })
+    }))
 }
 
 fn build_centered_preview(
@@ -604,6 +609,7 @@ mod tests {
     fn indexed_text_resolution_uses_whole_tokens_and_respects_preview_byte_cap() {
         let source = "fn prepared() {}\n// red line\n// red and blue\n";
         let resolved = resolve_indexed_text_match(source, 1, 3, "red blue", 4096)
+            .unwrap()
             .expect("all-token line should match");
         assert_eq!(resolved.line, 3);
         assert_eq!(resolved.snippet, "// red and blue");
@@ -611,17 +617,22 @@ mod tests {
 
         let split = "fn prepared() {}\nfn blue_later() {}\n";
         assert!(
-            resolve_indexed_text_match(split, 1, 2, "red", 4096).is_none(),
+            resolve_indexed_text_match(split, 1, 2, "red", 4096)
+                .unwrap()
+                .is_none(),
             "whole-token match must not hit substring 'red' in 'prepared'"
         );
 
         let accented = "fn cafeorder() {}\n// Caf\u{00e9}\n";
         let unicode_hit = resolve_indexed_text_match(accented, 1, 2, "cafe", 4096)
+            .unwrap()
             .expect("unicode61 diacritic/case folding should match line 2");
         assert_eq!(unicode_hit.line, 2);
 
         let oversized = format!("// needle {}\n", "a".repeat(200));
-        let capped = resolve_indexed_text_match(&oversized, 1, 1, "needle", 64).unwrap();
+        let capped = resolve_indexed_text_match(&oversized, 1, 1, "needle", 64)
+            .unwrap()
+            .unwrap();
         assert_eq!(capped.line, 1);
         assert!(capped.snippet.contains("needle"));
         assert!(
@@ -632,11 +643,42 @@ mod tests {
         // Reuse of thread-local FTS5 handle must clear prior document lines cleanly and honor natural OR fallback.
         let second = "fn unrelated() {}\n// only blue here\n";
         assert!(
-            resolve_indexed_text_match(second, 1, 2, "needle", 4096).is_none(),
+            resolve_indexed_text_match(second, 1, 2, "needle", 4096)
+                .unwrap()
+                .is_none(),
             "thread-local FTS5 table must not retain rows from prior calls"
         );
         let or_fallback = resolve_indexed_text_match(second, 1, 2, "red blue", 4096)
+            .unwrap()
             .expect("natural query should fall back to OR without repopulating");
         assert_eq!(or_fallback.line, 2);
+
+        // Corrupting the thread-local FTS5 table must propagate the SQLite error rather than
+        // returning Ok(None), and subsequent calls must recover cleanly after slot reset.
+        LINE_FTS.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .expect("LINE_FTS initialized above")
+                .execute_batch("DROP TABLE _line;")
+                .unwrap();
+        });
+        let err = resolve_indexed_text_match(source, 1, 3, "red blue", 4096)
+            .err()
+            .expect("missing _line FTS table must propagate SQLite error");
+        assert!(
+            err.to_string().contains("preview line FTS5 match failed"),
+            "unexpected error context: {err:#}"
+        );
+        assert!(
+            err.chain().any(|c| c.to_string().contains("_line")),
+            "underlying SQLite error must mention _line: {err:#}"
+        );
+        assert_eq!(
+            resolve_indexed_text_match(source, 1, 3, "red blue", 4096)
+                .unwrap()
+                .expect("recovery after reset FTS table should succeed")
+                .line,
+            3
+        );
     }
 }

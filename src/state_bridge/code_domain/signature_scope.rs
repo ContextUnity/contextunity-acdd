@@ -1,5 +1,5 @@
 use super::super::specs_digest::combine_file_hashes;
-use super::super::worktree_db::{open_code_db_readonly, resolve_worktree_config};
+use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config};
 use super::super::worktree_scope::{collect_scoped_worktree_files, index_generation};
 use super::common::{
     collect_deleted_scoped_files, contains_identifier, effective_baseline_ref, CodeDomainProvider,
@@ -36,7 +36,8 @@ impl CodeDomainProvider {
     ) -> Result<(Option<CodeMapReader>, String, Vec<String>, Adapter)> {
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
-        let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let reader =
+            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
         let index_gen = index_generation(reader.as_ref());
         let adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
@@ -90,13 +91,13 @@ impl CodeDomainProvider {
             let Some(lang) = languages::for_path(Path::new(rel)) else {
                 continue;
             };
-            let live = overlay.read_typed(rel).ok();
+            let live = overlay.read_typed(rel).ok(); // allow-discard: deleted file hashed as <deleted>
             file_hashes.insert(
                 rel.clone(),
                 live.as_ref()
                     .map_or_else(|| "<deleted>".to_owned(), |(digest, _)| digest.clone()),
             );
-            let Some(head_src) = read_git_blob_utf8(&req.worktree, baseline, rel)
+            let Some(head_src) = read_git_blob_utf8(&req.worktree, baseline, rel) // allow-discard: new file has no baseline blob
                 .ok()
                 .flatten()
             else {

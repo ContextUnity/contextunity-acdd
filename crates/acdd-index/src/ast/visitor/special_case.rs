@@ -35,7 +35,7 @@ fn parse<'a>(path: &str, src: &'a str) -> Option<Parsed<'a>> {
     let (profile, spec) = spec_for(path)?;
     let gs = profile.syntax_grammar_spec()?;
     let lang = profile.grammar(path);
-    let syn = gs.compile_cached(&lang).ok()?;
+    let syn = gs.compile_cached(&lang).ok()?; // allow-discard: skip special-case scan when grammar fails
     let mut parser = Parser::new();
     parser.set_language(&lang).ok()?;
     let tree = parser.parse(src, None)?;
@@ -230,7 +230,7 @@ impl EnvMatchers {
             spec.env_read_patterns
                 .iter()
                 .filter_map(|p| {
-                    let mut m = PreparedAstMatcher::new(profile.id(), p).ok()?;
+                    let mut m = PreparedAstMatcher::new(profile.id(), p).ok()?; // allow-discard: skip invalid env-read pattern
                     let anchors = m.required_anchors(path).ok()?;
                     Some((m, anchors))
                 })

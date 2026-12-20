@@ -383,11 +383,9 @@ gates:
         .iter()
         .find(|n| n.node_id == "root:triage")
         .unwrap();
-    assert!(audit_mprof.gate_closes_container(
-        &audit_snap,
-        triage_node,
-        audit_mprof.gates.last().unwrap()
-    ));
+    assert!(audit_mprof
+        .gate_closes_container(&audit_snap, triage_node, audit_mprof.gates.last().unwrap())
+        .expect("gate_closes_container"));
     assert_eq!(triage.save.report(), Some(".acdd/reports/{run_name}.md"));
 }
 

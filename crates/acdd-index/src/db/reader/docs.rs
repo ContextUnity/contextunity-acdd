@@ -55,7 +55,7 @@ pub(crate) fn document_contents_by_ids(
 }
 
 fn resolve_adapter_owner_prefix(conn: &Connection, comp: &str) -> Option<String> {
-    let raw = read_metadata_optional(conn, MetadataKey::Adapter)
+    let raw = read_metadata_optional(conn, MetadataKey::Adapter) // allow-discard: optional adapter metadata fallback
         .ok()
         .flatten()?;
     let val: Value = serde_json::from_str(&raw).ok()?;

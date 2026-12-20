@@ -71,8 +71,8 @@ pub(super) fn handle_reject(
     let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id);
 
     let primary = primary_workspace_root(config);
-    #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
-    let _ = append_trace_event(
+    let mut warnings = Vec::new();
+    if let Err(err) = append_trace_event(
         trace_layout,
         &primary,
         &snapshot.run.run_id,
@@ -84,7 +84,9 @@ pub(super) fn handle_reject(
             "new_node_status": new_node_status.as_str(),
             "timestamp": obs.now_utc,
         }),
-    );
+    ) {
+        warnings.push(format!("post-commit trace event append failed: {err}"));
+    }
 
     Ok(SubmitResp {
         run_id: snapshot.run.run_id.clone(),
@@ -97,6 +99,7 @@ pub(super) fn handle_reject(
         archive_path: None,
         report_path: None,
         unblocked_nodes,
+        warnings,
     })
 }
 pub(super) fn eval_submit_with_swarm_or_mark_stale(
@@ -111,6 +114,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
     let parsed_spec = snapshot.run.spec_path.as_ref().and_then(|_| {
         let doc = crate::context::slices::read_spec_readonly(config, &snapshot.run)?;
         let json = crate::machine::swarm::spec_to_json(&doc);
+        // allow-discard: optional spec_tasks enrichment when spec lacks task table
         let machine_spec = crate::usecases::commands::common::build_machine_spec_input(
             &doc,
             &snapshot.run.workspace,
@@ -158,6 +162,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
                 }
                 let mut mentions = vec!["@all".to_owned(), format!("@{}", node.node_id)];
                 if let Ok(profile) =
+                    // allow-discard: coordinator mention enrichment is optional when run profile is absent
                     crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run)
                 {
                     let (coord_agent, coord_container, _) =
@@ -257,6 +262,7 @@ pub(super) fn collect_unblocked_cursors(
     let mut out = Vec::new();
     for patch in &plan.node_patches {
         if patch.node_id != submitted_node_id && patch.new_status == NodeStatus::Ready {
+            // allow-discard: skip unparseable unblocked cursor
             if let Ok(c) = NodeCursor::from_node_id(&patch.node_id) {
                 out.push(c.to_string());
             }

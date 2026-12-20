@@ -45,6 +45,7 @@ pub fn effective_file_role_classifier(
     root: &std::path::Path,
     adapter: &acdd_core::config::Adapter,
 ) -> acdd_core::file_roles::FileRoleClassifier {
+    // allow-discard: fall back to adapter file_roles config
     workspace_file_role_classifier(root, adapter).unwrap_or_else(|_| {
         acdd_core::file_roles::FileRoleClassifier::new(
             acdd_core::file_roles::FileRoleConfig::from_adapter(adapter),

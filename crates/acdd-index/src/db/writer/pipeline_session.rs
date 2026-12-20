@@ -120,11 +120,8 @@ impl PipelineDbSession {
             .connection
             .query_row("PRAGMA temp_store", [], |r| r.get(0))?;
         if temp_store != 2 {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "in-memory temp storage is a speed preference; file-backed temp tables stay correct"
-            )]
-            let _ = self.connection.execute_batch("PRAGMA temp_store = MEMORY;");
+            self.connection
+                .execute_batch("PRAGMA temp_store = MEMORY;")?;
         }
         let mut tables = Vec::new();
         for (name, schema) in [
@@ -723,6 +720,7 @@ impl Drop for TempFrontierWriteGuard<'_> {
                 clippy::let_underscore_must_use,
                 reason = "Drop cannot propagate; a failed restore only leaves this session connection writable"
             )]
+            // allow-discard: Drop cannot propagate; query_only restore failure cannot unwind
             let _ = self.conn.execute_batch("PRAGMA query_only = ON;");
         }
     }
@@ -736,6 +734,7 @@ pub(crate) struct TempFrontierTables<'a> {
 
 impl Drop for TempFrontierTables<'_> {
     fn drop(&mut self) {
+        // allow-discard: Drop cannot propagate; temp tables drop with connection
         if let Ok(_write) = TempFrontierWriteGuard::enter(self.conn) {
             drop(self.tables.take());
         }
@@ -800,6 +799,7 @@ pub(crate) fn checkpoint_existing_delete_mode(output: &Path) -> Result<()> {
         clippy::let_underscore_must_use,
         reason = "rollback-journal mode is a best-effort courtesy after the checkpoint already persisted all data"
     )]
+    // allow-discard: rollback-journal mode switch is optional after successful checkpoint
     let _ = connection.query_row("PRAGMA journal_mode=DELETE;", [], |_| Ok(()));
     connection.close().map_err(|(_, err)| err)?;
     Ok(())
@@ -867,4 +867,32 @@ pub(crate) fn verify_rollback_receipt(db: &Path, expected: &str) -> Result<()> {
     anyhow::ensure!(seal == expected, "rollback output root changed");
     db_commitments::verify(&conn)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    #[test]
+    fn ensure_temp_frontier_tables_propagates_temp_store_pragma_failure() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Pragma { pragma_name, .. }
+                if pragma_name.eq_ignore_ascii_case("temp_store") =>
+            {
+                Authorization::Deny
+            }
+            _ => Authorization::Allow,
+        }));
+        let session = PipelineDbSession::from_connection(conn);
+        let err = session
+            .ensure_temp_frontier_tables()
+            .err()
+            .expect("denied temp_store PRAGMA must propagate SQLite error");
+        assert!(
+            err.to_string().to_ascii_lowercase().contains("authorized"),
+            "unexpected error for denied PRAGMA temp_store: {err:#}"
+        );
+    }
 }

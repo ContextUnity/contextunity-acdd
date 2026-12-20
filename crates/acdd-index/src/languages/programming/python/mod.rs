@@ -303,7 +303,7 @@ impl LanguageProfile for Python {
         crate::ast::bindings::scope_bindings(
             node,
             source,
-            PYTHON_SPEC.compile_cached(&node.language()).ok(),
+            PYTHON_SPEC.compile_cached(&node.language()).ok(), // allow-discard: bindings fall back without grammar
         )
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {

@@ -171,7 +171,7 @@ pub(super) fn evaluate_reject(
         .max_by_key(|t| t.trace_row_id.unwrap_or(0))
         .and_then(|t| t.trace_row_id);
 
-    if let Some(parent) = super::parallel::resolve_parallel_parent(snapshot, profile, node) {
+    if let Some(parent) = super::parallel::resolve_parallel_parent(snapshot, profile, node)? {
         return evaluate_parallel_reject(ctx, attempt, parent, findings, latest_trace_row_id);
     }
 
@@ -193,7 +193,9 @@ pub(super) fn evaluate_reject(
     let reset_worker_context = resolved_route.as_ref().is_some_and(|r| r.reset_context);
     let reset_gate_id = resolved_route
         .as_ref()
-        .and_then(|r| compute_reset_gate_id(snapshot, profile, node, r, swarm_ctx));
+        .map(|r| compute_reset_gate_id(snapshot, profile, node, r, swarm_ctx))
+        .transpose()?
+        .flatten();
 
     let artifact = super::parallel::build_findings_artifact(
         &snapshot.run.run_id,
@@ -262,7 +264,7 @@ pub(super) fn evaluate_reject(
             swarm_ctx,
             &mut watch_ids,
             &mut plan,
-        );
+        )?;
 
         if target.node_id != node.node_id {
             let mut cur_patch =

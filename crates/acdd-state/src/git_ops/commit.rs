@@ -106,6 +106,19 @@ pub fn current_head_commit(worktree: &Path) -> Result<CommitOid, AcddError> {
     CommitOid::new(oid).map_err(AcddError::from)
 }
 
+/// Read the current `HEAD` commit OID, returning `Ok(None)` only for a confirmed unborn `HEAD`.
+pub(crate) fn current_head_commit_opt(worktree: &Path) -> Result<Option<CommitOid>, AcddError> {
+    acdd_core::git::git_head_oid(worktree)
+        .map_err(|e| {
+            drift_err(format!(
+                "failed to read HEAD in '{}': {e}",
+                worktree.display()
+            ))
+        })?
+        .map(|oid| CommitOid::new(oid).map_err(AcddError::from))
+        .transpose()
+}
+
 /// Read the current symbolic branch name (`None` when detached).
 pub(crate) fn current_branch_name(worktree: &Path) -> Result<Option<String>, AcddError> {
     run_git_stdout(
@@ -319,6 +332,7 @@ fn recover_or_reject_drifted_head(
     expected_tree: TreeOid,
     claim_trailer: &str,
 ) -> Result<ScopedCommitResp, AcddError> {
+    // allow-discard: non-single-parent HEAD falls through to drift error
     if let Ok((head_tree, head_parent)) =
         commit_tree_and_single_parent(&req.worktree, actual_head.as_str())
     {
@@ -518,7 +532,7 @@ fn try_recover_archive_commit(
         }
         let mut opts = OpenOptions::new();
         opts.read(true);
-        let on_disk_digest = open_confined(&req.worktree, Path::new(norm_archive), &mut opts)
+        let on_disk_digest = open_confined(&req.worktree, Path::new(norm_archive), &mut opts) // allow-discard: missing archive yields no recovery match
             .ok()
             .and_then(|mut file| {
                 let mut bytes = Vec::new();
@@ -558,8 +572,7 @@ fn try_recover_archive_commit(
             &req.worktree,
             &format!("{existing_oid}^1"),
             existing_oid.as_str(),
-        )
-        .unwrap_or_default();
+        )?;
         sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed)?;
     }
     Ok(Some(ArchiveCommitResp {
@@ -579,17 +592,24 @@ fn commit_archive_writes(
     archive_existed_before: bool,
     archive_tracked_before: bool,
 ) -> Result<CommitOid, AcddError> {
-    let rollback_writes = || {
+    let rollback_writes = || -> Vec<String> {
+        let mut failures = Vec::new();
         if !archive_existed_before && !archive_tracked_before {
-            #[expect(clippy::let_underscore_must_use, reason = "error-path rollback")]
-            let _ = remove_confined_file(&req.worktree, norm_archive);
-        }
-        for doc in updated_docs {
-            if let Ok(abs) = checked_child(&req.worktree, Path::new(&doc.relpath)) {
-                #[expect(clippy::let_underscore_must_use, reason = "error-path rollback")]
-                let _ = atomic_write(&abs, doc.original.as_bytes(), false);
+            if let Err(err) = remove_confined_file(&req.worktree, norm_archive) {
+                failures.push(format!("rollback remove '{norm_archive}': {err}"));
             }
         }
+        for doc in updated_docs {
+            match checked_child(&req.worktree, Path::new(&doc.relpath)) {
+                Ok(abs) => {
+                    if let Err(err) = atomic_write(&abs, doc.original.as_bytes(), false) {
+                        failures.push(format!("rollback restore '{}': {err}", doc.relpath));
+                    }
+                }
+                Err(err) => failures.push(format!("rollback target '{}': {err}", doc.relpath)),
+            }
+        }
+        failures
     };
     let mut stage_list = vec![norm_archive.to_owned()];
     stage_list.extend(updated_docs.iter().map(|d| d.relpath.clone()));
@@ -601,8 +621,7 @@ fn commit_archive_writes(
         temp_index.remove_paths(&[norm_spec.to_owned()])?;
         temp_index.write_tree()
     })() {
-        rollback_writes();
-        return Err(err);
+        return Err(append_rollback_errors(err, rollback_writes()));
     }
     let expected_tree = temp_index.write_tree()?;
     let full_msg = format_message_with_trailer(&req.commit_message, claim_trailer);
@@ -615,14 +634,25 @@ fn commit_archive_writes(
         &full_msg,
     ) {
         Ok(oid) => oid,
-        Err(err) => {
-            rollback_writes();
-            return Err(err);
-        }
+        Err(err) => return Err(append_rollback_errors(err, rollback_writes())),
     };
     acdd_core::platform::failpoint::hit("archive_after_commit");
     remove_confined_file(&req.worktree, norm_spec)?;
     Ok(committed_oid)
+}
+
+fn append_rollback_errors(err: AcddError, rb_errs: Vec<String>) -> AcddError {
+    if rb_errs.is_empty() {
+        return err;
+    }
+    let mut out = AcddError::new(err.code, format!("{}; {}", err.message, rb_errs.join("; ")));
+    if let Some(hint) = err.hint {
+        out = out.with_hint(hint);
+    }
+    if let Some(diag_code) = err.diag_code {
+        out = out.with_diag_code(diag_code);
+    }
+    out
 }
 
 fn ensure_branch_writable(worktree: &Path, allow_main: bool) -> Result<(), AcddError> {

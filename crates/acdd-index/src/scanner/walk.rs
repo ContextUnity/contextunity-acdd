@@ -474,7 +474,7 @@ fn try_push_gitignore(
 ) {
     let parsed = cache.entry(rel_gi.to_path_buf()).or_insert_with(|| {
         let content =
-            acdd_core::fs::confined_io::read_confined_regular_utf8(canonical_root, rel_gi).ok()?;
+            acdd_core::fs::confined_io::read_confined_regular_utf8(canonical_root, rel_gi).ok()?; // allow-discard: skip unreadable .gitignore
         let mut builder = ignore::gitignore::GitignoreBuilder::new(canonical_root.join(&prefix));
         for line in content.lines() {
             #[expect(

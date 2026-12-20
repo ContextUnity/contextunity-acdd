@@ -265,6 +265,7 @@ pub fn resolve_git_commit(worktree: &Path, rev: &str) -> Result<String> {
 pub fn resolve_git_tree_or_commit(worktree: &Path, rev: &str) -> Result<String> {
     let rev = validate_git_rev(rev)?;
     let commit_spec = format!("{rev}^{{commit}}");
+    // allow-discard: not a commit; fall back to verifying as a tree object
     if let Ok(oid) = git_stdout(
         worktree,
         &["rev-parse", "--verify", "-q", &commit_spec],

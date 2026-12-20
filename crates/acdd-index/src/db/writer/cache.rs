@@ -281,7 +281,7 @@ impl ExtractionCache {
     /// Loads clean facts and the component edges present in the encoded payload.
     pub fn load_for_build(&self, key: &str, max_payload_bytes: u64) -> Option<BuildCacheEntry> {
         let path = self.entry_path(key)?;
-        let file = open_regular_file(&path).ok()?;
+        let file = open_regular_file(&path).ok()?; // allow-discard: cache miss or unreadable entry falls back to re-extracting
         let max_entry_bytes = max_payload_bytes.saturating_add(256);
         if file.metadata().ok()?.len() > max_entry_bytes {
             return None;

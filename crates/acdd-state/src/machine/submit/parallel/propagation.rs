@@ -111,9 +111,10 @@ fn advance_after_parent_completion<'a>(
     parent_node: &'a GateNodeRecord,
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<ParentAdvance<'a>, AcddError> {
-    let Ok(parent_gate) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node) else {
+    if parent_node.is_shard_root() {
         return Ok(ParentAdvance::Ascend);
-    };
+    }
+    let parent_gate = resolve_gate_def_in_snapshot(snapshot, profile, parent_node)?;
     let explicit_pass = parent_gate.pass.as_deref();
     let is_root_swarm =
         parent_node.parent_id.is_none() && is_swarm_container_node(snapshot, parent_node);
@@ -157,9 +158,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     let mut cur_node = start_node;
 
     while let Some(ref parent_id) = cur_node.parent_id {
-        let Ok(parent_node) = find_node(snapshot, parent_id) else {
-            break;
-        };
+        let parent_node = find_node(snapshot, parent_id)?;
         match try_settle_incomplete_siblings(
             ctx,
             trigger,
@@ -219,13 +218,14 @@ fn advance_linear_sibling<'a>(
     let has_explicit_pass = if cur_node.node_id == trigger.node.node_id {
         !(cur_node.task_ref.is_some() && trigger.gate.is_leaf_swarm())
             && trigger.gate.pass.is_some()
+    } else if cur_node.is_shard_root() {
+        false
     } else {
-        resolve_gate_def_in_snapshot(snapshot, profile, cur_node)
-            .ok()
-            .and_then(|g| g.pass.as_ref())
+        resolve_gate_def_in_snapshot(snapshot, profile, cur_node)?
+            .pass
             .is_some()
     };
-    if has_explicit_pass || !is_linear_container(snapshot, profile, parent_node) {
+    if has_explicit_pass || !is_linear_container(snapshot, profile, parent_node)? {
         return Ok(false);
     }
     let (watch_ids, plan) = sink.split();
@@ -243,7 +243,7 @@ fn advance_linear_sibling<'a>(
         &cur_node.node_id,
         watch_ids,
         plan,
-    );
+    )?;
     Ok(false)
 }
 
@@ -259,7 +259,7 @@ fn settle_parallel_branch<'a>(
         return Ok(None);
     }
     let Some((grandparent_node, grandparent_gate)) =
-        resolve_parallel_parent(snapshot, profile, cur_node)
+        resolve_parallel_parent(snapshot, profile, cur_node)?
     else {
         return Ok(None);
     };
@@ -274,7 +274,7 @@ fn settle_parallel_branch<'a>(
             &cur_node.node_id,
             watch_ids,
             plan,
-        );
+        )?;
         return Ok(None);
     }
     let mut barrier_watch = Vec::new();
@@ -380,7 +380,7 @@ fn unlock_next_root_phase<'a>(
     {
         sink.watch(first_post.node_id.as_str());
         let (watch_ids, plan) = sink.split();
-        activate_node_and_parallel_children(snapshot, profile, first_post, watch_ids, plan);
+        activate_node_and_parallel_children(snapshot, profile, first_post, watch_ids, plan)?;
     }
     Ok(false)
 }

@@ -43,8 +43,8 @@ fn max_spec_num_in_dir(
         let doc_num = p
             .strip_prefix(primary)
             .ok()
-            .and_then(|rel| read_confined_utf8(primary, &rel.to_string_lossy()).ok())
-            .and_then(|raw| parse_spec_with_schema(&raw, schema).ok())
+            .and_then(|rel| read_confined_utf8(primary, &rel.to_string_lossy()).ok()) // allow-discard: unreadable file skips doc-id scan
+            .and_then(|raw| parse_spec_with_schema(&raw, schema).ok()) // allow-discard: unparseable file skips doc-id scan
             .and_then(|doc| extract_spec_number(&doc.id, prefix));
         if let Some(num) = doc_num {
             *max_num = Some(max_num.map_or(num, |cur| cur.max(num)));
@@ -61,7 +61,7 @@ pub fn next_spec_id_for_prefix(
     db_max: Option<u32>,
 ) -> Result<String, AcddError> {
     let mut max_num = db_max;
-    let schema = resolve_spec_schema(None, Some((collection, col)), &BTreeMap::new()).ok();
+    let schema = resolve_spec_schema(None, Some((collection, col)), &BTreeMap::new()).ok(); // allow-discard: fall back to filename-based ID scan
     let resolved_dirs = col.resolve_dirs(primary).map_err(|err| {
         AcddError::new(
             ErrorCode::SpecSchemaInvalid,

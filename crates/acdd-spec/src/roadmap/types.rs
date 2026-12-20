@@ -119,7 +119,7 @@ impl DiscoveredWorkspace {
         if std::fs::symlink_metadata(raw_path).is_ok_and(|m| m.file_type().is_symlink()) {
             return None;
         }
-        let wt_canon = acdd_core::fs::workspace_paths::canonical_root(raw_path).ok()?;
+        let wt_canon = acdd_core::fs::workspace_paths::canonical_root(raw_path).ok()?; // allow-discard: missing worktree returns None
         checkout_matches_run(
             Some(raw_w),
             run.branch.as_deref(),

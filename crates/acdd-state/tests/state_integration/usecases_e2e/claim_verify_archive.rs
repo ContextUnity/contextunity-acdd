@@ -710,3 +710,37 @@ fn seam_git_e2e_handoff_integration_pre_verify_drift_reopen_and_archive_landing(
     }
     assert!(repo.join(format!(".acdd/run/{rid}/traces.jsonl")).is_file());
 }
+
+#[test]
+fn verify_post_commit_trace_append_failure_preserves_transition_and_warns() {
+    let f = e2e_fixture();
+    let trace_path = f.repo.join(format!(".acdd/run/{}/traces.jsonl", f.rid));
+    if trace_path.exists() {
+        std::fs::remove_file(&trace_path).unwrap();
+    }
+    std::fs::create_dir_all(&trace_path).unwrap();
+    let claim = f.claim("pre_verify", "builder-1", "host-a:300:1");
+    let resp = f
+        .verify("pre_verify", "builder-1", BUILD_TEST, claim.claim_revision)
+        .expect("post-commit trace append failure must not fail committed verify");
+    assert!(resp.passed);
+    assert!(
+        !resp.warnings.is_empty(),
+        "expected post-commit trace failure warning, got empty warnings"
+    );
+    let submit_resp = submit_req(
+        &f.engine,
+        pass_req(
+            &f.rid,
+            "pre_verify",
+            "builder-1",
+            Some(claim.claim_revision),
+            false,
+        ),
+    )
+    .expect("post-commit trace append failure must not fail committed submit");
+    assert!(
+        !submit_resp.warnings.is_empty(),
+        "expected post-commit trace failure warning on submit, got empty warnings"
+    );
+}

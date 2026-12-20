@@ -242,7 +242,7 @@ impl<'a> WorkspaceDeltaSpec<'a> {
         effective_cols: &BTreeMap<String, SpecConfig>,
     ) -> Self {
         let owning = item.collection_key.as_deref().zip(item.collection.as_ref());
-        let declared_items = resolve_spec_schema(item.doc.spec.as_deref(), owning, effective_cols)
+        let declared_items = resolve_spec_schema(item.doc.spec.as_deref(), owning, effective_cols) // allow-discard: optional schema for delta item filter
             .ok()
             .map(|schema| schema.items.into_keys().collect());
         Self {

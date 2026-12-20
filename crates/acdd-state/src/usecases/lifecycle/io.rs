@@ -172,7 +172,7 @@ fn dir_size_bytes_no_follow(dir: &Path) -> u64 {
 
 fn confined_run_traces_dir(primary_worktree: &Path) -> Option<PathBuf> {
     let run_rel = Path::new(ACDD_DIR).join("run");
-    let run_dir = checked_child(primary_worktree, &run_rel).ok()?;
+    let run_dir = checked_child(primary_worktree, &run_rel).ok()?; // allow-discard: unconfined trace dir returns None
     fs::symlink_metadata(&run_dir)
         .is_ok_and(|m| m.file_type().is_dir())
         .then_some(run_dir)

@@ -6,6 +6,7 @@ use crate::machine::inputs::MachineProfileInput;
 use crate::machine::tree::gate_def::resolve_gate_def_in_snapshot;
 use crate::machine::tree::nav::collect_descendant_nodes_with_added;
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot};
+use acdd_core::errors::AcddError;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn reconcile_container_children<'a>(
@@ -16,16 +17,29 @@ pub(super) fn reconcile_container_children<'a>(
     added: &mut [GateNodeRecord],
     acc: &mut PatchAccumulator<'a>,
     profile: Option<&MachineProfileInput>,
-) {
+) -> Result<(), AcddError> {
     let child_ids = ordered_children_ids(container_id, snap, target, added);
-    if let Some(limit) =
-        profile.and_then(|p| parallel_container_limit(container_id, snap, added, p))
-    {
+    let limit = match profile {
+        Some(p) => {
+            if let Some(c) = snap.nodes.iter().chain(added.iter()).find(|n| {
+                n.node_id == container_id && n.kind == NodeKind::Container && !n.is_shard_root()
+            }) {
+                let gate = resolve_gate_def_in_snapshot(snap, p, c)?;
+                (gate.mode == acdd_core::GateMode::Parallel)
+                    .then(|| gate.max_concurrency.unwrap_or(usize::MAX).max(1))
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    if let Some(limit) = limit {
         let prof = profile.expect("checked Some");
-        reconcile_parallel_children(&child_ids, limit, snap, target, added, acc, prof);
+        reconcile_parallel_children(&child_ids, limit, snap, target, added, acc, prof)?;
     } else {
-        reconcile_ordered_sequence(&child_ids, demote, snap, target, added, acc, profile);
+        reconcile_ordered_sequence(&child_ids, demote, snap, target, added, acc, profile)?;
     }
+    Ok(())
 }
 
 fn try_demote_container_node<'a>(
@@ -94,22 +108,6 @@ fn demote_ready_ordered_nodes<'a>(
     }
 }
 
-fn parallel_container_limit(
-    container_id: &str,
-    snap: &RunGraphSnapshot,
-    added: &[GateNodeRecord],
-    profile: &MachineProfileInput,
-) -> Option<usize> {
-    let container = snap
-        .nodes
-        .iter()
-        .chain(added.iter())
-        .find(|n| n.node_id == container_id && n.kind == NodeKind::Container)?;
-    let gate = resolve_gate_def_in_snapshot(snap, profile, container).ok()?;
-    (gate.mode == acdd_core::GateMode::Parallel)
-        .then(|| gate.max_concurrency.unwrap_or(usize::MAX).max(1))
-}
-
 fn is_precompleted_skip_in_sync<'a>(
     id: &str,
     snap: &'a RunGraphSnapshot,
@@ -132,7 +130,7 @@ pub(super) fn reconcile_parallel_children<'a>(
     added: &mut [GateNodeRecord],
     acc: &mut PatchAccumulator<'a>,
     profile: &MachineProfileInput,
-) {
+) -> Result<(), AcddError> {
     let active_count = ordered_ids
         .iter()
         .filter(|id| acc.status(snap, added, id).is_some_and(is_active_status))
@@ -154,9 +152,10 @@ pub(super) fn reconcile_parallel_children<'a>(
             .chain(added.iter())
             .any(|n| n.node_id == id && n.kind == NodeKind::Container)
         {
-            reconcile_container_children(&id, false, snap, target, added, acc, Some(profile));
+            reconcile_container_children(&id, false, snap, target, added, acc, Some(profile))?;
         }
     }
+    Ok(())
 }
 
 /// Shared sequential readiness reconciler for root sequences, root containers, and task gates.
@@ -168,7 +167,7 @@ pub(super) fn reconcile_ordered_sequence<'a>(
     added: &mut [GateNodeRecord],
     acc: &mut PatchAccumulator<'a>,
     profile: Option<&MachineProfileInput>,
-) {
+) -> Result<(), AcddError> {
     if demote {
         demote_ready_ordered_nodes(ordered_ids, snap, added, acc);
     }
@@ -177,7 +176,7 @@ pub(super) fn reconcile_ordered_sequence<'a>(
         .iter()
         .any(|id| acc.status(snap, added, id).is_some_and(is_active_status))
     {
-        return;
+        return Ok(());
     }
 
     if let Some(first_pending) = ordered_ids.iter().find(|id| {
@@ -191,9 +190,10 @@ pub(super) fn reconcile_ordered_sequence<'a>(
             .chain(added.iter())
             .any(|n| &n.node_id == first_pending && n.kind == NodeKind::Container)
         {
-            reconcile_container_children(first_pending, demote, snap, target, added, acc, profile);
+            reconcile_container_children(first_pending, demote, snap, target, added, acc, profile)?;
         }
     }
+    Ok(())
 }
 
 pub(super) fn ordered_children_ids(
@@ -234,7 +234,7 @@ pub(super) fn reconcile_root_readiness<'a>(
     acc: &mut PatchAccumulator<'a>,
     added_nodes: &mut [GateNodeRecord],
     pre_ok: bool,
-) {
+) -> Result<(), AcddError> {
     let top_ids_for = |added: &[GateNodeRecord], want_pre: bool| -> Vec<String> {
         let mut ids: Vec<String> = target
             .nodes
@@ -271,7 +271,7 @@ pub(super) fn reconcile_root_readiness<'a>(
             added_nodes,
             acc,
             Some(profile),
-        );
+        )?;
     }
 
     let has_empty_pending_swarm = snapshot.nodes.iter().chain(added_nodes.iter()).any(|n| {
@@ -308,7 +308,7 @@ pub(super) fn reconcile_root_readiness<'a>(
             added_nodes,
             acc,
             Some(profile),
-        );
+        )?;
     }
 
     let container_ids: Vec<(String, bool)> = snapshot
@@ -336,8 +336,9 @@ pub(super) fn reconcile_root_readiness<'a>(
             added_nodes,
             acc,
             Some(profile),
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn build_target_subtree_ends(target: &RunGraphSnapshot) -> Vec<usize> {

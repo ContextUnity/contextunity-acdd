@@ -117,7 +117,7 @@ pub(crate) fn preview_scope_tree(
     } else {
         (
             current_scope_tree_in(git_cwd, None, path_policy, Some((&obj_dir, real_objects)))?,
-            super::commit::current_head_commit(git_cwd).ok(),
+            super::commit::current_head_commit_opt(git_cwd)?,
         )
     };
     Ok((tree, baseline, temp_dir))

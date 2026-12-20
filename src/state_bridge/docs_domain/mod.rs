@@ -21,7 +21,7 @@ use self::walk::{collect_scoped_agents_md, compute_docs_digest};
 use super::common::{unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE};
 use super::spec_collection::{collect_spec_collection_entries, parse_frontmatter_metadata};
 use super::specs_digest::{collect_profile_dir_files, combine_file_hashes, compute_specs_digest};
-use super::worktree_db::{open_code_db_readonly, resolve_worktree_config, WorktreeConfig};
+use super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config, WorktreeConfig};
 use acdd_core::config::Adapter;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -349,8 +349,9 @@ impl DocsDomainProvider {
             effective_cols: &effective_cols,
             roles: &roles,
         };
-        let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
-        let enforced_ids = enforced_invariant_ids(reader.as_ref(), &lint);
+        let reader =
+            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
+        let enforced_ids = enforced_invariant_ids(reader.as_ref(), &lint)?;
         if let Some(reader) = reader {
             if !req.admitted_scope.is_empty() {
                 collect_scoped_db_invariants(
@@ -415,6 +416,7 @@ impl DocsDomainProvider {
             adapter: worktree_adapter,
             lint,
         } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
+        // allow-discard: optional state DB; file-only spec numbering
         let state_db_path = super::common::resolve_effective_state_db_with_fallback(
             &req.worktree,
             None,
@@ -442,11 +444,9 @@ impl DocsDomainProvider {
             let mut next_ids = serde_json::Map::new();
             for prefix in &col_cfg.prefixes {
                 let db_max = db_max_map.get(&(col_name.clone(), prefix.clone())).copied();
-                if let Ok(next_id) =
-                    next_spec_id_for_prefix(&req.worktree, col_name, col_cfg, prefix, db_max)
-                {
-                    next_ids.insert(prefix.clone(), json!(next_id));
-                }
+                let next_id =
+                    next_spec_id_for_prefix(&req.worktree, col_name, col_cfg, prefix, db_max)?;
+                next_ids.insert(prefix.clone(), json!(next_id));
             }
             specs_json.insert(
                 col_name.clone(),

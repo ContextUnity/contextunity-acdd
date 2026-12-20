@@ -59,9 +59,9 @@ fn read_spec_readonly_at(
     } else {
         return None;
     };
-    let raw = read_confined_utf8(root, &rel).ok()?;
+    let raw = read_confined_utf8(root, &rel).ok()?; // allow-discard: missing spec returns None
     let collections = effective_spec_collections(&config.spec_collections);
-    parse_spec_at_relpath(&raw, &rel, &collections)
+    parse_spec_at_relpath(&raw, &rel, &collections) // allow-discard: unparseable spec returns None
         .ok()
         .map(|(_, doc)| doc)
 }
@@ -324,6 +324,7 @@ pub(crate) fn extract_predecessor_gate_proofs(
 }
 
 fn push_proof_pointer(out: &mut Vec<String>, run_id: &str, node_id: &str) {
+    // allow-discard: omit unparseable proof pointer
     if let Ok(cursor) = acdd_core::contracts::ids::NodeCursor::from_node_id(node_id) {
         let cmd = format!("acdd show {cursor} --artifact proof --run {run_id}");
         if !out.contains(&cmd) {

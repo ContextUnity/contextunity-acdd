@@ -557,6 +557,7 @@ pub(crate) fn execute_gate_node(
             guard.insert(key, outcome.agent_session_id.clone());
         }
 
+        // allow-discard: token telemetry optional when log unreadable
         let parsed_tokens = read_confined_utf8(
             &primary,
             &format!(

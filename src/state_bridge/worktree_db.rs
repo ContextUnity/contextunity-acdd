@@ -51,20 +51,31 @@ pub(super) fn worktree_code_db_candidate(
     (wt_candidate, primary_candidate)
 }
 
-pub(super) fn open_code_db_readonly(
+pub(super) fn open_code_db_readonly_result(
     root: &Path,
     worktree: &Path,
     code_db: Option<&Path>,
-) -> Option<CodeMapReader> {
+) -> Result<Option<CodeMapReader>, AcddError> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
+    let mut errors = Vec::new();
     for candidate in [wt_candidate, primary_candidate] {
         if candidate.is_file() {
-            if let Ok(reader) = CodeMapReader::open_raw_confined_readonly(&candidate) {
-                return Some(reader);
+            match CodeMapReader::open_raw_confined_readonly(&candidate) {
+                Ok(reader) => return Ok(Some(reader)),
+                Err(err) => errors.push(format!("{}: {err}", candidate.display())),
             }
         }
     }
-    None
+    if !errors.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::BackendConflict,
+            format!(
+                "failed to open code-map database candidate(s): {}",
+                errors.join("; ")
+            ),
+        ));
+    }
+    Ok(None)
 }
 
 /// Strictly non-mutating, non-blocking read-only snapshot admission with primary-worktree fallback.
@@ -75,8 +86,12 @@ pub(crate) fn open_strict_readonly_code_snapshot(
 ) -> Option<LockedCodeMapSession> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
     if wt_candidate.is_file() {
-        if let Ok(locked) =
-            LockedCodeMapSession::open_strict_readonly_snapshot(&wt_candidate, worktree, None)
+        if let Ok(locked) = // allow-discard: fall back to primary snapshot or None
+            LockedCodeMapSession::open_strict_readonly_snapshot(
+                &wt_candidate,
+                worktree,
+                None,
+            )
         {
             return Some(locked);
         }
@@ -85,6 +100,7 @@ pub(crate) fn open_strict_readonly_code_snapshot(
         let primary_root = primary_worktree_root(worktree)
             .or_else(|| primary_worktree_root(root))
             .unwrap_or_else(|| root.to_path_buf());
+        // allow-discard: return None when primary snapshot unavailable
         if let Ok(locked) = LockedCodeMapSession::open_strict_readonly_snapshot(
             &primary_candidate,
             &primary_root,
@@ -121,7 +137,7 @@ pub(super) fn local_adapter_path_for_worktree(
                     .ok()
             })
         })?;
-    acdd_core::fs::confined_io::checked_child(worktree, rel)
+    acdd_core::fs::confined_io::checked_child(worktree, rel) // allow-discard: unconfined adapter path returns None
         .ok()
         .filter(|p| p.is_file())
 }

@@ -187,6 +187,7 @@ pub(crate) fn collect_gate_outputs_with_plan(
             continue;
         };
         if node.task_ref.is_none() {
+            // allow-discard: omit output for removed gate def
             if let Ok(gate_def) = resolve_gate_def_in_snapshot(snapshot, profile, node) {
                 out.insert(gate_def.id.as_str().to_owned(), payload);
             }

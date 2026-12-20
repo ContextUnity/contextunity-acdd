@@ -48,20 +48,20 @@ fn resolve_component_path(
 ) -> Option<std::path::PathBuf> {
     if relative.is_empty() || relative == "." {
         if workspace == "primary" {
-            return canonical_root(root).ok();
+            return canonical_root(root).ok(); // allow-discard: URI attachment omits uncanonicalizable roots
         }
         return adapter
             .linked_workspaces
             .iter()
             .find(|linked| linked.name == workspace)
-            .and_then(|linked| canonical_root(&linked.path).ok());
+            .and_then(|linked| canonical_root(&linked.path).ok()); // allow-discard: omit uncanonicalizable linked root
     }
     let selector = if workspace == "primary" {
         relative.to_owned()
     } else {
         format!("[{workspace}]/{relative}")
     };
-    resolve_file_path(root, adapter, &selector).ok()
+    resolve_file_path(root, adapter, &selector).ok() // allow-discard: URI attachment omits unresolvable paths
 }
 
 fn attach_document_uris(root: &Path, adapter: &Adapter, page: &mut Value) {

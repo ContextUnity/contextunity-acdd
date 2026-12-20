@@ -7,9 +7,9 @@ use pattern::{prepare_search_pattern, PatternMode, PatternSearchDiagnostic, Prep
 use super::syntax::text;
 use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::languages::{self, AstSearchCapabilities, LanguageProfile};
-use anchors::{extract_required_anchors, source_satisfies_anchors};
 pub(crate) use anchors::source_may_decode_literal;
 pub(crate) use anchors::source_satisfies_anchors as matchers_satisfy_anchors;
+use anchors::{extract_required_anchors, source_satisfies_anchors};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::ops::Range;
@@ -360,7 +360,7 @@ impl<'v> TreeWalk<'v> {
         let pattern = (variant.prepared.node(profile)).context("search pattern root is empty")?;
         let syntax = profile
             .syntax_grammar_spec_for_language(&pattern.language())
-            .and_then(|spec| spec.compile_cached(&pattern.language()).ok());
+            .and_then(|spec| spec.compile_cached(&pattern.language()).ok()); // allow-discard: tree walk falls back without grammar
         Ok(Self {
             variant,
             pattern,

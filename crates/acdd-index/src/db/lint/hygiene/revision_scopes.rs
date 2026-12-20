@@ -209,7 +209,7 @@ fn moved_scopes(
 /// The scopes of `source`, keyed by `(path, qualname)`; `None` when the file does not parse cleanly.
 fn scopes_of(path: &str, source: &str) -> Option<Scopes> {
     let language = crate::languages::for_path(Path::new(path))?;
-    let typed = crate::ast::extract_typed(path, language.id(), source).ok()?;
+    let typed = crate::ast::extract_typed(path, language.id(), source).ok()?; // allow-discard: unparseable revision yields None
     let facts = typed.facts;
     if !facts.errors.is_empty() {
         return None;

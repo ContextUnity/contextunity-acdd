@@ -191,6 +191,7 @@ impl BudgetTarget<'_> {
     fn baseline(&self) -> Option<CommitOid> {
         (!self.tree.as_str().bytes().all(|b| b == b'0')).then_some(())?;
         (self.node.baseline_commit.clone())
+            // allow-discard: unborn HEAD yields no baseline for budget display
             .or_else(|| crate::git_ops::commit::current_head_commit(self.worktree).ok())
     }
 
@@ -278,8 +279,9 @@ pub(crate) fn live_budget_status(
     target: &BudgetTarget<'_>,
 ) -> Option<BudgetStatus> {
     let (snapshot, node) = (target.snapshot, target.node);
-    let gate = crate::usecases::verify::find_machine_gate(snapshot, profile, node).ok()?;
-    is_budget_enforced_gate(profile, snapshot, node, gate).then_some(())?;
+    let gate = crate::usecases::verify::find_machine_gate(snapshot, profile, node).ok()?; // allow-discard: best-effort live budget display returns None
+    let enforced = is_budget_enforced_gate(profile, snapshot, node, gate).ok()?; // allow-discard: best-effort live budget display returns None
+    enforced.then_some(())?;
     let scope = crate::machine::container_scope(snapshot, node);
     let facts = target.facts(provider, &scope);
     let status = target.status((config, backend), &scope, facts.as_ref());
@@ -294,7 +296,7 @@ pub(super) fn enforce_blueprint_max_net_loc(
 ) -> Result<(), AcddError> {
     let (config, backend, snapshot, node, machine_gate) =
         (pf.config, pf.backend, pf.snapshot, pf.node, pf.machine_gate);
-    if !is_budget_enforced_gate(profile, snapshot, node, machine_gate) {
+    if !is_budget_enforced_gate(profile, snapshot, node, machine_gate)? {
         return Ok(());
     }
     let (Some(task_ref), Some(_)) = (&node.task_ref, blueprint_max_net_loc(snapshot, node)) else {
@@ -410,7 +412,7 @@ fn is_budget_enforced_gate(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
     gate: &MachineGateDef,
-) -> bool {
+) -> Result<bool, AcddError> {
     let is_reset_context_target = profile.gates.iter().any(|g| {
         g.swarm.as_ref().is_some_and(|sw| {
             sw.gates.iter().any(|child| {
@@ -421,14 +423,14 @@ fn is_budget_enforced_gate(
             })
         })
     });
-    node.kind == NodeKind::Gate
+    Ok(node.kind == NodeKind::Gate
         && node.task_ref.is_some()
         && gate.save != crate::workflow::SavePolicy::None
         && !gate.save.immutable()
-        && !profile.gate_closes_container(snapshot, node, gate)
+        && !profile.gate_closes_container(snapshot, node, gate)?
         && gate.independent_from.is_empty()
         && gate.need.is_empty()
-        && !is_reset_context_target
+        && !is_reset_context_target)
 }
 
 /// Whether `payload` is a numeric budget approval whose `target` is neither a budget-enforced gate with a blueprint
@@ -438,14 +440,23 @@ pub(crate) fn is_unbound_budget_approval(
     profile: &MachineProfileInput,
     payload: &str,
     target: Option<&str>,
-) -> bool {
-    crate::types::BlackboardRecord::parse_numeric_budget_approval(payload).is_some()
-        && !target.is_some_and(|target| {
-            snapshot.nodes.iter().any(|node| {
-                is_budget_target_of(node, target)
-                    && blueprint_max_net_loc(snapshot, node).is_some()
-                    && crate::usecases::verify::find_machine_gate(snapshot, profile, node)
-                        .is_ok_and(|gate| is_budget_enforced_gate(profile, snapshot, node, gate))
-            })
-        })
+) -> Result<bool, AcddError> {
+    if crate::types::BlackboardRecord::parse_numeric_budget_approval(payload).is_none() {
+        return Ok(false);
+    }
+    let Some(target) = target else {
+        return Ok(true);
+    };
+    for node in &snapshot.nodes {
+        if node.kind == NodeKind::Gate
+            && is_budget_target_of(node, target)
+            && blueprint_max_net_loc(snapshot, node).is_some()
+        {
+            let gate = crate::usecases::verify::find_machine_gate(snapshot, profile, node)?;
+            if is_budget_enforced_gate(profile, snapshot, node, gate)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }

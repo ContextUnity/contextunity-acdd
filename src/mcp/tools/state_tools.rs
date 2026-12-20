@@ -54,7 +54,7 @@ impl McpStateScope<'_> {
                     }
                     OutputFormat::Json => {
                         if via_state_tool {
-                            StateCommandOutput::Claim(Box::new(claim.clone()))
+                            StateCommandOutput::Claim(Box::new(claim.clone())) // allow-discard: fallback to "null" for envelope sizing
                                 .into_untagged_json()
                                 .ok()
                                 .and_then(|val| serde_json::to_string(&val).ok())

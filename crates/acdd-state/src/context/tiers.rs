@@ -146,7 +146,7 @@ pub(super) fn resolve_rework_diagnostics(
                 .join("run")
                 .join(snapshot.run.run_id.as_str())
                 .join(&trace.log_relpath);
-            let mut file = open_confined(primary, &rel, fs::OpenOptions::new().read(true)).ok()?;
+            let mut file = open_confined(primary, &rel, fs::OpenOptions::new().read(true)).ok()?; // allow-discard: missing trace log yields None tail
             let mut content = String::new();
             file.read_to_string(&mut content).ok()?;
             Some(utf8_tail(&content, max_bytes).to_owned())

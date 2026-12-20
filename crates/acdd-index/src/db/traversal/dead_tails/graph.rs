@@ -36,7 +36,7 @@ pub(crate) fn decode_local_facts<T: Send>(
     }
     Ok(blobs
         .into_par_iter()
-        .filter_map(|(path, blob)| Some((path, project(decode_facts(&blob).ok()?))))
+        .filter_map(|(path, blob)| Some((path, project(decode_facts(&blob).ok()?)))) // allow-discard: skip corrupt fact blob
         .collect())
 }
 fn is_under_cfg_test_module(qualname: &str, cfg_test_mods: &HashSet<String>) -> bool {

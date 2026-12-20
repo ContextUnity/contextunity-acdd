@@ -104,25 +104,25 @@ pub(super) fn collect_fallback_db_invariants(
 pub(super) fn enforced_invariant_ids(
     reader: Option<&CodeMapReader>,
     arch: &LintConfig,
-) -> BTreeSet<String> {
+) -> anyhow::Result<BTreeSet<String>> {
     if let Some(reader) = reader {
-        return reader.enforced_invariant_ids(arch).unwrap_or_default();
+        return Ok(reader.enforced_invariant_ids(arch)?);
     }
     let rules = arch
         .rules
         .iter()
         .filter_map(|spec| spec.enforced_invariant());
-    (rules.chain(arch.settings.override_invariants()))
+    Ok((rules.chain(arch.settings.override_invariants()))
         .map(str::to_owned)
-        .collect()
+        .collect())
 }
 
 #[cfg(not(feature = "lint"))]
 pub(super) fn enforced_invariant_ids(
     _: Option<&CodeMapReader>,
     _: &LintConfig,
-) -> BTreeSet<String> {
-    BTreeSet::new()
+) -> anyhow::Result<BTreeSet<String>> {
+    Ok(BTreeSet::new())
 }
 
 pub(super) fn collect_filesystem_invariants(

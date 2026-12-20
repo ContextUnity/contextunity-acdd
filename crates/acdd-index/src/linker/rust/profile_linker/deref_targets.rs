@@ -68,6 +68,7 @@ fn resolve_deref_impl_target<'a>(
             _ => None,
         }
     } else {
+        // allow-discard: corrupt/absent value flow yields None
         crate::semantic::types::model::ValueFlowFacts::deserialize_for_scope(
             target.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW),
             false,

@@ -327,7 +327,7 @@ fn resolve_archived_dep(
                 .get_key_value(col_name)
                 .map(|(k, v)| (k.as_str(), v));
             let parsed =
-                crate::spec::parse_spec_with_collections(raw, owning, scope.collections).ok()?;
+                crate::spec::parse_spec_with_collections(raw, owning, scope.collections).ok()?; // allow-discard: unparseable archive entry is recorded via scratch_warnings
             if parsed.id != run_sel {
                 return None;
             }
@@ -420,7 +420,7 @@ impl<'a> ExternalDepResolver<'a> {
         doc: &'a SpecDocument,
         active_specs: &'a [SpecDocument],
     ) -> Self {
-        let local_checkout = canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
+        let local_checkout = canonical_root(root).unwrap_or_else(|_| root.to_path_buf()); // allow-discard: fall back to raw path if canonicalization fails
         let local_primary = acdd_core::git::primary_worktree_root(&local_checkout)
             .unwrap_or_else(|| local_checkout.clone());
         Self {
@@ -796,8 +796,8 @@ fn parse_dep_node(
     let (target_ws, target_str, allow_bare) =
         if let Some((ws_alias, rest)) = trimmed.split_once('/') {
             let resolved =
-                resolve_linked_workspace_root(ws_alias, trimmed, ws_linked, spec_repos).ok()?;
-            let canon = canonical_root(&resolved).unwrap_or(resolved);
+                resolve_linked_workspace_root(ws_alias, trimmed, ws_linked, spec_repos).ok()?; // allow-discard: unresolved alias returns None to caller
+            let canon = canonical_root(&resolved).unwrap_or(resolved); // allow-discard: fall back to uncanonicalized workspace path
             (canon, rest.trim(), false)
         } else {
             (current_ws.to_path_buf(), trimmed, allow_bare_task)
@@ -839,7 +839,7 @@ fn ensure_ws_graph_entry<'a>(
     ws_root: &Path,
 ) -> Option<&'a WsGraphEntry> {
     if !ws_cache.contains_key(ws_root) {
-        let adapter = load_checkout_adapter(ws_root).ok()?;
+        let adapter = load_checkout_adapter(ws_root).ok()?; // allow-discard: unreadable linked checkout skips cycle graph entry
         let linked = adapter
             .linked_workspaces
             .into_iter()
@@ -867,7 +867,7 @@ fn has_cross_spec_cycle(
     doc: &SpecDocument,
     active_specs: &[SpecDocument],
 ) -> bool {
-    let primary_key = canonical_root(primary_root).unwrap_or_else(|_| primary_root.to_path_buf());
+    let primary_key = canonical_root(primary_root).unwrap_or_else(|_| primary_root.to_path_buf()); // allow-discard: fall back to raw path for cycle key
     let mut primary_specs = BTreeMap::new();
     for s in active_specs {
         primary_specs.insert(s.id.clone(), s.clone());

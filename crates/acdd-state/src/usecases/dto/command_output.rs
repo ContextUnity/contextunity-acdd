@@ -50,6 +50,9 @@ pub struct VerifyResp {
     /// Live production net-LOC budget of a budget-enforced task gate after the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<BudgetStatus>,
+    /// Non-fatal post-commit warnings (e.g., trace log append failure).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Response payload returned by `StateCommand::Submit`.
@@ -79,6 +82,9 @@ pub struct SubmitResp {
     pub report_path: Option<String>,
     /// Newly unblocked/ready node cursors.
     pub unblocked_nodes: Vec<String>,
+    /// Non-fatal post-commit warnings (e.g., trace log append failure).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Response payload returned by `StateCommand::ExtendScope`.

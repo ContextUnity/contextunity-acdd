@@ -358,6 +358,7 @@ pub fn persist_delta(
         let owner_id = path_cache.get_or_insert(&tx, path)?;
         if !dirty_fts.node_search {
             dirty_fts.node_search =
+                // allow-discard: conservative fallback forces FTS rebuild on error
                 node_search_changed(&tx, owner_id, path, facts.get(path)).unwrap_or(true);
         }
         if !dirty_fts.doc_search {

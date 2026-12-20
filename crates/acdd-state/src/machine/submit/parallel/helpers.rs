@@ -70,29 +70,31 @@ pub(crate) fn resolve_parallel_parent<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &'a MachineProfileInput,
     node: &GateNodeRecord,
-) -> Option<(&'a GateNodeRecord, &'a MachineGateDef)> {
-    let parent_id = node.parent_id.as_deref()?;
-    let parent_node = crate::machine::graph::find_node(snapshot, parent_id).ok()?;
-    let parent_gate = resolve_gate_def_in_snapshot(snapshot, profile, parent_node).ok()?;
-    (parent_gate.mode == acdd_core::GateMode::Parallel).then_some((parent_node, parent_gate))
+) -> Result<Option<(&'a GateNodeRecord, &'a MachineGateDef)>, AcddError> {
+    let Some(parent_id) = node.parent_id.as_deref() else {
+        return Ok(None);
+    };
+    let parent_node = crate::machine::graph::find_node(snapshot, parent_id)?;
+    if parent_node.is_shard_root() {
+        return Ok(None);
+    }
+    let parent_gate = resolve_gate_def_in_snapshot(snapshot, profile, parent_node)?;
+    Ok((parent_gate.mode == acdd_core::GateMode::Parallel).then_some((parent_node, parent_gate)))
 }
 
 pub(crate) fn subtree_activation_limit(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
     node: &GateNodeRecord,
-) -> usize {
-    if node.kind == NodeKind::Container {
-        resolve_gate_def_in_snapshot(snapshot, profile, node)
-            .ok()
-            .map(|g| match g.mode {
-                acdd_core::GateMode::Parallel => g.max_concurrency.unwrap_or(usize::MAX).max(1),
-                acdd_core::GateMode::Linear => 1,
-            })
-            .unwrap_or(1)
-    } else {
-        1
+) -> Result<usize, AcddError> {
+    if node.kind != NodeKind::Container || node.is_shard_root() {
+        return Ok(1);
     }
+    let g = resolve_gate_def_in_snapshot(snapshot, profile, node)?;
+    Ok(match g.mode {
+        acdd_core::GateMode::Parallel => g.max_concurrency.unwrap_or(usize::MAX).max(1),
+        acdd_core::GateMode::Linear => 1,
+    })
 }
 
 pub(crate) enum PassChainOutcome<'a> {
@@ -106,9 +108,9 @@ pub(crate) fn activate_node_and_parallel_children<'a>(
     target: &'a GateNodeRecord,
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) -> bool {
+) -> Result<bool, AcddError> {
     if is_precompleted_skip(snapshot, &plan.node_patches, target) {
-        return false;
+        return Ok(false);
     }
     let tid = target.node_id.as_str();
     upsert_patch(
@@ -119,10 +121,10 @@ pub(crate) fn activate_node_and_parallel_children<'a>(
         Some(NodeStatus::Ready),
     );
     if is_swarm_container_node(snapshot, target) {
-        return true;
+        return Ok(true);
     }
     if target.kind == NodeKind::Container {
-        let limit = subtree_activation_limit(snapshot, profile, target);
+        let limit = subtree_activation_limit(snapshot, profile, target)?;
         let mut children: Vec<_> = snapshot
             .nodes
             .iter()
@@ -136,7 +138,7 @@ pub(crate) fn activate_node_and_parallel_children<'a>(
             }
             if !is_precompleted_skip(snapshot, &plan.node_patches, c)
                 && !is_terminal_eff(snapshot, &plan.node_patches, &c.node_id)
-                && activate_node_and_parallel_children(snapshot, profile, c, watch_ids, plan)
+                && activate_node_and_parallel_children(snapshot, profile, c, watch_ids, plan)?
             {
                 activated += 1;
             }
@@ -152,10 +154,10 @@ pub(crate) fn activate_node_and_parallel_children<'a>(
                 NodeStatusPatch::status_only(tid, NodeStatus::Completed),
                 Some(NodeStatus::Completed),
             );
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 fn resolve_next_pass_node<'a>(
@@ -175,12 +177,7 @@ fn resolve_next_pass_node<'a>(
         };
         return Ok(Some(next));
     }
-    Ok(find_next_linear_sibling(
-        snapshot,
-        profile,
-        node_patches,
-        cur_node,
-    ))
+    find_next_linear_sibling(snapshot, profile, node_patches, cur_node)
 }
 
 fn prepare_backward_pass_jump<'a>(
@@ -265,14 +262,14 @@ pub(crate) fn activate_pass_chain<'a>(
             return Ok(PassChainOutcome::Exhausted(None));
         }
         if !skip
-            && activate_node_and_parallel_children(snapshot, profile, next_node, watch_ids, plan)
+            && activate_node_and_parallel_children(snapshot, profile, next_node, watch_ids, plan)?
         {
             return Ok(PassChainOutcome::Activated);
         }
         cur_node = next_node;
-        cur_pass = resolve_gate_def_in_snapshot(snapshot, profile, next_node)
-            .ok()
-            .and_then(|d| d.pass.clone());
+        cur_pass = resolve_gate_def_in_snapshot(snapshot, profile, next_node)?
+            .pass
+            .clone();
     }
 }
 
@@ -284,7 +281,7 @@ pub(crate) fn promote_parallel_window<'a>(
     completed_node_id: &str,
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) {
+) -> Result<(), AcddError> {
     let limit = parent_gate.max_concurrency.unwrap_or(usize::MAX).max(1);
     let active_count = snapshot
         .nodes
@@ -316,8 +313,9 @@ pub(crate) fn promote_parallel_window<'a>(
         if slots == 0 {
             break;
         }
-        if activate_node_and_parallel_children(snapshot, profile, child, watch_ids, plan) {
+        if activate_node_and_parallel_children(snapshot, profile, child, watch_ids, plan)? {
             slots -= 1;
         }
     }
+    Ok(())
 }

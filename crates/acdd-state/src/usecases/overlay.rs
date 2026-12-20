@@ -62,7 +62,7 @@ impl<'a> StateRuntimeOverlay<'a> {
         local_reader: Option<&'a dyn StateReader>,
         state_db_override: Option<&Path>,
     ) -> Self {
-        let local_checkout = canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
+        let local_checkout = canonical_root(root).unwrap_or_else(|_| root.to_path_buf()); // allow-discard: fall back to raw path
         let local_primary = acdd_core::git::primary_worktree_root(&local_checkout)
             .unwrap_or_else(|| local_checkout.clone());
         let local_db = resolve_effective_state_db_path(&local_primary, state_db_override, adapter);
@@ -79,7 +79,7 @@ impl<'a> StateRuntimeOverlay<'a> {
 
     pub(crate) fn for_roadmap(config: &'a StateEngineConfig, reader: &'a dyn StateReader) -> Self {
         let local_checkout =
-            canonical_root(&config.worktree).unwrap_or_else(|_| config.worktree.clone());
+            canonical_root(&config.worktree).unwrap_or_else(|_| config.worktree.clone()); // allow-discard: fall back to raw path
         let local_primary = acdd_core::git::primary_worktree_root(&local_checkout)
             .unwrap_or_else(|| local_checkout.clone());
         let local_db = config.resolved_state_db_path().0;
@@ -117,7 +117,7 @@ impl<'a> StateRuntimeOverlay<'a> {
         collections: &BTreeMap<String, SpecConfig>,
         f: impl FnOnce(&dyn StateReader, &DepSnapshot) -> Result<T, AcddError>,
     ) -> Result<T, AcddError> {
-        let ws_canon = canonical_root(ws_path).unwrap_or_else(|_| ws_path.to_path_buf());
+        let ws_canon = canonical_root(ws_path).unwrap_or_else(|_| ws_path.to_path_buf()); // allow-discard: fall back to raw path
         let mut guard = self.cache.lock().expect("runtime overlay cache lock");
         if !guard.contains_key(&ws_canon) {
             let db_path = if ws_canon == self.local_checkout || ws_canon == self.local_primary {
@@ -164,7 +164,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
         let reader: &dyn StateReader = if let Some(r) = self.local_reader {
             r
         } else {
-            let root_canon = canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
+            let root_canon = canonical_root(root).unwrap_or_else(|_| root.to_path_buf()); // allow-discard: fall back to raw path
             let db_path = if root_canon == self.local_checkout {
                 self.local_db.clone()
             } else {
@@ -357,7 +357,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             let checkout = if checkout_raw.as_path() == Path::new(".") {
                 checkout_raw
             } else {
-                canonical_root(&checkout_raw).unwrap_or(checkout_raw)
+                canonical_root(&checkout_raw).unwrap_or(checkout_raw) // allow-discard: fall back to raw checkout path
             };
             let persisted = guard.runs.get(&dep.depends_on_run_id).map(|(r, _)| r);
             let scoped = (checkout.as_path() != Path::new(".")).then_some(checkout.as_path());
@@ -414,8 +414,8 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             .filter(|n| n.status == NodeStatus::Completed)
             .filter_map(|n| n.task_ref.clone())
             .collect();
-        let machine_profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run);
-        let claimed_scopes = claimed_unfinished_mutating_scopes(&graph, machine_profile.as_ref());
+        let machine_profile = crate::machine::inputs::decode_machine_profile_from_run(&graph.run)?;
+        let claimed_scopes = claimed_unfinished_mutating_scopes(&graph, machine_profile.as_ref())?;
         let mut projected_tasks = Vec::with_capacity(task_nodes.len());
         for node in &task_nodes {
             let Some(ref task_ref) = node.task_ref else {
@@ -449,7 +449,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
                     node,
                     &claimed_scopes,
                     all_deps_ok,
-                ) =>
+                )? =>
                 {
                     "ready"
                 }

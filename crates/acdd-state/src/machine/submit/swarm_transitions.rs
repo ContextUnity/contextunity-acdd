@@ -14,7 +14,9 @@ use crate::machine::swarm::{
 };
 use crate::machine::tree::gate_def::resolve_gate_def_in_snapshot;
 use crate::machine::tree::linear::cancel_pending_recovery_siblings_if_terminal;
-use crate::machine::tree::nav::{active_claim_for_node, ancestors, collect_descendant_nodes};
+use crate::machine::tree::nav::{
+    active_claim_for_node, ancestors, collect_descendant_nodes, find_node,
+};
 use crate::machine::tree::patch::{effective_node_status, is_terminal_eff};
 use crate::machine::tree::region::{is_pre_task_root_node, is_swarm_container_node};
 use crate::types::{
@@ -332,7 +334,7 @@ fn cascade_parent_container(
     parent_id: &str,
 ) -> Result<bool, AcddError> {
     let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
-    if let Some((parent_node, parent_gate)) = resolve_parallel_parent(snapshot, profile, node) {
+    if let Some((parent_node, parent_gate)) = resolve_parallel_parent(snapshot, profile, node)? {
         if !has_barrier_pending_siblings(snapshot, &parent_node.node_id, Some(&node.node_id)) {
             let before_len = ctx.plan.node_patches.len();
             let mut watch_ids = Vec::new();
@@ -344,7 +346,7 @@ fn cascade_parent_container(
                 &node.node_id,
                 &mut watch_ids,
                 ctx.plan,
-            );
+            )?;
             enqueue_ready_from(ctx, before_len);
         } else if fail_cascaded_parallel_barrier(ctx, node, parent_node, parent_gate)? {
             return Ok(true);
@@ -361,7 +363,7 @@ fn cascade_parent_container(
         &node.node_id,
         &mut recovery_watches,
         ctx.plan,
-    );
+    )?;
     if !all_children_terminal(snapshot, &ctx.plan.node_patches, parent_id) {
         return Ok(false);
     }
@@ -369,6 +371,7 @@ fn cascade_parent_container(
         close_cascaded_shard_root(ctx, node, parent_node)?;
         return Ok(true);
     }
+    // allow-discard: non-gate parent stops cascade
     if let Ok(parent_def) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node) {
         cascade_next_activation(ctx, parent_node, parent_def, NodeStatus::Completed)?;
         return Ok(true);
@@ -420,10 +423,7 @@ fn fail_cascaded_parallel_barrier(
     if any_active_sibling {
         return Ok(false);
     }
-    let Ok(submitted_gate) = resolve_gate_def_in_snapshot(snapshot, profile, ctx.submitted_node)
-    else {
-        return Ok(false);
-    };
+    let submitted_gate = resolve_gate_def_in_snapshot(snapshot, profile, ctx.submitted_node)?;
     let claim_rev = active_claim_for_node(snapshot, &ctx.submitted_node.node_id)
         .map_or(ctx.submitted_node.claim_revision, |c| c.claim_revision);
     let outcome = match ctx.action {
@@ -480,20 +480,15 @@ fn close_cascaded_shard_root(
     close_shard_root(ctx.eval, node, shard_root, current_tree, None, &mut sink)?;
     let watch_ids = sink.watch_ids;
     enqueue_ready_watches(ctx, &watch_ids);
-    let Some(swarm_node) = shard_root
-        .parent_id
-        .as_deref()
-        .and_then(|cid| snapshot.nodes.iter().find(|n| n.node_id == cid))
-    else {
+    let Some(parent_id) = shard_root.parent_id.as_deref() else {
         return Ok(());
     };
+    let swarm_node = find_node(snapshot, parent_id)?;
     if !all_children_terminal(snapshot, &ctx.plan.node_patches, &swarm_node.node_id) {
         return Ok(());
     }
-    match resolve_gate_def_in_snapshot(snapshot, profile, swarm_node) {
-        Ok(swarm_def) => cascade_next_activation(ctx, swarm_node, swarm_def, NodeStatus::Completed),
-        Err(_) => Ok(()),
-    }
+    let swarm_def = resolve_gate_def_in_snapshot(snapshot, profile, swarm_node)?;
+    cascade_next_activation(ctx, swarm_node, swarm_def, NodeStatus::Completed)
 }
 
 fn activate_ready_non_swarm_container(
@@ -524,7 +519,7 @@ fn activate_ready_non_swarm_container(
     let before = ctx.plan.node_patches.len();
     let mut watch_ids = Vec::new();
     let kept_open =
-        activate_node_and_parallel_children(snapshot, profile, node, &mut watch_ids, ctx.plan);
+        activate_node_and_parallel_children(snapshot, profile, node, &mut watch_ids, ctx.plan)?;
     enqueue_ready_from(ctx, before);
     if !kept_open && all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id) {
         cascade_next_activation(ctx, node, gate_def, NodeStatus::Completed)?;
@@ -600,9 +595,10 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == ready_id) else {
             continue;
         };
-        let Ok(gate_def) = resolve_gate_def_in_snapshot(snapshot, profile, node) else {
+        if node.is_shard_root() {
             continue;
-        };
+        }
+        let gate_def = resolve_gate_def_in_snapshot(snapshot, profile, node)?;
 
         if let (Some(_), NodeKind::Container) = (&gate_def.swarm, node.kind) {
             activate_ready_swarm(
@@ -628,9 +624,7 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         }));
 
     for container in enclosing_swarm_containers(snapshot, submitted_node) {
-        let Ok(cdef) = resolve_gate_def_in_snapshot(snapshot, profile, container) else {
-            continue;
-        };
+        let cdef = resolve_gate_def_in_snapshot(snapshot, profile, container)?;
         let Some(sup) = cdef.swarm.as_ref().and_then(|sw| sw.supervisor.as_ref()) else {
             continue;
         };

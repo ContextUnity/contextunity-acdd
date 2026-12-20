@@ -50,10 +50,15 @@ pub(crate) fn save_none_changed_paths(
     node: &crate::types::GateNodeRecord,
     policy: &acdd_core::path_policy::WorkspacePathPolicy,
 ) -> Result<Vec<String>, AcddError> {
-    let base = node
-        .baseline_commit
-        .clone()
-        .or_else(|| crate::git_ops::commit::current_head_commit(target_worktree).ok());
+    let base = match node.baseline_commit.clone() {
+        Some(b) => Some(b),
+        None if crate::usecases::lifecycle::resolve_repo_layout_optional(target_worktree)?
+            .is_some() =>
+        {
+            crate::git_ops::commit::current_head_commit_opt(target_worktree)?
+        }
+        None => None,
+    };
     match base {
         Some(b) => diff_scope_changed_paths(
             target_worktree,

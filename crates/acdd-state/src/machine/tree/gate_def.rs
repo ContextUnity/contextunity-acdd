@@ -38,17 +38,34 @@ fn resolve_enclosing_swarm_gate_def<'a>(
     profile: &'a MachineProfileInput,
     node: &GateNodeRecord,
     gates: &[GateId],
-) -> Option<&'a MachineGateDef> {
-    let swarm_container = find_shard_root(snapshot, node)?
-        .parent_id
-        .as_deref()
-        .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))?;
-    let container_def = resolve_gate_def_in_snapshot(snapshot, profile, swarm_container).ok()?;
-    let sw = container_def.swarm.as_ref()?;
+) -> Result<Option<&'a MachineGateDef>, AcddError> {
+    let Some(root) = find_shard_root(snapshot, node) else {
+        return Ok(None);
+    };
+    let Some(pid) = root.parent_id.as_deref() else {
+        return Ok(None);
+    };
+    let swarm_container = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.node_id == pid)
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "shard '{}' references missing enclosing swarm parent '{pid}'",
+                    root.node_id
+                ),
+            )
+        })?;
+    let container_def = resolve_gate_def_in_snapshot(snapshot, profile, swarm_container)?;
+    let Some(sw) = container_def.swarm.as_ref() else {
+        return Ok(None);
+    };
     if sw.gates.is_empty() && gates.len() == 1 && gates[0] == container_def.id {
-        return Some(container_def);
+        return Ok(Some(container_def));
     }
-    find_root_gate_def(&sw.gates, gates)
+    Ok(find_root_gate_def(&sw.gates, gates))
 }
 
 fn resolve_task_gate_def_in_snapshot<'a>(
@@ -57,7 +74,7 @@ fn resolve_task_gate_def_in_snapshot<'a>(
     node: &GateNodeRecord,
     gates: &[GateId],
 ) -> Result<&'a MachineGateDef, AcddError> {
-    if let Some(found) = resolve_enclosing_swarm_gate_def(snapshot, profile, node, gates) {
+    if let Some(found) = resolve_enclosing_swarm_gate_def(snapshot, profile, node, gates)? {
         return Ok(found);
     }
     let mut matches = Vec::new();

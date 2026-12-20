@@ -9,6 +9,7 @@ use super::region::{
 };
 use crate::machine::inputs::MachineProfileInput;
 use crate::types::{GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan};
+use acdd_core::errors::AcddError;
 use std::collections::BTreeSet;
 
 /// Return `true` when `container` progresses its direct children linearly (`mode: linear` or shard root).
@@ -16,11 +17,44 @@ pub(crate) fn is_linear_container(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
     container: &GateNodeRecord,
-) -> bool {
-    !is_swarm_container_node(snapshot, container)
-        && (container.is_shard_root()
-            || resolve_gate_def_in_snapshot(snapshot, profile, container)
-                .is_ok_and(|g| g.mode == acdd_core::GateMode::Linear))
+) -> Result<bool, AcddError> {
+    if is_swarm_container_node(snapshot, container) {
+        return Ok(false);
+    }
+    if container.is_shard_root() {
+        return Ok(true);
+    }
+    Ok(
+        resolve_gate_def_in_snapshot(snapshot, profile, container)?.mode
+            == acdd_core::GateMode::Linear,
+    )
+}
+
+fn sibling_targets_candidate(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    sib: &GateNodeRecord,
+    candidate_id: &str,
+    on_fail: bool,
+) -> Result<bool, AcddError> {
+    for from_node in std::iter::once(sib).chain(collect_descendant_nodes(snapshot, &sib.node_id)) {
+        if from_node.is_shard_root() || from_node.status == NodeStatus::Cancelled {
+            continue;
+        }
+        let def = resolve_gate_def_in_snapshot(snapshot, profile, from_node)?;
+        let selectors: Vec<&str> = if on_fail {
+            def.fail.as_ref().map(|f| f.targets()).unwrap_or_default()
+        } else {
+            def.pass.as_deref().into_iter().collect()
+        };
+        if selectors.into_iter().any(|selector_id| {
+            resolve_relative_gate_target(snapshot, from_node, selector_id)
+                .is_some_and(|target| target.node_id == candidate_id)
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Return `true` when `candidate` is a recovery sibling in a linear container
@@ -29,16 +63,15 @@ pub(crate) fn is_recovery_gate_sibling(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
     candidate: &GateNodeRecord,
-) -> bool {
-    if candidate.parent_id.is_none()
-        && !is_pre_task_root_node(snapshot, candidate)
-        && !is_post_task_root_node(snapshot, candidate)
+) -> Result<bool, AcddError> {
+    if candidate.is_shard_root()
+        || (candidate.parent_id.is_none()
+            && !is_pre_task_root_node(snapshot, candidate)
+            && !is_post_task_root_node(snapshot, candidate))
     {
-        return false;
+        return Ok(false);
     }
-    if resolve_gate_def_in_snapshot(snapshot, profile, candidate).is_err() {
-        return false;
-    }
+    resolve_gate_def_in_snapshot(snapshot, profile, candidate)?;
     let mut siblings: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
@@ -53,31 +86,24 @@ pub(crate) fn is_recovery_gate_sibling(
         .collect();
     siblings.sort_by_key(|n| n.seq_order);
     let Some(cand_idx) = siblings.iter().position(|n| n.node_id == candidate.node_id) else {
-        return false;
+        return Ok(false);
     };
-    let sibling_targets_candidate = |sib: &GateNodeRecord, on_fail: bool| -> bool {
-        std::iter::once(sib)
-            .chain(collect_descendant_nodes(snapshot, &sib.node_id))
-            .any(|from_node| {
-                let Ok(def) = resolve_gate_def_in_snapshot(snapshot, profile, from_node) else {
-                    return false;
-                };
-                let selectors: Vec<&str> = if on_fail {
-                    def.fail.as_ref().map(|f| f.targets()).unwrap_or_default()
-                } else {
-                    def.pass.as_deref().into_iter().collect()
-                };
-                selectors.into_iter().any(|selector_id| {
-                    resolve_relative_gate_target(snapshot, from_node, selector_id)
-                        .is_some_and(|target| target.node_id == candidate.node_id)
-                })
-            })
-    };
-    let targeted_by_earlier_fail = siblings[..cand_idx]
-        .iter()
-        .any(|s| sibling_targets_candidate(s, true));
-    let targeted_by_any_pass = siblings.iter().any(|s| sibling_targets_candidate(s, false));
-    targeted_by_earlier_fail && !targeted_by_any_pass
+    let mut targeted_by_earlier_fail = false;
+    for s in &siblings[..cand_idx] {
+        if sibling_targets_candidate(snapshot, profile, s, &candidate.node_id, true)? {
+            targeted_by_earlier_fail = true;
+            break;
+        }
+    }
+    if !targeted_by_earlier_fail {
+        return Ok(false);
+    }
+    for s in &siblings {
+        if sibling_targets_candidate(snapshot, profile, s, &candidate.node_id, false)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn has_next_non_recovery_linear_sibling(
@@ -85,40 +111,44 @@ pub(crate) fn has_next_non_recovery_linear_sibling(
     profile: &MachineProfileInput,
     patches: &[NodeStatusPatch],
     start: &GateNodeRecord,
-) -> bool {
+) -> Result<bool, AcddError> {
     let mut cur = start;
     let mut seen: BTreeSet<&str> = BTreeSet::from([start.node_id.as_str()]);
-    while let Some(next) = find_next_linear_sibling(snapshot, profile, patches, cur) {
+    while let Some(next) = find_next_linear_sibling(snapshot, profile, patches, cur)? {
         if !seen.insert(next.node_id.as_str()) {
-            return false;
+            return Ok(false);
         }
         if !is_precompleted_skip(snapshot, patches, next) {
-            return true;
+            return Ok(true);
         }
-        if let Some(pid) = resolve_gate_def_in_snapshot(snapshot, profile, next)
-            .ok()
-            .and_then(|d| d.pass.as_deref())
+        if next.is_shard_root() {
+            cur = next;
+            continue;
+        }
+        if let Some(pid) = resolve_gate_def_in_snapshot(snapshot, profile, next)?
+            .pass
+            .as_deref()
         {
             let Some(target) = resolve_relative_gate_target(snapshot, next, pid) else {
-                return false;
+                return Ok(false);
             };
             if target.seq_order <= next.seq_order
-                || is_recovery_gate_sibling(snapshot, profile, target)
+                || is_recovery_gate_sibling(snapshot, profile, target)?
                 || !seen.insert(target.node_id.as_str())
             {
-                return false;
+                return Ok(false);
             }
             if !is_precompleted_skip(snapshot, patches, target)
                 && !is_terminal_eff(snapshot, patches, &target.node_id)
             {
-                return true;
+                return Ok(true);
             }
             cur = target;
             continue;
         }
         cur = next;
     }
-    false
+    Ok(false)
 }
 
 pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
@@ -128,9 +158,9 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
     exclude_id: &str,
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) -> bool {
-    if !is_linear_container(snapshot, profile, parent_node) {
-        return false;
+) -> Result<bool, AcddError> {
+    if !is_linear_container(snapshot, profile, parent_node)? {
+        return Ok(false);
     }
     let incomplete: Vec<&'a GateNodeRecord> = snapshot
         .nodes
@@ -141,14 +171,16 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
                 && !is_terminal_eff(snapshot, &plan.node_patches, &n.node_id)
         })
         .collect();
-    if incomplete.is_empty()
-        || !incomplete.iter().all(|n| {
-            effective_node_status(snapshot, &plan.node_patches, &n.node_id)
-                == Some(NodeStatus::Pending)
-                && is_recovery_gate_sibling(snapshot, profile, n)
-        })
-    {
-        return false;
+    if incomplete.is_empty() {
+        return Ok(false);
+    }
+    for n in &incomplete {
+        if effective_node_status(snapshot, &plan.node_patches, &n.node_id)
+            != Some(NodeStatus::Pending)
+            || !is_recovery_gate_sibling(snapshot, profile, n)?
+        {
+            return Ok(false);
+        }
     }
     for n in incomplete {
         upsert_patch(
@@ -159,7 +191,27 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
             Some(NodeStatus::Cancelled),
         );
     }
-    true
+    Ok(true)
+}
+
+pub(crate) fn pick_next_non_recovery<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    cur_node: &GateNodeRecord,
+    same: impl Fn(&GateNodeRecord) -> bool,
+) -> Result<Option<&'a GateNodeRecord>, AcddError> {
+    let mut cands: Vec<&'a GateNodeRecord> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.node_id != cur_node.node_id && n.seq_order > cur_node.seq_order && same(n))
+        .collect();
+    cands.sort_by_key(|n| n.seq_order);
+    for n in cands {
+        if !is_recovery_gate_sibling(snapshot, profile, n)? {
+            return Ok(Some(n));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn find_next_linear_sibling<'a>(
@@ -167,28 +219,23 @@ pub(crate) fn find_next_linear_sibling<'a>(
     profile: &MachineProfileInput,
     patches: &[crate::types::NodeStatusPatch],
     cur_node: &GateNodeRecord,
-) -> Option<&'a GateNodeRecord> {
+) -> Result<Option<&'a GateNodeRecord>, AcddError> {
     let pick_next = |same: &dyn Fn(&GateNodeRecord) -> bool| {
-        snapshot
-            .nodes
-            .iter()
-            .filter(|n| {
-                n.node_id != cur_node.node_id
-                    && n.seq_order > cur_node.seq_order
-                    && same(n)
-                    && !is_recovery_gate_sibling(snapshot, profile, n)
-                    && (matches!(
-                        effective_node_status(snapshot, patches, &n.node_id),
-                        Some(NodeStatus::Pending | NodeStatus::Stale)
-                    ) || is_precompleted_skip(snapshot, patches, n))
-            })
-            .min_by_key(|n| n.seq_order)
+        pick_next_non_recovery(snapshot, profile, cur_node, |n| {
+            same(n)
+                && (matches!(
+                    effective_node_status(snapshot, patches, &n.node_id),
+                    Some(NodeStatus::Pending | NodeStatus::Stale)
+                ) || is_precompleted_skip(snapshot, patches, n))
+        })
     };
     if let Some(ref pid) = cur_node.parent_id {
-        let parent = find_node(snapshot, pid).ok()?;
-        return is_linear_container(snapshot, profile, parent)
-            .then(|| pick_next(&|n| n.parent_id.as_deref() == Some(pid.as_str())))
-            .flatten();
+        let parent = find_node(snapshot, pid)?;
+        return if is_linear_container(snapshot, profile, parent)? {
+            pick_next(&|n| n.parent_id.as_deref() == Some(pid.as_str()))
+        } else {
+            Ok(None)
+        };
     }
     if is_pre_task_root_node(snapshot, cur_node) {
         return pick_next(&|n| is_pre_task_root_node(snapshot, n));
@@ -196,11 +243,13 @@ pub(crate) fn find_next_linear_sibling<'a>(
     if is_post_task_root_node(snapshot, cur_node) {
         return pick_next(&|n| is_post_task_root_node(snapshot, n));
     }
-    (is_root_region_candidate(snapshot, cur_node)
+    if is_root_region_candidate(snapshot, cur_node)
         && !snapshot
             .nodes
             .iter()
-            .any(|n| is_swarm_container_node(snapshot, n) || n.task_ref.is_some()))
-    .then(|| pick_next(&|n| is_root_region_candidate(snapshot, n)))
-    .flatten()
+            .any(|n| is_swarm_container_node(snapshot, n) || n.task_ref.is_some())
+    {
+        return pick_next(&|n| is_root_region_candidate(snapshot, n));
+    }
+    Ok(None)
 }

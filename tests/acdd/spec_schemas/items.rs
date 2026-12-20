@@ -969,6 +969,25 @@ fn docs_specs_parameterized_required_and_freshness_matrix() {
         matches!(non_spec_changed, DomainCheckOutcome::Failed { .. }),
         "expected Failed when changed_paths lacks target spec: {non_spec_changed:?}"
     );
+    // Malformed changed active spec must fail `required: true` instead of matching silently.
+    let bad_spec_rel = "docs/research/BAD-YAML.md";
+    fs::write(root.join(bad_spec_rel), "---\nid: [unclosed\n---\n").unwrap();
+    let bad_spec_res = providers
+        .run_check(
+            "docs.specs",
+            &req_params,
+            &make_req(vec![bad_spec_rel.to_owned()]),
+        )
+        .unwrap();
+    fs::remove_file(root.join(bad_spec_rel)).unwrap();
+    assert!(
+        matches!(
+            &bad_spec_res,
+            DomainCheckOutcome::Failed { diagnostics, .. }
+                if diagnostics.iter().any(|d| d.contains("BAD-YAML.md") && d.contains("ACDD_SPEC_SCHEMA_INVALID"))
+        ),
+        "expected Failed parse error for malformed changed spec: {bad_spec_res:?}"
+    );
 
     let pass_req = make_req(vec!["docs/research/RES-001.md".to_owned()]);
     let run_res = providers

@@ -309,7 +309,7 @@ fn dispatch_read_with_session(
     page: &QueryOptions,
     source: &SourceOptions,
 ) -> Result<Value> {
-    let node_ctx = ctx.services.active_node_context().ok().flatten();
+    let node_ctx = ctx.services.active_node_context().ok().flatten(); // allow-discard: read works without active node context
     let run_read = |reader: Option<&CodeMapReader>| {
         acdd_index::reader::acdd_read_tool(
             ctx.root,

@@ -88,7 +88,7 @@ pub(crate) fn extract_tree_with_language_context(
         let syntax = ctx
             .profile
             .syntax_grammar_spec_for_language(&ctx.root.language())
-            .and_then(|spec| spec.compile_cached(&ctx.root.language()).ok());
+            .and_then(|spec| spec.compile_cached(&ctx.root.language()).ok()); // allow-discard: optional syntax grammar for route extraction
         routes::RouteContext::prepare(ctx.root, ctx.source, ctx.language_context, syntax)
     } else {
         routes::RouteContext::default()

@@ -136,8 +136,37 @@ pub fn compute_schedule(
     snapshot: &RunGraphSnapshot,
     obs: &ValidatedObservations,
 ) -> Result<ScheduleReport, AcddError> {
-    let decoded = decode_machine_profile_from_run(&snapshot.run);
+    let decoded = decode_machine_profile_from_run(&snapshot.run)?;
     compute_schedule_with_profile(snapshot, decoded.as_ref(), obs)
+}
+
+fn has_parallel_active_in_place(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    node: &GateNodeRecord,
+    block_on_missing: bool,
+) -> Result<bool, AcddError> {
+    let mut saw_blocker = false;
+    for other in &snapshot.nodes {
+        if other.node_id == node.node_id
+            || other.status != NodeStatus::InProgress
+            || (block_on_missing && other.kind == NodeKind::Container && !other.is_shard_root())
+        {
+            continue;
+        }
+        let shared = match profile {
+            Some(p) => shares_parallel_ancestor(snapshot, p, node, other)?,
+            None => false,
+        };
+        if !block_on_missing && shared {
+            return Ok(true);
+        }
+        if block_on_missing && !shared {
+            saw_blocker = true;
+            break;
+        }
+    }
+    Ok(saw_blocker)
 }
 
 fn collect_ready_root_nodes(
@@ -145,7 +174,7 @@ fn collect_ready_root_nodes(
     profile: Option<&MachineProfileInput>,
     post_task_ready: bool,
     any_active_in_place: bool,
-) -> Vec<String> {
+) -> Result<Vec<String>, AcddError> {
     let mut ready_root_nodes = Vec::new();
     for node in &snapshot.nodes {
         if node.kind != NodeKind::Gate
@@ -158,17 +187,11 @@ fn collect_ready_root_nodes(
         if is_post_task_root_node(snapshot, node) && !post_task_ready {
             continue;
         }
-        let blocked_by_in_place = any_active_in_place
-            && !snapshot.nodes.iter().any(|other| {
-                other.node_id != node.node_id
-                    && other.status == NodeStatus::InProgress
-                    && profile.is_some_and(|p| shares_parallel_ancestor(snapshot, p, node, other))
-            });
-        if !blocked_by_in_place {
+        if !any_active_in_place || has_parallel_active_in_place(snapshot, profile, node, false)? {
             ready_root_nodes.push(node.node_id.clone());
         }
     }
-    ready_root_nodes
+    Ok(ready_root_nodes)
 }
 
 /// Compute ready nodes, post-task barrier status, and topological execution waves
@@ -193,7 +216,7 @@ pub(crate) fn compute_schedule_with_profile(
         snapshot.run.isolation == IsolationMode::InPlace && has_any_in_progress_node(snapshot);
     let post_task_ready = all_tasks_completed && post_task_blocked_reason.is_none();
     let ready_root_nodes =
-        collect_ready_root_nodes(snapshot, profile, post_task_ready, any_active_in_place);
+        collect_ready_root_nodes(snapshot, profile, post_task_ready, any_active_in_place)?;
 
     let task_nodes: Vec<&GateNodeRecord> = snapshot
         .nodes
@@ -201,7 +224,7 @@ pub(crate) fn compute_schedule_with_profile(
         .filter(|n| n.is_shard_root())
         .collect();
 
-    let claimed_scopes = claimed_unfinished_mutating_scopes(snapshot, profile);
+    let claimed_scopes = claimed_unfinished_mutating_scopes(snapshot, profile)?;
 
     let mut ready_tasks = Vec::new();
     for task_node in &task_nodes {
@@ -215,7 +238,7 @@ pub(crate) fn compute_schedule_with_profile(
             task_node,
             &claimed_scopes,
             deps_satisfied,
-        ) {
+        )? {
             ready_tasks.push(task_ref.clone());
         }
     }
@@ -239,34 +262,29 @@ pub(crate) fn is_task_schedule_eligible(
     task_node: &GateNodeRecord,
     claimed_unfinished: &[(TaskRef, Vec<String>)],
     deps_satisfied: bool,
-) -> bool {
+) -> Result<bool, AcddError> {
     if !pre_task_barrier_satisfied(snapshot) {
-        return false;
+        return Ok(false);
     }
     if snapshot.run.isolation == IsolationMode::InPlace
-        && snapshot.nodes.iter().any(|other| {
-            other.node_id != task_node.node_id
-                && (other.kind != NodeKind::Container || other.is_shard_root())
-                && other.status == NodeStatus::InProgress
-                && !profile.is_some_and(|p| shares_parallel_ancestor(snapshot, p, task_node, other))
-        })
+        && has_parallel_active_in_place(snapshot, profile, task_node, true)?
     {
-        return false;
+        return Ok(false);
     }
     if !matches!(task_node.status, NodeStatus::Ready | NodeStatus::Pending) {
-        return false;
+        return Ok(false);
     }
     let Some(ref task_ref) = task_node.task_ref else {
-        return false;
+        return Ok(false);
     };
     if !deps_satisfied {
-        return false;
+        return Ok(false);
     }
-    if !task_next_ready_gate_is_mutating(snapshot, profile, task_node) {
-        return true;
+    if !task_next_ready_gate_is_mutating(snapshot, profile, task_node)? {
+        return Ok(true);
     }
     let my_scope = container_scope(snapshot, task_node);
-    !claimed_unfinished.iter().any(|(other_ref, other_scope)| {
+    Ok(!claimed_unfinished.iter().any(|(other_ref, other_scope)| {
         if other_ref == task_ref {
             return false;
         }
@@ -280,16 +298,16 @@ pub(crate) fn is_task_schedule_eligible(
                 )
             });
         !distinct_worktree && scopes_overlap(&my_scope, other_scope)
-    })
+    }))
 }
 
 fn task_next_ready_gate_is_mutating(
     snapshot: &RunGraphSnapshot,
     profile: Option<&MachineProfileInput>,
     task_node: &GateNodeRecord,
-) -> bool {
+) -> Result<bool, AcddError> {
     let Some(profile) = profile else {
-        return true;
+        return Ok(true);
     };
     let mut ready_gates = snapshot
         .nodes
@@ -300,18 +318,23 @@ fn task_next_ready_gate_is_mutating(
                 && n.status == NodeStatus::Ready
         })
         .peekable();
-    if ready_gates.peek().is_some() {
-        return ready_gates.any(|gate_node| {
-            resolve_gate_def_in_snapshot(snapshot, profile, gate_node)
-                .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
-        });
+    let iter: Box<dyn Iterator<Item = &GateNodeRecord>> = if ready_gates.peek().is_some() {
+        Box::new(ready_gates)
+    } else {
+        Box::new(snapshot.nodes.iter().filter(|n| {
+            n.kind == NodeKind::Gate
+                && n.task_ref == task_node.task_ref
+                && n.status != NodeStatus::Cancelled
+        }))
+    };
+    for gate_node in iter {
+        if resolve_gate_def_in_snapshot(snapshot, profile, gate_node)?.save
+            != crate::workflow::SavePolicy::None
+        {
+            return Ok(true);
+        }
     }
-    snapshot.nodes.iter().any(|gate_node| {
-        gate_node.kind == NodeKind::Gate
-            && gate_node.task_ref == task_node.task_ref
-            && resolve_gate_def_in_snapshot(snapshot, profile, gate_node)
-                .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
-    })
+    Ok(false)
 }
 
 fn collect_wave_eligible_tasks(

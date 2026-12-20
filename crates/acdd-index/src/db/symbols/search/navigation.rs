@@ -97,7 +97,7 @@ impl<'a> SearchSourceCache<'a> {
     fn read(&mut self, path: &str) -> Option<&str> {
         self.files
             .entry(path.to_owned())
-            .or_insert_with(|| self.loader.read(self.conn, self.root, path).ok())
+            .or_insert_with(|| self.loader.read(self.conn, self.root, path).ok()) // allow-discard: unreadable preview source returns None
             .as_deref()
     }
 }
@@ -108,18 +108,30 @@ fn apply_indexed_text_match_preview(
     pattern: &str,
     include_preview: bool,
     preview_bytes_per_hit: usize,
-) -> Option<(String, SourcePreviewWindowDto)> {
-    let start = usize::try_from(item.line).ok()?;
-    let end = usize::try_from(item.end_line).ok()?;
-    let text = sources.read(&item.path)?;
-    let matched = resolve_indexed_text_match(text, start, end, pattern, preview_bytes_per_hit)?;
+) -> Result<Option<(String, SourcePreviewWindowDto)>> {
+    let Some(start) = usize::try_from(item.line).ok() else {
+        return Ok(None);
+    };
+    let Some(end) = usize::try_from(item.end_line).ok() else {
+        return Ok(None);
+    };
+    let Some(text) = sources.read(&item.path) else {
+        return Ok(None);
+    };
+    let Some(matched) =
+        resolve_indexed_text_match(text, start, end, pattern, preview_bytes_per_hit)?
+    else {
+        return Ok(None);
+    };
     item.line = matched.line as u64;
     item.match_snippet = Some(matched.snippet);
     if !include_preview {
-        return None;
+        return Ok(None);
     }
-    let (preview_src, win_start, win_end) = matched.preview?;
-    Some((
+    let Some((preview_src, win_start, win_end)) = matched.preview else {
+        return Ok(None);
+    };
+    Ok(Some((
         preview_src,
         SourcePreviewWindowDto {
             start_line: win_start,
@@ -127,7 +139,7 @@ fn apply_indexed_text_match_preview(
             body_lines: win_end.saturating_sub(win_start) + 1,
             has_more: false,
         },
-    ))
+    )))
 }
 
 /// Searches and adds indexed signatures and bounded navigation previews in page order.
@@ -247,6 +259,7 @@ fn attach_navigation_preview(
                 offset: 0,
             };
             if let Ok((source, preview)) =
+                // allow-discard: optional source preview omitted when unavailable
                 source_preview(conn, &node, text, &options, preview_bytes)
             {
                 dto.source = Some(source);
@@ -281,7 +294,7 @@ pub(super) fn search_code_with_navigation(
     let ids: Vec<&str> = page.items.iter().map(|hit| hit.id.as_str()).collect();
     let metadata = indexed_node_metadata(conn, &ids)?;
     let caller_counts = if !options.exact && include_pulse {
-        batched_inbound_caller_counts(conn, &ids).ok()
+        batched_inbound_caller_counts(conn, &ids).ok() // allow-discard: caller counts are optional pulse enrichment
     } else {
         None
     };
@@ -307,7 +320,7 @@ pub(super) fn search_code_with_navigation(
                 &pattern,
                 previews_enabled,
                 PREVIEW_BYTES_PER_HIT,
-            )
+            )?
         } else {
             None
         };

@@ -146,7 +146,7 @@ pub(super) fn read_staged_blobs<'p>(
         return HashMap::new();
     }
     let specs: Vec<(&str, &str)> = rels.iter().map(|&r| ("", r)).collect();
-    let blobs = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[])
+    let blobs = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) // allow-discard: staged blob read failure treated as missing
         .unwrap_or_default()
         .into_iter()
         .map(|b| b.map_err(drop));

@@ -747,6 +747,7 @@ impl<'a> ValueFlowIndex<'a> {
         if let Some(facts) = resolver.value_flow(node) {
             Some(Cow::Borrowed(facts))
         } else if !resolver.has_typed_flows() {
+            // allow-discard: corrupt/absent value flow yields None
             ValueFlowFacts::deserialize_for_scope(
                 node.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW),
                 false,

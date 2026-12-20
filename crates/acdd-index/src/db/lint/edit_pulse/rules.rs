@@ -128,7 +128,7 @@ fn load_bounded_dependency_registry(root: &Path, live_code: &[LiveCodeFile]) -> 
         return DependencyRegistry::bundled_framework_rules();
     }
     let manifest_vec: Vec<PathBuf> = manifests.into_iter().collect();
-    DependencyRegistry::try_collect_with_paths(root, None, &manifest_vec)
+    DependencyRegistry::try_collect_with_paths(root, None, &manifest_vec) // allow-discard: fall back to bundled framework rules
         .unwrap_or_else(|_| DependencyRegistry::bundled_framework_rules())
 }
 
@@ -291,6 +291,7 @@ fn extract_unindexed_link_neighbors(
         else {
             continue;
         };
+        // allow-discard: skip unparseable neighbor file
         if let Ok(typed) = crate::ast::extract_typed(&cand, lang, &src) {
             catalog.insert(cand, typed);
         }

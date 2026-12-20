@@ -22,7 +22,7 @@ pub(super) fn workflow_uses_diff(gates: &[crate::machine::MachineGateDef]) -> bo
     gates.iter().any(|g| {
         g.when
             .as_deref()
-            .and_then(|w| crate::workflow::when::WhenExpr::parse(w).ok())
+            .and_then(|w| crate::workflow::when::WhenExpr::parse(w).ok()) // allow-discard: invalid `when` expr is rejected by workflow validation
             .is_some_and(|e| e.references_diff())
             || workflow_uses_diff(&g.children)
             || g.swarm
@@ -89,14 +89,16 @@ fn resolve_lock_free_diff_paths(
             policy,
         );
     }
-    if let Ok(head_oid) = crate::git_ops::commit::current_head_commit(target_worktree) {
-        return diff_scope_changed_paths(
-            target_worktree,
-            crate::types::IsolationMode::Worktree,
-            Some(&head_oid),
-            None,
-            policy,
-        );
+    if crate::usecases::lifecycle::resolve_repo_layout_optional(target_worktree)?.is_some() {
+        if let Some(head_oid) = crate::git_ops::commit::current_head_commit_opt(target_worktree)? {
+            return diff_scope_changed_paths(
+                target_worktree,
+                crate::types::IsolationMode::Worktree,
+                Some(&head_oid),
+                None,
+                policy,
+            );
+        }
     }
     Ok(Vec::new())
 }
@@ -215,7 +217,7 @@ pub(super) fn prepare_submit_observations<'m>(
         scope_changed_paths
     };
 
-    let closes_container = machine_profile.gate_closes_container(snapshot, node, machine_gate);
+    let closes_container = machine_profile.gate_closes_container(snapshot, node, machine_gate)?;
     let unintegrated_tasks = if closes_container && is_post_task_root_node(snapshot, node) {
         let inputs = collect_integration_inputs(snapshot);
         let scope_mode = match &machine_gate.save {

@@ -57,10 +57,11 @@ fn verify_owned_worktree_registration(
     porcelain_branch: Option<&str>,
 ) -> bool {
     if canon_p != root
-        && (git_rev_parse_path_exact(canon_p, "--show-toplevel")
+        && (git_rev_parse_path_exact(canon_p, "--show-toplevel") // allow-discard: failed toplevel probe fails closed to false
             .ok()
             .as_deref()
             != Some(canon_p)
+            // allow-discard: failed common-dir probe fails closed to false
             || git_common_dir(canon_p).ok().as_deref() != Some(expected_common))
     {
         return false;
@@ -223,6 +224,7 @@ pub fn primary_worktree_root(root: &Path) -> Option<PathBuf> {
     if !root.join(".git").exists() {
         return None;
     }
+    // allow-discard: non-git or unreadable repo returns None
     if let Some(common_dir) = linked_common_dir(root).or_else(|| git_common_dir(root).ok()) {
         if common_dir.file_name() == Some(std::ffi::OsStr::new(".git")) {
             if let Some(parent) = common_dir.parent().filter(|p| p.is_dir()) {
@@ -233,7 +235,7 @@ pub fn primary_worktree_root(root: &Path) -> Option<PathBuf> {
                 );
             }
         }
-        return list_owned_worktrees(root)
+        return list_owned_worktrees(root) // allow-discard: fall back to common_dir when worktree list is unavailable
             .ok()
             .and_then(|v| v.into_iter().next())
             .or(Some(common_dir));
@@ -263,7 +265,7 @@ pub fn filter_gitignored_dirs(root: &Path, dirs: &[String]) -> PathSet {
 
 fn git_rel_paths(root: &Path, args: &str, stdin: Option<&[u8]>) -> PathSet {
     let args: Vec<&str> = args.split(' ').collect();
-    let out = run_git_raw(root, &args, None, &[], stdin).ok();
+    let out = run_git_raw(root, &args, None, &[], stdin).ok(); // allow-discard: documented empty set outside Git repos
     let stdout = out.filter(|o| o.status.success()).map(|o| o.stdout);
     let entries = stdout.iter().flat_map(|s| s.split(|&b| b == 0));
     entries

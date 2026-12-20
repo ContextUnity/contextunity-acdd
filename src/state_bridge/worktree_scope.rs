@@ -19,7 +19,7 @@ pub(super) fn index_generation(reader: Option<&CodeMapReader>) -> String {
         detail: Detail::Compact,
         generation: None,
     };
-    reader
+    reader // allow-discard: unreadable index reports "unknown" generation
         .generation(&opts)
         .unwrap_or_else(|_| "unknown".to_owned())
 }

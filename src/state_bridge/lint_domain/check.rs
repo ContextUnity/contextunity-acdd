@@ -83,6 +83,7 @@ fn compute_lint_live_digest(
 ) -> String {
     let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
 
+    // allow-discard: skip unconfined config path in digest
     if let Ok(cfg_path) = checked_child(&req.worktree, Path::new(ACDD_CONFIG_FILE)) {
         file_hashes.insert(
             format!("__adapter__:{ACDD_CONFIG_FILE}"),
@@ -95,6 +96,7 @@ fn compute_lint_live_digest(
             hash_file_or_marker(&explicit, "<missing>"),
         );
     }
+    // allow-discard: optional digest salt
     if let Ok(arch_digest) = acdd_core::format::hash::sha256_serde_json_hex(lint) {
         file_hashes.insert("__adapter_architecture__".to_owned(), arch_digest);
     }
@@ -105,6 +107,7 @@ fn compute_lint_live_digest(
         );
     file_hashes.insert("__lint_allow__".to_owned(), allow_hash);
     if !req.deferred_public_seams.is_empty() {
+        // allow-discard: optional digest salt
         if let Ok(d) = acdd_core::format::hash::sha256_serde_json_hex(&req.deferred_public_seams) {
             file_hashes.insert("__deferred_public_seams__".to_owned(), d);
         }
@@ -138,6 +141,7 @@ fn hash_scoped_lint_sources(
         if is_doc_path(&rel) || languages::for_path(Path::new(&rel)).is_none() {
             continue;
         }
+        // allow-discard: skip unconfined source path in digest
         if let Ok(abs) = checked_child(&req.worktree, Path::new(&rel)) {
             file_hashes.insert(rel, hash_file_or_marker(&abs, "<deleted>"));
         }
@@ -149,7 +153,7 @@ fn hash_scoped_lint_sources(
         if is_doc_path(&norm) || languages::for_path(Path::new(&norm)).is_none() {
             continue;
         }
-        let hash = checked_child(&req.worktree, Path::new(&norm))
+        let hash = checked_child(&req.worktree, Path::new(&norm)) // allow-discard: unconfined path treated as deleted in digest
             .ok()
             .filter(|abs| abs.is_file())
             .map_or_else(
@@ -478,7 +482,7 @@ fn ratchet_diagnostics(
     pulse: &db_lint::EditPulseRequest<'_>,
 ) -> Vec<String> {
     let findings = (!req.changed_paths.is_empty())
-        .then(|| acdd_index::db::evaluate_edit_pulse(Some(reader), pulse).ok())
+        .then(|| acdd_index::db::evaluate_edit_pulse(Some(reader), pulse).ok()) // allow-discard: edit_pulse ratchet hints are best-effort
         .flatten()
         .map(|report| report.findings)
         .unwrap_or_default();
@@ -503,6 +507,7 @@ fn collect_lint_pass_xray_diagnostics(
     if req.changed_paths.is_empty() {
         return xray_diagnostics;
     }
+    // allow-discard: xray cochange hints are best-effort
     if let Ok(siblings) = reader.untouched_cochange_siblings(
         &req.worktree,
         &req.changed_paths,

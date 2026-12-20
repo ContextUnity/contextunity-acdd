@@ -167,8 +167,14 @@ fn load_anchor_slugs(
         else {
             continue;
         };
-        if let Ok(sections) =
-            crate::docs::extract_with_details_with_zones(target_path, &content, 0.0, &[], None)
+        if let Ok(sections) = // allow-discard: unparseable doc yields no anchor slugs
+            crate::docs::extract_with_details_with_zones(
+                target_path,
+                &content,
+                0.0,
+                &[],
+                None,
+            )
         {
             let set = sections
                 .into_iter()
@@ -295,6 +301,7 @@ fn load_unindexed_disk_symbol_targets(
         };
         indexed_code_paths.insert(target_path.to_owned());
         line_count_cache.insert(target_path.to_owned(), Some(src.lines().count().max(1)));
+        // allow-discard: skip unparseable unindexed file
         if let Ok(typed) = crate::ast::extract_typed(target_path, lang.id(), &src) {
             let fake = LiveCodeFile {
                 path: target_path.to_owned(),
@@ -385,6 +392,7 @@ fn check_live_symbol_claims(
         let source_lines = *line_count_cache
             .entry(claim.target_path.clone())
             .or_insert_with(|| {
+                // allow-discard: unreadable source skips line-range check
                 acdd_core::fs::confined_io::read_confined_regular_utf8(
                     root,
                     Path::new(&claim.target_path),

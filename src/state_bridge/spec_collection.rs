@@ -202,7 +202,7 @@ fn is_matching_spec_rel(rel: &str, globs: &[String], predicate: impl Fn(&str) ->
 
 fn collection_dirs(cols: &BTreeMap<String, SpecConfig>, root: &Path) -> BTreeSet<PathBuf> {
     cols.values()
-        .filter_map(|cfg| cfg.resolve_dirs(root).ok())
+        .filter_map(|cfg| cfg.resolve_dirs(root).ok()) // allow-discard: skip unresolvable spec dir
         .flatten()
         .collect()
 }
@@ -346,7 +346,7 @@ fn push_spec_document_entries(
         return;
     }
     let resolved_schema =
-        acdd_spec::schema::resolve_spec_schema(doc.spec.as_deref(), owning_col, effective_cols)
+        acdd_spec::schema::resolve_spec_schema(doc.spec.as_deref(), owning_col, effective_cols) // allow-discard: optional schema for item enrichment
             .ok();
     for (item_col_key, items_vec) in &doc.items {
         let item_schema = resolved_schema

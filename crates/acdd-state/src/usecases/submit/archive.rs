@@ -421,8 +421,10 @@ fn load_spec_for_tombstone(
     collection_hint: Option<&str>,
 ) -> Option<SpecDocument> {
     if let (Some(arch_rel), Some(commit_oid)) = (archive_path, closed_commit) {
+        // allow-discard: fall back to other tombstone spec candidates
         if let Ok(Some(raw)) = read_git_blob_utf8(target_worktree, commit_oid.as_str(), arch_rel) {
             if let Ok(doc) =
+                // allow-discard: unparseable archive blob falls back to other candidates
                 parse_spec_in_collections(&raw, collections, collection_hint, Some(arch_rel))
             {
                 return Some(doc);
@@ -436,8 +438,9 @@ fn load_spec_for_tombstone(
         spec_path.map(|p| (primary, p)),
     ];
     for (root, rel) in candidates.into_iter().flatten() {
+        // allow-discard: missing candidate falls through to next path
         if let Ok(raw) = read_confined_utf8(root, rel) {
-            if let Ok(doc) =
+            if let Ok(doc) = // allow-discard: unparseable candidate falls through to next path
                 parse_spec_in_collections(&raw, collections, collection_hint, Some(rel))
             {
                 return Some(doc);

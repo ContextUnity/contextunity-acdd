@@ -376,7 +376,7 @@ fn find_valid_module_getter<'a, 'tree>(
     if crate::ast::bindings::scope_bindings(
         getter,
         source,
-        super::PYTHON_SPEC.compile_cached(&getter.language()).ok(),
+        super::PYTHON_SPEC.compile_cached(&getter.language()).ok(), // allow-discard: bindings fall back without grammar
     )
     .rebindings
     .iter()

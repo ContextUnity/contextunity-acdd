@@ -193,7 +193,7 @@ pub(super) fn build_dependency_graph(
             .filter(|_| !info.doc.depends_on.is_empty())
             .and_then(|r| discovered.owning_checkout_for_run(r))
             .filter(|wt| {
-                canonical_root(config.worktree).ok().as_ref() != Some(wt)
+                canonical_root(config.worktree).ok().as_ref() != Some(wt) // allow-discard: compare uncanonicalized miss as not matching current wt
                     && discovered.owned_worktrees.contains(wt)
             });
         let checkout_override = checkout_wt
@@ -330,7 +330,7 @@ fn record_external_active_dep(
     let checkout = if checkout_raw.as_path() == Path::new(".") {
         checkout_raw
     } else {
-        canonical_root(&checkout_raw).unwrap_or(checkout_raw)
+        canonical_root(&checkout_raw).unwrap_or(checkout_raw) // allow-discard: fall back to raw checkout path
     };
     if checkout.as_path() != Path::new(".")
         && checkout.as_path() != root

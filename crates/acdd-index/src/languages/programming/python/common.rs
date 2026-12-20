@@ -44,6 +44,7 @@ pub(super) fn typing_name(value: &str) -> &str {
 
 pub(crate) fn split_python_pipe_types(annotation: &str) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
+    // allow-discard: malformed union annotation returns None
     crate::languages::types::split_top_level_delimited(
         annotation,
         crate::languages::types::DelimitedSplitOptions {

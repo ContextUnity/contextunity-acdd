@@ -2,7 +2,7 @@
 
 use super::common::ensure_no_managed_worktree_collision;
 use crate::context::{GateContextAssembler, SnapshotContextInput};
-use crate::git_ops::commit::{current_branch_name, current_head_commit};
+use crate::git_ops::commit::current_branch_name;
 use crate::git_ops::snapshot::current_scope_tree;
 use crate::git_ops::worktree::{
     canonicalize_macos_var, create_task_worktree, remove_worktree_and_branch, CreateWorktreeReq,
@@ -114,7 +114,7 @@ fn handle_claim_with_container(
                     return Some(false);
                 }
                 let (_, _, create_wt_req) =
-                    plan_claim_worktree(config, repo, &loaded, node, req.worktree.as_deref())
+                    plan_claim_worktree(config, repo, &loaded, node, req.worktree.as_deref()) // allow-discard: failed fast-path takes locked claim path
                         .ok()?;
                 Some(create_wt_req.is_none())
             })
@@ -298,6 +298,7 @@ fn claim_with_loaded(
         Err(err) => {
             if let Some((wt, br)) = created_managed {
                 #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
+                // allow-discard: error-path cleanup before returning err
                 let _ = remove_worktree_and_branch(repo.primary, Some(&wt), Some(&br), true);
             }
             return Err(err);
@@ -305,6 +306,7 @@ fn claim_with_loaded(
     };
 
     #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
+    // allow-discard: post-commit trace JSONL is best-effort
     let _ = append_trace_event(
         repo.layout,
         repo.primary,
@@ -399,9 +401,11 @@ fn execute_claim_in_worktree(
     } else {
         current_scope_tree(&input.target_worktree, None, &policy)?
     };
-    let baseline_commit = (!skip_git_tree && repo.has_git)
-        .then(|| current_head_commit(&input.target_worktree).ok())
-        .flatten();
+    let baseline_commit = if !skip_git_tree && repo.has_git {
+        crate::git_ops::commit::current_head_commit_opt(&input.target_worktree)?
+    } else {
+        None
+    };
 
     let claim_input = ClaimInput {
         node_cursor: input.cursor,

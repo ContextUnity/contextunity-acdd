@@ -114,8 +114,8 @@ fn parse_changed_memory_doc(
         return None;
     }
     let content =
-        acdd_core::fs::confined_io::read_confined_utf8(worktree, std::path::Path::new(rel)).ok()?;
-    let doc = acdd_spec::parse_spec_with_collections(&content, owning_col, collections).ok()?;
+        acdd_core::fs::confined_io::read_confined_utf8(worktree, std::path::Path::new(rel)).ok()?; // allow-discard: deleted or non-UTF8 files are not memory docs
+    let doc = acdd_spec::parse_spec_with_collections(&content, owning_col, collections).ok()?; // allow-discard: non-spec markdown files are skipped
     let is_memory = match doc.spec.as_deref() {
         Some(sel) => {
             sel == "memory"
@@ -279,7 +279,13 @@ fn preload_workspace_spec_items(
         }
     }
     if let Ok((archived, _)) =
-        acdd_spec::discovery::archive::collect_archived_specs(worktree, collections, false, None)
+        // allow-discard: archive scan is best-effort enrichment for memory citation checks
+        acdd_spec::discovery::archive::collect_archived_specs(
+            worktree,
+            collections,
+            false,
+            None,
+        )
     {
         for (_, _, doc) in archived {
             let entry = specs_by_id.entry(doc.id.clone()).or_default();

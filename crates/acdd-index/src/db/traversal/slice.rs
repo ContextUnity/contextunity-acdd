@@ -49,7 +49,7 @@ pub(super) fn slice_paged(
         {
             return Err(error);
         }
-        Err(_) => {}
+        Err(_) => {} // allow-discard: fall through to directory_path lookup
     }
     let Some(path) = reader::directory_path(conn, selector)? else {
         let suggestions = reader::indexed_path_suggestions(conn, selector)?;

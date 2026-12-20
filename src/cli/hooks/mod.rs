@@ -158,7 +158,7 @@ fn evaluate(
     }
     let (paths, searches) = decision::plan(&intents);
     let snapshot = open_snapshot(env)?;
-    let facts = snapshot.reader().hook_facts(&paths, &searches).ok()?;
+    let facts = snapshot.reader().hook_facts(&paths, &searches).ok()?; // allow-discard: hook fails open on unreadable index
     Some(decision::decide(&intents, &facts, surface, mode))
 }
 
@@ -186,6 +186,7 @@ fn evaluate_write(
         return None;
     }
     let snapshot = open_snapshot(env)?;
+    // allow-discard: hook fails open when claim context unavailable
     let claim = crate::state_bridge::active_node_context(
         env.target_root,
         env.adapter,

@@ -14,7 +14,7 @@ use crate::machine::inputs::{
 use crate::machine::submit::eval_ctx::{Attempt, EvalCtx, TransitionSink};
 use crate::machine::swarm::SwarmEvalContext;
 use crate::machine::tree::gate_def::resolve_relative_gate_target;
-use crate::machine::tree::linear::is_recovery_gate_sibling;
+use crate::machine::tree::linear::pick_next_non_recovery;
 use crate::machine::tree::patch::{is_precompleted_skip, reset_subtree};
 use crate::types::{
     ArtifactKind, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
@@ -31,9 +31,9 @@ fn reset_barrier_subtree<'a>(
     current_attempt: (&str, u32),
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) {
+) -> Result<(), AcddError> {
     if is_precompleted_skip(snapshot, &plan.node_patches, node) {
-        return;
+        return Ok(());
     }
     watch_ids.push(node.node_id.as_str());
     let mut patch = crate::machine::clear_claim_patch(&node.node_id, status, true);
@@ -46,11 +46,11 @@ fn reset_barrier_subtree<'a>(
     plan.push_node_patch(patch);
 
     if node.kind != NodeKind::Container {
-        return;
+        return Ok(());
     }
 
     let limit = if status == NodeStatus::Ready {
-        subtree_activation_limit(snapshot, profile, node)
+        subtree_activation_limit(snapshot, profile, node)?
     } else {
         0
     };
@@ -79,8 +79,9 @@ fn reset_barrier_subtree<'a>(
             current_attempt,
             watch_ids,
             plan,
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn settle_escalated_subtree<'a>(
@@ -149,7 +150,7 @@ fn reset_parallel_children_and_parent<'a>(
     new_parent_cycle: u32,
     mode: ResetMode<'_>,
     sink: &mut TransitionSink<'_, 'a>,
-) {
+) -> Result<(), AcddError> {
     let (watch_ids, plan) = sink.split();
     let (parent_status, clear_parent_claim, ready_target_id, max_ready) = match mode {
         ResetMode::Target(id) => (NodeStatus::Ready, false, Some(id), None),
@@ -181,7 +182,7 @@ fn reset_parallel_children_and_parent<'a>(
             current_attempt,
             watch_ids,
             plan,
-        );
+        )?;
     }
     let mut parent_patch = if clear_parent_claim {
         crate::machine::clear_claim_patch(&parent_node.node_id, parent_status, true)
@@ -190,6 +191,7 @@ fn reset_parallel_children_and_parent<'a>(
     };
     parent_patch.cycle_count = Some(new_parent_cycle);
     plan.push_node_patch(parent_patch);
+    Ok(())
 }
 
 type BarrierBranch<'a> = (
@@ -204,30 +206,33 @@ fn collect_barrier_failure_branches<'a>(
     parent_node: &GateNodeRecord,
     current: Attempt<'a>,
     current_rejection: Option<&RejectionFindings>,
-) -> Vec<BarrierBranch<'a>> {
-    let mut branches: Vec<BarrierBranch<'a>> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| {
-            n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
-                && n.node_id != current.node.node_id
-                && node_has_barrier_pending(snapshot, n)
-        })
-        .filter_map(|n| {
-            let parsed = snapshot
-                .artifacts
-                .iter()
-                .filter(|a| {
-                    a.node_id == n.node_id
-                        && a.claim_revision == n.claim_revision
-                        && a.kind == ArtifactKind::Findings
-                })
-                .max_by_key(|a| a.created_at.as_str())
-                .and_then(|a| parse_findings_artifact(&a.payload_json))?;
-            let gate_def = resolve_gate_def_in_snapshot(snapshot, profile, n).ok();
-            Some((n, gate_def, parsed))
-        })
-        .collect();
+) -> Result<Vec<BarrierBranch<'a>>, AcddError> {
+    let mut branches = Vec::new();
+    for n in snapshot.nodes.iter().filter(|n| {
+        n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
+            && n.node_id != current.node.node_id
+            && node_has_barrier_pending(snapshot, n)
+    }) {
+        let Some(parsed) = snapshot
+            .artifacts
+            .iter()
+            .filter(|a| {
+                a.node_id == n.node_id
+                    && a.claim_revision == n.claim_revision
+                    && a.kind == ArtifactKind::Findings
+            })
+            .max_by_key(|a| a.created_at.as_str())
+            .and_then(|a| parse_findings_artifact(&a.payload_json))
+        else {
+            continue;
+        };
+        let gate_def = if n.is_shard_root() {
+            None
+        } else {
+            Some(resolve_gate_def_in_snapshot(snapshot, profile, n)?)
+        };
+        branches.push((n, gate_def, parsed));
+    }
     if let Some(rej) = current_rejection {
         branches.push((
             current.node,
@@ -241,7 +246,7 @@ fn collect_barrier_failure_branches<'a>(
         ));
     }
     branches.sort_by_key(|(n, _, _)| n.seq_order);
-    branches
+    Ok(branches)
 }
 
 fn choose_barrier_fail_route<'a>(
@@ -398,7 +403,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
         parent_node,
         current,
         current_rejection,
-    );
+    )?;
     let summaries: Vec<String> = branches
         .iter()
         .map(|(n, _, s)| format!("[{}] {}", n.gate_id, s.findings.summary))
@@ -440,7 +445,9 @@ pub(crate) fn finalize_parallel_barrier_failure(
             reset_worker_context: resolved_fail.as_ref().is_some_and(|r| r.reset_context),
             reset_gate_id: resolved_fail
                 .as_ref()
-                .and_then(|r| compute_reset_gate_id(snapshot, profile, reset_anchor, r, swarm_ctx)),
+                .map(|r| compute_reset_gate_id(snapshot, profile, reset_anchor, r, swarm_ctx))
+                .transpose()?
+                .flatten(),
             barrier_pending: Some(false),
             trace_row_id: None,
         },
@@ -448,14 +455,18 @@ pub(crate) fn finalize_parallel_barrier_failure(
     )?;
 
     let new_attempt = current_node.attempt + u32::from(current_rejection.is_some());
-    let any_parked_exhausted = snapshot.nodes.iter().any(|n| {
+    let mut any_parked_exhausted = false;
+    for n in snapshot.nodes.iter().filter(|n| {
         n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
             && n.node_id != current_node.node_id
             && node_has_barrier_pending(snapshot, n)
-            && resolve_gate_def_in_snapshot(snapshot, profile, n)
-                .map(|g| n.attempt >= g.max_attempts)
-                .unwrap_or(false)
-    });
+            && !n.is_shard_root()
+    }) {
+        if n.attempt >= resolve_gate_def_in_snapshot(snapshot, profile, n)?.max_attempts {
+            any_parked_exhausted = true;
+            break;
+        }
+    }
     let new_parent_cycle = parent_node.cycle_count + 1;
     let review_loop_exhausted =
         crate::machine::task_review_cycles(snapshot, current_node, profile.max_review_cycles)
@@ -505,7 +516,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 new_parent_cycle,
                 ResetMode::Target(&resolved.target.node_id),
                 &mut sink,
-            );
+            )?;
         } else {
             let (watch_ids, plan) = sink.split();
             crate::machine::verify::reset_fail_target_and_intermediates(
@@ -525,7 +536,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 swarm_ctx,
                 watch_ids,
                 plan,
-            );
+            )?;
             reset_parallel_children_and_parent(
                 ctx,
                 parent_node,
@@ -534,7 +545,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 new_parent_cycle,
                 ResetMode::Exit,
                 &mut sink,
-            );
+            )?;
         }
     } else {
         let limit = parent_gate.max_concurrency.unwrap_or(children.len()).max(1);
@@ -546,7 +557,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
             new_parent_cycle,
             ResetMode::Window(limit),
             &mut sink,
-        );
+        )?;
     }
 
     let watch_ids = sink.watch_ids;
@@ -659,46 +670,46 @@ fn resolve_reentry_gate<'a>(
     anchor_node: &GateNodeRecord,
     resolved: &ResolvedFailRoute<'a>,
     swarm_ctx: Option<&SwarmEvalContext<'_>>,
-) -> Option<&'a GateNodeRecord> {
+) -> Result<Option<&'a GateNodeRecord>, AcddError> {
     if resolved.target.parent_id != anchor_node.parent_id
         || resolved.target.seq_order <= anchor_node.seq_order
     {
-        return None;
+        return Ok(None);
     }
     let mut cur = resolved.target;
     let mut seen = BTreeSet::from([cur.node_id.as_str()]);
     for _ in 0..snapshot.nodes.len() {
-        let tg = resolve_gate_def_in_snapshot(snapshot, profile, cur).ok()?;
+        let tg = resolve_gate_def_in_snapshot(snapshot, profile, cur)?;
         let next = if let Some(next_id) = tg.pass.as_deref() {
-            resolve_relative_gate_target(snapshot, cur, next_id)?
+            let Some(next) = resolve_relative_gate_target(snapshot, cur, next_id) else {
+                return Ok(None);
+            };
+            next
         } else if cur.node_id != resolved.target.node_id {
-            snapshot
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.parent_id == cur.parent_id
-                        && n.seq_order > cur.seq_order
-                        && !is_recovery_gate_sibling(snapshot, profile, n)
-                })
-                .min_by_key(|n| n.seq_order)?
+            let Some(next) =
+                pick_next_non_recovery(snapshot, profile, cur, |n| n.parent_id == cur.parent_id)?
+            else {
+                return Ok(None);
+            };
+            next
         } else {
-            return None;
+            return Ok(None);
         };
         if !seen.insert(next.node_id.as_str())
             || next.status == NodeStatus::Cancelled
             || next.node_id == anchor_node.node_id
         {
-            return None;
+            return Ok(None);
         }
-        if !is_fail_target_excluded(snapshot, profile, next, swarm_ctx).unwrap_or(false)
+        if !is_fail_target_excluded(snapshot, profile, next, swarm_ctx)?
             && next.parent_id == anchor_node.parent_id
             && next.seq_order < anchor_node.seq_order
         {
-            return Some(next);
+            return Ok(Some(next));
         }
         cur = next;
     }
-    None
+    Ok(None)
 }
 
 /// Determine the `reset_gate_id` whose cached worker context must be discarded, preferring the
@@ -710,13 +721,13 @@ pub(in crate::machine::submit) fn compute_reset_gate_id<'a>(
     anchor_node: &GateNodeRecord,
     resolved: &ResolvedFailRoute<'a>,
     swarm_ctx: Option<&SwarmEvalContext<'_>>,
-) -> Option<&'a str> {
-    resolved.reset_context.then(|| {
-        resolve_reentry_gate(snapshot, profile, anchor_node, resolved, swarm_ctx)
-            .unwrap_or(resolved.target)
-            .gate_id
-            .as_str()
-    })
+) -> Result<Option<&'a str>, AcddError> {
+    if !resolved.reset_context {
+        return Ok(None);
+    }
+    let target = resolve_reentry_gate(snapshot, profile, anchor_node, resolved, swarm_ctx)?
+        .unwrap_or(resolved.target);
+    Ok(Some(target.gate_id.as_str()))
 }
 
 /// Reset an earlier re-entry gate and intermediate siblings (`< anchor_node.seq_order`) to
@@ -729,9 +740,10 @@ pub(in crate::machine::submit) fn reset_reentry_before_anchor<'a>(
     swarm_ctx: Option<&SwarmEvalContext<'_>>,
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) {
-    let Some(fb) = resolve_reentry_gate(snapshot, profile, anchor_node, resolved, swarm_ctx) else {
-        return;
+) -> Result<(), AcddError> {
+    let Some(fb) = resolve_reentry_gate(snapshot, profile, anchor_node, resolved, swarm_ctx)?
+    else {
+        return Ok(());
     };
     for prev in snapshot.nodes.iter().filter(|p| {
         p.parent_id == fb.parent_id
@@ -750,4 +762,5 @@ pub(in crate::machine::submit) fn reset_reentry_before_anchor<'a>(
             plan,
         );
     }
+    Ok(())
 }

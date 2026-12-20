@@ -126,7 +126,7 @@ pub(super) fn resolve_observation_context(
     owned: Option<&[PathBuf]>,
 ) -> Result<(PathBuf, PathBuf, BTreeMap<String, SpecConfig>), AcddError> {
     let checkout =
-        canonical_root(config.worktree.as_path()).unwrap_or_else(|_| config.worktree.clone());
+        canonical_root(config.worktree.as_path()).unwrap_or_else(|_| config.worktree.clone()); // allow-discard: fall back to raw path
     let db_path = config.resolved_state_db_path().0;
     if ws_path == checkout {
         return Ok((
@@ -149,7 +149,7 @@ pub(super) fn resolve_observation_context(
 pub(crate) fn run_in_checkout(run: &RunRecord, checkout: &Path) -> bool {
     run.worktree
         .as_deref()
-        .and_then(|path| canonical_root(Path::new(path)).ok())
+        .and_then(|path| canonical_root(Path::new(path)).ok()) // allow-discard: missing worktree returns false
         .is_some_and(|path| path == checkout)
 }
 

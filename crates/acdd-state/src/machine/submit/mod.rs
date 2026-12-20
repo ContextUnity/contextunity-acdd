@@ -211,8 +211,10 @@ fn scoped_selector_candidates(
             cur_gates.pop();
             if !cur_gates.is_empty() {
                 cur_gates.extend(gates.iter().cloned());
+                // allow-discard: skip invalid candidate cursor
                 out.extend(NodeCursor::task(task.clone(), cur_gates).to_node_id().ok());
             }
+            // allow-discard: skip invalid candidate cursor
             out.extend(NodeCursor::task(task, gates.to_vec()).to_node_id().ok());
         }
         NodeCursor::Root(mut cur_gates) => {
@@ -326,10 +328,13 @@ fn try_advance_pass_chain<'a>(
     if is_leaf_swarm_gate || closes_container {
         return Ok((false, None));
     }
-    let in_linear_container = node.parent_id.as_deref().is_some_and(|pid| {
-        find_node(snapshot, pid)
-            .is_ok_and(|p| crate::machine::tree::linear::is_linear_container(snapshot, profile, p))
-    });
+    let in_linear_container = match node.parent_id.as_deref() {
+        Some(pid) => {
+            let p = find_node(snapshot, pid)?;
+            crate::machine::tree::linear::is_linear_container(snapshot, profile, p)?
+        }
+        None => false,
+    };
     if gate.pass.is_none() && !in_linear_container {
         return Ok((false, None));
     }
@@ -447,7 +452,7 @@ fn evaluate_pass(
         plan: &mut transition,
     };
 
-    let closes_container = profile.gate_closes_container(snapshot, node, gate);
+    let closes_container = profile.gate_closes_container(snapshot, node, gate)?;
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
     let (activated_pass_target, pass_terminal) =
         try_advance_pass_chain(snapshot, profile, node, gate, closes_container, &mut sink)?;
@@ -519,7 +524,7 @@ fn settle_parallel_parent<'a>(
     let (snapshot, profile) = (ctx.snapshot, ctx.profile);
     let node = attempt.node;
     let Some((parent_node, parent_gate)) =
-        parallel::resolve_parallel_parent(snapshot, profile, node)
+        parallel::resolve_parallel_parent(snapshot, profile, node)?
     else {
         return Ok(None);
     };
@@ -563,7 +568,7 @@ fn settle_parallel_parent<'a>(
         &node.node_id,
         watch_ids,
         plan,
-    );
+    )?;
     Ok(None)
 }
 

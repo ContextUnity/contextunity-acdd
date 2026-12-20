@@ -313,6 +313,7 @@ pub fn hydrate_modified_db_targets(
     let mut queue: VecDeque<String> = visited.iter().cloned().collect();
     let mut hydrated = 0usize;
     while let Some(src) = queue.pop_front() {
+        // allow-discard: seam hydration is best-effort
         for edge in reader.seam_edges(&src, None).unwrap_or_default() {
             if hydrated >= MAX_DB_HYDRATE_FILES || overlay.facts().len() >= MAX_SEAM_CONTEXT_FILES {
                 return;

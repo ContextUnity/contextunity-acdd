@@ -106,6 +106,7 @@ pub fn max_spec_numbers_readonly(
         return out;
     };
     for (collection, prefix) in keys {
+        // allow-discard: fall back to file-only spec numbering
         if let Ok(Some(num)) = reader.max_spec_number(collection, prefix) {
             out.insert((collection.clone(), prefix.clone()), num);
         }

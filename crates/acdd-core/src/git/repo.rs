@@ -63,12 +63,20 @@ pub fn ensure_git_repo(worktree: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Resolves `HEAD` to a commit OID, or returns `Ok(None)` for an unborn repository.
+/// Resolves `HEAD` to a commit OID, or returns `Ok(None)` for a confirmed unborn repository.
 pub fn git_head_oid(worktree: &Path) -> Result<Option<String>> {
     ensure_git_repo(worktree)?;
     let output = git_command(worktree, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])?;
     if !output.status.success() {
-        return Ok(None);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() == Some(1) && stderr.trim().is_empty() {
+            return Ok(None);
+        }
+        anyhow::bail!(
+            "git rev-parse HEAD failed in '{}': {}",
+            worktree.display(),
+            stderr.trim()
+        );
     }
     let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok((!oid.is_empty()).then_some(oid))

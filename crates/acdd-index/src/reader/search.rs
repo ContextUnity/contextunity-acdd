@@ -435,6 +435,7 @@ pub(super) fn search_directory_or_glob(
         if file.meta.len() > adapter.limits.max_file_bytes {
             continue;
         }
+        // allow-discard: skip unreadable files as binary
         if is_binary_prefix(&file.path).unwrap_or(true) {
             continue;
         }

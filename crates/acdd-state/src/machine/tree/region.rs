@@ -4,6 +4,7 @@ use super::gate_def::resolve_gate_def_in_snapshot;
 use super::nav::ancestors;
 use crate::machine::inputs::MachineProfileInput;
 use crate::types::{GateNodeRecord, NodeKind, RunGraphSnapshot};
+use acdd_core::errors::AcddError;
 
 /// Return `true` when `node` is a `swarm:` (or legacy `tasks#<idx>`) container.
 pub(crate) fn is_swarm_container_node(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
@@ -59,12 +60,19 @@ pub(crate) fn shares_parallel_ancestor(
     profile: &MachineProfileInput,
     a: &GateNodeRecord,
     b: &GateNodeRecord,
-) -> bool {
-    ancestors(snapshot, a).skip(1).any(|p| {
-        resolve_gate_def_in_snapshot(snapshot, profile, p)
-            .is_ok_and(|g| g.mode == acdd_core::GateMode::Parallel || g.swarm.is_some())
+) -> Result<bool, AcddError> {
+    for p in ancestors(snapshot, a).skip(1) {
+        if p.is_shard_root() {
+            continue;
+        }
+        let g = resolve_gate_def_in_snapshot(snapshot, profile, p)?;
+        if (g.mode == acdd_core::GateMode::Parallel || g.swarm.is_some())
             && ancestors(snapshot, b)
                 .skip(1)
                 .any(|bp| bp.node_id == p.node_id)
-    })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

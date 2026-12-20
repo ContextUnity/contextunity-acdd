@@ -268,15 +268,16 @@ fn check_parallel_claim_constraints(
     let mut ancestors = Vec::new();
     let mut cur = node;
     while let Some(ref pid) = cur.parent_id {
-        let Ok(parent_node) = find_node(snapshot, pid) else {
-            break;
-        };
-        let parallel_gate =
-            crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
-                .ok()
-                .filter(|g| g.mode == acdd_core::GateMode::Parallel || g.swarm.is_some());
-        if let Some(parent_gate) = parallel_gate {
-            ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
+        let parent_node = find_node(snapshot, pid)?;
+        if !parent_node.is_shard_root() {
+            let parent_gate = crate::machine::graph::resolve_gate_def_in_snapshot(
+                snapshot,
+                profile,
+                parent_node,
+            )?;
+            if parent_gate.mode == acdd_core::GateMode::Parallel || parent_gate.swarm.is_some() {
+                ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
+            }
         }
         cur = parent_node;
     }
@@ -416,7 +417,7 @@ pub fn admit_claim(
     check_parallel_claim_constraints(snapshot, profile, input, node)?;
 
     if let Some(other) =
-        crate::machine::claim::find_in_place_blocking_node(snapshot, Some(profile), node)
+        crate::machine::claim::find_in_place_blocking_node(snapshot, Some(profile), node)?
     {
         return Err(AcddError::new(
             ErrorCode::TaskAlreadyClaimed,
@@ -474,18 +475,26 @@ pub(crate) fn find_in_place_blocking_node<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: Option<&MachineProfileInput>,
     node: &GateNodeRecord,
-) -> Option<&'a GateNodeRecord> {
+) -> Result<Option<&'a GateNodeRecord>, AcddError> {
     if snapshot.run.isolation != IsolationMode::InPlace && node.isolation != IsolationMode::InPlace
     {
-        return None;
+        return Ok(None);
     }
-    snapshot.nodes.iter().find(|n| {
-        n.node_id != node.node_id
-            && Some(n.node_id.as_str()) != node.parent_id.as_deref()
-            && n.kind != NodeKind::Container
-            && n.status == NodeStatus::InProgress
-            && !profile.is_some_and(|p| {
-                crate::machine::submit::shares_parallel_ancestor(snapshot, p, node, n)
-            })
-    })
+    for n in &snapshot.nodes {
+        if n.node_id == node.node_id
+            || Some(n.node_id.as_str()) == node.parent_id.as_deref()
+            || n.kind == NodeKind::Container
+            || n.status != NodeStatus::InProgress
+        {
+            continue;
+        }
+        let shared = match profile {
+            Some(p) => crate::machine::submit::shares_parallel_ancestor(snapshot, p, node, n)?,
+            None => false,
+        };
+        if !shared {
+            return Ok(Some(n));
+        }
+    }
+    Ok(None)
 }

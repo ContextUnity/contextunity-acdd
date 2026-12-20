@@ -79,44 +79,62 @@ pub(super) fn check_required_specs(
     effective_cols: &BTreeMap<String, SpecConfig>,
 ) -> Option<String> {
     let labels: Vec<&str> = target_cols.iter().map(|(k, _)| k.as_str()).collect();
-    let changed_matches = req.changed_paths.iter().any(|p| {
+    let mut parse_errors = Vec::new();
+    let mut changed_matches = false;
+    for p in &req.changed_paths {
         let Some(norm) = normalize_rel_path(p) else {
-            return false;
+            continue;
         };
         if !req.admitted_scope.is_empty()
             && !req
                 .path_policy
                 .is_scope_admitted(&norm, &req.admitted_scope)
         {
-            return false;
+            continue;
         }
         if !effective_cols
             .values()
             .any(|cfg| is_active_collection_spec_rel(&norm, cfg))
         {
-            return false;
+            continue;
         }
-        let Ok(content) =
-            acdd_core::fs::confined_io::read_confined_utf8(worktree, Path::new(&norm))
-        else {
-            return false;
-        };
+        let content =
+            match acdd_core::fs::confined_io::read_confined_utf8(worktree, Path::new(&norm)) {
+                Ok(c) => c,
+                Err(err) => {
+                    parse_errors.push(format!("{norm}: {err}"));
+                    continue;
+                }
+            };
         let owning_col_key = acdd_spec::match_spec_collection(effective_cols, &norm);
         let owning_col = owning_col_key
             .as_deref()
             .and_then(|k| effective_cols.get(k).map(|cfg| (k, cfg)));
-        let doc_spec = acdd_spec::parse_spec_with_collections(&content, owning_col, effective_cols)
-            .ok()
-            .and_then(|d| d.spec);
-        target_cols.iter().any(|(k, _)| {
+        let doc_spec =
+            match acdd_spec::parse_spec_with_collections(&content, owning_col, effective_cols) {
+                Ok(d) => d.spec,
+                Err(err) => {
+                    parse_errors.push(format!("{norm}: {err}"));
+                    continue;
+                }
+            };
+        if target_cols.iter().any(|(k, _)| {
             acdd_spec::schema::spec_matches_selector(
                 doc_spec.as_deref(),
                 owning_col_key.as_deref(),
                 k.as_str(),
                 effective_cols,
             )
-        })
-    });
+        }) {
+            changed_matches = true;
+        }
+    }
+    if !parse_errors.is_empty() {
+        return Some(format!(
+            "docs.specs (required: true) failed to parse changed spec file(s): {}",
+            parse_errors.join("; ")
+        ));
+    }
     if !changed_matches {
         return Some(format!(
             "docs.specs (required: true) found no changed active spec file in candidate matching [{}]",
