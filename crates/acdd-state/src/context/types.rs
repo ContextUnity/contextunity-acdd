@@ -91,6 +91,8 @@ pub struct ClaimContextRequest {
     pub proof_pointers: Vec<String>,
     /// Precomputed live budget of a budget-enforced task gate.
     pub budget: Option<BudgetStatus>,
+    /// Optional relative path to the persisted full Markdown claim snapshot, reserved before budget checks.
+    pub full_claim_path: Option<String>,
 }
 
 impl ClaimContextRequest {
@@ -195,6 +197,9 @@ pub struct ClaimResp {
     /// CLI inspection pointers for omitted pre-task / predecessor proofs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omitted_proof_pointers: Vec<String>,
+    /// Relative path to the persisted full Markdown claim snapshot (`.acdd/run/<run_id>/claim-<lowercase_slug>-<sha12>-r<rev>.md`, up to 48-byte lowercase ASCII slug + first 12 hex chars of SHA-256 over the original case-sensitive `node_id` + `-r<claim_revision>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_claim_path: Option<String>,
     /// Serialized response byte size.
     pub total_bytes: usize,
 }
@@ -218,6 +223,12 @@ impl ClaimResp {
 
     pub(super) fn push_blackboard_entry(&mut self, entry: Value) {
         self.blackboard.push(entry);
+    }
+
+    /// Clear `full_claim_path` and recompute `total_bytes` when persistence is skipped or superseded.
+    pub fn clear_full_claim_path(&mut self) {
+        self.full_claim_path = None;
+        self.settle_total_bytes();
     }
 
     /// Inserts a packed lens with each `section`-tagged item moved into that lens-level array; returns its bytes.

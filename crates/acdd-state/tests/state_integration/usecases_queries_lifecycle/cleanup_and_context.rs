@@ -752,4 +752,116 @@ scope: [src/shared.rs]
         round2_req.candidate_tree.as_ref(),
         Some(&rev2.candidate_tree)
     );
+    drop(calls);
+
+    // Claim snapshot persists Markdown ONLY (no sibling .json) under .acdd/run/<run_id>/,
+    // with canonical encoded node_id and revision suffix so rev1 and rev2 stay distinct.
+    let rev1_rel = rev1
+        .full_claim_path
+        .as_deref()
+        .expect("rev1 claim must report full_claim_path");
+    let expected_rel = rev2
+        .full_claim_path
+        .as_deref()
+        .expect("claim must report full_claim_path");
+    assert_ne!(
+        rev1_rel, expected_rel,
+        "distinct claim revisions must persist distinct snapshots"
+    );
+    let expected_hash12 = &acdd_core::format::hash::sha256_hex(b"task:t1:review")[..12];
+    let expected_stem = format!("claim-task-t1-review-{expected_hash12}");
+    assert!(
+        rev1_rel.contains(&expected_stem) && rev1_rel.ends_with("-r1.md"),
+        "rev1 snapshot must encode canonical node_id slug, hash12, and revision: {rev1_rel}"
+    );
+    assert!(
+        expected_rel.contains(&expected_stem) && expected_rel.ends_with("-r2.md"),
+        "rev2 snapshot must encode canonical node_id slug, hash12, and revision: {expected_rel}"
+    );
+    assert!(
+        repo.join(rev1_rel).is_file(),
+        "rev1 snapshot must remain intact after rev2 claim"
+    );
+    let expected_md = repo.join(expected_rel);
+    assert!(
+        expected_md.is_file(),
+        "snapshot file must exist: {}",
+        expected_md.display()
+    );
+    assert!(
+        !expected_md.with_extension("json").exists(),
+        "must not write sibling .json snapshot"
+    );
+
+    // Explicit Detail::Full under a tight caller envelope still persists the full multiline Unicode payload.
+    let multiline_unicode = format!("claim snapshot — café\nsecond line {}", "é".repeat(160));
+    engine
+        .execute(StateCommand::BlackboardPost(BlackboardPostReq {
+            run: Some(rid.clone()),
+            node: Some("t1.review".to_owned()),
+            recipient_node: Some("t1.review".to_owned()),
+            subtask_ref: None,
+            gate: Some("review".to_owned()),
+            author: "rev1".to_owned(),
+            topic: BlackboardTopic::Notes,
+            payload: multiline_unicode.clone(),
+        }))
+        .unwrap();
+    let mut tight_cfg = cfg.clone();
+    tight_cfg.claim_envelope_budget = Some(acdd_state::usecases::config::ClaimEnvelopeBudget {
+        max_bytes: rev2.total_bytes.saturating_add(512),
+        measure: Arc::new(|resp: &acdd_state::context::ClaimResp| {
+            serde_json::to_string(resp)
+                .map(|s| s.len())
+                .unwrap_or(usize::MAX)
+        }),
+    });
+    let tight_engine = StateEngine::open(tight_cfg, provider.clone()).unwrap();
+    let StateCommandOutput::Claim(full_tight) = tight_engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(rid.clone()),
+            node: Some("t1.review".to_owned()),
+            worker_id: WorkerId::new("rev1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: acdd_core::response::Detail::Full,
+        }))
+        .unwrap()
+    else {
+        panic!("expected ClaimResp");
+    };
+    let full_tight_md = fs::read_to_string(
+        repo.join(
+            full_tight
+                .full_claim_path
+                .as_deref()
+                .expect("tight full claim must report full_claim_path"),
+        ),
+    )
+    .unwrap();
+    assert!(
+        full_tight_md.contains(&multiline_unicode),
+        "persisted .md must retain full multiline Unicode note even under a tight caller envelope"
+    );
+
+    // Symlinked ancestor under .acdd/run is rejected before creating any dir or file outside workspace.
+    #[cfg(unix)]
+    {
+        let outside = make_temp_dir("claim-sym-outside");
+        let run_dir = repo.join(".acdd/run");
+        let backup = repo.join(".acdd/run-real");
+        fs::rename(&run_dir, &backup).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &run_dir).unwrap();
+        let err = claim_node(&engine, &rid, "t1.review", "rev1", None, false, false, None)
+            .expect_err("symlinked .acdd/run must reject claim snapshot write");
+        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+        assert!(
+            !outside.path().join(rid.as_str()).exists(),
+            "must not create run directory through symlinked ancestor"
+        );
+        fs::remove_file(&run_dir).unwrap();
+        fs::rename(&backup, &run_dir).unwrap();
+    }
 }

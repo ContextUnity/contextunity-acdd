@@ -223,7 +223,7 @@ Workflows that opt into `lint.edit_pulse` in gate `context:` also surface uncomm
   decisions (`decisions`), blocking constraints (`blockers`), and non-blocking
   follow-ups (`deferred` with an owner) before delivery; blackboard supplements
   authority and never replaces proof. Use `--recipient @<worker_id>|@coordinator|@agent:<name>|@all`, `--thread-id`, `--since-seq`, and `--action wait --timeout <sec>` (`mentions_only: true` by default) for zero-token peer coordination.
-- **Operational `acdd swarm` (`claim | pulse | wait`)**: Use `acdd swarm claim` (`acdd_state(action="swarm_claim")`) to atomically claim the next ready shard, `acdd swarm pulse` (`swarm_pulse`) for a `< 5 ms` read-only status snapshot, and `acdd swarm wait --timeout <sec>` (`swarm_wait`) to block until a swarm or container settles.
+- **Operational `acdd swarm` (`claim | pulse | wait`)**: Use `acdd swarm claim` (`acdd_state(action="swarm_claim")`) to atomically claim the next ready shard, `acdd swarm pulse` (`swarm_pulse`) for a `< 5 ms` read-only status snapshot, and `acdd swarm wait --timeout <sec>` (`swarm_wait`) to block until a swarm or container settles. Whenever `swarm.supervisor` posts a `Wake` message on `blackboard` (`@agent:supervisor`, e.g., `escalated`/`stuck`/`stalled`/`reject`/`failed`), the coordinator MUST manually launch the configured `swarm.supervisor.agent` model/agent to inspect and unblock the stalled/escalated work (until `acdd up` automates it) rather than leaving the wake unread.
 
 Before rejecting a review, post structured `findings` naming the affected code,
 defect, and concrete remediation, then reference that returned message ID in

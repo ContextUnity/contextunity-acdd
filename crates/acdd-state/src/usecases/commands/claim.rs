@@ -428,27 +428,39 @@ fn execute_claim_in_worktree(
     };
 
     match *decision {
-        ClaimDecision::Idempotent(existing) => assemble_claim_response(
-            config,
-            backend,
-            provider,
-            &loaded.machine_profile,
-            SnapshotContextInput {
+        ClaimDecision::Idempotent(existing) => {
+            let worker_id = input.worker_id.clone();
+            let prepared = assemble_claim_response(
                 config,
-                reader: backend,
-                snapshot: &loaded.snapshot,
-                node,
-                gate: gate_def,
-                profile: &loaded.profile,
-                claim_revision: existing.claim_revision,
-                worker_id: input.worker_id,
-                worktree: input.target_worktree,
-                candidate_tree: existing.claim_tree,
-                path_policy: policy,
-                primary: repo.primary,
-                detail: input.detail,
-            },
-        ),
+                backend,
+                provider,
+                &loaded.machine_profile,
+                SnapshotContextInput {
+                    config,
+                    reader: backend,
+                    snapshot: &loaded.snapshot,
+                    node,
+                    gate: gate_def,
+                    profile: &loaded.profile,
+                    claim_revision: existing.claim_revision,
+                    worker_id: input.worker_id,
+                    worktree: input.target_worktree,
+                    candidate_tree: existing.claim_tree,
+                    path_policy: policy,
+                    primary: repo.primary,
+                    detail: input.detail,
+                },
+            )?;
+            publish_prepared_claim_snapshot(
+                repo.primary,
+                backend,
+                &loaded.snapshot.run.run_id,
+                &node.node_id,
+                existing.claim_revision,
+                &worker_id,
+                prepared,
+            )
+        }
         ClaimDecision::Admit { claim, transition } => {
             let mut candidate_node = (*node).clone();
             candidate_node.status = NodeStatus::InProgress;
@@ -461,7 +473,7 @@ fn execute_claim_in_worktree(
             candidate_node.claim_tree = Some(claim.claim_tree.clone());
             candidate_node.active_span_id = Some(claim.span_id.clone());
 
-            let claim_resp = assemble_claim_response(
+            let prepared = assemble_claim_response(
                 config,
                 backend,
                 provider,
@@ -483,9 +495,130 @@ fn execute_claim_in_worktree(
                 },
             )?;
             commit_admitted_claim(backend, &loaded.snapshot, &claim, &transition)?;
-            Ok(claim_resp)
+            publish_prepared_claim_snapshot(
+                repo.primary,
+                backend,
+                &loaded.snapshot.run.run_id,
+                &node.node_id,
+                claim.claim_revision,
+                &claim.worker_id,
+                prepared,
+            )
         }
     }
+}
+
+struct PreparedClaim {
+    resp: crate::context::ClaimResp,
+    base_rel: PathBuf,
+    md_rel: PathBuf,
+    snapshot_md: Option<String>,
+    snapshot_error: Option<AcddError>,
+}
+
+fn encode_claim_node_id(node_id: &str) -> String {
+    const MAX_SLUG_BYTES: usize = 48;
+    let mut slug = String::with_capacity(node_id.len().min(MAX_SLUG_BYTES));
+    let mut prev_dash = true;
+    for b in node_id.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'.' {
+            slug.push(b.to_ascii_lowercase() as char);
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() == MAX_SLUG_BYTES {
+            break;
+        }
+    }
+    let slug = slug.trim_matches(['-', '.']);
+    let digest = acdd_core::format::hash::sha256_hex(node_id.as_bytes());
+    let hash12 = &digest[..12];
+    if slug.is_empty() {
+        hash12.to_owned()
+    } else {
+        format!("{slug}-{hash12}")
+    }
+}
+
+fn claim_snapshot_paths(
+    run_id: &acdd_core::contracts::ids::RunId,
+    node_id: &str,
+    claim_revision: u32,
+) -> (PathBuf, PathBuf, String) {
+    use acdd_core::config::ACDD_DIR;
+
+    let encoded = encode_claim_node_id(node_id);
+    let base_rel = Path::new(ACDD_DIR).join("run").join(run_id.as_str());
+    let md_rel = base_rel.join(format!("claim-{encoded}-r{claim_revision}.md"));
+    let md_rel_str = md_rel.to_string_lossy().replace('\\', "/");
+    (base_rel, md_rel, md_rel_str)
+}
+
+fn publish_prepared_claim_snapshot(
+    primary: &Path,
+    backend: &dyn StateBackend,
+    run_id: &acdd_core::contracts::ids::RunId,
+    node_id: &str,
+    claim_revision: u32,
+    worker_id: &WorkerId,
+    mut prepared: PreparedClaim,
+) -> Result<crate::context::ClaimResp, AcddError> {
+    if let Some(err) = prepared.snapshot_error {
+        return Err(err);
+    }
+    let Some(md) = prepared.snapshot_md else {
+        prepared.resp.clear_full_claim_path();
+        return Ok(prepared.resp);
+    };
+    let abs_dir = acdd_core::fs::confined_dirs::ensure_confined_dir_all(
+        primary,
+        &prepared.base_rel,
+    )
+    .map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "failed to create claim snapshot directory '{}': {err}",
+                prepared.base_rel.display()
+            ),
+        )
+    })?;
+    let Some(file_name) = prepared.md_rel.file_name() else {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "invalid claim snapshot path '{}': missing filename",
+                prepared.md_rel.display()
+            ),
+        ));
+    };
+    let target = abs_dir.join(file_name);
+    let published = acdd_core::fs::atomic::atomic_write_if(&target, md.as_bytes(), false, &|| {
+        let latest = backend.load_run_graph(run_id)?;
+        Ok(latest.is_some_and(|snap| {
+            snap.nodes.iter().any(|n| {
+                n.node_id == node_id
+                    && n.claim_revision == claim_revision
+                    && n.worker_id.as_ref() == Some(worker_id)
+                    && n.status == NodeStatus::InProgress
+            })
+        }))
+    })
+    .map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "failed to persist claim snapshot '{}': {err}",
+                prepared.md_rel.display()
+            ),
+        )
+    })?;
+    if !published {
+        prepared.resp.clear_full_claim_path();
+    }
+    Ok(prepared.resp)
 }
 
 fn assemble_claim_response(
@@ -494,9 +627,11 @@ fn assemble_claim_response(
     provider: &CompositeDomainProvider,
     machine_profile: &crate::machine::MachineProfileInput,
     input: SnapshotContextInput<'_>,
-) -> Result<crate::context::ClaimResp, AcddError> {
-    let run_id = &input.snapshot.run.run_id;
+) -> Result<PreparedClaim, AcddError> {
+    let run_id = input.snapshot.run.run_id.clone();
     let node_id = input.node.node_id.clone();
+    let (base_rel, md_rel, md_rel_str) =
+        claim_snapshot_paths(&run_id, &node_id, input.claim_revision);
     let budget = crate::usecases::submit::live_budget_status(
         (config, backend),
         provider,
@@ -511,17 +646,41 @@ fn assemble_claim_response(
     );
     let mut ctx_req = GateContextAssembler::build_request_from_snapshot(input)?;
     ctx_req.budget = budget;
-    let swarm_state = backend.load_swarm_runtime_state(run_id)?;
+    ctx_req.full_claim_path = Some(md_rel_str.clone());
+    let swarm_state = backend.load_swarm_runtime_state(&run_id)?;
     let inputs = swarm_state
         .node_inputs
         .get(&node_id)
         .or(swarm_state.run_inputs.as_ref());
-    GateContextAssembler::assemble_with_envelope_budget(
+    let resp = GateContextAssembler::assemble_with_envelope_budget(
         &ctx_req,
         provider,
         inputs,
         config.claim_envelope_budget.as_ref(),
-    )
+    )?;
+    let (snapshot_md, snapshot_error) = {
+        let mut full_req = ctx_req;
+        full_req.full_detail = true;
+        full_req.response_max_bytes = crate::context::CLAIM_FULL_MAX_BYTES;
+        full_req.hard_max_bytes = None;
+        full_req.full_claim_path = Some(md_rel_str);
+        match GateContextAssembler::assemble(&full_req, provider, inputs) {
+            Ok(full_resp) => (
+                Some(crate::context::render_claim_prompt_markdown(
+                    &full_resp, None,
+                )),
+                None,
+            ),
+            Err(err) => (None, Some(err)),
+        }
+    };
+    Ok(PreparedClaim {
+        resp,
+        base_rel,
+        md_rel,
+        snapshot_md,
+        snapshot_error,
+    })
 }
 
 fn commit_admitted_claim(
@@ -755,4 +914,49 @@ fn auto_select_ready_cursor_in(
             snapshot.run.run_id
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::claim_snapshot_paths;
+    use acdd_core::contracts::ids::RunId;
+
+    #[test]
+    fn claim_snapshot_paths_separate_root_task_and_revisions() {
+        let run_id = RunId::new("run-snap").unwrap();
+        let (_, _, root_r1) = claim_snapshot_paths(&run_id, "root:phase.build", 1);
+        let (_, _, task_r1) = claim_snapshot_paths(&run_id, "task:phase:build", 1);
+        let (_, _, task_r2) = claim_snapshot_paths(&run_id, "task:phase:build", 2);
+        let (_, _, underscore_r1) = claim_snapshot_paths(&run_id, "root:a_b", 1);
+        let (_, _, hex_literal_r1) = claim_snapshot_paths(&run_id, "root:a_5fb", 1);
+        let (_, _, upper_r1) = claim_snapshot_paths(&run_id, "task:Foo:build", 1);
+        let (_, _, lower_r1) = claim_snapshot_paths(&run_id, "task:foo:build", 1);
+        let long_id = format!("task:{}:build", "A".repeat(290));
+        let (_, long_rel, _) = claim_snapshot_paths(&run_id, &long_id, 1);
+        let long_name = long_rel.file_name().unwrap().to_string_lossy();
+
+        assert_ne!(root_r1, task_r1, "root: and task: must not collide");
+        assert_ne!(task_r1, task_r2, "revisions must not share a snapshot path");
+        assert_ne!(
+            underscore_r1, hex_literal_r1,
+            "encoding must remain injective for underscores"
+        );
+        assert_ne!(
+            upper_r1, lower_r1,
+            "case-only node IDs must not collide on case-insensitive filesystems"
+        );
+        assert_eq!(
+            upper_r1,
+            upper_r1.to_ascii_lowercase(),
+            "snapshot path must be lowercase"
+        );
+        assert!(
+            long_name.len() <= 255,
+            "snapshot filename must stay <= 255 bytes, got {}: {long_name}",
+            long_name.len()
+        );
+        assert!(root_r1.ends_with("-r1.md"));
+        assert!(task_r2.ends_with("-r2.md"));
+        assert!(long_name.ends_with("-r1.md"));
+    }
 }
