@@ -7,5 +7,6 @@ pub(super) mod fixtures;
 mod language_support;
 pub(super) mod membership;
 pub(super) mod rules;
+mod test_strength_examples;
 #[cfg(test)]
 mod tests;

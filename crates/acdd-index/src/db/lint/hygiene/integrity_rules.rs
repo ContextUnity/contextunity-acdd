@@ -154,7 +154,10 @@ pub(super) fn report(
 /// What a test's facts lost against its baseline.
 fn weakening(base: &TestFacts, now: &TestFacts) -> Vec<String> {
     let mut reasons = Vec::new();
-    let (base_all, now_all) = (base.strict + base.other, now.strict + now.other);
+    let (base_all, now_all) = (
+        base.strict + base.other + base.presence,
+        now.strict + now.other + now.presence,
+    );
     for (what, was, is) in [
         ("strict assertions", base.strict, now.strict),
         ("assertions", base_all, now_all),
@@ -206,23 +209,28 @@ fn test_callees<'i>(
             .find(|n| n.qualname == id.1);
         tests.extend(node.map(|n| (n.hash, id)));
     }
-    let is_helper = |n: &IndexedNode| n.is_test && n.test_role != Some(TestRole::TestCase);
     let calls = (edges.iter()).filter(|e| e.kind == EdgeKind::Calls);
     let pairs: Vec<(&Identity, &IndexedNode)> = calls
         .filter_map(|e| Some((*tests.get(&e.src_hash)?, nodes.get(&e.dst_hash)?)))
         .collect();
     let helper_ids: Vec<&str> = (pairs.iter())
-        .filter(|(_, n)| is_helper(n))
+        .filter(|(_, n)| is_test_helper(n, index))
         .map(|(_, n)| n.id.as_str())
         .collect();
     let facts = helper_facts(conn, &helper_ids)?;
     let mut by_test: HashMap<Identity, Callees<'i>> = HashMap::new();
     for (test, callee) in pairs {
-        let helper = is_helper(callee).then(|| facts.get(&callee.id).cloned().unwrap_or_default());
+        let helper = is_test_helper(callee, index)
+            .then(|| facts.get(&callee.id).cloned().unwrap_or_default());
         let callees = by_test.entry(test.clone()).or_default();
         callees.push((callee, helper));
     }
     Ok(by_test)
+}
+
+/// Whether `node` is a test helper (test-scoped or test-file callable that is not itself a test case).
+pub(super) fn is_test_helper(node: &IndexedNode, index: &LintIndexData) -> bool {
+    (node.is_test || index.is_file_test(&node.path)) && node.test_role != Some(TestRole::TestCase)
 }
 
 /// The test facts of the indexed nodes `ids`, read once.

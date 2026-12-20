@@ -1,11 +1,13 @@
 //! Profile-declared test-assertion, skip, and suppression syntax read by the shared extraction walk.
 
-/// Macro-style call syntax (`assert_eq!(a, b)`): the invocation kind, its name field, and the kind of its argument tokens.
+/// Macro-style call syntax (`assert_eq!(a, b)`): the invocation kind, its name field, argument token kind, separator, and opening call delimiter.
 #[derive(Clone, Copy, Debug)]
 pub struct MacroCallSyntax {
     pub kind: &'static str,
     pub name: &'static str,
     pub arguments: &'static str,
+    pub separator: &'static str,
+    pub call_open: &'static str,
 }
 
 /// How a language writes assertions and skipped tests. Callee names match the last segment of a call's callee.
@@ -17,12 +19,18 @@ pub struct TestFactSpec {
     pub expected_operands: &'static [usize],
     /// Callees of every other assertion form.
     pub assertions: &'static [&'static str],
+    /// Callees or predicate methods that only check presence, success, or truthiness.
+    pub presence_assertions: &'static [&'static str],
     /// Statement kinds that are themselves an assertion (`assert x`).
     pub assertion_statements: &'static [&'static str],
     /// Callees that skip a test.
     pub skip_callees: &'static [&'static str],
     /// Normalized decorator names that skip or ignore the decorated test.
     pub skip_attributes: &'static [&'static str],
+    /// Normalized decorator names that assert an expected error or panic.
+    pub expect_error_attributes: &'static [&'static str],
+    /// Callees that perform a wall-clock sleep.
+    pub sleep_callees: &'static [&'static str],
     /// Macro-style assertion and skip invocations.
     pub macro_call: Option<MacroCallSyntax>,
 }
@@ -66,9 +74,12 @@ impl TestFactSpec {
         strict_assertions: &[],
         expected_operands: &[],
         assertions: &[],
+        presence_assertions: &[],
         assertion_statements: &[],
         skip_callees: &[],
         skip_attributes: &[],
+        expect_error_attributes: &[],
+        sleep_callees: &[],
         macro_call: None,
     };
 }
