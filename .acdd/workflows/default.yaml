@@ -150,6 +150,7 @@ guidance:
       - "Before submitting `handoff`, analyze the live run via `acdd_state(action: \"show\")` (or `acdd show <run>`), `.acdd/state.sqlite` read-only data (`runs`, `gate_nodes`, `gate_claims`, `gate_traces`, `gate_artifacts`, `blackboard`), and `git log --stat <target_base_commit>..HEAD`."
       - "Write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`) into primary repository `<primary_root>/docs/memories/.retro/<workflow>/<spec_id_or_run_name>.md` (NOT inside the temporary `.worktrees/<run>/` checkout deleted on landing; `/docs/memories/.retro/` is gitignored so `claim_tree` stays untouched): frontmatter `id`, `title`, `spec: retrospectives`, `status: active`, `workflow`, `run_id`, `outcome`, optional `blueprint_quality` and `code_quality`."
       - "Populate structured items with zero free-form bloat: `### gate_stat: <ref>` (`gate`, `attempts`, `rejections`, `cycles`, optional `top_reasons`), `### problem: <ref>` (`domain`, `stage`, `count`, `summary`, optional `root_cause`), and `### tool_usage: <ref>` (`tool`, `pattern`, `issue`, optional `instruction_gap`)."
+      - "Validate the written retrospective file explicitly with `acdd validate <retro_rel_path>` (from `<primary_root>`) before submitting `handoff` so missing YAML frontmatter or schema violations fail immediately."
 
 gates_patch:
   - id: blueprint_synthesis.synthesize

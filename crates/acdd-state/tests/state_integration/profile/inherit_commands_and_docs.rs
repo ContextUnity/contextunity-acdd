@@ -917,3 +917,40 @@ gates_patch:
         matches!(patched.commands.get("plain_cmd"), Some(CommandDef::Script(s)) if s == "echo ok")
     );
 }
+
+#[test]
+fn resolve_builtin_prefers_workspace_overlay_only_when_inheriting_same_builtin() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let wf_dir = root.join(".acdd/workflows");
+    fs::create_dir_all(&wf_dir).unwrap();
+
+    // Overlay inherits `debloat` -> must be selected when resolving `"debloat"`.
+    fs::write(
+        wf_dir.join("debloat.yaml"),
+        "version: 2\ninherit: debloat\ncommands:\n  verify_all: \"echo bound\"\n",
+    )
+    .unwrap();
+    let resolved = resolve_workflow_ref_with_dirs("debloat", Some(root), None, None).unwrap();
+    assert_eq!(
+        resolved.workflow_id.as_str(),
+        ".acdd/workflows/debloat.yaml"
+    );
+    assert!(matches!(
+        resolved.commands.get("verify_all"),
+        Some(CommandDef::Script(s)) if s == "echo bound"
+    ));
+
+    // Same filename inheriting a different base -> must NOT shadow built-in `debloat`.
+    fs::write(
+        wf_dir.join("debloat.yaml"),
+        "version: 2\ninherit: base\ncommands:\n  verify_all: \"echo unrelated\"\ngates:\n  - id: g\n    proof: none\n",
+    )
+    .unwrap();
+    let builtin = resolve_workflow_ref_with_dirs("debloat", Some(root), None, None).unwrap();
+    assert_eq!(builtin.workflow_id.as_str(), "debloat");
+    assert!(matches!(
+        builtin.commands.get("verify_all"),
+        Some(CommandDef::Unbound { .. })
+    ));
+}

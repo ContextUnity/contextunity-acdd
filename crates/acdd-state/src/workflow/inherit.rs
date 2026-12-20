@@ -67,6 +67,41 @@ pub fn resolve_workflow_from_str_with_dirs(
     finalize_working_workflow(working, &BTreeSet::new())
 }
 
+fn find_workspace_builtin_overlay(
+    root: &Path,
+    name: &str,
+    workflows_dirs: Option<&[String]>,
+) -> Result<Option<(String, String)>, AcddError> {
+    let dirs = effective_workflows_dirs(root, workflows_dirs)?;
+    for dir in dirs {
+        let candidate = format!("{}/{name}.yaml", dir.trim_end_matches('/'));
+        let Ok(rel_path) = resolve_workflow_path_in_workspace(root, &candidate, workflows_dirs)
+        else {
+            continue;
+        };
+        if !root.join(&rel_path).is_file() {
+            continue;
+        }
+        let bytes = read_confined_ref_bytes(
+            root,
+            &rel_path,
+            ErrorCode::WorkflowSchemaInvalid,
+            "workflow",
+        )?;
+        let yaml = std::str::from_utf8(&bytes).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("workflow '{rel_path}' is not valid UTF-8: {err}"),
+            )
+        })?;
+        let parsed = parse_workflow(yaml)?;
+        if parsed.inherit.as_deref() == Some(name) {
+            return Ok(Some((rel_path, yaml.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
 /// Load and resolve a built-in or workspace workflow reference using an explicit `workflows_dirs` list.
 pub fn resolve_workflow_ref_with_dirs(
     workflow_ref: &str,
@@ -75,6 +110,20 @@ pub fn resolve_workflow_ref_with_dirs(
     workflows_dirs: Option<&[String]>,
 ) -> Result<ResolvedWorkflow, AcddError> {
     if let Some(yaml) = embedded_workflow(workflow_ref) {
+        if let Some(root) = workspace_root {
+            if let Some((rel_path, overlay_yaml)) =
+                find_workspace_builtin_overlay(root, workflow_ref, workflows_dirs)?
+            {
+                return resolve_workflow_from_str_with_dirs(
+                    &overlay_yaml,
+                    &rel_path,
+                    Some(&rel_path),
+                    Some(root),
+                    acdd_modules,
+                    workflows_dirs,
+                );
+            }
+        }
         return resolve_builtin(
             workflow_ref,
             yaml,

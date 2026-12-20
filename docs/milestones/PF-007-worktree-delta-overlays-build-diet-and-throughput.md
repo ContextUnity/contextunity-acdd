@@ -108,6 +108,8 @@ subtasks:
     title: "Eliminate redundant allocations and lookups in linker value_flow and typescript/metadata.rs"
   - subtask_ref: persist-graph-and-sidecar-batching
     title: "Optimize coverage/edge persistence batching and .verified.json sidecar preservation under Merkle determinism"
+  - subtask_ref: lint-report-generation-cache-for-score
+    title: "Cache full 6-category evaluate_lint report keyed by index_generation + lint_digest so repeated acdd score / code.score calls return in milliseconds instead of 13-25s (letting AnalyzeMode::Score drop its temporary 60s QueryBudget)"
 ```
 
 ### task: primary-worktree-overlay-store

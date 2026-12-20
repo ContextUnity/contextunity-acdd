@@ -194,6 +194,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             "boundary",
             "path",
             "entrypoints",
+            "score",
             "diff_impact",
             "cochange",
             "file_domains",
@@ -409,7 +410,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         ),
         (
             json!({"mode": "boundary", "base": "HEAD~1"}),
-            "'base' is only supported for mode='diff_impact' or 'cochange'",
+            "'base' is only supported for mode='diff_impact', 'cochange', or 'score'",
         ),
         (
             json!({"mode": "hotspots", "include_cycles": true}),
@@ -421,7 +422,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         ),
         (
             json!({"mode": "file_domains", "base": "HEAD~1"}),
-            "'base' is only supported for mode='diff_impact' or 'cochange'",
+            "'base' is only supported for mode='diff_impact', 'cochange', or 'score'",
         ),
     ] {
         let err = m

@@ -445,7 +445,7 @@ fn validate_gate_execution_refs(
                 format!("{ctx}: command slot '{cmd_name}' is unbound"),
             )
             .with_hint(format!(
-                "Override commands.{cmd_name} in .acdd/workflows/default.yaml before starting or running a workflow"
+                "Override commands.{cmd_name} in the active workflow (.acdd/workflows/<workflow>.yaml, e.g. default.yaml) before starting or running it"
             )));
         }
     }
