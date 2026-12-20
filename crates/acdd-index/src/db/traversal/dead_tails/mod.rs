@@ -195,7 +195,8 @@ pub(crate) fn collect_dead_tails_with_root(
 ) -> Result<DeadTailsReport> {
     let (lower, upper) = reader::path_bounds(scope);
     let graph = load_dead_tails_graph(conn, workspace_root)?;
-    let prod_live = compute_prod_live(&graph);
+    let (prod_live, _) = compute_prod_live(&graph, &graph.roots);
+    let (entry_live, entry_parents) = compute_prod_live(&graph, &graph.entry_roots);
     let dead: HashSet<i64> = graph
         .candidates
         .iter()
@@ -242,6 +243,8 @@ pub(crate) fn collect_dead_tails_with_root(
     Ok(DeadTailsReport {
         nodes: graph.nodes,
         fwd: graph.fwd,
+        entry_live,
+        entry_parents,
         dead,
         test_callers,
         phantom_nodes,

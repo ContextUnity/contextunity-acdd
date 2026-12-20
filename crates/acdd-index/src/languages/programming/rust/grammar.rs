@@ -3,8 +3,8 @@
 use super::{mutations, string_forms};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportKind,
-    MacroCallSyntax, MetricsGrammarSpec, SpecialCaseSpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
-    Visibility,
+    MacroCallSyntax, MetricsGrammarSpec, SpecialCaseSpec, StubEqualitySpec, SuppressionSpec,
+    SyntaxGrammarSpec, TestFactSpec, Visibility,
 };
 
 /// Iterator, collection, and slice methods whose first argument is a per-element callback.
@@ -73,6 +73,31 @@ static RUST_SUPPRESSIONS: SuppressionSpec = SuppressionSpec {
     attributes: &["allow", "expect"],
     attribute_reason_key: "reason",
     ..SuppressionSpec::NONE
+};
+
+static RUST_STUB_EQUALITY: StubEqualitySpec = StubEqualitySpec {
+    stub_markers: &["todo", "unimplemented"],
+    return_statements: &["return_expression"],
+    constant_literals: &[
+        "boolean_literal",
+        "integer_literal",
+        "float_literal",
+        "string_literal",
+        "raw_string_literal",
+        "char_literal",
+        "unit_expression",
+    ],
+    feature_gate: Some(crate::languages::types::FeatureGateSpec {
+        attr: "cfg",
+        and: "all",
+        or: "any",
+        not: "not",
+        predicate: "feature",
+    }),
+    receiver_params: &["self"],
+    equality_methods: &[("eq", 0), ("ne", 0)],
+    identifier_kinds: &["identifier"],
+    ..StubEqualitySpec::NONE
 };
 
 static RUST_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
@@ -204,6 +229,7 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     test_facts: Some(&RUST_TEST_FACTS),
     suppressions: Some(&RUST_SUPPRESSIONS),
     special_case: Some(&RUST_SPECIAL_CASE),
+    stub_equality: Some(&RUST_STUB_EQUALITY),
     pattern_wrappers: &["source_file"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["source_file"],

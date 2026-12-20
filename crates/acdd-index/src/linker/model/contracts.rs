@@ -78,6 +78,8 @@ impl<'a> Contracts<'a> {
                 details.remove(NodeDetailKey::CALL_SITES_UNRECORDED);
                 details.remove(NodeDetailKey::TEST_FACTS);
                 details.remove(NodeDetailKey::SUPPRESSIONS);
+                details.remove(NodeDetailKey::STUB_KIND);
+                details.remove(NodeDetailKey::PARAM_READS);
             }
             let mut hasher = ResolutionHasher::default();
             serde_json::to_writer(

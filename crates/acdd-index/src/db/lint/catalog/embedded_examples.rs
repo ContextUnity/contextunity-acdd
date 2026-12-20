@@ -55,6 +55,8 @@ pub(in crate::db::lint) fn embedded_examples(
         R::SyntaxSuppressionGrowth => Ok(suppression_growth()),
         R::SyntaxSpecialCase => Ok(special_case()),
         R::SyntaxTestWithoutProductionPath => Ok(test_without_production_path()),
+        R::SyntaxReachableStub => Ok(reachable_stub()),
+        R::SyntaxAlwaysTrueEquality => Ok(always_true_equality()),
         _ => return None,
     };
     Some(fixtures.map(|[fail, pass, skip]| RuleExamples { fail, pass, skip }))
@@ -868,6 +870,121 @@ fn parallel_helper(n: usize) -> Fixtures {
     [
         rows("all_but_one_callee_shared", &similar),
         rows("one_callee_shared", &distinct),
+        Vec::new(),
+    ]
+}
+
+fn reachable_stub() -> Fixtures {
+    [
+        vec![
+            single_fixture(
+                "rust_todo_reachable_from_main",
+                "src/main.rs",
+                "fn work() {\n    todo!(\"finish\")\n}\nfn main() {\n    work();\n}\n",
+            ),
+            single_fixture(
+                "rust_any_feature_gate_not_exempt",
+                "src/main.rs",
+                "#[cfg(any(feature = \"extra\", unix))]\nfn work() {\n    todo!()\n}\nfn main() {\n    work();\n}\n",
+            ),
+            single_fixture(
+                "python_not_implemented_reachable",
+                "app/main.py",
+                "def work():\n    raise NotImplementedError('later')\ndef main():\n    work()\nif __name__ == '__main__':\n    main()\n",
+            ),
+            single_fixture(
+                "python_constant_body_reachable",
+                "app/const_stub.py",
+                "def work(x):\n    return True\ndef main():\n    work(1)\nif __name__ == '__main__':\n    main()\n",
+            ),
+        ],
+        vec![
+            single_fixture(
+                "rust_test_only_stub",
+                "src/lib.rs",
+                "fn helper() {\n    todo!()\n}\n#[test]\nfn check() {\n    helper();\n}\n",
+            ),
+            single_fixture(
+                "rust_feature_gated_stub",
+                "src/main.rs",
+                "#[cfg(feature = \"extra\")]\nfn work() {\n    todo!()\n}\nfn main() {\n    work();\n}\n",
+            ),
+            single_fixture(
+                "rust_all_feature_gate_exempt",
+                "src/main.rs",
+                "#[cfg(all(unix, feature = \"extra\"))]\nfn work() {\n    todo!()\n}\nfn main() {\n    work();\n}\n",
+            ),
+            single_fixture(
+                "rust_zero_arg_literal_getter",
+                "src/main.rs",
+                "struct Lang;\nimpl Lang {\n    fn id(&self) -> &'static str {\n        \"rust\"\n    }\n}\nfn main() {\n    let _ = Lang.id();\n}\n",
+            ),
+            single_fixture(
+                "python_named_constant_getter",
+                "app/getter.py",
+                "DEFAULT = 1\ndef get_default():\n    return DEFAULT\ndef main():\n    return get_default()\n",
+            ),
+            single_fixture(
+                "python_raise_from_not_implemented",
+                "app/raise_from.py",
+                "def work():\n    raise RuntimeError('x') from NotImplementedError()\ndef main():\n    work()\nif __name__ == '__main__':\n    main()\n",
+            ),
+            single_fixture(
+                "python_fstring_reads_param",
+                "app/interp.py",
+                "def work(other):\n    return f\"{other}\"\ndef main():\n    return work('ok')\nif __name__ == '__main__':\n    main()\n",
+            ),
+        ],
+        Vec::new(),
+    ]
+}
+
+fn always_true_equality() -> Fixtures {
+    [
+        vec![
+            single_fixture(
+                "python_eq_returns_constant",
+                "app/item.py",
+                "class Item:\n    def __eq__(self, other):\n        return True\n",
+            ),
+            single_fixture(
+                "python_eq_positional_only_separator",
+                "app/item.py",
+                "class Item:\n    def __eq__(self, /, other):\n        return self.x > 0\n",
+            ),
+            single_fixture(
+                "python_eq_self_attr_same_name",
+                "app/item.py",
+                "class Item:\n    def __eq__(self, other):\n        return self.other > 0\n",
+            ),
+            single_fixture(
+                "js_eq_shadowing_arrow_param",
+                "app/item.js",
+                "class Item {\n    equals(other) {\n        const check = other => other > 0;\n        return check(1);\n    }\n}\n",
+            ),
+            single_fixture(
+                "rust_eq_ignores_other",
+                "src/item.rs",
+                "struct Item(i32);\nimpl PartialEq for Item {\n    fn eq(&self, other: &Self) -> bool {\n        self.0 > 0\n    }\n}\n",
+            ),
+        ],
+        vec![
+            single_fixture(
+                "python_eq_reads_other_via_helper",
+                "app/item.py",
+                "def same(a, b):\n    return a == b\nclass Item:\n    def __eq__(self, other):\n        return same(self, other)\n",
+            ),
+            single_fixture(
+                "rust_eq_reads_other",
+                "src/item.rs",
+                "struct Item(i32);\nimpl PartialEq for Item {\n    fn eq(&self, other: &Self) -> bool {\n        self.0 == other.0\n    }\n}\n",
+            ),
+            single_fixture(
+                "js_eq_reads_outer_param_in_arrow",
+                "app/item.js",
+                "class Item {\n    equals(other) {\n        const check = x => other > x;\n        return check(1);\n    }\n}\n",
+            ),
+        ],
         Vec::new(),
     ]
 }

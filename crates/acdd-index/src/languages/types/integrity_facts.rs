@@ -126,3 +126,61 @@ impl SpecialCaseSpec {
             .chain(self.config_key_fields.iter().map(|(kind, _)| *kind))
     }
 }
+
+/// Declarative attribute guard grammar for compound feature gates (e.g. `cfg(all(unix, feature = "x"))`).
+#[derive(Clone, Copy, Debug)]
+pub struct FeatureGateSpec {
+    pub attr: &'static str,
+    pub and: &'static str,
+    pub or: &'static str,
+    pub not: &'static str,
+    pub predicate: &'static str,
+}
+
+/// Profile-declared stub markers, constant-body kinds, feature gates, and equality methods.
+#[derive(Clone, Copy, Debug)]
+pub struct StubEqualitySpec {
+    /// Macro names or callees whose invocation marks a stub body.
+    pub stub_markers: &'static [&'static str],
+    /// Error/exception type or constructor names raised/thrown as a stub.
+    pub not_implemented_errors: &'static [&'static str],
+    /// Statement kinds that raise/throw an exception.
+    pub throw_statements: &'static [&'static str],
+    /// Statement kinds that return a value.
+    pub return_statements: &'static [&'static str],
+    /// Literal node kinds that count as a constant body.
+    pub constant_literals: &'static [&'static str],
+    /// Guard syntax marking a callable as requiring a feature flag.
+    pub feature_gate: Option<FeatureGateSpec>,
+    /// Parameter names treated as implicit receivers (excluded from non-receiver param counts).
+    pub receiver_params: &'static [&'static str],
+    /// Equality method names paired with the 0-based index of the other-operand parameter.
+    pub equality_methods: &'static [(&'static str, usize)],
+    /// Identifier node kinds used to detect parameter reads.
+    pub identifier_kinds: &'static [&'static str],
+}
+
+impl StubEqualitySpec {
+    /// Default empty spec for languages that declare no stub or equality syntax.
+    pub(crate) const NONE: Self = Self {
+        stub_markers: &[],
+        not_implemented_errors: &[],
+        throw_statements: &[],
+        return_statements: &[],
+        constant_literals: &[],
+        feature_gate: None,
+        receiver_params: &[],
+        equality_methods: &[],
+        identifier_kinds: &[],
+    };
+
+    /// The syntax kinds the table names, for validation against the grammar.
+    pub(crate) fn kinds(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.throw_statements
+            .iter()
+            .chain(self.return_statements)
+            .chain(self.constant_literals)
+            .chain(self.identifier_kinds)
+            .copied()
+    }
+}

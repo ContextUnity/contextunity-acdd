@@ -48,6 +48,7 @@ pub(super) enum Evaluator {
     CognitiveComplexity,
     DiffIntegrity,
     ProductionPaths,
+    StubAndEquality,
     Tangle,
     ShallowModule,
     WideDirectory,
@@ -76,6 +77,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::SyntaxCognitiveComplexityExceeded => E::CognitiveComplexity,
         R::SyntaxWeakenedAssertion | R::SyntaxSuppressionGrowth => E::DiffIntegrity,
         R::SyntaxSpecialCase | R::SyntaxTestWithoutProductionPath => E::ProductionPaths,
+        R::SyntaxReachableStub | R::SyntaxAlwaysTrueEquality => E::StubAndEquality,
         R::DesignDepthTangle => E::Tangle,
         R::DesignDepthShallowModule => E::ShallowModule,
         R::DesignDepthWideDirectory => E::WideDirectory,
@@ -207,6 +209,12 @@ impl Evaluator {
                 (&cx.sources, cx.diff.is_some_and(|d| d.staged), enabled),
                 out,
             ),
+            Self::StubAndEquality => {
+                let (root, scope) = (cx.sources.root(), &cx.index.scope);
+                hygiene::stub_and_equality::collect_stub_and_equality_violations(
+                    conn, scope, root, enabled, out,
+                )
+            }
             Self::Tangle => design_depth::tangle(conn, cx.index, arch, out),
             Self::ShallowModule => design_depth::shallow_module(conn, cx.index, arch, out),
             Self::WideDirectory => {
