@@ -7,5 +7,6 @@ pub(in crate::db::lint) mod integrity_rules;
 pub(in crate::db::lint) mod parallel_helpers;
 pub(in crate::db::lint) mod production_paths;
 mod revision_scopes;
+pub(in crate::db::lint) mod stub_and_equality;
 pub(in crate::db::lint) mod unresolved_imports;
 pub(in crate::db::lint) mod unused_public_api;

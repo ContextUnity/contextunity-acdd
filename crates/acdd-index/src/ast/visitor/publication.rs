@@ -480,7 +480,12 @@ impl ScopePublication<'_> {
 
         node.ensure_details_object();
         let fingerprints = metrics.and_then(|metrics| metrics.publish(node));
-        integrity.publish(node, context.syntax.as_deref(), context.profile);
+        integrity.publish(
+            node,
+            context.syntax.as_deref(),
+            context.profile,
+            (root, context.source),
+        );
         if fact_limit_exceeded {
             node.set_detail(NodeDetailKey::FACT_LIMIT_EXCEEDED, json!(true));
         }

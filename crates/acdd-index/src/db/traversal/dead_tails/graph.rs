@@ -419,6 +419,7 @@ struct LoadedDeadTailsEdges {
     implements_connected: HashSet<i64>,
     non_test_ref_targets: HashSet<i64>,
     non_callable_prod_targets: HashSet<i64>,
+    registration_targets: HashSet<i64>,
 }
 
 fn record_call_or_ref_edge(
@@ -433,6 +434,9 @@ fn record_call_or_ref_edge(
     }
     if prod_src.is_some_and(|n| !is_callable_kind(&n.kind) || n.generated) {
         edges.non_callable_prod_targets.insert(dst);
+    }
+    if prod_src.is_some_and(|n| is_registration_kind(&n.kind)) {
+        edges.registration_targets.insert(dst);
     }
     edges.fwd_set.entry(src).or_default().insert(dst);
 }
@@ -478,6 +482,7 @@ fn record_dead_tails_edge(
             if known_other_dst && prod_src.is_some_and(|n| is_registration_kind(&n.kind)) =>
         {
             edges.non_callable_prod_targets.insert(dst);
+            edges.registration_targets.insert(dst);
         }
         Some(edge_kind @ (EdgeKind::Calls | EdgeKind::References | EdgeKind::PossibleCalls))
             if known_other_dst && src_node.is_some() =>
@@ -526,9 +531,10 @@ fn load_dead_tails_edges(
 fn collect_candidates_and_initial_roots(
     nodes: &HashMap<i64, DeadTailsNode>,
     edges: &LoadedDeadTailsEdges,
-) -> (HashSet<i64>, HashSet<i64>) {
+) -> (HashSet<i64>, HashSet<i64>, HashSet<i64>) {
     let mut candidates = HashSet::new();
     let mut roots = HashSet::new();
+    let mut entry_roots = HashSet::new();
     for node in nodes.values() {
         if !is_callable_kind(&node.kind)
             || node.generated
@@ -544,7 +550,11 @@ fn collect_candidates_and_initial_roots(
         if node.flags.has_entrypoint
             || is_main
             || node.flags.has_tool
-            || edges.implements_connected.contains(&node.hash)
+            || edges.registration_targets.contains(&node.hash)
+        {
+            entry_roots.insert(node.hash);
+        }
+        if edges.implements_connected.contains(&node.hash)
             || edges.trait_members.contains(&node.hash)
             || node.flags.has_trait_default
             || edges.non_test_ref_targets.contains(&node.hash)
@@ -553,7 +563,7 @@ fn collect_candidates_and_initial_roots(
             roots.insert(node.hash);
         }
     }
-    (candidates, roots)
+    (candidates, roots, entry_roots)
 }
 
 pub(super) fn load_dead_tails_graph(
@@ -570,7 +580,8 @@ pub(super) fn load_dead_tails_graph(
         module_names,
     } = load_dead_tails_nodes(conn)?;
     let mut edges = load_dead_tails_edges(conn, &nodes)?;
-    let (candidates, mut roots) = collect_candidates_and_initial_roots(&nodes, &edges);
+    let (candidates, mut roots, mut entry_roots) =
+        collect_candidates_and_initial_roots(&nodes, &edges);
 
     seed_planned_seams(conn, &nodes, &edges.doc_edges, &candidates, &mut roots)?;
     seed_subclass_entrypoints(
@@ -579,9 +590,10 @@ pub(super) fn load_dead_tails_graph(
         &edges.inherit_edges,
         &subclass_entrypoints,
         &candidates,
-        &mut roots,
+        &mut entry_roots,
     );
-    seed_manifest_entrypoints(&nodes, &dep_registry, &candidates, &mut roots);
+    seed_manifest_entrypoints(&nodes, &dep_registry, &candidates, &mut entry_roots);
+    roots.extend(entry_roots.iter().copied());
 
     propagate_nested_contains(
         &nodes,
@@ -608,6 +620,7 @@ pub(super) fn load_dead_tails_graph(
         fwd,
         candidates,
         roots,
+        entry_roots,
         node_names,
         module_names,
     })

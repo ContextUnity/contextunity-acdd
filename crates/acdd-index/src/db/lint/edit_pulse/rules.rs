@@ -313,10 +313,12 @@ pub(super) fn evaluate_live_rules(
     ctx: &LiveRuleContext<'_>,
     out: &mut Vec<EditPulseFinding>,
 ) -> Result<()> {
-    if ctx.loaded_rules.is_empty() || ctx.live_code.is_empty() {
+    if ctx.live_code.is_empty() {
         return Ok(());
     }
-    evaluate_ast_pattern_rules(ctx.arch, ctx.loaded_rules, ctx.live_code, out)?;
+    if !ctx.loaded_rules.is_empty() {
+        evaluate_ast_pattern_rules(ctx.arch, ctx.loaded_rules, ctx.live_code, out)?;
+    }
     evaluate_dependency_and_owner_rules(ctx, out)
 }
 
@@ -527,7 +529,17 @@ fn evaluate_dependency_and_owner_rules(
         })
         .map(|r| (r, RuleSelectors::new(&r.spec, &arch.zones)))
         .collect();
-    if dep_rules.is_empty() {
+    let stub_rule = arch
+        .settings
+        .rule(acdd_lint::BuiltinRuleId::SyntaxReachableStub);
+    let check_stub = stub_rule.enabled()
+        && live_code.iter().any(|f| {
+            f.typed.facts.nodes.iter().any(|n| {
+                n.detail_get(acdd_core::contracts::facts::NodeDetailKey::STUB_KIND)
+                    .is_some()
+            })
+        });
+    if dep_rules.is_empty() && !check_stub {
         return Ok(());
     }
 
@@ -535,37 +547,77 @@ fn evaluate_dependency_and_owner_rules(
     let catalog = build_live_link_catalog(root, conn, &registry, live_code, adapter)?;
     let owners: BTreeSet<String> = live_code.iter().map(|f| f.path.clone()).collect();
     let graph = link(&catalog, Some(&owners), Some(root), &registry);
+    let graph_ranks = crate::db::writer::entrypoints::cold_ranks(&graph, &catalog);
 
-    let live_by_path: HashMap<&str, &LiveCodeFile> =
-        live_code.iter().map(|f| (f.path.as_str(), f)).collect();
-    let mut nodes_by_id: HashMap<&str, IndexedNode> = HashMap::new();
-    let mut lang_by_path: HashMap<&str, &str> = HashMap::new();
-    for (path, typed) in &catalog {
-        for node in &typed.facts.nodes {
-            if !node.language.as_str().is_empty() {
-                lang_by_path
-                    .entry(path.as_str())
-                    .or_insert(node.language.as_str());
+    if !dep_rules.is_empty() {
+        let live_by_path: HashMap<&str, &LiveCodeFile> =
+            live_code.iter().map(|f| (f.path.as_str(), f)).collect();
+        let mut nodes_by_id: HashMap<&str, IndexedNode> = HashMap::new();
+        let mut lang_by_path: HashMap<&str, &str> = HashMap::new();
+        for (path, typed) in &catalog {
+            for node in &typed.facts.nodes {
+                if !node.language.as_str().is_empty() {
+                    lang_by_path
+                        .entry(path.as_str())
+                        .or_insert(node.language.as_str());
+                }
+                let mut indexed = node_to_indexed(node);
+                indexed.entrypoint = crate::db::writer::entrypoints::effective_category(
+                    node.detail_get(acdd_core::contracts::facts::NodeDetailKey::ENTRYPOINT_BASE),
+                    graph_ranks.get(node.id.as_str()).copied().flatten(),
+                )
+                .and_then(crate::models::tags::EntrypointCategory::parse);
+                nodes_by_id.insert(node.id.as_str(), indexed);
             }
-            nodes_by_id.insert(node.id.as_str(), node_to_indexed(node));
+        }
+        evaluate_live_dependency_edges(
+            &dep_rules,
+            &graph.edges,
+            &nodes_by_id,
+            &lang_by_path,
+            &live_by_path,
+            out,
+        );
+        evaluate_live_external_coverage(
+            &dep_rules,
+            &graph.coverage,
+            &nodes_by_id,
+            &lang_by_path,
+            &live_by_path,
+            out,
+        );
+    }
+    if check_stub {
+        let files: Vec<(String, String, bool)> = catalog
+            .iter()
+            .map(|(p, tf)| {
+                let lang = tf.facts.nodes.first().map_or("", |n| n.language.as_str());
+                (p.clone(), lang.to_owned(), false)
+            })
+            .collect();
+        let mut eval_conn = Connection::open_in_memory()?;
+        super::super::eval::populate_eval_db(&mut eval_conn, &files, &catalog, &graph)?;
+        let scope_paths: Vec<String> = owners.into_iter().collect();
+        let scope =
+            super::super::types::LintScope::from_request(&eval_conn, None, Some(&scope_paths))?;
+        let mut violations = Vec::new();
+        super::super::hygiene::stub_and_equality::collect_stub_and_equality_violations(
+            &eval_conn,
+            &scope,
+            Some(root),
+            &[acdd_lint::BuiltinRuleId::SyntaxReachableStub],
+            &mut violations,
+        )?;
+        let priority = severity_priority(stub_rule.severity(), PRIORITY_WARN_RULE);
+        for v in violations {
+            out.push(EditPulseFinding::new(
+                priority,
+                "rule",
+                v.path,
+                v.line.unwrap_or(1),
+                format!("[{}] {}", v.rule_id, v.message),
+            ));
         }
     }
-
-    evaluate_live_dependency_edges(
-        &dep_rules,
-        &graph.edges,
-        &nodes_by_id,
-        &lang_by_path,
-        &live_by_path,
-        out,
-    );
-    evaluate_live_external_coverage(
-        &dep_rules,
-        &graph.coverage,
-        &nodes_by_id,
-        &lang_by_path,
-        &live_by_path,
-        out,
-    );
     Ok(())
 }

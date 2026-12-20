@@ -3,7 +3,7 @@
 use super::super::{lexical, mutations};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallSyntax, MetricsGrammarSpec,
-    SpecialCaseSpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
+    SpecialCaseSpec, StubEqualitySpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
 };
 
 #[rustfmt::skip]
@@ -48,6 +48,17 @@ static PYTHON_SPECIAL_CASE: SpecialCaseSpec = SpecialCaseSpec {
     ],
     value_wrappers: &["parenthesized_expression"],
     ..SpecialCaseSpec::NONE
+};
+
+static PYTHON_STUB_EQUALITY: StubEqualitySpec = StubEqualitySpec {
+    not_implemented_errors: &["NotImplementedError"],
+    throw_statements: &["raise_statement"],
+    return_statements: &["return_statement"],
+    constant_literals: &["true", "false", "none", "integer", "float", "string"],
+    receiver_params: &["self", "cls"],
+    equality_methods: &[("__eq__", 0), ("__ne__", 0)],
+    identifier_kinds: &["identifier"],
+    ..StubEqualitySpec::NONE
 };
 
 static PYTHON_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
@@ -141,6 +152,7 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
     test_facts: Some(&PYTHON_TEST_FACTS),
     suppressions: Some(&PYTHON_SUPPRESSIONS),
     special_case: Some(&PYTHON_SPECIAL_CASE),
+    stub_equality: Some(&PYTHON_STUB_EQUALITY),
     pattern_wrappers: &["module"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["module"],

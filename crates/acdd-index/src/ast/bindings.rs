@@ -162,16 +162,54 @@ fn collect_callable_param_names<'source>(
     source: &'source str,
     syntax: &CompiledSyntaxGrammar,
 ) -> HashSet<&'source str> {
-    let mut param_names = HashSet::new();
+    ordered_callable_param_bindings(node, source, syntax)
+        .into_iter()
+        .collect()
+}
+
+/// The identifiers a callable's parameters bind, in declaration order (skipping separators, comments, and defaults).
+pub(crate) fn ordered_callable_param_bindings<'source>(
+    node: Syntax<'_>,
+    source: &'source str,
+    syntax: &CompiledSyntaxGrammar,
+) -> Vec<&'source str> {
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
+    let push_param =
+        |param: Syntax<'_>, ordered: &mut Vec<&'source str>, seen: &mut HashSet<&'source str>| {
+            let mut names = HashSet::new();
+            binding_names(param, source, Some(syntax), &mut names);
+            for name in names {
+                if seen.insert(name) {
+                    ordered.push(name);
+                }
+            }
+        };
+    let push_container = |container: Syntax<'_>,
+                          ordered: &mut Vec<&'source str>,
+                          seen: &mut HashSet<&'source str>| {
+        let mut c = container.walk();
+        for child in container.named_children(&mut c) {
+            push_param(child, ordered, seen);
+        }
+    };
     for field in ["parameters", "parameter"] {
         if let Some(parameters) = node.child_by_field_name(field) {
-            binding_names(parameters, source, Some(syntax), &mut param_names);
+            if syntax
+                .classify(parameters.kind_id())
+                .and_then(|k| k.binding_rule())
+                == Some(BindingRule::Container)
+            {
+                push_container(parameters, &mut ordered, &mut seen);
+            } else {
+                push_param(parameters, &mut ordered, &mut seen);
+            }
         }
     }
     let mut decl = node.child_by_field_name("declarator");
     while let Some(current) = decl {
         if let Some(parameters) = current.child_by_field_name("parameters") {
-            binding_names(parameters, source, Some(syntax), &mut param_names);
+            push_container(parameters, &mut ordered, &mut seen);
             break;
         }
         decl = current.child_by_field_name("declarator");
@@ -181,9 +219,9 @@ fn collect_callable_param_names<'source>(
         .named_children(&mut c)
         .filter(|n| syntax.has_flag(n.kind_id(), KindFlag::ParamListChild))
     {
-        binding_names(child, source, Some(syntax), &mut param_names);
+        push_param(child, &mut ordered, &mut seen);
     }
-    param_names
+    ordered
 }
 
 impl<'source, 'tree> BindingCollector<'source, 'tree> {
@@ -251,34 +289,16 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
         let Some(lhs_rule) = syntax.classify(kind_id).and_then(|k| k.binding_lhs()) else {
             return;
         };
-        let lhs = match lhs_rule {
-            BindingLhsRule::Field(field_name) => n.child_by_field_name(field_name),
-            BindingLhsRule::Declarator { fallback_ident } => n
-                .child_by_field_name("name")
-                .or_else(|| n.child_by_field_name("pattern"))
-                .or_else(|| n.child_by_field_name("declarator"))
-                .or_else(|| {
-                    fallback_ident
-                        .then(|| find_ident_child(n, syntax))
-                        .flatten()
-                }),
-            BindingLhsRule::FirstIdent => find_ident_child(n, syntax),
-            BindingLhsRule::AllChildren => {
-                let mut c = n.walk();
-                for child in n.named_children(&mut c) {
-                    binding_names(child, source, Some(syntax), &mut self.names);
-                }
-                None
-            }
-        };
-        if let Some(lhs) = lhs {
-            let callable = n
-                .child_by_field_name("value")
-                .or_else(|| n.child_by_field_name("right"))
-                .is_some_and(|rhs| syntax.has_flag(rhs.kind_id(), KindFlag::CallableValue));
-            if !callable {
-                binding_names(lhs, source, Some(syntax), &mut self.names);
-            }
+        if matches!(lhs_rule, BindingLhsRule::AllChildren) {
+            collect_lhs_names(n, lhs_rule, source, syntax, &mut self.names);
+            return;
+        }
+        let callable = n
+            .child_by_field_name("value")
+            .or_else(|| n.child_by_field_name("right"))
+            .is_some_and(|rhs| syntax.has_flag(rhs.kind_id(), KindFlag::CallableValue));
+        if !callable {
+            collect_lhs_names(n, lhs_rule, source, syntax, &mut self.names);
         }
     }
 
@@ -299,6 +319,56 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
         all.dedup();
         ScopeBindings { all, rebindings }
     }
+}
+
+fn collect_lhs_names<'a>(
+    node: Syntax<'_>,
+    lhs_rule: BindingLhsRule,
+    source: &'a str,
+    syntax: &CompiledSyntaxGrammar,
+    out: &mut HashSet<&'a str>,
+) {
+    let lhs = match lhs_rule {
+        BindingLhsRule::Field(field_name) => node.child_by_field_name(field_name),
+        BindingLhsRule::Declarator { fallback_ident } => node
+            .child_by_field_name("name")
+            .or_else(|| node.child_by_field_name("pattern"))
+            .or_else(|| node.child_by_field_name("declarator"))
+            .or_else(|| {
+                fallback_ident
+                    .then(|| find_ident_child(node, syntax))
+                    .flatten()
+            }),
+        BindingLhsRule::FirstIdent => find_ident_child(node, syntax),
+        BindingLhsRule::AllChildren => {
+            let mut c = node.walk();
+            for child in node.named_children(&mut c) {
+                binding_names(child, source, Some(syntax), out);
+            }
+            None
+        }
+    };
+    if let Some(lhs) = lhs {
+        binding_names(lhs, source, Some(syntax), out);
+    }
+}
+
+/// Returns `true` if `node` is a grammar-declared binding LHS that binds `target`.
+pub(crate) fn lhs_binds_name(
+    node: Syntax<'_>,
+    target: &str,
+    syntax: &CompiledSyntaxGrammar,
+    source: &str,
+) -> bool {
+    let Some(lhs_rule) = syntax
+        .classify(node.kind_id())
+        .and_then(|k| k.binding_lhs())
+    else {
+        return false;
+    };
+    let mut names = HashSet::new();
+    collect_lhs_names(node, lhs_rule, source, syntax, &mut names);
+    names.contains(target)
 }
 
 pub(crate) fn binding_scope_kind(syntax: Option<&CompiledSyntaxGrammar>, kind_id: u16) -> bool {

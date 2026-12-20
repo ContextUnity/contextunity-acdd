@@ -439,7 +439,7 @@ fn intern_str_id(
     Ok(id)
 }
 
-fn populate_eval_db(
+pub(super) fn populate_eval_db(
     conn: &mut Connection,
     files: &[(String, String, bool)],
     catalog: &BTreeMap<String, TypedFacts>,

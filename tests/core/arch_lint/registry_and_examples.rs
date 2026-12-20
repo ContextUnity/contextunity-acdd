@@ -934,3 +934,99 @@ fn test_without_production_path_exempts_declared_harness_roots() {
         );
     }
 }
+
+/// Reachable-stub sees FastAPI registration-derived entrypoints (indexed + eval + live-edit witness parity) and pins intrinsic precedence.
+#[cfg(feature = "lang-python")]
+#[test]
+fn reachable_stub_covers_fastapi_registration_and_test_plus_route_precedence() {
+    let rule = "syntax.reachable_stub";
+    let route_code = "from fastapi import FastAPI\napp = FastAPI()\ndef helper():\n    raise NotImplementedError('todo')\n@app.get('/items')\ndef list_items():\n    return helper()\ndef test_list_items():\n    assert list_items() is None\n";
+    let both_code = "from fastapi import FastAPI\napp = FastAPI()\ndef helper():\n    raise NotImplementedError('todo')\n@app.get('/items')\ndef main():\n    return helper()\nif __name__ == '__main__':\n    main()\n";
+    let test_only = "def helper():\n    raise NotImplementedError('todo')\ndef test_helper():\n    return helper()\n";
+    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    for (name, expected, want_count, want_witness, code) in [
+        (
+            "route_reaches_stub",
+            "fail",
+            1,
+            Some("app.main.list_items -> app.main.helper"),
+            route_code,
+        ),
+        (
+            "intrinsic_and_route",
+            "fail",
+            1,
+            Some("app.main.main -> app.main.helper"),
+            both_code,
+        ),
+        ("test_only_stub", "pass", 0, None, test_only),
+    ] {
+        let yaml = format!(
+            "settings:\n  {rule}:\n    examples:\n      {expected}:\n        - {}\n",
+            json!({ "files": [{ "path": "app/main.py", "code": code }] })
+        );
+        let eval = eval_declared(&yaml, &[rule]);
+        let item = eval["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i.get("name").is_none())
+            .expect("fixture");
+        assert_eq!(
+            (item["actual"].as_str(), item["violations_count"].as_u64()),
+            (Some(expected), Some(want_count)),
+            "{name}: {eval}"
+        );
+        let ws = Workspace::new();
+        ws.write("acdd.yaml", "roots: [.]\n");
+        ws.write("app/main.py", code);
+        let pulse = acdd_index::db::evaluate_edit_pulse(
+            None,
+            &acdd_index::db::lint::EditPulseRequest {
+                workspace_root: ws.root(),
+                paths: &["app/main.py".to_owned()],
+                architecture: None,
+                policy: &policy,
+                git_baseline: None,
+                adapter: None,
+                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            },
+        )
+        .expect("live edit");
+        let stub_lines: Vec<&str> = pulse
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains(rule))
+            .collect();
+        assert_eq!(stub_lines.len(), want_count as usize, "{name}: {pulse:?}");
+        ws.build();
+        let indexed = crate::LintQuery::new(&ws.open(), Some(ws.root()), &page(20, 0, None))
+            .categories(LintCategory::ALL)
+            .rule_ids(&[rule.to_owned()])
+            .run()
+            .unwrap();
+        let items = indexed["items"].as_array().unwrap();
+        assert_eq!(items.len(), want_count as usize, "{name}: {indexed}");
+        if let Some(witness) = want_witness {
+            assert!(
+                stub_lines[0].contains(witness)
+                    && items[0]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains(witness)),
+                "{name}: {stub_lines:?} / {items:?}"
+            );
+        }
+        if name == "intrinsic_and_route" {
+            let ep: Option<String> = ws
+                .open()
+                .query_row(
+                    "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name='main'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(ep.as_deref(), Some("main"));
+        }
+    }
+}

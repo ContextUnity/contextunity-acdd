@@ -35,6 +35,8 @@ closed_lint_enum! {
         SyntaxSuppressionGrowth => "syntax.suppression_growth",
         SyntaxSpecialCase => "syntax.special_case",
         SyntaxTestWithoutProductionPath => "syntax.test_without_production_path",
+        SyntaxReachableStub => "syntax.reachable_stub",
+        SyntaxAlwaysTrueEquality => "syntax.always_true_equality",
         DesignDepthTangle => "arch.design_depth.tangle",
         DesignDepthShallowModule => "arch.design_depth.shallow_module",
         DesignDepthWideDirectory => "arch.design_depth.wide_directory",
@@ -254,6 +256,8 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
         options: &[count(RuleOption::HarnessRoots, OptionKind::Names)],
         ..rule("syntax.test_without_production_path", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Test case whose closure over confirmed call and reference edges reaches no production callable (closures reaching harness_roots or uncertain/unresolved/truncated call sites are skipped).", "Call the production code under test, or list the process harness that drives it under 'harness_roots'.")
     },
+    rule("syntax.reachable_stub", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable carrying a profile-declared stub marker or constant-returning body reachable from a production entrypoint (feature-gated and test-only stubs are skipped).", "Implement the production behavior, remove the unreachable stub, or gate it behind a declared feature flag."),
+    rule("syntax.always_true_equality", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Profile-declared equality method whose body returns a constant literal or never reads its other-operand parameter.", "Compare the relevant fields against the other operand instead of returning a constant or ignoring it."),
     RuleDecl {
         options: &[count(RuleOption::MaxMembers, OptionKind::Count(7))],
         ..rule("arch.design_depth.tangle", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Cross-module dependency cycle or oversized intra-module SCC detected.", "Break circular module dependencies or extract shared abstractions into a lower layer.")

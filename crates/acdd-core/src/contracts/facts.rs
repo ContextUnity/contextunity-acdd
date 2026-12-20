@@ -243,6 +243,8 @@ node_detail_keys! {
         CallSitesUnrecorded CALL_SITES_UNRECORDED => "call_sites_unrecorded",
         TestFacts TEST_FACTS => "test_facts",
         Suppressions SUPPRESSIONS => "suppressions",
+        StubKind STUB_KIND => "stub_kind",
+        ParamReads PARAM_READS => "param_reads",
         FactLimitExceeded FACT_LIMIT_EXCEEDED => "fact_limit_exceeded",
         Bindings BINDINGS => "bindings",
         Rebindings REBINDINGS => "rebindings",

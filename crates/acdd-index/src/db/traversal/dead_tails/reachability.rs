@@ -20,9 +20,10 @@ fn build_siblings_by_qualname(graph: &DeadTailsGraph) -> HashMap<(&str, &str), V
 fn enqueue_qualname_siblings(
     graph: &DeadTailsGraph,
     siblings_by_qualname: &HashMap<(&str, &str), Vec<i64>>,
-    node_hash: i64,
-    live: &mut HashSet<i64>,
-    queue: &mut VecDeque<i64>,
+    (node_hash, parent_hash, next_dist, zero_cost): (i64, i64, usize, bool),
+    dist: &mut HashMap<i64, usize>,
+    parents: &mut HashMap<i64, i64>,
+    queue: &mut VecDeque<(usize, i64)>,
 ) {
     let Some(node) = graph.nodes.get(&node_hash) else {
         return;
@@ -32,31 +33,63 @@ fn enqueue_qualname_siblings(
         return;
     };
     for &sib in siblings {
-        if live.insert(sib) {
-            queue.push_back(sib);
+        if dist.get(&sib).is_none_or(|&d| next_dist < d) {
+            dist.insert(sib, next_dist);
+            if sib != parent_hash {
+                parents.insert(sib, parent_hash);
+            }
+            if zero_cost {
+                queue.push_front((next_dist, sib));
+            } else {
+                queue.push_back((next_dist, sib));
+            }
         }
     }
 }
 
-pub(super) fn compute_prod_live(graph: &DeadTailsGraph) -> HashSet<i64> {
+pub(super) fn compute_prod_live(
+    graph: &DeadTailsGraph,
+    roots: &HashSet<i64>,
+) -> (HashSet<i64>, HashMap<i64, i64>) {
     let siblings_by_qualname = build_siblings_by_qualname(graph);
-    let mut live: HashSet<i64> = graph.roots.iter().copied().collect();
-    let mut queue: VecDeque<i64> = graph.roots.iter().copied().collect();
+    let mut dist: HashMap<i64, usize> = roots.iter().map(|&r| (r, 0)).collect();
+    let mut parents: HashMap<i64, i64> = HashMap::new();
+    let mut queue: VecDeque<(usize, i64)> = roots.iter().map(|&r| (0, r)).collect();
 
-    while let Some(u) = queue.pop_front() {
-        enqueue_qualname_siblings(graph, &siblings_by_qualname, u, &mut live, &mut queue);
+    while let Some((du, u)) = queue.pop_front() {
+        if dist.get(&u).is_some_and(|&best| du > best) {
+            continue;
+        }
+        enqueue_qualname_siblings(
+            graph,
+            &siblings_by_qualname,
+            (u, u, du, true),
+            &mut dist,
+            &mut parents,
+            &mut queue,
+        );
         for &v in graph.fwd.get(&u).into_iter().flatten() {
+            let next_dist = du + 1;
             if graph.candidates.contains(&v) {
-                if live.insert(v) {
-                    queue.push_back(v);
+                if dist.get(&v).is_none_or(|&d| next_dist < d) {
+                    dist.insert(v, next_dist);
+                    parents.insert(v, u);
+                    queue.push_back((next_dist, v));
                 }
             } else {
-                enqueue_qualname_siblings(graph, &siblings_by_qualname, v, &mut live, &mut queue);
+                enqueue_qualname_siblings(
+                    graph,
+                    &siblings_by_qualname,
+                    (v, u, next_dist, false),
+                    &mut dist,
+                    &mut parents,
+                    &mut queue,
+                );
             }
         }
     }
 
-    live
+    (dist.into_keys().collect(), parents)
 }
 
 fn record_test_reachable_dead(
@@ -185,4 +218,88 @@ pub(super) fn collect_dangling_calls(
             resolution,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::{DeadTailsNode, DeadTailsReport};
+    use super::*;
+
+    fn mk(hash: i64, path: &str, q: &str, is_test_ctx: bool) -> DeadTailsNode {
+        DeadTailsNode {
+            hash,
+            id: format!("n{hash}"),
+            kind: "function".into(),
+            name: q.into(),
+            qualname: q.into(),
+            path: path.into(),
+            line: 1,
+            end_line: 1,
+            is_test_ctx,
+            generated: false,
+            language: "rust".into(),
+            flags: Default::default(),
+            bases_raw: None,
+            exports_raw: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn witness_path_handles_non_candidate_siblings_cycles_and_test_plus_entry() {
+        let nodes = [
+            (1, mk(1, "src/main.rs", "main", false)),
+            (2, mk(2, "src/lib.rs", "alias", false)),
+            (3, mk(3, "src/lib.rs", "alias", false)),
+            (4, mk(4, "src/lib.rs", "cyc_a", false)),
+            (5, mk(5, "src/lib.rs", "cyc_b", false)),
+            (6, mk(6, "src/test.rs", "t_fn", true)),
+            (7, mk(7, "src/lib.rs", "a", false)),
+            (8, mk(8, "src/lib.rs", "sib", false)),
+            (9, mk(9, "src/lib.rs", "sib", false)),
+        ]
+        .into_iter()
+        .collect();
+        let fwd = HashMap::from([
+            (1, vec![2, 4, 7, 8]),
+            (4, vec![5]),
+            (5, vec![4]),
+            (6, vec![3]),
+            (7, vec![9]),
+        ]);
+        let graph = DeadTailsGraph {
+            nodes,
+            fwd,
+            candidates: HashSet::from([1, 3, 4, 5, 7, 8, 9]),
+            roots: HashSet::from([1]),
+            entry_roots: HashSet::from([1]),
+            node_names: HashSet::new(),
+            module_names: HashSet::new(),
+        };
+        let (entry_live, entry_parents) = compute_prod_live(&graph, &graph.entry_roots);
+        let report = DeadTailsReport {
+            nodes: graph.nodes,
+            fwd: graph.fwd,
+            entry_live,
+            entry_parents,
+            dead: HashSet::new(),
+            test_callers: HashMap::new(),
+            phantom_nodes: Vec::new(),
+            dead_tail_nodes: Vec::new(),
+            dangling: Vec::new(),
+        };
+        assert_eq!(
+            (
+                report.witness_path(3),
+                report.witness_path(5),
+                report.witness_path(6),
+                report.witness_path(9)
+            ),
+            (
+                Some(vec![1, 3]),
+                Some(vec![1, 4, 5]),
+                None,
+                Some(vec![1, 8, 9])
+            )
+        );
+    }
 }
