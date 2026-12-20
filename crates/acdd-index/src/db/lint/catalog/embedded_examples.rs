@@ -57,6 +57,7 @@ pub(in crate::db::lint) fn embedded_examples(
         R::SyntaxTestWithoutProductionPath => Ok(test_without_production_path()),
         R::SyntaxReachableStub => Ok(reachable_stub()),
         R::SyntaxAlwaysTrueEquality => Ok(always_true_equality()),
+        R::SyntaxSwallowedError => Ok(super::error_handling_examples::swallowed_error()),
         _ => return None,
     };
     Some(fixtures.map(|[fail, pass, skip]| RuleExamples { fail, pass, skip }))

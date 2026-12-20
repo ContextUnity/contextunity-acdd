@@ -1,5 +1,7 @@
 //! Per-scope test-assertion, skip, and suppression facts the single-pass walk collects from profile-declared syntax.
 
+use super::error_handling::{comment_directive, ErrorHandlingTracker};
+pub(crate) use super::error_handling::{ErrorDiscardKind, ErrorDiscardSite, ErrorHandlingFacts};
 use crate::ast::string_literal::decode_string_literal;
 use crate::ast::syntax::text;
 use crate::languages::profile::language_profile::LanguageProfile;
@@ -111,6 +113,7 @@ pub(crate) struct IntegrityTracker {
     tests: TestFacts,
     suppressions: Vec<Suppression>,
     stub_marker: Option<String>,
+    error_handling: ErrorHandlingTracker,
 }
 
 impl IntegrityTracker {
@@ -143,6 +146,10 @@ impl IntegrityTracker {
                 reason,
                 line,
             });
+        }
+        if let Some(spec) = syntax.error_handling {
+            self.error_handling
+                .observe(node, kind, (spec, syntax), (source, offset));
         }
     }
 
@@ -218,6 +225,7 @@ impl IntegrityTracker {
         if self.stub_marker.is_none() {
             self.stub_marker = inner.stub_marker;
         }
+        self.error_handling.absorb(inner.error_handling);
     }
 
     /// Publishes the scope's facts; the skip markers among the declaration's own decorators count as skips.
@@ -260,6 +268,7 @@ impl IntegrityTracker {
                 );
             }
         }
+        self.error_handling.publish(node);
     }
 }
 
@@ -485,7 +494,7 @@ fn eval_feature_gate(expr: &str, gate: FeatureGateSpec) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['=', ' ', '\t']))
 }
 
-fn reads_param(
+pub(super) fn reads_param(
     body: Syntax<'_>,
     param: &str,
     spec: &StubEqualitySpec,
@@ -589,23 +598,8 @@ fn suppression(
         .classify(node.kind_id())
         .is_some_and(|k| k.is_comment())
     {
-        // The directive opens the comment: only delimiters and whitespace precede it.
-        let directive = spec.comment_markers.iter().find_map(|marker| {
-            let at = body.find(marker)?;
-            let opening = body[..at].chars();
-            let rest = &body[at + marker.len()..];
-            let opens = opening
-                .into_iter()
-                .all(|c| c.is_whitespace() || c.is_ascii_punctuation());
-            // The marker ends at a word boundary: `noqa_extra` is no `noqa`.
-            let ends = !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_');
-            (opens && ends).then_some((*marker, rest))
-        });
-        let (marker, rest) = directive?;
-        let separator = spec.comment_reason_separator;
-        let reason = rest.split_once(separator).is_some_and(|(_, reason)| {
-            !separator.is_empty() && reason.chars().any(char::is_alphanumeric)
-        });
+        let (marker, reason) =
+            comment_directive(body, spec.comment_markers, spec.comment_reason_separator)?;
         return Some((marker.to_owned(), reason));
     }
     let (_, cast) = spec

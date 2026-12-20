@@ -49,6 +49,7 @@ pub(super) enum Evaluator {
     DiffIntegrity,
     ProductionPaths,
     StubAndEquality,
+    ErrorHandling,
     Tangle,
     ShallowModule,
     WideDirectory,
@@ -78,6 +79,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::SyntaxWeakenedAssertion | R::SyntaxSuppressionGrowth => E::DiffIntegrity,
         R::SyntaxSpecialCase | R::SyntaxTestWithoutProductionPath => E::ProductionPaths,
         R::SyntaxReachableStub | R::SyntaxAlwaysTrueEquality => E::StubAndEquality,
+        R::SyntaxSwallowedError => E::ErrorHandling,
         R::DesignDepthTangle => E::Tangle,
         R::DesignDepthShallowModule => E::ShallowModule,
         R::DesignDepthWideDirectory => E::WideDirectory,
@@ -179,7 +181,10 @@ impl Evaluator {
                         .map(String::as_str)
                         .collect(),
                 };
-                let staged_root = cx.sources.root().filter(|_| cx.diff.is_some_and(|d| d.staged));
+                let staged_root = cx
+                    .sources
+                    .root()
+                    .filter(|_| cx.diff.is_some_and(|d| d.staged));
                 let staged = staged_root
                     .map(|root| super::types::read_staged_blobs(root, &paths))
                     .unwrap_or_default();
@@ -215,6 +220,11 @@ impl Evaluator {
                     conn, scope, root, enabled, out,
                 )
             }
+            Self::ErrorHandling => hygiene::error_handling::collect_error_handling_violations(
+                conn,
+                &cx.index.scope,
+                out,
+            ),
             Self::Tangle => design_depth::tangle(conn, cx.index, arch, out),
             Self::ShallowModule => design_depth::shallow_module(conn, cx.index, arch, out),
             Self::WideDirectory => {

@@ -184,3 +184,86 @@ impl StubEqualitySpec {
             .copied()
     }
 }
+
+/// Profile-declared fallible return types, discard forms, cleanup callees, and handler shapes.
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorHandlingSpec {
+    /// Return-type names marking a callee as fallible (matched at segment boundaries).
+    pub fallible_return_patterns: &'static [&'static str],
+    /// Binding statement kinds checked for wildcard discards (`let _ = expr`).
+    pub discard_binding_kinds: &'static [&'static str],
+    /// Method names that discard an error value (`.ok()`, `.unwrap_or_default()`).
+    pub discard_methods: &'static [&'static str],
+    /// Closure-taking methods that discard only when the closure parameter is a wildcard (`_`, `_*`).
+    pub closure_discard_methods: &'static [&'static str],
+    /// Closure node kinds inspected for ignored error parameters.
+    pub closure_kinds: &'static [&'static str],
+    /// Expression kinds that propagate errors (`try_expression`), halting receiver unwrap.
+    pub propagation_kinds: &'static [&'static str],
+    /// Wrapper expression/statement kinds unwrapped when locating a discard operand or handler call.
+    pub wrapper_expr_kinds: &'static [&'static str],
+    /// Conditional-unwrap kinds matching `if let Ok(...)` without an `else` branch.
+    pub ok_if_let_kinds: &'static [&'static str],
+    /// `(ok_arm, err_arm)` constructor names for result matching (`("Ok", "Err")`).
+    pub result_arms: Option<(&'static str, &'static str)>,
+    /// Match-arm kinds checked for catch-all error arms (`Err(_)` ignoring or logging only).
+    pub match_arm_kinds: &'static [&'static str],
+    /// Exception handler kinds checked for empty/pass/log-only bodies.
+    pub handler_kinds: &'static [&'static str],
+    /// Statement kinds treated as no-ops inside handlers (`pass_statement`).
+    pub noop_statements: &'static [&'static str],
+    /// Statement kinds that propagate or return a value inside a handler.
+    pub propagate_statements: &'static [&'static str],
+    /// Callee names treated as logging-only inside handlers or error arms.
+    pub log_callees: &'static [&'static str],
+    /// Cleanup callees whose discarded errors are exempt (`remove_file`, `kill`, `unlink`).
+    pub cleanup_callees: &'static [&'static str],
+    /// Pattern node kinds representing wildcards or ignored bindings (`wildcard_pattern`).
+    pub wildcard_pattern_kinds: &'static [&'static str],
+    /// Identifier prefix marking an intentionally ignored binding (e.g. `"_"`).
+    pub ignored_binding_prefix: &'static str,
+    /// Comment markers declaring an explicit discard with a reason.
+    pub explicit_discard_markers: &'static [&'static str],
+    /// Text separating an explicit-discard marker from its reason.
+    pub explicit_discard_separator: &'static str,
+}
+
+impl ErrorHandlingSpec {
+    /// Empty spec for languages without declared error-handling forms.
+    pub(crate) const NONE: Self = Self {
+        fallible_return_patterns: &[],
+        discard_binding_kinds: &[],
+        discard_methods: &[],
+        closure_discard_methods: &[],
+        closure_kinds: &[],
+        propagation_kinds: &[],
+        wrapper_expr_kinds: &[],
+        ok_if_let_kinds: &[],
+        result_arms: None,
+        match_arm_kinds: &[],
+        handler_kinds: &[],
+        noop_statements: &[],
+        propagate_statements: &[],
+        log_callees: &[],
+        cleanup_callees: &[],
+        wildcard_pattern_kinds: &[],
+        ignored_binding_prefix: "",
+        explicit_discard_markers: &[],
+        explicit_discard_separator: "",
+    };
+
+    /// The syntax kinds the table names, for validation against the grammar.
+    pub(crate) fn kinds(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.discard_binding_kinds
+            .iter()
+            .chain(self.closure_kinds)
+            .chain(self.propagation_kinds)
+            .chain(self.wrapper_expr_kinds)
+            .chain(self.ok_if_let_kinds)
+            .chain(self.match_arm_kinds)
+            .chain(self.handler_kinds)
+            .chain(self.noop_statements)
+            .chain(self.propagate_statements)
+            .copied()
+    }
+}
