@@ -309,8 +309,12 @@ pub(crate) fn dispatch_analyze(
         "'to' is only supported for mode='path'"
     );
     anyhow::ensure!(
-        input.base.is_none() || matches!(mode, AnalyzeMode::DiffImpact | AnalyzeMode::Cochange),
-        "'base' is only supported for mode='diff_impact' or 'cochange'"
+        input.base.is_none()
+            || matches!(
+                mode,
+                AnalyzeMode::DiffImpact | AnalyzeMode::Cochange | AnalyzeMode::Score
+            ),
+        "'base' is only supported for mode='diff_impact', 'cochange', or 'score'"
     );
     if input.mode.is_none() && parses_as_sql(reader, input.target) {
         let options = GraphQueryOptions {
@@ -330,6 +334,19 @@ pub(crate) fn dispatch_analyze(
     } else {
         None
     };
+    if mode == AnalyzeMode::Score {
+        if let Some(base_ref) = input.base {
+            let summary = super::score_baseline::run_score_with_baseline(
+                reader,
+                root,
+                lint_if_enabled(adapter, lint),
+                input.target,
+                base_ref,
+                input.page,
+            )?;
+            return Ok((QueryMode::Named, summary));
+        }
+    }
     let summary = reader.analyze_with_mode(&AnalyzeRequest {
         mode,
         target: input.target,

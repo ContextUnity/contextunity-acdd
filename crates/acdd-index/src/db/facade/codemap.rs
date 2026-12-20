@@ -648,6 +648,13 @@ impl CodeMapReader {
     pub fn analyze_with_mode(&self, req: &AnalyzeRequest<'_>) -> Result<Value, IndexError> {
         analyze_with_mode(self.conn(), req).map_err(IndexError::from_anyhow)
     }
+    /// Computes the typed cleanliness [`crate::db::analyze::score::Scorecard`] without JSON round-tripping.
+    pub fn analyze_score(
+        &self,
+        req: &AnalyzeRequest<'_>,
+    ) -> Result<crate::db::analyze::score::Scorecard, IndexError> {
+        crate::db::analyze::analyze_score_card(self.conn(), req).map_err(IndexError::from_anyhow)
+    }
     /// Query stored syntax diagnostics paged by `page`.
     #[cfg(feature = "lint")]
     pub fn syntax_paged(&self, target: &str, page: &QueryOptions) -> Result<Value, IndexError> {

@@ -150,12 +150,12 @@ pub fn git_object_ids_at_paths_batch(
         .collect()
 }
 
-fn read_git_blob_specs_batch(
+fn read_git_blob_bytes_batch(
     worktree: &Path,
     oids: &[&str],
     nul: bool,
     env: &[(&str, &str)],
-) -> Result<Vec<std::result::Result<Option<String>, std::string::FromUtf8Error>>> {
+) -> Result<Vec<Option<Vec<u8>>>> {
     if oids.is_empty() {
         return Ok(Vec::new());
     }
@@ -188,7 +188,7 @@ fn read_git_blob_specs_batch(
             std::str::from_utf8(&remaining[..header_end]).context("invalid git batch header")?;
         remaining = &remaining[header_end + 1..];
         if header.ends_with(" missing") {
-            results.push(Ok(None));
+            results.push(None);
             continue;
         }
         let mut parts = header.split_whitespace();
@@ -202,17 +202,28 @@ fn read_git_blob_specs_batch(
         let data = remaining
             .get(..size)
             .context("truncated git batch object")?;
-        results.push(if kind == "blob" {
-            String::from_utf8(data.to_vec()).map(Some)
-        } else {
-            Ok(None)
-        });
+        results.push((kind == "blob").then(|| data.to_vec()));
         remaining = remaining
             .get(size..)
             .and_then(|rest| rest.strip_prefix(delim_slice))
             .context("missing git batch object terminator")?;
     }
     Ok(results)
+}
+
+fn read_git_blob_specs_batch(
+    worktree: &Path,
+    oids: &[&str],
+    nul: bool,
+    env: &[(&str, &str)],
+) -> Result<Vec<std::result::Result<Option<String>, std::string::FromUtf8Error>>> {
+    Ok(read_git_blob_bytes_batch(worktree, oids, nul, env)?
+        .into_iter()
+        .map(|opt| match opt {
+            Some(bytes) => String::from_utf8(bytes).map(Some),
+            None => Ok(None),
+        })
+        .collect())
 }
 
 /// Computes a unified diff (`-U{context_lines}`) for a confined relative path against `baseline_rev`.
@@ -498,4 +509,54 @@ fn normalize_no_index_mode_headers(
         }
     }
     out
+}
+
+/// Materializes the Git tree at `rev` into a confined RAII temporary directory without mutating
+/// `worktree`. Fails closed on missing/malformed refs, symlinks (`120000`), submodules (`160000`),
+/// or path traversal entries. Returns `(canonical_oid, ScopedTempDir)`.
+pub fn materialize_git_tree(
+    worktree: &Path,
+    rev: &str,
+    prefix: &str,
+) -> Result<(String, crate::fs::temp::ScopedTempDir)> {
+    let oid = super::history::resolve_git_tree_or_commit(worktree, rev)?;
+    let ls = run_git_raw(worktree, &["ls-tree", "-r", "-z", &oid], None, &[], None)?;
+    if !ls.status.success() {
+        bail!(
+            "git ls-tree failed for '{rev}': {}",
+            String::from_utf8_lossy(&ls.stderr).trim()
+        );
+    }
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for rec in ls.stdout.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let (mode, kind, obj_oid, raw_path) =
+            parse_ls_tree_z_record(rec).context("malformed git ls-tree record")?;
+        if mode == "120000" {
+            bail!("BASELINE_SYMLINK_REJECTED: baseline ref '{rev}' contains a symlink entry");
+        }
+        if mode == "160000" {
+            bail!("BASELINE_SUBMODULE_REJECTED: baseline ref '{rev}' contains a submodule entry '{raw_path:?}'");
+        }
+        if kind != "blob" {
+            bail!(
+                "BASELINE_NON_BLOB_REJECTED: baseline ref '{rev}' contains non-blob entry ({kind})"
+            );
+        }
+        let rel = std::str::from_utf8(raw_path).context("non-UTF-8 path in baseline tree")?;
+        let rel_path = Path::new(rel);
+        if !crate::fs::workspace_paths::is_normalized_relative(rel_path) || rel == ".git" {
+            bail!("BASELINE_PATH_REJECTED: unsafe path '{rel}' in baseline ref '{rev}'");
+        }
+        entries.push((rel.to_owned(), obj_oid));
+    }
+    let tmp = crate::fs::temp::ScopedTempDir::create(prefix)?;
+    let oid_refs: Vec<&str> = entries.iter().map(|(_, o)| o.as_str()).collect();
+    let blobs = read_git_blob_bytes_batch(worktree, &oid_refs, false, &[])?;
+    for ((rel, obj_oid), blob) in entries.iter().zip(blobs) {
+        let Some(bytes) = blob else {
+            bail!("BASELINE_BLOB_MISSING: baseline ref '{rev}' is missing blob '{obj_oid}' for '{rel}'");
+        };
+        crate::fs::atomic::write_new_confined(tmp.path(), Path::new(rel), &bytes)?;
+    }
+    Ok((oid, tmp))
 }

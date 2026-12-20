@@ -298,6 +298,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         Command::Lint(args) => return super::lint::run(ctx, args),
         #[cfg(not(feature = "lint"))]
         Command::Lint(_) => return Err(crate::state_bridge::lint_not_compiled().into()),
+        Command::Score(args) => return super::score::run(ctx, args),
         _ => unreachable!("non-code command routed to dispatch_code"),
     };
     Ok((val, None))

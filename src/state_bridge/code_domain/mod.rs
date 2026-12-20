@@ -9,6 +9,7 @@ mod context;
 mod review_signals;
 #[cfg(test)]
 mod review_signals_tests;
+mod score_baseline;
 mod seam;
 mod signature_scope;
 
@@ -19,6 +20,7 @@ pub(crate) use command::{
 #[cfg(feature = "lint")]
 pub(crate) use command::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};
 pub use common::CodeDomainProvider;
+pub(crate) use score_baseline::run_score_with_baseline_typed;
 
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -47,6 +49,13 @@ impl DomainProvider for CodeDomainProvider {
                     name: check.name.to_owned(),
                     input_schema: match check.name {
                         "seam" | "signature_scope" | "claims" => SchemaDef::object(),
+                        "score" => {
+                            let mut schema = SchemaDef::object();
+                            schema
+                                .properties
+                                .insert("min_delta".to_owned(), SchemaDef::of_type("number"));
+                            schema
+                        }
                         other => unreachable!("code check '{other}' has no schema binding"),
                     },
                     observes_changed_paths: check.observes_changed_paths,
@@ -100,6 +109,7 @@ impl DomainProvider for CodeDomainProvider {
             "seam" => self.run_seam_check(params, req),
             "signature_scope" => self.run_signature_scope_check(req),
             "claims" => self.run_claims_check(params, req),
+            "score" => self.run_score_check(params, req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code check 'code.{check}'"),
@@ -111,7 +121,7 @@ impl DomainProvider for CodeDomainProvider {
     fn observe_freshness(
         &self,
         check: &str,
-        _params: &Value,
+        params: &Value,
         req: &DomainCheckReq,
     ) -> Result<FreshnessObservation> {
         match check {
@@ -138,6 +148,7 @@ impl DomainProvider for CodeDomainProvider {
                     execution_digest_salt: Some(salt),
                 })
             }
+            "score" => self.observe_score_freshness(params, req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code check 'code.{check}'"),

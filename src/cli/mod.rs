@@ -8,6 +8,7 @@ mod lint;
 mod paths;
 /// Sends a reload signal to running MCP servers.
 pub mod reload;
+mod score;
 mod state_input;
 /// Fail-fast ACDD profile and spec validation.
 mod validate;
@@ -72,6 +73,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Ast { .. } => (OperationKind::Navigation, T::AstGrepSearch.as_str(), None),
         Command::Search(_) => (OperationKind::Navigation, T::AcddSearch.as_str(), None),
         Command::Lint(_) => (OperationKind::Navigation, T::CodeMapLint.as_str(), None),
+        Command::Score(_) => (OperationKind::Navigation, T::CodeMapAnalyze.as_str(), None),
         Command::Query {
             command: QueryCommand::Sql { .. },
         } => (OperationKind::Sql, T::CodeMapQuery.as_str(), None),
@@ -646,6 +648,7 @@ impl Cli {
                 | Command::Ast { .. }
                 | Command::Search(_)
                 | Command::Lint(_)
+                | Command::Score(_)
                 | Command::Query { .. }
                 | Command::Docs { .. }) => dispatch_code::dispatch(&code_ctx, cmd),
                 cmd => dispatch_state::dispatch(

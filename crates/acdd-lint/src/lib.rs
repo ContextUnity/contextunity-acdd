@@ -34,8 +34,9 @@ pub use rule::{ArchRuleKind, ArchRuleSpec};
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
 pub use selector::{TypePatterns, ZoneSelector};
 pub use settings::{
-    BuiltinRuleId, BuiltinRuleKind, CommonSettings, EffectiveSetting, ResolvedRule, RuleDecl,
-    RuleOption, DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES, DUPLICATE_SIMILAR_PERCENT,
+    BuiltinRuleId, BuiltinRuleKind, CommonSettings, EffectiveSetting, OptionKind, OptionValue,
+    ResolvedRule, RuleDecl, RuleOption, RuleOverride, RuleSettings, DUPLICATE_HINT_PERCENT,
+    DUPLICATE_MIN_LINES, DUPLICATE_SIMILAR_PERCENT,
 };
 
 #[cfg(test)]

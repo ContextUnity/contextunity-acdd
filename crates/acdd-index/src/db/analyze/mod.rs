@@ -9,6 +9,8 @@ pub(crate) mod file_domains;
 pub mod hotspots;
 mod path;
 pub mod score;
+#[cfg(feature = "lint")]
+pub mod score_suggest;
 
 use crate::db::{
     paging::QueryBudget, reader::diagnostics::analyze_summary_paged,
@@ -107,6 +109,26 @@ pub struct AnalyzeRequest<'a> {
 
 /// Extended SQLite query budget for full 6-category `AnalyzeMode::Score` runs.
 const SCORE_QUERY_BUDGET_SECS: u64 = 60;
+
+/// Computes the typed [`score::Scorecard`] directly without serializing through `serde_json::Value`.
+pub(crate) fn analyze_score_card(
+    conn: &Connection,
+    req: &AnalyzeRequest<'_>,
+) -> Result<score::Scorecard> {
+    let budget = QueryBudget::with_duration(
+        conn,
+        std::time::Duration::from_secs(SCORE_QUERY_BUDGET_SECS),
+    );
+    score::analyze_score_card(
+        conn,
+        AnalyzeMode::Score.as_str(),
+        req.target,
+        req.page,
+        req.root,
+        req.lint,
+        &budget,
+    )
+}
 
 /// Dispatches any read-only code-map analysis mode over already-indexed SQLite facts.
 pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<Value> {

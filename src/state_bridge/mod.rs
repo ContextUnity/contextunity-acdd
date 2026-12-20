@@ -15,8 +15,8 @@ mod worktree_db;
 mod worktree_scope;
 
 pub(crate) use code_domain::{
-    budget_exhaustion_hint, lint_if_enabled, AnalyzeDispatchInput, CodeCommand, CodeEnv,
-    CodeImpact, CodeQuery, QueryMode,
+    budget_exhaustion_hint, lint_if_enabled, run_score_with_baseline_typed, AnalyzeDispatchInput,
+    CodeCommand, CodeEnv, CodeImpact, CodeQuery, QueryMode,
 };
 #[cfg(feature = "lint")]
 pub(crate) use code_domain::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};

@@ -590,3 +590,60 @@ fn cli_and_mcp_lint_refresh_unindexed_edits_identically() {
     assert_eq!(paths(&cli_report), vec!["src/old.rs"], "{cli_report}");
     assert_eq!(paths(&mcp_report), paths(&cli_report), "{mcp_report}");
 }
+
+#[test]
+fn cli_score_and_mcp_code_map_analyze_score_match_exactly() {
+    let ws = Workspace::with_files(&[
+        (
+            "acdd.yaml",
+            "roots: [.]\nmodules:\n  code: true\n  docs: true\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn swallow_a(r: Result<(), ()>) { let _ = r; }\n\
+             pub fn swallow_b(r: Result<(), ()>) { let _ = r; }\n",
+        ),
+    ]);
+    crate::harness::build_workspace(&ws);
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "."],
+        &["commit", "-m", "baseline"],
+    ] {
+        let st = acdd_core::git::git_command(ws.root(), args).unwrap().status;
+        assert!(st.success(), "git {args:?} failed");
+    }
+    let cli = run_cli_json(&ws, &["score", "--top", "5", "--base", "HEAD"]);
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli_score: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let mcp_score = McpTestHarness::new(&ws)
+        .expect("MCP harness")
+        .payload(
+            "code_map_analyze",
+            json!({ "mode": "score", "limit": 5, "base": "HEAD" }),
+        )
+        .unwrap();
+    assert_eq!(cli_score["mode"], "score");
+    assert_eq!(cli_score["overall_score"], mcp_score["overall_score"]);
+    assert_eq!(cli_score["ai_slop_index"], mcp_score["ai_slop_index"]);
+    assert_eq!(cli_score["grade"], mcp_score["grade"]);
+    assert_eq!(cli_score["axes"], mcp_score["axes"]);
+    assert_eq!(cli_score["hotspots"], mcp_score["hotspots"]);
+    assert_eq!(cli_score["delta"], mcp_score["delta"]);
+
+    let zero_top = run_cli_json(&ws, &["score", "--top", "0"]);
+    assert!(
+        zero_top.status.success(),
+        "acdd score --top 0 must succeed: {}",
+        String::from_utf8_lossy(&zero_top.stderr)
+    );
+    let zero_json: Value = serde_json::from_slice(&zero_top.stdout).unwrap();
+    assert_eq!(zero_json["hotspots"].as_array().unwrap().len(), 0);
+}

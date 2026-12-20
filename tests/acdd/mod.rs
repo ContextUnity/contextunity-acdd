@@ -14,6 +14,7 @@ mod live_edit_cli_and_context;
 mod profiles_and_inheritance;
 mod roadmap_cli;
 mod runner_and_waves;
+mod score_contract;
 mod spec_schemas;
 mod submit_blackboard_hints;
 mod support;
