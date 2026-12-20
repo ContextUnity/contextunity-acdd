@@ -20,6 +20,7 @@ pub(super) fn render_if_analyze(value: &Value, title: &str) -> Option<String> {
         "diff_impact" => render_diff_impact(&mut out, value),
         "cochange" => render_cochange(&mut out, value),
         "file_domains" => render_file_domains(&mut out, value),
+        "score" => render_score(&mut out, value),
         _ => return None,
     }
     Some(out)
@@ -371,4 +372,91 @@ fn render_file_domains(out: &mut String, v: &Value) {
             u64_field(i, "prod_lines").unwrap_or(0),
         )
     });
+}
+
+fn render_score(out: &mut String, v: &Value) {
+    let score = v["overall_score"].as_f64().unwrap_or(0.0);
+    let slop = v["ai_slop_index"].as_f64().unwrap_or(0.0);
+    let grade = text_field(v, "grade").unwrap_or("?");
+    let cov = text_field(v, "coverage").unwrap_or("?");
+    out.push_str(&format!(
+        "- **Cleanliness Score**: `{score:.2}` / 100 (Grade `{grade}`)\n\
+         - **AI-Slop Index**: `{slop:.2}`\n\
+         - **Coverage**: `{cov}`\n\n"
+    ));
+    if let Some(delta) = v.get("delta").filter(|d| d.is_object()) {
+        render_score_delta(out, text_field(v, "baseline_ref").unwrap_or("?"), delta);
+    }
+    if let Some(axes) = v["axes"].as_array() {
+        out.push_str("## Axes\n\n| Axis | Score | Findings | Density | Coverage |\n|---|---:|---:|---:|---|\n");
+        for a in axes {
+            out.push_str(&format!(
+                "| {} | {:.2} | {} | {:.2} | `{}` |\n",
+                escape_text(text_field(a, "label").unwrap_or("?")),
+                a["score"].as_f64().unwrap_or(0.0),
+                u64_field(a, "raw_findings").unwrap_or(0),
+                a["density"].as_f64().unwrap_or(0.0),
+                text_field(a, "coverage").unwrap_or("?"),
+            ));
+        }
+        out.push('\n');
+    }
+    render_section(out, v, "hotspots", "Top Hotspots", |i| {
+        format!(
+            "{} — impact `{:.2}`, findings `{}`",
+            inline_code(text_field(i, "path").unwrap_or("?")),
+            i["weighted_impact"].as_f64().unwrap_or(0.0),
+            u64_field(i, "finding_count").unwrap_or(0),
+        )
+    });
+    if let Some(rules) = v["suggested_rules"].as_array() {
+        out.push_str("## Suggested Draft Rules\n\n");
+        if rules.is_empty() {
+            out.push_str("No recurring smells requiring draft rules.\n");
+        } else {
+            for r in rules {
+                out.push_str(&format!(
+                    "- `{}` [`{}`] (`{}` × {}): {}\n",
+                    text_field(r, "id").unwrap_or("?"),
+                    text_field(r, "kind").unwrap_or("rule"),
+                    text_field(r, "signal").unwrap_or("?"),
+                    u64_field(r, "count").unwrap_or(0),
+                    escape_text(text_field(r, "rationale").unwrap_or("")),
+                ));
+            }
+        }
+    }
+}
+
+fn render_score_delta(out: &mut String, base_ref: &str, delta: &Value) {
+    let before = delta["overall_before"].as_f64().unwrap_or(0.0);
+    let after = delta["overall_after"].as_f64().unwrap_or(0.0);
+    let diff = delta["overall_delta"].as_f64().unwrap_or(0.0);
+    out.push_str(&format!(
+        "## Baseline Delta (`{}`)\n\n\
+         - Overall: `{before:.2}` -> `{after:.2}` (`{diff:+.2}`)\n\n",
+        escape_text(base_ref)
+    ));
+    let Some(d_axes) = delta["axes"].as_array() else {
+        return;
+    };
+    out.push_str(
+        "| Axis | Before | After | Delta | Findings Delta | Status |\n|---|---:|---:|---:|---:|---|\n",
+    );
+    for a in d_axes {
+        let status = if a["regressed"].as_bool() == Some(true) {
+            "REGRESSED"
+        } else {
+            "ok"
+        };
+        out.push_str(&format!(
+            "| {} | {:.2} | {:.2} | {:+.2} | {:+} | `{status}` |\n",
+            escape_text(text_field(a, "label").unwrap_or("?")),
+            a["before"].as_f64().unwrap_or(0.0),
+            a["after"].as_f64().unwrap_or(0.0),
+            a["delta"].as_f64().unwrap_or(0.0),
+            a["findings_delta"].as_i64().unwrap_or(0),
+        ));
+    }
+    out.push('\n');
 }

@@ -102,7 +102,7 @@ acdd --format json query overview
 - **`query tests`**: supports `--direction inbound` (covering tests) and `--direction outbound` (production targets exercised by a test).
 - **`query search`** orders module indexed-text matches behind concrete matches before selecting the page. It includes the top-hit graph pulse for navigation. See the [MCP search reference](mcp-tools.md#selectors-and-graph-queries) for ranking and MCP request options.
 - **`query run <op>`**: executes `overview`, `inspect`, `explain`, `impact`, `tests`, `prove_removal`, `slice`, `unwired`, `sql`, `untested`, `implementations`, `duplicates`, or `dead_tails`.
-- **`query analyze`**: accepts an indexed path, empty workspace target, or, without `--mode`, one read-only SQL statement recognized by SQLite (an explicit `--mode summary` always treats the target as a path). `summary` is the default mode, computing cycles in CLI diagnostic mode (MCP uses `include_cycles: true`); other modes are `--mode hotspots|boundary|path|entrypoints|diff_impact|cochange|file_domains` (with `--to` for `path` and optional `--base` for `diff_impact`/`cochange`).
+- **`query analyze`**: accepts an indexed path, empty workspace target, or, without `--mode`, one read-only SQL statement recognized by SQLite (an explicit `--mode summary` always treats the target as a path). `summary` is the default mode, computing cycles in CLI diagnostic mode (MCP uses `include_cycles: true`); other modes are `--mode hotspots|boundary|path|entrypoints|diff_impact|cochange|file_domains|score` (with `--to` for `path` and optional `--base` for `diff_impact`/`cochange`/`score`).
 - **`query inspect --show-source`** returns the digest-checked symbol body (omitting resolution `coverage` by default, matching MCP `code_map_inspect`). Continue with `--source-offset` and the previous page's `--generation`. Source pages break on line boundaries, and terminal JSON previews retain null continuation fields. See [limits and freshness](../runbooks/limits-and-freshness.md).
 - **`--format markdown|json`**: global output flag valid before or after any subcommand; Markdown renders verified vs. candidate edge evidence, while JSON preserves exact structured payloads.
 - **`analysis_gaps` & explain edges**: `inspect` and `explain` include paged `analysis_gaps` (reason, path, line, scope, evidence) plus `calls` (exact) and `possible_calls` (`possible`, bounded branch joins), including `trait_object_dispatch` and `macro_expansion_not_analyzed`.
@@ -118,6 +118,20 @@ acdd ast grep 'print($VALUE)' --lang python --path src
 
 - **`docs search` / `docs get`**: query indexed Markdown sections (`--component`, `--doc-type`, `--limit`); `acdd docs get` returns full content by default (`--detail full`), accepts `--detail compact` for a heading outline or `--section <heading>` for one section, and accepts `--include-candidates` to opt into ambiguous documentary symbol reference candidates (omitted by default).
 - **`ast grep`**: narrows candidate files from the index, verifies file digests, and matches Tree-sitter patterns (infers compatible language(s) from `--path` or pattern grammar when `--lang` is omitted, dropping `yaml`/`json`/`toml` whenever at least one programming language parses cleanly; omits empty capture entries for anonymous `$$$` wildcards; `--limit 1..=100` matches MCP page objects while defaulting to `100` on CLI vs `min(15, response.page_size)` (`15` by default) on MCP `ast_grep_search`, and `101..=10000` returns CLI-only aggregate matches).
+
+### Architecture cleanliness scorecard (`acdd score`)
+
+```sh
+acdd score
+acdd score src/state_bridge --format json --top 10
+acdd score --base main --format json --suggest-rules
+```
+
+`acdd score [TARGET]` computes the deterministic 6-axis Architecture Cleanliness Score (0–100, grade `A`–`F`), complementary AI-Slop Index (`100 - score`), per-axis raw counts and size-normalized densities, and Top-N remediation hotspots over `.acdd/code-map.sqlite` (matching MCP `code_map_analyze` with `mode="score"`):
+- `--format <markdown|json>`: global output format flag (`markdown` by default).
+- `--base <REF>`: materializes `<REF>` into a confined RAII temporary directory (rejecting symlinks, submodules, non-blobs, missing blobs, and unsafe paths without mutating the working tree), indexes it with the canonical indexer, runs `AnalyzeMode::Score` on both trees, and reports exact per-axis deltas and regressions.
+- `--top <N>`: maximum number of ranked hotspots (default `10`, capped at `100`; `0` omits hotspots).
+- `--suggest-rules`: emits deterministic, read-only, `acdd validate`-clean draft `.acdd/lint/` proposals (`settings:` overrides for recurring canonical built-in rules and `forbid_cycles` / `doc_integrity` repository rules for `count >= 2`). Never writes to `.acdd/lint/`.
 
 ### Unified architectural and documentation lint (`acdd lint`)
 

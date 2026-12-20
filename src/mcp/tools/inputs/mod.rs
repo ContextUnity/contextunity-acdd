@@ -543,7 +543,7 @@ impl Query {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Workspace or directory diagnostic analysis request covering summary, hotspots, boundary, path, entrypoints, diff_impact, cochange, and file_domains.
+/// Workspace or directory diagnostic analysis request covering summary, hotspots, boundary, path, entrypoints, diff_impact, cochange, file_domains, and score.
 pub struct Analyze {
     /// Relative file/directory target or SQL statement (aliases: path, file_path, selector); omit for workspace totals.
     #[serde(default)]
@@ -554,12 +554,12 @@ pub struct Analyze {
     pub file_path: Option<String>,
     /// Alias for target.
     pub selector: Option<String>,
-    /// Analysis mode: 'summary' (default), 'hotspots', 'boundary', 'path', 'entrypoints', 'diff_impact', 'cochange', or 'file_domains'.
+    /// Analysis mode: 'summary' (default), 'hotspots', 'boundary', 'path', 'entrypoints', 'diff_impact', 'cochange', 'file_domains', or 'score'.
     #[schemars(schema_with = "analyze_mode_schema")]
     pub mode: Option<String>,
     /// Destination symbol selector for mode='path'.
     pub to: Option<String>,
-    /// Optional Git base ref for mode='diff_impact' or 'cochange'.
+    /// Optional Git base ref for mode='diff_impact', 'cochange', or 'score'.
     pub base: Option<String>,
     /// Compute cross-module and cross-symbol dependency cycles in the selected scope.
     pub include_cycles: Option<bool>,

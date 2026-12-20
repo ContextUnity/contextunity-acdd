@@ -416,6 +416,20 @@ pub(super) fn analyze_score(
     lint: Option<&LintConfig>,
     budget: &QueryBudget<'_>,
 ) -> Result<Value> {
+    Ok(serde_json::to_value(analyze_score_card(
+        conn, mode_name, target, page, root, lint, budget,
+    )?)?)
+}
+
+pub(super) fn analyze_score_card(
+    conn: &Connection,
+    mode_name: &str,
+    target: &str,
+    page: &QueryOptions,
+    root: Option<&Path>,
+    lint: Option<&LintConfig>,
+    budget: &QueryBudget<'_>,
+) -> Result<Scorecard> {
     let scope = resolve_indexed_scope(conn, target)?;
     let gen_page = if page.limit == 0 {
         QueryOptions {
@@ -451,7 +465,7 @@ pub(super) fn analyze_score(
     let hotspots = rank_hotspots(collector.hotspots, &centrality, page.limit);
     partial_reasons.sort();
     partial_reasons.dedup();
-    Ok(serde_json::to_value(Scorecard {
+    Ok(Scorecard {
         mode: mode_name.to_owned(),
         generation,
         overall_score,
@@ -462,7 +476,7 @@ pub(super) fn analyze_score(
         denominators: denoms,
         axes,
         hotspots,
-    })?)
+    })
 }
 
 #[cfg(feature = "lint")]
@@ -863,4 +877,78 @@ fn rank_hotspots(
 
 fn round_to(v: f64, scale: f64) -> f64 {
     (v * scale).round() / scale
+}
+
+const SCORE_DELTA_EPSILON: f64 = 1e-9;
+
+/// Per-axis cleanliness score and finding-count delta between a baseline and candidate scorecard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AxisDelta {
+    pub id: ScoreAxisId,
+    pub label: String,
+    pub before: f64,
+    pub after: f64,
+    pub delta: f64,
+    pub findings_before: usize,
+    pub findings_after: usize,
+    pub findings_delta: isize,
+    pub regressed: bool,
+}
+
+/// Overall and per-axis delta between a baseline (`before`) and candidate (`after`) [`Scorecard`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoreDelta {
+    pub overall_before: f64,
+    pub overall_after: f64,
+    pub overall_delta: f64,
+    pub slop_before: f64,
+    pub slop_after: f64,
+    pub slop_delta: f64,
+    pub grade_before: ScoreGrade,
+    pub grade_after: ScoreGrade,
+    pub regressed_axes: Vec<ScoreAxisId>,
+    pub axes: Vec<AxisDelta>,
+}
+
+/// Pure delta calculation comparing two [`Scorecard`] snapshots across all 6 axes.
+pub fn compute_score_delta(before: &Scorecard, after: &Scorecard) -> ScoreDelta {
+    let mut axes = Vec::with_capacity(ScoreAxisId::ALL.len());
+    let mut regressed_axes = Vec::new();
+    for &id in ScoreAxisId::ALL {
+        let Some(b) = before.axes.iter().find(|a| a.id == id) else {
+            continue;
+        };
+        let Some(a) = after.axes.iter().find(|a| a.id == id) else {
+            continue;
+        };
+        let delta = round_to(a.score - b.score, 100.0);
+        let findings_delta = a.raw_findings.cast_signed() - b.raw_findings.cast_signed();
+        let regressed = delta < -SCORE_DELTA_EPSILON || findings_delta > 0;
+        if regressed {
+            regressed_axes.push(id);
+        }
+        axes.push(AxisDelta {
+            id,
+            label: a.label.clone(),
+            before: b.score,
+            after: a.score,
+            delta,
+            findings_before: b.raw_findings,
+            findings_after: a.raw_findings,
+            findings_delta,
+            regressed,
+        });
+    }
+    ScoreDelta {
+        overall_before: before.overall_score,
+        overall_after: after.overall_score,
+        overall_delta: round_to(after.overall_score - before.overall_score, 100.0),
+        slop_before: before.ai_slop_index,
+        slop_after: after.ai_slop_index,
+        slop_delta: round_to(after.ai_slop_index - before.ai_slop_index, 100.0),
+        grade_before: before.grade,
+        grade_after: after.grade,
+        regressed_axes,
+        axes,
+    }
 }
