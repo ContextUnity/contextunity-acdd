@@ -27,7 +27,10 @@ impl CalleeSets {
             })
         };
         let mut callees: HashMap<i64, BTreeSet<i64>> = HashMap::new();
-        for edge in edges.iter().filter(|e| e.kind == EdgeKind::Calls) {
+        for edge in edges
+            .iter()
+            .filter(|e| e.kind == EdgeKind::Calls && e.is_confident())
+        {
             if edge.src_hash != edge.dst_hash && callable(&edge.src_hash) {
                 let set = callees.entry(edge.src_hash).or_default();
                 set.insert(edge.dst_hash);

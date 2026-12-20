@@ -549,6 +549,14 @@ fn node_matches_decorators(node: &IndexedNode, decorators: &[String]) -> bool {
     })
 }
 
+pub(in crate::db::lint) fn is_default_edge_confidence(
+    kind: EdgeKind,
+    confidence: EdgeConfidence,
+) -> bool {
+    matches!(confidence, EdgeConfidence::Exact | EdgeConfidence::Inferred)
+        || (kind == EdgeKind::PossibleCalls && confidence == EdgeConfidence::Possible)
+}
+
 pub(in crate::db::lint) fn edge_kind_and_confidence_match_rule(
     kind: EdgeKind,
     confidence: EdgeConfidence,
@@ -582,8 +590,7 @@ pub(in crate::db::lint) fn edge_kind_and_confidence_match_rule(
         return false;
     }
     if rule.confidences.is_empty() {
-        matches!(confidence, EdgeConfidence::Exact | EdgeConfidence::Inferred)
-            || (kind == EdgeKind::PossibleCalls && confidence == EdgeConfidence::Possible)
+        is_default_edge_confidence(kind, confidence)
     } else {
         rule.confidences.contains(&confidence)
     }

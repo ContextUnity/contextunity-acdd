@@ -784,6 +784,7 @@ mod tests {
             entrypoint: None,
             details_keys: vec![],
             field_type: None,
+            params: vec![],
             param_types: vec![],
             return_type: None,
         };
@@ -794,6 +795,7 @@ mod tests {
             path: path.into(),
             line: 1,
             confidence: EdgeConfidence::Exact,
+            occurrence_count: 1,
         };
         let scope = LintScope::from_request(&conn, None, None).unwrap();
         let mut index = LintIndexData::load_base(&conn, scope).unwrap();

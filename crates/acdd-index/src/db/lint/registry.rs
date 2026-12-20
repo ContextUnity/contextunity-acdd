@@ -57,8 +57,10 @@ pub(super) enum Evaluator {
     FieldLeak,
     PassThrough,
     TestOnlyParam,
+    ExtractedStateCarrier,
     UnresolvedImports,
     ParallelHelpers,
+    SignatureHomonym,
     Duplicates,
     DeadTails,
     Cycles,
@@ -89,8 +91,10 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::DesignDepthPassThrough => E::PassThrough,
         R::DesignDepthOverWideVisibility => E::DeadTails,
         R::DesignDepthTestOnlyParam => E::TestOnlyParam,
+        R::DesignDepthExtractedStateCarrier => E::ExtractedStateCarrier,
         R::UnresolvedImport => E::UnresolvedImports,
         R::DuplicatesParallelHelper => E::ParallelHelpers,
+        R::DuplicatesSignatureHomonym => E::SignatureHomonym,
         R::DuplicatesExact | R::DuplicatesBlock | R::DuplicatesSimilar | R::DuplicatesReuseHint => {
             E::Duplicates
         }
@@ -103,7 +107,8 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         | R::DocsBrokenSymbolClaim
         | R::DocsStaleSymbolRange
         | R::DocsDuplicateInvariant
-        | R::DocsOrphanInvariant => E::DocFindings,
+        | R::DocsOrphanInvariant
+        | R::DocsInvariantWithoutTestReach => E::DocFindings,
         R::DocsInvalidArchRule | R::DocsDuplicateRuleId | R::DocsUnusedArchZone => E::RuleLoading,
     }
 }
@@ -134,6 +139,50 @@ impl Cx<'_> {
         self.reuse_hints
             .extend(reuse_hints.into_iter().filter(|_| enabled.contains(&hint)));
         Ok(())
+    }
+}
+
+fn diff_paths<'a>(
+    sources: ArchSourceProvider<'a>,
+    diff: Option<&'a LintDiffContext<'a>>,
+) -> Vec<&'a str> {
+    match sources {
+        ArchSourceProvider::InMemory(files) => files.keys().map(String::as_str).collect(),
+        ArchSourceProvider::Disk(_) => diff
+            .map_or(&[][..], |d| d.diff_paths)
+            .iter()
+            .map(String::as_str)
+            .collect(),
+    }
+}
+
+struct DiffSources<'a, 'p> {
+    sources: ArchSourceProvider<'a>,
+    staged: Option<std::collections::HashMap<&'p str, Result<Option<String>, ()>>>,
+}
+
+impl<'a, 'p> DiffSources<'a, 'p> {
+    fn new(sources: ArchSourceProvider<'a>, is_staged: bool, paths: &[&'p str]) -> Self {
+        let staged = sources
+            .root()
+            .filter(|_| is_staged)
+            .map(|root| super::types::read_staged_blobs(root, paths));
+        Self { sources, staged }
+    }
+
+    fn read(&self, rel: &str) -> Result<Option<String>, ()> {
+        match self.sources {
+            ArchSourceProvider::InMemory(files) => Ok(files.get(rel).cloned()),
+            ArchSourceProvider::Disk(_) if self.staged.is_some() => self
+                .staged
+                .as_ref()
+                .and_then(|map| map.get(rel).cloned())
+                .unwrap_or(Err(())),
+            ArchSourceProvider::Disk(root) => Ok(root.and_then(|r| {
+                // allow-discard: deleted/unreadable file yields None
+                acdd_core::fs::confined_io::read_confined_utf8(r, Path::new(rel)).ok()
+            })),
+        }
     }
 }
 
@@ -171,42 +220,14 @@ impl Evaluator {
                 if cx.baseline.unavailable(cx.diff).is_some() {
                     return Ok(());
                 }
-                let sources = cx.sources;
-                let paths: Vec<&str> = match sources {
-                    ArchSourceProvider::InMemory(files) => {
-                        files.keys().map(String::as_str).collect()
-                    }
-                    ArchSourceProvider::Disk(_) => cx
-                        .diff
-                        .map_or(&[][..], |d| d.diff_paths)
-                        .iter()
-                        .map(String::as_str)
-                        .collect(),
-                };
-                let staged_root = cx
-                    .sources
-                    .root()
-                    .filter(|_| cx.diff.is_some_and(|d| d.staged));
-                let staged = staged_root
-                    .map(|root| super::types::read_staged_blobs(root, &paths))
-                    .unwrap_or_default();
-                let current = |rel: &str| match sources {
-                    ArchSourceProvider::InMemory(files) => Ok(files.get(rel).cloned()),
-                    ArchSourceProvider::Disk(_) if staged_root.is_some() => match staged.get(rel) {
-                        Some(blob) => blob.clone(),
-                        None => Err(()),
-                    },
-                    ArchSourceProvider::Disk(root) => Ok(root.and_then(|r| {
-                        // allow-discard: deleted/unreadable file yields None
-                        acdd_core::fs::confined_io::read_confined_utf8(r, Path::new(rel)).ok()
-                    })),
-                };
-                let revisions = (&cx.baseline, current);
+                let paths = diff_paths(cx.sources, cx.diff);
+                let current =
+                    DiffSources::new(cx.sources, cx.diff.is_some_and(|d| d.staged), &paths);
                 hygiene::integrity_rules::collect_integrity_violations(
                     conn,
                     cx.index,
                     &paths,
-                    (revisions, enabled),
+                    ((&cx.baseline, |rel| current.read(rel)), enabled),
                     out,
                 )
             }
@@ -240,6 +261,22 @@ impl Evaluator {
             Self::FieldLeak => design_depth::field_leak(conn, cx.index, arch, out),
             Self::PassThrough => design_depth::pass_through(conn, cx.index, arch, out),
             Self::TestOnlyParam => design_depth::test_only_param(conn, cx.index, arch, out),
+            Self::ExtractedStateCarrier => {
+                if cx.baseline.unavailable(cx.diff).is_some() {
+                    return Ok(());
+                }
+                let paths = diff_paths(cx.sources, cx.diff);
+                let current =
+                    DiffSources::new(cx.sources, cx.diff.is_some_and(|d| d.staged), &paths);
+                if let Some(revs) =
+                    hygiene::revision_scopes::Revisions::load(&cx.baseline, &paths, |rel| {
+                        current.read(rel)
+                    })
+                {
+                    design_depth::extracted_state_carrier(cx.index, &revs, arch, out);
+                }
+                Ok(())
+            }
             Self::UnresolvedImports => {
                 let root = cx.sources.root();
                 hygiene::unresolved_imports::collect_unresolved_import_violations(
@@ -249,6 +286,9 @@ impl Evaluator {
             Self::ParallelHelpers => hygiene::parallel_helpers::collect_parallel_helper_violations(
                 conn, cx.index, cx.diff, arch, out,
             ),
+            Self::SignatureHomonym => {
+                duplicates::collect_signature_homonym_violations(conn, cx.index, arch, out)
+            }
             Self::Duplicates => cx.collect_duplicates(enabled, out),
             Self::DeadTails => {
                 let deferred = cx.diff.map_or(&[][..], |d| d.deferred_public_seams);
@@ -514,9 +554,12 @@ pub(super) fn skipped_rules(
     let Some(reason) = baseline.unavailable(diff) else {
         return Vec::new();
     };
-    let diff_scoped = passes
-        .iter()
-        .filter(|p| p.evaluator == Evaluator::DiffIntegrity);
+    let diff_scoped = passes.iter().filter(|p| {
+        matches!(
+            p.evaluator,
+            Evaluator::DiffIntegrity | Evaluator::ExtractedStateCarrier
+        )
+    });
     let ids = diff_scoped.flat_map(|p| &p.family);
     ids.map(|id| super::SkippedRule {
         rule_id: id.to_string(),

@@ -377,7 +377,10 @@ fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skip
             .as_array()
             .unwrap()
             .iter()
-            .filter(|r| matches!(r["kind"].as_str(), Some("builtin" | "builtin_diff")))
+            .filter(|r| {
+                matches!(r["kind"].as_str(), Some("builtin" | "builtin_diff"))
+                    || r["id"] == "docs.invariant_without_test_reach"
+            })
             .map(|r| r["id"].as_str().unwrap().to_owned())
             .collect();
         for (mode, eval) in [
@@ -693,6 +696,7 @@ fn family_passes_with_every_member_disabled_do_not_run() {
                 "stale_symbol_range",
                 "duplicate_invariant",
                 "orphan_invariant",
+                "invariant_without_test_reach",
             ][..],
             "errors",
         ),
@@ -999,7 +1003,11 @@ fn reachable_stub_covers_fastapi_registration_and_test_plus_route_precedence() {
             .map(String::as_str)
             .filter(|l| l.contains(rule))
             .collect();
-        assert_eq!(stub_lines.len(), want_count as usize, "{name}: {pulse:?}");
+        assert_eq!(
+            stub_lines.len(),
+            usize::try_from(want_count).unwrap(),
+            "{name}: {pulse:?}"
+        );
         ws.build();
         let indexed = crate::LintQuery::new(&ws.open(), Some(ws.root()), &page(20, 0, None))
             .categories(LintCategory::ALL)
@@ -1007,7 +1015,11 @@ fn reachable_stub_covers_fastapi_registration_and_test_plus_route_precedence() {
             .run()
             .unwrap();
         let items = indexed["items"].as_array().unwrap();
-        assert_eq!(items.len(), want_count as usize, "{name}: {indexed}");
+        assert_eq!(
+            items.len(),
+            usize::try_from(want_count).unwrap(),
+            "{name}: {indexed}"
+        );
         if let Some(witness) = want_witness {
             assert!(
                 stub_lines[0].contains(witness)

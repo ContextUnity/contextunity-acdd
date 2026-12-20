@@ -12,15 +12,21 @@ use std::path::Path;
 
 /// Facts of one scope (callable, class, or module) at one revision.
 #[derive(Default)]
-pub(super) struct RevisionScope {
-    pub(super) name: String,
-    pub(super) line: usize,
-    pub(super) is_test: bool,
-    pub(super) callable: bool,
+pub(in crate::db::lint) struct RevisionScope {
+    pub(in crate::db::lint) id: String,
+    pub(in crate::db::lint) name: String,
+    pub(in crate::db::lint) line: usize,
+    pub(in crate::db::lint) is_test: bool,
+    pub(in crate::db::lint) is_public: bool,
+    pub(in crate::db::lint) callable: bool,
     pub(super) tests: TestFacts,
     pub(super) suppressions: Vec<Suppression>,
     /// Names the scope calls.
-    pub(super) callees: BTreeSet<String>,
+    pub(in crate::db::lint) callees: BTreeSet<String>,
+    /// Parameters of a callable declaration.
+    pub(in crate::db::lint) params: Vec<String>,
+    /// Cognitive complexity of a callable declaration.
+    pub(in crate::db::lint) cognitive_complexity: usize,
     /// The declaration as written.
     pub(super) signature: Option<String>,
     /// Normalized statement hashes of the body, when it has statements.
@@ -30,16 +36,16 @@ pub(super) struct RevisionScope {
 type Scopes = BTreeMap<Identity, RevisionScope>;
 
 /// Both revisions of the changed files, with the baseline scopes that moved credited to their destinations.
-pub(super) struct Revisions {
-    pub(super) baseline: Scopes,
-    pub(super) current: Scopes,
+pub(in crate::db::lint) struct Revisions {
+    pub(in crate::db::lint) baseline: Scopes,
+    pub(in crate::db::lint) current: Scopes,
     /// Current scope -> baseline identity it moved from.
     pub(super) moved: BTreeMap<Identity, Identity>,
 }
 
 impl Revisions {
     /// The scopes of `paths` at the baseline and in `current`; `None` when the baseline revision is unavailable.
-    pub(super) fn load(
+    pub(in crate::db::lint) fn load(
         baseline: &BaselineSource<'_>,
         paths: &[&str],
         current: impl Fn(&str) -> Result<Option<String>, ()>,
@@ -99,7 +105,7 @@ impl Revisions {
     }
 
     /// The baseline scope `identity` continues: its own, or the scope it moved from.
-    pub(super) fn origin(&self, identity: &Identity) -> Option<&RevisionScope> {
+    pub(in crate::db::lint) fn origin(&self, identity: &Identity) -> Option<&RevisionScope> {
         let at = self.moved.get(identity).unwrap_or(identity);
         self.baseline.get(at)
     }
@@ -239,13 +245,17 @@ fn scopes_of(path: &str, source: &str) -> Option<Scopes> {
 fn scope_of(node: &Node, body: Option<Vec<u64>>) -> RevisionScope {
     let sites: Vec<CallSite> = detail(node, NodeDetailKey::CALL_SITES);
     RevisionScope {
+        id: node.id.clone(),
         name: node.name.clone(),
         line: node.line,
         is_test: node.is_test,
+        is_public: crate::models::NodeDetailFlags::from_value(&node.details).is_public,
         callable: is_callable(node.kind),
         tests: detail(node, NodeDetailKey::TEST_FACTS),
         suppressions: detail(node, NodeDetailKey::SUPPRESSIONS),
         callees: sites.into_iter().map(|site| site.callee).collect(),
+        params: detail(node, NodeDetailKey::PARAMS),
+        cognitive_complexity: detail(node, "cognitive_complexity"),
         signature: node.detail_str(NodeDetailKey::SIGNATURE).map(str::to_owned),
         body,
     }

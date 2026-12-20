@@ -595,20 +595,28 @@ fn unified_lint_doc_integrity_duplicate_orphan_and_governs_invariants() {
     // INV-IMPL-FILTER links [GoodProvider](src/providers/impls.rs) without line range; impl exclusion resolves uniquely to struct GoodProvider.
     assert!(
         !items.iter().any(|it| {
-            it["invariant"].as_str() == Some("INV-IMPL-FILTER")
+            (it["invariant"].as_str() == Some("INV-IMPL-FILTER")
                 || it["symbol"]
                     .as_str()
-                    .is_some_and(|s| s.contains("GoodProvider"))
-                    && matches!(
-                        it["rule_id"].as_str(),
-                        Some(
-                            "docs.orphan_invariant"
-                                | "docs.ambiguous_symbol_link"
-                                | "docs.broken_symbol_link"
-                        )
+                    .is_some_and(|s| s.contains("GoodProvider")))
+                && matches!(
+                    it["rule_id"].as_str(),
+                    Some(
+                        "docs.orphan_invariant"
+                            | "docs.ambiguous_symbol_link"
+                            | "docs.broken_symbol_link"
                     )
+                )
         }),
         "INV-IMPL-FILTER should resolve cleanly without impl ambiguity: {items:?}"
+    );
+    // GoodProvider has no test reaching it in this fixture, so docs.invariant_without_test_reach fires.
+    assert!(
+        items.iter().any(|it| {
+            it["rule_id"] == "docs.invariant_without_test_reach"
+                && it["invariant"] == "INV-IMPL-FILTER"
+        }),
+        "expected docs.invariant_without_test_reach for untested INV-IMPL-FILTER: {items:?}"
     );
     let governs_count: i64 = conn
         .query_row(

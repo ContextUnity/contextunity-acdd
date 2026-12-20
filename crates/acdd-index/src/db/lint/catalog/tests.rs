@@ -79,6 +79,7 @@ fn node_fact_predicates_require_every_listed_fact() {
         entrypoint: entry.parse().ok(),
         details_keys: vec![],
         field_type: None,
+        params: vec![],
         param_types: vec![],
         return_type: None,
     };

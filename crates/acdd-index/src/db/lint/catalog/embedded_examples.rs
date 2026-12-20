@@ -57,6 +57,13 @@ pub(in crate::db::lint) fn embedded_examples(
         R::SyntaxTestWithoutProductionPath => Ok(test_without_production_path()),
         R::SyntaxReachableStub => Ok(reachable_stub()),
         R::SyntaxAlwaysTrueEquality => Ok(always_true_equality()),
+        R::DuplicatesSignatureHomonym => Ok(super::hardening_examples::signature_homonym()),
+        R::DesignDepthExtractedStateCarrier => {
+            Ok(super::hardening_examples::extracted_state_carrier(arch))
+        }
+        R::DocsInvariantWithoutTestReach => {
+            Ok(super::hardening_examples::invariant_without_test_reach())
+        }
         R::SyntaxSwallowedError => Ok(super::error_handling_examples::swallowed_error()),
         R::SyntaxTestStrength => Ok(super::test_strength_examples::test_strength()),
         _ => return None,

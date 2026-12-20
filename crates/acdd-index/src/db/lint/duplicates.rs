@@ -211,6 +211,86 @@ pub(super) const fn match_rule_id(match_type: MatchType) -> BuiltinRuleId {
     }
 }
 
+/// `duplicates.signature_homonym`: free functions sharing the same name and non-empty parameter list across files.
+pub(in crate::db::lint) fn collect_signature_homonym_violations(
+    conn: &Connection,
+    index: &mut super::types::LintIndexData,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    use super::design_depth::common::{is_node_excluded, is_source_language, push_violation};
+    use crate::models::tags::EdgeKind;
+    use std::collections::BTreeMap;
+
+    index.ensure_nodes(conn)?;
+    index.ensure_edges(conn)?;
+    let nodes = index.nodes.as_ref().expect("nodes initialized");
+    let edges = index.edges.as_deref().expect("edges initialized");
+    let trait_members: HashSet<i64> = edges
+        .iter()
+        .filter(|e| {
+            e.kind == EdgeKind::Contains
+                && nodes.get(&e.src_hash).is_some_and(|owner| {
+                    owner.impl_trait.is_some()
+                        || matches!(owner.kind.as_str(), "trait" | "interface")
+                })
+        })
+        .map(|e| e.dst_hash)
+        .collect();
+    type SignatureGroups = BTreeMap<(String, Vec<String>), BTreeMap<String, (usize, String)>>;
+    let mut groups: SignatureGroups = BTreeMap::new();
+    for node in nodes.values() {
+        if node.kind != "function"
+            || node.is_test
+            || node.generated
+            || node.impl_trait.is_some()
+            || node.receiver_type.is_some()
+            || trait_members.contains(&node.hash)
+            || is_node_excluded(index, node)
+            || !index
+                .file_language(&node.path)
+                .is_some_and(is_source_language)
+        {
+            continue;
+        }
+        let params: Vec<String> = node.params.iter().map(|p| p.trim().to_owned()).collect();
+        if params.is_empty() || params.iter().any(String::is_empty) {
+            continue;
+        }
+        groups
+            .entry((node.name.clone(), params))
+            .or_default()
+            .entry(node.path.clone())
+            .or_insert_with(|| (node.line, node.id.clone()));
+    }
+    let fix = BuiltinRuleId::DuplicatesSignatureHomonym.decl().fix;
+    for ((name, params), by_path) in groups {
+        if by_path.len() < 2 {
+            continue;
+        }
+        let sig = format!("{name}({})", params.join(", "));
+        for (path, (line, id)) in &by_path {
+            if !index.scope.in_scope(path) {
+                continue;
+            }
+            let peer = by_path.keys().find(|p| *p != path).cloned();
+            let message = format!(
+                "free function `{sig}` is also defined in `{}`",
+                peer.as_deref().unwrap_or("")
+            );
+            push_violation(
+                violations,
+                cfg,
+                BuiltinRuleId::DuplicatesSignatureHomonym,
+                (path.clone(), Some(*line), Some(id.clone()), peer),
+                message,
+                fix,
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Effective duplicate thresholds after applying the repository's lint `settings:`.
 pub(crate) fn duplicate_thresholds(arch: &ArchitectureConfig) -> DuplicateThresholds {
     let similar = arch.settings.rule(BuiltinRuleId::DuplicatesSimilar);

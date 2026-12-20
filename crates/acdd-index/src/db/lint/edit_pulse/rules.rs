@@ -72,6 +72,7 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
         entrypoint: details.entrypoint,
         details_keys: live_detail_keys(&node.details, node.native_semantic.as_deref()),
         field_type: details.field_type,
+        params: details.params,
         param_types: details.param_types,
         return_type: details.return_type,
     }

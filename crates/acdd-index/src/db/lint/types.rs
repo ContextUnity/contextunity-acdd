@@ -323,6 +323,7 @@ pub(super) struct IndexedNode {
     pub(super) entrypoint: Option<EntrypointCategory>,
     pub(super) details_keys: Vec<NodeDetailKey>,
     pub(super) field_type: Option<TypeAnnotation>,
+    pub(super) params: Vec<String>,
     pub(super) param_types: Vec<(String, TypeAnnotation)>,
     pub(super) return_type: Option<TypeAnnotation>,
 }
@@ -335,6 +336,16 @@ pub(super) struct IndexedEdge {
     pub(super) path: String,
     pub(super) line: usize,
     pub(super) confidence: EdgeConfidence,
+    /// Persisted multiplicity of this edge.
+    pub(super) occurrence_count: i64,
+}
+
+impl IndexedEdge {
+    /// Whether this edge meets the canonical built-in confidence gate (`exact`/`inferred`, or `possible` on `possible_calls`).
+    pub(super) fn is_confident(&self) -> bool {
+        self.occurrence_count > 0
+            && super::catalog::rules::is_default_edge_confidence(self.kind, self.confidence)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -589,6 +600,7 @@ impl LintIndexData {
                         entrypoint: details.entrypoint,
                         details_keys: details.details_keys,
                         field_type: details.field_type,
+                        params: details.params,
                         param_types: details.param_types,
                         return_type: details.return_type,
                     },
@@ -605,7 +617,7 @@ impl LintIndexData {
             let _budget = QueryBudget::new(conn);
             let mut list = Vec::new();
             let mut stmt = conn.prepare(
-                "SELECT e.src_hash, e.dst_hash, e.kind, p.path, e.line, ev.evidence
+                "SELECT e.src_hash, e.dst_hash, e.kind, p.path, e.line, ev.evidence, e.occurrence_count
                  FROM edges e
                  JOIN path_dictionary p ON p.path_id = e.path_id
                  JOIN coverage_evidence ev ON ev.evidence_id = e.confidence_id",
@@ -619,6 +631,7 @@ impl LintIndexData {
                     path: row.get(3)?,
                     line: crate::models::sql_usize(row.get::<_, i64>(4)?, 1),
                     confidence: row.get::<_, String>(5)?.parse()?,
+                    occurrence_count: row.get(6)?,
                 });
             }
             self.edges = Some(list);
@@ -733,6 +746,7 @@ pub(super) struct NodeLintDetails {
     pub(super) entrypoint: Option<EntrypointCategory>,
     pub(super) details_keys: Vec<NodeDetailKey>,
     pub(super) field_type: Option<TypeAnnotation>,
+    pub(super) params: Vec<String>,
     pub(super) param_types: Vec<(String, TypeAnnotation)>,
     pub(super) return_type: Option<TypeAnnotation>,
 }
@@ -857,6 +871,16 @@ impl NodeLintDetails {
                 .or_else(|| text(NodeDetailKey::ENTRYPOINT_BASE))
                 .and_then(EntrypointCategory::parse),
             field_type: annotation("field_type"),
+            params: val
+                .get(NodeDetailKey::PARAMS)
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             param_types: val
                 .get(NodeDetailKey::PARAM_TYPES)
                 .and_then(Value::as_object)

@@ -313,6 +313,108 @@ fn partition_call_sites<'a>(
     (!prod.is_empty() && !test.is_empty()).then_some((prod, test))
 }
 
+/// Parameters excluding any receiver name declared by the language profile's `StubEqualitySpec`.
+fn non_receiver_param_count(language: &str, params: &[String]) -> usize {
+    let receivers: &[&str] = crate::languages::by_id(language)
+        .and_then(|p| p.syntax_grammar_spec())
+        .and_then(|s| s.stub_equality)
+        .map_or(&[], |e| e.receiver_params);
+    params
+        .iter()
+        .filter(|p| {
+            let trimmed = p.trim();
+            !trimmed.is_empty() && !receivers.contains(&trimmed)
+        })
+        .count()
+}
+
+fn calls_helper(callee: &str, name: &str, qualname: &str) -> bool {
+    callee == name || callee == qualname || callee.rsplit(['.', ':']).next() == Some(name)
+}
+
+/// Diff-scoped `arch.design_depth.extracted_state_carrier`: newly added same-file single-caller
+/// private helper with `>= min_params` non-receiver parameters whose caller dropped across the
+/// cognitive-complexity ceiling within `ceiling_margin`, evaluated strictly against `revs`.
+pub(crate) fn collect_extracted_state_carrier_violations(
+    index: &LintIndexData,
+    revs: &super::super::hygiene::revision_scopes::Revisions,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) {
+    let rule = cfg
+        .settings
+        .rule(BuiltinRuleId::DesignDepthExtractedStateCarrier);
+    let min_params = rule.limit(RuleOption::MinParams);
+    let ceiling_margin = rule.limit(RuleOption::CeilingMargin);
+    let cc_rule = cfg
+        .settings
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
+    let ceiling = cc_rule
+        .count(RuleOption::MaxCognitiveComplexityCeiling)
+        .unwrap_or_else(|| cc_rule.limit(RuleOption::MaxCognitiveComplexity));
+    let fix = BuiltinRuleId::DesignDepthExtractedStateCarrier.decl().fix;
+    for (helper_id, helper) in &revs.current {
+        if !helper.callable
+            || helper.is_test
+            || helper.is_public
+            || !index.scope.in_scope(&helper_id.0)
+            || !matches!(
+                index.file_role(&helper_id.0),
+                acdd_core::contracts::facts::FileRole::Production
+            )
+            || revs.origin(helper_id).is_some()
+        {
+            continue;
+        }
+        let Some(language) = crate::languages::for_path(std::path::Path::new(&helper_id.0)) else {
+            continue;
+        };
+        let param_count = non_receiver_param_count(language.id(), &helper.params);
+        if param_count < min_params {
+            continue;
+        }
+        let mut callers = revs.current.iter().filter(|(other_id, other)| {
+            other.callable
+                && *other_id != helper_id
+                && other
+                    .callees
+                    .iter()
+                    .any(|c| calls_helper(c, &helper.name, &helper_id.1))
+        });
+        let Some((caller_id, caller)) = callers.next() else {
+            continue;
+        };
+        if callers.next().is_some() || caller_id.0 != helper_id.0 {
+            continue;
+        }
+        let Some(base_cc) = revs.origin(caller_id).map(|b| b.cognitive_complexity) else {
+            continue;
+        };
+        let curr_cc = caller.cognitive_complexity;
+        if base_cc > ceiling
+            && curr_cc <= ceiling
+            && curr_cc.saturating_add(ceiling_margin) >= ceiling
+        {
+            push_violation(
+                violations,
+                cfg,
+                BuiltinRuleId::DesignDepthExtractedStateCarrier,
+                (
+                    helper_id.0.clone(),
+                    Some(helper.line),
+                    Some(helper.id.clone()),
+                    Some(caller.id.clone()),
+                ),
+                format!(
+                    "newly added private helper '{}' ({param_count} non-receiver params) is only called by '{}' whose cognitive complexity dropped from {base_cc} to {curr_cc} across ceiling {ceiling}",
+                    helper_id.1, caller_id.1
+                ),
+                fix,
+            );
+        }
+    }
+}
+
 pub(crate) fn collect_test_only_param_violations(
     conn: &Connection,
     index: &LintIndexData,

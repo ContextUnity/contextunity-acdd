@@ -442,7 +442,10 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
         };
         let unreadable = name == "staged_unreadable_staged_prod";
         if unreadable {
-            ws.write_bytes(rel_path, &[WEAKENED_BASELINE.as_bytes(), b"// \xff\n"].concat());
+            ws.write_bytes(
+                rel_path,
+                &[WEAKENED_BASELINE.as_bytes(), b"// \xff\n"].concat(),
+            );
             git_cmd(ws.root(), &["add", rel_path]);
         }
         ws.write(rel_path, changed);
@@ -499,7 +502,7 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             let reasons: Vec<&str> = (report["skipped_rules"].as_array().into_iter().flatten())
                 .filter_map(|r| r["reason"].as_str())
                 .collect();
-            assert_eq!(reasons.len(), 2, "{report}");
+            assert_eq!(reasons.len(), 3, "{report}");
             assert!(
                 reasons.iter().all(|r| r.contains("cannot be resolved")),
                 "{reasons:?}"
@@ -514,7 +517,101 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
                 .collect();
             assert_eq!(
                 ids,
-                ["syntax.weakened_assertion", "syntax.suppression_growth"]
+                [
+                    "syntax.weakened_assertion",
+                    "syntax.suppression_growth",
+                    "arch.design_depth.extracted_state_carrier",
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn cli_extracted_state_carrier_staged_isolation_and_rename_preservation() {
+    let py_caller = |branches: usize, call: Option<&str>| {
+        let mut s = format!(
+            "def process(a, b, c, d, e):\n    total = 0\n{}",
+            "    if a:\n        total += 1\n".repeat(branches)
+        );
+        if let Some(expr) = call {
+            s.push_str(&format!("    total += {expr}\n"));
+        }
+        s.push_str("    return total\n");
+        s
+    };
+    let helper = "def _step(p0, p1, p2, p3):\n    return p0\n\n";
+    let existing = "def _existing(p0, p1, p2, p3):\n    return p0\n\n";
+    let rule = "arch.design_depth.extracted_state_carrier";
+    let cases = [
+        ("staged_comment_only_ignores_worktree_helper", true, false),
+        ("staged_helper_reported", true, true),
+        ("rename_new_helper_reported", false, true),
+        ("rename_existing_helper_suppressed", false, false),
+    ];
+    for (name, staged, expected) in cases {
+        let ws = Workspace::new();
+        init_git_repo_on_branch(ws.root(), "main");
+        ws.write("acdd.yaml", "roots: [.]\nmodules:\n  code: true\n");
+        let base_src = if name == "rename_existing_helper_suppressed" {
+            format!("{existing}{}", py_caller(22, None))
+        } else {
+            py_caller(22, None)
+        };
+        ws.write("app/work.py", &base_src);
+        git_cmd(ws.root(), &["add", "."]);
+        git_cmd(ws.root(), &["commit", "-m", "baseline"]);
+        let edited = if name == "rename_existing_helper_suppressed" {
+            format!("{existing}{}", py_caller(19, Some("_existing(a, b, c, d)")))
+        } else {
+            format!("{helper}{}", py_caller(19, Some("_step(a, b, c, d)")))
+        };
+        match name {
+            "staged_comment_only_ignores_worktree_helper" => {
+                ws.write("app/work.py", &format!("# note\n{base_src}"));
+                git_cmd(ws.root(), &["add", "app/work.py"]);
+                ws.write("app/work.py", &edited);
+            }
+            "staged_helper_reported" => {
+                ws.write("app/work.py", &edited);
+                git_cmd(ws.root(), &["add", "app/work.py"]);
+            }
+            _ => {
+                git_cmd(ws.root(), &["mv", "app/work.py", "app/moved.py"]);
+                ws.write("app/moved.py", &edited);
+                git_cmd(ws.root(), &["add", "app/moved.py"]);
+            }
+        }
+        let build = run_acdd(ws.root(), &["build"]);
+        assert!(build.status.success(), "{name}: build failed");
+        let has_rule = |mode: &[&str]| {
+            let args = [&["--format", "json", "lint", "--rule", rule][..], mode].concat();
+            let report = parse_lint_json(&run_acdd(ws.root(), &args));
+            let hit = report["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|i| i["rule_id"] == rule);
+            (hit, report)
+        };
+        let mode: &[&str] = if staged {
+            &["--staged"]
+        } else {
+            &["--base", "HEAD"]
+        };
+        let (hit, report) = has_rule(mode);
+        assert_eq!(hit, expected, "{name}: {report}");
+        if name == "staged_comment_only_ignores_worktree_helper" {
+            // Default cache must keep --staged and --base HEAD reports separate in both orders.
+            let (base_hit, base_report) = has_rule(&["--base", "HEAD"]);
+            assert!(
+                base_hit,
+                "{name} (cached --base HEAD after --staged): {base_report}"
+            );
+            let (staged_hit, staged_report) = has_rule(&["--staged"]);
+            assert!(
+                !staged_hit,
+                "{name} (cached --staged after --base HEAD): {staged_report}"
             );
         }
     }
