@@ -412,7 +412,7 @@ type TaskLocation = (Option<String>, Option<String>);
 /// Restored active run metadata handed off from SQLite backup restore to lifecycle reconciliation.
 #[derive(Debug, Clone)]
 pub(crate) struct RestoredActiveRun {
-    pub run_id: String,
+    pub run_id: acdd_core::contracts::ids::RunId,
     pub run_name: String,
     pub collection: Option<String>,
     pub workspace: String,
@@ -490,10 +490,17 @@ where
             })?;
         let rows = stmt
             .query_map([], |row| {
-                let run_id: String = row.get(0)?;
+                let raw_run_id: String = row.get(0)?;
+                let run_id = acdd_core::contracts::ids::RunId::new(&raw_run_id).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
                 Ok(RestoredActiveRun {
                     task_worktrees_and_branches: task_rows_by_run
-                        .remove(&run_id)
+                        .remove(&raw_run_id)
                         .unwrap_or_default(),
                     run_id,
                     run_name: row.get(1)?,

@@ -70,7 +70,9 @@ fn drift_input() -> BuildGraphInput {
         target_base_commit: Some(commit('1')),
         branch: Some("milestone/AC-102".to_owned()),
         worktree: Some("/repo/.worktrees/AC-102".to_owned()),
-        trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+        trace_id: "0123456789abcdef0123456789abcdef"
+            .parse()
+            .expect("valid trace id"),
         created_at: "2026-11-17T09:00:00.000Z".to_owned(),
         spec: MachineSpecInput {
             tasks: vec![

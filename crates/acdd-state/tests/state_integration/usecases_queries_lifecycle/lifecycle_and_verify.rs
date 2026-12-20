@@ -638,7 +638,7 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
         worker_id: WorkerId::new("worker-b").unwrap(),
         session_fingerprint: Some("host:1:1".to_owned()),
         worktree: tmp.path().display().to_string(),
-        span_id: "0123456789abcdef".to_owned(),
+        span_id: "0123456789abcdef".parse().expect("valid span id"),
         claim_tree: TreeOid::new("fedcba9876543210fedcba9876543210fedcba98").unwrap(),
         claimed_at: "2026-11-17T10:01:00.000Z".to_owned(),
         ended_at: None,

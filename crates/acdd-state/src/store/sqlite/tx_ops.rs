@@ -463,7 +463,7 @@ impl SqliteTx<'_> {
                     invariants_json,
                     scope_json,
                     extended_scope_json,
-                    node.active_span_id,
+                    node.active_span_id.map(|s| s.to_string()),
                     node.last_session_id,
                     i64::from(node.reuse_count),
                     last_context_tokens_i64,
@@ -620,7 +620,10 @@ impl SqliteTx<'_> {
             patch.extended_scope.as_ref(),
             "gate_nodes.extended_scope_json",
         )?;
-        b.set("active_span_id = ?", patch.active_span_id.clone());
+        b.set(
+            "active_span_id = ?",
+            patch.active_span_id.map(|opt| opt.map(|s| s.to_string())),
+        );
         b.set("last_session_id = ?", patch.last_session_id.clone());
         b.set("reuse_count = ?", patch.reuse_count.map(i64::from));
         if let Some(ref opt_tokens) = patch.last_context_tokens {

@@ -238,7 +238,7 @@ fn claim_with_loaded(
     } else {
         None
     };
-    let span_id = SpanId::new().to_string();
+    let span_id = SpanId::new();
     let (planned_wt, planned_branch, create_wt_req) =
         plan_claim_worktree(config, repo, &loaded, node, req.worktree.as_deref())?;
     if create_wt_req.is_some() {
@@ -252,7 +252,7 @@ fn claim_with_loaded(
             branch: planned_branch.clone(),
             baseline_commit: None,
             claim_tree: TreeOid::new("0".repeat(40))?,
-            span_id: span_id.clone(),
+            span_id,
             force: req.force,
             steal_remote: req.steal_remote,
             previous_local_pid_alive,
@@ -382,7 +382,7 @@ struct ClaimExecutionInput {
     force: bool,
     steal_remote: bool,
     session_fp: Option<String>,
-    span_id: String,
+    span_id: acdd_core::platform::telemetry::SpanId,
     previous_local_pid_alive: Option<bool>,
     target_worktree: PathBuf,
     target_branch: Option<String>,
@@ -486,7 +486,7 @@ fn execute_claim_in_worktree(
             candidate_node.branch = claim.branch.clone();
             candidate_node.baseline_commit = claim.baseline_commit.clone();
             candidate_node.claim_tree = Some(claim.claim_tree.clone());
-            candidate_node.active_span_id = Some(claim.span_id.clone());
+            candidate_node.active_span_id = Some(claim.span_id);
 
             let prepared = assemble_claim_response(
                 config,

@@ -528,7 +528,9 @@ mod tests {
                 target_base_commit: None,
                 branch: None,
                 worktree: None,
-                trace_id: "t".to_owned(),
+                trace_id: "0123456789abcdef0123456789abcdef"
+                    .parse()
+                    .expect("valid trace id"),
                 status: RunStatus::Active,
                 cancellation_reason: None,
                 root_cycle_count: 0,
@@ -613,7 +615,7 @@ mod tests {
                 worker_id: WorkerId::new("w1").expect("worker_id"),
                 session_fingerprint: None,
                 worktree: "/tmp/ws".to_owned(),
-                span_id: "0123456789abcdef".to_owned(),
+                span_id: "0123456789abcdef".parse().expect("valid span id"),
                 claim_tree: tree_oid.clone(),
                 claimed_at: "2026-01-01T00:00:00Z".to_owned(),
                 ended_at: None,

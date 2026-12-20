@@ -505,7 +505,7 @@ pub(crate) fn handle_swarm_pulse(
         .map_err(|err| AcddError::new(ErrorCode::DomainCapabilityUnavailable, err.to_string()))?;
 
     Ok(acdd_core::SwarmPulseResp {
-        run_id: run.run_id.as_str().to_owned(),
+        run_id: run.run_id.clone(),
         container: container.map(|c| c.label),
         active,
         ready,

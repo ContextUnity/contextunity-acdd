@@ -246,7 +246,7 @@ fn admit_t1_build(
                     worktree: T1_WORKTREE.to_owned(),
                     branch: None,
                     baseline_commit: Some(oid_commit('1')),
-                    span_id: span_id.to_owned(),
+                    span_id: span_id.parse().expect("valid span id"),
                     claim_tree: oid_tree('a'),
                     claimed_at: claimed_at.to_owned(),
                 },

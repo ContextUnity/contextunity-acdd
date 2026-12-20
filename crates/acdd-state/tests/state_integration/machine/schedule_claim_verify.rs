@@ -36,7 +36,9 @@ fn graph_construction_node_ids_and_when_filtering() {
         target_base_commit: None,
         branch: None,
         worktree: None,
-        trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+        trace_id: "0123456789abcdef0123456789abcdef"
+            .parse()
+            .expect("valid trace id"),
         created_at: "2026-11-17T09:00:00.000Z".to_owned(),
         spec: MachineSpecInput {
             tasks: vec![
@@ -180,7 +182,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
         branch: Some("task/T1".to_owned()),
         baseline_commit: Some(commit('1')),
         claim_tree: tree('a'),
-        span_id: "0011223344556677".to_owned(),
+        span_id: "0011223344556677".parse().expect("valid span id"),
         force: false,
         steal_remote: false,
         previous_local_pid_alive: None,
@@ -271,7 +273,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
             branch: Some("task/T1".to_owned()),
             baseline_commit: Some(commit('1')),
             claim_tree: tree('a'),
-            span_id: "1122334455667788".to_owned(),
+            span_id: "1122334455667788".parse().expect("valid span id"),
             force: case.force,
             steal_remote: case.steal,
             previous_local_pid_alive: case.pid_alive,
@@ -317,7 +319,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
         branch: None,
         baseline_commit: None,
         claim_tree: tree('a'),
-        span_id: "2233445566778899".to_owned(),
+        span_id: "2233445566778899".parse().expect("valid span id"),
         force: false,
         steal_remote: false,
         previous_local_pid_alive: None,
@@ -452,7 +454,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
             branch: None,
             baseline_commit: None,
             claim_tree: tree('a'),
-            span_id: "3344556677889900".to_owned(),
+            span_id: "3344556677889900".parse().expect("valid span id"),
             force: false,
             steal_remote: false,
             previous_local_pid_alive: None,
@@ -495,7 +497,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
             branch: Some("task/T1".to_owned()),
             baseline_commit: Some(commit('1')),
             claim_tree: t_a.clone(),
-            span_id: "aaaaaaaaaaaaaaaa".to_owned(),
+            span_id: "aaaaaaaaaaaaaaaa".parse().expect("valid span id"),
             force: false,
             steal_remote: false,
             previous_local_pid_alive: None,
@@ -661,7 +663,9 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
                 branch: Some("milestone/AC-100".to_owned()),
                 baseline_commit: Some(commit('1')),
                 claim_tree: t_a.clone(),
-                span_id: format!("ddddddddddddddd{cycle}"),
+                span_id: format!("ddddddddddddddd{cycle}")
+                    .parse()
+                    .expect("valid span id"),
                 force: false,
                 steal_remote: false,
                 previous_local_pid_alive: None,
@@ -875,7 +879,9 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
             branch: None,
             worktree: (isolation == IsolationMode::Worktree)
                 .then(|| "/repo/.worktrees/AC-PAR".to_owned()),
-            trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            trace_id: "0123456789abcdef0123456789abcdef"
+                .parse()
+                .expect("valid trace id"),
             created_at: "2026-11-17T09:00:00.000Z".to_owned(),
             spec: MachineSpecInput {
                 tasks: vec![
@@ -917,7 +923,7 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
         branch: Some("task/T1".to_owned()),
         baseline_commit: Some(commit('1')),
         claim_tree: tree('a'),
-        span_id: "0011223344556677".to_owned(),
+        span_id: "0011223344556677".parse().expect("valid span id"),
         force: false,
         steal_remote: false,
         previous_local_pid_alive: None,

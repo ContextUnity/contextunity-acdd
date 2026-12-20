@@ -26,7 +26,7 @@ pub struct SpanGuard {
     context: Option<WorktreeSpanContext>,
     trace_id: TraceId,
     span_id: SpanId,
-    parent_span_id: Option<String>,
+    parent_span_id: Option<SpanId>,
     operation: String,
     retain_traces: usize,
     max_retained_trace_mib: u64,
@@ -50,19 +50,9 @@ impl SpanGuard {
             .ok()
             .and_then(|raw| TraceParent::parse(raw.trim()).ok()); // allow-discard: ignore malformed TRACEPARENT env var
         let (trace_id, parent_span_id) = match (ctx, env_parent) {
-            (Some(c), Some(tp)) => {
-                let ctx_trace_id = c.trace_id.parse::<TraceId>().ok();
-                if ctx_trace_id == Some(tp.trace_id) {
-                    (tp.trace_id, Some(tp.span_id.to_string()))
-                } else {
-                    (ctx_trace_id.unwrap_or(tp.trace_id), Some(c.span_id.clone()))
-                }
-            }
-            (Some(c), None) => (
-                c.trace_id.parse().unwrap_or_else(|_| TraceId::new()),
-                Some(c.span_id.clone()),
-            ),
-            (None, Some(tp)) => (tp.trace_id, Some(tp.span_id.to_string())),
+            (Some(c), Some(tp)) if c.trace_id == tp.trace_id => (tp.trace_id, Some(tp.span_id)),
+            (Some(c), _) => (c.trace_id, Some(c.span_id)),
+            (None, Some(tp)) => (tp.trace_id, Some(tp.span_id)),
             (None, None) => (TraceId::new(), None),
         };
         let span_id = SpanId::new();
@@ -146,9 +136,9 @@ impl SpanGuard {
             root: self.root.clone(),
             state_db: self.state_db.clone(),
             ctx,
-            trace_id: self.trace_id.to_string(),
-            span_id: self.span_id.to_string(),
-            parent_span_id: self.parent_span_id.clone(),
+            trace_id: self.trace_id,
+            span_id: self.span_id,
+            parent_span_id: self.parent_span_id,
             operation: self.operation.clone(),
             status: self.status.clone(),
             started_utc: self.started_utc.clone(),
@@ -198,9 +188,9 @@ struct SpanFlushPayload {
     root: PathBuf,
     state_db: Option<PathBuf>,
     ctx: WorktreeSpanContext,
-    trace_id: String,
-    span_id: String,
-    parent_span_id: Option<String>,
+    trace_id: TraceId,
+    span_id: SpanId,
+    parent_span_id: Option<SpanId>,
     operation: String,
     status: String,
     started_utc: String,

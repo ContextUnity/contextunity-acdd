@@ -538,7 +538,7 @@ fn to_active_gate_entry(node: &GateNodeRecord) -> RoadmapActiveGateEntry {
     RoadmapActiveGateEntry {
         cursor,
         status: node.status.as_str().to_owned(),
-        worker_id: node.worker_id.as_ref().map(|w| w.as_str().to_owned()),
+        worker_id: node.worker_id.clone(),
     }
 }
 

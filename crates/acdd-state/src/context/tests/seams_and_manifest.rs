@@ -569,7 +569,7 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         worker_id: base.worker_id.clone(),
         session_fingerprint: None,
         worktree: "/tmp/ws".to_owned(),
-        span_id: "0123456789abcdef".to_owned(),
+        span_id: "0123456789abcdef".parse().expect("valid span id"),
         claim_tree: tree.clone(),
         claimed_at: at.to_owned(),
         ended_at: None,

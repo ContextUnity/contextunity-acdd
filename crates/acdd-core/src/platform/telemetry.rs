@@ -89,9 +89,9 @@ pub struct WorktreeSpanContext {
     /// Active `in_progress` node ID bound to the worktree.
     pub node_id: String,
     /// Run root W3C 32-hex trace ID.
-    pub trace_id: String,
+    pub trace_id: TraceId,
     /// Active node W3C 16-hex span ID.
-    pub span_id: String,
+    pub span_id: SpanId,
 }
 
 /// 128-bit W3C Trace Context trace identifier (32 lowercase hex chars, non-zero).
@@ -144,6 +144,20 @@ impl<'de> Deserialize<'de> for TraceId {
     }
 }
 
+impl schemars::JsonSchema for TraceId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        String::schema_name()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        String::json_schema(generator)
+    }
+}
+
 /// 64-bit W3C Trace Context span identifier (16 lowercase hex chars, non-zero).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SpanId([u8; 8]);
@@ -191,6 +205,20 @@ impl<'de> Deserialize<'de> for SpanId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
         Self::from_str(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+impl schemars::JsonSchema for SpanId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        String::schema_name()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        String::json_schema(generator)
     }
 }
 

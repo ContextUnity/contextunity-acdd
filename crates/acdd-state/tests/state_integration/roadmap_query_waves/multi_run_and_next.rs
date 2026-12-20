@@ -190,7 +190,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
     let sibling = uncommitted
         .in_progress
         .iter()
-        .find(|entry| entry.run_id.as_deref() == Some(run_b.run.run_id.as_str()))
+        .find(|entry| entry.run_id.as_ref().map(|r| r.as_str()) == Some(run_b.run.run_id.as_str()))
         .unwrap();
     assert_eq!(sibling.depends_on[0].status, "missing");
     assert!(!sibling.depends_on[0].satisfied);
@@ -229,7 +229,9 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
         let row = multi_resp
             .in_progress
             .iter()
-            .find(|entry| entry.run_id.as_deref() == Some(run.run.run_id.as_str()))
+            .find(|entry| {
+                entry.run_id.as_ref().map(|r| r.as_str()) == Some(run.run.run_id.as_str())
+            })
             .unwrap();
         assert_eq!((&*row.title, &*row.path), (title, path));
         assert_eq!(row.worktree, run.run.worktree);
@@ -313,7 +315,7 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
     let sibling = after_wrong_runs
         .in_progress
         .iter()
-        .find(|entry| entry.run_id.as_deref() == Some(run_b.run.run_id.as_str()))
+        .find(|entry| entry.run_id.as_ref().map(|r| r.as_str()) == Some(run_b.run.run_id.as_str()))
         .unwrap();
     assert_eq!(
         sibling
@@ -350,7 +352,9 @@ fn seam_roadmap_query_waves_same_id_runs_and_wrong_checkout_isolation() {
         let entry = after_wrong_runs
             .in_progress
             .iter()
-            .find(|entry| entry.run_id.as_deref() == Some(run.run.run_id.as_str()))
+            .find(|entry| {
+                entry.run_id.as_ref().map(|r| r.as_str()) == Some(run.run.run_id.as_str())
+            })
             .unwrap();
         assert!(entry
             .blocks
@@ -586,7 +590,9 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
     let binding_row = binding_roadmap
         .in_progress
         .iter()
-        .find(|entry| entry.run_id.as_deref() == Some(binding.run.run_id.as_str()))
+        .find(|entry| {
+            entry.run_id.as_ref().map(|r| r.as_str()) == Some(binding.run.run_id.as_str())
+        })
         .unwrap();
     for (task, ready) in [("T-01", true), ("T-02", false), ("T-03", true)] {
         let row = binding_row
@@ -604,7 +610,7 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
     let sibling_row = binding_roadmap
         .in_progress
         .iter()
-        .find(|entry| entry.run_id.as_deref() == Some(run_b_id))
+        .find(|entry| entry.run_id.as_ref().map(|r| r.as_str()) == Some(run_b_id))
         .unwrap();
     let blocks = &sibling_row.tasks[0].blocks;
     assert!(blocks.contains(&"AC-BIND:T-03".to_owned()));
@@ -614,7 +620,9 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
         let row = binding_roadmap
             .in_progress
             .iter()
-            .find(|entry| entry.run_id.as_deref() == Some(run.run.run_id.as_str()))
+            .find(|entry| {
+                entry.run_id.as_ref().map(|r| r.as_str()) == Some(run.run.run_id.as_str())
+            })
             .unwrap();
         assert_eq!(
             row.blocks.contains(&legacy_bind.to_owned()),
@@ -630,7 +638,7 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
     let producer = binding_roadmap
         .in_progress
         .iter()
-        .find(|entry| entry.run_id.as_deref() == Some(run_a.run.run_id.as_str()))
+        .find(|entry| entry.run_id.as_ref().map(|r| r.as_str()) == Some(run_a.run.run_id.as_str()))
         .unwrap();
     assert_eq!(
         producer.unblocks_specs, 1,
@@ -661,7 +669,9 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
         let row = binding_after_sync
             .in_progress
             .iter()
-            .find(|entry| entry.run_id.as_deref() == Some(run.run.run_id.as_str()))
+            .find(|entry| {
+                entry.run_id.as_ref().map(|r| r.as_str()) == Some(run.run.run_id.as_str())
+            })
             .unwrap();
         assert_eq!(
             row.blocks.contains(&legacy_bind.to_owned()),
@@ -715,7 +725,7 @@ fn seam_roadmap_query_waves_checkout_binding_provenance_and_sync() {
     let primary = planned_roadmap
         .in_progress
         .iter()
-        .find(|entry| entry.run_id.as_deref() == Some(run_a.run.run_id.as_str()))
+        .find(|entry| entry.run_id.as_ref().map(|r| r.as_str()) == Some(run_a.run.run_id.as_str()))
         .unwrap();
     assert!(!primary.blocks.iter().any(|label| label == legacy_bind));
     assert!(!primary.tasks[0]
@@ -817,7 +827,9 @@ fn seam_roadmap_query_waves_late_producer_checkout_sync() {
             let row = roadmap
                 .in_progress
                 .iter()
-                .find(|row| row.run_id.as_deref() == Some(run.run.run_id.as_str()))
+                .find(|row| {
+                    row.run_id.as_ref().map(|r| r.as_str()) == Some(run.run.run_id.as_str())
+                })
                 .unwrap();
             assert_eq!(
                 row.blocks.contains(&"AC-LATE:T-01".to_owned()),
@@ -1127,7 +1139,7 @@ fn seam_roadmap_lazy_overlay_and_current_only_malformed_worktree_isolation() {
     let local_entry = current_only_resp
         .in_progress
         .iter()
-        .find(|e| e.run_id.as_deref() == Some(run_local.run.run_id.as_str()))
+        .find(|e| e.run_id.as_ref().map(|r| r.as_str()) == Some(run_local.run.run_id.as_str()))
         .expect("local active run included under --current-only");
     assert!(
         local_entry.tasks.is_empty(),
@@ -1145,7 +1157,7 @@ fn seam_roadmap_lazy_overlay_and_current_only_malformed_worktree_isolation() {
     let local_with_tasks = with_tasks
         .in_progress
         .iter()
-        .find(|e| e.run_id.as_deref() == Some(run_local.run.run_id.as_str()))
+        .find(|e| e.run_id.as_ref().map(|r| r.as_str()) == Some(run_local.run.run_id.as_str()))
         .expect("local active run included with tasks");
     assert_eq!(local_with_tasks.tasks.len(), 1);
     assert_eq!(local_with_tasks.tasks[0].task_ref, "T-01");

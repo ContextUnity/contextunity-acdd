@@ -2,6 +2,7 @@
 
 use super::exec::{base_git_command, format_git_failure, git_stdout, run_git_raw, run_git_stdout};
 use super::repo::{git_head_oid, validate_git_rev};
+use crate::contracts::ids::CommitOid;
 use anyhow::{bail, Context, Result};
 use std::io::Read;
 use std::path::Path;
@@ -31,8 +32,8 @@ impl GitLogCommit {
 /// Pinned bounded Git history snapshot returned by [`collect_bounded_log_name_status`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitLogSnapshot {
-    pub head_oid: Option<String>,
-    pub base_oid: Option<String>,
+    pub head_oid: Option<CommitOid>,
+    pub base_oid: Option<CommitOid>,
     pub commits: Vec<GitLogCommit>,
 }
 
@@ -97,11 +98,17 @@ pub fn collect_bounded_log_name_status(
     max_commits: usize,
     max_bytes: usize,
 ) -> Result<GitLogSnapshot> {
-    let head_oid = git_head_oid(worktree)?;
+    let head_oid = git_head_oid(worktree)?
+        .map(CommitOid::new)
+        .transpose()
+        .context("invalid HEAD commit OID")?;
     let base_oid = base
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|rev| resolve_git_commit(worktree, rev))
+        .map(|rev| {
+            resolve_git_commit(worktree, rev)
+                .and_then(|oid| CommitOid::new(oid).map_err(Into::into))
+        })
         .transpose()?;
     let Some(ref head) = head_oid else {
         return Ok(GitLogSnapshot {
@@ -119,7 +126,7 @@ pub fn collect_bounded_log_name_status(
     }
     let range = match base_oid {
         Some(ref b) => format!("{b}..{head}"),
-        None => head.clone(),
+        None => head.as_str().to_owned(),
     };
     let limit_arg = format!("-n{max_commits}");
     let args = [

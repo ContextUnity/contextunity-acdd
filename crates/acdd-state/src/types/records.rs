@@ -7,6 +7,7 @@ use super::enums::{
 use acdd_core::contracts::ids::{
     CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
+use acdd_core::platform::telemetry::{SpanId, TraceId};
 use acdd_spec::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -86,7 +87,7 @@ pub struct RunRecord {
     /// Run worktree path when active.
     pub worktree: Option<String>,
     /// Root W3C 32-hex trace ID for this run.
-    pub trace_id: String,
+    pub trace_id: TraceId,
     /// Current run lifecycle status.
     pub status: RunStatus,
     /// Cancellation reason when `status == Cancelled`.
@@ -159,7 +160,7 @@ pub struct GateNodeRecord {
     /// Approved scope extensions with reasons.
     pub extended_scope: Vec<ExtendedScopeEntry>,
     /// Active W3C 16-hex span ID for the current claim.
-    pub active_span_id: Option<String>,
+    pub active_span_id: Option<SpanId>,
     /// Last agent session ID recorded for reuse policy evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_session_id: Option<String>,
@@ -249,7 +250,7 @@ pub struct GateClaimRecord {
     /// Worktree path where the claim executes.
     pub worktree: String,
     /// W3C 16-hex span ID created for this claim.
-    pub span_id: String,
+    pub span_id: SpanId,
     /// Candidate tree OID captured at claim admission.
     pub claim_tree: TreeOid,
     /// UTC ISO-8601 claim start timestamp.

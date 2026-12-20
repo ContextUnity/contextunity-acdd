@@ -1,5 +1,6 @@
 //! Pure workflow swarm, reuse policy, namespace, and operational blackboard DTOs.
 
+use crate::contracts::ids::RunId;
 use crate::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::de::{self, Deserializer};
@@ -403,11 +404,11 @@ pub struct BlackboardWaitReq {
 }
 
 /// Read-only operational swarm pulse response (`acdd swarm pulse`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SwarmPulseResp {
     /// Active run identifier.
-    pub run_id: String,
+    pub run_id: RunId,
     /// Optional container cursor filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,

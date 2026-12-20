@@ -534,7 +534,7 @@ mod tests {
             target_base_commit: None,
             branch: None,
             worktree: None,
-            trace_id: "0".repeat(32),
+            trace_id: "1".repeat(32).parse().expect("valid trace id"),
             status: RunStatus::Active,
             cancellation_reason: None,
             root_cycle_count: 0,

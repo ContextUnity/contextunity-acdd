@@ -125,7 +125,7 @@ fn legacy_and_invalid_swarm_schemas_fail_closed_matrix() {
             target_base_commit: None,
             branch: None,
             worktree: None,
-            trace_id: "t".to_owned(),
+            trace_id: "1".repeat(32).parse().expect("valid trace id"),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             spec: acdd_state::machine::MachineSpecInput {
                 tasks: Vec::new(),
@@ -287,7 +287,7 @@ fn core_swarm_and_blackboard_dtos_roundtrip_and_parse_matrix() {
     assert_eq!(wait_rt, wait_req);
 
     let pulse = SwarmPulseResp {
-        run_id: "r1".to_owned(),
+        run_id: acdd_core::contracts::ids::RunId::new("r1").unwrap(),
         container: Some("tasks".to_owned()),
         active: 2,
         ready: 1,

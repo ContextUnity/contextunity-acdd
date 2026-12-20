@@ -120,7 +120,7 @@ fn sample_claim_request(
         target_base_commit: Some(commit),
         branch: Some("run/knapsack".to_owned()),
         worktree: Some(ws.clone()),
-        trace_id: "3".repeat(32),
+        trace_id: "3".repeat(32).parse().expect("valid trace id"),
         status: RunStatus::Active,
         cancellation_reason: None,
         root_cycle_count: 0,

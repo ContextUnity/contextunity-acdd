@@ -201,7 +201,7 @@ pub(super) fn task_claim_input(task: &str, gate: &str, worker: &str, span: &str)
         branch: Some(format!("task/{task}")),
         baseline_commit: Some(commit('1')),
         claim_tree: tree('a'),
-        span_id: span.to_owned(),
+        span_id: span.parse().expect("valid span id"),
         force: false,
         steal_remote: false,
         previous_local_pid_alive: None,

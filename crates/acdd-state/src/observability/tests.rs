@@ -92,7 +92,7 @@ fn completed_run_digest_builds_canonical_summary_and_metrics_matrix() {
         worker_id: WorkerId::new("w1").unwrap(),
         session_fingerprint: None,
         worktree: "/tmp/ws".to_owned(),
-        span_id: "1".repeat(16),
+        span_id: "1".repeat(16).parse().expect("valid span id"),
         claim_tree: tree.clone(),
         claimed_at: "2026-11-17T10:00:00.000Z".to_owned(),
         ended_at: Some("2026-11-17T10:05:00.000Z".to_owned()),
