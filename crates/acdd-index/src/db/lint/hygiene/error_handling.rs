@@ -1,9 +1,10 @@
 //! Swallowed-error rule over persisted error-handling facts, `return_type` facts, and ADR 0017 occurrences.
 
 use super::integrity_rules::report;
-use crate::ast::fingerprints::CallSite;
 use crate::ast::visitor::integrity_facts::{ErrorDiscardKind, ErrorHandlingFacts};
-use crate::db::lint::types::{LintScope, LintViolation};
+use crate::db::lint::types::{
+    decode_json_col, decode_json_opt, load_call_site_facts, CallSiteFacts, LintScope, LintViolation,
+};
 use crate::languages::{by_id, types::ErrorHandlingSpec};
 use crate::models::tags::EdgeKind;
 use crate::semantic::types::primitives::TypeExpr;
@@ -23,9 +24,6 @@ struct ErrorRow {
     path: String,
     qualname: String,
     language: String,
-    truncated: bool,
-    unrecorded_lines: HashSet<usize>,
-    call_sites: Vec<CallSite>,
     param_types: HashMap<String, ParamTypeEntry>,
     facts: ErrorHandlingFacts,
 }
@@ -35,28 +33,9 @@ struct CalleeInfo {
     return_type: Option<TypeExpr>,
 }
 
-fn decode_json_col<T: serde::de::DeserializeOwned>(col: usize, raw: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(raw).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(e))
-    })
-}
-
-fn decode_json_opt<T: serde::de::DeserializeOwned + Default>(
-    col: usize,
-    raw: Option<String>,
-) -> rusqlite::Result<T> {
-    match raw {
-        Some(ref s) => decode_json_col(col, s),
-        None => Ok(T::default()),
-    }
-}
-
 fn load_error_rows(conn: &Connection) -> Result<Vec<ErrorRow>> {
     let mut stmt = conn.prepare(
         "SELECT n.node_hash, p.path, n.qualname, n.language,
-                json_extract(n.details, '$.call_sites_truncated') IS NOT NULL,
-                json_extract(n.details, '$.call_sites_unrecorded'),
-                json_extract(n.details, '$.call_sites'),
                 json_extract(n.details, '$.param_types'),
                 json_extract(n.details, '$.error_handling_facts')
          FROM nodes n
@@ -64,19 +43,14 @@ fn load_error_rows(conn: &Connection) -> Result<Vec<ErrorRow>> {
          WHERE json_extract(n.details, '$.error_handling_facts') IS NOT NULL",
     )?;
     let rows = stmt.query_map([], |row| {
-        let raw_facts: String = row.get(8)?;
+        let raw_facts: String = row.get(5)?;
         Ok(ErrorRow {
             node_hash: row.get(0)?,
             path: row.get(1)?,
             qualname: row.get(2)?,
             language: row.get(3)?,
-            truncated: row.get(4)?,
-            unrecorded_lines: decode_json_opt::<Vec<usize>>(5, row.get(5)?)?
-                .into_iter()
-                .collect(),
-            call_sites: decode_json_opt(6, row.get(6)?)?,
-            param_types: decode_json_opt(7, row.get(7)?)?,
-            facts: decode_json_col(8, &raw_facts)?,
+            param_types: decode_json_opt(4, row.get(4)?)?,
+            facts: decode_json_col(5, &raw_facts)?,
         })
     })?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
@@ -155,6 +129,7 @@ fn resolve_fallible_callee<'a>(
 
 fn check_discard(
     row: &ErrorRow,
+    call_sites: Option<&CallSiteFacts>,
     discard: &crate::ast::visitor::integrity_facts::ErrorDiscardSite,
     spec: &ErrorHandlingSpec,
     line_callees: &HashMap<(i64, usize), Vec<CalleeInfo>>,
@@ -192,15 +167,10 @@ fn check_discard(
         return;
     }
     let site_line = discard.call_line.unwrap_or(discard.line);
-    if row.unrecorded_lines.contains(&site_line) {
-        return;
-    }
-    let site_count = row
-        .call_sites
-        .iter()
-        .filter(|s| s.line == site_line && s.callee == hint)
-        .count();
-    if site_count != 1 {
+    if call_sites
+        .and_then(|facts| facts.unique_site(site_line, hint))
+        .is_none()
+    {
         return;
     }
     let Some(callees) = line_callees.get(&(row.node_hash, site_line)) else {
@@ -233,9 +203,16 @@ pub(in crate::db::lint) fn collect_error_handling_violations(
     if rows.is_empty() {
         return Ok(());
     }
+    let call_sites_by_node = load_call_site_facts(conn)?;
     let src_hashes: Vec<i64> = rows
         .iter()
-        .filter(|r| scope.in_scope(&r.path) && !r.truncated && !r.facts.discards.is_empty())
+        .filter(|r| {
+            scope.in_scope(&r.path)
+                && !r.facts.discards.is_empty()
+                && !call_sites_by_node
+                    .get(&r.node_hash)
+                    .is_some_and(|c| c.truncated)
+        })
         .map(|r| r.node_hash)
         .collect();
     let line_callees = load_line_callees(conn, &src_hashes)?;
@@ -259,9 +236,18 @@ pub(in crate::db::lint) fn collect_error_handling_violations(
                 );
             }
         }
-        if !row.truncated {
+        let call_sites = call_sites_by_node.get(&row.node_hash);
+        if !call_sites.is_some_and(|c| c.truncated) {
             for discard in &row.facts.discards {
-                check_discard(row, discard, spec, &line_callees, &mut seen, violations);
+                check_discard(
+                    row,
+                    call_sites,
+                    discard,
+                    spec,
+                    &line_callees,
+                    &mut seen,
+                    violations,
+                );
             }
         }
     }

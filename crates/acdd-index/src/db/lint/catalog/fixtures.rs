@@ -57,6 +57,8 @@ pub(in crate::db::lint) fn builtin_rule(
         depth: None,
         edge_kinds: Vec::new(),
         confidences: Vec::new(),
+        in_loop: None,
+        consistent_param_types: false,
         include_tests: false,
         ast_pattern: None,
         message: Some(rule.decl.description.to_owned()),

@@ -11,7 +11,7 @@ use acdd_lint::{
 
 #[test]
 fn lint_settings_layer_resolves_defaults_and_fails_closed() {
-    assert_eq!(ArchRuleKind::ALL.len(), 9);
+    assert_eq!(ArchRuleKind::ALL.len(), 11);
 
     let default_cfg = ArchitectureConfig::default();
     assert!(default_cfg.is_empty());

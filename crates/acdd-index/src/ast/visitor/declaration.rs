@@ -53,6 +53,12 @@ pub(super) fn build_declaration_details(
     {
         details.insert("signature".into(), json!(signature));
     }
+    if kind == crate::models::tags::NodeKind::Field.as_str() {
+        if let Some(ft) = mutation::extract_field_type(node, source, context.profile.type_syntax())
+        {
+            details.insert("field_type".into(), ft);
+        }
+    }
     if let Some(test_role) = test_role {
         details.insert(NodeDetailKey::TEST_ROLE.into(), json!(test_role));
     }
@@ -349,6 +355,7 @@ pub(super) fn emit_node_references<'a>(
                 facts,
                 shape,
                 context.syntax.as_deref(),
+                context.profile.type_syntax(),
                 (places, event.ancestors),
             );
         }

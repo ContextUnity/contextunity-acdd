@@ -77,7 +77,8 @@ impl ArchitectureConfig {
     }
 }
 
-fn normalize_external_symbol_segments(symbol: &str) -> Vec<&str> {
+/// Split an external symbol into non-empty segments on `::`, `.`, `/`, and `:` boundaries.
+pub fn normalize_external_symbol_segments(symbol: &str) -> Vec<&str> {
     symbol
         .trim()
         .split([':', '.', '/'])

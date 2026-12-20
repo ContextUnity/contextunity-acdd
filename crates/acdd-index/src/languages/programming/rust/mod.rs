@@ -828,20 +828,16 @@ impl LanguageProfile for Rust {
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let span = relations::RelationSpan::from_ctx(ctx);
         if ctx.kind() == "field_declaration" {
-            if let Some(name) = ctx.node.child_by_field_name("name") {
-                if let Some(owner) = facts.nodes.iter().find(|owner| owner.id == ctx.owner) {
-                    let qualified = format!("{}.{}", owner.qualname, text(name, ctx.source));
-                    if let Some(field) = facts.nodes.iter_mut().find(|field| {
-                        field.kind == crate::models::tags::NodeKind::Field
-                            && field.qualname == qualified
-                    }) {
-                        field.replace_details(serde_json::json!({
-                            "signature": text(ctx.node, ctx.source),
-                            "rust_declared_field": true,
-                        }));
-                        DeclaredVisibility::of(ctx.node, ctx.source).record_on(field);
-                    }
+            if let Some(field) = find_declared_field(ctx, facts) {
+                let mut details = serde_json::json!({
+                    "signature": text(ctx.node, ctx.source),
+                    "rust_declared_field": true,
+                });
+                if let Some(ft) = field.details.get("field_type").cloned() {
+                    details["field_type"] = ft;
                 }
+                field.replace_details(details);
+                DeclaredVisibility::of(ctx.node, ctx.source).record_on(field);
             }
         }
         relations::member_access(
@@ -934,6 +930,18 @@ fn extract_call_expression(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         dynamic: false,
         receiver_hint,
     });
+}
+
+fn find_declared_field<'a>(
+    ctx: &SyntaxContext<'_, '_>,
+    facts: &'a mut Facts,
+) -> Option<&'a mut crate::models::Node> {
+    let name = ctx.node.child_by_field_name("name")?;
+    let owner = facts.nodes.iter().find(|owner| owner.id == ctx.owner)?;
+    let qualified = format!("{}.{}", owner.qualname, text(name, ctx.source));
+    facts.nodes.iter_mut().find(|field| {
+        field.kind == crate::models::tags::NodeKind::Field && field.qualname == qualified
+    })
 }
 
 /// Language profiles provided by this module.

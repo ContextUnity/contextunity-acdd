@@ -443,6 +443,8 @@ pub(crate) struct CompiledSyntaxGrammar {
     pub(crate) suppressions: Option<&'static super::SuppressionSpec>,
     pub(crate) stub_equality: Option<&'static super::StubEqualitySpec>,
     pub(crate) error_handling: Option<&'static super::ErrorHandlingSpec>,
+    /// Profile-declared iterator/callback method names whose arguments execute inside a loop.
+    pub(crate) loop_callbacks: &'static [&'static str],
 }
 
 /// Role of a syntax kind in string literals.
@@ -968,6 +970,7 @@ impl SyntaxGrammarSpec {
             suppressions: self.suppressions,
             stub_equality: self.stub_equality,
             error_handling: self.error_handling,
+            loop_callbacks: self.metrics.map_or(&[][..], |m| m.loop_callbacks),
         })
     }
 

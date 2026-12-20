@@ -175,9 +175,12 @@ pub(super) fn pass_through(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     index.ensure_call_occurrences(conn)?;
+    let mut inner = Ok(());
     with_graph(conn, index, |index, nodes, edges| {
-        universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
-    })
+        inner =
+            universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
+    })?;
+    inner
 }
 
 /// `arch.design_depth.test_only_param`.
@@ -188,9 +191,13 @@ pub(super) fn test_only_param(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     index.ensure_call_occurrences(conn)?;
+    let mut inner = Ok(());
     with_graph(conn, index, |index, nodes, edges| {
-        universal::collect_test_only_param_violations(conn, index, nodes, edges, cfg, violations);
-    })
+        inner = universal::collect_test_only_param_violations(
+            conn, index, nodes, edges, cfg, violations,
+        );
+    })?;
+    inner
 }
 
 fn edge_nodes<'a>(

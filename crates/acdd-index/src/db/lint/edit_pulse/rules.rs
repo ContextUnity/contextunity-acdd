@@ -71,6 +71,9 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
         test_role: details.test_role,
         entrypoint: details.entrypoint,
         details_keys: live_detail_keys(&node.details, node.native_semantic.as_deref()),
+        field_type: details.field_type,
+        param_types: details.param_types,
+        return_type: details.return_type,
     }
 }
 
@@ -518,15 +521,18 @@ fn evaluate_dependency_and_owner_rules(
     let Some(link) = link_fn else {
         return Ok(());
     };
+    // Suppress `in_loop` rules here until live edit evaluates the ADR 0017 site/occurrence predicate;
+    // `type_contract` rules are likewise evaluated only by full `acdd lint` over persisted facts.
     let dep_rules: Vec<LiveDepRule<'_>> = loaded_rules
         .iter()
         .filter(|r| {
-            matches!(
-                r.spec.kind,
-                ArchRuleKind::ForbidDependency
-                    | ArchRuleKind::AllowOnlyDependencies
-                    | ArchRuleKind::SingleOwner
-            )
+            r.spec.in_loop.is_none()
+                && matches!(
+                    r.spec.kind,
+                    ArchRuleKind::ForbidDependency
+                        | ArchRuleKind::AllowOnlyDependencies
+                        | ArchRuleKind::SingleOwner
+                )
         })
         .map(|r| (r, RuleSelectors::new(&r.spec, &arch.zones)))
         .collect();

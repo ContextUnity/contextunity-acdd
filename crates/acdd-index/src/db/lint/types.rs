@@ -1,3 +1,4 @@
+use crate::ast::fingerprints::CallSite;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::paging;
 use crate::db::reader::{
@@ -321,6 +322,9 @@ pub(super) struct IndexedNode {
     pub(super) test_role: Option<TestRole>,
     pub(super) entrypoint: Option<EntrypointCategory>,
     pub(super) details_keys: Vec<NodeDetailKey>,
+    pub(super) field_type: Option<TypeAnnotation>,
+    pub(super) param_types: Vec<(String, TypeAnnotation)>,
+    pub(super) return_type: Option<TypeAnnotation>,
 }
 
 #[derive(Debug, Clone)]
@@ -584,6 +588,9 @@ impl LintIndexData {
                         test_role: details.test_role,
                         entrypoint: details.entrypoint,
                         details_keys: details.details_keys,
+                        field_type: details.field_type,
+                        param_types: details.param_types,
+                        return_type: details.return_type,
                     },
                 );
             }
@@ -725,6 +732,90 @@ pub(super) struct NodeLintDetails {
     pub(super) test_role: Option<TestRole>,
     pub(super) entrypoint: Option<EntrypointCategory>,
     pub(super) details_keys: Vec<NodeDetailKey>,
+    pub(super) field_type: Option<TypeAnnotation>,
+    pub(super) param_types: Vec<(String, TypeAnnotation)>,
+    pub(super) return_type: Option<TypeAnnotation>,
+}
+
+/// Shared JSON column decoder that surfaces malformed persisted facts as SQLite conversion errors.
+pub(super) fn decode_json_col<T: serde::de::DeserializeOwned>(
+    col: usize,
+    raw: &str,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+/// Shared optional JSON column decoder defaulting only SQL `NULL` (never malformed JSON).
+pub(super) fn decode_json_opt<T: serde::de::DeserializeOwned + Default>(
+    col: usize,
+    raw: Option<String>,
+) -> rusqlite::Result<T> {
+    match raw {
+        Some(ref s) => decode_json_col(col, s),
+        None => Ok(T::default()),
+    }
+}
+
+/// Persisted ADR 0017 call-site facts for one callable node.
+#[derive(Debug, Default)]
+pub(super) struct CallSiteFacts {
+    pub(super) truncated: bool,
+    pub(super) unrecorded_lines: HashSet<usize>,
+    pub(super) sites: Vec<CallSite>,
+}
+
+impl CallSiteFacts {
+    /// Return the unique recorded site for `(line, callee)`, or `None` when truncated, unrecorded, or ambiguous.
+    pub(super) fn unique_site(&self, line: usize, callee: &str) -> Option<&CallSite> {
+        if self.truncated || self.unrecorded_lines.contains(&line) {
+            return None;
+        }
+        let mut matched = self
+            .sites
+            .iter()
+            .filter(|s| s.line == line && s.callee == callee);
+        let first = matched.next()?;
+        matched.next().is_none().then_some(first)
+    }
+}
+
+/// Load persisted ADR 0017 call-site facts for every node that carries them, propagating decode errors.
+pub(super) fn load_call_site_facts(conn: &Connection) -> Result<HashMap<i64, CallSiteFacts>> {
+    let _budget = QueryBudget::new(conn);
+    let mut out = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT n.node_hash,
+                json_extract(n.details, '$.call_sites_truncated') IS NOT NULL,
+                json_extract(n.details, '$.call_sites_unrecorded'),
+                json_extract(n.details, '$.call_sites')
+         FROM nodes n
+         WHERE json_extract(n.details, '$.call_sites') IS NOT NULL
+            OR json_extract(n.details, '$.call_sites_truncated') IS NOT NULL
+            OR json_extract(n.details, '$.call_sites_unrecorded') IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let hash: i64 = row.get(0)?;
+        let truncated: bool = row.get(1)?;
+        let unrecorded_lines: HashSet<usize> = decode_json_opt::<Vec<usize>>(2, row.get(2)?)?
+            .into_iter()
+            .collect();
+        let sites: Vec<CallSite> = decode_json_opt(3, row.get(3)?)?;
+        Ok((
+            hash,
+            CallSiteFacts {
+                truncated,
+                unrecorded_lines,
+                sites,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (hash, facts) = row?;
+        out.insert(hash, facts);
+    }
+    Ok(out)
 }
 
 impl NodeLintDetails {
@@ -765,6 +856,21 @@ impl NodeLintDetails {
             entrypoint: text(NodeDetailKey::ENTRYPOINT)
                 .or_else(|| text(NodeDetailKey::ENTRYPOINT_BASE))
                 .and_then(EntrypointCategory::parse),
+            field_type: annotation("field_type"),
+            param_types: val
+                .get(NodeDetailKey::PARAM_TYPES)
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(k, v)| {
+                            TypeAnnotation::deserialize(v)
+                                .ok()
+                                .map(|ann| (k.clone(), ann))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            return_type: annotation(NodeDetailKey::RETURN_TYPE),
             ..Self::default()
         }
     }

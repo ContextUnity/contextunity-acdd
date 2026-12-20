@@ -14,6 +14,9 @@ pub(crate) struct CallSite {
     pub line: usize,
     pub args: Vec<Option<String>>,
     pub keywords: Vec<(String, Option<String>)>,
+    /// Whether this call site lies inside the body of a profile-declared loop construct.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_loop: bool,
 }
 
 impl CallSite {
@@ -42,6 +45,7 @@ struct MetricsNodeFrame {
     logical_op: Option<&'static str>,
     is_stmt_container: bool,
     case_value_id: Option<usize>,
+    loop_body_id: Option<usize>,
 }
 
 impl MetricsNodeFrame {
@@ -52,6 +56,7 @@ impl MetricsNodeFrame {
         logical_op: None,
         is_stmt_container: false,
         case_value_id: None,
+        loop_body_id: None,
     };
 }
 
@@ -100,7 +105,8 @@ impl CallableMetricsTracker {
                 .is_none_or(|body| body.id() == node_id);
         }
         // Past the cap the recorded sites are dropped and no further site is built. A declared call that cannot
-        // be recorded keeps its line, so a surviving same-line site never stands in for it.
+        // be recorded keeps its line, so a surviving same-name site never stands in for it.
+        let mut is_loop_callback = false;
         if let Some(syntax) = syntax.filter(|syntax| {
             self.in_body && !self.call_sites_capped && syntax.call_syntax(kind).is_some()
         }) {
@@ -108,7 +114,10 @@ impl CallableMetricsTracker {
                 self.call_sites_capped = true;
                 self.call_sites = Vec::new();
                 self.unrecorded_call_lines = Vec::new();
-            } else if let Some(site) = call_site(node, kind, syntax, (source, offset)) {
+            } else if let Some(site) =
+                call_site(node, kind, syntax, (source, offset), self.in_loop())
+            {
+                is_loop_callback = syntax.loop_callbacks.contains(&site.callee.as_str());
                 self.call_sites.push(site);
             } else {
                 self.unrecorded_call_lines
@@ -152,10 +161,24 @@ impl CallableMetricsTracker {
             ControlFlowEffect::None => {}
         }
         let is_loop = flag(KindFlag::Loop);
-        if is_loop {
+        let loop_body_id = is_loop
+            .then(|| node.child_by_field_name("body").map(|n| n.id()))
+            .flatten()
+            .or_else(|| {
+                is_loop_callback
+                    .then(|| node.child_by_field_name("arguments").map(|n| n.id()))
+                    .flatten()
+            });
+        // Enter loop depth when entering the body of a loop with a `body` field (so header iterable/condition
+        // calls stay outside the loop), entering the arguments of a profile-declared loop callback, or
+        // immediately for loop nodes without a `body` field.
+        let entered_loop =
+            parent.loop_body_id == Some(node_id) || (is_loop && loop_body_id.is_none());
+        if entered_loop {
             self.loop_depth = self.loop_depth.saturating_add(1);
         }
-        let nest_flags = (u8::from(pushed_nest) * FRAME_NEST) | (u8::from(is_loop) * FRAME_LOOP);
+        let nest_flags =
+            (u8::from(pushed_nest) * FRAME_NEST) | (u8::from(entered_loop) * FRAME_LOOP);
         let is_stmt_container = flag(KindFlag::StatementContainer);
         let case_value_id = flag(KindFlag::CaseHeader)
             .then(|| node.child_by_field_name("value").map(|n| n.id()))
@@ -167,6 +190,7 @@ impl CallableMetricsTracker {
             logical_op,
             is_stmt_container,
             case_value_id,
+            loop_body_id,
         });
         if parent.is_stmt_container
             && parent.case_value_id != Some(node_id)
@@ -327,6 +351,7 @@ fn call_site(
     kind: &str,
     syntax: &CompiledSyntaxGrammar,
     (source, offset): (&str, usize),
+    in_loop: bool,
 ) -> Option<CallSite> {
     let call = syntax.call_syntax(kind)?;
     let args = node
@@ -340,6 +365,7 @@ fn call_site(
         line: node.start_position().row + offset + 1,
         args: Vec::new(),
         keywords: Vec::new(),
+        in_loop,
     };
     // An over-long identifier is not recorded as forwarded, so it only ever withholds a finding.
     let forwarded = |arg: Syntax<'_>| {

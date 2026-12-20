@@ -21,7 +21,9 @@ pub use allow::{
     parse_deferred_seams, qualname_matches_seam, LintAllowEntry, LintAllowFile,
     DEFAULT_LINT_ALLOW_PATH,
 };
-pub use architecture::{external_symbol_matches_prefix, ArchitectureConfig};
+pub use architecture::{
+    external_symbol_matches_prefix, normalize_external_symbol_segments, ArchitectureConfig,
+};
 pub use ast_pattern::AstPatternSpec;
 pub use check_input::lint_check_input_schema;
 pub use closed_enums::{LintCategory, LintSeverity};
@@ -30,7 +32,7 @@ pub use load::load_architecture;
 pub use positions::RuleSource;
 pub use rule::{ArchRuleKind, ArchRuleSpec};
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
-pub use selector::ZoneSelector;
+pub use selector::{TypePatterns, ZoneSelector};
 pub use settings::{
     BuiltinRuleId, BuiltinRuleKind, CommonSettings, EffectiveSetting, ResolvedRule, RuleDecl,
     RuleOption, DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES, DUPLICATE_SIMILAR_PERCENT,
@@ -69,7 +71,7 @@ mod tests {
         for &sev in LintSeverity::ALL {
             assert_eq!(sev.as_str().parse::<LintSeverity>().unwrap(), sev);
         }
-        assert_eq!(ArchRuleKind::ALL.len(), 9);
+        assert_eq!(ArchRuleKind::ALL.len(), 11);
         assert_eq!(
             "builtin".parse::<ArchRuleKind>().unwrap(),
             ArchRuleKind::Builtin
@@ -288,6 +290,14 @@ rules:
             let parsed: ArchitectureConfig = serde_yaml::from_str(&yaml).unwrap();
             let err = parsed.validate().expect_err(label);
             assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
+        }
+
+        let bad_tp = "rules:\n  - id: R2\n    kind: type_contract\n    from:\n      paths: [\"src/**\"]\n      type_patterns:\n        bogus_slot: [\"String\"]\n";
+        let err = serde_yaml::from_str::<ArchitectureConfig>(bad_tp)
+            .expect_err("unknown type_patterns key must fail")
+            .to_string();
+        for valid_key in ["field", "parameter", "return_type"] {
+            assert!(err.contains(valid_key), "missing '{valid_key}' in: {err}");
         }
     }
 }

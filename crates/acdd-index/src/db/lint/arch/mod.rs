@@ -5,6 +5,7 @@ mod cycles;
 mod edges;
 pub(in crate::db::lint) mod membership;
 mod predicates;
+mod type_contract;
 
 pub(in crate::db::lint) use predicates::{
     check_dependency_edge_violation, check_external_rule_violation,
@@ -20,10 +21,13 @@ use acdd_lint::{ArchRuleKind, ArchitectureConfig, ZoneSelector};
 use anyhow::Result;
 use contracts::{eval_boundary_entry, eval_must_implement};
 use cycles::eval_forbid_cycles;
-use edges::{eval_dependency_rule, eval_single_owner, ArchGraph};
+use edges::{
+    eval_dependency_rule, eval_single_owner, eval_table_single_writer, ArchGraph, InLoopIndex,
+};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::HashSet;
+use type_contract::eval_type_contract;
 
 pub(super) fn evaluate_arch_rules(
     conn: &Connection,
@@ -44,11 +48,13 @@ pub(super) fn evaluate_arch_rules(
             ArchRuleKind::ForbidDependency
                 | ArchRuleKind::AllowOnlyDependencies
                 | ArchRuleKind::SingleOwner
+                | ArchRuleKind::TableSingleWriter
                 | ArchRuleKind::ForbidCycles
                 | ArchRuleKind::BoundaryEntry
                 | ArchRuleKind::MustImplement
         )
     });
+    let needs_in_loop = rules.iter().any(|r| r.spec.in_loop.is_some());
     let needs_external = rules.iter().any(|r| {
         let to_ext = r
             .spec
@@ -67,14 +73,14 @@ pub(super) fn evaluate_arch_rules(
     let needs_scoped_nodes = rules.iter().any(|r| {
         matches!(
             r.spec.kind,
-            ArchRuleKind::DocIntegrity | ArchRuleKind::AstPattern
+            ArchRuleKind::DocIntegrity | ArchRuleKind::AstPattern | ArchRuleKind::TypeContract
         ) && r
             .spec
             .from
             .as_ref()
             .is_some_and(ZoneSelector::has_node_scope)
     });
-    if needs_graph || needs_scoped_nodes {
+    if needs_graph || needs_scoped_nodes || needs_in_loop {
         index.ensure_nodes(conn)?;
     }
     if needs_graph {
@@ -83,7 +89,13 @@ pub(super) fn evaluate_arch_rules(
     if needs_external {
         index.ensure_external(conn)?;
     }
-    let graph = needs_graph.then(|| ArchGraph::build(index));
+    let in_loop = if needs_in_loop {
+        index.ensure_call_occurrences(conn)?;
+        Some(InLoopIndex::load(conn, index)?)
+    } else {
+        None
+    };
+    let graph = needs_graph.then(|| ArchGraph::build(index, in_loop));
 
     let mut source_cache = VerifiedSourceCache::new();
     let mut ast_rules: Vec<&LoadedRule> = Vec::new();
@@ -98,6 +110,7 @@ pub(super) fn evaluate_arch_rules(
                 &mut doc_integrity_covered,
             ),
             ArchRuleKind::AstPattern => ast_rules.push(loaded),
+            ArchRuleKind::TypeContract => eval_type_contract(index, arch, loaded, violations),
             _ => {}
         }
     }
@@ -137,10 +150,16 @@ fn eval_graph_rule(
             eval_dependency_rule(index, arch, graph, loaded, true, out)
         }
         ArchRuleKind::SingleOwner => eval_single_owner(index, arch, graph, loaded, out),
+        ArchRuleKind::TableSingleWriter => {
+            eval_table_single_writer(index, arch, graph, loaded, out)
+        }
         ArchRuleKind::ForbidCycles => eval_forbid_cycles(index, arch, graph, loaded, out),
         ArchRuleKind::BoundaryEntry => eval_boundary_entry(index, arch, graph, loaded, out),
         ArchRuleKind::MustImplement => eval_must_implement(index, arch, loaded, out),
-        ArchRuleKind::DocIntegrity | ArchRuleKind::AstPattern | ArchRuleKind::Builtin => {}
+        ArchRuleKind::TypeContract
+        | ArchRuleKind::DocIntegrity
+        | ArchRuleKind::AstPattern
+        | ArchRuleKind::Builtin => {}
     }
     found
 }
