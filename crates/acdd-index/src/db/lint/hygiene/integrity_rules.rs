@@ -209,7 +209,7 @@ fn test_callees<'i>(
             .find(|n| n.qualname == id.1);
         tests.extend(node.map(|n| (n.hash, id)));
     }
-    let calls = (edges.iter()).filter(|e| e.kind == EdgeKind::Calls);
+    let calls = (edges.iter()).filter(|e| e.kind == EdgeKind::Calls && e.is_confident());
     let pairs: Vec<(&Identity, &IndexedNode)> = calls
         .filter_map(|e| Some((*tests.get(&e.src_hash)?, nodes.get(&e.dst_hash)?)))
         .collect();

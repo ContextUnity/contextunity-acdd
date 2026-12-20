@@ -92,24 +92,31 @@ pub(super) fn compute_prod_live(
     (dist.into_keys().collect(), parents)
 }
 
-fn record_test_reachable_dead(
+fn record_test_reachable(
     graph: &DeadTailsGraph,
-    dead: &HashSet<i64>,
+    filter: Option<&HashSet<i64>>,
     seed: i64,
     targets: &[i64],
+    global_seen: &mut HashSet<i64>,
     callers_of: &mut HashMap<i64, Vec<i64>>,
 ) {
-    let mut seen: HashSet<i64> = HashSet::new();
+    let allowed = |nh: &i64| filter.is_none_or(|d| d.contains(nh));
+    let mut local_seen = HashSet::new();
+    let seen = if filter.is_some() {
+        &mut local_seen
+    } else {
+        global_seen
+    };
     let mut queue = VecDeque::new();
     for &target in targets {
-        if dead.contains(&target) && seen.insert(target) {
+        if allowed(&target) && seen.insert(target) {
             queue.push_back(target);
         }
     }
     while let Some(u) = queue.pop_front() {
         callers_of.entry(u).or_default().push(seed);
         for &v in graph.fwd.get(&u).into_iter().flatten() {
-            if dead.contains(&v) && seen.insert(v) {
+            if allowed(&v) && seen.insert(v) {
                 queue.push_back(v);
             }
         }
@@ -118,9 +125,10 @@ fn record_test_reachable_dead(
 
 pub(super) fn collect_test_reachability(
     graph: &DeadTailsGraph,
-    dead: &HashSet<i64>,
+    filter: Option<&HashSet<i64>>,
 ) -> HashMap<i64, Vec<i64>> {
     let mut callers_of: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut global_seen: HashSet<i64> = HashSet::new();
     for (&seed, node) in &graph.nodes {
         if !node.is_test_ctx {
             continue;
@@ -128,7 +136,14 @@ pub(super) fn collect_test_reachability(
         let Some(targets) = graph.fwd.get(&seed) else {
             continue;
         };
-        record_test_reachable_dead(graph, dead, seed, targets, &mut callers_of);
+        record_test_reachable(
+            graph,
+            filter,
+            seed,
+            targets,
+            &mut global_seen,
+            &mut callers_of,
+        );
     }
     callers_of
 }

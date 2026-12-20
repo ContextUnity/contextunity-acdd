@@ -107,7 +107,7 @@ pub(in crate::db::lint) fn collect_production_path_violations(
         return Ok(());
     };
     let (mut calls, mut possible): (HashMap<i64, Vec<i64>>, HashSet<i64>) = Default::default();
-    for e in edges {
+    for e in edges.iter().filter(|e| e.is_confident()) {
         match e.kind {
             EdgeKind::Calls | EdgeKind::References => {
                 calls.entry(e.src_hash).or_default().push(e.dst_hash)

@@ -462,35 +462,34 @@ fn evaluate_pass(
     }
 
     // Handle receipt closure & unified upward parent_id container/shard/run propagation.
-    let shard_root = find_shard_root(snapshot, node);
-    if closes_container {
-        if let Some(sr) = shard_root {
-            close_shard_root(ctx, node, sr, current_tree, Some(input), &mut sink)?;
-        } else {
-            handle_root_receipt_completion(
-                snapshot,
-                obs,
-                node,
-                gate,
-                current_tree,
-                input,
-                sink.plan,
-            )?;
+    let start_node = if closes_container {
+        match find_shard_root(snapshot, node) {
+            Some(sr) => {
+                close_shard_root(ctx, node, sr, current_tree, Some(input), &mut sink)?;
+                Some(sr)
+            }
+            None => {
+                handle_root_receipt_completion(
+                    snapshot,
+                    obs,
+                    node,
+                    gate,
+                    current_tree,
+                    input,
+                    sink.plan,
+                )?;
+                None
+            }
         }
-    }
-
-    if closes_container
-        || (!activated_pass_target && gate.pass.is_none())
-        || (gate.pass.is_some() && !activated_pass_target && !is_leaf_swarm_gate)
-    {
-        let start_node = if closes_container {
-            shard_root.unwrap_or(node)
-        } else {
-            pass_terminal.unwrap_or(node)
-        };
+    } else {
+        pass_terminal
+    };
+    let should_propagate = closes_container
+        || (!activated_pass_target && (gate.pass.is_none() || !is_leaf_swarm_gate));
+    if should_propagate {
         if let PropagationOutcome::Early(eval) = propagate_container_completion(
             ctx,
-            start_node,
+            start_node.unwrap_or(node),
             attempt,
             current_tree,
             input,

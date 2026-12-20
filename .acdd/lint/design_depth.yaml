@@ -42,3 +42,6 @@ settings:
   arch.design_depth.over_wide_visibility:
     invariant: INV-DESIGN-DEPTH-LINTS
     severity: error
+  arch.design_depth.extracted_state_carrier:
+    invariant: INV-DIFF-SCOPED-LINT
+    severity: error

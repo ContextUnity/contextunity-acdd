@@ -356,7 +356,7 @@ fn report_key(
         "minimum_severity": request.minimum_severity.map(|s| s.as_str()),
         "architecture": request.architecture,
         "workspace_root": request.workspace_root,
-        "diff": diff.map(|d| json!([d.diff_paths, d.baseline_ref, d.deferred_public_seams, d.custom_allow_path, d.no_baseline])),
+        "diff": diff.map(|d| json!([d.diff_paths, d.baseline_ref, d.deferred_public_seams, d.custom_allow_path, d.no_baseline, d.staged])),
         "engine": persisted.then(engine_build),
     }))
 }

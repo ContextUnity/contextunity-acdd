@@ -77,7 +77,7 @@ fn load_generated_and_stub_exclusions(conn: &Connection, dir: &str) -> Generated
     exclusions
 }
 
-/// Loads the graph facts once per run, then runs `collect` over them.
+/// Loads the graph facts once per run, then runs `collect` over edges passing the shared confidence gate.
 fn with_graph(
     conn: &Connection,
     index: &mut LintIndexData,
@@ -87,7 +87,8 @@ fn with_graph(
     index.ensure_edges(conn)?;
     let nodes = index.nodes.as_ref().expect("nodes initialized");
     let edges = index.edges.as_deref().expect("edges initialized");
-    collect(index, nodes, edges);
+    let confident: Vec<IndexedEdge> = edges.iter().filter(|e| e.is_confident()).cloned().collect();
+    collect(index, nodes, &confident);
     Ok(())
 }
 
@@ -181,6 +182,16 @@ pub(super) fn pass_through(
             universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
     })?;
     inner
+}
+
+/// `arch.design_depth.extracted_state_carrier`.
+pub(super) fn extracted_state_carrier(
+    index: &LintIndexData,
+    revs: &super::hygiene::revision_scopes::Revisions,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) {
+    universal::collect_extracted_state_carrier_violations(index, revs, cfg, violations);
 }
 
 /// `arch.design_depth.test_only_param`.

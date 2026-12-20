@@ -188,6 +188,17 @@ pub(crate) fn dead_tails_paged(
     })?)
 }
 
+/// Every node hash reachable (directly or transitively) from any test node, reusing the dead-tails reachability graph.
+pub(crate) fn test_reachable_hashes(
+    conn: &Connection,
+    workspace_root: Option<&Path>,
+) -> Result<HashSet<i64>> {
+    let graph = load_dead_tails_graph(conn, workspace_root)?;
+    Ok(collect_test_reachability(&graph, None)
+        .into_keys()
+        .collect())
+}
+
 pub(crate) fn collect_dead_tails_with_root(
     conn: &Connection,
     scope: &str,
@@ -203,7 +214,7 @@ pub(crate) fn collect_dead_tails_with_root(
         .copied()
         .filter(|nh| !prod_live.contains(nh))
         .collect();
-    let test_callers = collect_test_reachability(&graph, &dead);
+    let test_callers = collect_test_reachability(&graph, Some(&dead));
 
     let in_scope = |p: &str| -> bool {
         scope.is_empty() || p == scope || (p >= lower.as_str() && p < upper.as_str())

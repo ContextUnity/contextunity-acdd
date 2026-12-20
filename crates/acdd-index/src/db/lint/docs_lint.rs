@@ -654,6 +654,7 @@ fn check_duplicate_and_orphan_invariants(
     enforced_invariants: &BTreeSet<String>,
     declared_invariants: &[DeclaredInvariantRef],
     non_contract_by_id: &BTreeMap<String, Vec<DeclaredInvariantRef>>,
+    workspace_root: Option<&Path>,
     findings: &mut Vec<DocIntegrityFinding>,
 ) -> Result<()> {
     for (inv_id, refs) in non_contract_by_id {
@@ -686,41 +687,85 @@ fn check_duplicate_and_orphan_invariants(
     if declared_invariants.is_empty() {
         return Ok(());
     }
-    let mut governed_hashes = HashSet::new();
+    let mut governed_targets: HashMap<i64, Vec<i64>> = HashMap::new();
     let governs = EdgeKind::Governs.as_str();
     let inv_kind = NodeKind::Invariant.as_str();
     let mut stmt = conn.prepare(&format!(
-        "SELECT DISTINCT e.src_hash
+        "SELECT e.src_hash, e.dst_hash
          FROM edges e
          JOIN nodes n ON n.node_hash = e.src_hash
          WHERE e.kind = '{governs}' AND n.kind = '{inv_kind}'"
     ))?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        governed_hashes.insert(row.get::<_, i64>(0)?);
+        governed_targets
+            .entry(row.get::<_, i64>(0)?)
+            .or_default()
+            .push(row.get::<_, i64>(1)?);
     }
+    let mut test_reachable: Option<HashSet<i64>> = None;
     for inv in declared_invariants {
         if scope.is_some_and(|s| !s.in_scope(&inv.doc_path)) {
             continue;
         }
         let node_hash = stable_hash64(&inv.node_id);
-        if !governed_hashes.contains(&node_hash) && !enforced_invariants.contains(&inv.id) {
-            let mut f = DocIntegrityFinding::new(
-                "orphan_invariant",
-                BuiltinRuleId::DocsOrphanInvariant,
-                LintSeverity::Warn,
-                inv.doc_path.clone(),
-                inv.line,
-                format!(
-                    "orphan invariant '{}' has no verified governs symbol link or acdd-rule",
-                    inv.id
-                ),
-            );
-            f.invariant = Some(inv.id.clone());
+        let Some(targets) = governed_targets.get(&node_hash) else {
+            if !enforced_invariants.contains(&inv.id) {
+                let mut f = DocIntegrityFinding::new(
+                    "orphan_invariant",
+                    BuiltinRuleId::DocsOrphanInvariant,
+                    LintSeverity::Warn,
+                    inv.doc_path.clone(),
+                    inv.line,
+                    format!(
+                        "orphan invariant '{}' has no verified governs symbol link or acdd-rule",
+                        inv.id
+                    ),
+                );
+                f.invariant = Some(inv.id.clone());
+                findings.push(f);
+            }
+            continue;
+        };
+        if let Some(f) =
+            check_invariant_test_reach(conn, workspace_root, inv, targets, &mut test_reachable)?
+        {
             findings.push(f);
         }
     }
     Ok(())
+}
+
+fn check_invariant_test_reach(
+    conn: &Connection,
+    workspace_root: Option<&Path>,
+    inv: &DeclaredInvariantRef,
+    targets: &[i64],
+    cache: &mut Option<HashSet<i64>>,
+) -> Result<Option<DocIntegrityFinding>> {
+    let reachable = match cache {
+        Some(set) => set,
+        None => cache.insert(crate::db::traversal::dead_tails::test_reachable_hashes(
+            conn,
+            workspace_root,
+        )?),
+    };
+    if targets.iter().any(|h| reachable.contains(h)) {
+        return Ok(None);
+    }
+    let mut f = DocIntegrityFinding::new(
+        "invariant_without_test_reach",
+        BuiltinRuleId::DocsInvariantWithoutTestReach,
+        LintSeverity::Warn,
+        inv.doc_path.clone(),
+        inv.line,
+        format!(
+            "invariant '{}' governs symbol(s) unreachable from any test",
+            inv.id
+        ),
+    );
+    f.invariant = Some(inv.id.clone());
+    Ok(Some(f))
 }
 
 fn collect_doc_findings(
@@ -762,6 +807,7 @@ fn collect_doc_findings(
             enforced_invariants,
             &declared_invariants,
             &non_contract_by_id,
+            workspace_root,
             &mut findings,
         )?;
     }
@@ -827,6 +873,9 @@ pub(super) fn evaluate_doc_integrity_rule(
     covered: &mut HashSet<(String, usize, String)>,
 ) {
     for f in findings {
+        if f.kind == "invariant_without_test_reach" {
+            continue;
+        }
         if let Some(from_sel) = &rule.spec.from {
             let lang = index.file_language(&f.path);
             let matched = if from_sel.has_node_scope() {

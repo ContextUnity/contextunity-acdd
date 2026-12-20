@@ -40,7 +40,10 @@ pub(in crate::db::lint) fn collect_test_strength_violations(
     }
     let facts_by_id = helper_facts(conn, &test_ids)?;
     let mut helper_calls: HashMap<i64, Vec<i64>> = HashMap::new();
-    for edge in edges.iter().filter(|e| e.kind == EdgeKind::Calls) {
+    for edge in edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Calls && e.is_confident())
+    {
         let (Some(src), Some(dst)) = (nodes.get(&edge.src_hash), nodes.get(&edge.dst_hash)) else {
             continue;
         };

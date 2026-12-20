@@ -249,6 +249,7 @@ mod tests {
             entrypoint: None,
             details_keys: vec![],
             field_type: None,
+            params: vec![],
             param_types: vec![("user".into(), param_ty)],
             return_type: None,
         }
