@@ -118,6 +118,25 @@ pub(super) fn ts_symbol_with_parent(
     kind(node_kind)
 }
 
+#[rustfmt::skip]
+const JS_TS_TEST_FACTS: crate::languages::types::TestFactSpec = crate::languages::types::TestFactSpec {
+    strict_assertions: &["toBe", "toEqual", "toStrictEqual", "toMatchObject", "equal", "strictEqual", "deepEqual"],
+    expected_operands: &[0, 1],
+    assertions: &[
+        "toBeTruthy", "toBeFalsy", "toBeNull", "toBeDefined", "toBeUndefined", "toContain", "toMatch", "toThrow",
+        "toHaveLength", "toHaveBeenCalled", "toHaveBeenCalledWith", "ok", "throws",
+    ],
+    skip_callees: &["skip", "xit", "xdescribe", "xtest"],
+    ..crate::languages::types::TestFactSpec::NONE
+};
+
+#[rustfmt::skip]
+const JS_TS_SUPPRESSIONS: crate::languages::types::SuppressionSpec = crate::languages::types::SuppressionSpec {
+    comment_markers: &["@ts-ignore", "@ts-expect-error", "@ts-nocheck", "eslint-disable"],
+    comment_reason_separator: "--",
+    ..crate::languages::types::SuppressionSpec::NONE
+};
+
 static JS_TS_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
     nested_decls: &[
         "function_declaration",
@@ -305,6 +324,11 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("call_expression", "function", "arguments"),
         crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
     ],
+    test_facts: Some(&JS_TS_TEST_FACTS),
+    suppressions: Some(&crate::languages::types::SuppressionSpec {
+        casts: &[("as_expression", "any")],
+        ..JS_TS_SUPPRESSIONS
+    }),
     pattern_wrappers: &["program"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["program"],
@@ -375,6 +399,8 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("call_expression", "function", "arguments"),
         crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
     ],
+    test_facts: Some(&JS_TS_TEST_FACTS),
+    suppressions: Some(&JS_TS_SUPPRESSIONS),
     pattern_wrappers: &["program"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["program"],

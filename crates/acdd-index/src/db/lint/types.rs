@@ -793,4 +793,6 @@ pub struct LintDiffContext<'a> {
     pub bypass_allow: bool,
     /// Skip Git baseline suppression for `syntax.cognitive_complexity_exceeded` so every callable above the limit is listed.
     pub no_baseline: bool,
+    /// Current sources are the Git index (`--staged`), not the working tree.
+    pub staged: bool,
 }

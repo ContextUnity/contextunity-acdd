@@ -455,6 +455,7 @@ impl CodeLint<'_> {
             baseline_ref: diff_scope.as_ref().and_then(|(_, base)| base.as_deref()),
             custom_allow_path: self.allow_file,
             no_baseline: self.no_baseline,
+            staged: self.diff.staged,
             ..Default::default()
         };
         let report = reader.lint_report(&request, Some(&diff), self.reuse)?;

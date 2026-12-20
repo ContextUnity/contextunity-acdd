@@ -55,6 +55,7 @@ pub(super) struct ScopeFrame<'a> {
     pub(super) analysis: Option<ScopeAnalysis<'a, 'a>>,
     pub(super) legacy_flow: Option<crate::semantic::types::model::ValueFlowFacts>,
     pub(super) metrics: Option<crate::ast::fingerprints::CallableMetricsTracker>,
+    pub(super) integrity: crate::ast::visitor::integrity_facts::IntegrityTracker,
     pub(super) reserved_flow_slot: bool,
     pub(super) suspended_at: Option<usize>,
     /// Binding sites behind `mutates` places that this frame introduces.
@@ -118,9 +119,16 @@ impl<'a> ScopeFrame<'a> {
                 }),
             legacy_flow: None,
             metrics: is_callable.then(crate::ast::fingerprints::CallableMetricsTracker::default),
+            integrity: Default::default(),
             reserved_flow_slot: false,
             suspended_at: None,
             places: FrameSites::new(root),
+        }
+    }
+    /// An anonymous scope has no node to publish onto, so its integrity facts belong to the enclosing `parent`.
+    pub(super) fn fold_into(&mut self, parent: &mut Self) {
+        if self.node_index.is_none() {
+            parent.integrity.absorb(std::mem::take(&mut self.integrity));
         }
     }
     pub(super) fn enter_metrics(
@@ -129,6 +137,11 @@ impl<'a> ScopeFrame<'a> {
         node_kind: &str,
         context: &VisitContext<'_>,
     ) {
+        if let Some(syntax) = context.syntax.as_deref() {
+            let at = (context.source, context.offset);
+            self.integrity
+                .observe(node, node_kind, syntax, at, context.profile);
+        }
         if let Some(metrics) = &mut self.metrics {
             crate::ast::fingerprints::CallableMetricsTracker::enter(
                 metrics,
@@ -289,6 +302,7 @@ impl<'a> ScopeFrame<'a> {
             reserved_flow_slot: self.reserved_flow_slot,
             flow: (!(flow.is_empty() && flow.return_position.is_none())).then(|| Box::new(flow)),
             bindings,
+            integrity: self.integrity,
             metrics: self
                 .metrics
                 .map(crate::ast::fingerprints::CallableMetricsTracker::finish),

@@ -3,7 +3,8 @@
 use super::{mutations, string_forms};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportKind,
-    MetricsGrammarSpec, SyntaxGrammarSpec, TestVocabulary, Visibility, C_STYLE_COMMENTS,
+    MacroCallSyntax, MetricsGrammarSpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
+    Visibility,
 };
 
 /// Iterator, collection, and slice methods whose first argument is a per-element callback.
@@ -36,19 +37,21 @@ pub(super) const RESERVED_WORDS: &[&str] = &[
     "true", "false", "self", "Self", "super", "None", "Some", "Ok", "Err", "macro_rules",
 ];
 
-pub(super) static TEST_VOCABULARY: TestVocabulary = TestVocabulary {
-    comment_prefixes: C_STYLE_COMMENTS,
-    skip_prefixes: &["#[ignore"],
-    skip_markers: &[],
-    strict_assertions: &[
-        "assert_eq!",
-        "assert_ne!",
-        "assert_matches!",
-        "debug_assert_eq!",
-        "debug_assert_ne!",
-    ],
-    assertions: &["assert!", "debug_assert!"],
-    callable_keyword: "fn",
+#[rustfmt::skip]
+static RUST_TEST_FACTS: TestFactSpec = TestFactSpec {
+    strict_assertions: &["assert_eq", "assert_ne", "assert_matches", "debug_assert_eq", "debug_assert_ne"],
+    expected_operands: &[0, 1],
+    assertions: &["assert", "debug_assert"],
+    skip_attributes: &["ignore"],
+    macro_call: Some(MacroCallSyntax { kind: "macro_invocation", name: "macro", arguments: "token_tree" }),
+    ..TestFactSpec::NONE
+};
+
+static RUST_SUPPRESSIONS: SuppressionSpec = SuppressionSpec {
+    attribute_kinds: &["attribute_item", "inner_attribute_item"],
+    attributes: &["allow", "expect"],
+    attribute_reason_key: "reason",
+    ..SuppressionSpec::NONE
 };
 
 static RUST_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
@@ -177,6 +180,8 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "arguments",
     )],
     callee_wrappers: &[("generic_function", "function")],
+    test_facts: Some(&RUST_TEST_FACTS),
+    suppressions: Some(&RUST_SUPPRESSIONS),
     pattern_wrappers: &["source_file"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["source_file"],

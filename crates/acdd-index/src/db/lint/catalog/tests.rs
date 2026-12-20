@@ -288,3 +288,13 @@ fn embedded_rule_pack_carries_no_example_fixtures() {
     let rules = super::rules::embedded_universal_rules(&acdd_lint::ArchitectureConfig::default());
     assert!(!rules.is_empty() && rules.iter().all(|rule| rule.examples.is_none()));
 }
+
+#[test]
+fn persisted_report_written_before_skipped_rules_decodes_with_an_empty_list() {
+    let older = serde_json::json!({
+        "categories": [], "rules_evaluated": 0, "violations": [], "reuse_hints": [], "generation": "g"
+    });
+    let report: crate::db::lint::LintReport =
+        serde_json::from_value(older).expect("a report persisted before skipped_rules decodes");
+    assert!(report.skipped_rules.is_empty());
+}

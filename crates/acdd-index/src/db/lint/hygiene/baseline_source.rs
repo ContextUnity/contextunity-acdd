@@ -1,5 +1,6 @@
 //! The revision ratchet rules compare current sources against: a Git ref in live lint, baseline files in examples.
 
+use crate::db::lint::types::LintDiffContext;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_lint::RuleExampleFile;
 use std::path::Path;
@@ -20,6 +21,24 @@ impl BaselineSource<'_> {
         match self {
             Self::Git(_, git_ref) => git_ref.unwrap_or("HEAD"),
             _ => "the baseline",
+        }
+    }
+
+    /// Why diff-scoped rules cannot compare against a baseline revision under `diff`: not a diff-scoped run, no baseline,
+    /// or a revision Git cannot resolve. `None` when they can.
+    pub(in crate::db::lint) fn unavailable(
+        &self,
+        diff: Option<&LintDiffContext<'_>>,
+    ) -> Option<String> {
+        match *self {
+            Self::Files(_) => None,
+            Self::None => Some("no baseline revision".to_owned()),
+            Self::Git(..) if diff.is_none_or(|d| d.baseline_ref.is_none()) => {
+                Some("not a diff-scoped run (use --staged, --changed, or --base)".to_owned())
+            }
+            Self::Git(root, _) => acdd_core::git::resolve_git_commit(root, self.label())
+                .err()
+                .map(|_| format!("baseline revision '{}' cannot be resolved", self.label())),
         }
     }
 

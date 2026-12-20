@@ -87,7 +87,7 @@ pub(super) fn collect_staged_diff_paths(worktree: &Path) -> BTreeSet<String> {
             "diff",
             "--cached",
             "--name-only",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACDMR",
             "--no-renames",
             "-z",
             "--",

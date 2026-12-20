@@ -39,8 +39,8 @@ fn declared_builtin_examples_run_through_one_registry_for_every_rule_and_family_
     ];
     let assertion = |code: &str| {
         json!({
-            "files": [file("tests/test_a.py", code)],
-            "baseline_files": [file("tests/test_a.py", "def test_a():\n    assert 1 == 1\n")],
+            "files": [file("tests/test_a.py", code), file("app/core.py", "def core():\n    return 2\n")],
+            "baseline_files": [file("tests/test_a.py", "def test_a():\n    assert 1 == 1\n"), file("app/core.py", "def core():\n    return 1\n")],
         })
     };
     // (rule, fail, pass, skip) examples per rule family: graph, dead tails, clones, diff baseline, docs, syntax.
@@ -136,14 +136,13 @@ fn declared_builtin_examples_run_through_one_registry_for_every_rule_and_family_
         let declared = json!({ "settings": { rule: { "examples": { "fail": fail, "pass": pass, "skip": skip } } } });
         let eval = eval_declared(&serde_yaml::to_string(&declared).unwrap(), &[rule]);
         let expected = fail.len() + pass.len() + skip.len();
-        assert_eq!(
-            eval["summary"]["fixtures_total"], expected,
-            "{rule}: {eval}"
-        );
+        // Declared fixtures are unnamed; a rule's embedded examples (named) run beside them.
+        let items = eval["items"].as_array().unwrap();
+        let declared_items: Vec<_> = items.iter().filter(|i| i.get("name").is_none()).collect();
+        assert_eq!(declared_items.len(), expected, "{rule}: {eval}");
         assert_eq!(eval["summary"]["errors"], 0, "{rule}: {eval}");
         let fired = |expectation: &str| {
-            let items = eval["items"].as_array().unwrap();
-            items
+            declared_items
                 .iter()
                 .filter(|i| i["expected"] == expectation && i["actual"] == "fail")
                 .count()
@@ -378,7 +377,7 @@ fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skip
             .as_array()
             .unwrap()
             .iter()
-            .filter(|r| r["kind"] == "builtin")
+            .filter(|r| matches!(r["kind"].as_str(), Some("builtin" | "builtin_diff")))
             .map(|r| r["id"].as_str().unwrap().to_owned())
             .collect();
         for (mode, eval) in [

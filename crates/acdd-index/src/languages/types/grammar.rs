@@ -278,6 +278,10 @@ pub struct SyntaxGrammarSpec {
     pub callee_wrappers: &'static [(&'static str, &'static str)],
     /// Kinds that, standing in the argument field, are one argument rather than a list of them.
     pub lone_arguments: &'static [&'static str],
+    /// Assertion, skip, and macro-call syntax of test code.
+    pub test_facts: Option<&'static super::TestFactSpec>,
+    /// Attribute, comment, and cast forms that suppress a diagnostic.
+    pub suppressions: Option<&'static super::SuppressionSpec>,
     /// Kinds that own lexical binding summaries.
     pub scopes: &'static [&'static str],
     /// Kinds passed to the import hook.
@@ -368,6 +372,8 @@ impl SyntaxGrammarSpec {
         keyword_argument: None,
         callee_wrappers: &[],
         lone_arguments: &[],
+        test_facts: None,
+        suppressions: None,
         scopes: &[],
         imports: &[],
         import_forms: &[],
@@ -422,6 +428,10 @@ pub(crate) struct CompiledSyntaxGrammar {
     keyword_argument: Option<(&'static str, &'static str)>,
     callee_wrappers: &'static [(&'static str, &'static str)],
     lone_arguments: &'static [&'static str],
+    /// Declared assertion, skip, and macro-call syntax of test code.
+    pub(crate) test_facts: Option<&'static super::TestFactSpec>,
+    /// Declared suppression forms.
+    pub(crate) suppressions: Option<&'static super::SuppressionSpec>,
 }
 
 /// Role of a syntax kind in string literals.
@@ -887,6 +897,11 @@ impl SyntaxGrammarSpec {
         for call in self.call_syntax {
             kind(call.kind)?;
         }
+        let integrity = (self.test_facts.iter().flat_map(|t| t.kinds()))
+            .chain(self.suppressions.iter().flat_map(|s| s.kinds()));
+        for name in integrity {
+            kind(name)?;
+        }
         for (name, visibility) in self.visibility_modifiers {
             let compiled = compiled_kinds[usize::from(kind(name)?)].get_or_insert_default();
             compiled.visibility = Some(*visibility);
@@ -934,6 +949,8 @@ impl SyntaxGrammarSpec {
             keyword_argument: self.keyword_argument,
             callee_wrappers: self.callee_wrappers,
             lone_arguments: self.lone_arguments,
+            test_facts: self.test_facts,
+            suppressions: self.suppressions,
         })
     }
 

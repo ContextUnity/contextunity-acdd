@@ -38,7 +38,7 @@ pub(super) fn render(value: &Value, title: &str) -> String {
             out.push_str(&format!("- **Categories:** {joined}\n"));
         }
     }
-    render_skipped_categories(&mut out, value);
+    render_skipped(&mut out, value);
     if let Some(sev) = text_field(value, "minimum_severity") {
         out.push_str(&format!("- **Minimum severity:** {}\n", inline_code(sev)));
     }
@@ -89,17 +89,21 @@ pub(super) fn render(value: &Value, title: &str) -> String {
     out
 }
 
-/// Lint categories a disabled subsystem removed from the run (for example `docs` with `modules.docs: false`).
-fn render_skipped_categories(out: &mut String, value: &Value) {
-    let skipped = value.get("skipped_categories").and_then(Value::as_array);
-    for entry in skipped.into_iter().flatten() {
-        let category = text_field(entry, "category").unwrap_or_default();
-        let reason = text_field(entry, "reason").unwrap_or_default();
-        out.push_str(&format!(
-            "- **Skipped category:** {} ({})\n",
-            inline_code(category),
-            escape_text(reason)
-        ));
+/// Lint categories a disabled subsystem removed from the run (for example `docs` with `modules.docs: false`) and
+/// diff-scoped rules that could not compare against a baseline revision.
+fn render_skipped(out: &mut String, value: &Value) {
+    let lists = [
+        ("skipped_categories", "category", "Skipped category"),
+        ("skipped_rules", "rule_id", "Skipped rule"),
+    ];
+    for (list, id_field, label) in lists {
+        let entries = value.get(list).and_then(Value::as_array);
+        for entry in entries.into_iter().flatten() {
+            let id = text_field(entry, id_field).unwrap_or_default();
+            let reason = text_field(entry, "reason").unwrap_or_default();
+            let (id, reason) = (inline_code(id), escape_text(reason));
+            out.push_str(&format!("- **{label}:** {id} ({reason})\n"));
+        }
     }
 }
 
@@ -148,7 +152,7 @@ fn render_catalog(value: &Value, title: &str) -> String {
     out.push_str(&format!(
         "- **Total:** `{total}` (`{repo}` repository, `{embedded}` embedded)\n"
     ));
-    render_skipped_categories(&mut out, value);
+    render_skipped(&mut out, value);
     if let Some(disabled) = value.get("disabled_rules").and_then(Value::as_array) {
         let ids: Vec<String> = disabled
             .iter()

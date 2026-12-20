@@ -56,6 +56,8 @@ settings:
     max_test_function_lines: 500
   syntax.weakened_assertion:
     severity: error
+  syntax.suppression_growth:
+    severity: error
   duplicates.exact:
     severity: error
   duplicates.block:

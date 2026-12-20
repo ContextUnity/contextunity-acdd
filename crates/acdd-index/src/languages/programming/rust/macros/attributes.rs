@@ -111,11 +111,12 @@ fn is_wire_schema_attribute(attribute: &str) -> bool {
         })
 }
 
-/// Strips Rust's outer `#[...]` attribute delimiters while preserving inner arguments.
+/// Strips Rust's `#[...]` and `#![...]` attribute delimiters while preserving inner arguments.
 pub(crate) fn normalize(raw: &str) -> &str {
     let trimmed = raw.trim();
     trimmed
-        .strip_prefix("#[")
+        .strip_prefix("#![")
+        .or_else(|| trimmed.strip_prefix("#["))
         .and_then(|rest| rest.strip_suffix(']'))
         .map(str::trim)
         .unwrap_or(trimmed)

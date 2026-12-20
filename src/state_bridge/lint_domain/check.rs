@@ -554,8 +554,10 @@ pub(crate) fn resolve_cli_lint_diff(
                 !trimmed.is_empty() && !trimmed.starts_with('-'),
                 "invalid --base ref '{base_ref}'"
             );
-            acdd_core::git::resolve_git_tree_or_commit(worktree, trimmed)?;
-            let paths = collect_active_diff_paths(worktree, Some(trimmed));
+            // An unresolvable base scopes to the working-tree changes against `HEAD`; the diff-scoped rules list
+            // themselves as skipped with the reason.
+            let resolved = acdd_core::git::resolve_git_tree_or_commit(worktree, trimmed).is_ok();
+            let paths = collect_active_diff_paths(worktree, resolved.then_some(trimmed));
             Ok(Some((
                 paths.into_iter().collect(),
                 Some(trimmed.to_owned()),

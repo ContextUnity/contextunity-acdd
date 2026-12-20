@@ -712,6 +712,7 @@ fn rule_catalog_and_docs_check_matrix() {
     for required_id in [
         "arch.design_depth.pass_through",
         "syntax.weakened_assertion",
+        "syntax.suppression_growth",
         "dead_tails.unreachable",
         "duplicates.exact",
         "duplicates.block",

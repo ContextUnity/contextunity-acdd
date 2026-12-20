@@ -7,7 +7,6 @@ use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
     call, workspace_path, AstSearchCapabilities, AstSearchProbe, ImportPath, LanguageFamily,
     LanguageFileState, RustFileState, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
-    TestVocabulary,
 };
 use crate::models::details::AttributeRoles;
 use crate::models::{Facts, ReceiverHint, Reference};
@@ -254,9 +253,6 @@ impl LanguageProfile for Rust {
         probe_qualname: &str,
     ) -> bool {
         visibility::restriction_admits(restriction, owner_module, owner_path, probe_qualname)
-    }
-    fn test_vocabulary(&self) -> Option<&'static TestVocabulary> {
-        Some(&grammar::TEST_VOCABULARY)
     }
     fn reserved_words(&self) -> &'static [&'static str] {
         grammar::RESERVED_WORDS

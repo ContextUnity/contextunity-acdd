@@ -68,6 +68,13 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "method",
         "arguments",
     )],
+    test_facts: Some(&crate::languages::types::TestFactSpec {
+        strict_assertions: &["assert_equal", "eq", "eql"],
+        expected_operands: &[0, 1],
+        assertions: &["assert", "assert_nil", "assert_raises", "expect"],
+        skip_callees: &["skip", "xit"],
+        ..crate::languages::types::TestFactSpec::NONE
+    }),
     pattern_wrappers: &["program"],
     module_scopes: &["program"],
     search_literal_kinds: &["regex", "heredoc_body", "character"],
@@ -112,18 +119,6 @@ impl LanguageProfile for Ruby {
             "def", "end", "class", "module", "begin", "rescue", "ensure", "raise", "yield", "in",
             "true", "false", "nil", "self", "super",
         ]
-    }
-    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
-        const VOCABULARY: crate::languages::types::TestVocabulary =
-            crate::languages::types::TestVocabulary {
-                comment_prefixes: &["#"],
-                skip_prefixes: &[],
-                skip_markers: &["skip ", "xit "],
-                strict_assertions: &["assert_equal", ".to eq"],
-                assertions: &["expect(", "assert "],
-                callable_keyword: "def",
-            };
-        Some(&VOCABULARY)
     }
     fn id(&self) -> &'static str {
         "ruby"

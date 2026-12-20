@@ -129,9 +129,6 @@ impl LanguageProfile for Kotlin {
         let trimmed = raw.trim();
         trimmed.strip_prefix('@').unwrap_or(trimmed).trim()
     }
-    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
-        Some(&super::java::JUNIT_VOCABULARY)
-    }
     fn id(&self) -> &'static str {
         "kotlin"
     }

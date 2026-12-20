@@ -14,19 +14,19 @@ pub use signature_facts::{Pick, SignatureSpec};
 pub(crate) use signature_facts::{SectionMarks, SignatureFacts};
 pub(crate) use syntax_roles::KindFlag;
 pub use syntax_roles::{BindingGrammarSpec, BindingLhsRule, BindingRule, MetricsGrammarSpec};
+mod integrity_facts;
 mod path_any;
 mod path_syntax;
 mod relative_roots;
 mod root_files;
-mod test_vocabulary;
 mod type_syntax;
+pub use integrity_facts::{MacroCallSyntax, SuppressionSpec, TestFactSpec};
 pub use path_any::{
     dotted_any, head_any, last_any, path_separators, split_last_any, syntax_for_file,
     syntax_for_language,
 };
 pub use relative_roots::{token_relative_any, token_relative_globs};
 pub use root_files::{is_root_file, root_file_stems};
-pub use test_vocabulary::{TestVocabulary, C_STYLE_COMMENTS};
 pub use type_syntax::{RelativeRoot, TypeSyntax};
 pub(crate) use type_syntax::{DOTTED, MAX_VALUE_FLOW_TYPE_DEPTH, NO_PATH};
 

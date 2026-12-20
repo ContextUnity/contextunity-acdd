@@ -315,25 +315,6 @@ impl LanguageProfile for Python {
     fn id(&self) -> &'static str {
         "python"
     }
-    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
-        const VOCABULARY: crate::languages::types::TestVocabulary =
-            crate::languages::types::TestVocabulary {
-                comment_prefixes: &["#"],
-                skip_prefixes: &[],
-                skip_markers: &["@pytest.mark.skip", "@unittest.skip"],
-                strict_assertions: &["assertEqual", "assertNotEqual"],
-                assertions: &[
-                    "assertTrue",
-                    "assertFalse",
-                    "assertRaises",
-                    "self.assert",
-                    "pytest.raises",
-                    "assert ",
-                ],
-                callable_keyword: "def",
-            };
-        Some(&VOCABULARY)
-    }
     fn extensions(&self) -> &'static [&'static str] {
         &["py", "pyi"]
     }

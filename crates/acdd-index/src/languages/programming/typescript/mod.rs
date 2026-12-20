@@ -143,18 +143,6 @@ impl LanguageProfile for TypeScript {
             "map", "filter", "forEach", "find", "some", "every", "flatMap",
         ]
     }
-    fn test_vocabulary(&self) -> Option<&'static crate::languages::types::TestVocabulary> {
-        const VOCABULARY: crate::languages::types::TestVocabulary =
-            crate::languages::types::TestVocabulary {
-                comment_prefixes: crate::languages::types::C_STYLE_COMMENTS,
-                skip_prefixes: &[],
-                skip_markers: &[".skip("],
-                strict_assertions: &["toEqual(", "toStrictEqual(", "toBe("],
-                assertions: &["expect(", "assert.", "should."],
-                callable_keyword: "function",
-            };
-        Some(&VOCABULARY)
-    }
     fn type_syntax(&self) -> &'static crate::languages::types::TypeSyntax {
         &TYPESCRIPT_TYPE_SYNTAX
     }

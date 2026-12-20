@@ -33,7 +33,7 @@ invariants:
   - 'INV-AGENT-CLAIMS-GROUNDED: Every agent-authored claim in any schema-declared `SpecDocument` collection (such as `memories`, `milestones`, `incidents`, `adrs`, or custom `acdd.yaml` collections) and in `custom_evidence` review contours that cites a file, line span, symbol, or commit is deterministically verified by one universal `ClaimGrounder` against the indexed code-map and candidate tree; unverified claims are quarantined into an explicit `held` status with a diagnostic reason rather than silently accepted.'
 acceptance_criteria:
   - 'AC-01: GIVEN a change against a base where production code changed and, in the same change, a test lost assertions, changed an expected literal, or gained a skip or ignore marker, WHEN `acdd lint --base <ref>` runs, THEN it reports a test-weakening finding that names the test and the production symbols changed with it, and a change that only adds tests, or changes a test without touching production code, reports nothing.'
-  - 'AC-02: GIVEN production code that returns or branches on a literal that appears only in a test fixture, or reads a test-environment flag declared by the profile, WHEN `acdd lint` runs, THEN it reports a special-case finding naming the literal, the test it came from, and the production branch; literals shared with configuration, constants used by both sides through one owner, and test code itself report nothing.'
+  - 'AC-02: GIVEN production code whose return value or branch condition (comparison operand, match arm) uses a literal equal to the expected literal of a strict assertion in a test that reaches that code, or that reads a test-environment flag declared by the profile, WHEN `acdd lint` runs, THEN it reports a special-case finding naming the literal, the test it came from, and the production branch; literals shared with configuration, constants used by both sides through one owner, and test code itself report nothing.'
   - 'AC-03: GIVEN tests with no call or reference path to any production symbol, stubs (`todo`-style markers, not-implemented errors, constant-returning bodies declared by the profile) reachable from a production entrypoint, and equality implementations that return a constant or never read the other operand, WHEN `acdd lint` runs, THEN each is reported once with its path to the entrypoint or the missing production path, and stubs only reachable from tests or behind a declared feature gate report nothing.'
   - 'AC-04: GIVEN a change that adds a linter or type-checker suppression (profile-declared markers such as `#[allow]`, `@ts-ignore`, `# type: ignore`, `any` casts) next to modified code, WHEN `acdd lint --base <ref>` runs, THEN it reports a suppression-growth finding; a suppression that carries a stated reason where the language supports one, or one that only moves with unchanged code, reports nothing.'
   - 'AC-05: GIVEN Rust, Python, and TypeScript fixtures that discard a fallible result (`let _ =` or `.ok()` on a `Result`, `unwrap_or_default` or `unwrap_or_else(|_| ...)` on a `Result`, `if let Ok` with no else, a catch-all `Err(_)`, `except: pass`, an empty `catch`, a handler that only logs) next to legitimate forms (cleanup calls declared by the profile such as file removal or process kill, discards on non-fallible values, `Option` defaults, propagation), WHEN `acdd lint` runs, THEN only the swallowed cases are reported, each naming the fallible callee, and the profile-declared explicit-discard form with a reason reports nothing.'
@@ -54,7 +54,7 @@ Coding agents fail in a recognisable way: when a test fails they weaken the test
 | Rule | Detects | Facts |
 |---|---|---|
 | test weakening (diff) | a test loses assertions, changes an expected literal, or gains a skip while production code changes in the same diff | test roles, profile assertion and skip markers, diff base |
-| special-case | a production branch or return uses a literal that only a test fixture contains, or reads a test-environment flag | literal facts from `LN-005`, test roles |
+| special-case | a production branch or return uses a literal equal to the expected literal of a strict assertion in a test that reaches it, or reads a test-environment flag | strict-assertion expected-literal facts, profile test-environment flags, test roles, call reach |
 | test without production path | a test that reaches no production symbol | call and reference edges, test roles |
 | reachable stub | a stub marker or constant body reachable from a production entrypoint | profile stub markers, entrypoint reachability |
 | always-true equality | an equality implementation returning a constant or ignoring the other operand | profile equality-method declarations, AST |
@@ -83,7 +83,12 @@ contract_revision: 1
 depends_on: []
 tags: [default]
 scope:
-  - crates/acdd-core/src/lint.rs
+  - crates/acdd-lint/src/
+  - crates/acdd-core/src/
+  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/models/
+  - CHANGELOG.md
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/db/lint/
   - .acdd/lint/
@@ -103,12 +108,15 @@ status: planned
 
 ```yaml
 task_ref: special-case-and-production-path-rules
-target: "Add the test-env-leak rule (production reads of profile-declared test-environment flags or test-only guards, avoiding noisy general string-literal overlap) and the test-without-production-path rule, with catalog entries, fix hints, and pass/fail examples in at least two languages"
+target: "Add the special-case rule (production reads of profile-declared test-environment flags or test-only guards, and production decision literals equal to the expected literal of a strict assertion in a test that reaches that callable; no general string-literal overlap table) and the test-without-production-path rule, with catalog entries, fix hints, and pass/fail examples in at least two languages"
 contract_revision: 1
 depends_on:
   - test-weakening-and-suppression-growth
 tags: [default]
 scope:
+  - crates/acdd-lint/src/
+  - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/models/
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/db/lint/
   - .acdd/lint/
@@ -120,7 +128,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `1` | **Budget**: `~400` net prod LOC. Note from RETRO-005 (LS-005) and RETRO-008 (LN-005): flagging tree-sitter node source-text comparisons used to identify syntax instead of structural fields (`child_by_field_name` / `kind()`) cannot be expressed precisely via `ast_pattern` without false positives on legitimate identifier/literal slicing in `crates/acdd-index/src/languages/**`, so it requires typed AST/grammar-token classifier support in the lint engine if added here.
+- **Wave**: `1` | **Budget**: `~400` net prod LOC. AC-02 is narrowed to strict-assertion expected literals of tests that reach the production callable (owner removal of general literal heuristics, `243496a8`); test input/fixture literals are not candidates. Note from RETRO-005 (LS-005) and RETRO-008 (LN-005): flagging tree-sitter node source-text comparisons used to identify syntax instead of structural fields (`child_by_field_name` / `kind()`) cannot be expressed precisely via `ast_pattern` without false positives on legitimate identifier/literal slicing in `crates/acdd-index/src/languages/**`, so it requires typed AST/grammar-token classifier support in the lint engine if added here.
 
 ### task: reachable-stub-and-equality-rules
 
@@ -132,6 +140,12 @@ depends_on:
   - special-case-and-production-path-rules
 tags: [default]
 scope:
+  - crates/acdd-lint/src/
+  - crates/acdd-core/src/
+  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/models/
+  - crates/acdd-index/src/db/traversal/
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/db/lint/
   - .acdd/lint/
@@ -155,6 +169,10 @@ depends_on:
   - reachable-stub-and-equality-rules
 tags: [default]
 scope:
+  - crates/acdd-lint/src/
+  - crates/acdd-core/src/
+  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/models/
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/ast/
   - crates/acdd-index/src/semantic/
@@ -185,6 +203,8 @@ scope:
   - crates/acdd-state/src/
   - src/
   - tests/
+  - crates/acdd-state/tests/
+  - CHANGELOG.md
 status: planned
 ```
 
@@ -194,12 +214,15 @@ status: planned
 
 ```yaml
 task_ref: test-strength-rule
-target: "Have profiles declare assertion, presence-check, and sleep calls, ship the test-strength rule (presence-only assertions, no assertions, sleeps) with catalog entry, fix hint, and examples, verify zero remaining test sleeps after LS-008, and record the remaining presence-only findings in the receipt"
+target: "Have profiles declare assertion, presence-check, and sleep calls, ship the test-strength rule (presence-only assertions, no assertions, sleeps) with catalog entry, fix hint, and examples, replace every remaining test sleep in the repository with a deterministic wait, and record the remaining presence-only findings in the receipt"
 contract_revision: 1
 depends_on:
   - swallowed-error-remediation
 tags: [default]
 scope:
+  - crates/acdd-lint/src/
+  - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/models/
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/db/lint/
   - .acdd/lint/
@@ -224,6 +247,7 @@ scope:
   - crates/acdd-lint/src/
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/models/
   - crates/acdd-index/src/db/lint/
   - .acdd/lint/
   - tests/
@@ -231,7 +255,31 @@ scope:
 status: planned
 ```
 
-- **Wave**: `6` | **Budget**: `~450` net prod LOC. Also adds shared `edge.confidence` gating for builtins and preserves `occurrence_count` on `IndexedEdge`, enabling `duplicates.signature_homonym` (identical free-function name + params across files), diff-scoped `arch.design_depth.extracted_state_carrier` (ceiling-hugging complexity-smearing detector — configurable `min_params` excluding receiver `self`/`this` and configurable `ceiling_margin` in `decl.rs`, firing on newly added same-file single-caller private helpers when the caller's complexity drops across the ceiling; `Warn` default globally, enforced as `severity: error` on new diff-scoped smears in this repository's `.acdd/lint/`, plus remediation of the worst existing complexity-20 smears such as `evaluate_pass`), `docs.invariant_without_test_reach` (via dead-tails reachability), and upgraded actionable anti-gaming `fix_hint` remediation guidance on every built-in rule in `crates/acdd-lint/src/settings/decl.rs` (explicitly steering agents away from mechanical state-carrier helpers, line-count splits, setter wrappers, and re-export shims).
+- **Wave**: `6` | **Budget**: `~450` net prod LOC. In-loop call facts ride on the existing per-callable call-site facts and reach `Calls` edges through the ADR 0017 site/occurrence join, so the edge and occurrence tables and their commitments are unchanged. The built-in hardening items that previously shared this task moved to `builtin-rule-hardening-and-anti-gaming-hints` (blueprint split: their honest estimate doubled this task past the per-task cap).
+
+### task: builtin-rule-hardening-and-anti-gaming-hints
+
+```yaml
+task_ref: builtin-rule-hardening-and-anti-gaming-hints
+target: "Add shared edge.confidence gating for built-in graph rules, preserve occurrence_count on IndexedEdge, ship duplicates.signature_homonym, diff-scoped arch.design_depth.extracted_state_carrier with remediation of the worst existing complexity-ceiling smears such as evaluate_pass, docs.invariant_without_test_reach via dead-tails reachability, and actionable anti-gaming fix hints on every built-in rule, with catalog entries and pass/fail eval examples"
+contract_revision: 1
+depends_on:
+  - loop-call-and-type-pattern-selectors
+tags: [default]
+scope:
+  - crates/acdd-lint/src/
+  - crates/acdd-index/src/db/lint/
+  - crates/acdd-index/src/db/traversal/
+  - crates/acdd-index/src/db/analyze/
+  - crates/acdd-state/src/machine/
+  - .acdd/lint/
+  - tests/
+  - crates/acdd-state/tests/
+  - docs/reference/
+status: planned
+```
+
+- **Wave**: `7` | **Budget**: `~450` net prod LOC. Adds shared `edge.confidence` gating for builtins and preserves `occurrence_count` on `IndexedEdge`, enabling `duplicates.signature_homonym` (identical free-function name + params across files), diff-scoped `arch.design_depth.extracted_state_carrier` (ceiling-hugging complexity-smearing detector — configurable `min_params` excluding receiver `self`/`this` and configurable `ceiling_margin` in `decl.rs`, firing on newly added same-file single-caller private helpers when the caller's complexity drops across the ceiling; `Warn` default globally, enforced as `severity: error` on new diff-scoped smears in this repository's `.acdd/lint/`, plus remediation of the worst existing complexity-20 smears such as `evaluate_pass`), `docs.invariant_without_test_reach` (via dead-tails reachability), and upgraded actionable anti-gaming `fix_hint` remediation guidance on every built-in rule in `crates/acdd-lint/src/settings/decl.rs` (explicitly steering agents away from mechanical state-carrier helpers, line-count splits, setter wrappers, and re-export shims).
 
 ### task: agent-claim-provenance-and-held-quarantine
 
@@ -240,17 +288,19 @@ task_ref: agent-claim-provenance-and-held-quarantine
 target: "Ship one universal, collection-agnostic ClaimGrounder enforcing deterministic proof-before-output verification across any schema-declared SpecDocument collection (memories, milestones, incidents, adrs, custom acdd.yaml collections) and custom_evidence review contours: verify every cited file, line span, symbol, or commit against code-map.sqlite and the candidate tree, routing unverified claims into an explicit held quarantine state with a diagnostic reason"
 contract_revision: 1
 depends_on:
-  - loop-call-and-type-pattern-selectors
+  - builtin-rule-hardening-and-anti-gaming-hints
 tags: [default]
 scope:
   - crates/acdd-spec/src/
+  - crates/acdd-core/src/
   - crates/acdd-state/src/
   - crates/acdd-index/src/db/lint/
   - src/state_bridge/
   - tests/
+  - crates/acdd-state/tests/
   - docs/reference/
 status: planned
 ```
 
-- **Wave**: `7` | **Budget**: `~300` net prod LOC. Driven by collection schema declarations (never hardcoded to `docs/memories/`); extends `verify_memory_spec_evidence` and `custom_evidence` validation through the same `ClaimGrounder` owner.
+- **Wave**: `8` | **Budget**: `~300` net prod LOC. Driven by collection schema declarations (never hardcoded to `docs/memories/`); extends `verify_memory_spec_evidence` (`usecases/verify`) and `custom_evidence` grounding at submit (`usecases/submit`, which already holds the `CompositeDomainProvider`; `machine/submit/` stays pure) through the same `ClaimGrounder` owner. A held claim reuses `DomainCheckOutcome::Failed` on the existing `CheckResultRecord` channel with one new closed `ErrorCode` variant for the held reason; no new outcome variant or `SpecStatus`.
 - **Non-goal (deferred):** Secret-leak screening on admitted `docs/memories/*.md` writes is out of scope here (`ClaimGrounder` checks cited files/symbols/commits only) and belongs in a follow-up milestone.
