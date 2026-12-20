@@ -137,6 +137,22 @@ impl<'a> ArchSourceProvider<'a> {
     }
 }
 
+/// Reads the selected paths' Git index blobs in one batch; absent or unreadable blobs stay distinct from disk.
+pub(super) fn read_staged_blobs<'p>(
+    root: &std::path::Path,
+    rels: &[&'p str],
+) -> HashMap<&'p str, Result<Option<String>, ()>> {
+    if rels.is_empty() {
+        return HashMap::new();
+    }
+    let specs: Vec<(&str, &str)> = rels.iter().map(|&r| ("", r)).collect();
+    let blobs = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[])
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| b.map_err(drop));
+    rels.iter().copied().zip(blobs).collect()
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct LintScope {
     pub(super) target: String,

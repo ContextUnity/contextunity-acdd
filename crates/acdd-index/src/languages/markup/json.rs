@@ -1,7 +1,9 @@
 use crate::ast::declarations::symbol_name;
 use crate::ast::syntax::text;
 use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::types::{DeclarationRole, ImportPath, SyntaxContext, SyntaxGrammarSpec};
+use crate::languages::types::{
+    DeclarationRole, ImportPath, SpecialCaseSpec, StringLiteralSpec, SyntaxContext, SyntaxGrammarSpec,
+};
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 
@@ -17,7 +19,31 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     imports: &["pair"],
     comments: &["comment"],
     search_literal_kinds: &["string"],
+    string_literals: Some(&STRING_LITERALS),
+    special_case: Some(&CONFIG_VALUES),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+/// Mapping keys in a data file are never config values.
+static CONFIG_VALUES: SpecialCaseSpec = SpecialCaseSpec {
+    config_key_fields: &[("pair", Some("key"))],
+    ..SpecialCaseSpec::NONE
+};
+
+static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
+    kinds: &["string"],
+    content: &["string_content"],
+    escapes: &["escape_sequence"],
+    interpolations: &[],
+    raw_prefixes: "",
+    byte_prefixes: "",
+    octal_escapes: false,
+    continuation_skips_indent: false,
+    bell_escape: false,
+    utf16_surrogates: true,
+    identity_unknown_escapes: false,
+    concat: None,
+    raw_tag: None,
 };
 
 fn pair_key<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {

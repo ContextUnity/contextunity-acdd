@@ -1,7 +1,31 @@
 use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::types::ImportPath;
+use crate::languages::types::{ImportPath, SpecialCaseSpec, StringLiteralSpec};
 use tree_sitter::Node as Syntax;
+
+static CONFIG_VALUES: SpecialCaseSpec = SpecialCaseSpec {
+    config_key_fields: &[
+        ("block_mapping_pair", Some("key")),
+        ("flow_pair", Some("key")),
+    ],
+    ..SpecialCaseSpec::NONE
+};
+
+static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
+    kinds: &["double_quote_scalar", "single_quote_scalar", "string_scalar"],
+    content: &[],
+    escapes: &["escape_sequence"],
+    interpolations: &[],
+    raw_prefixes: "",
+    byte_prefixes: "",
+    octal_escapes: false,
+    continuation_skips_indent: false,
+    bell_escape: false,
+    utf16_surrogates: true,
+    identity_unknown_escapes: false,
+    concat: None,
+    raw_tag: None,
+};
 
 struct Yaml;
 static YAML: Yaml = Yaml;
@@ -46,6 +70,8 @@ impl LanguageProfile for Yaml {
                 ],
                 comments: &["comment"],
                 search_literal_kinds: &["string_scalar"],
+                string_literals: Some(&STRING_LITERALS),
+                special_case: Some(&CONFIG_VALUES),
                 ..crate::languages::types::SyntaxGrammarSpec::DEFAULT
             };
         Some(&SPEC)

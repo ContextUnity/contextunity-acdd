@@ -47,6 +47,7 @@ pub(super) enum Evaluator {
     TestLines,
     CognitiveComplexity,
     DiffIntegrity,
+    ProductionPaths,
     Tangle,
     ShallowModule,
     WideDirectory,
@@ -74,6 +75,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::SyntaxTestFileLinesExceeded | R::SyntaxTestFunctionLinesExceeded => E::TestLines,
         R::SyntaxCognitiveComplexityExceeded => E::CognitiveComplexity,
         R::SyntaxWeakenedAssertion | R::SyntaxSuppressionGrowth => E::DiffIntegrity,
+        R::SyntaxSpecialCase | R::SyntaxTestWithoutProductionPath => E::ProductionPaths,
         R::DesignDepthTangle => E::Tangle,
         R::DesignDepthShallowModule => E::ShallowModule,
         R::DesignDepthWideDirectory => E::WideDirectory,
@@ -175,16 +177,9 @@ impl Evaluator {
                         .map(String::as_str)
                         .collect(),
                 };
-                // Staged runs read the selected paths' index blobs in one batch; an unselected path is unknown, never read.
-                let index_blobs = |root: &Path, rels: &[&str]| {
-                    let specs: Vec<(&str, &str)> = rels.iter().map(|&r| ("", r)).collect();
-                    let blobs = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]);
-                    let blobs = blobs.unwrap_or_default().into_iter();
-                    blobs.map(|b| b.map_err(drop))
-                };
                 let staged_root = cx.sources.root().filter(|_| cx.diff.is_some_and(|d| d.staged));
-                let staged: std::collections::HashMap<&str, Result<Option<String>, ()>> = staged_root
-                    .map(|root| paths.iter().copied().zip(index_blobs(root, &paths)).collect())
+                let staged = staged_root
+                    .map(|root| super::types::read_staged_blobs(root, &paths))
                     .unwrap_or_default();
                 let current = |rel: &str| match sources {
                     ArchSourceProvider::InMemory(files) => Ok(files.get(rel).cloned()),
@@ -205,6 +200,13 @@ impl Evaluator {
                     out,
                 )
             }
+            Self::ProductionPaths => hygiene::production_paths::collect_production_path_violations(
+                conn,
+                cx.index,
+                arch,
+                (&cx.sources, cx.diff.is_some_and(|d| d.staged), enabled),
+                out,
+            ),
             Self::Tangle => design_depth::tangle(conn, cx.index, arch, out),
             Self::ShallowModule => design_depth::shallow_module(conn, cx.index, arch, out),
             Self::WideDirectory => {

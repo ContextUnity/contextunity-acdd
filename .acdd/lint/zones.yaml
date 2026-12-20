@@ -58,6 +58,9 @@ settings:
     severity: error
   syntax.suppression_growth:
     severity: error
+  syntax.test_without_production_path:
+    harness_roots:
+      - "tests/common"
   duplicates.exact:
     severity: error
   duplicates.block:

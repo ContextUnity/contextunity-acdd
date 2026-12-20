@@ -1,7 +1,32 @@
 use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
-use crate::languages::types::ImportPath;
+use crate::languages::types::{ImportPath, SpecialCaseSpec, StringLiteralSpec};
 use tree_sitter::Node as Syntax;
+
+static CONFIG_VALUES: SpecialCaseSpec = SpecialCaseSpec {
+    config_key_fields: &[
+        ("quoted_key", None),
+        ("bare_key", None),
+        ("dotted_key", None),
+    ],
+    ..SpecialCaseSpec::NONE
+};
+
+static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
+    kinds: &["string"],
+    content: &[],
+    escapes: &["escape_sequence"],
+    interpolations: &[],
+    raw_prefixes: "",
+    byte_prefixes: "",
+    octal_escapes: false,
+    continuation_skips_indent: false,
+    bell_escape: false,
+    utf16_surrogates: false,
+    identity_unknown_escapes: false,
+    concat: None,
+    raw_tag: None,
+};
 
 struct Toml;
 static TOML: Toml = Toml;
@@ -57,6 +82,8 @@ impl LanguageProfile for Toml {
                 pattern_wrappers: &["document"],
                 comments: &["comment"],
                 search_literal_kinds: &["string"],
+                string_literals: Some(&STRING_LITERALS),
+                special_case: Some(&CONFIG_VALUES),
                 ..crate::languages::types::SyntaxGrammarSpec::DEFAULT
             };
         Some(&SPEC)

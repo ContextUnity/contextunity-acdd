@@ -23,7 +23,10 @@ pub(in crate::db::lint) fn collect_integrity_violations(
     index: &mut LintIndexData,
     paths: &[&str],
     ((baseline, current), enabled): (
-        (&BaselineSource<'_>, impl Fn(&str) -> Result<Option<String>, ()>),
+        (
+            &BaselineSource<'_>,
+            impl Fn(&str) -> Result<Option<String>, ()>,
+        ),
         &[BuiltinRuleId],
     ),
     violations: &mut Vec<LintViolation>,
@@ -128,7 +131,7 @@ fn suppression_growth(revs: &Revisions, label: &str, violations: &mut Vec<LintVi
 }
 
 /// Reports `message` for scope `id` under `rule`; the registry applies the rule's resolved severity and invariant.
-fn report(
+pub(super) fn report(
     violations: &mut Vec<LintViolation>,
     rule: BuiltinRuleId,
     ((path, symbol), line): (&Identity, usize),
@@ -223,7 +226,7 @@ fn test_callees<'i>(
 }
 
 /// The test facts of the indexed nodes `ids`, read once.
-fn helper_facts(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, TestFacts>> {
+pub(super) fn helper_facts(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, TestFacts>> {
     let mut stmt = conn.prepare(
         "SELECT n.id, json_extract(n.details, '$.test_facts') FROM nodes n
          WHERE n.id IN (SELECT value FROM json_each(?1))",

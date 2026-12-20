@@ -1,9 +1,23 @@
 use crate::ast::syntax::text;
-use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
+use crate::languages::types::{CompiledSyntaxGrammar, KindFlag, StringLiteralSpec};
 use crate::languages::{AstSearchCapabilities, LanguageProfile};
 use tree_sitter::Node as Syntax;
 
-pub(super) fn source_satisfies_anchors(
+fn source_has_decoded_escape(spec: &StringLiteralSpec, source: &str) -> bool {
+    let bytes = source.as_bytes();
+    bytes.windows(2).any(|w| {
+        w[0] == b'\\'
+            && (matches!(
+                w[1],
+                b'n' | b't' | b'r' | b'b' | b'f' | b'v' | b'0' | b'x' | b'u' | b'U' | b'N'
+                    | b'\\' | b'\'' | b'"' | b'`' | b'\n' | b'\r'
+            ) || (spec.bell_escape && w[1] == b'a')
+                || (spec.octal_escapes && (b'0'..=b'7').contains(&w[1]))
+                || spec.identity_unknown_escapes)
+    })
+}
+
+pub(crate) fn source_satisfies_anchors(
     profile: &dyn LanguageProfile,
     anchors: &[String],
     source: &str,
@@ -21,6 +35,21 @@ pub(super) fn source_satisfies_anchors(
     anchors
         .iter()
         .all(|anchor| source.contains(anchor.as_str()))
+}
+
+pub(crate) fn source_may_decode_literal(
+    profile: &dyn LanguageProfile,
+    source: &str,
+    literals: &[&str],
+) -> bool {
+    if literals.is_empty() {
+        return false;
+    }
+    let spec = profile
+        .syntax_grammar_spec()
+        .and_then(|g| g.string_literals);
+    literals.iter().any(|l| source.contains(l))
+        || spec.is_some_and(|s| s.concat.is_some() || source_has_decoded_escape(s, source))
 }
 
 fn is_valid_literal_anchor(reserved_words: &[&str], token: &str) -> bool {

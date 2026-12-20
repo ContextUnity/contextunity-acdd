@@ -12,6 +12,7 @@ use tree_sitter::Node as Syntax;
 
 mod declaration;
 pub(crate) mod integrity_facts;
+pub(crate) mod special_case;
 use declaration::{classify_declaration_kind, emit_node_references};
 pub(super) mod model;
 mod publication;

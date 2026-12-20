@@ -897,3 +897,40 @@ fn parallel_helper_and_unresolved_import_report_by_scope_floor_and_manifest_matr
         }
     }
 }
+
+/// `harness_roots` exempts the tests that drive the product through a declared harness; without the option the same
+/// closure is reported.
+#[cfg(feature = "lang-python")]
+#[test]
+fn test_without_production_path_exempts_declared_harness_roots() {
+    let rule = "syntax.test_without_production_path";
+    let case = |dir: &str| {
+        json!({ "files": [
+            { "path": format!("{dir}/run.py"), "code": "def run():\n    return 1\n" },
+            { "path": "tests/test_cli.py", "code": format!("import unittest\nfrom {}.run import run\n\nclass CliTest(unittest.TestCase):\n    def test_cli(self):\n        self.assertEqual(run(), 1)\n", dir.replace('/', ".")) },
+        ] })
+    };
+    for (roots, dir, expected) in [
+        ("[]", "tests/harness", "fail"),
+        ("[tests/harness]", "tests/harness", "pass"),
+        ("[tests/harness]", "tests/harnessed", "fail"),
+    ] {
+        let yaml = format!("settings:\n  {rule}:\n    harness_roots: {roots}\n    examples:\n      {expected}:\n        - {}\n", case(dir));
+        let eval = eval_declared(&yaml, &[rule]);
+        let declared: Vec<_> = eval["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i.get("name").is_none())
+            .collect();
+        assert_eq!(declared.len(), 1, "{roots}/{dir}: {eval}");
+        assert_eq!(
+            (
+                declared[0]["expected"].as_str(),
+                declared[0]["actual"].as_str()
+            ),
+            (Some(expected), Some(expected)),
+            "{roots}/{dir}: {eval}"
+        );
+    }
+}

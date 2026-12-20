@@ -713,6 +713,8 @@ fn rule_catalog_and_docs_check_matrix() {
         "arch.design_depth.pass_through",
         "syntax.weakened_assertion",
         "syntax.suppression_growth",
+        "syntax.special_case",
+        "syntax.test_without_production_path",
         "dead_tails.unreachable",
         "duplicates.exact",
         "duplicates.block",
