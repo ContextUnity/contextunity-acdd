@@ -79,7 +79,22 @@ fn decode_fragment(
         }
         child = part.next_sibling();
     }
-    let body = source.get(body.unwrap_or_default())?;
+    let body_range = if spec.content.is_empty() {
+        let count = node.child_count();
+        let start = node
+            .child(0)
+            .filter(|c| !c.is_named())
+            .map_or(node.start_byte(), |c| c.end_byte());
+        let end = count
+            .checked_sub(1)
+            .and_then(|i| node.child(i))
+            .filter(|c| !c.is_named() && c.start_byte() >= start)
+            .map_or(node.end_byte(), |c| c.start_byte());
+        start..end
+    } else {
+        body.unwrap_or_default()
+    };
+    let body = source.get(body_range)?;
     if raw {
         out.extend_from_slice(body.as_bytes());
         return Some(());

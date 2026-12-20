@@ -3,7 +3,7 @@
 use super::super::{lexical, mutations};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallSyntax, MetricsGrammarSpec,
-    SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
+    SpecialCaseSpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
 };
 
 #[rustfmt::skip]
@@ -25,6 +25,29 @@ static PYTHON_SUPPRESSIONS: SuppressionSpec = SuppressionSpec {
     comment_markers: &["noqa", "type: ignore", "pylint: disable"],
     comment_reason_separator: "--",
     ..SuppressionSpec::NONE
+};
+
+static PYTHON_SPECIAL_CASE: SpecialCaseSpec = SpecialCaseSpec {
+    test_env_names: &["PYTEST_CURRENT_TEST", "_called_from_test"],
+    env_read_patterns: &[
+        "os.environ.get($KEY)",
+        "os.environ.get($KEY, $DEFAULT)",
+        "os.getenv($KEY)",
+        "os.getenv($KEY, $DEFAULT)",
+        "os.environ[$KEY]",
+        "environ.get($KEY)",
+        "environ.get($KEY, $DEFAULT)",
+        "getenv($KEY)",
+        "getenv($KEY, $DEFAULT)",
+        "sys._called_from_test",
+    ],
+    decision_contexts: &[
+        ("return_statement", None, None),
+        ("comparison_operator", None, None),
+        ("case_pattern", None, None),
+    ],
+    value_wrappers: &["parenthesized_expression"],
+    ..SpecialCaseSpec::NONE
 };
 
 static PYTHON_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
@@ -117,6 +140,7 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
     lone_arguments: &["generator_expression"],
     test_facts: Some(&PYTHON_TEST_FACTS),
     suppressions: Some(&PYTHON_SUPPRESSIONS),
+    special_case: Some(&PYTHON_SPECIAL_CASE),
     pattern_wrappers: &["module"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["module"],

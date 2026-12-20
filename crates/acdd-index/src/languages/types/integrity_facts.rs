@@ -84,3 +84,45 @@ impl SuppressionSpec {
         casts: &[],
     };
 }
+
+/// How a language reads its test environment and spells its decisions or config values, for the special-case rule.
+#[derive(Clone, Copy, Debug)]
+pub struct SpecialCaseSpec {
+    /// Names (environment variables, runtime flags, test-only guards) whose production use means "running under test".
+    pub test_env_names: &'static [&'static str],
+    /// AST patterns matching expressions that read a test-environment flag or guard.
+    pub env_read_patterns: &'static [&'static str],
+    /// Decision literal contexts: `(parent_kind, field_name_or_none, operator_field_or_none)` where a string literal is a decision.
+    pub decision_contexts: &'static [(&'static str, Option<&'static str>, Option<&'static str>)],
+    /// Operator tokens allowed for decision contexts that declare an `operator_field`.
+    pub comparison_ops: &'static [&'static str],
+    /// Value-preserving wrapper kinds allowed between a decision literal and its context.
+    pub value_wrappers: &'static [&'static str],
+    /// Tail-expression container kinds whose last non-extra child passes its value up.
+    pub tail_containers: &'static [&'static str],
+    /// For `CONFIG_DATA` languages: `(pair_kind, key_field_or_none)` whose key subtree is never a config value.
+    pub config_key_fields: &'static [(&'static str, Option<&'static str>)],
+}
+
+impl SpecialCaseSpec {
+    /// Default empty spec for languages that override only a subset of fields.
+    pub(crate) const NONE: Self = Self {
+        test_env_names: &[],
+        env_read_patterns: &[],
+        decision_contexts: &[],
+        comparison_ops: &[],
+        value_wrappers: &[],
+        tail_containers: &[],
+        config_key_fields: &[],
+    };
+
+    /// The syntax kinds the table names, for validation against the grammar.
+    pub(crate) fn kinds(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.decision_contexts
+            .iter()
+            .map(|(kind, _, _)| *kind)
+            .chain(self.value_wrappers.iter().copied())
+            .chain(self.tail_containers.iter().copied())
+            .chain(self.config_key_fields.iter().map(|(kind, _)| *kind))
+    }
+}

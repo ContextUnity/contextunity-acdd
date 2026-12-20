@@ -8,6 +8,8 @@ use super::syntax::text;
 use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::languages::{self, AstSearchCapabilities, LanguageProfile};
 use anchors::{extract_required_anchors, source_satisfies_anchors};
+pub(crate) use anchors::source_may_decode_literal;
+pub(crate) use anchors::source_satisfies_anchors as matchers_satisfy_anchors;
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::ops::Range;
@@ -441,18 +443,23 @@ fn evaluate_active_matchers(
     matchers: &mut [&mut PreparedAstMatcher],
     active_indices: &[usize],
     grammar: &tree_sitter::Language,
+    existing_tree: Option<&Tree>,
     target: TreeMatchTarget<'_>,
     deadline: std::time::Instant,
     pages: &mut [Option<SearchPage>],
 ) -> Result<()> {
-    let mut parse_budget = SearchBudget::bounded(deadline);
-    let first_idx = active_indices[0];
-    let parsed = if parse_budget.prepare_parser(&mut matchers[first_idx].parser) {
-        matchers[first_idx].parser.parse(target.source, None)
+    let owned = if existing_tree.is_none() {
+        let mut parse_budget = SearchBudget::bounded(deadline);
+        let first_idx = active_indices[0];
+        if parse_budget.prepare_parser(&mut matchers[first_idx].parser) {
+            matchers[first_idx].parser.parse(target.source, None)
+        } else {
+            None
+        }
     } else {
         None
     };
-    let Some(tree) = parsed else {
+    let Some(tree) = existing_tree.or(owned.as_ref()) else {
         for &idx in active_indices {
             pages[idx] = Some(SearchPage::limited());
         }
@@ -468,7 +475,7 @@ fn evaluate_active_matchers(
             TreeWalk::new(matcher.profile, variant, SearchBudget::bounded(deadline))
         })
         .collect::<Result<Vec<_>>>()?;
-    walk_tree(&tree, &target, &mut walks);
+    walk_tree(tree, &target, &mut walks);
     for (&idx, walk) in active_indices.iter().zip(walks) {
         pages[idx] = Some(walk.into_page());
     }
@@ -478,6 +485,29 @@ fn evaluate_active_matchers(
 /// Evaluates multiple same-language `PreparedAstMatcher`s against `source`, parsing at most once.
 pub fn search_matchers_in_source(
     matchers: &mut [&mut PreparedAstMatcher],
+    source: &str,
+    path: &str,
+    limit: usize,
+    deadline: std::time::Instant,
+) -> Result<Vec<AstBatchMatch>> {
+    search_matchers_with_tree(matchers, None, source, path, limit, deadline)
+}
+
+/// Evaluates multiple same-language `PreparedAstMatcher`s against an already-parsed `tree`.
+pub(crate) fn search_matchers_in_tree(
+    matchers: &mut [&mut PreparedAstMatcher],
+    tree: &Tree,
+    source: &str,
+    path: &str,
+    limit: usize,
+    deadline: std::time::Instant,
+) -> Result<Vec<AstBatchMatch>> {
+    search_matchers_with_tree(matchers, Some(tree), source, path, limit, deadline)
+}
+
+fn search_matchers_with_tree(
+    matchers: &mut [&mut PreparedAstMatcher],
+    existing_tree: Option<&Tree>,
     source: &str,
     path: &str,
     limit: usize,
@@ -527,6 +557,7 @@ pub fn search_matchers_in_source(
             matchers,
             &active_indices,
             &grammar,
+            existing_tree,
             TreeMatchTarget {
                 source,
                 path,

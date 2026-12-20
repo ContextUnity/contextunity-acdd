@@ -33,6 +33,8 @@ closed_lint_enum! {
         SyntaxCognitiveComplexityExceeded => "syntax.cognitive_complexity_exceeded",
         SyntaxWeakenedAssertion => "syntax.weakened_assertion",
         SyntaxSuppressionGrowth => "syntax.suppression_growth",
+        SyntaxSpecialCase => "syntax.special_case",
+        SyntaxTestWithoutProductionPath => "syntax.test_without_production_path",
         DesignDepthTangle => "arch.design_depth.tangle",
         DesignDepthShallowModule => "arch.design_depth.shallow_module",
         DesignDepthWideDirectory => "arch.design_depth.wide_directory",
@@ -94,6 +96,7 @@ closed_lint_enum! {
         MinLines => "min_lines",
         MinSimilarPercent => "min_similar_percent",
         MinCallees => "min_callees",
+        HarnessRoots => "harness_roots",
         Zones => "zones",
     }
 }
@@ -246,6 +249,11 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
     },
     rule("syntax.weakened_assertion", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Test whose assertions were removed, relaxed, re-expected, or skipped while the same diff changes production code.", "Restore the removed or relaxed assertions, or state why the contract changed; remove added skip/ignore markers."),
     rule("syntax.suppression_growth", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Diagnostic suppression (lint, type-check, or warning) added without a stated reason vs diff baseline.", "Fix the underlying diagnostic, or give the suppression its reason in the form the language supports."),
+    rule("syntax.special_case", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production code reads a test-environment flag, or branches on a literal that a strict test assertion expects while no config file or other production owner holds it.", "Implement the general behavior, or move the literal into configuration owned by one production module; never detect the test environment in production."),
+    RuleDecl {
+        options: &[count(RuleOption::HarnessRoots, OptionKind::Names)],
+        ..rule("syntax.test_without_production_path", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Test case whose closure over confirmed call and reference edges reaches no production callable (closures reaching harness_roots or uncertain/unresolved/truncated call sites are skipped).", "Call the production code under test, or list the process harness that drives it under 'harness_roots'.")
+    },
     RuleDecl {
         options: &[count(RuleOption::MaxMembers, OptionKind::Count(7))],
         ..rule("arch.design_depth.tangle", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Cross-module dependency cycle or oversized intra-module SCC detected.", "Break circular module dependencies or extract shared abstractions into a lower layer.")

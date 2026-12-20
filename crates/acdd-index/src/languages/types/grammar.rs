@@ -282,6 +282,8 @@ pub struct SyntaxGrammarSpec {
     pub test_facts: Option<&'static super::TestFactSpec>,
     /// Attribute, comment, and cast forms that suppress a diagnostic.
     pub suppressions: Option<&'static super::SuppressionSpec>,
+    /// Test-environment names and decision contexts read by the special-case rule.
+    pub special_case: Option<&'static super::SpecialCaseSpec>,
     /// Kinds that own lexical binding summaries.
     pub scopes: &'static [&'static str],
     /// Kinds passed to the import hook.
@@ -374,6 +376,7 @@ impl SyntaxGrammarSpec {
         lone_arguments: &[],
         test_facts: None,
         suppressions: None,
+        special_case: None,
         scopes: &[],
         imports: &[],
         import_forms: &[],
@@ -898,7 +901,8 @@ impl SyntaxGrammarSpec {
             kind(call.kind)?;
         }
         let integrity = (self.test_facts.iter().flat_map(|t| t.kinds()))
-            .chain(self.suppressions.iter().flat_map(|s| s.kinds()));
+            .chain(self.suppressions.iter().flat_map(|s| s.kinds()))
+            .chain(self.special_case.iter().flat_map(|s| s.kinds()));
         for name in integrity {
             kind(name)?;
         }

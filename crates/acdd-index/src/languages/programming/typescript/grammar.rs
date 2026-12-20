@@ -137,6 +137,20 @@ const JS_TS_SUPPRESSIONS: crate::languages::types::SuppressionSpec = crate::lang
     ..crate::languages::types::SuppressionSpec::NONE
 };
 
+const JS_TS_SPECIAL_CASE: crate::languages::types::SpecialCaseSpec =
+    crate::languages::types::SpecialCaseSpec {
+        test_env_names: &["JEST_WORKER_ID", "VITEST", "NODE_TEST_CONTEXT"],
+        env_read_patterns: &["process.env.$KEY", "process.env[$KEY]"],
+        decision_contexts: &[
+            ("return_statement", None, None),
+            ("binary_expression", None, Some("operator")),
+            ("switch_case", Some("value"), None),
+        ],
+        comparison_ops: &["==", "!=", "===", "!==", "<", "<=", ">", ">="],
+        value_wrappers: &["parenthesized_expression"],
+        ..crate::languages::types::SpecialCaseSpec::NONE
+    };
+
 static JS_TS_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
     nested_decls: &[
         "function_declaration",
@@ -325,6 +339,7 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
     ],
     test_facts: Some(&JS_TS_TEST_FACTS),
+    special_case: Some(&JS_TS_SPECIAL_CASE),
     suppressions: Some(&crate::languages::types::SuppressionSpec {
         casts: &[("as_expression", "any")],
         ..JS_TS_SUPPRESSIONS
@@ -400,6 +415,7 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         crate::languages::types::CallSyntax::new("new_expression", "constructor", "arguments"),
     ],
     test_facts: Some(&JS_TS_TEST_FACTS),
+    special_case: Some(&JS_TS_SPECIAL_CASE),
     suppressions: Some(&JS_TS_SUPPRESSIONS),
     pattern_wrappers: &["program"],
     expression_wrappers: &["expression_statement"],

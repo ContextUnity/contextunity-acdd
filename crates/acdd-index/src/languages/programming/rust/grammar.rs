@@ -3,7 +3,7 @@
 use super::{mutations, string_forms};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportKind,
-    MacroCallSyntax, MetricsGrammarSpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
+    MacroCallSyntax, MetricsGrammarSpec, SpecialCaseSpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec,
     Visibility,
 };
 
@@ -45,6 +45,27 @@ static RUST_TEST_FACTS: TestFactSpec = TestFactSpec {
     skip_attributes: &["ignore"],
     macro_call: Some(MacroCallSyntax { kind: "macro_invocation", name: "macro", arguments: "token_tree" }),
     ..TestFactSpec::NONE
+};
+
+static RUST_SPECIAL_CASE: SpecialCaseSpec = SpecialCaseSpec {
+    test_env_names: &["RUST_TEST_THREADS", "NEXTEST", "CARGO_TARGET_TMPDIR"],
+    env_read_patterns: &[
+        "std::env::var($KEY)",
+        "std::env::var_os($KEY)",
+        "env::var($KEY)",
+        "env::var_os($KEY)",
+        "env!($KEY)",
+        "option_env!($KEY)",
+    ],
+    decision_contexts: &[
+        ("return_expression", None, None),
+        ("match_pattern", None, None),
+        ("binary_expression", None, Some("operator")),
+    ],
+    comparison_ops: &["==", "!=", "<", "<=", ">", ">="],
+    value_wrappers: &["parenthesized_expression", "if_expression", "else_clause", "reference_expression"],
+    tail_containers: &["block"],
+    ..SpecialCaseSpec::NONE
 };
 
 static RUST_SUPPRESSIONS: SuppressionSpec = SuppressionSpec {
@@ -182,6 +203,7 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     callee_wrappers: &[("generic_function", "function")],
     test_facts: Some(&RUST_TEST_FACTS),
     suppressions: Some(&RUST_SUPPRESSIONS),
+    special_case: Some(&RUST_SPECIAL_CASE),
     pattern_wrappers: &["source_file"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["source_file"],

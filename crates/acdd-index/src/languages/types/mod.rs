@@ -20,7 +20,7 @@ mod path_syntax;
 mod relative_roots;
 mod root_files;
 mod type_syntax;
-pub use integrity_facts::{MacroCallSyntax, SuppressionSpec, TestFactSpec};
+pub use integrity_facts::{MacroCallSyntax, SpecialCaseSpec, SuppressionSpec, TestFactSpec};
 pub use path_any::{
     dotted_any, head_any, last_any, path_separators, split_last_any, syntax_for_file,
     syntax_for_language,

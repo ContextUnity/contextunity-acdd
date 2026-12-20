@@ -53,6 +53,8 @@ pub(in crate::db::lint) fn embedded_examples(
         R::SyntaxCognitiveComplexityExceeded => Ok(cognitive_complexity(&rule)),
         R::SyntaxWeakenedAssertion => Ok(weakened_assertion()),
         R::SyntaxSuppressionGrowth => Ok(suppression_growth()),
+        R::SyntaxSpecialCase => Ok(special_case()),
+        R::SyntaxTestWithoutProductionPath => Ok(test_without_production_path()),
         _ => return None,
     };
     Some(fixtures.map(|[fail, pass, skip]| RuleExamples { fail, pass, skip }))
@@ -554,6 +556,82 @@ fn suppression_growth() -> Fixtures {
             diff_fixture("python_noqa_unchanged", py(noqa), py(noqa)),
         ],
         vec![single_fixture("no_baseline_revision", "app/util.py", &py(noqa)[0].1)],
+    ]
+}
+
+#[rustfmt::skip]
+fn special_case() -> Fixtures {
+    let row = |name: &str, files: &[(&str, &str)]| {
+        multi_fixture(name, files.iter().map(|(path, code)| fixture_file(path, code)).collect())
+    };
+    let py_label = ("app/label.py", "def label(name):\n    if name == \"magic\":\n        return \"special\"\n    return name.upper()\n");
+    let py_test = |call: &str| format!("import unittest\nfrom app.label import label\n\nclass LabelTest(unittest.TestCase):\n    def test_label(self):\n        self.assertEqual({call}, \"special\")\n");
+    let rs_label = |body: &str| format!("{body}pub fn label(name: &str) -> &str {{\n    if name == \"magic\" {{\n        return SPECIAL;\n    }}\n    name\n}}\n");
+    let manifest = ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+    let rs_test = "use app::label;\n\n#[test]\nfn labels() {\n    assert_eq!(label(\"magic\"), \"special\");\n}\n";
+    let rs_inline = "pub fn label(name: &str) -> &str {\n    if name == \"magic\" {\n        return \"special\";\n    }\n    name\n}\n";
+    [
+        vec![
+            row("python_reads_pytest_flag", &[("app/mode.py", "import os\n\ndef mode():\n    if os.environ.get(\"PYTEST_CURRENT_TEST\"):\n        return 1\n    return 2\n")]),
+            row("python_reads_getenv_with_default", &[("app/mode.py", "import os\n\ndef mode():\n    return os.getenv(\"PYTEST_CURRENT_TEST\", \"\")\n")]),
+            row("rust_reads_test_threads_flag", &[("src/lib.rs", "pub fn mode() -> u32 {\n    if std::env::var(\"RUST_TEST_THREADS\").is_ok() {\n        1\n    } else {\n        2\n    }\n}\n")]),
+            row("python_returns_the_asserted_literal", &[py_label, ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_escaped_unicode_literal", &[("app/label.py", "def label(name):\n    if name == \"magic\":\n        return \"\\u0073pecial\"\n    return name.upper()\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_octal_escape_literal", &[("app/label.py", "def label(name):\n    if name == \"magic\":\n        return \"sp\\145cial\"\n    return name.upper()\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_adjacent_fragment_literal", &[("app/label.py", "def label(name):\n    if name == \"magic\":\n        return 'spe' 'cial'\n    return name.upper()\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_json_key_does_not_exempt", &[py_label, ("app/labels.json", "{\"special\": \"unrelated\"}\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("rust_test_fixture_in_mixed_file_does_not_exempt", &[py_label, manifest, ("src/lib.rs", "pub fn unrelated() -> u32 { 1 }\n#[cfg(test)]\nfn fixture() -> &'static str { \"special\" }\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("rust_returns_the_asserted_literal", &[manifest, ("src/lib.rs", rs_inline), ("tests/label.rs", rs_test)]),
+            row("rust_tail_if_returns_asserted_literal", &[manifest, ("src/lib.rs", "pub fn label(name: &str) -> &str {\n    if name == \"magic\" { \"special\" } else { name }\n}\n"), ("tests/label.rs", rs_test)]),
+        ],
+        vec![
+            row("python_literal_is_configuration", &[py_label, ("app/labels.json", "{\"labels\": [\"special\"]}\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_literal_is_json_escaped_quote", &[("app/label.py", "def label(name):\n    if name == \"magic\":\n        return 'with\"quote'\n    return name.upper()\n"), ("app/labels.json", "{\"mode\":\"with\\\"quote\"}\n"), ("tests/test_label.py", "import unittest\nfrom app.label import label\n\nclass LabelTest(unittest.TestCase):\n    def test_label(self):\n        self.assertEqual(label(\"magic\"), 'with\"quote')\n")]),
+            row("python_literal_is_yaml_configuration", &[py_label, ("app/labels.yaml", "labels:\n  - special\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_literal_is_yaml_flow_unicode", &[py_label, ("app/labels.yaml", "labels: [\"sp\\u0065cial\"]\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_literal_is_toml_unicode", &[py_label, ("app/labels.toml", "labels = [\"sp\\u0065cial\"]\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_env_key_concatenation", &[("app/mode.py", "import os\n\ndef mode():\n    return os.environ[\"OTHER\" + \"PYTEST_CURRENT_TEST\"]\n")]),
+            row("python_return_call_argument", &[("app/label.py", "def other(v):\n    return v.upper()\n\ndef label(name):\n    return other(\"special\")\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_return_list_containing_literal", &[("app/label.py", "def label(name):\n    return ['special']\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_return_concat_literal", &[("app/label.py", "def label(name):\n    return 'special' + 'suffix'\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_adjacent_fragment_second_owner", &[py_label, ("app/title.py", "def title():\n    return ['spe' 'cial']\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_bare_env_name_string", &[("app/mode.py", "def mode():\n    return \"PYTEST_CURRENT_TEST\"\n")]),
+            row("python_env_flag_in_test_only_code", &[("tests/test_env.py", "import os\nimport unittest\n\nclass EnvTest(unittest.TestCase):\n    def test_env(self):\n        self.assertIsNotNone(os.environ.get(\"PYTEST_CURRENT_TEST\"))\n")]),
+            row("python_literal_has_a_second_owner", &[py_label, ("app/title.py", "def title():\n    return \"special\"\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_producer_emits_literal_value", &[py_label, ("app/emit.py", "def emit():\n    return {\"mode\": \"special\"}\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
+            row("python_test_does_not_reach_the_branch", &[py_label, ("tests/test_label.py", &py_test("\"a\".upper()"))]),
+            row("rust_literal_behind_a_shared_constant", &[manifest, ("src/lib.rs", &rs_label("const SPECIAL: &str = \"special\";\n")), ("tests/label.rs", rs_test)]),
+            row("rust_enum_codec_as_str_arm", &[manifest, ("src/lib.rs", "pub enum Mode { Special, Normal }\nimpl Mode { pub fn as_str(self) -> &'static str { match self { Self::Special => \"special\", Self::Normal => \"normal\" } } }\n"), ("tests/label.rs", "use app::Mode;\n#[test]\nfn codec() { assert_eq!(Mode::Special.as_str(), \"special\"); }\n")]),
+            row("rust_non_comparison_binary_expression", &[manifest, ("src/lib.rs", "pub fn label(name: &str) -> String {\n    let s = name.to_owned() + \"special\";\n    s\n}\n"), ("tests/label.rs", "use app::label;\n#[test]\nfn concat() { assert_eq!(label(\"a\"), \"special\"); }\n")]),
+        ],
+        vec![single_fixture("language_without_a_table", "app/mode.go", "package app\n\nimport \"os\"\n\nfunc Mode() int {\n\tif os.Getenv(\"JEST_WORKER_ID\") != \"\" {\n\t\treturn 1\n\t}\n\treturn 2\n}\n")],
+    ]
+}
+
+#[rustfmt::skip]
+fn test_without_production_path() -> Fixtures {
+    let row = |name: &str, files: &[(&str, &str)]| {
+        multi_fixture(name, files.iter().map(|(path, code)| fixture_file(path, code)).collect())
+    };
+    let py_core = ("app/core.py", "def compute(x):\n    return x + 1\n");
+    let manifest = ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+    let rs_core = ("src/lib.rs", "pub fn double(x: u32) -> u32 {\n    x * 2\n}\n");
+    [
+        vec![
+            row("python_test_reaches_only_helpers", &[py_core, ("tests/test_core.py", "import unittest\n\ndef build():\n    return [1, 2]\n\nclass CoreTest(unittest.TestCase):\n    def test_build(self):\n        self.assertEqual(build(), [1, 2])\n")]),
+            row("python_unresolved_import_still_flags", &[py_core, ("tests/test_core.py", "import unittest\nfrom app.core import nonexistent\n\nclass CoreTest(unittest.TestCase):\n    def test_const(self):\n        self.assertEqual(1, 1)\n")]),
+            row("python_same_line_unresolved_import_still_flags", &[py_core, ("tests/test_core.py", "import unittest\n\ndef helper():\n    return 1\n\nclass CoreTest(unittest.TestCase):\n    def test_same_line(self):\n        from app.core import nonexistent; self.assertEqual(helper(), 1)\n")]),
+            row("rust_test_reaches_only_helpers", &[manifest, rs_core, ("tests/pure.rs", "fn build() -> Vec<u32> {\n    vec![1, 2]\n}\n\n#[test]\nfn builds() {\n    assert_eq!(build().len(), 2);\n}\n")]),
+        ],
+        vec![
+            row("python_test_calls_production", &[py_core, ("tests/test_core.py", "import unittest\nfrom app.core import compute\n\nclass CoreTest(unittest.TestCase):\n    def test_compute(self):\n        self.assertEqual(compute(1), 2)\n")]),
+            row("rust_test_calls_production_through_a_helper", &[manifest, rs_core, ("tests/double.rs", "use app::double;\n\nfn doubled(x: u32) -> u32 {\n    double(x)\n}\n\n#[test]\nfn doubles() {\n    assert_eq!(doubled(2), 4);\n}\n")]),
+        ],
+        vec![
+            single_fixture("no_test_cases", "app/core.py", py_core.1),
+            row("python_test_calls_unresolved_symbol", &[py_core, ("tests/test_core.py", "import unittest\n\nclass CoreTest(unittest.TestCase):\n    def test_unknown(self):\n        self.assertEqual(missing_runtime_call(), 1)\n")]),
+            row("rust_unresolved_call_inside_assert_eq", &[manifest, ("src/lib.rs", "pub fn double(x: u32) -> u32 { x * 2 }\n#[cfg(test)]\nmod t {\n    #[test]\n    fn checks() {\n        assert_eq!(super::missing::run(), 1);\n    }\n}\n")]),
+        ],
     ]
 }
 
