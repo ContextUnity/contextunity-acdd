@@ -135,8 +135,9 @@ fn score_doc_candidate_tier(cand: &RankedDocCandidate, ctx: &DocScoreContext<'_>
                 .contains(&(cand.rel_path.clone(), heading.clone()))
         });
     let diff_scope_hit = !ctx.diff_paths.is_empty()
-        && !non_global_scopes.is_empty()
-        && scopes_overlap(ctx.diff_paths, &non_global_scopes);
+        && ((cand.rel_path == "AGENTS.md" && ctx.diff_paths.iter().any(|p| p == "AGENTS.md"))
+            || (!non_global_scopes.is_empty()
+                && scopes_overlap(ctx.diff_paths, &non_global_scopes)));
     if diff_symbol_hit || diff_scope_hit || ctx.diff_linked_paths.contains(&cand.rel_path) {
         let diff_subtier = if diff_symbol_hit {
             1_u64 << 44
@@ -148,8 +149,9 @@ fn score_doc_candidate_tier(cand: &RankedDocCandidate, ctx: &DocScoreContext<'_>
         return Some((1_u64 << 48) + diff_subtier);
     }
     if !ctx.admitted_scope.is_empty()
-        && !non_global_scopes.is_empty()
-        && scopes_overlap(ctx.admitted_scope, &non_global_scopes)
+        && (cand.rel_path == "AGENTS.md"
+            || (!non_global_scopes.is_empty()
+                && scopes_overlap(ctx.admitted_scope, &non_global_scopes)))
     {
         return Some(1_u64 << 42);
     }
@@ -199,7 +201,7 @@ pub(super) fn classify_path_candidate(
             },
             frontmatter_scopes.is_empty()
                 || frontmatter_scopes.iter().any(|s| is_global_wildcard(s)),
-            0,
+            400,
         );
     }
     if rel.ends_with("/AGENTS.md") {
