@@ -23,9 +23,10 @@ pub use discovery::confined::read_confined_utf8;
 pub use discovery::spec_id::next_spec_id_for_prefix;
 pub use draft::draft_spec;
 pub use spec::{
-    is_safe_path_segment_id, materialize_ephemeral_goal_spec_with_options, parse_spec,
-    parse_spec_with_collections, render_archive_markdown_with_collections, ArchiveRenderInput,
-    ArchiveTaskUpdate, ClosureSummary, Receipt, ReceiptRollup, SpecDocument, SpecStatus, Subtask,
+    extract_declared_citations, is_safe_path_segment_id,
+    materialize_ephemeral_goal_spec_with_options, parse_spec, parse_spec_with_collections,
+    render_archive_markdown_with_collections, ArchiveRenderInput, ArchiveTaskUpdate,
+    ClosureSummary, DeclaredCitation, Receipt, ReceiptRollup, SpecDocument, SpecStatus, Subtask,
 };
 pub use types::{
     DraftReq, DraftResp, ExtendedScopeEntry, InvariantsState, RoadmapActiveGateEntry,

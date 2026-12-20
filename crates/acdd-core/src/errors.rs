@@ -59,6 +59,8 @@ pub enum ErrorCode {
     DomainCapabilityUnavailable,
     /// Operation attempted to commit or integrate onto a protected main/master branch without `--allow-main`.
     MainBranchProtected,
+    /// One or more cited claims failed deterministic provenance grounding and are quarantined (`held`).
+    ClaimHeld,
 
     // --- Exit 4: Execution / Git / Backend / Uncertainty ---
     /// Gate command, check, or proof contract verification failed.
@@ -77,7 +79,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Complete ordered list of all canonical error codes.
-    pub const ALL: [ErrorCode; 30] = [
+    pub const ALL: [ErrorCode; 31] = [
         Self::ConfigMigrationRequired,
         Self::WorkflowSchemaInvalid,
         Self::SpecSchemaInvalid,
@@ -102,6 +104,7 @@ impl ErrorCode {
         Self::DependentTaskCompleted,
         Self::DomainCapabilityUnavailable,
         Self::MainBranchProtected,
+        Self::ClaimHeld,
         Self::GateVerificationFailed,
         Self::RunnerNoSubmission,
         Self::GitIntegrationConflict,
@@ -139,6 +142,7 @@ impl ErrorCode {
             Self::DependentTaskCompleted => "DEPENDENT_TASK_COMPLETED",
             Self::DomainCapabilityUnavailable => "DOMAIN_CAPABILITY_UNAVAILABLE",
             Self::MainBranchProtected => "MAIN_BRANCH_PROTECTED",
+            Self::ClaimHeld => "CLAIM_HELD",
             Self::GateVerificationFailed => "GATE_VERIFICATION_FAILED",
             Self::RunnerNoSubmission => "RUNNER_NO_SUBMISSION",
             Self::GitIntegrationConflict => "GIT_INTEGRATION_CONFLICT",
@@ -174,7 +178,8 @@ impl ErrorCode {
             | Self::PreTaskArtifactStale
             | Self::DependentTaskCompleted
             | Self::DomainCapabilityUnavailable
-            | Self::MainBranchProtected => 3,
+            | Self::MainBranchProtected
+            | Self::ClaimHeld => 3,
             Self::GateVerificationFailed
             | Self::RunnerNoSubmission
             | Self::GitIntegrationConflict
@@ -365,6 +370,7 @@ mod tests {
                 3,
             ),
             (ErrorCode::MainBranchProtected, "MAIN_BRANCH_PROTECTED", 3),
+            (ErrorCode::ClaimHeld, "CLAIM_HELD", 3),
             (
                 ErrorCode::GateVerificationFailed,
                 "GATE_VERIFICATION_FAILED",

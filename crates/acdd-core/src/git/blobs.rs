@@ -25,7 +25,11 @@ pub fn read_git_blob_utf8(worktree: &Path, rev: &str, rel_path: &str) -> Result<
 /// `{rev}:./{path}` object spec for a validated revision and the literal (untrimmed) workspace-relative path.
 fn rev_path_spec(rev: &str, path: &str) -> Result<String> {
     // An empty revision names the index (stage 0).
-    let rev = if rev.is_empty() { "" } else { validate_git_rev(rev)? };
+    let rev = if rev.is_empty() {
+        ""
+    } else {
+        validate_git_rev(rev)?
+    };
     let path = crate::path_policy::normalize_rel_path_exact(path)
         .with_context(|| format!("invalid relative git path '{path}'"))?;
     Ok(format!("{rev}:./{path}"))

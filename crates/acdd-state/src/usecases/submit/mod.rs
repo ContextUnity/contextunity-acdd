@@ -44,7 +44,9 @@ use evaluation::{
     apply_swarm_plan_tx, collect_unblocked_cursors, eval_submit_with_swarm_or_mark_stale,
     handle_reject,
 };
-use freshness::{inspect_submit_preflight, observe_existing_trace_freshness, SubmitPreflight};
+use freshness::{
+    build_check_req, inspect_submit_preflight, observe_existing_trace_freshness, SubmitPreflight,
+};
 use observations::prepare_submit_observations;
 use post_save::{attach_container_blackboard_cleanup, execute_post_save_git};
 
@@ -111,6 +113,7 @@ pub(crate) fn handle_submit_dyn(
     if is_save_none {
         let trace_layout = resolve_repo_layout_optional(&primary)?;
         let mut first_loaded = Some(initial_loaded);
+        let mut evidence_grounded = false;
         let resp = retry_on_backend_conflict(|| {
             let (loaded_opt, _, skip_git_tree, _closes_container) = match first_loaded.take() {
                 Some(l) => {
@@ -125,15 +128,23 @@ pub(crate) fn handle_submit_dyn(
                 }
                 _ => None,
             };
+            ground_submit_custom_evidence_once(
+                &mut evidence_grounded,
+                config,
+                backend,
+                provider,
+                &req,
+                preflight.as_ref(),
+            )?;
             let verified_hint = match preflight {
-                Some(pf) => {
+                Some(pf) if pf.trace_eligible => {
                     let fresh_digest = match pf.existing_fresh {
                         Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
                         None => None,
                     };
                     fresh_digest.map(|digest| (pf.current_tree, digest))
                 }
-                None => None,
+                _ => None,
             };
             submit_inner(
                 config,
@@ -171,7 +182,8 @@ pub(crate) fn handle_submit_dyn(
 
     // Phase 2 (no `repo.lock`): check domain freshness without running verification and read the content-bound
     // test facts of the submit budget from the exact baseline and candidate blobs.
-    let (verified_hint, budget_facts) = if let Some(pf) = preflight {
+    ground_submit_custom_evidence(config, backend, provider, &req, preflight.as_ref())?;
+    let (verified_hint, budget_facts) = if let Some(pf) = preflight.filter(|p| p.trace_eligible) {
         let budget_facts = collect_budget_test_facts(provider, &pf);
         let fresh_digest = match pf.existing_fresh {
             Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
@@ -196,6 +208,42 @@ pub(crate) fn handle_submit_dyn(
             budget_facts,
         )
     })
+}
+
+fn ground_submit_custom_evidence_once(
+    grounded: &mut bool,
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    req: &SubmitReq,
+    preflight: Option<&SubmitPreflight<'_>>,
+) -> Result<(), AcddError> {
+    if *grounded {
+        return Ok(());
+    }
+    ground_submit_custom_evidence(config, backend, provider, req, preflight)?;
+    *grounded = true;
+    Ok(())
+}
+
+fn ground_submit_custom_evidence(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    req: &SubmitReq,
+    preflight: Option<&SubmitPreflight<'_>>,
+) -> Result<(), AcddError> {
+    let (Some(pf), Some(evidence)) = (
+        preflight.filter(|_| req.action == SubmitAction::Pass),
+        req.custom_evidence.as_ref(),
+    ) else {
+        return Ok(());
+    };
+    let gate_id = acdd_core::contracts::ids::GateId::new(pf.node.gate_id.clone())?;
+    let check_req = build_check_req(pf, gate_id, Vec::new(), None);
+    crate::usecases::verify::claims::ground_custom_evidence(
+        config, backend, provider, &check_req, evidence,
+    )
 }
 
 /// Core `submit` implementation executed while `repo.lock` is held.

@@ -429,6 +429,155 @@ pub fn build_provider_with_mock(
     build_provider_with_budget_spans(modules, None)
 }
 
+struct StubCodeClaimsProvider;
+
+impl DomainProvider for StubCodeClaimsProvider {
+    fn domain_id(&self) -> &str {
+        "code"
+    }
+
+    fn capabilities(&self) -> DomainCapabilities {
+        DomainCapabilities {
+            actions: Vec::new(),
+            checks: vec![CheckCapability {
+                name: "claims".to_owned(),
+                input_schema: SchemaDef::object(),
+                observes_changed_paths: false,
+            }],
+            context: Vec::new(),
+            supports_collection_context: false,
+            tools: Vec::new(),
+        }
+    }
+
+    fn execute_action(
+        &self,
+        action: &str,
+        _params: &Value,
+        _idempotency_key: &str,
+        _req: &DomainActionReq,
+    ) -> anyhow::Result<DomainActionResult> {
+        anyhow::bail!("unsupported stub code action '{action}'")
+    }
+
+    fn run_check(
+        &self,
+        check: &str,
+        params: &Value,
+        _req: &DomainCheckReq,
+    ) -> anyhow::Result<DomainCheckOutcome> {
+        if check != "claims" {
+            anyhow::bail!("unsupported stub code check '{check}'");
+        }
+        let held: Vec<String> = params
+            .get("symbols")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(idx, e)| {
+                let s = e
+                    .as_str()
+                    .or_else(|| e.get("symbol").and_then(Value::as_str))?;
+                (s.contains("missing") || s.contains("unresolved") || s.contains("renamed"))
+                    .then(|| format!("[CLAIM_HELD] [claim:{idx}] unresolved symbol '{s}'"))
+            })
+            .collect();
+        if held.is_empty() {
+            Ok(DomainCheckOutcome::Passed {
+                summary: "stub code.claims passed".to_owned(),
+                diagnostics: Vec::new(),
+                execution_digest_salt: None,
+            })
+        } else {
+            Ok(DomainCheckOutcome::Failed {
+                summary: format!("CLAIM_HELD: {} unverified symbol(s)", held.len()),
+                diagnostics: held,
+            })
+        }
+    }
+
+    fn observe_freshness(
+        &self,
+        _check: &str,
+        _params: &Value,
+        _req: &DomainCheckReq,
+    ) -> anyhow::Result<acdd_core::ports::FreshnessObservation> {
+        Ok(acdd_core::ports::FreshnessObservation::Passed {
+            index_generation: None,
+            execution_digest_salt: None,
+        })
+    }
+
+    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
+        anyhow::bail!("unsupported stub code lens '{lens}'")
+    }
+}
+
+struct StubDocsSpecsProvider;
+
+impl DomainProvider for StubDocsSpecsProvider {
+    fn domain_id(&self) -> &str {
+        "docs"
+    }
+
+    fn capabilities(&self) -> DomainCapabilities {
+        DomainCapabilities {
+            actions: Vec::new(),
+            checks: vec![CheckCapability {
+                name: "specs".to_owned(),
+                input_schema: SchemaDef::object(),
+                observes_changed_paths: true,
+            }],
+            context: Vec::new(),
+            supports_collection_context: false,
+            tools: Vec::new(),
+        }
+    }
+
+    fn execute_action(
+        &self,
+        action: &str,
+        _params: &Value,
+        _idempotency_key: &str,
+        _req: &DomainActionReq,
+    ) -> anyhow::Result<DomainActionResult> {
+        anyhow::bail!("unsupported stub docs action '{action}'")
+    }
+
+    fn run_check(
+        &self,
+        check: &str,
+        _params: &Value,
+        _req: &DomainCheckReq,
+    ) -> anyhow::Result<DomainCheckOutcome> {
+        if check != "specs" {
+            anyhow::bail!("unsupported stub docs check '{check}'");
+        }
+        Ok(DomainCheckOutcome::Passed {
+            summary: "stub docs.specs passed".to_owned(),
+            diagnostics: Vec::new(),
+            execution_digest_salt: None,
+        })
+    }
+
+    fn observe_freshness(
+        &self,
+        _check: &str,
+        _params: &Value,
+        _req: &DomainCheckReq,
+    ) -> anyhow::Result<acdd_core::ports::FreshnessObservation> {
+        Ok(acdd_core::ports::FreshnessObservation::Passed {
+            index_generation: None,
+            execution_digest_salt: None,
+        })
+    }
+
+    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
+        anyhow::bail!("unsupported stub docs lens '{lens}'")
+    }
+}
+
 /// Mock-provider composite that also registers a content-bound budget facts provider.
 pub fn build_provider_with_budget_spans(
     modules: &SubsystemRegistry,
@@ -446,7 +595,11 @@ pub fn build_provider_with_budget_spans(
     );
     flags.entry("http".to_owned()).or_insert(true);
     let composite = CompositeDomainProvider::with_module_flags(
-        vec![mock.clone() as Arc<dyn DomainProvider>],
+        vec![
+            mock.clone() as Arc<dyn DomainProvider>,
+            Arc::new(StubCodeClaimsProvider) as Arc<dyn DomainProvider>,
+            Arc::new(StubDocsSpecsProvider) as Arc<dyn DomainProvider>,
+        ],
         flags,
     )
     .expect("build CompositeDomainProvider")

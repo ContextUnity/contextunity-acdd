@@ -338,3 +338,386 @@ fn seam_save_none_lazy_admission_rechecks_owners_under_contended_repo_lock() {
         );
     }
 }
+
+#[test]
+fn claim_grounder_and_held_quarantine_matrix() {
+    let tmp = make_temp_dir("claim-grounder");
+    let root = tmp.path();
+    init_git_repo(root, "main");
+    fs::create_dir_all(root.join("docs/milestones")).unwrap();
+    fs::create_dir_all(root.join("docs/incidents")).unwrap();
+    fs::create_dir_all(root.join("docs/notes")).unwrap();
+    fs::create_dir_all(root.join("docs/task_cites")).unwrap();
+    fs::write(root.join("a.txt"), "line1\nline2\nline3\n").unwrap();
+    fs::write(
+        root.join("docs/milestones/AC-CG.md"),
+        "---\nid: AC-CG\ntitle: Claim Grounder\nstatus: planned\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [a.txt, docs/incidents/, docs/notes/, docs/task_cites/]\n```\n",
+    )
+    .unwrap();
+    let wf = write_profile(
+        root,
+        "cg.yaml",
+        "version: 2\ninherit: code\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - id: design\n    gates:\n      - id: synthesize\n        agent: architect\n        proof: blueprint\n        pass: review\n      - id: review\n        agent: independent_reviewer\n        proof: none\n        independent_from: [synthesize]\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          checks: [docs.specs]\n          save: readonly\n",
+    );
+    git_ok(root, &["add", "."]);
+    git_ok(root, &["commit", "-m", "seed cg"]);
+    let head = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["-C", root.to_str().unwrap(), "rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let head = head.trim().to_owned();
+
+    let mut cfg = base_config(root);
+    let incident_item = acdd_core::config::schema::SpecItemConfig {
+        item: Some("entry".to_owned()),
+        citation_fields: vec!["refs".to_owned()],
+        fields: Some(acdd_core::contracts::schema::SchemaDef {
+            additional_properties: Some(
+                acdd_core::contracts::schema::AdditionalPropertiesDef::Boolean(true),
+            ),
+            ..acdd_core::contracts::schema::SchemaDef::object()
+        }),
+    };
+    let mut incidents = acdd_core::config::SpecConfig {
+        path: Some("docs/incidents".to_owned()),
+        ..Default::default()
+    };
+    incidents.items.insert("entries".to_owned(), incident_item);
+    cfg.spec_collections
+        .insert("incidents".to_owned(), incidents);
+    let mut notes = acdd_core::config::SpecConfig {
+        path: Some("docs/notes".to_owned()),
+        ..Default::default()
+    };
+    notes.items.insert(
+        "notes".to_owned(),
+        acdd_core::config::schema::SpecItemConfig {
+            item: Some("note".to_owned()),
+            citation_fields: Vec::new(),
+            fields: Some(acdd_core::contracts::schema::SchemaDef {
+                additional_properties: Some(
+                    acdd_core::contracts::schema::AdditionalPropertiesDef::Boolean(true),
+                ),
+                ..acdd_core::contracts::schema::SchemaDef::object()
+            }),
+        },
+    );
+    cfg.spec_collections.insert("notes".to_owned(), notes);
+    let mut task_cites = acdd_core::config::SpecConfig {
+        path: Some("docs/task_cites".to_owned()),
+        ..Default::default()
+    };
+    task_cites.items.insert(
+        "tasks".to_owned(),
+        acdd_core::config::schema::SpecItemConfig {
+            item: Some("task".to_owned()),
+            citation_fields: vec!["refs".to_owned()],
+            fields: Some(acdd_core::contracts::schema::SchemaDef {
+                additional_properties: Some(
+                    acdd_core::contracts::schema::AdditionalPropertiesDef::Boolean(true),
+                ),
+                ..acdd_core::contracts::schema::SchemaDef::object()
+            }),
+        },
+    );
+    cfg.spec_collections
+        .insert("task_cites".to_owned(), task_cites);
+
+    let (_, prov) = build_provider_with_mock(&cfg.modules);
+    let eng = StateEngine::open(cfg.clone(), prov.clone()).unwrap();
+    let rid = start_run(
+        &eng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-CG.md".to_owned()),
+            workflow: Some(wf),
+            in_place: true,
+            ..StartReq::default()
+        },
+    )
+    .unwrap()
+    .run
+    .run_id;
+    let syn_c = claim_node(
+        &eng,
+        rid.as_str(),
+        "design.synthesize",
+        "arch",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    // Post a real blackboard entry so F1 proves `#<id>` resolves while `#999999` is held.
+    let bb_id = match eng
+        .execute(StateCommand::BlackboardPost(BlackboardPostReq {
+            run: Some(rid.as_str().to_owned()),
+            node: Some("design.synthesize".to_owned()),
+            recipient_node: None,
+            subtask_ref: None,
+            gate: None,
+            author: "arch".to_owned(),
+            topic: BlackboardTopic::Decisions,
+            payload: "seed decision".to_owned(),
+        }))
+        .unwrap()
+    {
+        StateCommandOutput::BlackboardPost(resp) => resp.entry.id.unwrap(),
+        other => panic!("unexpected blackboard response: {other:?}"),
+    };
+    let bb_ok = format!("#{bb_id}");
+    let make_ev = |syms: &[&str], commits: &[&str], spans: &[&str], cites: &[&str]| {
+        json!({
+            "cited_invariants": ["INV-AGENT-CLAIMS-GROUNDED"],
+            "cited_symbols": syms,
+            "citations": cites,
+            "commits": commits,
+            "file_spans": spans,
+            "global_negative_boundaries": ["none"],
+            "blackboard_decision_id": bb_ok,
+            "rejected_alternatives": [{
+                "option": "none",
+                "steelman_strength": "n/a",
+                "killer_evidence": "INV-SINGLE-OWNER",
+                "revisit_when": "never"
+            }],
+            "tasks": {
+                "t1": {
+                    "layer": "state",
+                    "summary": "cg",
+                    "exported_interfaces": ["ClaimGrounder"],
+                    "negative_boundaries": ["no hardcoded memories"],
+                    "incoming_seams": [],
+                    "outgoing_seams": [],
+                    "canonical_owners": ["crates/acdd-state/src/usecases/verify/claims.rs"],
+                    "mechanism_rules": ["ground all"],
+                    "consumers": ["verify_memory_spec_evidence"],
+                    "edge_cases": ["stale index"],
+                    "reference_patterns": ["memory_evidence"],
+                    "max_net_loc": 300
+                }
+            }
+        })
+    };
+
+    // Held rows: unresolved symbol, F2 exact diagnostic correlation, F1 bogus blackboard ID,
+    // non-ancestor commit, OOB span, workspace escape.
+    for (label, syms, commits, spans, cites) in [
+        ("renamed_symbol", vec!["renamed_fn"], vec![], vec![], vec![]),
+        (
+            "exact_diag_match",
+            vec!["Foo", "FooBar_missing"],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        (
+            "bad_blackboard",
+            vec!["valid_fn"],
+            vec![],
+            vec![],
+            vec!["#999999"],
+        ),
+        (
+            "bad_commit",
+            vec!["valid_fn"],
+            vec!["commit:deadbeef"],
+            vec![],
+            vec![],
+        ),
+        (
+            "oob_span",
+            vec!["valid_fn"],
+            vec![],
+            vec!["a.txt:L1-L99"],
+            vec![],
+        ),
+        (
+            "escape_path",
+            vec!["valid_fn"],
+            vec![],
+            vec!["../outside.txt"],
+            vec![],
+        ),
+    ] {
+        let mut req = pass_req(
+            rid.as_str(),
+            "design.synthesize",
+            "arch",
+            Some(syn_c.claim_revision),
+            true,
+        );
+        req.custom_evidence = Some(make_ev(&syms, &commits, &spans, &cites));
+        let err = submit_req(&eng, req).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ClaimHeld, "{label}: {err}");
+        if label == "exact_diag_match" {
+            assert!(
+                err.message.contains("FooBar_missing") && !err.message.contains("'sym:Foo'"),
+                "valid sibling Foo must not be held by FooBar_missing: {err}"
+            );
+        }
+    }
+
+    // R2-02: wrong citation kind in commits, non-string array entry, and scalar key must fail closed.
+    for (label, mut ev) in [
+        (
+            "file_in_commits",
+            make_ev(&["valid_fn"], &["a.txt"], &[], &[]),
+        ),
+        ("non_string_commit", json!({ "commits": [123] })),
+        ("scalar_symbols", json!({ "cited_symbols": "valid_fn" })),
+    ] {
+        if label != "file_in_commits" {
+            let mut base = make_ev(&[], &[], &[], &[]);
+            for (k, v) in ev.as_object().unwrap() {
+                base[k] = v.clone();
+            }
+            ev = base;
+        }
+        let mut req = pass_req(
+            rid.as_str(),
+            "design.synthesize",
+            "arch",
+            Some(syn_c.claim_revision),
+            true,
+        );
+        req.custom_evidence = Some(ev);
+        assert_eq!(
+            submit_req(&eng, req).unwrap_err().code,
+            ErrorCode::ClaimHeld,
+            "{label}"
+        );
+    }
+
+    // F4: stale claim_revision must not be masked by CLAIM_HELD.
+    let mut stale_req = pass_req(
+        rid.as_str(),
+        "design.synthesize",
+        "arch",
+        Some(syn_c.claim_revision + 99),
+        true,
+    );
+    stale_req.custom_evidence = Some(make_ev(&["missing_fn"], &[], &[], &[]));
+    assert_eq!(
+        submit_req(&eng, stale_req).unwrap_err().code,
+        ErrorCode::StaleClaimRevision
+    );
+
+    // Grounded row passes submit (including real blackboard `#<id>` citation).
+    let commit_cite = format!("commit:{head}");
+    let mut ok_req = pass_req(
+        rid.as_str(),
+        "design.synthesize",
+        "arch",
+        Some(syn_c.claim_revision),
+        true,
+    );
+    ok_req.custom_evidence = Some(make_ev(
+        &["valid_fn"],
+        &[&commit_cite],
+        &["a.txt:L1-L2"],
+        &[&bb_ok],
+    ));
+    submit_req(&eng, ok_req).unwrap();
+
+    // Advance past design.review to verify-level collection grounding (F7).
+    let rev_c = claim_node(
+        &eng,
+        rid.as_str(),
+        "design.review",
+        "rev",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    submit_req(
+        &eng,
+        pass_req(
+            rid.as_str(),
+            "design.review",
+            "rev",
+            Some(rev_c.claim_revision),
+            true,
+        ),
+    )
+    .unwrap();
+    let b_c = claim_node(
+        &eng,
+        rid.as_str(),
+        "t1.build",
+        "b1",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+
+    // Undeclared `notes` collection skips citation grounding through `verify`.
+    fs::write(
+        root.join("docs/notes/N-1.md"),
+        "---\nid: N-1\ntitle: Note\nspec: notes\nstatus: active\n---\n### note: n1\n```yaml\nrefs: [missing_note_sym]\n```\n",
+    )
+    .unwrap();
+    let v_notes = verify_node(
+        &eng,
+        rid.as_str(),
+        "t1.build",
+        "b1",
+        None,
+        Some(b_c.claim_revision),
+    )
+    .unwrap();
+    assert!(
+        v_notes.passed,
+        "undeclared collection must skip: {v_notes:?}"
+    );
+
+    // Declared `incidents` collection quarantines unresolved citation through `verify`.
+    fs::write(
+        root.join("docs/incidents/INC-1.md"),
+        "---\nid: INC-1\ntitle: Incident\nspec: incidents\nstatus: active\n---\n### entry: e1\n```yaml\nrefs: [missing_inc_sym]\n```\n",
+    )
+    .unwrap();
+    let err = verify_node(
+        &eng,
+        rid.as_str(),
+        "t1.build",
+        "b1",
+        None,
+        Some(b_c.claim_revision),
+    )
+    .unwrap_err();
+    assert!(
+        err.code == ErrorCode::GateVerificationFailed && err.message.contains("CLAIM_HELD"),
+        "expected CLAIM_HELD failure for declared collection: {err}"
+    );
+    fs::remove_file(root.join("docs/incidents/INC-1.md")).unwrap();
+
+    // R2-01: schema-declared citation_fields on projected `tasks` items are grounded through `verify`.
+    fs::write(
+        root.join("docs/task_cites/TC-1.md"),
+        "---\nid: TC-1\ntitle: TaskCite\nspec: task_cites\nstatus: active\n---\n### task: t1\n```yaml\nrefs: [missing_task_sym]\n```\n",
+    )
+    .unwrap();
+    let err_task = verify_node(
+        &eng,
+        rid.as_str(),
+        "t1.build",
+        "b1",
+        None,
+        Some(b_c.claim_revision),
+    )
+    .unwrap_err();
+    assert!(
+        err_task.code == ErrorCode::GateVerificationFailed
+            && err_task.message.contains("CLAIM_HELD"),
+        "expected CLAIM_HELD failure for tasks citation_fields: {err_task}"
+    );
+}

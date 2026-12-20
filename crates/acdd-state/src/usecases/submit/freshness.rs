@@ -113,6 +113,7 @@ pub(super) struct SubmitPreflight<'a> {
     pub(super) policy: WorkspacePathPolicy,
     /// Observed candidate tree; the zero tree until observed or when Git observation is skipped.
     pub(super) current_tree: TreeOid,
+    pub(super) trace_eligible: bool,
     pub(super) existing_fresh: Option<GateTraceRecord>,
 }
 
@@ -142,6 +143,7 @@ impl<'a> SubmitPreflight<'a> {
             cursor,
             admitted_scope: container_scope(snapshot, node),
             current_tree: TreeOid::new("0".repeat(40))?,
+            trace_eligible: false,
             existing_fresh: None,
         })
     }
@@ -231,10 +233,6 @@ pub(super) fn inspect_submit_preflight<'a>(
     ) || !machine_gate.checks.is_empty()
         || machine_gate.command.is_some()
         || machine_gate.call.is_some();
-    if !needs_trace {
-        return Ok(None);
-    }
-
     if !lock_free {
         pf.current_tree = current_scope_tree(&pf.target_worktree, None, &pf.policy)?;
     }
@@ -276,8 +274,12 @@ pub(super) fn inspect_submit_preflight<'a>(
         return Ok(None);
     }
 
-    pf.existing_fresh =
-        select_fresh_candidate_trace(snapshot, node, TraceStatus::Passed, &pf.current_tree);
+    pf.trace_eligible = needs_trace;
+    pf.existing_fresh = if needs_trace {
+        select_fresh_candidate_trace(snapshot, node, TraceStatus::Passed, &pf.current_tree)
+    } else {
+        None
+    };
     Ok(Some(pf))
 }
 
@@ -302,6 +304,31 @@ fn select_fresh_candidate_trace(
         .cloned()
 }
 
+pub(super) fn build_check_req(
+    preflight: &SubmitPreflight<'_>,
+    gate_id: GateId,
+    changed_paths: Vec<String>,
+    test_target: Option<String>,
+) -> DomainCheckReq {
+    DomainCheckReq {
+        run_id: preflight.snapshot.run.run_id.clone(),
+        node_cursor: preflight.cursor.clone(),
+        gate_id,
+        workspace_root: preflight.primary.to_path_buf(),
+        worktree: preflight.target_worktree.to_path_buf(),
+        admitted_scope: preflight.admitted_scope.to_vec(),
+        changed_paths,
+        test_target,
+        path_policy: preflight.policy.clone(),
+        baseline_ref: crate::context::baseline_ref_for_node(preflight.snapshot, preflight.node),
+        node_tags: preflight.node.tags.clone(),
+        deferred_public_seams: crate::context::slices::extract_deferred_public_seams(
+            preflight.snapshot,
+            preflight.node,
+        ),
+    }
+}
+
 pub(super) fn observe_existing_trace_freshness(
     provider: &CompositeDomainProvider,
     preflight: &SubmitPreflight,
@@ -309,7 +336,6 @@ pub(super) fn observe_existing_trace_freshness(
     tr: &GateTraceRecord,
 ) -> Result<Option<String>, AcddError> {
     let SubmitPreflight {
-        primary,
         target_worktree,
         snapshot,
         resolved_profile,
@@ -363,22 +389,12 @@ pub(super) fn observe_existing_trace_freshness(
             policy,
         )?
     };
-    let check_req = DomainCheckReq {
-        run_id: snapshot.run.run_id.clone(),
-        node_cursor: cursor.clone(),
-        gate_id: GateId::new(&gate_def.id)?,
-        workspace_root: primary.to_path_buf(),
-        worktree: target_worktree.to_path_buf(),
-        admitted_scope: admitted_scope.to_vec(),
-        changed_paths: live_changed_paths,
-        test_target: effective_test_target.map(ToOwned::to_owned),
-        path_policy: policy.clone(),
-        baseline_ref: crate::context::baseline_ref_for_node(snapshot, node),
-        node_tags: node.tags.clone(),
-        deferred_public_seams: crate::context::slices::extract_deferred_public_seams(
-            snapshot, node,
-        ),
-    };
+    let check_req = build_check_req(
+        preflight,
+        GateId::new(&gate_def.id)?,
+        live_changed_paths,
+        effective_test_target.map(ToOwned::to_owned),
+    );
     let mut live_index_gens = Vec::new();
     let mut live_salts = Vec::new();
     for chk in &gate_def.checks {

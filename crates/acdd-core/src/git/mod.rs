@@ -15,7 +15,7 @@ pub use history::{
     parse_ls_tree_z_record, resolve_git_commit, resolve_git_tree_oid, resolve_git_tree_or_commit,
     GitLogCommit, GitLogSnapshot, GitTreeEntry,
 };
-pub use repo::{ensure_git_repo, git_head_oid};
+pub use repo::{ensure_git_repo, git_commits_in_head_ancestry, git_head_oid};
 
 use anyhow::{bail, Result};
 use repo::{bytes_to_path_exact, git_rev_parse_path_exact, strip_line_ending};

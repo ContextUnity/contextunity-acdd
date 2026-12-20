@@ -1007,6 +1007,11 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
     );
     write("src/secret.rs", "pub fn hidden() -> i32 { 1 }\n");
     write("src/big.rs", "pub fn heavy() -> i32 { 1 }\n");
+    write("src/py_big.py", "def py_heavy():\n    return 1\n");
+    write(
+        "src/py_importer.py",
+        "from src.py_big import py_heavy\ndef call_heavy():\n    return py_heavy()\n",
+    );
     let test_body = |name: &str, call: &str| format!("#[test]\nfn {name}() {{ {call} }}\n");
     write(
         "tests/seam_test.rs",
@@ -1144,4 +1149,70 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
         !passes(&provider, &wide_req, &json!({})),
         "stale indexed hop into oversized destination"
     );
+
+    // Live `code.claims` grounding: indexed symbol passes, renamed/unresolved and stale files are held.
+    let claims_req = req("src/engine.rs", "");
+    assert!(matches!(
+        provider
+            .run_check(
+                "code.claims",
+                &json!({ "symbols": [{ "path": "src/big.rs", "symbol": "heavy" }] }),
+                &claims_req,
+            )
+            .unwrap(),
+        DomainCheckOutcome::Passed { .. }
+    ));
+    assert!(matches!(
+        provider
+            .run_check(
+                "code.claims",
+                &json!({ "symbols": [{ "path": "src/big.rs", "symbol": "renamed_heavy" }] }),
+                &claims_req,
+            )
+            .unwrap(),
+        DomainCheckOutcome::Failed { summary, .. } if summary.contains("CLAIM_HELD")
+    ));
+    write("src/big.rs", "pub fn heavy() -> i32 { 2 }\n");
+    write("src/py_big.py", "def py_heavy():\n    return 2\n");
+    for payload in [
+        json!({ "symbols": [{ "path": "src/big.rs", "symbol": "heavy" }] }),
+        json!({ "symbols": ["heavy"] }),
+        json!({ "symbols": [{ "path": "src/py_importer.py", "symbol": "py_heavy" }] }),
+    ] {
+        let outcome = provider
+            .run_check("code.claims", &payload, &claims_req)
+            .unwrap();
+        assert!(
+            matches!(
+                &outcome,
+                DomainCheckOutcome::Failed { diagnostics, .. }
+                    if diagnostics.iter().any(|d| d.contains("stale code map"))
+            ),
+            "expected stale code map for {payload}: {outcome:?}"
+        );
+    }
+    // F2/R2-02: malformed symbol entries and non-array symbols fail closed while preserving indices.
+    for payload in [
+        json!({ "symbols": "heavy" }),
+        json!({ "symbols": [{ "symbol": "" }] }),
+    ] {
+        assert!(matches!(
+            provider
+                .run_check("code.claims", &payload, &claims_req)
+                .unwrap(),
+            DomainCheckOutcome::Failed { summary, .. } if summary.contains("CLAIM_HELD")
+        ));
+    }
+    assert!(matches!(
+        provider
+            .run_check(
+                "code.claims",
+                &json!({ "symbols": [123, { "path": "src/big.rs", "symbol": "heavy" }] }),
+                &claims_req,
+            )
+            .unwrap(),
+        DomainCheckOutcome::Failed { diagnostics, .. }
+            if diagnostics.iter().any(|d| d.starts_with("[CLAIM_HELD] [claim:0]"))
+                && diagnostics.iter().any(|d| d.starts_with("[CLAIM_HELD] [claim:1]"))
+    ));
 }

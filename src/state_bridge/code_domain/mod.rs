@@ -1,6 +1,7 @@
 //! Host `CodeDomainProvider` (`domain_id = "code"`) implementation.
 
 mod budget_facts;
+mod claims;
 mod command;
 mod common;
 mod context;
@@ -45,7 +46,7 @@ impl DomainProvider for CodeDomainProvider {
                 .map(|check| CheckCapability {
                     name: check.name.to_owned(),
                     input_schema: match check.name {
-                        "seam" | "signature_scope" => SchemaDef::object(),
+                        "seam" | "signature_scope" | "claims" => SchemaDef::object(),
                         other => unreachable!("code check '{other}' has no schema binding"),
                     },
                     observes_changed_paths: check.observes_changed_paths,
@@ -98,6 +99,7 @@ impl DomainProvider for CodeDomainProvider {
         match check {
             "seam" => self.run_seam_check(params, req),
             "signature_scope" => self.run_signature_scope_check(req),
+            "claims" => self.run_claims_check(params, req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code check 'code.{check}'"),
@@ -124,6 +126,13 @@ impl DomainProvider for CodeDomainProvider {
             "signature_scope" => {
                 let (_, index_gen, _, live_digest) = self.observe_signature_scope_state(req)?;
                 let salt = format!("index_generation={index_gen};live_files_digest={live_digest}");
+                Ok(FreshnessObservation::Passed {
+                    index_generation: Some(index_gen),
+                    execution_digest_salt: Some(salt),
+                })
+            }
+            "claims" => {
+                let (index_gen, salt) = self.observe_claims_freshness(req)?;
                 Ok(FreshnessObservation::Passed {
                     index_generation: Some(index_gen),
                     execution_digest_salt: Some(salt),
