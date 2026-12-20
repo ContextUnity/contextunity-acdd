@@ -1,6 +1,6 @@
 # Built-in Workflow: `code`
 
-The embedded **`code`** workflow (`crates/acdd-state/src/workflow/embedded/code.yaml`) is one of three workflows embedded directly in the `acdd` binary (`base`, `code`, `documentation`; reference templates for `audit`, `spec_planning`, `hotfix`, and `memory_optimize` live in `skills/acdd/references/acdd-workflow-examples/`). It inherits `base` (`git.isolation: worktree`, `save: commit`, `limits`) and defines `architect`, `builder`, and `independent_reviewer` agents alongside abstract `build_check` and `verify_all` command slots.
+The embedded **`code`** workflow (`crates/acdd-state/src/workflow/embedded/code.yaml`) is one of four workflows embedded directly in the `acdd` binary (`base`, `code`, `documentation`, `debloat`; reference templates for `audit`, `spec_planning`, `hotfix`, and `memory_optimize` live in `skills/acdd/references/acdd-workflow-examples/`). It inherits `base` (`git.isolation: worktree`, `save: commit`, `limits`) and defines `architect`, `builder`, and `independent_reviewer` agents alongside abstract `build_check` and `verify_all` command slots.
 
 ---
 

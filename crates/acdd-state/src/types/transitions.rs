@@ -332,6 +332,20 @@ impl TransitionPlan {
         self.new_run_status = barrier.new_run_status;
         self.completed_at = barrier.completed_at;
     }
+
+    /// Transforms the JSON payload of every pending `ArtifactKind::Receipt` artifact.
+    pub fn map_receipt_payloads<F, E>(&mut self, mut f: F) -> Result<(), E>
+    where
+        F: FnMut(&str) -> Result<String, E>,
+    {
+        for art in &mut self.new_artifacts {
+            if art.kind == crate::types::ArtifactKind::Receipt {
+                let updated = f(&art.payload_json)?;
+                art.replace_payload_json(updated);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Validated imperative-shell observations fed into the pure state machine.

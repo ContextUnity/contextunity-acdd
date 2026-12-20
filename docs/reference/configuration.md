@@ -307,7 +307,7 @@ Workflow gates are configured via **`WorkflowDef` (`version: 2`)** YAML files (s
 3. **Spec default**: `specs.<name>.workflow` in `acdd.yaml`.
 4. **Custom workflow folders**: named `<workflow>.yaml` files under `workflows_dirs` (default `[".acdd/workflows"]`).
 5. **Workspace default**: `.acdd/workflows/default.yaml` at the repository root (falls back to built-in `code` when absent).
-6. **Built-in workflows**: `base`, `code`, and `documentation` (plus copyable `audit`, `spec_planning`, and `hotfix` templates in `skills/acdd/references/acdd-workflow-examples/`; linked workspaces' workflows are ignored).
+6. **Built-in workflows**: `base`, `code`, `documentation`, and `debloat` (plus copyable `audit`, `spec_planning`, and `hotfix` templates in `skills/acdd/references/acdd-workflow-examples/`; linked workspaces' workflows are ignored).
 
 ### Gate capabilities at a glance
 

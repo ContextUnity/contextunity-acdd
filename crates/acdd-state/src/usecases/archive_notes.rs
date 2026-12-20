@@ -14,9 +14,48 @@ use acdd_spec::{
 use serde_json::json;
 use std::collections::BTreeMap;
 
+pub(super) fn collect_need_check_results(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    profile: &crate::machine::inputs::MachineProfileInput,
+) -> Result<BTreeMap<String, serde_json::Value>, AcddError> {
+    let mut out = BTreeMap::new();
+    let gate_def = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
+    for selector in &gate_def.need {
+        for pred in crate::machine::submit::resolve_need_targets(snapshot, node, selector)? {
+            let Some(trace) = snapshot
+                .traces
+                .iter()
+                .filter(|tr| {
+                    tr.node_id == pred.node_id
+                        && tr.status == TraceStatus::Passed
+                        && tr.claim_revision == pred.claim_revision
+                        && tr.contract_revision == pred.contract_revision
+                })
+                .max_by_key(|tr| tr.trace_row_id.unwrap_or(0))
+            else {
+                continue;
+            };
+            if trace.check_results.is_empty() {
+                continue;
+            }
+            let val = serde_json::to_value(&trace.check_results).map_err(|err| {
+                AcddError::new(
+                    acdd_core::errors::ErrorCode::WorkflowSchemaInvalid,
+                    format!("failed serializing check_results for receipt: {err}"),
+                )
+            })?;
+            let key = NodeCursor::from_node_id(pred.node_id.as_str())?.to_string();
+            out.insert(key, json!({ "check_results": val }));
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn build_provisional_receipt(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
+    profile: &crate::machine::inputs::MachineProfileInput,
     current_tree: &TreeOid,
     committed_oid: Option<CommitOid>,
     now_utc: &str,
@@ -32,7 +71,7 @@ pub(super) fn build_provisional_receipt(
         candidate_tree: current_tree.clone(),
         committed_oid,
         accepted_at: now_utc.to_owned(),
-        need_proofs: BTreeMap::new(),
+        need_proofs: collect_need_check_results(snapshot, node, profile)?,
         rollup: Some(ReceiptRollup {
             verified_invariants: InvariantsState {
                 applicable: req.verified_invariants.clone(),

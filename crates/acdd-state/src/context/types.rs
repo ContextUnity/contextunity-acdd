@@ -259,11 +259,20 @@ pub(crate) fn baseline_ref_from_node_record(node: &GateNodeRecord) -> Option<Str
     }
 }
 
-/// Canonical git baseline reference (`earliest task GateClaimRecord.claim_tree` -> `parent_task.claim_tree` -> `node.claim_tree` for `in_place`, `baseline_commit` for `worktree`).
+/// Canonical git baseline reference:
+/// - Root gates (`task_ref` is `None`) prefer the run's immutable `target_base_commit` when
+///   present so checks after mutating root gates compare against the pre-run baseline in both
+///   `worktree` and `in_place` modes.
+/// - Task gates use `baseline_commit` for `worktree` and earliest task `claim_tree` for `in_place`.
 pub(crate) fn baseline_ref_for_node(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
 ) -> Option<String> {
+    if node.task_ref.is_none() {
+        if let Some(base) = snapshot.run.target_base_commit.as_ref() {
+            return Some(base.to_string());
+        }
+    }
     if node.isolation == crate::types::IsolationMode::Worktree {
         return baseline_ref_from_node_record(node);
     }

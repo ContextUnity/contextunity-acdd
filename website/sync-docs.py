@@ -91,6 +91,13 @@ BUILTIN_WORKFLOW_DOCS = [
         "Built-in Workflow: documentation",
         "Compiler-free embedded living documentation and invariant lifecycle (`blueprint_synthesis` -> per-task `build`/`review`/`deliver` -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated on `docs.links` and `lint.lint` (`[arch, docs]`).",
     ),
+    (
+        "debloat.yaml",
+        "workflows/builtin-debloat.md",
+        55,
+        "Built-in Workflow: debloat",
+        "Six-stage embedded cleanup and rule lock-in workflow (`audit` -> `plan` -> `remediate` -> `lock_rules` -> `verify_score` -> `handoff`) gated on `lint.lint`, `code.score` (`min_delta: 0.0`), and `verify_all`.",
+    ),
 ]
 
 WORKFLOW_EXAMPLE_DOCS = [

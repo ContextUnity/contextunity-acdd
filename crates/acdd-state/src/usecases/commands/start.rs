@@ -162,25 +162,18 @@ fn start_holding_repo_lock(
             )
         })?;
 
-    let target_base = match req.target_base {
-        Some(b) => Some(b),
-        None if layout.is_some() => current_branch_name(source)?,
-        None => None,
-    };
-    let target_base_commit = layout
-        .map(|_| current_head_commit_opt(source))
-        .transpose()?
-        .flatten();
-
-    let worktree_base = target_base
-        .as_deref()
-        .or(target_base_commit.as_ref().map(|commit| commit.as_str()));
+    let creates_managed = effective_isolation == IsolationMode::Worktree
+        && effective_worktrees == WorktreeLifecycle::Managed
+        && layout.is_some()
+        && explicit.as_deref() != Some(source);
+    let (target_base, target_base_commit, worktree_base) =
+        resolve_target_base_and_commit(source, layout.is_some(), creates_managed, req.target_base)?;
     let (planned_worktree, planned_branch, managed_wt_req) = plan_start_worktree(
         &start_ctx,
         explicit.as_deref(),
         &prepared,
-        worktree_base,
-        effective_isolation,
+        worktree_base.as_deref(),
+        creates_managed,
         effective_worktrees,
     )?;
 
@@ -493,19 +486,61 @@ fn prepare_start_spec(
 
 type PlannedStartWorktree = (Option<String>, Option<String>, Option<CreateWorktreeReq>);
 
+type ResolvedTargetBase = (
+    Option<String>,
+    Option<acdd_core::contracts::ids::CommitOid>,
+    Option<String>,
+);
+
+fn resolve_target_base_and_commit(
+    source: &Path,
+    has_layout: bool,
+    creates_managed_worktree: bool,
+    explicit_base: Option<String>,
+) -> Result<ResolvedTargetBase, AcddError> {
+    if !has_layout {
+        let wt_base = explicit_base.clone();
+        return Ok((explicit_base, None, wt_base));
+    }
+    let has_explicit = explicit_base.is_some();
+    let target_base = match explicit_base {
+        Some(b) => Some(b),
+        None => current_branch_name(source)?,
+    };
+    let commit = match (creates_managed_worktree, target_base.as_deref()) {
+        (true, Some(base)) if has_explicit => {
+            let oid = acdd_core::git::resolve_git_commit(source, base).map_err(|err| {
+                AcddError::new(
+                    ErrorCode::ExternalGitDrift,
+                    format!("cannot resolve target_base '{base}': {err}"),
+                )
+            })?;
+            Some(acdd_core::contracts::ids::CommitOid::new(&oid)?)
+        }
+        _ => current_head_commit_opt(source)?,
+    };
+    let wt_base = if creates_managed_worktree {
+        commit
+            .as_ref()
+            .map(|c| c.to_string())
+            .or_else(|| target_base.clone())
+    } else {
+        target_base
+            .clone()
+            .or_else(|| commit.as_ref().map(|c| c.to_string()))
+    };
+    Ok((target_base, commit, wt_base))
+}
+
 fn plan_start_worktree(
     ctx: &StartCtx<'_>,
     explicit: Option<&Path>,
     prepared: &PreparedStartSpec,
     worktree_base: Option<&str>,
-    effective_isolation: IsolationMode,
+    creates_managed: bool,
     effective_worktrees: WorktreeLifecycle,
 ) -> Result<PlannedStartWorktree, AcddError> {
-    if effective_isolation == IsolationMode::Worktree
-        && effective_worktrees == WorktreeLifecycle::Managed
-        && ctx.layout.is_some()
-        && explicit != Some(ctx.source)
-    {
+    if creates_managed {
         let wt_path = explicit.map_or_else(
             || {
                 ctx.primary

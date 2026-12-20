@@ -41,7 +41,16 @@ mod embedded_and_schema;
 mod inherit_commands_and_docs;
 
 pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
-    let code_checks = empty_checks(&["seam", "signature_scope"]);
+    let mut code_checks = empty_checks(&["seam", "signature_scope"]);
+    let mut score_schema = SchemaDef::object();
+    score_schema
+        .properties
+        .insert("min_delta".to_owned(), SchemaDef::of_type("number"));
+    code_checks.push(CheckCapability {
+        name: "score".to_owned(),
+        input_schema: score_schema,
+        observes_changed_paths: false,
+    });
     let lint = StubDomainProvider::new(
         "lint",
         DomainCapabilities {

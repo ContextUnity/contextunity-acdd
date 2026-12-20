@@ -20,13 +20,15 @@ use working::{apply_gates_patch, build_gates_replace, expand_gate_list, WorkingG
 const BASE_YAML: &str = include_str!("embedded/base.yaml");
 const CODE_YAML: &str = include_str!("embedded/code.yaml");
 const DOCUMENTATION_YAML: &str = include_str!("embedded/documentation.yaml");
+const DEBLOAT_YAML: &str = include_str!("embedded/debloat.yaml");
 
-/// Return the raw embedded YAML for a built-in core workflow (`"base"`, `"code"`, or `"documentation"`).
+/// Return the raw embedded YAML for a built-in core workflow (`"base"`, `"code"`, `"documentation"`, or `"debloat"`).
 pub fn embedded_workflow(name: &str) -> Option<&'static str> {
     match name {
         "base" => Some(BASE_YAML),
         "code" => Some(CODE_YAML),
         "documentation" => Some(DOCUMENTATION_YAML),
+        "debloat" => Some(DEBLOAT_YAML),
         _ => None,
     }
 }

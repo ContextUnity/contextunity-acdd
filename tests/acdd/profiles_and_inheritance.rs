@@ -61,6 +61,20 @@ fn embedded_profiles_inheritance_pinning_and_patch_merge_matrix() {
             false,
             Err(ErrorCode::DomainCapabilityUnavailable),
         ),
+        ("debloat", None, false, Ok(())),
+        ("debloat", None, true, Err(ErrorCode::CommandUnbound)),
+        (
+            "debloat",
+            Some(&code_disabled),
+            false,
+            Err(ErrorCode::DomainCapabilityUnavailable),
+        ),
+        (
+            "debloat",
+            Some(&docs_disabled),
+            false,
+            Err(ErrorCode::DomainCapabilityUnavailable),
+        ),
     ];
     for &(name, mods, require_bound, expected) in embedded_cases {
         assert!(embedded_workflow(name).is_some());

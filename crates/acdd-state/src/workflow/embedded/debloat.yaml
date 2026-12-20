@@ -1,0 +1,110 @@
+version: 2
+inherit: base
+
+tags: [default, docs]
+
+modules: { required: [code, docs] }
+
+default_tools: [code_map_overview, code_map_inspect, code_map_impact, code_map_analyze, code_map_explain, code_map_query, code_map_lint, ast_grep_search, get_doc, acdd_search, acdd_read, acdd_guide, acdd_state, acdd_claim, acdd_verify, acdd_submit, acdd_blackboard]
+
+agents:
+  auditor:
+    mode: subagent
+    reuse: on_reject
+    guidance: "Spawn an auditor to capture baseline cleanliness scores and rank remediation hotspots; reuse on rejection."
+  architect:
+    mode: subagent
+    reuse: on_reject
+    guidance: "Spawn an architect to sequence bounded remediation waves and target lint rules; reuse on rejection."
+  builder:
+    mode: subagent
+    reuse: on_reject
+    guidance: "Spawn a builder to execute bounded remediation and lock in regression rules; reuse on rejection."
+  independent_reviewer:
+    mode: subagent
+    reuse: never
+    guidance: "Spawn a fresh independent_reviewer (distinct worker_id) to confirm score gains and rule lock-in at handoff."
+
+guidance:
+  debloat.tools:
+    description: "DEBLOAT & SCORECARD NAVIGATION PROTOCOL"
+    criteria:
+      - "ACDD-FIRST: inspect architecture and metrics with `code_map_analyze(mode=\"score\")` (`acdd score --suggest-rules`), `code_map_lint`, `code_map_overview|inspect|impact`, `acdd_read`, and `get_doc`."
+  debloat.audit:
+    description: "BASELINE SCORECARD & HOTSPOT AUDIT"
+    criteria:
+      - "Run `acdd score --format json --top 10 --suggest-rules` (or `code_map_analyze(mode=\"score\")`) against the baseline ref and post the baseline scorecard and highest-ROI hotspots to `acdd_blackboard`."
+  debloat.plan:
+    description: "BOUNDED REMEDIATION & RULE LOCK-IN PLAN"
+    criteria:
+      - "Group findings into bounded remediation steps paired with concrete `.acdd/lint/` rule or threshold proposals from `--suggest-rules` that prevent regression."
+  debloat.remediate:
+    description: "BOUNDED DEBLOAT REMEDIATION"
+    criteria:
+      - "Simplify, deduplicate, and remove dead weight along canonical domain seams without changing behavior or weakening tests."
+  debloat.lock_rules:
+    description: "REGRESSION-PREVENTING RULE LOCK-IN"
+    criteria:
+      - "Install or tighten `.acdd/lint/` rules targeting the remediated findings and pass `lint.lint` (`[arch, syntax, docs, duplicates]`) before verification."
+  debloat.handoff:
+    description: "TERMINAL DEBLOAT DELIVERY RECEIPT"
+    criteria:
+      - "Confirm `verify_score` passed (`code.score` non-regression against run `target_base_commit` + `verify_all`), locked rules are committed, and `receipt.need_proofs.verify_score.check_results` records the before/after scorecard."
+
+commands:
+  verify_all:
+    unbound: true
+
+gates:
+  - id: audit
+    agent: auditor
+    save: none
+    guidance: [debloat.audit, core.execution, debloat.tools, hitl.pro]
+    context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
+    pass: plan
+
+  - id: plan
+    agent: architect
+    need: [audit]
+    save: none
+    guidance: [debloat.plan, core.execution, debloat.tools, hitl.pro]
+    context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
+    pass: remediate
+
+  - id: remediate
+    agent: builder
+    need: [plan]
+    save: commit
+    guidance: [debloat.remediate, core.execution, debloat.tools, hitl.pro]
+    context: [paths.instructions, paths.adrs, docs.invariants, code.symbols, code.tests, code.external_callers]
+    pass: lock_rules
+
+  - id: lock_rules
+    agent: builder
+    save: commit
+    checks:
+      - check: lint.lint
+        with: { categories: [arch, syntax, docs, duplicates] }
+    guidance: [debloat.lock_rules, core.execution, debloat.tools, hitl.pro]
+    context: [paths.instructions, paths.adrs, docs.invariants]
+    pass: verify_score
+    fail: remediate
+
+  - id: verify_score
+    command: verify_all
+    proof: command
+    need: [lock_rules]
+    checks:
+      - check: code.score
+        with: { min_delta: 0.0 }
+    max_attempts: 3
+    pass: handoff
+    fail: remediate
+
+  - id: handoff
+    agent: independent_reviewer
+    independent_from: [remediate, lock_rules]
+    need: [verify_score]
+    guidance: [debloat.handoff, hitl.pro]
+    save: { handoff: { immutable: true, commit_scope: true, archive: true, prune: true } }
+    fail: remediate
