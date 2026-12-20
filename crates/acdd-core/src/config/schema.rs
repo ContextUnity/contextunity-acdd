@@ -112,6 +112,9 @@ pub struct SpecItemConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub fields: Option<SchemaDef>,
+    /// Optional item field names containing citations verified by `ClaimGrounder`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citation_fields: Vec<String>,
 }
 
 impl SpecItemConfig {
@@ -131,6 +134,9 @@ impl SpecItemConfig {
     ) -> std::result::Result<(), AcddError> {
         self.item = self.item.take().or(ext.item);
         self.fields = merge(ext.fields, self.fields.take())?;
+        if self.citation_fields.is_empty() {
+            self.citation_fields = ext.citation_fields;
+        }
         Ok(())
     }
 }

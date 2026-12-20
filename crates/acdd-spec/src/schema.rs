@@ -33,6 +33,9 @@ pub struct SpecItemSchemaDef {
     pub item: Option<String>,
     /// `SchemaDef` (`type: object`) validating extra fields on each item block.
     pub fields: SchemaDef,
+    /// Optional field names on items in this collection verified by `ClaimGrounder`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citation_fields: Vec<String>,
 }
 
 /// Declarative schema definition for a Spec type and its named `items:` collections.
@@ -156,12 +159,16 @@ fn resolve_spec_schema_from_config(
                     &format!("specs.{name}.items.{col_key}.fields"),
                 )?;
             }
+            if !item_cfg.citation_fields.is_empty() {
+                existing.citation_fields = item_cfg.citation_fields.clone();
+            }
         } else {
             schema.items.insert(
                 col_key.clone(),
                 SpecItemSchemaDef {
                     item: item_cfg.item.clone(),
                     fields: item_cfg.fields.clone().unwrap_or_else(SchemaDef::object),
+                    citation_fields: item_cfg.citation_fields.clone(),
                 },
             );
         }

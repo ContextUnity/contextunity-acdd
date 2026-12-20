@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 mod action;
 pub(crate) mod checks;
+pub(crate) mod claims;
 mod memory_evidence;
 
 use action::{mark_trace_failed_if_contract_error, recover_running_mutating_trace};
@@ -748,7 +749,14 @@ pub(crate) fn handle_verify_with_failure_return(
     };
     let (mut check_results, index_generation, live_files_digest) =
         run_gate_checks(provider, &gate_def, &check_req)?;
-    verify_memory_spec_evidence(config, backend, &check_req, &gate_def, &mut check_results)?;
+    verify_memory_spec_evidence(
+        config,
+        backend,
+        provider,
+        &check_req,
+        &gate_def,
+        &mut check_results,
+    )?;
 
     let checks_params = Value::Array(
         machine_gate

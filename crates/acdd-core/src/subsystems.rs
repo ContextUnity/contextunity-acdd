@@ -92,7 +92,7 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
             ToolId::AstGrepSearch,
         ],
         provider_domain: Some("code"),
-        checks: &[check("seam"), check("signature_scope")],
+        checks: &[check("seam"), check("signature_scope"), check("claims")],
         lenses: &["symbols", "tests", "external_callers", "review_signals"],
         retired_keys: &["lint", "edit_pulse"],
         cli_groups: &["ast", "query"],

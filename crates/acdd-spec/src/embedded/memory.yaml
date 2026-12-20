@@ -9,6 +9,7 @@ fields:
 items:
   rules:
     item: rule
+    citation_fields: [evidence]
     fields:
       type: object
       required: [scope, statement, evidence]

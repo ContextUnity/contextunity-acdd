@@ -245,15 +245,74 @@ fn parse_step1_items(
     Ok(parsed_items)
 }
 
-fn parse_spec_inner(
-    raw: &str,
+/// One schema-declared citation entry extracted from any item collection (including `tasks`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DeclaredCitation {
+    /// Collection key from the schema (`"tasks"`, `"memories"`, `"incidents"`, etc.).
+    pub collection: String,
+    /// Item reference within the specification document.
+    pub item_ref: String,
+    /// Declared citation field name.
+    pub field: String,
+    /// Trimmed citation text, or `Err(reason)` when the field or array member shape is invalid.
+    pub value: Result<String, String>,
+}
+
+fn push_declared_field_citations(
+    col_key: &str,
+    item_ref: &str,
+    field: &str,
+    val: &Value,
+    out: &mut Vec<DeclaredCitation>,
+) {
+    let push_one = |out: &mut Vec<DeclaredCitation>, value: Result<String, String>| {
+        out.push(DeclaredCitation {
+            collection: col_key.to_owned(),
+            item_ref: item_ref.to_owned(),
+            field: field.to_owned(),
+            value,
+        });
+    };
+    match val {
+        Value::String(s) => push_one(out, Ok(s.trim().to_owned())),
+        Value::Array(arr) => {
+            for entry in arr {
+                let value = entry.as_str().map_or_else(
+                    || {
+                        Err(format!(
+                            "malformed citation entry in '{field}' (expected string)"
+                        ))
+                    },
+                    |s| Ok(s.trim().to_owned()),
+                );
+                push_one(out, value);
+            }
+        }
+        _ => push_one(
+            out,
+            Err(format!(
+                "malformed citation field '{field}' (expected string or array of strings)"
+            )),
+        ),
+    }
+}
+
+struct SpecParsePrelude<'a> {
+    fm: SpecCoreFrontmatter,
+    extra: BTreeMap<String, Value>,
+    body: &'a str,
+    parsed_items: Vec<ParsedStep1Item>,
+    resolved_schema: SpecSchemaDef,
+}
+
+fn parse_spec_prelude<'a>(
+    raw: &'a str,
     schema_override: Option<&SpecSchemaDef>,
     owning_col: Option<(&str, &SpecConfig)>,
     collections: &BTreeMap<String, SpecConfig>,
     strict_dep_syntax: bool,
-) -> Result<SpecDocument, AcddError> {
+) -> Result<SpecParsePrelude<'a>, AcddError> {
     // Step 1: Core parsing (frontmatter YAML, item blocks, item ref uniqueness).
-    let digest = acdd_core::format::hash::sha256_hex(raw.as_bytes());
     let (frontmatter_str, body) = split_frontmatter_required(raw)?;
     let (core_map, extra) =
         split_yaml_mapping(frontmatter_str, CORE_SPEC_FIELDS, "spec frontmatter")?;
@@ -264,7 +323,6 @@ fn parse_spec_inner(
                 format!("invalid spec frontmatter YAML: {err}"),
             )
         })?;
-
     validate_core_frontmatter(&fm, strict_dep_syntax)?;
     let parsed_items = parse_step1_items(body, strict_dep_syntax)?;
 
@@ -282,6 +340,77 @@ fn parse_spec_inner(
     resolved_schema
         .fields
         .validate_spec_fields(&extra, CORE_SPEC_FIELDS, "spec")?;
+    Ok(SpecParsePrelude {
+        fm,
+        extra,
+        body,
+        parsed_items,
+        resolved_schema,
+    })
+}
+
+/// Extracts every schema-declared `citation_fields` value across all projected item collections
+/// (including `tasks`), preserving malformed field/member shapes so callers fail closed.
+pub fn extract_declared_citations(
+    raw: &str,
+    owning_col: Option<(&str, &SpecConfig)>,
+    collections: &BTreeMap<String, SpecConfig>,
+) -> Result<Vec<DeclaredCitation>, AcddError> {
+    let prelude = parse_spec_prelude(raw, None, owning_col, collections, false)?;
+    let token_to_col: BTreeMap<&str, (&str, &SpecItemSchemaDef)> = prelude
+        .resolved_schema
+        .items
+        .iter()
+        .map(|(col_key, def)| {
+            let token = def.item.as_deref().unwrap_or(col_key.as_str());
+            (token, (col_key.as_str(), def))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for parsed in prelude.parsed_items {
+        let Some(&(col_key, item_schema)) = token_to_col.get(parsed.item_token.as_str()) else {
+            continue;
+        };
+        let item_ref = parsed.heading_ref.to_string();
+        for field in &item_schema.citation_fields {
+            if field == "depends_on" {
+                for dep in &parsed.core.depends_on {
+                    out.push(DeclaredCitation {
+                        collection: col_key.to_owned(),
+                        item_ref: item_ref.clone(),
+                        field: field.clone(),
+                        value: Ok(dep.trim().to_owned()),
+                    });
+                }
+            } else if let Some(val) = parsed.extra.get(field) {
+                push_declared_field_citations(col_key, &item_ref, field, val, &mut out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_spec_inner(
+    raw: &str,
+    schema_override: Option<&SpecSchemaDef>,
+    owning_col: Option<(&str, &SpecConfig)>,
+    collections: &BTreeMap<String, SpecConfig>,
+    strict_dep_syntax: bool,
+) -> Result<SpecDocument, AcddError> {
+    let digest = acdd_core::format::hash::sha256_hex(raw.as_bytes());
+    let SpecParsePrelude {
+        fm,
+        extra,
+        body,
+        parsed_items,
+        resolved_schema,
+    } = parse_spec_prelude(
+        raw,
+        schema_override,
+        owning_col,
+        collections,
+        strict_dep_syntax,
+    )?;
 
     let proj: ContractProjectedFields = deserialize_projected(&extra, "spec frontmatter")?;
     if proj

@@ -1,6 +1,6 @@
 //! Git repository root validation and revision/commit/tree OID resolution.
 
-use super::exec::git_command;
+use super::exec::{git_command, run_git_raw};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -80,4 +80,65 @@ pub fn git_head_oid(worktree: &Path) -> Result<Option<String>> {
     }
     let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok((!oid.is_empty()).then_some(oid))
+}
+
+/// Returns the subset of `oids` (short or full hex commit IDs) that are ancestors of `HEAD`.
+/// Uses one `cat-file --batch-check` plus at most one `rev-list HEAD` call regardless of batch size.
+pub fn git_commits_in_head_ancestry(
+    worktree: &Path,
+    oids: &[&str],
+) -> Result<std::collections::HashSet<String>> {
+    use std::collections::{HashMap, HashSet};
+    let mut query_input = String::new();
+    let mut unique: Vec<&str> = Vec::new();
+    let mut seen = HashSet::new();
+    for &oid in oids {
+        if (4..=40).contains(&oid.len())
+            && oid.bytes().all(|b| b.is_ascii_hexdigit())
+            && seen.insert(oid)
+        {
+            unique.push(oid);
+            query_input.push_str(oid);
+            query_input.push_str("^{commit}\n");
+        }
+    }
+    if unique.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let check_out = run_git_raw(
+        worktree,
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        None,
+        &[],
+        Some(query_input.as_bytes()),
+    )?;
+    let mut resolved: HashMap<String, Vec<String>> = HashMap::new();
+    for (orig, line) in unique
+        .iter()
+        .zip(String::from_utf8_lossy(&check_out.stdout).lines())
+    {
+        if let Some(full) = line.strip_suffix(" commit") {
+            resolved
+                .entry(full.to_owned())
+                .or_default()
+                .push((*orig).to_owned());
+        }
+    }
+    if resolved.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rev_out = run_git_raw(worktree, &["rev-list", "HEAD"], None, &[], None)?;
+    if !rev_out.status.success() {
+        return Ok(HashSet::new());
+    }
+    let mut ancestors = HashSet::new();
+    for sha in String::from_utf8_lossy(&rev_out.stdout).lines() {
+        if let Some(origs) = resolved.remove(sha) {
+            ancestors.extend(origs);
+            if resolved.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(ancestors)
 }

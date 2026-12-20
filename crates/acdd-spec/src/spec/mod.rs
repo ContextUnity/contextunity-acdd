@@ -6,7 +6,10 @@ mod types;
 
 pub use crate::deltas::is_safe_path_segment_id;
 pub(crate) use parse::parse_spec_for_roadmap;
-pub use parse::{parse_spec, parse_spec_with_collections, parse_spec_with_schema};
+pub use parse::{
+    extract_declared_citations, parse_spec, parse_spec_with_collections, parse_spec_with_schema,
+    DeclaredCitation,
+};
 pub use render::{
     extract_spec_number, format_next_spec_id, materialize_ephemeral_goal_spec_with_options,
     render_archive_markdown_with_collections,
