@@ -99,6 +99,7 @@ by `WorkflowDef` `git:` and `save:` policies:
 | **`base`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Domain-pure baseline (`gates: []`) for custom overlays |
 | **`code`** (default) | `docs/milestones/*.md` or custom spec | `git.isolation: worktree`, `save: commit` | Multi-task milestones with `blueprint_synthesis`, task worktrees, and verified `handoff` |
 | **`documentation`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Compiler-free documentation and `acdd-rule` authoring gated on `docs.links` and `lint.lint` (`[arch, docs]`) |
+| **`debloat`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Six-stage cleanup pipeline (`audit -> plan -> remediate -> lock_rules -> verify_score -> handoff`) gated on `lint.lint`, `code.score` (`min_delta: 0.0`), and `verify_all` |
 | **Templates (`audit`, `spec_planning`, `hotfix`)** | Any spec or `--goal` | `in_place` / `worktree` (`skills/acdd/references/acdd-workflow-examples/`) | Copyable overlays for read-only audits, spec synthesis, or localized bugfixes |
 | **In-place / `--goal`** | Materialized `.acdd/run/<run_id>/spec.md` + `--scope` | Defaults to `code` (`worktree`) unless `--in-place` (`save: none`) or `--workflow` overlay | Taskless goal sweeps, autonomous QA, and single-branch runs |
 
@@ -207,7 +208,7 @@ Workflows follow the loading precedence documented in [ACDD workflows](workflows
 and [Workspace configuration](configuration.md#declarative-acdd-workflow-and-role-configuration).
 Repositories typically rely on the automatic workspace default (`.acdd/workflows/default.yaml`
 when present, else built-in `code`) and customize `.acdd/workflows/default.yaml` with `version: 2`,
-`inherit: code` (or `base` / `documentation`), `gates_patch:`, and project
+`inherit: code` (or `base` / `documentation` / `debloat`), `gates_patch:`, and project
 command bindings:
 
 ```yaml
@@ -223,7 +224,7 @@ commands:
 
 ---
 
-## Built-in Default Workflow Walkthrough (`base.yaml`, `code.yaml`, & `documentation.yaml`)
+## Built-in Default Workflow Walkthrough (`base.yaml`, `code.yaml`, `documentation.yaml`, & `debloat.yaml`)
 
 [`crates/acdd-state/src/workflow/embedded/base.yaml`](../../crates/acdd-state/src/workflow/embedded/base.yaml)
 defines the domain-pure baseline (`gates: []`, 7 core `default_tools`,

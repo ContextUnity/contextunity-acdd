@@ -15,6 +15,15 @@ fn acdd_bin() -> &'static str {
     env!("CARGO_BIN_EXE_acdd")
 }
 
+fn init_git_repo(root: &Path) {
+    git_cmd(root, &["init", "-b", "main"]);
+    git_cmd(root, &["config", "user.email", "test@example.com"]);
+    git_cmd(root, &["config", "user.name", "Test"]);
+    git_cmd(root, &["config", "commit.gpgsign", "false"]);
+    git_cmd(root, &["add", "."]);
+    git_cmd(root, &["commit", "-m", "baseline"]);
+}
+
 fn init_fixture_repo(root: &Path) {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
@@ -29,12 +38,7 @@ fn init_fixture_repo(root: &Path) {
          pub fn swallow_b(r: Result<(), ()>) { let _ = r; }\n",
     )
     .unwrap();
-    git_cmd(root, &["init", "-b", "main"]);
-    git_cmd(root, &["config", "user.email", "test@example.com"]);
-    git_cmd(root, &["config", "user.name", "Test"]);
-    git_cmd(root, &["config", "commit.gpgsign", "false"]);
-    git_cmd(root, &["add", "."]);
-    git_cmd(root, &["commit", "-m", "baseline"]);
+    init_git_repo(root);
 }
 
 fn run_acdd(root: &Path, args: &[&str]) -> std::process::Output {
@@ -306,5 +310,758 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
     assert_ne!(
         salt_a, salt_after_lint,
         "freshness salt must change when worktree lint config changes"
+    );
+}
+
+#[test]
+fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
+    let dir = ScopedTempDir::create("contextunity-test-ln007-debloat").unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    // Baseline bloated fixture: entry-point reaches symbols so duplication_dead_weight is not
+    // floored at 0.0, allowing remediation to raise and regression to lower the overall score.
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn alpha() -> i32 { 1 }\n\
+         pub fn beta() -> i32 { 2 }\n\
+         pub fn dup_a(x: i32) -> i32 {\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}\n\
+         pub fn dup_b(x: i32) -> i32 {\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}\n\
+         pub fn helper_1(x: i32) -> i32 { x + 1 }\n\
+         pub fn helper_2(x: i32) -> i32 { x + 2 }\n\
+         pub fn helper_3(x: i32) -> i32 { x + 3 }\n\
+         pub fn helper_4(x: i32) -> i32 { x + 4 }\n\
+         pub fn helper_5(x: i32) -> i32 { x + 5 }\n\
+         pub fn helper_6(x: i32) -> i32 { x + 6 }\n\
+         pub fn main() {\n\
+             let _ = (alpha(), beta(), dup_a(1), dup_b(2));\n\
+             let _ = (helper_1(1), helper_2(1), helper_3(1), helper_4(1), helper_5(1), helper_6(1));\n\
+         }\n",
+    )
+    .unwrap();
+    init_git_repo(root);
+
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+    fs::create_dir_all(root.join(".acdd/lint")).unwrap();
+    fs::write(root.join("acdd.yaml"), "lint_dirs:\n  - .acdd/lint\n").unwrap();
+    fs::write(
+        root.join(".acdd/workflows/debloat-local.yaml"),
+        "version: 2\ninherit: debloat\ncommands:\n  verify_all: \"true\"\n",
+    )
+    .unwrap();
+    git_cmd(root, &["add", "."]);
+    git_cmd(root, &["commit", "-m", "add debloat overlay"]);
+
+    // Embedded `debloat` resolves with unbound verify_all (fails closed until bound).
+    let unbound = run_acdd(
+        root,
+        &[
+            "start",
+            "--goal",
+            "Debloat unbound check",
+            "--workflow",
+            "debloat",
+            "--in-place",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        !unbound.status.success(),
+        "unbound embedded debloat must fail closed"
+    );
+
+    let db = root.join(".acdd/code-map.sqlite");
+    pipeline::build(root, &db, None).unwrap();
+
+    // Start ephemeral debloat run using overlay binding verify_all.
+    let start = run_acdd(
+        root,
+        &[
+            "start",
+            "--goal",
+            "Debloat synthetic fixture",
+            "--workflow",
+            ".acdd/workflows/debloat-local.yaml",
+            "--in-place",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        start.status.success(),
+        "acdd start failed: {}\n{}",
+        String::from_utf8_lossy(&start.stdout),
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let start_json: Value = serde_json::from_slice(&start.stdout).unwrap();
+    let start_payload = &start_json["Start"];
+    let target_base_commit = start_payload["run"]["target_base_commit"]
+        .as_str()
+        .expect("target_base_commit")
+        .to_owned();
+    let run_id = start_payload["run"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing run_id in start_json: {start_json}"))
+        .to_owned();
+    let cursors: Vec<&str> = start_payload["gate_plan"]
+        .as_array()
+        .expect("gate_plan")
+        .iter()
+        .filter_map(|g| g["cursor"].as_str())
+        .collect();
+    assert_eq!(
+        cursors,
+        vec![
+            "audit",
+            "plan",
+            "remediate",
+            "lock_rules",
+            "verify_score",
+            "handoff"
+        ]
+    );
+
+    let run_step = |args: &[&str], label: &str| -> Value {
+        let out = run_acdd(root, args);
+        assert!(
+            out.status.success(),
+            "{label} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+    };
+
+    // 1. audit -> plan
+    for gate in ["audit", "plan"] {
+        run_step(
+            &[
+                "claim", gate, "--run", &run_id, "--worker", "w-plan", "--format", "json",
+            ],
+            &format!("claim {gate}"),
+        );
+        run_step(
+            &[
+                "submit", gate, "--run", &run_id, "--worker", "w-plan", "--action", "pass",
+                "--format", "json",
+            ],
+            &format!("submit {gate}"),
+        );
+    }
+
+    // 2. remediate: deduplicate and remove swallowed errors in src/lib.rs.
+    run_step(
+        &[
+            "claim",
+            "remediate",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-build",
+            "--format",
+            "json",
+        ],
+        "claim remediate",
+    );
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn alpha() -> i32 { 1 }\n\
+         pub fn beta() -> i32 { 2 }\n\
+         pub fn compute(x: i32) -> i32 {\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}\n\
+         pub fn helper_1(x: i32) -> i32 { x + 1 }\n\
+         pub fn helper_2(x: i32) -> i32 { x + 2 }\n\
+         pub fn helper_3(x: i32) -> i32 { x + 3 }\n\
+         pub fn helper_4(x: i32) -> i32 { x + 4 }\n\
+         pub fn helper_5(x: i32) -> i32 { x + 5 }\n\
+         pub fn helper_6(x: i32) -> i32 { x + 6 }\n\
+         pub fn main() {\n\
+             let _ = (alpha(), beta(), compute(1));\n\
+             let _ = (helper_1(1), helper_2(1), helper_3(1), helper_4(1), helper_5(1), helper_6(1));\n\
+         }\n",
+    )
+    .unwrap();
+    pipeline::build(root, &db, None).unwrap();
+    run_step(
+        &[
+            "submit",
+            "remediate",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-build",
+            "--action",
+            "pass",
+            "--format",
+            "json",
+        ],
+        "submit remediate",
+    );
+
+    // 3. lock_rules: install a locked lint rule and pass lint.lint.
+    run_step(
+        &[
+            "claim",
+            "lock_rules",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-build",
+            "--format",
+            "json",
+        ],
+        "claim lock_rules",
+    );
+    fs::write(
+        root.join(".acdd/lint/locked.yaml"),
+        "settings:\n  syntax.swallowed_error:\n    enabled: true\n    severity: error\n",
+    )
+    .unwrap();
+    let verify_lock = &run_step(
+        &[
+            "verify",
+            "lock_rules",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-build",
+            "--format",
+            "json",
+        ],
+        "verify lock_rules",
+    )["Verify"];
+    assert_eq!(verify_lock["passed"], true, "{verify_lock}");
+    run_step(
+        &[
+            "submit",
+            "lock_rules",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-build",
+            "--action",
+            "pass",
+            "--format",
+            "json",
+        ],
+        "submit lock_rules",
+    );
+
+    // 4. verify_score: first prove a score-regressing candidate fails closed against pre-debloat baseline.
+    let clean_lib = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    run_step(
+        &[
+            "claim",
+            "verify_score",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-verify",
+            "--format",
+            "json",
+        ],
+        "claim verify_score",
+    );
+    fs::write(
+        root.join("src/lib.rs"),
+        format!(
+            "{clean_lib}\n\
+             pub fn reg_a(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}}\n\
+             pub fn reg_b(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}}\n\
+             pub fn reg_c(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}}\n\
+             pub fn reg_d(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}}\n\
+             pub fn reg_e(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}}\n\
+             pub fn reg_f(x: i32) -> i32 {{\n    let a = x + 1;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d * 5\n}}\n\
+             pub fn reg_swallow(r: Result<(), ()>) {{ let _ = r; }}\n\
+             pub fn reg_swallow2(r: Result<(), ()>) {{ let _ = r; }}\n\
+             pub fn reg_big(x: i32) -> i32 {{\n\
+                 if x > 0 {{\n\
+                     if x > 1 {{\n\
+                         if x > 2 {{\n\
+                             if x > 3 {{\n\
+                                 if x > 4 {{\n\
+                                     if x > 5 {{\n\
+                                         if x > 6 {{ return 7; }}\n\
+                                     }}\n\
+                                 }}\n\
+                             }}\n\
+                         }}\n\
+                     }}\n\
+                 }}\n\
+                 0\n\
+             }}\n"
+        ),
+    )
+    .unwrap();
+    pipeline::build(root, &db, None).unwrap();
+    let reg_out = run_acdd(
+        root,
+        &[
+            "verify",
+            "verify_score",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-verify",
+            "--format",
+            "json",
+        ],
+    );
+    let reg_json: Value = serde_json::from_slice(&reg_out.stdout).unwrap_or(Value::Null);
+    let reg_stderr = String::from_utf8_lossy(&reg_out.stderr);
+    assert!(
+        !reg_out.status.success() || reg_json["Verify"]["passed"] == false,
+        "regressing candidate must fail verify_score: status={} out={} err={reg_stderr}",
+        reg_out.status,
+        String::from_utf8_lossy(&reg_out.stdout),
+    );
+    let reg_failed_score = reg_stderr.contains("code.score regressed")
+        || reg_json["Verify"]["check_results"]
+            .as_array()
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|c| c["domain"] == "code" && c["check"] == "score" && c["passed"] == false)
+            });
+    assert!(
+        reg_failed_score,
+        "regressing verify_score must report code.score regression: out={reg_json} err={reg_stderr}"
+    );
+    let blocked_submit = run_acdd(
+        root,
+        &[
+            "submit",
+            "verify_score",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-verify",
+            "--action",
+            "pass",
+            "--format",
+            "json",
+        ],
+    );
+    let blocked_submit_err = String::from_utf8_lossy(&blocked_submit.stderr);
+    assert!(
+        !blocked_submit.status.success() && blocked_submit_err.contains("TASK_PROOF_UNOBSERVED"),
+        "submit verify_score must fail with TASK_PROOF_UNOBSERVED after score regression: {blocked_submit_err}"
+    );
+    let blocked_reg_handoff = run_acdd(
+        root,
+        &[
+            "claim",
+            "handoff",
+            "--run",
+            &run_id,
+            "--worker",
+            "reviewer-reg",
+            "--format",
+            "json",
+        ],
+    );
+    let blocked_reg_handoff_err = String::from_utf8_lossy(&blocked_reg_handoff.stderr);
+    assert!(
+        !blocked_reg_handoff.status.success()
+            && blocked_reg_handoff_err.contains("GATE_VERIFICATION_FAILED")
+            && blocked_reg_handoff_err.contains("in status 'pending'"),
+        "claim handoff must fail with GATE_VERIFICATION_FAILED after score regression: {blocked_reg_handoff_err}"
+    );
+    // Restore remediated code and verify_score passes with strictly improved score vs target_base_commit.
+    fs::write(root.join("src/lib.rs"), &clean_lib).unwrap();
+    pipeline::build(root, &db, None).unwrap();
+    let verify_score = &run_step(
+        &[
+            "verify",
+            "verify_score",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-verify",
+            "--format",
+            "json",
+        ],
+        "verify verify_score",
+    )["Verify"];
+    assert_eq!(verify_score["passed"], true, "{verify_score}");
+    let score_check = verify_score["check_results"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|c| c["domain"] == "code" && c["check"] == "score")
+        })
+        .unwrap_or_else(|| panic!("code.score check result must be recorded: {verify_score}"));
+    assert_eq!(score_check["passed"], true, "{score_check}");
+    let receipt_str = score_check["diagnostics"][0]
+        .as_str()
+        .expect("code.score receipt json");
+    let receipt: Value = serde_json::from_str(receipt_str).unwrap();
+    assert_eq!(
+        receipt["baseline_oid"].as_str(),
+        Some(target_base_commit.as_str()),
+        "code.score must compare against pre-debloat target_base_commit: {receipt}"
+    );
+    let overall_before = receipt["delta"]["overall_before"].as_f64().unwrap();
+    let overall_after = receipt["delta"]["overall_after"].as_f64().unwrap();
+    assert!(
+        overall_after > overall_before,
+        "expected score_after > score_before strictly on bloated fixture: {receipt}"
+    );
+    run_step(
+        &[
+            "submit",
+            "verify_score",
+            "--run",
+            &run_id,
+            "--worker",
+            "w-verify",
+            "--action",
+            "pass",
+            "--format",
+            "json",
+        ],
+        "submit verify_score",
+    );
+
+    // 5. handoff (independent worker).
+    run_step(
+        &[
+            "claim",
+            "handoff",
+            "--run",
+            &run_id,
+            "--worker",
+            "reviewer-1",
+            "--format",
+            "json",
+        ],
+        "claim handoff",
+    );
+    let handoff = &run_step(
+        &[
+            "submit",
+            "handoff",
+            "--run",
+            &run_id,
+            "--worker",
+            "reviewer-1",
+            "--action",
+            "pass",
+            "--format",
+            "json",
+        ],
+        "submit handoff",
+    )["Submit"];
+    assert_eq!(handoff["run_status"], "completed", "{handoff}");
+    let handoff_checks = handoff["receipt"]["need_proofs"]["verify_score"]["check_results"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!("handoff receipt must carry verify_score check_results: {handoff}")
+        });
+    let handoff_score = handoff_checks
+        .iter()
+        .find(|c| c["domain"] == "code" && c["check"] == "score")
+        .unwrap_or_else(|| panic!("handoff receipt missing code.score: {handoff}"));
+    let handoff_score_json: Value =
+        serde_json::from_str(handoff_score["diagnostics"][0].as_str().unwrap()).unwrap();
+    assert!(
+        handoff_score_json["delta"]["overall_after"]
+            .as_f64()
+            .unwrap()
+            > handoff_score_json["delta"]["overall_before"]
+                .as_f64()
+                .unwrap(),
+        "handoff receipt scorecard must record strict improvement: {handoff_score_json}"
+    );
+    // Durable post-prune check: tombstone summary_json persists need_proofs.verify_score scorecard.
+    let backend =
+        acdd_state::store::sqlite::SqliteStateBackend::open(root.join(".acdd/state.sqlite"))
+            .unwrap();
+    let tombstone = acdd_state::store::traits::StateReader::load_tombstone(
+        &backend,
+        &acdd_core::contracts::ids::RunId::new(&run_id).unwrap(),
+    )
+    .unwrap()
+    .expect("completed ephemeral debloat run must persist tombstone");
+    let tomb_summary: Value = serde_json::from_str(&tombstone.summary_json).unwrap();
+    let tomb_checks = tomb_summary["need_proofs"]["verify_score"]["check_results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tombstone summary_json missing need_proofs: {tomb_summary}"));
+    let tomb_score = tomb_checks
+        .iter()
+        .find(|c| c["domain"] == "code" && c["check"] == "score")
+        .unwrap_or_else(|| panic!("tombstone summary_json missing code.score: {tomb_summary}"));
+    let tomb_score_json: Value =
+        serde_json::from_str(tomb_score["diagnostics"][0].as_str().unwrap()).unwrap();
+    assert!(
+        tomb_score_json["delta"]["overall_after"].as_f64().unwrap()
+            > tomb_score_json["delta"]["overall_before"].as_f64().unwrap(),
+        "tombstone summary_json must preserve strict improvement: {tomb_score_json}"
+    );
+
+    // 6. Fail-closed verify_all: failing command must block verify_score.
+    assert_verify_all_failure_blocks_debloat(root, &run_step);
+
+    // 7. Divergent explicit --target-base in managed worktree mode binds target_base_commit to that ref.
+    assert_divergent_target_base_worktree_start(root, &run_step);
+}
+
+fn assert_divergent_target_base_worktree_start(
+    root: &Path,
+    run_step: &dyn Fn(&[&str], &str) -> Value,
+) {
+    let main_oid = git_cmd(root, &["rev-parse", "HEAD"]);
+    git_cmd(root, &["branch", "other", "HEAD~1"]);
+    let other_oid = git_cmd(root, &["rev-parse", "other"]);
+    assert_ne!(main_oid, other_oid);
+    let custom_wt = root.join(".worktrees/explicit-divergent");
+    let custom_wt_str = custom_wt.to_string_lossy().into_owned();
+    let div_start = run_step(
+        &[
+            "start",
+            "--goal",
+            "Debloat divergent target base",
+            "--workflow",
+            ".acdd/workflows/debloat-local.yaml",
+            "--target-base",
+            "other",
+            "--worktree-path",
+            &custom_wt_str,
+            "--format",
+            "json",
+        ],
+        "start divergent target-base run",
+    );
+    assert_eq!(
+        div_start["Start"]["run"]["target_base_commit"].as_str(),
+        Some(other_oid.as_str()),
+        "explicit --target-base must bind target_base_commit to ref start commit: {div_start}"
+    );
+    let wt_head = git_cmd(&custom_wt, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        wt_head, other_oid,
+        "managed checkout HEAD must equal recorded target_base_commit"
+    );
+    // Linked checkout with --target-base HEAD must resolve HEAD in source (linked), not primary (main).
+    fs::create_dir_all(custom_wt.join(".acdd/workflows")).unwrap();
+    fs::write(
+        custom_wt.join(".acdd/workflows/debloat-local.yaml"),
+        "version: 2\ninherit: debloat\ncommands:\n  verify_all: \"true\"\n",
+    )
+    .unwrap();
+    git_cmd(&custom_wt, &["add", ".acdd/workflows/debloat-local.yaml"]);
+    git_cmd(&custom_wt, &["commit", "-m", "linked workflow"]);
+    let linked_oid = git_cmd(&custom_wt, &["rev-parse", "HEAD"]);
+    assert_ne!(linked_oid, main_oid);
+    let linked_start_out = run_acdd(
+        &custom_wt,
+        &[
+            "start",
+            "--goal",
+            "Debloat linked HEAD base",
+            "--workflow",
+            ".acdd/workflows/debloat-local.yaml",
+            "--target-base",
+            "HEAD",
+            "--worktree",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        linked_start_out.status.success(),
+        "linked start failed: {}",
+        String::from_utf8_lossy(&linked_start_out.stderr)
+    );
+    let linked_start: Value = serde_json::from_slice(&linked_start_out.stdout).unwrap();
+    let linked_wt_str = linked_start["Start"]["run"]["worktree"]
+        .as_str()
+        .expect("linked worktree");
+    assert_eq!(
+        linked_start["Start"]["run"]["target_base_commit"].as_str(),
+        Some(linked_oid.as_str()),
+        "linked --target-base HEAD must record linked HEAD: {linked_start}"
+    );
+    assert_eq!(
+        git_cmd(Path::new(linked_wt_str), &["rev-parse", "HEAD"]),
+        linked_oid,
+        "linked --target-base HEAD checkout must start at linked HEAD, not primary HEAD"
+    );
+    git_cmd(root, &["worktree", "remove", "--force", linked_wt_str]);
+    git_cmd(root, &["worktree", "remove", "--force", &custom_wt_str]);
+}
+
+fn assert_verify_all_failure_blocks_debloat(
+    root: &Path,
+    run_step: &dyn Fn(&[&str], &str) -> Value,
+) {
+    fs::write(
+        root.join(".acdd/workflows/debloat-fail.yaml"),
+        "version: 2\ninherit: debloat\ncommands:\n  verify_all: \"false\"\n",
+    )
+    .unwrap();
+    let fail_start = run_step(
+        &[
+            "start",
+            "--goal",
+            "Debloat verify_all fail check",
+            "--workflow",
+            ".acdd/workflows/debloat-fail.yaml",
+            "--in-place",
+            "--format",
+            "json",
+        ],
+        "start fail run",
+    );
+    let fail_run_id = fail_start["Start"]["run"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for gate in ["audit", "plan", "remediate", "lock_rules"] {
+        run_step(
+            &[
+                "claim",
+                gate,
+                "--run",
+                &fail_run_id,
+                "--worker",
+                "w-fail",
+                "--format",
+                "json",
+            ],
+            &format!("claim {gate} (fail run)"),
+        );
+        if gate == "lock_rules" {
+            run_step(
+                &[
+                    "verify",
+                    gate,
+                    "--run",
+                    &fail_run_id,
+                    "--worker",
+                    "w-fail",
+                    "--format",
+                    "json",
+                ],
+                "verify lock_rules (fail run)",
+            );
+        }
+        run_step(
+            &[
+                "submit",
+                gate,
+                "--run",
+                &fail_run_id,
+                "--worker",
+                "w-fail",
+                "--action",
+                "pass",
+                "--format",
+                "json",
+            ],
+            &format!("submit {gate} (fail run)"),
+        );
+    }
+    run_step(
+        &[
+            "claim",
+            "verify_score",
+            "--run",
+            &fail_run_id,
+            "--worker",
+            "w-fail",
+            "--format",
+            "json",
+        ],
+        "claim verify_score (fail run)",
+    );
+    let fail_verify = run_acdd(
+        root,
+        &[
+            "verify",
+            "verify_score",
+            "--run",
+            &fail_run_id,
+            "--worker",
+            "w-fail",
+            "--format",
+            "json",
+        ],
+    );
+    let fail_verify_json: Value =
+        serde_json::from_slice(&fail_verify.stdout).unwrap_or(Value::Null);
+    let fail_stderr = String::from_utf8_lossy(&fail_verify.stderr);
+    assert!(
+        !fail_verify.status.success() || fail_verify_json["Verify"]["passed"] == false,
+        "failing verify_all must fail verify_score: out={fail_verify_json} err={fail_stderr}"
+    );
+    assert!(
+        fail_verify_json["Verify"]["exit_code"].as_i64() == Some(1)
+            || fail_stderr.contains("exited with Some(1)"),
+        "verify_all: false must report exit_code 1: out={fail_verify_json} err={fail_stderr}"
+    );
+    let backend =
+        acdd_state::store::sqlite::SqliteStateBackend::open(root.join(".acdd/state.sqlite"))
+            .unwrap();
+    let fail_snap = acdd_state::store::traits::StateReader::load_run_graph(
+        &backend,
+        &acdd_core::contracts::ids::RunId::new(&fail_run_id).unwrap(),
+    )
+    .unwrap()
+    .expect("fail run graph must exist");
+    let fail_trace = fail_snap
+        .traces
+        .iter()
+        .rev()
+        .find(|t| t.node_id.as_str() == "root:verify_score")
+        .expect("verify_score trace must be persisted even on verify_all failure");
+    assert_eq!(fail_trace.exit_code, Some(1), "{fail_trace:?}");
+    let fail_score_check = fail_trace
+        .check_results
+        .iter()
+        .find(|c| c.domain == "code" && c.check == "score")
+        .expect("code.score must still run when verify_all fails");
+    assert!(
+        fail_score_check.passed,
+        "code.score must pass while verify_all fails: {fail_score_check:?}"
+    );
+    let blocked_fail_submit = run_acdd(
+        root,
+        &[
+            "submit",
+            "verify_score",
+            "--run",
+            &fail_run_id,
+            "--worker",
+            "w-fail",
+            "--action",
+            "pass",
+            "--format",
+            "json",
+        ],
+    );
+    let blocked_fail_submit_err = String::from_utf8_lossy(&blocked_fail_submit.stderr);
+    assert!(
+        !blocked_fail_submit.status.success()
+            && blocked_fail_submit_err.contains("TASK_PROOF_UNOBSERVED"),
+        "submit verify_score must fail with TASK_PROOF_UNOBSERVED after verify_all failure: {blocked_fail_submit_err}"
+    );
+    let blocked_handoff = run_acdd(
+        root,
+        &[
+            "claim",
+            "handoff",
+            "--run",
+            &fail_run_id,
+            "--worker",
+            "reviewer-fail",
+            "--format",
+            "json",
+        ],
+    );
+    let blocked_handoff_err = String::from_utf8_lossy(&blocked_handoff.stderr);
+    assert!(
+        !blocked_handoff.status.success()
+            && blocked_handoff_err.contains("GATE_VERIFICATION_FAILED")
+            && blocked_handoff_err.contains("in status 'pending'"),
+        "claim handoff must fail with GATE_VERIFICATION_FAILED when verify_score failed: {blocked_handoff_err}"
     );
 }

@@ -633,9 +633,10 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
         baseline_ref_for_node(&snap, &review_node).as_deref(),
         Some(t1.as_str())
     );
+    // Root gates prefer the run's immutable target_base_commit over their own claim_tree.
     assert_eq!(
         baseline_ref_for_node(&snap, &integration).as_deref(),
-        Some(t1.as_str())
+        snap.run.target_base_commit.as_ref().map(|c| c.as_str())
     );
     assert_eq!(
         slices::extract_deferred_public_seams(&snap, &base.node),

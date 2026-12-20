@@ -142,8 +142,15 @@ fn persist_archive_or_scoped_commit(
         let original_raw = read_confined_utf8(target_worktree, spec_rel)
             .or_else(|_| read_confined_utf8(primary, spec_rel))?;
 
-        let provisional_receipt =
-            build_provisional_receipt(snapshot, node, current_tree, None, now_utc, req)?;
+        let provisional_receipt = build_provisional_receipt(
+            snapshot,
+            node,
+            pf.machine_profile,
+            current_tree,
+            None,
+            now_utc,
+            req,
+        )?;
         let blackboard_items = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?;
         let render_input = build_archive_render_input(
             snapshot,
@@ -532,6 +539,7 @@ fn render_gate_report(
         Some(build_provisional_receipt(
             snapshot,
             node,
+            pf.machine_profile,
             current_tree,
             committed_oid.cloned(),
             now_utc,

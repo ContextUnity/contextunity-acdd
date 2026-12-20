@@ -38,7 +38,7 @@ fn embedded_and_repo_workflows_parse_and_validate_under_v2_swarm_schema() {
         require_bound_commands: false,
     };
 
-    for builtin in ["base", "code", "documentation"] {
+    for builtin in ["base", "code", "documentation", "debloat"] {
         let resolved = resolve_workflow_ref_with_dirs(builtin, None, None, None)
             .unwrap_or_else(|e| panic!("embedded workflow '{builtin}' must resolve: {e}"));
         validate_workflow(&resolved, &opts)

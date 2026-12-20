@@ -455,6 +455,12 @@ fn submit_inner(
         closes_container,
         &mut plan,
     )?;
+    enrich_plan_receipt_need_proofs(
+        &mut plan,
+        snapshot,
+        node,
+        effective_machine_profile.as_ref(),
+    )?;
     let emitted_receipt = extract_receipt_from_plan(&plan);
 
     let final_run_status = if machine_gate.save.prune() {
@@ -555,7 +561,35 @@ fn make_submit_pass_input(
     }
 }
 
-fn extract_receipt_from_plan(plan: &TransitionPlan) -> Option<Receipt> {
+fn enrich_plan_receipt_need_proofs(
+    plan: &mut TransitionPlan,
+    snapshot: &crate::types::RunGraphSnapshot,
+    node: &crate::types::GateNodeRecord,
+    profile: &crate::machine::inputs::MachineProfileInput,
+) -> Result<(), AcddError> {
+    let need_proofs =
+        crate::usecases::archive_notes::collect_need_check_results(snapshot, node, profile)?;
+    if need_proofs.is_empty() {
+        return Ok(());
+    }
+    plan.map_receipt_payloads(|payload| {
+        let mut receipt: Receipt = serde_json::from_str(payload).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("failed decoding receipt artifact payload: {err}"),
+            )
+        })?;
+        receipt.need_proofs = need_proofs.clone();
+        serde_json::to_string(&receipt).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("failed encoding receipt artifact payload: {err}"),
+            )
+        })
+    })
+}
+
+pub(super) fn extract_receipt_from_plan(plan: &TransitionPlan) -> Option<Receipt> {
     plan.new_artifacts
         .iter()
         .find(|a| a.kind == ArtifactKind::Receipt)

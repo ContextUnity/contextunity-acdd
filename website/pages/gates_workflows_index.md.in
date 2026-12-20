@@ -5,7 +5,7 @@
 ## How gates work
 
 1. **Workflow resolution**:
-   - Resolves the inheritance chain (`base`, `code`, `documentation` embedded in the binary → `.acdd/workflows/default.yaml` → custom `.acdd/workflows/<name>.yaml` via `workflows_dirs:`) with `--workflow` / `ACDD_WORKFLOW` override support.
+   - Resolves the inheritance chain (`base`, `code`, `documentation`, `debloat` embedded in the binary → `.acdd/workflows/default.yaml` → custom `.acdd/workflows/<name>.yaml` via `workflows_dirs:`) with `--workflow` / `ACDD_WORKFLOW` override support.
    - Enforces strict `deny_unknown_fields` validation on every key via `acdd validate` (failing closed with `ACDD_WORKFLOW_SCHEMA_INVALID` on unknown or legacy fields).
 2. **DAG instantiation**:
    - Materializes top-level `gates:`, `mode: linear | parallel` containers, and `swarm:` executors into `GateNode` rows inside `.acdd/state.sqlite`.
@@ -20,9 +20,10 @@
 ## Pages in this section
 
 - **[Complete Workflow Options & Variables](/docs/workflows/workflow-options/)** — Every `WorkflowDef v2` key, nested option, template placeholder (`{scope_target}`, `{test_filter}`, `{run_id}`...), and runner `ACDD_*` environment variable.
-- **[How to Override Built-in Workflows](/docs/workflows/overriding-workflows/)** — Merging, `gates_patch`, `null` clearing, SHA-256 pins, and concrete override recipes for `base`, `code`, `documentation`, plus `audit`, `spec_planning`, and `hotfix` examples.
+- **[How to Override Built-in Workflows](/docs/workflows/overriding-workflows/)** — Merging, `gates_patch`, `null` clearing, SHA-256 pins, and concrete override recipes for `base`, `code`, `documentation`, `debloat`, plus `audit`, `spec_planning`, and `hotfix` examples.
 - **[Built-in Workflow: `code`](/docs/workflows/builtin-code/)** — Gate-by-gate `ClaimResp` context walkthrough, real Markdown example, and full verbatim embedded `code.yaml`.
 - **[Built-in Workflow: `base`](/docs/workflows/builtin-base/)** — Embedded foundation defaults and full verbatim `base.yaml`.
 - **[Built-in Workflow: `documentation`](/docs/workflows/builtin-documentation/)** — Embedded living docs & `acdd-rule` workflow and full verbatim `documentation.yaml`.
+- **[Built-in Workflow: `debloat`](/docs/workflows/builtin-debloat/)** — Embedded six-stage cleanup and rule lock-in workflow and full verbatim `debloat.yaml`.
 - **[Workflow Example: `audit`](/docs/workflows/example-audit/)** — Reference read-only 3-phase audit template (`skills/acdd/references/acdd-workflow-examples/audit.yaml`).
 - **[Workflow Example: `spec_planning`](/docs/workflows/example-spec-planning/)** — Reference architectural planning & wave verification template (`skills/acdd/references/acdd-workflow-examples/spec_planning.yaml`).

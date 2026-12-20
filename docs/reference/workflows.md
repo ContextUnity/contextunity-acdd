@@ -34,7 +34,7 @@ hints to `paths.instructions` / `paths.adrs`) fail closed with
 ACDD resolves the active workflow reference (`--workflow`, `ACDD_WORKFLOW`, spec
 `workflow:`, `specs.<name>.workflow`, or the workspace default) as follows:
 
-1. **Built-in embedded baselines** (3 core embedded workflows):
+1. **Built-in embedded baselines** (4 core embedded workflows):
    - `base` ([`base.yaml`](../../crates/acdd-state/src/workflow/embedded/base.yaml)):
      domain-pure worktree-isolated baseline (`gates: []`) with `save: commit`,
      `git.isolation: worktree`, 7 core MCP tools (`acdd_read`, `acdd_guide`,
@@ -60,6 +60,18 @@ ACDD resolves the active workflow reference (`--workflow`, `ACDD_WORKFLOW`, spec
      `build -> review -> deliver` -> `verify_docs -> polish -> integration_review -> handoff`,
      enforcing `docs.links` and `lint.lint` (`with: { categories: [arch, docs] }`)
      without code-compilation commands.
+   - `debloat` ([`debloat.yaml`](../../crates/acdd-state/src/workflow/embedded/debloat.yaml)):
+     six-stage cleanup and rule lock-in pipeline inheriting `base` with
+     `modules: { required: [code, docs] }`, `tags: [default, docs]`, roles
+     (`auditor`, `architect`, `builder`, `independent_reviewer`), and gates
+     `audit -> plan -> remediate -> lock_rules -> verify_score -> handoff`:
+     `lock_rules` verifies installed/tightened `.acdd/lint/` rules via
+     `lint.lint` (`[arch, syntax, docs, duplicates]`), `verify_score` enforces
+     `code.score` (`min_delta: 0.0` against the run's `target_base_commit`,
+     carried into the handoff receipt via
+     `need_proofs.verify_score.check_results`) alongside unbound `verify_all`,
+     and `handoff` requires an independent reviewer distinct from `remediate`
+     and `lock_rules`.
    - Auxiliary workflows (`audit.yaml`, `spec_planning.yaml`, `hotfix.yaml`, plus `inherit: audit` overlays) ship as ready-to-copy templates under [`skills/acdd/references/acdd-workflow-examples/`](../../skills/acdd/references/acdd-workflow-examples/README.md).
 2. **Automatic workspace default**: When no explicit workflow is specified (`--workflow`,
    `ACDD_WORKFLOW`, spec `workflow:`, or `specs.<name>.workflow`), ACDD uses
@@ -84,7 +96,7 @@ Every `v2` workflow requires `version: 2` and supports these top-level fields:
 
 ```yaml
 version: 2
-inherit: code                  # Optional: base | code | documentation | none | <rel-path>[:<sha256_prefix>]
+inherit: code                  # Optional: base | code | documentation | debloat | none | <rel-path>[:<sha256_prefix>]
 git:
   isolation: worktree          # worktree | in_place
   worktrees: manual            # manual | managed
@@ -113,7 +125,7 @@ gates_patch: []                # Patch inherited gates by id/cursor/after/before
 
 - `inherit: none` (or omitted): Compiles a standalone workflow from scratch with no
   inherited agents, commands, proofs, guidance, contours, or gates.
-- `inherit: base | code | documentation | <path>[:<sha256_prefix>]`:
+- `inherit: base | code | documentation | debloat | <path>[:<sha256_prefix>]`:
   - `paths`, `agents`, `commands`, `scope_args_by_pattern`, `proofs`, `guidance`,
     `contours`, `gate_templates`, `limits`, and `modules` merge field-wise / by key
     (supporting `PatchField` null-clearing on nullable fields; `base.yaml`
@@ -273,5 +285,5 @@ Every gate declares its exact context lenses in `context:` (either as a string s
 ## Reference Examples
 
 - See the starter overlay template in [`acdd_workflow.yaml.example`](acdd_workflow.yaml.example) (symlink into `skills/acdd/references/`) and the complete field guide in [`skills/acdd/references/workflow-reference.md`](../../skills/acdd/references/workflow-reference.md).
-- Embedded core workflows: [`base.yaml`](../../crates/acdd-state/src/workflow/embedded/base.yaml), [`code.yaml`](../../crates/acdd-state/src/workflow/embedded/code.yaml), and [`documentation.yaml`](../../crates/acdd-state/src/workflow/embedded/documentation.yaml). Auxiliary workflow templates (`audit.yaml`, `spec_planning.yaml`, `hotfix.yaml`, `memory_optimize.yaml`) live in [`skills/acdd/references/acdd-workflow-examples/`](../../skills/acdd/references/acdd-workflow-examples/README.md).
+- Embedded core workflows: [`base.yaml`](../../crates/acdd-state/src/workflow/embedded/base.yaml), [`code.yaml`](../../crates/acdd-state/src/workflow/embedded/code.yaml), [`documentation.yaml`](../../crates/acdd-state/src/workflow/embedded/documentation.yaml), and [`debloat.yaml`](../../crates/acdd-state/src/workflow/embedded/debloat.yaml). Auxiliary workflow templates (`audit.yaml`, `spec_planning.yaml`, `hotfix.yaml`, `memory_optimize.yaml`) live in [`skills/acdd/references/acdd-workflow-examples/`](../../skills/acdd/references/acdd-workflow-examples/README.md).
 - See [Workspace configuration](configuration.md#declarative-acdd-workflow-and-role-configuration) for loading precedence and `acdd.yaml` adapter settings.

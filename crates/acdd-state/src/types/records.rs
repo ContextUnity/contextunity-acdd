@@ -329,6 +329,13 @@ pub struct GateArtifactRecord {
     pub created_at: String,
 }
 
+impl GateArtifactRecord {
+    /// Replaces the serialized JSON payload of this artifact.
+    pub fn replace_payload_json(&mut self, payload_json: String) {
+        self.payload_json = payload_json;
+    }
+}
+
 /// Row representation for the `blackboard` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BlackboardRecord {

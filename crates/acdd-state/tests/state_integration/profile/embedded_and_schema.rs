@@ -74,6 +74,26 @@ fn embedded_workflows_resolve_and_validate_matrix() {
             false,
             Err(ErrorCode::DomainCapabilityUnavailable),
         ),
+        ("debloat", None, false, Ok(())),
+        ("debloat", None, true, Err(ErrorCode::CommandUnbound)),
+        (
+            "debloat",
+            Some(&docs_disabled),
+            false,
+            Err(ErrorCode::DomainCapabilityUnavailable),
+        ),
+        (
+            "debloat",
+            Some(&code_disabled),
+            false,
+            Err(ErrorCode::DomainCapabilityUnavailable),
+        ),
+        (
+            "debloat",
+            Some(&code_docs_disabled),
+            false,
+            Err(ErrorCode::DomainCapabilityUnavailable),
+        ),
     ];
 
     for &(name, mods, require_bound, expected) in cases {

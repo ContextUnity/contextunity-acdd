@@ -335,7 +335,15 @@ impl Checkout {
                     "linked"
                 })
             );
-            assert_eq!(run.target_base_commit.as_ref().unwrap().as_str(), self.head);
+            let expected_base_commit = if name == "lineage" {
+                acdd_core::git::resolve_git_commit(&self.linked, "primary").unwrap()
+            } else {
+                self.head.clone()
+            };
+            assert_eq!(
+                run.target_base_commit.as_ref().unwrap().as_str(),
+                expected_base_commit
+            );
             assert_eq!(run.worktree.as_deref(), expected.to_str());
             assert!(
                 matches!(self.shared.execute(Self::sync_cmd(&run.run_id)).unwrap(),

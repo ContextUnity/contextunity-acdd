@@ -4,7 +4,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 
 - **Default workspace file**: `.acdd/workflows/default.yaml` (falls back to embedded `code` when absent).
 - **Custom workflows folder**: `.acdd/workflows/<name>.yaml` (configured via `workflows_dirs:` in `acdd.yaml`).
-- **Embedded workflows vs. reference templates**: 3 core workflows (`base`, `code`, `documentation`) are embedded in the binary; `audit`, `spec_planning`, `hotfix`, and `memory_optimize` live in `skills/acdd/references/acdd-workflow-examples/`.
+- **Embedded workflows vs. reference templates**: 4 core workflows (`base`, `code`, `documentation`, `debloat`) are embedded in the binary; `audit`, `spec_planning`, `hotfix`, and `memory_optimize` live in `skills/acdd/references/acdd-workflow-examples/`.
 
 ---
 
@@ -13,7 +13,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 | Key | Type | Summary |
 | --- | --- | --- |
 | `version` | `2` (integer) | Required schema version (must be `2`). |
-| `inherit` | string | Built-in workflow (`base`, `code`, `documentation`), `"none"`, or relative file path with optional SHA-256 pin. |
+| `inherit` | string | Built-in workflow (`base`, `code`, `documentation`, `debloat`), `"none"`, or relative file path with optional SHA-256 pin. |
 | `git` | object | Git isolation and worktree cleanup policy (`isolation`, `worktrees`). |
 | `save` | string | Default save action on terminal root gates (`"none"` or `"commit"`). |
 | `tags` | list or `null` | Allowed task tags (`"default"` always allowed; `code` adds `"docs"`). |
@@ -33,7 +33,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 
 ### `inherit:` & `git:` details
 
-- **`inherit` values**: `"base"`, `"code"`, `"documentation"`, `"default"` (workspace `.acdd/workflows/default.yaml`), `"none"`, or `"<relpath>[:<sha256_prefix>]"`.
+- **`inherit` values**: `"base"`, `"code"`, `"documentation"`, `"debloat"`, `"default"` (workspace `.acdd/workflows/default.yaml`), `"none"`, or `"<relpath>[:<sha256_prefix>]"`.
 - **Content pin**: appending `:<7..64 hex chars>` fails closed if the parent file changes unexpectedly.
 - **`git.isolation`**: `"worktree"` (isolated branch under `.worktrees/<run>`) or `"in_place"` (`--in-place` overrides this and neutralizes `save: commit` to `none`).
 - **`git.worktrees`**: `"manual"` (user/agent manages worktrees) or `"managed"` (engine creates and cleans worktrees automatically).

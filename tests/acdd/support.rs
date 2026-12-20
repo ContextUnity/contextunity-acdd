@@ -84,6 +84,16 @@ impl TestProvider {
                         input_schema: SchemaDef::object(),
                         observes_changed_paths: false,
                     },
+                    CheckCapability {
+                        name: "score".to_owned(),
+                        input_schema: {
+                            let mut s = SchemaDef::object();
+                            s.properties
+                                .insert("min_delta".to_owned(), SchemaDef::of_type("number"));
+                            s
+                        },
+                        observes_changed_paths: false,
+                    },
                 ],
                 context: vec![
                     ContextCapability {

@@ -1,6 +1,6 @@
 # How to Override Built-in Workflows
 
-You rarely need to write a `WorkflowDef` from scratch. Create `.acdd/workflows/default.yaml` (or `.acdd/workflows/<name>.yaml`) and set `inherit:` to an embedded workflow (`base`, `code`, `documentation`) or a local workflow file.
+You rarely need to write a `WorkflowDef` from scratch. Create `.acdd/workflows/default.yaml` (or `.acdd/workflows/<name>.yaml`) and set `inherit:` to an embedded workflow (`base`, `code`, `documentation`, `debloat`) or a local workflow file.
 
 ## Inheritance & patching rules
 

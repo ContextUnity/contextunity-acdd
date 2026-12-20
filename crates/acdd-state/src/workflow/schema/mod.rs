@@ -91,7 +91,7 @@ pub struct WorkflowDef {
 pub struct ResolvedWorkflow {
     /// Workflow schema version (`2`).
     pub version: u32,
-    /// Resolved workflow identifier (e.g. `"base"`, `"code"`, `"documentation"`, or workspace relative path).
+    /// Resolved workflow identifier (e.g. `"base"`, `"code"`, `"documentation"`, `"debloat"`, or workspace relative path).
     #[serde(alias = "profile_id")]
     pub workflow_id: acdd_core::contracts::ids::ProfileId,
     /// Resolved Git isolation/worktree policy.

@@ -338,8 +338,15 @@ pub(super) fn probe_interrupted_archive(
         return Ok(None);
     }
 
-    let provisional =
-        build_provisional_receipt(snapshot, node, &current_tree, None, &closure.closed_at, req)?;
+    let provisional = build_provisional_receipt(
+        snapshot,
+        node,
+        pf.machine_profile,
+        &current_tree,
+        None,
+        &closure.closed_at,
+        req,
+    )?;
     let blackboard_items = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?;
     let render_input = build_archive_render_input(
         snapshot,
@@ -521,6 +528,41 @@ fn build_prune_cleanup_manifest(
     cleanup_manifest
 }
 
+fn attach_receipt_need_proofs(
+    summary_json: String,
+    plan: &TransitionPlan,
+) -> Result<String, AcddError> {
+    let Some(receipt) = super::extract_receipt_from_plan(plan) else {
+        return Ok(summary_json);
+    };
+    if receipt.need_proofs.is_empty() {
+        return Ok(summary_json);
+    }
+    let mut val: serde_json::Value = serde_json::from_str(&summary_json).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("failed decoding tombstone summary_json: {err}"),
+        )
+    })?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "need_proofs".to_owned(),
+            serde_json::to_value(&receipt.need_proofs).map_err(|err| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("failed serializing tombstone need_proofs: {err}"),
+                )
+            })?,
+        );
+    }
+    serde_json::to_string(&val).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("failed encoding tombstone summary_json: {err}"),
+        )
+    })
+}
+
 pub(super) fn finalize_with_prune(
     pf: &SubmitPreflight<'_>,
     layout: Option<&RepoWorktreeLayout>,
@@ -589,6 +631,7 @@ pub(super) fn finalize_with_prune(
 
     let (_, summary_json, metrics_json) =
         build_completed_run_digest(snapshot, &tombstone_seed, closure)?;
+    let summary_json = attach_receipt_need_proofs(summary_json, plan)?;
     let tombstone = RunTombstoneRecord {
         summary_json,
         metrics_json,
