@@ -158,6 +158,7 @@
           <li><strong><code>hotfix</code></strong> — a <code>--goal</code> fix with review and tests, no spec file.</li>
           <li><strong><code>audit</code></strong> — read-only recon → analyze → triage, with <code>security-sast</code>, <code>pr-code-review</code>, and <code>architecture-hygiene</code> overlays emitting reports.</li>
           <li><strong><code>documentation</code></strong> — living docs and executable <code>acdd-rule</code> checks, no compiler needed.</li>
+          <li><strong><code>debloat</code></strong> — audit → plan → remediate → lock_rules → verify_score → handoff with before/after cleanliness scorecards.</li>
           <li><strong><code>spec_planning</code> · <code>memory_optimize</code></strong> — draft and review specs; fold run retrospectives into repository memory.</li>
         </ul>
         <p class="panel-footnote">
@@ -558,8 +559,8 @@ settings:
 
     <div class="wf-strip">
       <div class="wf-strip-item">
-        <span class="wf-strip-label">Embedded (3)</span>
-        <span><code>base</code> · <code>code</code> · <code>documentation</code> — compiled into the binary</span>
+        <span class="wf-strip-label">Embedded (4)</span>
+        <span><code>base</code> · <code>code</code> · <code>debloat</code> · <code>documentation</code> — compiled into the binary</span>
       </div>
       <div class="wf-strip-item">
         <span class="wf-strip-label">Templates (4)</span>

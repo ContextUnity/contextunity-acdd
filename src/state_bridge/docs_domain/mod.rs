@@ -464,10 +464,11 @@ impl DocsDomainProvider {
             );
         }
 
-        let mut available_workflows: BTreeSet<String> = ["base", "code", "documentation"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let mut available_workflows: BTreeSet<String> =
+            ["base", "code", "debloat", "documentation"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
         for p in collect_profile_dir_files(
             &req.worktree,
             &worktree_adapter.ignored_names,

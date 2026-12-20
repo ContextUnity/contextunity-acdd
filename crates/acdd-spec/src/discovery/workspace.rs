@@ -49,6 +49,20 @@ pub struct WorkspaceSpecScan {
     pub errors: Vec<WorkspaceSpecScanError>,
 }
 
+fn is_gitignored(rel: &str, gitignored: &BTreeSet<String>) -> bool {
+    if gitignored.contains(rel) {
+        return true;
+    }
+    let mut cur = rel;
+    while let Some((parent, _)) = cur.rsplit_once('/') {
+        if gitignored.contains(parent) {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
 /// Scan all active non-archive spec documents across `collections`.
 pub fn collect_workspace_specs(
     root: &Path,
@@ -204,7 +218,7 @@ fn collect_workspace_specs_cached_inner(
                 .strip_prefix(ctx.root)
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
-            if ctx.gitignored.contains(&rel_str) {
+            if is_gitignored(&rel_str, ctx.gitignored) {
                 continue;
             }
             let ft = match entry.file_type() {
@@ -295,11 +309,44 @@ fn collect_workspace_specs_cached_inner(
             gitignored: &gitignored,
         };
         for dir in dirs {
+            let dir_rel = dir
+                .strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| dir.to_string_lossy().replace('\\', "/"));
+            if !dir_rel.is_empty() && is_gitignored(&dir_rel, &gitignored) {
+                continue;
+            }
             walk(&ctx, &dir, &mut found, &mut errors, parsed);
         }
     }
     WorkspaceSpecScan {
         specs: found.into_values().collect(),
         errors,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_gitignored;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn is_gitignored_matches_exact_and_descendants_without_prefix_leak() {
+        let ignored = BTreeSet::from([
+            "docs/memories/.retro".to_owned(),
+            "docs/plans/local.md".to_owned(),
+        ]);
+        assert!(is_gitignored("docs/memories/.retro", &ignored));
+        assert!(is_gitignored("docs/memories/.retro/default", &ignored));
+        assert!(is_gitignored(
+            "docs/memories/.retro/default/LN-006.md",
+            &ignored
+        ));
+        assert!(is_gitignored("docs/plans/local.md", &ignored));
+        assert!(!is_gitignored("docs/memories/.retro_other/a.md", &ignored));
+        assert!(!is_gitignored(
+            "docs/memories/git-and-worktrees.md",
+            &ignored
+        ));
     }
 }

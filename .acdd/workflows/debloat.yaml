@@ -1,0 +1,8 @@
+version: 2
+inherit: debloat
+
+commands:
+  verify_all:
+    command: "./scripts/check-full-repo.sh"
+    description: "Run fast sequential pre-checks, then Linux workspace tests and macOS SSH verification in parallel."
+    timeout_seconds: 1800
