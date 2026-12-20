@@ -129,6 +129,7 @@ fn doc_rule_violation(
         suggestion: None,
         fix: None,
         escalated: false,
+        duplicated_lines: None,
     }
 }
 
@@ -160,6 +161,7 @@ pub(in crate::db::lint) fn push_arch_violation(
         suggestion: None,
         fix: loaded.spec.fix.clone(),
         escalated: false,
+        duplicated_lines: None,
     });
 }
 
@@ -330,6 +332,7 @@ fn append_unused_zone_violations(
             )),
             fix: None,
             escalated: false,
+            duplicated_lines: None,
         });
     }
 }

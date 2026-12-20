@@ -46,6 +46,7 @@ pub(in crate::db::lint) fn push_violation<'v>(
         suggestion: Some(suggestion.to_owned()),
         fix: Some(suggestion.to_owned()),
         escalated: false,
+        duplicated_lines: None,
     });
     &mut violations[pushed]
 }

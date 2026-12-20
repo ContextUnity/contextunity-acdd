@@ -45,7 +45,6 @@ pub(crate) use docs_lint::document_diagnostics_paged;
 pub use edit_pulse::EditPulseRequest;
 pub use eval::{eval_rules, RuleEvalRequest};
 use hygiene::baseline_source::BaselineSource;
-pub(crate) use syntax::prod_max_end_by_path;
 pub use syntax::syntax_paged;
 pub use types::LintDiffContext;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
@@ -69,20 +68,20 @@ pub struct LintRequest<'a> {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct LintReport {
     categories: Vec<LintCategory>,
-    rules_evaluated: usize,
-    violations: Vec<LintViolation>,
+    pub(crate) rules_evaluated: usize,
+    pub(crate) violations: Vec<LintViolation>,
     reuse_hints: Vec<String>,
     /// Enabled diff-scoped rules that could not compare against a baseline revision, with why.
     #[serde(default)]
-    skipped_rules: Vec<SkippedRule>,
-    generation: String,
+    pub(crate) skipped_rules: Vec<SkippedRule>,
+    pub(crate) generation: String,
 }
 
 /// A diff-scoped rule that did not run, and why.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct SkippedRule {
-    rule_id: acdd_core::contracts::ids::RuleId,
-    reason: String,
+pub(crate) struct SkippedRule {
+    pub(crate) rule_id: acdd_core::contracts::ids::RuleId,
+    pub(crate) reason: String,
 }
 
 /// Evaluates the request once without the reader cache and returns one page (direct-connection callers and tests).
@@ -95,7 +94,7 @@ pub fn run_lint_with_diff(
 }
 
 /// Evaluates every requested rule once; the page window of `request` only selects the generation.
-fn evaluate_lint(
+pub(crate) fn evaluate_lint(
     conn: &Connection,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,

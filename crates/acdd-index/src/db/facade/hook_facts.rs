@@ -105,7 +105,7 @@ impl CodeMapReader {
         #[cfg(feature = "lint")]
         {
             let prefixes: Vec<&str> = code_files.iter().map(String::as_str).collect();
-            for (path, end) in crate::db::lint::prod_max_end_by_path(conn, &prefixes)? {
+            for (path, end) in crate::db::test_scope::prod_max_end_by_path(conn, &prefixes)? {
                 if let Some(fact) = facts.paths.get_mut(&path) {
                     fact.set_prod_end(end);
                 }

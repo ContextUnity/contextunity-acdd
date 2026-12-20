@@ -331,6 +331,16 @@ pub(crate) fn cognitive_complexity_limit(lint: Option<&LintConfig>) -> usize {
     DEFAULT_MAX_COGNITIVE_COMPLEXITY
 }
 
+/// Default production-lines limit used when `feature = "lint"` is disabled; mirrors `syntax.file_prod_lines_exceeded`.
+#[cfg(not(feature = "lint"))]
+const DEFAULT_MAX_FILE_PROD_LINES: usize = 1000;
+
+/// Non-lint production-lines threshold mirroring the `acdd_lint` default.
+#[cfg(not(feature = "lint"))]
+pub(crate) const fn file_prod_lines_limit() -> usize {
+    DEFAULT_MAX_FILE_PROD_LINES
+}
+
 /// Single batched entry point: loads nodes and intra-file edges for `paths` once and classifies each.
 pub(crate) fn classify_files(
     conn: &Connection,

@@ -55,6 +55,9 @@ pub struct LintViolation {
     /// Rule-specific escalation of a built-in finding: keeps its severity when the rule's settings are applied.
     #[serde(skip)]
     pub escalated: bool,
+    /// Canonical duplicated LOC from `DuplicateGroup.duplicated_lines` when emitted by the duplicates lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicated_lines: Option<usize>,
 }
 
 impl LintViolation {
@@ -86,6 +89,7 @@ impl Default for LintViolation {
             suggestion: None,
             fix: None,
             escalated: false,
+            duplicated_lines: None,
         }
     }
 }

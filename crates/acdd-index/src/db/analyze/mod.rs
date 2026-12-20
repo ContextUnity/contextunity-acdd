@@ -8,6 +8,7 @@ mod entrypoints;
 pub(crate) mod file_domains;
 pub mod hotspots;
 mod path;
+pub mod score;
 
 use crate::db::{
     paging::QueryBudget, reader::diagnostics::analyze_summary_paged,
@@ -34,6 +35,7 @@ pub enum AnalyzeMode {
     DiffImpact,
     Cochange,
     FileDomains,
+    Score,
 }
 
 impl AnalyzeMode {
@@ -46,6 +48,7 @@ impl AnalyzeMode {
         Self::DiffImpact,
         Self::Cochange,
         Self::FileDomains,
+        Self::Score,
     ];
 
     pub const fn as_str(&self) -> &'static str {
@@ -58,6 +61,7 @@ impl AnalyzeMode {
             Self::DiffImpact => "diff_impact",
             Self::Cochange => "cochange",
             Self::FileDomains => "file_domains",
+            Self::Score => "score",
         }
     }
 }
@@ -101,9 +105,19 @@ pub struct AnalyzeRequest<'a> {
     pub lint: Option<&'a LintConfig>,
 }
 
+/// Extended SQLite query budget for full 6-category `AnalyzeMode::Score` runs.
+const SCORE_QUERY_BUDGET_SECS: u64 = 60;
+
 /// Dispatches any read-only code-map analysis mode over already-indexed SQLite facts.
 pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<Value> {
-    let budget = QueryBudget::new(conn);
+    let budget = if req.mode == AnalyzeMode::Score {
+        QueryBudget::with_duration(
+            conn,
+            std::time::Duration::from_secs(SCORE_QUERY_BUDGET_SECS),
+        )
+    } else {
+        QueryBudget::new(conn)
+    };
     budget.check()?;
     let result = match req.mode {
         AnalyzeMode::Summary => {
@@ -138,6 +152,15 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
         AnalyzeMode::FileDomains => {
             file_domains::analyze_file_domains(conn, req.target, req.page, &budget, req.lint)
         }
+        AnalyzeMode::Score => score::analyze_score(
+            conn,
+            req.mode.as_str(),
+            req.target,
+            req.page,
+            req.root,
+            req.lint,
+            &budget,
+        ),
     }?;
     budget.check()?;
     Ok(result)
