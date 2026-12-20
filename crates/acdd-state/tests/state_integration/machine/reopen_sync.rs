@@ -346,7 +346,7 @@ fn completed_t4_node(
         parent_id: Some(acdd_core::contracts::ids::NodeId::new(parent_id).unwrap()),
         kind,
         task_ref: Some(t("T4")),
-        gate_id: gate_id.to_owned(),
+        gate_id: acdd_core::contracts::ids::NodeGateId::new(gate_id).unwrap(),
         seq_order,
         status: NodeStatus::Completed,
         node_version: 1,
@@ -493,7 +493,7 @@ fn extend_scope_supports_non_terminal_root_polish_only() {
     } else {
         let mut polish_node = find_node(&polish_snap, "root:handoff").clone();
         polish_node.node_id = acdd_core::contracts::ids::NodeId::new("root:polish").unwrap();
-        polish_node.gate_id = "polish".to_owned();
+        polish_node.gate_id = acdd_core::contracts::ids::NodeGateId::new("polish").unwrap();
         polish_node.status = NodeStatus::Ready;
         polish_node.scope = polish_scope;
         polish_snap.nodes.push(polish_node);
@@ -947,10 +947,13 @@ fn unified_tree_nested_shards_when_empty_and_reopen_sync_matrix() {
         ))))
         .unwrap();
     };
-    assert!(snap(&rid).nodes.iter().any(|n| n.gate_id == "skip_me"
-        && n.status == S::Completed
-        && n.claim_revision == 0
-        && n.accepted_tree.is_none()));
+    assert!(snap(&rid)
+        .nodes
+        .iter()
+        .any(|n| n.gate_id.as_str() == "skip_me"
+            && n.status == S::Completed
+            && n.claim_revision == 0
+            && n.accepted_tree.is_none()));
     let (mut s1_sub, mut pre_reop) = (String::new(), snap(&rid));
     for s in ["S1", "S2"] {
         step(&format!("{s}.stage.step_a"));
@@ -958,7 +961,7 @@ fn unified_tree_nested_shards_when_empty_and_reopen_sync_matrix() {
         let tr = snap(&rid)
             .nodes
             .into_iter()
-            .find(|n| n.gate_id == "sub" && n.status == S::Ready)
+            .find(|n| n.gate_id.as_str() == "sub" && n.status == S::Ready)
             .and_then(|n| n.task_ref)
             .unwrap();
         assert!(tr.as_str().len() <= 64);

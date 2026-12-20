@@ -590,7 +590,7 @@ fn v061_profile_purity_docs_strip_patches_and_scope_args_matrix() {
         None,
     )
     .unwrap();
-    assert_eq!(default_no_ws.workflow_id, "code");
+    assert_eq!(default_no_ws.workflow_id.as_str(), "code");
     assert_eq!(default_no_ws.git.isolation, IsolationMode::Worktree);
     assert_eq!(default_no_ws.default_tools.len(), 17);
 

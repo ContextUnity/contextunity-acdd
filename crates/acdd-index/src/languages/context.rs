@@ -241,7 +241,7 @@ impl LanguageContext {
     fn is_workspace_activated(&self, rule: &manifests::syntax::SyntaxRule) -> bool {
         self.workspace_activated_rules
             .get(&rule.pack)
-            .is_some_and(|ids| ids.contains(&rule.id))
+            .is_some_and(|ids| ids.contains(rule.id.as_str()))
     }
 
     pub(crate) fn prepare_named_member_rules(&mut self) {
@@ -747,7 +747,7 @@ pub(crate) fn execute_call_rules<'source>(
         }
         facts.push_semantic_fact(effective.fact(
             crate::semantic::SemanticOccurrence {
-                owner_id: ctx.owner.to_owned(),
+                owner_id: crate::models::SymbolNodeId::new(ctx.owner),
                 line: position.row + ctx.offset + 1,
                 column: position.column,
             },
@@ -802,7 +802,7 @@ pub(crate) fn file_providers(facts: &mut Facts, context: &LanguageContext) {
         for literal in target.paths(&path, language.as_str()) {
             facts.push_semantic_fact(effective.fact(
                 crate::semantic::SemanticOccurrence {
-                    owner_id: id.clone(),
+                    owner_id: crate::models::SymbolNodeId::new(id.clone()),
                     line: 1,
                     column: 0,
                 },

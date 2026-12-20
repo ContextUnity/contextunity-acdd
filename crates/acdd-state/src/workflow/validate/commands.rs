@@ -25,12 +25,7 @@ fn validate_scope_args_map(
 pub(super) fn validate_commands(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
     validate_scope_args_map(&profile.scope_args_by_pattern, "scope_args_by_pattern")?;
     for (name, cmd) in &profile.commands {
-        if name.trim().is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "command slot name cannot be empty",
-            ));
-        }
+        acdd_core::contracts::ids::CommandId::new(name)?;
         match cmd {
             CommandDef::Unbound { unbound, .. } => {
                 if !unbound {

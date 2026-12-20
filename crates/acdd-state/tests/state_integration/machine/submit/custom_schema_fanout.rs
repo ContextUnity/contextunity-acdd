@@ -59,7 +59,7 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
     let syn_node_id = snap
         .nodes
         .iter()
-        .find(|n| n.gate_id == "synthesize")
+        .find(|n| n.gate_id.as_str() == "synthesize")
         .expect("pre-task synthesize node")
         .node_id
         .clone();
@@ -215,7 +215,7 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
         snap.nodes
             .iter()
             .find(|n| {
-                n.gate_id == "review"
+                n.gate_id.as_str() == "review"
                     && n.parent_id.as_ref().map(|p| p.as_str()) == Some("root:blueprint_synthesis")
             })
             .unwrap()
@@ -367,7 +367,7 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
             worker_id: Some(w("b-1")),
             claim_revision: Some(1),
             test_target: None,
-            command_id: Some("build_check".to_owned()),
+            command_id: Some(acdd_core::contracts::ids::CommandId::new("build_check").unwrap()),
             command_line: Some("cargo test".to_owned()),
             resolved_commands: vec!["cargo test".to_owned()],
             action_id: None,

@@ -84,7 +84,7 @@ impl SemanticIdentity {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticOccurrence {
-    pub owner_id: String,
+    pub owner_id: crate::models::SymbolNodeId,
     pub line: usize,
     pub column: usize,
 }
@@ -92,10 +92,10 @@ pub struct SemanticOccurrence {
 impl SemanticOccurrence {
     /// Renames the owner through `ids`; reports whether it changed.
     pub(crate) fn remap_owner(&mut self, ids: &std::collections::HashMap<String, String>) -> bool {
-        let Some(replacement) = ids.get(&self.owner_id) else {
+        let Some(replacement) = ids.get(self.owner_id.as_str()) else {
             return false;
         };
-        self.owner_id.clone_from(replacement);
+        self.owner_id.0.clone_from(replacement);
         true
     }
 }

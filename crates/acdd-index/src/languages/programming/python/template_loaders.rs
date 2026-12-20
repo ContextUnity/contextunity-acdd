@@ -795,6 +795,6 @@ fn extract_configured(
         is_test: false,
         language: crate::models::tags::LanguageId::Python,
         generated: false,
-        details: serde_json::json!({"provider":provider_module,"pack":pack,"rule":rule,"import_modules":[provider_module,"pathlib"],"value_flow":crate::semantic::types::model::ValueFlowFacts { framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts { facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(crate::semantic::types::framework_facts::ExtractionRuleOrigin { pack: pack.clone(), rule: rule.clone() })], ..Default::default() })), ..Default::default() }}),
+        details: serde_json::json!({"provider":provider_module,"pack":pack,"rule":rule,"import_modules":[provider_module,"pathlib"],"value_flow":crate::semantic::types::model::ValueFlowFacts { framework: Some(Box::new(crate::semantic::types::model::FrameworkScopeFacts { facts: vec![crate::semantic::types::model::FrameworkFact::RuleOrigin(crate::semantic::types::framework_facts::ExtractionRuleOrigin { pack: pack.clone(), rule: rule.to_string() })], ..Default::default() })), ..Default::default() }}),
     });
 }

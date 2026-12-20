@@ -524,7 +524,7 @@ mod tests {
             run_name: RunName::new("fmt").unwrap(),
             collection: None,
             workspace: "/tmp/ws".to_owned(),
-            profile_id: "code".to_owned(),
+            profile_id: acdd_core::contracts::ids::ProfileId::new("code").unwrap(),
             profile_json: "{}".to_owned(),
             spec_path: None,
             spec_id: None,

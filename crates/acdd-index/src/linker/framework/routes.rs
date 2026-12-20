@@ -42,7 +42,7 @@ impl HttpTargetContexts {
                     .entry(rule.pack.clone())
                     .or_default()
                     .insert(
-                        rule.id.clone(),
+                        rule.id.to_string(),
                         PreparedHttpTargetContext {
                             request_owners: context.request_owners.iter().cloned().collect(),
                             route_owners: context.route_owners.iter().cloned().collect(),

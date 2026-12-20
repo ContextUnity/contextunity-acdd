@@ -188,7 +188,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
                     node_id: Some(node.node_id.clone()),
                     recipient_node_id: None,
                     subtask_ref: None,
-                    gate: Some(node.gate_id.clone()),
+                    gate: Some(node.gate_id.as_str().to_owned()),
                     author: "system".to_owned(),
                     topic: crate::types::BlackboardTopic::Notes,
                     status: crate::types::BlackboardStatus::Open,

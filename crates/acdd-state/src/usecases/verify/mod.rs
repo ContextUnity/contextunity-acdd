@@ -180,7 +180,7 @@ struct VerifyEnv<'a> {
 /// Immutable per-claim inputs of the `call:` and `command:` phases.
 struct GateRun<'a> {
     cursor: &'a NodeCursor,
-    node_id: &'a str,
+    node_id: &'a acdd_core::contracts::ids::NodeId,
     gate_id: &'a GateId,
     gate_def: &'a GateDef,
     req: &'a VerifyReq,
@@ -417,7 +417,7 @@ impl VerifyEnv<'_> {
                 .latest_trace(run_id, node.node_id.as_str(), node.claim_revision)?
                 .is_some_and(|t| {
                     t.status == TraceStatus::Running
-                        && t.action_id.as_deref() == Some(call_ref.as_str())
+                        && t.action_id.as_ref().map(|a| a.as_str()) == Some(call_ref.as_str())
                 }))
     }
 
@@ -442,11 +442,12 @@ impl VerifyEnv<'_> {
         let call_snap = self.backend.load_run_graph(g.run_id)?.ok_or_else(|| {
             AcddError::new(ErrorCode::BackendConflict, "run disappeared before call")
         })?;
-        let call_node = verify_active_node_cas(&call_snap, g.node_id, g.req, Some(g.captured))?;
+        let call_node =
+            verify_active_node_cas(&call_snap, g.node_id.as_str(), g.req, Some(g.captured))?;
         let mut prev_abort_row = None;
         if let Some(prev) =
             self.backend
-                .latest_trace(g.run_id, g.node_id, call_node.claim_revision)?
+                .latest_trace(g.run_id, g.node_id.as_str(), call_node.claim_revision)?
         {
             if prev.status == TraceStatus::Running {
                 let prev_row_id = prev.trace_row_id.ok_or_else(|| {
@@ -455,7 +456,9 @@ impl VerifyEnv<'_> {
                         "running trace missing trace_row_id",
                     )
                 })?;
-                if cap.mutating && prev.action_id.as_deref() == Some(call_ref.as_str()) {
+                if cap.mutating
+                    && prev.action_id.as_ref().map(|a| a.as_str()) == Some(call_ref.as_str())
+                {
                     drop(call_lock);
                     return Ok(recover_running_mutating_trace(
                         self.provider,
@@ -501,9 +504,14 @@ impl VerifyEnv<'_> {
                     contract_revision: call_node.contract_revision,
                     execution_digest: g.execution_digest.to_owned(),
                     idempotency_key: Some(idempotency_key.clone()),
-                    command_id: g.gate_def.command.clone(),
+                    command_id: g
+                        .gate_def
+                        .command
+                        .as_deref()
+                        .map(acdd_core::contracts::ids::CommandId::new)
+                        .transpose()?,
                     command_line: g.resolved_commands.first().cloned(),
-                    action_id: Some(call_ref.clone()),
+                    action_id: Some(acdd_core::contracts::ids::ActionId::new(call_ref.clone())?),
                     test_target: g.req.test_target.clone(),
                     candidate_tree_before: g.candidate_tree_before.clone(),
                     log_relpath: g.log_relpath.to_owned(),
@@ -572,7 +580,7 @@ impl VerifyEnv<'_> {
             claim_revision: g.captured.claim_revision,
             worktree: g.target_worktree.to_path_buf(),
             primary_worktree: self.primary.clone(),
-            command_id: cmd_id.clone(),
+            command_id: acdd_core::contracts::ids::CommandId::new(cmd_id.clone())?,
             command,
             scope: g.admitted_scope.to_vec(),
             profile_scope_args: profile.scope_args_by_pattern.clone(),
@@ -614,22 +622,28 @@ fn verify_input(
     resolved_commands: Vec<String>,
     started_at: String,
     executed: ExecutedGate,
-) -> VerifyInput {
-    VerifyInput {
+) -> Result<VerifyInput, AcddError> {
+    Ok(VerifyInput {
         node_cursor: cursor,
         worker_id: req.worker_id,
         claim_revision: req.claim_revision,
         test_target: req.test_target,
-        command_id: gate_def.command,
+        command_id: gate_def
+            .command
+            .map(acdd_core::contracts::ids::CommandId::new)
+            .transpose()?,
         command_line: executed.command_line,
         resolved_commands,
-        action_id: gate_def.call,
+        action_id: gate_def
+            .call
+            .map(acdd_core::contracts::ids::ActionId::new)
+            .transpose()?,
         index_generation: executed.index_generation,
         live_files_digest: executed.live_files_digest,
         log_relpath: executed.log_relpath,
         started_at,
         exec_obs: executed.exec_obs,
-    }
+    })
 }
 
 pub(crate) fn handle_verify_dyn(
@@ -720,7 +734,7 @@ pub(crate) fn handle_verify_with_failure_return(
             resolved_commands,
             scope.started_at,
             executed,
-        );
+        )?;
         let result = env.persist_and_finalize(
             &loaded.snapshot,
             &loaded.machine_profile,
@@ -783,9 +797,10 @@ pub(crate) fn handle_verify_with_failure_return(
         live_files_digest: live_files_digest.clone(),
     })?;
 
+    let run_node_id = acdd_core::contracts::ids::NodeId::new(node_id.clone())?;
     let run = GateRun {
         cursor: &cursor,
-        node_id: &node_id,
+        node_id: &run_node_id,
         gate_id: &gate_id,
         gate_def: &gate_def,
         req: &req,
@@ -881,7 +896,7 @@ pub(crate) fn handle_verify_with_failure_return(
         resolved_commands,
         scope.started_at,
         executed,
-    );
+    )?;
     let res = env.persist_and_finalize(
         &latest_snapshot,
         &loaded.machine_profile,

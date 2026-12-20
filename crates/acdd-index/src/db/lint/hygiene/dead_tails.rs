@@ -35,7 +35,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
             }
             violations.push(LintViolation {
                 category: LintCategory::DeadTails,
-                rule_id: rule_id.to_string(),
+                rule_id: LintViolation::static_rule_id(rule_id.as_str()),
                 severity: LintSeverity::Warn,
                 path: node.path.clone(),
                 line: Some(crate::models::sql_usize(node.line, 1)),
@@ -55,7 +55,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
         }
         violations.push(LintViolation {
             category: LintCategory::DeadTails,
-            rule_id: BuiltinRuleId::DeadTailsDanglingCall.to_string(),
+            rule_id: LintViolation::static_rule_id(BuiltinRuleId::DeadTailsDanglingCall.as_str()),
             severity: LintSeverity::Error,
             path: d.path,
             line: None,

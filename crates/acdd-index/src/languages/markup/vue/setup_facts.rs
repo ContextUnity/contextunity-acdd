@@ -315,7 +315,7 @@ fn macro_fact(
     Some(ComponentMacroFact {
         origin: ExtractionRuleOrigin {
             pack: rule.pack.clone(),
-            rule: rule.id.clone(),
+            rule: rule.id.to_string(),
         },
         role,
         callee: callee.into(),
@@ -673,7 +673,7 @@ fn collect_configured_component(
                     wrapper: wrapped.then(|| rule.key()),
                     origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                         pack: rule.pack.clone(),
-                        rule: rule.id.clone(),
+                        rule: rule.id.to_string(),
                     },
                 },
             )

@@ -434,7 +434,7 @@ impl ReferenceLinker for TypeScriptLinker {
         };
         if !context.syntax_rules.iter().any(|rule| {
             rule.pack == origin.pack
-                && rule.id == origin.rule
+                && rule.id.as_str() == origin.rule
                 && context.is_syntax_rule_active(rule, phase.path, signals)
                 && matches!(
                     rule.operation,

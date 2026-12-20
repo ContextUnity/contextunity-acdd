@@ -45,12 +45,18 @@ impl DocRuleFacts {
         for item in detail_items(details, "arch_rules") {
             let rule = item.get("rule").unwrap_or(item).clone();
             if let Ok(spec) = serde_json::from_value::<ArchRuleSpec>(rule) {
-                let path = rel.to_owned();
-                let source = Some(RuleSource {
-                    path,
-                    line: item_line(item),
-                });
-                self.doc_rules.push(LoadedRule { spec, source });
+                if let Ok(rule_id) = acdd_core::contracts::ids::RuleId::new(spec.id.as_str()) {
+                    let path = rel.to_owned();
+                    let source = Some(RuleSource {
+                        path,
+                        line: item_line(item),
+                    });
+                    self.doc_rules.push(LoadedRule {
+                        rule_id,
+                        spec,
+                        source,
+                    });
+                }
             }
         }
         let invariants = detail_items(details, "declared_invariants")

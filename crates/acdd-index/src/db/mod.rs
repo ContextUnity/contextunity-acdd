@@ -20,3 +20,17 @@ pub mod symbols;
 pub mod test_scope;
 pub mod traversal;
 pub mod writer;
+
+impl rusqlite::types::FromSql for crate::models::SymbolNodeId {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        String::column_result(value).map(Self)
+    }
+}
+
+impl rusqlite::types::ToSql for crate::models::SymbolNodeId {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::Borrowed(
+            rusqlite::types::ValueRef::Text(self.0.as_bytes()),
+        ))
+    }
+}

@@ -292,7 +292,8 @@ impl DocsDomainProvider {
         let candidates: Vec<RankedDocCandidate> = entries
             .into_iter()
             .map(|entry| {
-                let mut id_tokens = build_doc_id_tokens(&entry.rel_path, Some(&entry.doc_id));
+                let mut id_tokens =
+                    build_doc_id_tokens(&entry.rel_path, Some(entry.doc_id.as_str()));
                 if let Some(item_ref) = entry.item_ref.as_deref() {
                     let full_ref = format!("{}#{item_ref}", entry.doc_id);
                     if !id_tokens.iter().any(|t| t == &full_ref) {

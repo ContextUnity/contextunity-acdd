@@ -164,7 +164,7 @@ impl Facts {
         let occurrence = fact.occurrence.clone();
         if self.semantic.push(&mut self.nodes, fact) {
             self.references.push(Reference {
-                source: occurrence.owner_id,
+                source: occurrence.owner_id.0,
                 expression: key,
                 kind: "semantic_key".into(),
                 line: occurrence.line,
@@ -283,7 +283,7 @@ impl Facts {
             let ids: std::collections::HashSet<String> =
                 self.nodes.iter().map(|node| node.id.clone()).collect();
             self.statement_fingerprints
-                .retain(|entry| ids.contains(&entry.node_id));
+                .retain(|entry| ids.contains(entry.node_id.as_str()));
             self.semantic.flows.retain_nodes(&ids);
             return;
         }
@@ -313,7 +313,7 @@ impl Facts {
         let ids: std::collections::HashSet<String> =
             self.nodes.iter().map(|node| node.id.clone()).collect();
         self.statement_fingerprints
-            .retain(|entry| ids.contains(&entry.node_id));
+            .retain(|entry| ids.contains(entry.node_id.as_str()));
         self.semantic.flows.retain_nodes(&ids);
     }
 

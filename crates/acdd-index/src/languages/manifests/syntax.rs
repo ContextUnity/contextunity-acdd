@@ -13,7 +13,7 @@ pub use return_types::{ReceiverTypeRule, ReturnTypeNode, ReturnTypeSpec};
 pub struct SyntaxRule {
     #[serde(skip)]
     pub pack: String,
-    pub id: String,
+    pub id: acdd_core::contracts::ids::RuleId,
     pub language: String,
     #[serde(default)]
     pub package_family: Option<String>,
@@ -509,7 +509,7 @@ pub struct TemplateDialect {
 
 impl SyntaxRule {
     pub(crate) fn provenance(&self) -> RuleProvenance<'_> {
-        RuleProvenance::new(&self.pack, &self.id)
+        RuleProvenance::new(&self.pack, self.id.as_str())
     }
     pub(crate) fn key(&self) -> String {
         serde_json::to_string(&(&self.pack, &self.id)).expect("rule identity strings serialize")

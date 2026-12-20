@@ -376,7 +376,7 @@ fn current_commitment_domains_are_stable_across_repeated_real_builds() {
     };
     let skels = |fps: &[acdd_index::models::CallableFingerprints], name: &str| {
         fps.iter()
-            .find(|fp| fp.node_id.ends_with(&format!(":{name}")))
+            .find(|fp| fp.node_id.as_str().ends_with(&format!(":{name}")))
             .map(|fp| {
                 fp.statements
                     .iter()

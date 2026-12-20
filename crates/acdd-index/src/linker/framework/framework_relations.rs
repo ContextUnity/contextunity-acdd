@@ -195,7 +195,7 @@ fn emit_file_endpoint_and_route_relations(
             Some(crate::models::ReceiverHint::ConfiguredReference { origin }) => {
                 let origin_is_configured = rules.syntax_rules.iter().any(|rule| {
                     rule.pack == origin.pack
-                        && rule.id == origin.rule
+                        && rule.id.as_str() == origin.rule
                         && matches!(
                             rule.operation,
                             languages::manifests::syntax::SyntaxOperation::HttpClientCall { .. }
@@ -260,7 +260,7 @@ fn emit_file_endpoint_and_route_relations(
         let rules = file_rules.get_or_insert_with(|| dependencies.language_context_for_path(path));
         if !rules.syntax_rules.iter().any(|rule| {
             rule.pack == origin.pack
-                && rule.id == origin.rule
+                && rule.id.as_str() == origin.rule
                 && matches!(
                     rule.operation,
                     languages::manifests::syntax::SyntaxOperation::NamedRouteCall { .. }

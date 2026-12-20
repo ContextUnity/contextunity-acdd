@@ -209,7 +209,7 @@ fn workflow_runner_execution_retries_failures_timeouts_and_roles_matrix() {
         let req = RoleSpawnBorrow {
             run_id: &run_id,
             node_cursor: &cursor,
-            node_container_id: "task:t1",
+            node_container_id: &acdd_core::contracts::ids::NodeId::new("task:t1").unwrap(),
             claim_revision: 1,
             role_name: "builder",
             role_def: &role_def,

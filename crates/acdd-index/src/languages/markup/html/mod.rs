@@ -426,7 +426,7 @@ fn stamp_dialect_rule_origin(
 ) {
     let origin = crate::semantic::types::framework_facts::ExtractionRuleOrigin {
         pack: rule.pack.clone(),
-        rule: rule.id.clone(),
+        rule: rule.id.to_string(),
     };
     for reference in &mut facts.references_mut()[first_reference..] {
         if reference.receiver_hint.is_none() {

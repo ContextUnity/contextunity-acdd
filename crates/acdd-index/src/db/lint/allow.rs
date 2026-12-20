@@ -53,17 +53,13 @@ pub fn resolve_confined_allow_rel(
     Ok((norm_rel, norm))
 }
 
-fn entry_for_violation(v: &LintViolation) -> Option<LintAllowEntry> {
-    let rule_id = v
-        .rule_id
-        .parse::<acdd_core::contracts::ids::RuleId>()
-        .ok()?;
-    Some(LintAllowEntry::from_parts(
-        rule_id,
+fn entry_for_violation(v: &LintViolation) -> LintAllowEntry {
+    LintAllowEntry::from_parts(
+        v.rule_id.clone(),
         &v.path,
         v.symbol.as_deref(),
         v.target.as_deref(),
-    ))
+    )
 }
 
 /// Build a deterministic `LintAllowFile` from serialized lint violation JSON objects, carrying over
@@ -120,6 +116,6 @@ pub(super) fn filter_violations(
     }
     let allowed: HashSet<LintAllowEntry> = allow.entries.iter().map(|e| e.finding()).collect();
     let before = violations.len();
-    violations.retain(|v| entry_for_violation(v).is_none_or(|entry| !allowed.contains(&entry)));
+    violations.retain(|v| !allowed.contains(&entry_for_violation(v)));
     before - violations.len()
 }

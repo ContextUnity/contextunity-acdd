@@ -174,7 +174,7 @@ fn collect_http_client_route_paths(
             };
             let is_http_call = rules.syntax_rules.iter().any(|rule| {
                 rule.pack == origin.pack
-                    && rule.id == origin.rule
+                    && rule.id.as_str() == origin.rule
                     && matches!(
                         rule.operation,
                         languages::manifests::syntax::SyntaxOperation::HttpClientCall { .. }
@@ -334,7 +334,7 @@ fn extend_component_result_names(
         };
         for configuration in flow
             .component_configurations()
-            .filter(|fact| fact.origin.pack == rule.pack && fact.origin.rule == rule.id)
+            .filter(|fact| fact.origin.pack == rule.pack && fact.origin.rule == rule.id.as_str())
         {
             for module in &configuration.modules {
                 if let Some(descriptor) = modules.get(module) {

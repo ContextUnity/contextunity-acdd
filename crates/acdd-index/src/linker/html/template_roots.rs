@@ -50,7 +50,7 @@ impl<'a> TemplateRootRegistry<'a> {
                 let Some(origin) = facts.rule_origins().find(|origin| {
                     rules.syntax_rules.iter().any(|rule| {
                         rule.pack == origin.pack
-                            && rule.id == origin.rule
+                            && rule.id.as_str() == origin.rule
                             && matches!(
                                 &rule.operation,
                                 languages::manifests::syntax::SyntaxOperation::TemplateLoader {

@@ -123,7 +123,7 @@ impl DocFlow {
             &rid,
             &rname,
             "Consolidate AGENTS.md invariants",
-            &prof.workflow_id,
+            prof.workflow_id.as_str(),
             &["docs/**".to_owned(), "AGENTS.md".to_owned()],
             &[],
             true,

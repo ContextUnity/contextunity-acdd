@@ -44,7 +44,7 @@ fn intern_component_environment_rule(
     if let Some(scope) = languages::profile::callable_provider_family()
         .and_then(|family| dependency_registry.nearest_manifest_scope_for_path(family, path))
     {
-        let scope_key = (scope.to_owned(), rule.pack.clone(), rule.id.clone());
+        let scope_key = (scope.to_owned(), rule.pack.clone(), rule.id.to_string());
         if component_name_scopes.insert(scope_key) {
             for provider_path in all.keys_facts() {
                 if let Some((pascal, kebab)) =
@@ -95,7 +95,7 @@ fn intern_syntax_rule<'a>(
     component_name_scopes: &mut HashSet<(String, String, String)>,
 ) {
     interner.intern_owned_symbol_str(&rule.pack);
-    interner.intern_owned_symbol_str(&rule.id);
+    interner.intern_owned_symbol_str(rule.id.as_str());
     use languages::manifests::syntax::SyntaxOperation;
     match &rule.operation {
         SyntaxOperation::ComponentEnvironment { .. } => {

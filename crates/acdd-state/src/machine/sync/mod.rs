@@ -281,18 +281,19 @@ fn rebind_root_node<'a>(
             t.task_ref.is_none() && t.parent_id == node.parent_id && t.gate_id == node.gate_id
         })
     };
-    let matched_target =
-        if node.node_id.as_str().starts_with("tasks#") && !node.gate_id.starts_with("tasks#") {
-            semantic_target()
-        } else {
-            sync.target_by_id
-                .get(node.node_id.as_str())
-                .copied()
-                .or_else(|| {
-                    semantic_target()
-                        .filter(|t| existing_is_swarm || is_swarm_container_node(target, t))
-                })
-        };
+    let matched_target = if node.node_id.as_str().starts_with("tasks#")
+        && !node.gate_id.as_str().starts_with("tasks#")
+    {
+        semantic_target()
+    } else {
+        sync.target_by_id
+            .get(node.node_id.as_str())
+            .copied()
+            .or_else(|| {
+                semantic_target()
+                    .filter(|t| existing_is_swarm || is_swarm_container_node(target, t))
+            })
+    };
     if let Some(t_node) = matched_target {
         ensure_rebind_target_compatible(snapshot, target, node, t_node)?;
     }

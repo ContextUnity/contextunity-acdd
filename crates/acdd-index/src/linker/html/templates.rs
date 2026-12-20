@@ -241,7 +241,7 @@ impl<'a> TemplateRegistry<'a> {
                         symbols,
                         origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                             pack: rule.pack.clone(),
-                            rule: rule.id.clone(),
+                            rule: rule.id.to_string(),
                         },
                     });
             }

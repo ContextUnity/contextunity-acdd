@@ -714,7 +714,7 @@ pub enum ReceiverHint {
         /// Actual effective operation identity.
         origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin,
         /// Exact indexed field identity.
-        field_id: String,
+        field_id: crate::models::SymbolNodeId,
     },
     /// A callable result admitted by an existing component macro role.
     ConfiguredMacroCallable {
@@ -774,7 +774,7 @@ pub enum ReceiverHint {
     /// Vue template member proven by a same-file typed `defineProps` declaration.
     VueTypedPropMember {
         /// Stable ID of the indexed type-literal property.
-        field_id: String,
+        field_id: crate::models::SymbolNodeId,
     },
     /// Call through a proven same-file `defineEmits` setup binding.
     VueSetupMacroCallable,
@@ -874,7 +874,7 @@ pub struct Diagnostic {
 /// Indexed documentation section with extracted invariant and symbol links.
 pub struct DocSection {
     /// Stable section identifier.
-    pub doc_id: String,
+    pub doc_id: acdd_core::contracts::ids::DocId,
     /// Workspace-relative document path.
     pub path: String,
     /// Heading for this section.
@@ -936,7 +936,7 @@ pub struct StatementFingerprint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallableFingerprints {
     /// Stable symbol ID of the owning callable (`Node.id`).
-    pub node_id: String,
+    pub node_id: crate::models::SymbolNodeId,
     /// Normalized statements in source order.
     pub statements: Vec<StatementFingerprint>,
 }

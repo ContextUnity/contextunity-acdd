@@ -2,6 +2,7 @@
 
 use super::specs_digest::{gitignored_root_rels, is_active_collection_spec_rel};
 use acdd_core::config::{Adapter, SpecConfig};
+use acdd_core::contracts::ids::DocId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::{expand_glob_braces, glob_matches, normalize_rel_path};
 use acdd_index::db::reader::SymbolSelector;
@@ -19,7 +20,7 @@ pub(super) struct FrontmatterMeta {
 }
 
 pub(super) struct SpecCollectionEntry {
-    pub(super) doc_id: String,
+    pub(super) doc_id: DocId,
     pub(super) rel_path: String,
     pub(super) item_heading_ref: Option<String>,
     pub(super) item_ref: Option<String>,
@@ -327,7 +328,7 @@ fn push_spec_document_entries(
     };
     if !doc.items.values().any(|v| !v.is_empty()) {
         entries.push(SpecCollectionEntry {
-            doc_id: doc.id.clone(),
+            doc_id: DocId::from_trusted(doc.id.clone()),
             rel_path: rel.to_owned(),
             item_heading_ref: None,
             item_ref: None,
@@ -370,7 +371,7 @@ fn push_spec_document_entries(
             let summary =
                 summarize_spec_item_fields(&spec_item.fields, item_schema, title.as_str());
             entries.push(SpecCollectionEntry {
-                doc_id: doc.id.clone(),
+                doc_id: DocId::from_trusted(doc.id.clone()),
                 rel_path: rel.to_owned(),
                 item_heading_ref: Some(format!("{}: {item_ref}", spec_item.item)),
                 item_ref: Some(item_ref.to_owned()),
@@ -419,10 +420,12 @@ pub(super) fn collect_memory_owner_overlaps(
         let symbol_hit = !target_symbols.is_empty()
             && candidate_matches_diff_symbols(&entry.explicit_symbols, target_symbols);
         if scope_hit || symbol_hit {
-            if let Ok(spec_id) = acdd_core::contracts::ids::SpecId::new(&entry.doc_id) {
+            if let Ok(spec_id) = acdd_core::contracts::ids::SpecId::new(entry.doc_id.as_str()) {
                 overlaps.push(SpecMemoryOverlap {
                     spec_id,
-                    item_ref: entry.item_ref.unwrap_or(entry.doc_id),
+                    item_ref: entry
+                        .item_ref
+                        .unwrap_or_else(|| entry.doc_id.as_str().to_owned()),
                     summary: entry.title,
                     path: entry.rel_path,
                 });

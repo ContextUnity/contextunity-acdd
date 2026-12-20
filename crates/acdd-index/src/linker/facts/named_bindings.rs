@@ -32,7 +32,7 @@ fn active_in_context(origin: &ExtractionRuleOrigin, rules: &languages::LanguageC
     rules
         .syntax_rules
         .iter()
-        .any(|r| r.pack == origin.pack && r.id == origin.rule)
+        .any(|r| r.pack == origin.pack && r.id.as_str() == origin.rule)
         || rules
             .semantic_rules
             .iter()
@@ -147,7 +147,7 @@ impl<'a> NamedBindings<'a> {
             scopes.dedup();
             let (Some(pack), Some(rule_id)) = (
                 interner.lookup_symbol(&rule.pack),
-                interner.lookup_symbol(&rule.id),
+                interner.lookup_symbol(rule.id.as_str()),
             ) else {
                 continue;
             };
@@ -166,7 +166,7 @@ impl<'a> NamedBindings<'a> {
         use languages::manifests::{projections::NamedBindingForm, syntax::SyntaxOperation};
         for marker in markers {
             let binding = rules.syntax_rules.iter().find_map(|rule| {
-                if rule.pack != marker.origin.pack || rule.id != marker.origin.rule {
+                if rule.pack != marker.origin.pack || rule.id.as_str() != marker.origin.rule {
                     return None;
                 }
                 match &rule.operation {
@@ -295,7 +295,7 @@ impl<'a> NamedBindings<'a> {
         let policy = rules
             .syntax_rules
             .iter()
-            .find(|rule| rule.pack == fact.origin.pack && rule.id == fact.origin.rule);
+            .find(|rule| rule.pack == fact.origin.pack && rule.id.as_str() == fact.origin.rule);
         if let Some(SyntaxOperation::NamedBinding {
             binding:
                 NamedBindingForm::AssignmentDefinition {

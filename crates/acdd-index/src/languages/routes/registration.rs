@@ -432,7 +432,7 @@ pub(crate) fn object_registration(
                 origins: vec![
                     crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                         pack: rule.pack.clone(),
-                        rule: rule.id.clone(),
+                        rule: rule.id.to_string(),
                     },
                 ],
                 path,

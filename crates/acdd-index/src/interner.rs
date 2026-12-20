@@ -413,7 +413,7 @@ impl<'a> LinkerInterner<'a> {
             if let crate::typed_facts::SemanticState::Valid { facts, .. } = &entry.state {
                 for fact in facts {
                     self.intern_symbol(&fact.expression);
-                    self.intern_symbol(&fact.occurrence.owner_id);
+                    self.intern_symbol(fact.occurrence.owner_id.as_str());
                 }
             }
         }

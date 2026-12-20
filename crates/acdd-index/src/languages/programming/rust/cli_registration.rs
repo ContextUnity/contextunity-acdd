@@ -41,7 +41,7 @@ pub(crate) struct CliSubcommandMetadata {
 pub(crate) struct CliDispatchMetadata {
     pub(crate) pack: String,
     pub(crate) rule: String,
-    pub(crate) owner_id: String,
+    pub(crate) owner_id: crate::models::SymbolNodeId,
     pub(crate) parser_type: String,
     pub(crate) parse_method: String,
     pub(crate) subcommand_field: String,
@@ -248,7 +248,7 @@ fn extract_nominal_metadata_with_rules(
             {
                 parsers.push(CliParserMetadata {
                     pack: rule.pack.clone(),
-                    rule: rule.id.clone(),
+                    rule: rule.id.to_string(),
                     module: module.clone(),
                     parse_method: parse_method.clone(),
                     subcommand_field,
@@ -260,7 +260,7 @@ fn extract_nominal_metadata_with_rules(
         {
             subcommands.push(CliSubcommandMetadata {
                 pack: rule.pack.clone(),
-                rule: rule.id.clone(),
+                rule: rule.id.to_string(),
                 module: module.clone(),
             });
         }
@@ -640,7 +640,7 @@ fn push_cli_command(facts: &mut Facts, framework: &str, col: usize, dispatch: Cl
 
 struct DispatchRuleTarget<'a> {
     pack: &'a str,
-    rule_id: &'a str,
+    rule_id: crate::models::RuleIdRef<'a>,
     module: &'a str,
     parse_method: &'a str,
 }
@@ -665,8 +665,8 @@ fn emit_binding_dispatches(
             for (enum_type, variant) in variants {
                 let dispatch = CliDispatchMetadata {
                     pack: target.pack.to_owned(),
-                    rule: target.rule_id.to_owned(),
-                    owner_id: ctx.owner.to_owned(),
+                    rule: target.rule_id.as_str().to_owned(),
+                    owner_id: crate::models::SymbolNodeId::new(ctx.owner),
                     parser_type: parser_type.to_owned(),
                     parse_method: target.parse_method.to_owned(),
                     subcommand_field: subcommand_field.to_owned(),
@@ -748,7 +748,7 @@ fn extract_dispatch_registrations_with_rules(
             }
             let target = DispatchRuleTarget {
                 pack: &rule.pack,
-                rule_id: &rule.id,
+                rule_id: crate::models::RuleIdRef(rule.id.as_str()),
                 module,
                 parse_method,
             };

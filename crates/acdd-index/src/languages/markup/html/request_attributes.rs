@@ -34,7 +34,7 @@ pub(super) fn extract_request_attributes(
     };
     let origin = crate::semantic::types::framework_facts::ExtractionRuleOrigin {
         pack: rule.pack.clone(),
-        rule: rule.id.clone(),
+        rule: rule.id.to_string(),
     };
     let mut values = std::collections::BTreeMap::new();
     let Ok(()) = for_each_tag_attribute(tag, |attribute| -> Result<_, std::convert::Infallible> {

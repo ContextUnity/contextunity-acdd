@@ -881,7 +881,7 @@ pub(crate) fn execute_class_attribute_rule(
     };
     facts.push_semantic_fact(req.effective.fact(
         crate::semantic::SemanticOccurrence {
-            owner_id: req.owner.to_owned(),
+            owner_id: crate::models::SymbolNodeId::new(req.owner),
             line: req.position.line,
             column: req.position.column,
         },
@@ -920,5 +920,5 @@ pub(crate) fn matching_component_configurations<'a>(
 ) -> impl Iterator<Item = &'a ComponentConfigurationFact> {
     configurations
         .into_iter()
-        .filter(move |fact| fact.origin.pack == rule.pack && fact.origin.rule == rule.id)
+        .filter(move |fact| fact.origin.pack == rule.pack && fact.origin.rule == rule.id.as_str())
 }

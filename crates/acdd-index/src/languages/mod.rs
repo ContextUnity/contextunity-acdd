@@ -444,7 +444,7 @@ mod tests {
     fn language_context_gates_syntax_rules_by_persisted_activation_signals() {
         let rule = SyntaxRule {
             pack: "alpinejs".into(),
-            id: "implicit-receivers".into(),
+            id: acdd_core::contracts::ids::RuleId::new("implicit-receivers").unwrap(),
             language: "javascript".into(),
             package_family: None,
             activation: vec![ActivationCondition::SyntaxAttribute {
@@ -464,6 +464,13 @@ mod tests {
 
         assert!(ctx.is_syntax_rule_active(&rule, "app.js", &active_signals));
         assert!(!ctx.is_syntax_rule_active(&rule, "app.js", &FileActivationSignals::default()));
+
+        let invalid = serde_json::json!({
+            "id": "vendor/receiver",
+            "language": "javascript",
+            "operation": { "kind": "implicit_receivers", "names": ["$el"] }
+        });
+        assert!(serde_json::from_value::<SyntaxRule>(invalid).is_err());
     }
 
     #[cfg(feature = "lang-typescript")]

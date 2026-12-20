@@ -233,7 +233,7 @@ fn configured_hint_is_effective(
     } else {
         ctx.language_context.syntax_rules.iter().any(|rule| {
             rule.pack == origin.pack
-                && rule.id == origin.rule
+                && rule.id.as_str() == origin.rule
                 && ctx.language_context.is_syntax_rule_active(
                     rule,
                     ctx.path,

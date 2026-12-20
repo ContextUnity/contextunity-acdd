@@ -79,7 +79,7 @@ fn doc_search_changed(conn: &Connection, path: &str, new: Option<&TypedFacts>) -
     if let Some(facts) = new {
         for d in &facts.docs {
             rows.push((
-                d.doc_id.clone(),
+                d.doc_id.as_str().to_owned(),
                 d.path.clone(),
                 d.section_title.clone(),
                 d.content.clone(),

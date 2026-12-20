@@ -139,7 +139,7 @@ pub(super) fn is_pre_task_root_in_profile(
         .as_str()
         .strip_prefix("root:")
         .and_then(|rest| rest.split('.').next())
-        .unwrap_or(&node.gate_id);
+        .unwrap_or(node.gate_id.as_str());
     for g in &profile.gates {
         if g.is_swarm() {
             return false;

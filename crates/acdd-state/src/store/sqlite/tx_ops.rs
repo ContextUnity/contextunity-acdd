@@ -441,7 +441,7 @@ impl SqliteTx<'_> {
                     node.parent_id.as_ref().map(|p| p.as_str()),
                     node.kind.as_str(),
                     node.task_ref.as_ref().map(|t| t.as_str()),
-                    node.gate_id,
+                    node.gate_id.as_str(),
                     i64::from(node.seq_order),
                     node.status.as_str(),
                     node_version_i64,
@@ -464,7 +464,7 @@ impl SqliteTx<'_> {
                     scope_json,
                     extended_scope_json,
                     node.active_span_id.map(|s| s.to_string()),
-                    node.last_session_id,
+                    node.last_session_id.as_ref().map(|s| s.as_str()),
                     i64::from(node.reuse_count),
                     last_context_tokens_i64,
                 ],
@@ -624,7 +624,13 @@ impl SqliteTx<'_> {
             "active_span_id = ?",
             patch.active_span_id.map(|opt| opt.map(|s| s.to_string())),
         );
-        b.set("last_session_id = ?", patch.last_session_id.clone());
+        b.set(
+            "last_session_id = ?",
+            patch
+                .last_session_id
+                .as_ref()
+                .map(|opt| opt.as_ref().map(|s| s.as_str().to_owned())),
+        );
         b.set("reuse_count = ?", patch.reuse_count.map(i64::from));
         if let Some(ref opt_tokens) = patch.last_context_tokens {
             let tok_i64 = opt_tokens

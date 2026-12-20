@@ -67,7 +67,7 @@ struct EmittedRegistration<'a> {
 struct EmissionRuleMeta<'a> {
     provider: &'a str,
     pack: &'a str,
-    rule_id: &'a str,
+    rule_id: crate::models::RuleIdRef<'a>,
     path: &'a str,
     mod_qual: &'a str,
     line: usize,
@@ -82,7 +82,7 @@ fn build_emitted_registration<'a>(
         framework: Some(Box::new(FrameworkScopeFacts {
             facts: vec![FrameworkFact::RuleOrigin(ExtractionRuleOrigin {
                 pack: meta.pack.to_owned(),
-                rule: meta.rule_id.to_owned(),
+                rule: meta.rule_id.as_str().to_owned(),
             })],
             ..Default::default()
         })),
@@ -195,7 +195,7 @@ fn emit_pending_from_state(
         let meta = EmissionRuleMeta {
             provider,
             pack: &rule.pack,
-            rule_id: &rule.id,
+            rule_id: crate::models::RuleIdRef(rule.id.as_str()),
             path: &path,
             mod_qual: &mod_qual,
             line,

@@ -267,7 +267,7 @@ fn load_fallback_local_facts_fingerprints(
             continue;
         };
         for entry in typed.facts.statement_fingerprints {
-            fp_by_node.insert((path.clone(), entry.node_id), entry.statements);
+            fp_by_node.insert((path.clone(), entry.node_id.0), entry.statements);
         }
         for (node_id, skel_hashes) in v1_skeletons.remove(&path).into_iter().flatten() {
             let Some(stmts) = fp_by_node.get_mut(&(path.clone(), node_id)) else {

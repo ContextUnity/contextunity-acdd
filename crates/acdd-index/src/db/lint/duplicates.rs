@@ -108,7 +108,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
         };
         violations.push(LintViolation {
             category: LintCategory::Duplicates,
-            rule_id: BuiltinRuleId::DuplicatesReuseHint.to_string(),
+            rule_id: LintViolation::static_rule_id(BuiltinRuleId::DuplicatesReuseHint.as_str()),
             severity: LintSeverity::Warn,
             path: hint.probe_path.clone(),
             line: Some(hint.probe_line),
@@ -176,7 +176,7 @@ fn project_groups(
             has_changed_member && matches!(g.match_type, MatchType::Exact | MatchType::Similar);
         violations.push(LintViolation {
             category: LintCategory::Duplicates,
-            rule_id: match_rule_id(g.match_type).to_string(),
+            rule_id: LintViolation::static_rule_id(match_rule_id(g.match_type).as_str()),
             severity: if escalated {
                 LintSeverity::Error
             } else {

@@ -23,7 +23,7 @@ fn component_rule_key(
             .lookup_symbol(&rule.pack)
             .expect("component rule pack is interned"),
         interner
-            .lookup_symbol(&rule.id)
+            .lookup_symbol(rule.id.as_str())
             .expect("component rule id is interned"),
     )
 }
@@ -365,7 +365,7 @@ impl<'a> super::Context<'a> {
                 .lookup_symbol(&rule.pack)
                 .expect("component rule pack is interned"),
             self.interner
-                .lookup_symbol(&rule.id)
+                .lookup_symbol(rule.id.as_str())
                 .expect("component rule id is interned"),
         );
         let (index, inserted) = if let Some(&index) = self.component_candidate_ids.get(&key) {

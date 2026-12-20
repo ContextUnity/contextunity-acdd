@@ -329,7 +329,9 @@ gates:
                     idempotency_key: Some("prior-crash-key".to_owned()),
                     command_id: None,
                     command_line: None,
-                    action_id: Some("http.dispatch".to_owned()),
+                    action_id: Some(
+                        acdd_core::contracts::ids::ActionId::new("http.dispatch").unwrap(),
+                    ),
                     test_target: None,
                     candidate_tree_before: mut_claim.candidate_tree.clone(),
                     log_relpath: "logs/deploy.log".to_owned(),
@@ -650,7 +652,7 @@ fn seam_claim_context_hydrates_blueprint_slice_and_live_subtasks() {
         node.node_id =
             acdd_core::contracts::ids::NodeId::new(format!("root:blueprint_synthesis:{gate}"))
                 .unwrap();
-        node.gate_id = gate.to_owned();
+        node.gate_id = acdd_core::contracts::ids::NodeGateId::new(gate).unwrap();
         node.status = NodeStatus::Completed;
         node.seq_order = seq;
         node.claim_revision = 1;

@@ -154,7 +154,7 @@ fn agent_reuse_policy_and_usage_input_tokens_matrix() {
             parent_id: None,
             kind: NodeKind::Gate,
             task_ref: None,
-            gate_id: "work".to_owned(),
+            gate_id: acdd_core::contracts::ids::NodeGateId::new("work").unwrap(),
             seq_order: 0,
             status: NodeStatus::Ready,
             node_version: 1,
@@ -177,7 +177,7 @@ fn agent_reuse_policy_and_usage_input_tokens_matrix() {
             scope: Vec::new(),
             extended_scope: Vec::new(),
             active_span_id: None,
-            last_session_id: prior.map(str::to_owned),
+            last_session_id: prior.map(|s| acdd_core::contracts::ids::SessionId::new(s).unwrap()),
             reuse_count,
             last_context_tokens: tokens,
         };
@@ -189,7 +189,11 @@ fn agent_reuse_policy_and_usage_input_tokens_matrix() {
             assert!(decision.session_id.is_none(), "{label}");
             assert_eq!(decision.next_reuse_count, 0, "{label}");
         } else {
-            assert_eq!(decision.session_id.as_deref(), prior, "{label}");
+            assert_eq!(
+                decision.session_id.as_ref().map(|s| s.as_str()),
+                prior,
+                "{label}"
+            );
             assert_eq!(decision.next_reuse_count, reuse_count + 1, "{label}");
         }
     }
@@ -321,7 +325,7 @@ gates:
             .find(|n| n.node_id.as_str() == "root:build")
             .unwrap();
         assert_eq!(
-            build_node.last_session_id.as_deref(),
+            build_node.last_session_id.as_ref().map(|s| s.as_str()),
             Some(sessions[2].as_str())
         );
         assert_eq!(build_node.reuse_count, 0);

@@ -151,7 +151,7 @@ pub(super) fn prepare_submit_observations<'m>(
     } = *pf;
     if recovered.is_some_and(|rec| rec.already_committed) {
         let mut relaxed = machine_profile.clone();
-        relaxed.relax_need_for_gate(&node.gate_id);
+        relaxed.relax_need_for_gate(node.gate_id.as_str());
         let obs = ValidatedObservations {
             current_tree: Some(current_tree.clone()),
             now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),

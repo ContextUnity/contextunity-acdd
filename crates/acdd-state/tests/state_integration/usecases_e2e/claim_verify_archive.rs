@@ -343,9 +343,11 @@ fn seam_git_e2e_pre_verify_ownership_unobserved_proof_and_interrupted_trace_reco
                         pre_node.claim_revision,
                         pre_verify_resp.execution_digest
                     )),
-                    command_id: Some("ok_cmd".to_owned()),
+                    command_id: Some(acdd_core::contracts::ids::CommandId::new("ok_cmd").unwrap()),
                     command_line: None,
-                    action_id: Some("http.dispatch".to_owned()),
+                    action_id: Some(
+                        acdd_core::contracts::ids::ActionId::new("http.dispatch").unwrap(),
+                    ),
                     test_target: None,
                     candidate_tree_before: pre_node.claim_tree.clone().unwrap(),
                     log_relpath: "logs/crash.log".to_owned(),

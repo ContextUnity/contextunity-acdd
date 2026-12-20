@@ -531,7 +531,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
             crate::machine::verify::reset_fail_target_and_intermediates(
                 snapshot,
                 reset_anchor,
-                resolved.fail_id,
+                resolved.fail_id.as_str(),
                 true,
                 watch_ids,
                 plan,
@@ -577,7 +577,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
 
 /// Resolved declarative `fail:` target node and `reset_context` flag.
 pub(in crate::machine::submit) struct ResolvedFailRoute<'a> {
-    pub(in crate::machine::submit) fail_id: &'a str,
+    pub(in crate::machine::submit) fail_id: &'a acdd_core::contracts::ids::NodeGateId,
     pub(in crate::machine::submit) target: &'a GateNodeRecord,
     pub(in crate::machine::submit) reset_context: bool,
 }
@@ -640,7 +640,7 @@ pub(in crate::machine::submit) fn resolve_fail_route<'a>(
             )));
             }
             Ok(ResolvedFailRoute {
-                fail_id,
+                fail_id: &target.gate_id,
                 target,
                 reset_context,
             })
@@ -730,13 +730,13 @@ pub(in crate::machine::submit) fn compute_reset_gate_id<'a>(
     anchor_node: &GateNodeRecord,
     resolved: &ResolvedFailRoute<'a>,
     swarm_ctx: Option<&SwarmEvalContext<'_>>,
-) -> Result<Option<&'a str>, AcddError> {
+) -> Result<Option<&'a acdd_core::contracts::ids::NodeGateId>, AcddError> {
     if !resolved.reset_context {
         return Ok(None);
     }
     let target = resolve_reentry_gate(snapshot, profile, anchor_node, resolved, swarm_ctx)?
         .unwrap_or(resolved.target);
-    Ok(Some(target.gate_id.as_str()))
+    Ok(Some(&target.gate_id))
 }
 
 /// Reset an earlier re-entry gate and intermediate siblings (`< anchor_node.seq_order`) to

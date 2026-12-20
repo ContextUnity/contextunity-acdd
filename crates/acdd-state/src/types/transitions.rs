@@ -87,7 +87,7 @@ pub struct NodeStatusPatch {
     /// Updated `active_span_id` (`Some(None)` clears it).
     pub active_span_id: Option<Option<SpanId>>,
     /// Updated `last_session_id` (`Some(None)` clears it).
-    pub last_session_id: Option<Option<String>>,
+    pub last_session_id: Option<Option<acdd_core::contracts::ids::SessionId>>,
     /// Updated `reuse_count` if changed.
     pub reuse_count: Option<u32>,
     /// Updated `last_context_tokens` (`Some(None)` clears it).
@@ -407,11 +407,11 @@ pub struct TraceStartInput {
     /// Idempotency key for mutating `call:` actions.
     pub idempotency_key: Option<String>,
     /// Configured command slot ID.
-    pub command_id: Option<String>,
+    pub command_id: Option<acdd_core::contracts::ids::CommandId>,
     /// Rendered command line.
     pub command_line: Option<String>,
     /// Domain action identifier `<domain>.<action>`.
-    pub action_id: Option<String>,
+    pub action_id: Option<acdd_core::contracts::ids::ActionId>,
     /// Optional `--test` target.
     pub test_target: Option<String>,
     /// Candidate tree OID captured before execution.

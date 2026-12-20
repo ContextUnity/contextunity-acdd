@@ -37,7 +37,7 @@ pub struct ListResp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GateArtifactEntry {
     /// Node ID that produced this artifact.
-    pub node_id: String,
+    pub node_id: acdd_core::contracts::ids::NodeId,
     /// Artifact category (`proof`, `findings`, or `receipt`).
     pub kind: ArtifactKind,
     /// Claim revision associated with this artifact.

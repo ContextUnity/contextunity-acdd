@@ -30,7 +30,7 @@ fn verify_and_pass_build(
             worker_id: Some(w("builder-1")),
             claim_revision: Some(1),
             test_target: None,
-            command_id: Some("build_check".to_owned()),
+            command_id: Some(acdd_core::contracts::ids::CommandId::new("build_check").unwrap()),
             command_line: Some("cargo test".to_owned()),
             resolved_commands: vec!["cargo test".to_owned()],
             action_id: None,

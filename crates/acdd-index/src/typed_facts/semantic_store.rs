@@ -159,13 +159,13 @@ impl SemanticStore {
         );
     }
     pub fn push(&mut self, nodes: &mut [Node], fact: SemanticFact) -> bool {
-        let owner = &fact.occurrence.owner_id;
+        let owner = fact.occurrence.owner_id.as_str();
         let index = self
             .owners
             .get(owner)
             .copied()
-            .filter(|i| nodes.get(*i).is_some_and(|n| n.id == *owner))
-            .or_else(|| nodes.iter().position(|node| node.id == *owner));
+            .filter(|i| nodes.get(*i).is_some_and(|n| n.id == owner))
+            .or_else(|| nodes.iter().position(|node| node.id == owner));
         let Some(index) = index else {
             return false;
         };
@@ -192,7 +192,7 @@ impl SemanticStore {
                 },
             }
         });
-        self.owners.entry(owner.clone()).or_insert(index);
+        self.owners.entry(owner.to_owned()).or_insert(index);
         entry.push_fact(fact)
     }
     pub fn state(&self, index: usize) -> Option<&SemanticState> {

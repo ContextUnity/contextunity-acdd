@@ -72,7 +72,7 @@ pub(crate) struct SharedOwnerRow<'a> {
     pub(crate) kind: SharedOwnerKind,
     pub(crate) key: &'a str,
     pub(crate) ordinal: i64,
-    pub(crate) node_id: Option<&'a str>,
+    pub(crate) node_id: Option<crate::models::SymbolNodeIdRef<'a>>,
 }
 
 fn hash_shared_owner_leaf(owner: &str, shared_rows: &mut [SharedOwnerRow<'_>]) -> (String, String) {
@@ -94,7 +94,7 @@ fn hash_shared_owner_leaf(owner: &str, shared_rows: &mut [SharedOwnerRow<'_>]) -
         hasher.encode_text(row.key);
         hasher.encode_text(owner);
         if let Some(node_id) = row.node_id {
-            hasher.encode_text(node_id);
+            hasher.encode_text(node_id.as_str());
         } else {
             hasher.encode_int(row.ordinal);
         }
@@ -462,7 +462,7 @@ pub(super) fn leaves_shared_owners(
             kind,
             key,
             ordinal,
-            node_id,
+            node_id: node_id.map(crate::models::SymbolNodeIdRef),
         });
     }
 
@@ -618,7 +618,7 @@ mod tests {
                 kind: SharedOwnerKind::Symbol,
                 key: "crate::entry",
                 ordinal: 1,
-                node_id: Some("fn:src/lib.rs:entry"),
+                node_id: Some(crate::models::SymbolNodeIdRef("fn:src/lib.rs:entry")),
             },
             SharedOwnerRow {
                 kind: SharedOwnerKind::Reference,

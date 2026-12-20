@@ -68,7 +68,7 @@ fn emit_named_route_reference(
         receiver_hint: Some(crate::models::ReceiverHint::NamedRoute {
             origin: crate::semantic::types::framework_facts::ExtractionRuleOrigin {
                 pack: rule.pack.clone(),
-                rule: rule.id.clone(),
+                rule: rule.id.to_string(),
             },
             key: name.to_owned(),
         }),

@@ -79,7 +79,7 @@ pub(crate) struct NodeSpec {
     pub node_id: acdd_core::contracts::ids::NodeId,
     pub parent_id: Option<acdd_core::contracts::ids::NodeId>,
     pub kind: NodeKind,
-    pub gate_id: String,
+    pub gate_id: acdd_core::contracts::ids::NodeGateId,
     pub seq_order: u32,
     pub status: NodeStatus,
     pub max_attempts: u32,

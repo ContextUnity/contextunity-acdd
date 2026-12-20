@@ -196,7 +196,7 @@ pub(crate) fn collect_gate_outputs_with_plan(
             .and_then(|cid| node_by_id.get(cid).copied())
         {
             let entry = out
-                .entry(container_node.gate_id.clone())
+                .entry(container_node.gate_id.as_str().to_owned())
                 .or_insert_with(|| json!({}));
             merge_shard_proof(entry, &payload);
         }

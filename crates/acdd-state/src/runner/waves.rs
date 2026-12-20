@@ -36,7 +36,7 @@ pub struct AgentReuseDecision {
     /// Human-readable explanation for `action`.
     pub reason: String,
     /// Session ID to resume (`None` when `action == SessionAction::Fresh`).
-    pub session_id: Option<String>,
+    pub session_id: Option<acdd_core::contracts::ids::SessionId>,
     /// Next `reuse_count` to persist on `gate_nodes`.
     pub next_reuse_count: u32,
 }
@@ -124,7 +124,9 @@ fn evaluate_agent_reuse(
     AgentReuseDecision {
         action: SessionAction::Reuse,
         reason,
-        session_id: Some(prior_session.to_owned()),
+        session_id: Some(
+            acdd_core::contracts::ids::SessionId::new(prior_session).expect("validated session_id"),
+        ),
         next_reuse_count: reuse_count.saturating_add(1),
     }
 }
@@ -141,7 +143,7 @@ pub fn evaluate_node_agent_reuse(
     let has_prior_rejection = node.attempt > 0 || has_unresolved_findings;
     Some(evaluate_agent_reuse(
         &agent_def.reuse,
-        node.last_session_id.as_deref(),
+        node.last_session_id.as_ref().map(|s| s.as_str()),
         node.reuse_count,
         node.last_context_tokens,
         context_reset_required,

@@ -27,7 +27,7 @@ pub(crate) fn execute_registry_rule(
         return None;
     }
     Some(NamedBindingFact {
-        origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
+        origin: ExtractionRuleOrigin::new(&rule.pack, rule.id.as_str()),
         position,
         domain: domain.clone(),
         key,
@@ -72,7 +72,7 @@ pub(crate) fn execute_named_route_rule(
         alias: None,
         module: None,
         receiver_hint: Some(crate::models::ReceiverHint::NamedRoute {
-            origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
+            origin: ExtractionRuleOrigin::new(&rule.pack, rule.id.as_str()),
             key: name,
         }),
     });
@@ -107,7 +107,7 @@ pub(crate) fn execute_configuration_rule(
     }
     Some(
         crate::semantic::types::framework_facts::ComponentConfigurationFact {
-            origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
+            origin: ExtractionRuleOrigin::new(&rule.pack, rule.id.as_str()),
             enabled: enabled(config_callee, enabled_key)?,
             modules: modules
                 .keys()
@@ -144,7 +144,7 @@ pub(crate) fn execute_object_factory_rule(
     object_factory_matches(rule, callee).then(|| {
         let binding = callee.split('.').next().unwrap_or("");
         crate::semantic::types::framework_facts::ObjectOwnershipFact {
-            origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
+            origin: ExtractionRuleOrigin::new(&rule.pack, rule.id.as_str()),
             guard: object_factory_guard(rule, binding).then(|| binding.to_owned()),
         }
     })

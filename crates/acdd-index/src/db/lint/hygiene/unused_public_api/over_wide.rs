@@ -63,7 +63,9 @@ pub(super) fn emit_over_wide_violations(
         }
         violations.push(LintViolation {
             category: LintCategory::Arch,
-            rule_id: BuiltinRuleId::DesignDepthOverWideVisibility.to_string(),
+            rule_id: LintViolation::static_rule_id(
+                BuiltinRuleId::DesignDepthOverWideVisibility.as_str(),
+            ),
             severity: LintSeverity::Warn,
             path: node.path.clone(),
             line: Some(crate::models::sql_usize(node.line, 1)),

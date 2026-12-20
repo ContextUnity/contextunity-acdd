@@ -21,7 +21,7 @@ pub(crate) fn resolve_relative_gate_target<'a>(
         if let Some(found) = snapshot
             .nodes
             .iter()
-            .find(|n| n.parent_id == node.parent_id && n.gate_id == target_gate_id)
+            .find(|n| n.parent_id == node.parent_id && n.gate_id.as_str() == target_gate_id)
         {
             return Some(found);
         }
@@ -110,7 +110,11 @@ pub fn resolve_gate_def_in_snapshot<'a>(
         ));
     }
     if node.kind == NodeKind::Container && node.node_id.as_str().starts_with("tasks#") {
-        if let Some(found) = profile.gates.iter().find(|g| g.id.as_str() == node.gate_id) {
+        if let Some(found) = profile
+            .gates
+            .iter()
+            .find(|g| g.id.as_str() == node.gate_id.as_str())
+        {
             return Ok(found);
         }
     }

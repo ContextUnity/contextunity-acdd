@@ -523,7 +523,7 @@ pub(crate) fn execute_gate_node(
             if reuse_decision.action == crate::runner::waves::SessionAction::Fresh {
                 guard.remove(&key);
             } else if let Some(ref sid) = reuse_decision.session_id {
-                local_cache.insert(key.clone(), sid.clone());
+                local_cache.insert(key.clone(), sid.as_str().to_owned());
             }
             Some(key)
         } else {
@@ -533,7 +533,7 @@ pub(crate) fn execute_gate_node(
         let spawn_req = RoleSpawnBorrow {
             run_id: &snapshot.run.run_id,
             node_cursor: &cursor,
-            node_container_id: container_id,
+            node_container_id: &acdd_core::contracts::ids::NodeId::new(container_id)?,
             claim_revision: claim_resp.claim_revision,
             role_name,
             role_def,
@@ -553,7 +553,7 @@ pub(crate) fn execute_gate_node(
             let mut guard = session_cache.lock().map_err(|_| {
                 AcddError::new(ErrorCode::BackendConflict, "session cache lock poisoned")
             })?;
-            guard.insert(key, outcome.agent_session_id.clone());
+            guard.insert(key, outcome.agent_session_id.as_str().to_owned());
         }
 
         // allow-discard: token telemetry optional when log unreadable

@@ -82,7 +82,7 @@ pub(in crate::linker) fn object_ownership<'flow>(
         .iter()
         .any(|rule| {
             rule.pack == fact.origin.pack
-                && rule.id == fact.origin.rule
+                && rule.id.as_str() == fact.origin.rule
                 && matches!(rule.operation, SyntaxOperation::ObjectFactory { .. })
         })
         .then_some(fact)

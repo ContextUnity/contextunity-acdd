@@ -478,7 +478,7 @@ fn mark_drifted_need_predecessors_stale(
     let mut probe_profile = machine_profile.clone();
     clear_immutable_in_gates(
         &mut probe_profile.gates,
-        &node.gate_id,
+        node.gate_id.as_str(),
         false,
         node.task_ref.is_some(),
     );

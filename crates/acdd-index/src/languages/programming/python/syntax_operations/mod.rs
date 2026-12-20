@@ -328,7 +328,7 @@ fn test_python_context() -> Arc<LanguageContext> {
     context.syntax_rules = vec![
         SyntaxRule {
             pack: "django".into(),
-            id: "django.named_route.reverse".into(),
+            id: acdd_core::contracts::ids::RuleId::new("django.named_route.reverse").unwrap(),
             language: "python".into(),
             package_family: None,
             activation: Vec::new(),
@@ -342,7 +342,7 @@ fn test_python_context() -> Arc<LanguageContext> {
         },
         SyntaxRule {
             pack: "drf".into(),
-            id: "drf.router.register".into(),
+            id: acdd_core::contracts::ids::RuleId::new("drf.router.register").unwrap(),
             language: "python".into(),
             package_family: None,
             activation: Vec::new(),

@@ -48,7 +48,7 @@ impl<'a, 'b> FileIndex<'a, 'b> {
             interner,
         } = self;
         let owner = interner
-            .lookup_symbol(&fact.occurrence.owner_id)
+            .lookup_symbol(fact.occurrence.owner_id.as_str())
             .expect("semantic owner");
         let caller = by_id.get(&owner).copied().filter(|node| {
             node.path == path
@@ -97,7 +97,7 @@ pub(in crate::linker) fn compose_file_relations<'a>(
     let mut attribute_counts = BTreeMap::<(SymbolId, &str), usize>::new();
     for fact in path_facts {
         let owner = interner
-            .lookup_symbol(&fact.occurrence.owner_id)
+            .lookup_symbol(fact.occurrence.owner_id.as_str())
             .expect("semantic owner");
         if let languages::semantic::SemanticFactRole::ClassAttributeToFile { attribute, .. } =
             &fact.role
@@ -654,7 +654,7 @@ pub(crate) fn compose_symbol_relations<'a>(
             *attribute_counts
                 .entry((
                     interner
-                        .lookup_symbol(&fact.occurrence.owner_id)
+                        .lookup_symbol(fact.occurrence.owner_id.as_str())
                         .expect("semantic owner"),
                     attribute.as_str(),
                 ))

@@ -26,7 +26,7 @@ fn is_request_with_rules(
         && flow.rule_origins().any(|origin| {
             syntax_rules.iter().any(|rule| {
             rule.pack == origin.pack
-                && rule.id == origin.rule
+                && rule.id.as_str() == origin.rule
                 && matches!(
                     &rule.operation,
                     languages::manifests::syntax::SyntaxOperation::HtmlRequestAttributes {

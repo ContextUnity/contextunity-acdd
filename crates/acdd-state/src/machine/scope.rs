@@ -41,7 +41,9 @@ fn resolve_task_container<'a>(
 /// task stay strictly scoped (`ScopeMode::Strict`).
 pub fn effective_scope_mode(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> ScopeMode {
     let is_lazy_task_node = node.is_shard_root()
-        || (node.kind == NodeKind::Gate && node.task_ref.is_some() && node.gate_id == "build");
+        || (node.kind == NodeKind::Gate
+            && node.task_ref.is_some()
+            && node.gate_id.as_str() == "build");
     if snapshot.run.isolation != IsolationMode::Worktree
         || node.isolation != IsolationMode::Worktree
         || !is_lazy_task_node

@@ -137,7 +137,7 @@ fn cli_start_and_sync_share_state_from_linked_checkout() {
             ("custom", ".acdd/workflows/default.yaml")
         };
         assert_eq!(started.run.collection.as_deref(), Some(collection));
-        assert_eq!(started.run.profile_id, profile);
+        assert_eq!(started.run.profile_id.as_str(), profile);
         assert_eq!(started.run.worktree.as_deref(), Some(linked_arg));
         let sync_options = if name == "explicit" {
             &[][..]

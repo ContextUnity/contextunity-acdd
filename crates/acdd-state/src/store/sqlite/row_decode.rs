@@ -6,7 +6,8 @@ use crate::types::{
     TaskDependencyRecord,
 };
 use acdd_core::contracts::ids::{
-    CommitOid, NodeId, RunId, RunName, SpecId, SubtaskRef, TaskRef, ThreadId, TreeOid, WorkerId,
+    ActionId, CommandId, CommitOid, NodeGateId, NodeId, ProfileId, RunId, RunName, SessionId,
+    SpecId, SubtaskRef, TaskRef, ThreadId, TreeOid, WorkerId,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::platform::telemetry::{SpanId, TraceId};
@@ -204,7 +205,7 @@ impl FromRow for RunRecord {
             run_name: col_id(row, 1, RunName::new, "runs.run_name")?,
             collection: col(row, 2, "runs.collection")?,
             workspace: col(row, 3, "runs.workspace")?,
-            profile_id: col(row, 4, "runs.profile_id")?,
+            profile_id: col_id(row, 4, ProfileId::new, "runs.profile_id")?,
             profile_json: col(row, 5, "runs.profile_json")?,
             spec_path: col(row, 6, "runs.spec_path")?,
             spec_id: col_opt_id(row, 7, SpecId::new, "runs.spec_id")?,
@@ -253,7 +254,7 @@ impl FromRow for GateNodeRecord {
             parent_id: col_opt_id(row, 2, NodeId::new, "gate_nodes.parent_id")?,
             kind: parse_node_kind_compat(&col::<String>(row, 3, "gate_nodes.kind")?)?,
             task_ref: col_opt_id(row, 4, TaskRef::new, "gate_nodes.task_ref")?,
-            gate_id: col(row, 5, "gate_nodes.gate_id")?,
+            gate_id: col_id(row, 5, NodeGateId::new, "gate_nodes.gate_id")?,
             seq_order: col_u32(row, 6, "gate_nodes.seq_order")?,
             status: col_enum(row, 7, "gate_nodes.status")?,
             node_version: col_u64(row, 8, "gate_nodes.node_version")?,
@@ -285,7 +286,7 @@ impl FromRow for GateNodeRecord {
                     })
                 })
                 .transpose()?,
-            last_session_id: col(row, 28, "gate_nodes.last_session_id")?,
+            last_session_id: col_opt_id(row, 28, SessionId::new, "gate_nodes.last_session_id")?,
             reuse_count: col_u32(row, 29, "gate_nodes.reuse_count")?,
             last_context_tokens: col::<Option<i64>>(row, 30, "gate_nodes.last_context_tokens")?
                 .map(|v| {
@@ -374,9 +375,9 @@ impl FromRow for GateTraceRecord {
             contract_revision: col_u32(row, 4, "gate_traces.contract_revision")?,
             execution_digest: col(row, 5, "gate_traces.execution_digest")?,
             idempotency_key: col(row, 6, "gate_traces.idempotency_key")?,
-            command_id: col(row, 7, "gate_traces.command_id")?,
+            command_id: col_opt_id(row, 7, CommandId::from_persisted, "gate_traces.command_id")?,
             command_line: col(row, 8, "gate_traces.command_line")?,
-            action_id: col(row, 9, "gate_traces.action_id")?,
+            action_id: col_opt_id(row, 9, ActionId::new, "gate_traces.action_id")?,
             test_target: col(row, 10, "gate_traces.test_target")?,
             status: col_enum(row, 11, "gate_traces.status")?,
             exit_code: col(row, 12, "gate_traces.exit_code")?,
@@ -457,7 +458,7 @@ impl FromRow for RunTombstoneRecord {
             workspace: col(row, 3, "run_tombstones.workspace")?,
             spec_id: col_opt_id(row, 4, SpecId::new, "run_tombstones.spec_id")?,
             title: col(row, 5, "run_tombstones.title")?,
-            profile_id: col(row, 6, "run_tombstones.profile_id")?,
+            profile_id: col_id(row, 6, ProfileId::new, "run_tombstones.profile_id")?,
             is_ephemeral: col_bool(row, 7, "run_tombstones.is_ephemeral")?,
             generation: col_u64(row, 8, "run_tombstones.generation")?,
             terminal_status: col_enum(row, 9, "run_tombstones.terminal_status")?,

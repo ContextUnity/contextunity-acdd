@@ -183,7 +183,7 @@ impl<'a> RenderContextRegistry<'a> {
         dependencies: &languages::dependency_registry::DependencyRegistry,
     ) -> Option<(&'r str, &'r str)> {
         rules.syntax_rules.iter().find_map(|rule| {
-            if rule.pack != origin.pack || rule.id != origin.rule {
+            if rule.pack != origin.pack || rule.id.as_str() != origin.rule {
                 return None;
             }
             let languages::manifests::syntax::SyntaxOperation::RenderContext {

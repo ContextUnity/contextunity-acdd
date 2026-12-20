@@ -164,7 +164,7 @@ impl RunHarness {
             run_name,
             collection: Some("milestones".to_owned()),
             workspace: workspace.to_owned(),
-            profile_id: "code".to_owned(),
+            profile_id: acdd_core::contracts::ids::ProfileId::new("code")?,
             profile_json: r#"{"version":2}"#.to_owned(),
             spec_path: Some(spec_path),
             spec_id: None,
@@ -213,7 +213,7 @@ impl RunHarness {
             parent_id: None,
             kind: NodeKind::Container,
             task_ref: None,
-            gate_id: "tasks#0".to_owned(),
+            gate_id: acdd_core::contracts::ids::NodeGateId::new("tasks#0")?,
             seq_order: 0,
             status: NodeStatus::Ready,
             node_version: 1,
@@ -251,7 +251,7 @@ impl RunHarness {
                 parent_id: Some(acdd_core::contracts::ids::NodeId::new("tasks#0")?),
                 kind: NodeKind::Container,
                 task_ref: Some(task_ref.clone()),
-                gate_id: "__task__".to_owned(),
+                gate_id: acdd_core::contracts::ids::NodeGateId::task_container(),
                 seq_order: seq,
                 status: NodeStatus::Ready,
                 node_version: 1,
@@ -286,7 +286,7 @@ impl RunHarness {
                 parent_id: Some(acdd_core::contracts::ids::NodeId::new(task_node_id)?),
                 kind: NodeKind::Gate,
                 task_ref: Some(task_ref),
-                gate_id: "build".to_owned(),
+                gate_id: acdd_core::contracts::ids::NodeGateId::new("build")?,
                 seq_order: seq,
                 status: NodeStatus::Ready,
                 node_version: 1,
@@ -513,7 +513,8 @@ impl RunHarness {
         };
 
         MachineProfileInput {
-            profile_id: "default".to_owned(),
+            profile_id: acdd_core::contracts::ids::ProfileId::new("default")
+                .expect("valid default profile_id"),
             profile_json: "{}".to_owned(),
             git: MachineGitPolicy {
                 isolation,

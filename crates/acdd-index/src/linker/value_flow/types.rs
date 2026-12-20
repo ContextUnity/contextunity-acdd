@@ -49,7 +49,7 @@ pub enum ConfiguredReceiverAuthority {
         /// Originating effective framework pack.
         pack: String,
         /// Exact surviving syntax operation identity.
-        rule_id: String,
+        rule_id: acdd_core::contracts::ids::RuleId,
         /// Opaque prepared nominal rule payload.
         receiver: Arc<ConfiguredNominalReceiver>,
     },

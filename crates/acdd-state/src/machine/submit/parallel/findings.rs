@@ -12,7 +12,7 @@ use serde_json::json;
 #[derive(Default)]
 pub(in crate::machine::submit) struct FindingsMeta<'a> {
     pub reset_worker_context: bool,
-    pub reset_gate_id: Option<&'a str>,
+    pub reset_gate_id: Option<&'a acdd_core::contracts::ids::NodeGateId>,
     pub barrier_pending: Option<bool>,
     pub trace_row_id: Option<i64>,
 }
@@ -107,7 +107,7 @@ pub(crate) struct StoredFindingsArtifact {
     #[serde(default)]
     pub(crate) reset_worker_context: bool,
     #[serde(default)]
-    pub(crate) reset_gate_id: Option<String>,
+    pub(crate) reset_gate_id: Option<acdd_core::contracts::ids::NodeGateId>,
     #[serde(default)]
     pub(crate) barrier_pending: bool,
 }

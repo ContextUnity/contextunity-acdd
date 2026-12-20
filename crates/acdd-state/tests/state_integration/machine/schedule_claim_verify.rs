@@ -398,7 +398,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
             parent_id: None,
             kind: NodeKind::Gate,
             task_ref: None,
-            gate_id: "audit".to_owned(),
+            gate_id: acdd_core::contracts::ids::NodeGateId::new("audit").unwrap(),
             seq_order: 0,
             status: NodeStatus::Ready,
             node_version: 1,
@@ -581,7 +581,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
             worker_id: Some(w("builder-1")),
             claim_revision: Some(1),
             test_target: Some("tests::seam".to_owned()),
-            command_id: Some("build_check".to_owned()),
+            command_id: Some(acdd_core::contracts::ids::CommandId::new("build_check").unwrap()),
             command_line: Some("cargo test tests::seam".to_owned()),
             resolved_commands: vec!["cargo test tests::seam".to_owned()],
             action_id: None,
@@ -682,7 +682,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
                 worker_id: None,
                 claim_revision: None,
                 test_target: None,
-                command_id: Some("verify_all".to_owned()),
+                command_id: Some(acdd_core::contracts::ids::CommandId::new("verify_all").unwrap()),
                 command_line: Some("cargo test".to_owned()),
                 resolved_commands: vec!["cargo test".to_owned()],
                 action_id: None,
@@ -766,7 +766,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
             command_id: None,
             command_line: None,
             resolved_commands: Vec::new(),
-            action_id: Some("http.deploy".to_owned()),
+            action_id: Some(acdd_core::contracts::ids::ActionId::new("http.deploy").unwrap()),
             index_generation: None,
             live_files_digest: None,
             log_relpath: "logs/deploy.log".to_owned(),
@@ -1086,7 +1086,7 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
             parent_id: None,
             kind: NodeKind::Gate,
             task_ref: None,
-            gate_id: "audit".to_owned(),
+            gate_id: acdd_core::contracts::ids::NodeGateId::new("audit").unwrap(),
             seq_order: 0,
             status: NodeStatus::Ready,
             node_version: 1,
@@ -1280,7 +1280,7 @@ fn ac06_error_propagation_matrix() {
     sib.claim_revision = 0;
     sib.accepted_tree = None;
     sib.node_id = acdd_core::contracts::ids::NodeId::new("task:T1:missing-sibling-gate").unwrap();
-    sib.gate_id = "missing-sibling-gate".to_owned();
+    sib.gate_id = acdd_core::contracts::ids::NodeGateId::new("missing-sibling-gate").unwrap();
     let err = profile
         .gate_closes_container(&bad_sib_snap, &first_gate, &first_def)
         .unwrap_err();
@@ -1296,7 +1296,7 @@ fn ac06_error_propagation_matrix() {
     let mut removed = first_gate.clone();
     removed.node_id =
         acdd_core::contracts::ids::NodeId::new("task:T1:removed-earlier-gate").unwrap();
-    removed.gate_id = "removed-earlier-gate".to_owned();
+    removed.gate_id = acdd_core::contracts::ids::NodeGateId::new("removed-earlier-gate").unwrap();
     removed.status = NodeStatus::Cancelled;
     removed.seq_order = first_gate.seq_order - 1;
     cancelled_snap.nodes.push(removed);

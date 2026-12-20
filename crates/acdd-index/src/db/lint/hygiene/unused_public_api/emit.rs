@@ -26,7 +26,7 @@ fn push_violation(
 ) {
     violations.push(LintViolation {
         category: LintCategory::DeadTails,
-        rule_id: BuiltinRuleId::DeadTailsUnusedPublicApi.to_string(),
+        rule_id: LintViolation::static_rule_id(BuiltinRuleId::DeadTailsUnusedPublicApi.as_str()),
         severity: LintSeverity::Error,
         path,
         line: Some(line),

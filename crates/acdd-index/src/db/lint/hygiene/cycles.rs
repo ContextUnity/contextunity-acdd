@@ -56,7 +56,7 @@ pub(in crate::db::lint) fn collect_cycle_violations(
         let (rep_id, rep_path, rep_line) = nodes_in_scc[0];
         violations.push(LintViolation {
             category: LintCategory::Cycles,
-            rule_id: BuiltinRuleId::CyclesScc.to_string(),
+            rule_id: LintViolation::static_rule_id(BuiltinRuleId::CyclesScc.as_str()),
             severity: LintSeverity::Warn,
             path: rep_path.clone(),
             line: Some(*rep_line),

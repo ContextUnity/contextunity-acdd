@@ -69,7 +69,7 @@ fn collect_rule_configuration_exports(
             if selected.insert((
                 config_path.to_owned(),
                 rule.pack.clone(),
-                rule.id.clone(),
+                rule.id.to_string(),
                 String::new(),
             )) {
                 collect_component_export_paths(
@@ -94,7 +94,7 @@ fn collect_rule_configuration_exports(
             if selected.insert((
                 config_path.to_owned(),
                 rule.pack.clone(),
-                rule.id.clone(),
+                rule.id.to_string(),
                 name.to_owned(),
             )) {
                 collect_component_export_paths(

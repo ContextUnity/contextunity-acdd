@@ -140,7 +140,7 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
                 Ok((
                     rowid,
                     DocSection {
-                        doc_id,
+                        doc_id: acdd_core::contracts::ids::DocId::from_trusted(doc_id),
                         path,
                         section_title,
                         doc_type,

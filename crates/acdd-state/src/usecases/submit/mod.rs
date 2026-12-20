@@ -239,7 +239,7 @@ fn ground_submit_custom_evidence(
     ) else {
         return Ok(());
     };
-    let gate_id = acdd_core::contracts::ids::GateId::new(pf.node.gate_id.clone())?;
+    let gate_id = acdd_core::contracts::ids::GateId::new(pf.node.gate_id.as_str())?;
     let check_req = build_check_req(pf, gate_id, Vec::new(), None);
     crate::usecases::verify::claims::ground_custom_evidence(
         config, backend, provider, &check_req, evidence,

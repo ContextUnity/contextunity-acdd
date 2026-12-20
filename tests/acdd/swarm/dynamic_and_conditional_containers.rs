@@ -640,7 +640,9 @@ gates:
     let second_shard_gate = g4_mid
         .nodes
         .iter()
-        .find(|n| n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id == "second_swarm")
+        .find(|n| {
+            n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id.as_str() == "second_swarm"
+        })
         .expect("sequential second_swarm must materialize and activate");
     assert_eq!(second_shard_gate.status, NodeStatus::Ready);
     let second_cursor = NodeCursor::from_node_id(second_shard_gate.node_id.as_str())
