@@ -304,6 +304,11 @@ DAG waves using `crates/acdd-state/src/runner/`:
 
 A task that changes observable behavior, public interfaces, workflows, configuration, or operational assumptions updates matching documentation and agent instructions during its `build` stage (and includes those paths in its initial `scope`). Follow the [shared skill's task guidance](../../skills/acdd/SKILL.md#acdd-workflows-and-task-operations).
 
+## Cleanliness scoring coverage and telemetry log retention
+
+- **`ScoreAxisId::Performance` coverage**: `code_map_analyze(mode: "score")` derives `Performance` coverage from the lint evaluation's active `evaluated_rule_ids` (covering configured rules, indexed Markdown `acdd-rule` definitions, and embedded rules, while excluding disabled or skipped rules). When zero `PERF-*` rules are evaluated, `Performance` reports `coverage: "unavailable"` (`score: 0.0`, `density: 0.0`) and its `0.10` weight is omitted from `overall_score` rather than inflating the score with a vacuous `100.0`.
+- **Debug command log retention**: `.acdd/command-log-debug--*.jsonl` logs share the `retain_traces` count cap and `max_retained_trace_mib` byte-size cap (default `128` MiB) with `.acdd/run/*` trace pruning. Historical logs are evicted strictly oldest-first (newest filename/mtime first, never keeping an older file after discarding a newer one) without following symlinks. On active-day writes, appending past the byte cap rotates (truncates) the active file and single entries exceeding the cap are skipped so total debug log size stays bounded.
+
 ## Compiled language profiles
 
 `acdd-index` selects tree-sitter language grammars at compile time through Cargo features (with built-in `sql` always enabled):

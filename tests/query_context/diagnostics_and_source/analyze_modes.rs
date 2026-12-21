@@ -988,6 +988,20 @@ fn analyze_file_domains_contract_matrix() {
     assert_eq!(second["files"]["items"][0], all["files"]["items"][1]);
 }
 
+fn assert_perf_unavailable_and_omitted(card: &acdd_index::db::analyze::score::Scorecard) {
+    use acdd_index::db::analyze::score::{AxisCoverage, ScoreAxisId};
+    let perf = card.axes.iter().find(|a| a.id == ScoreAxisId::Performance).unwrap();
+    assert_eq!((perf.coverage, perf.score, perf.density), (AxisCoverage::Unavailable, 0.0, 0.0));
+    assert!(perf.coverage_note.as_deref().is_some_and(|n| n.contains("PERF-*")));
+    let (wsum, wtot) = card
+        .axes
+        .iter()
+        .filter(|a| a.coverage != AxisCoverage::Unavailable)
+        .fold((0.0, 0.0), |(s, w), a| (s + a.score * a.weight, w + a.weight));
+    assert!((wtot - 0.90).abs() < 1e-9, "expected Performance weight 0.10 omitted, got {wtot}");
+    assert_eq!(card.overall_score, ((wsum / wtot) * 100.0).round() / 100.0);
+}
+
 #[test]
 fn analyze_score_contract_matrix() {
     use acdd_index::db::analyze::score::{AxisCoverage, ScoreAxisId, ScoreGrade, Scorecard};
@@ -1025,6 +1039,10 @@ fn analyze_score_contract_matrix() {
     assert_eq!(empty.overall_score, 100.0);
     assert_eq!(empty.ai_slop_index, 0.0);
     assert_eq!(empty.grade, ScoreGrade::A);
+    assert_perf_unavailable_and_omitted(&empty);
+    let dis_lint: acdd_lint::ArchitectureConfig = serde_yaml::from_str("rules:\n  - { id: PERF-OFF, enabled: false, kind: ast_pattern, from: { paths: [\"src/**\"], languages: [\"rust\"] }, ast_pattern: \"x()\", message: \"off\" }\n").unwrap();
+    let dis_card: Scorecard = serde_json::from_value(analyze_with_mode(&empty_conn, &AnalyzeRequest { mode: AnalyzeMode::Score, target: "", to: None, include_cycles: None, page: &options(10), root: None, base: None, policy: None, lint: Some(&dis_lint) }).unwrap()).unwrap();
+    assert_perf_unavailable_and_omitted(&dis_card);
 
     // 2. Populated workspace with real clone, dead tail, cycle, and test file.
     let w = Workspace::new();
@@ -1118,9 +1136,15 @@ fn analyze_score_contract_matrix() {
         "fn t_perf() {}\nfn t_test() {}\nfn t_arch() {}\nfn t_custom() {}\n\
          pub fn run() { t_perf(); t_test(); t_arch(); t_custom(); }\n",
     );
-    cls_ws.write("docs/guide.md", "See [missing](./does_not_exist.md).\n");
+    cls_ws.write(
+        "docs/guide.md",
+        "See [missing](./does_not_exist.md).\n\n```acdd-rule\nid: PERF-DOC-CLEAN\nseverity: warn\nkind: ast_pattern\nfrom: { paths: [\"src/**\"], languages: [\"rust\"] }\nast_pattern: \"never_matches_anything()\"\nmessage: \"clean\"\n```\n",
+    );
     cls_ws.build();
     let cls_conn = cls_ws.open();
+    let doc_perf: Scorecard = serde_json::from_value(run_score(&cls_conn, 10, Some(cls_ws.root()))).unwrap();
+    let doc_perf_axis = doc_perf.axes.iter().find(|a| a.id == ScoreAxisId::Performance).unwrap();
+    assert_eq!((doc_perf_axis.coverage, doc_perf_axis.score), (AxisCoverage::Full, 100.0));
     let cls_lint: acdd_lint::ArchitectureConfig = serde_yaml::from_str(
         r#"rules:
   - id: PERF-CHECK-RULE
@@ -1169,6 +1193,10 @@ fn analyze_score_contract_matrix() {
     )
     .unwrap();
     let cls_axis = |id: ScoreAxisId| cls_card.axes.iter().find(|a| a.id == id).unwrap();
+    assert_eq!(
+        cls_axis(ScoreAxisId::Performance).coverage,
+        AxisCoverage::Full
+    );
     assert!(
         cls_axis(ScoreAxisId::Performance)
             .signals
@@ -1226,6 +1254,7 @@ fn analyze_score_contract_matrix() {
     let axis3 = axis(ScoreAxisId::DuplicationDeadWeight);
     let axis4 = axis(ScoreAxisId::AgentIntegrityErrorHygiene);
     let axis5 = axis(ScoreAxisId::TestSignalIsolation);
+    assert_perf_unavailable_and_omitted(&full);
     assert!(
         axis1.signals.keys().any(|k| k.starts_with("cycles.")),
         "expected cycles signal in Axis 1, got {:?}",
