@@ -19,7 +19,7 @@ mod syntax;
 mod types;
 
 use super::paging;
-use super::writer::lint_reports::{load_or_store, sidecar};
+use super::writer::lint_reports::{sidecar, sidecar_superset, store_at};
 use acdd_core::format::hash::sha256_serde_json_hex;
 use acdd_core::response::QueryOptions;
 use acdd_lint::{
@@ -65,7 +65,7 @@ pub struct LintRequest<'a> {
 ///
 /// Violations are scoped, filtered, and sorted but not yet allow-filtered, so the allow baseline
 /// stays live per page and `--write-allow` can list every finding.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct LintReport {
     categories: Vec<LintCategory>,
     pub(crate) rules_evaluated: usize,
@@ -90,11 +90,45 @@ pub fn run_lint_with_diff(
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
 ) -> Result<Value> {
-    evaluate_lint(conn, request, diff)?.page(request, diff)
+    evaluate_lint_uncached(conn, request, diff)?.page(request, diff)
+}
+
+/// Evaluates `request`, routing through the active [`LintReportCache`] when invoked from
+/// [`crate::db::CodeMapReader`] (so score and lint share one in-memory + persisted superset owner),
+/// or evaluating directly when called on a standalone connection.
+pub(crate) fn evaluate_lint(
+    conn: &Connection,
+    request: &LintRequest<'_>,
+    diff: Option<&LintDiffContext<'_>>,
+) -> Result<LintReport> {
+    let active = ACTIVE_LINT_CACHE.with(|slot| slot.borrow().clone());
+    if let Some(cache) = active {
+        let report = cache.report(conn, request, diff, ReportReuse::Persisted)?;
+        return Ok(LintReport::clone(report.as_ref()));
+    }
+    evaluate_lint_uncached(conn, request, diff)
+}
+
+thread_local! {
+    static ACTIVE_LINT_CACHE: std::cell::RefCell<Option<LintReportCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `cache` installed as the active [`LintReportCache`] for [`evaluate_lint`].
+pub(crate) fn with_active_cache<R>(cache: &LintReportCache, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<LintReportCache>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTIVE_LINT_CACHE.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let prev = ACTIVE_LINT_CACHE.with(|slot| slot.borrow_mut().replace(cache.clone()));
+    let _guard = Restore(prev);
+    f()
 }
 
 /// Evaluates every requested rule once; the page window of `request` only selects the generation.
-pub(crate) fn evaluate_lint(
+fn evaluate_lint_uncached(
     conn: &Connection,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
@@ -232,15 +266,35 @@ impl LintReport {
             .map(serde_json::to_value)
             .collect::<std::result::Result<_, _>>()?)
     }
+
+    fn categories_cover(&self, requested: &[LintCategory]) -> bool {
+        requested.iter().all(|cat| self.categories.contains(cat))
+    }
 }
 
-/// Single-slot [`LintReport`] cache owned by one code-map reader.
+/// Dual-slot [`LintReport`] cache owned by one code-map reader.
 ///
-/// The key holds the index generation plus a digest of every request input except the page window
-/// and `bypass_allow`, including the live `request.architecture`: `.acdd/lint` edits do not change
-/// the generation, so they must change the key.
+/// The `superset` slot holds the unfiltered full 6-category workspace report keyed by index
+/// generation, baseline OID, live `request.architecture`, workspace root, and (when persisted)
+/// engine build. Narrower `--rule`, `TARGET` (excluding cross-file `duplicates`), and
+/// category-subset queries slice the superset in memory without overwriting it
+/// (`INV-LINT-CACHE-SUPERSET-SLICING`). The `exact` slot caches diff-scoped or custom queries.
+#[derive(Default, Clone)]
+pub struct LintReportCache(Arc<Mutex<CacheSlots>>);
+
+struct CacheLookup<'a> {
+    db: Option<&'a Path>,
+    key: &'a str,
+    superset_k: Option<&'a str>,
+    req_categories: &'a [LintCategory],
+    full_superset: bool,
+}
+
 #[derive(Default)]
-pub struct LintReportCache(Mutex<Option<(String, Arc<LintReport>)>>);
+struct CacheSlots {
+    superset: Option<(String, Arc<LintReport>)>,
+    exact: Option<(String, Arc<LintReport>)>,
+}
 
 /// Where [`LintReportCache::report`] may reuse a report from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -254,9 +308,8 @@ pub enum ReportReuse {
 }
 
 impl LintReportCache {
-    /// The report for this request from `reuse`, evaluating it on a miss; a persisted-store write is best effort.
-    ///
-    /// A persisted key also holds the engine build, so a rebuilt binary never reads an older engine's report.
+    /// The report for this request from `reuse`, slicing a cached full-workspace superset in memory
+    /// when applicable without overwriting the superset slot; a persisted-store write is best effort.
     pub fn report(
         &self,
         conn: &Connection,
@@ -267,25 +320,144 @@ impl LintReportCache {
         let db = (reuse != ReportReuse::Memory)
             .then(|| conn.path().filter(|p| !p.is_empty()).map(Path::new))
             .flatten();
-        let key = report_key(conn, request, diff, db.is_some())?;
-        let refresh = reuse == ReportReuse::Refresh;
-        let hit = self.0.lock().ok().and_then(|slot| {
-            slot.as_ref()
-                .filter(|(cached, _)| !refresh && *cached == key)
+        let req_categories = resolve_categories(request.categories);
+        let full_superset = is_full_superset(request, &req_categories, diff);
+        let basis = key_basis(conn, request, diff)?;
+        let key = report_key(&basis, request, diff, db.is_some())?;
+        let superset_k =
+            is_sliceable_diff(diff).then(|| superset_key(&basis, request, db.is_some()));
+        let superset_k = superset_k.transpose()?;
+        let lookup = CacheLookup {
+            db,
+            key: &key,
+            superset_k: superset_k.as_deref(),
+            req_categories: &req_categories,
+            full_superset,
+        };
+        if reuse != ReportReuse::Refresh {
+            if let Some(hit) = self.try_cached(conn, request, &lookup)? {
+                return Ok(hit);
+            }
+        }
+        let report = Arc::new(evaluate_lint_uncached(conn, request, diff)?);
+        self.store_report(&lookup, &report);
+        Ok(report)
+    }
+
+    fn try_cached(
+        &self,
+        conn: &Connection,
+        request: &LintRequest<'_>,
+        lookup: &CacheLookup<'_>,
+    ) -> Result<Option<Arc<LintReport>>> {
+        if let Some(hit) = self.lookup_memory(lookup.key, lookup.superset_k, lookup.full_superset) {
+            return Ok(Some(hit));
+        }
+        if let Some(sk) = lookup.superset_k {
+            if let Some(sliced) = self.try_slice_superset(conn, sk, request, lookup)? {
+                return Ok(Some(sliced));
+            }
+        }
+        let Some(db) = lookup.db else {
+            return Ok(None);
+        };
+        let Some(report) = sidecar::<LintReport>(db, lookup.key, true).1.map(Arc::new) else {
+            return Ok(None);
+        };
+        if let Ok(mut slots) = self.0.lock() {
+            slots.exact = Some((lookup.key.to_owned(), Arc::clone(&report)));
+        }
+        Ok(Some(report))
+    }
+
+    fn store_report(&self, lookup: &CacheLookup<'_>, report: &Arc<LintReport>) {
+        let slot_key = if lookup.full_superset {
+            lookup.superset_k.unwrap_or(lookup.key)
+        } else {
+            lookup.key
+        };
+        if let Some(db) = lookup.db {
+            let (path, _) = if lookup.full_superset {
+                sidecar_superset::<LintReport>(db, slot_key, false)
+            } else {
+                sidecar::<LintReport>(db, slot_key, false)
+            };
+            store_at(&path, slot_key, report.as_ref());
+        }
+        if let Ok(mut slots) = self.0.lock() {
+            let entry = Some((slot_key.to_owned(), Arc::clone(report)));
+            if lookup.full_superset {
+                slots.superset = entry;
+            } else {
+                slots.exact = entry;
+            }
+        }
+    }
+
+    fn lookup_memory(
+        &self,
+        exact_key: &str,
+        superset_k: Option<&str>,
+        full_superset: bool,
+    ) -> Option<Arc<LintReport>> {
+        let slots = self.0.lock().ok()?;
+        if full_superset {
+            if let Some(sk) = superset_k {
+                if let Some((cached, report)) = slots.superset.as_ref() {
+                    if cached == sk {
+                        return Some(Arc::clone(report));
+                    }
+                }
+            }
+        }
+        slots
+            .exact
+            .as_ref()
+            .filter(|(cached, _)| cached == exact_key)
+            .map(|(_, report)| Arc::clone(report))
+    }
+
+    fn try_slice_superset(
+        &self,
+        conn: &Connection,
+        sk: &str,
+        request: &LintRequest<'_>,
+        lookup: &CacheLookup<'_>,
+    ) -> Result<Option<Arc<LintReport>>> {
+        if !lookup.full_superset && !can_slice_superset(request, lookup.req_categories, None) {
+            return Ok(None);
+        }
+        let in_mem = self.0.lock().ok().and_then(|slots| {
+            slots
+                .superset
+                .as_ref()
+                .filter(|(cached, _)| cached == sk)
                 .map(|(_, report)| Arc::clone(report))
         });
-        if let Some(report) = hit {
-            return Ok(report);
-        }
-        let evaluate = || evaluate_lint(conn, request, diff);
-        let report = Arc::new(match db {
-            Some(db) => load_or_store(db, &key, refresh, evaluate)?,
-            None => evaluate()?,
+        let superset = in_mem.or_else(|| {
+            let report = sidecar_superset::<LintReport>(lookup.db?, sk, true)
+                .1
+                .map(Arc::new)?;
+            if let Ok(mut slots) = self.0.lock() {
+                slots.superset = Some((sk.to_owned(), Arc::clone(&report)));
+            }
+            Some(report)
         });
-        if let Ok(mut slot) = self.0.lock() {
-            *slot = Some((key, Arc::clone(&report)));
+        let Some(superset) = superset else {
+            return Ok(None);
+        };
+        if lookup.full_superset {
+            return Ok(Some(superset));
         }
-        Ok(report)
+        if !superset.categories_cover(lookup.req_categories) {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(slice_report(
+            conn,
+            &superset,
+            request,
+            lookup.req_categories,
+        )?)))
     }
 
     /// Per-path error/warning counts of the already persisted default full-workspace report (`acdd lint` with no
@@ -301,6 +473,7 @@ impl LintReportCache {
         let policy = acdd_core::response::ResponsePolicy::default();
         let page = QueryOptions::resolve(&policy, Some(1), 0, None, None).ok()?; // allow-discard: cache peek returns None on error
         let (categories, _) = LintCategory::gate_docs(None, docs_enabled);
+        let req_categories = resolve_categories(categories.as_deref());
         let request = LintRequest {
             target: None,
             paths: None,
@@ -312,42 +485,203 @@ impl LintReportCache {
             page: &page,
         };
         let db = conn.path().filter(|p| !p.is_empty()).map(Path::new)?;
-        let key = report_key(conn, &request, Some(&LintDiffContext::default()), true).ok()?; // allow-discard: cache peek returns None on error
-        let memory = self.0.lock().ok().and_then(|slot| {
-            slot.as_ref()
+        let diff = LintDiffContext::default();
+        let basis = key_basis(conn, &request, Some(&diff)).ok()?; // allow-discard: cache peek returns None on error
+        let key = report_key(&basis, &request, Some(&diff), true).ok()?; // allow-discard: cache peek returns None on error
+        let sk = superset_key(&basis, &request, true).ok()?; // allow-discard: cache peek returns None on error
+        let memory = self.0.lock().ok().and_then(|slots| {
+            slots
+                .exact
+                .as_ref()
                 .filter(|(cached, _)| *cached == key)
                 .map(|(_, report)| Arc::clone(report))
+                .or_else(|| {
+                    slots
+                        .superset
+                        .as_ref()
+                        .filter(|(cached, r)| *cached == sk && r.categories_cover(&req_categories))
+                        .map(|(_, report)| Arc::clone(report))
+                })
         });
-        let report = memory.or_else(|| sidecar(db, &key, true).1.map(Arc::new))?;
+        let report = memory
+            .or_else(|| sidecar(db, &key, true).1.map(Arc::new))
+            .or_else(|| {
+                sidecar_superset::<LintReport>(db, &sk, true)
+                    .1
+                    .filter(|r| r.categories_cover(&req_categories))
+                    .map(Arc::new)
+            })?;
         let mut counts: std::collections::BTreeMap<String, crate::db::reader::LintCounts> = paths
             .iter()
             .map(|p| (p.clone(), Default::default()))
             .collect();
         for v in &report.violations {
-            if let Some(c) = counts.get_mut(&v.path) {
-                c.record(matches!(v.severity, LintSeverity::Error));
+            if req_categories.contains(&v.category) {
+                if let Some(c) = counts.get_mut(&v.path) {
+                    c.record(matches!(v.severity, LintSeverity::Error));
+                }
             }
         }
         Some(counts)
     }
 }
 
-/// The single cache key of a lint report request; `persisted` keys also bind the engine build.
-fn report_key(
+fn is_sliceable_diff(diff: Option<&LintDiffContext<'_>>) -> bool {
+    diff.is_none_or(|d| {
+        d.diff_paths.is_empty()
+            && d.baseline_ref.is_none()
+            && d.deferred_public_seams.is_empty()
+            && !d.no_baseline
+            && !d.staged
+    })
+}
+
+fn has_scope_filter(request: &LintRequest<'_>) -> bool {
+    request.target.is_some_and(|t| {
+        let t = t.trim().trim_end_matches('/');
+        !t.is_empty() && t != "."
+    }) || request.paths.is_some()
+}
+
+fn is_full_superset(
+    request: &LintRequest<'_>,
+    req_categories: &[LintCategory],
+    diff: Option<&LintDiffContext<'_>>,
+) -> bool {
+    is_sliceable_diff(diff)
+        && !has_scope_filter(request)
+        && request.rule_ids.is_none_or(|ids| ids.is_empty())
+        && request.minimum_severity.unwrap_or(LintSeverity::Warn) == LintSeverity::Warn
+        && LintCategory::ALL
+            .iter()
+            .all(|cat| req_categories.contains(cat))
+}
+
+fn can_slice_superset(
+    request: &LintRequest<'_>,
+    req_categories: &[LintCategory],
+    diff: Option<&LintDiffContext<'_>>,
+) -> bool {
+    if !is_sliceable_diff(diff) {
+        return false;
+    }
+    // Cross-file duplicate groups choose a single representative path inside the requested scope,
+    // so scoped `duplicates` requests must evaluate directly for exact parity.
+    if has_scope_filter(request) && req_categories.contains(&LintCategory::Duplicates) {
+        return false;
+    }
+    true
+}
+
+fn slice_report(
+    conn: &Connection,
+    superset: &LintReport,
+    request: &LintRequest<'_>,
+    req_categories: &[LintCategory],
+) -> Result<LintReport> {
+    let scope = LintScope::from_request(conn, request.target, request.paths)?;
+    let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
+    let rule_ids = request.rule_ids.filter(|ids| !ids.is_empty());
+    let scoped = has_scope_filter(request);
+    let violations: Vec<LintViolation> = superset
+        .violations
+        .iter()
+        .filter(|v| {
+            req_categories.contains(&v.category)
+                && v.severity.meets_threshold(minimum_severity)
+                && !scope.is_excluded_linked_workspace(&v.path)
+                && (!scoped || scope.in_scope(&v.path))
+                && rule_ids.is_none_or(|ids| ids.iter().any(|id| id == v.rule_id.as_str()))
+        })
+        .cloned()
+        .collect();
+    let skipped_rules: Vec<SkippedRule> = superset
+        .skipped_rules
+        .iter()
+        .filter(|s| {
+            let cat_ok = BuiltinRuleId::ALL
+                .iter()
+                .find(|id| id.as_str() == s.rule_id.as_str())
+                .is_none_or(|id| req_categories.contains(&id.decl().category));
+            let rule_ok = rule_ids.is_none_or(|ids| ids.iter().any(|id| id == s.rule_id.as_str()));
+            cat_ok && rule_ok
+        })
+        .cloned()
+        .collect();
+    let reuse_hints = if req_categories.contains(&LintCategory::Duplicates) {
+        superset.reuse_hints.clone()
+    } else {
+        Vec::new()
+    };
+    let need_rules = req_categories.contains(&LintCategory::Arch)
+        || req_categories.contains(&LintCategory::Docs);
+    let rules_evaluated = if !need_rules {
+        0
+    } else if let Some(ids) = rule_ids {
+        let arch_cfg = catalog::rules::resolve_architecture(request.architecture);
+        catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?
+            .rules
+            .iter()
+            .filter(|r| ids.iter().any(|id| id == &r.spec.id))
+            .count()
+    } else {
+        superset.rules_evaluated
+    };
+    Ok(LintReport {
+        categories: req_categories.to_vec(),
+        rules_evaluated,
+        violations,
+        reuse_hints,
+        skipped_rules,
+        generation: superset.generation.clone(),
+    })
+}
+
+struct KeyBasis {
+    generation: String,
+    /// Ratchet rules read blobs of the baseline ref (`HEAD` when unset), so its commit OID is key content.
+    baseline: Option<Result<String, String>>,
+}
+
+fn key_basis(
     conn: &Connection,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
-    persisted: bool,
-) -> Result<String> {
+) -> Result<KeyBasis> {
     let generation = paging::generation(conn, request.page)?;
-    // Ratchet rules read blobs of the baseline ref (`HEAD` when unset), so its commit OID is key content.
     let baseline = request.workspace_root.map(|root| {
         let rev = diff.and_then(|d| d.baseline_ref).unwrap_or("HEAD");
         acdd_core::git::resolve_git_commit(root, rev).map_err(|e| e.to_string())
     });
+    Ok(KeyBasis {
+        generation,
+        baseline,
+    })
+}
+
+/// The cache key of the unfiltered full 6-category workspace superset report.
+fn superset_key(basis: &KeyBasis, request: &LintRequest<'_>, persisted: bool) -> Result<String> {
     sha256_serde_json_hex(&json!({
-        "generation": generation,
-        "baseline": baseline,
+        "kind": "superset",
+        "generation": basis.generation,
+        "baseline": basis.baseline,
+        "categories": LintCategory::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+        "architecture": request.architecture,
+        "workspace_root": request.workspace_root,
+        "engine": persisted.then(engine_build),
+    }))
+}
+
+/// The single cache key of a lint report request; `persisted` keys also bind the engine build.
+fn report_key(
+    basis: &KeyBasis,
+    request: &LintRequest<'_>,
+    diff: Option<&LintDiffContext<'_>>,
+    persisted: bool,
+) -> Result<String> {
+    sha256_serde_json_hex(&json!({
+        "generation": basis.generation,
+        "baseline": basis.baseline,
         "target": request.target,
         "paths": request.paths,
         "categories": request.categories.map(|c| c.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
@@ -564,5 +898,188 @@ mod tests {
         let syntax = index.dependency_registry(&conn, Some(&root)).unwrap();
         let arch = index.dependency_registry(&conn, None).unwrap();
         assert!(std::ptr::eq(syntax, arch));
+    }
+
+    #[test]
+    fn lint_report_cache_superset_slicing_and_isolation_matrix() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::schema::SCHEMA_DDL).unwrap();
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO files(path,status,digest,size,language,is_test,generated,path_hash) VALUES ('src/a.rs','indexed','d1',1,'rust',0,0,1), ('src/b.rs','indexed','d2',1,'rust',0,0,2);",
+        )
+        .unwrap();
+        write_metadata(&conn, MetadataKey::AdapterLinkedWorkspaces, "[]").unwrap();
+        write_metadata(&conn, MetadataKey::OutputRoot, "gen-superset-1").unwrap();
+        let policy = acdd_core::response::ResponsePolicy::default();
+        let page = QueryOptions::resolve(&policy, Some(10), 0, None, None).unwrap();
+
+        let mk = |category, rule: &'static str, severity, path: &str| LintViolation {
+            category,
+            rule_id: LintViolation::static_rule_id(rule),
+            severity,
+            path: path.to_owned(),
+            line: Some(1),
+            column: None,
+            message: rule.to_owned(),
+            invariant: None,
+            rule_source: None,
+            symbol: None,
+            target: None,
+            suggestion: None,
+            fix: None,
+            escalated: false,
+            duplicated_lines: None,
+        };
+        let doc_rule = BuiltinRuleId::ALL
+            .iter()
+            .find(|id| id.decl().category == LintCategory::Docs)
+            .unwrap()
+            .as_str();
+        let superset = Arc::new(LintReport {
+            categories: LintCategory::ALL.to_vec(),
+            rules_evaluated: 12,
+            violations: vec![
+                mk(
+                    LintCategory::Syntax,
+                    "syntax.fn_len",
+                    LintSeverity::Error,
+                    "src/a.rs",
+                ),
+                mk(
+                    LintCategory::Arch,
+                    "ARCH-TEST-1",
+                    LintSeverity::Warn,
+                    "src/a.rs",
+                ),
+                mk(LintCategory::Docs, doc_rule, LintSeverity::Warn, "src/b.rs"),
+                mk(
+                    LintCategory::Duplicates,
+                    "duplicates.exact",
+                    LintSeverity::Warn,
+                    "src/a.rs",
+                ),
+            ],
+            reuse_hints: vec!["hint".to_owned()],
+            skipped_rules: vec![SkippedRule {
+                rule_id: LintViolation::static_rule_id(doc_rule),
+                reason: "baseline".to_owned(),
+            }],
+            generation: "gen-superset-1".to_owned(),
+        });
+        let req = |target, categories, rule_ids, minimum_severity| LintRequest {
+            target,
+            paths: None,
+            categories,
+            rule_ids,
+            minimum_severity,
+            architecture: None,
+            workspace_root: None,
+            page: &page,
+        };
+        let full = req(
+            None,
+            Some(LintCategory::ALL),
+            None,
+            Some(LintSeverity::Warn),
+        );
+        let sk = superset_key(&key_basis(&conn, &full, None).unwrap(), &full, false).unwrap();
+        let cache = LintReportCache::default();
+        cache.0.lock().unwrap().superset = Some((sk.clone(), Arc::clone(&superset)));
+        let rule_ids = vec!["ARCH-TEST-1".to_owned()];
+        let (arch, syntax, dup) = (
+            [LintCategory::Arch],
+            [LintCategory::Syntax],
+            [LintCategory::Duplicates],
+        );
+        let diff_paths = vec!["src/a.rs".to_owned()];
+        let diff_ctx = LintDiffContext {
+            diff_paths: &diff_paths,
+            ..LintDiffContext::default()
+        };
+        type SliceCase<'a> = (
+            &'a str,
+            LintRequest<'a>,
+            Option<&'a LintDiffContext<'a>>,
+            bool,
+            usize,
+            usize,
+        );
+        let cases: &[SliceCase<'_>] = &[
+            ("full", full, None, true, 4, 1),
+            (
+                "rule",
+                req(None, Some(LintCategory::ALL), Some(&rule_ids), None),
+                None,
+                true,
+                1,
+                0,
+            ),
+            (
+                "cat",
+                req(None, Some(&syntax), None, None),
+                None,
+                true,
+                1,
+                0,
+            ),
+            (
+                "err",
+                req(
+                    None,
+                    Some(LintCategory::ALL),
+                    None,
+                    Some(LintSeverity::Error),
+                ),
+                None,
+                true,
+                1,
+                1,
+            ),
+            (
+                "tgt",
+                req(Some("src/a.rs"), Some(&arch), None, None),
+                None,
+                true,
+                1,
+                0,
+            ),
+            (
+                "dup",
+                req(Some("src/a.rs"), Some(&dup), None, None),
+                None,
+                false,
+                0,
+                0,
+            ),
+            (
+                "diff",
+                req(None, Some(&syntax), None, None),
+                Some(&diff_ctx),
+                false,
+                0,
+                0,
+            ),
+        ];
+        for (name, r, diff, sliceable, want_v, want_s) in cases {
+            assert_eq!(
+                can_slice_superset(r, &resolve_categories(r.categories), *diff),
+                *sliceable,
+                "{name}"
+            );
+            if *sliceable {
+                let got = cache.report(&conn, r, *diff, ReportReuse::Memory).unwrap();
+                assert_eq!(
+                    (got.violations.len(), got.skipped_rules.len()),
+                    (*want_v, *want_s),
+                    "{name}"
+                );
+                if *name == "full" {
+                    assert!(Arc::ptr_eq(&got, &superset));
+                }
+            }
+        }
+        let held = cache.0.lock().unwrap().superset.clone().unwrap();
+        assert_eq!(held.0, sk);
+        assert!(Arc::ptr_eq(&held.1, &superset));
     }
 }

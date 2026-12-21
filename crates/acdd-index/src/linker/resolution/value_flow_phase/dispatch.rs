@@ -687,7 +687,12 @@ fn normalize_reference_expression<'a>(
         |profile| profile.type_syntax().dotted(&r.expression),
     );
     if let Cow::Owned(normalized) = dotted {
-        Cow::Owned(normalized.trim_start_matches('.').to_owned())
+        let trimmed = normalized.trim_start_matches('.');
+        if trimmed.len() == normalized.len() {
+            Cow::Owned(normalized)
+        } else {
+            Cow::Owned(trimmed.to_owned())
+        }
     } else if ctx
         .profile
         .is_some_and(|profile| profile.linker().script_receiver_syntax())

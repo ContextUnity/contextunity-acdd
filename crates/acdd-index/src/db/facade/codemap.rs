@@ -646,6 +646,13 @@ impl CodeMapReader {
     }
     /// Execute `code_map_analyze` / `acdd query analyze` with the requested mode.
     pub fn analyze_with_mode(&self, req: &AnalyzeRequest<'_>) -> Result<Value, IndexError> {
+        #[cfg(feature = "lint")]
+        if req.mode == crate::db::analyze::AnalyzeMode::Score {
+            return crate::db::lint::with_active_cache(&self.lint_cache, || {
+                analyze_with_mode(self.conn(), req)
+            })
+            .map_err(IndexError::from_anyhow);
+        }
         analyze_with_mode(self.conn(), req).map_err(IndexError::from_anyhow)
     }
     /// Computes the typed cleanliness [`crate::db::analyze::score::Scorecard`] without JSON round-tripping.
@@ -653,6 +660,14 @@ impl CodeMapReader {
         &self,
         req: &AnalyzeRequest<'_>,
     ) -> Result<crate::db::analyze::score::Scorecard, IndexError> {
+        #[cfg(feature = "lint")]
+        {
+            crate::db::lint::with_active_cache(&self.lint_cache, || {
+                crate::db::analyze::analyze_score_card(self.conn(), req)
+            })
+            .map_err(IndexError::from_anyhow)
+        }
+        #[cfg(not(feature = "lint"))]
         crate::db::analyze::analyze_score_card(self.conn(), req).map_err(IndexError::from_anyhow)
     }
     /// Query stored syntax diagnostics paged by `page`.

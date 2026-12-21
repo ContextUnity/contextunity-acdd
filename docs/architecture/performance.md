@@ -441,6 +441,15 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 
 - INV-PERF-BORROWED-PATH-DICTIONARY-BULK-INSERT: Borrow path string references in dictionary bulk insertion batches to avoid duplicate SQL string cloning. [`PathDictionaryCache::bulk_insert`](../../crates/acdd-index/src/db/writer/dictionary.rs).
 
+> [!IMPORTANT]
+> Invariant: Superset Multi-Slice Lint Report Cache (`PF-007`)
+>
+> In `crates/acdd-index/src/db/lint/mod.rs` (`LintReportCache`) and `crates/acdd-index/src/db/writer/lint_reports.rs`, the unfiltered full 6-category workspace report is cached in its own dedicated in-memory and `.lint-report-superset.json` sidecar slot keyed by `generation`, baseline OID, live `ArchitectureConfig`, workspace root, and engine build. Narrower `--rule`, category-subset, `minimum_severity`, and non-`duplicates` `TARGET` queries slice the cached superset in memory without overwriting it. Scoped `duplicates` queries evaluate directly so cross-file duplicate group representatives remain exact.
+
+- INV-LINT-CACHE-SUPERSET-SLICING: Narrower `--rule`, `TARGET`, and category-subset lint queries filter an existing cached full workspace report in memory without overwriting the superset cache slot. [`LintReportCache`](../../crates/acdd-index/src/db/lint/mod.rs) [`sidecar_superset`](../../crates/acdd-index/src/db/writer/lint_reports.rs).
+
+PF-007 hot-path optimizations also cache the compiled JS/TS/TSX `SyntaxGrammarSpec` in static `OnceLock` slots (`typescript/grammar.rs::compiled_for_language`) to avoid per-declaration TLS cache lookups, avoid redundant string allocations in `value_flow_phase/dispatch.rs::normalize_reference_expression` and `value_flow/initialize.rs::record_collection_return`, and cache consecutive `path_id` lookups plus sort `hashbrown`-aggregated `coverage_language_counts` in `db/writer/graph_persistence.rs` under deterministic Merkle sealing (`INV-PERF-DETERMINISTIC-MERKLE-SEALING`).
+
 ---
 
 ## Executable Performance and Memory Rules

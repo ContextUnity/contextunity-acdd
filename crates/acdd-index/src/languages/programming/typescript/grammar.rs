@@ -312,6 +312,25 @@ pub(in crate::languages) fn spec_for_language(
     }
 }
 
+pub(super) fn compiled_for_language(
+    javascript: bool,
+    language: &tree_sitter::Language,
+) -> Option<&'static crate::languages::types::CompiledSyntaxGrammar> {
+    use std::sync::OnceLock;
+    static JS: OnceLock<Option<crate::languages::types::CompiledSyntaxGrammar>> = OnceLock::new();
+    static TS: OnceLock<Option<crate::languages::types::CompiledSyntaxGrammar>> = OnceLock::new();
+    static TSX: OnceLock<Option<crate::languages::types::CompiledSyntaxGrammar>> = OnceLock::new();
+    let slot = if javascript {
+        &JS
+    } else if *language == tree_sitter_typescript::language_tsx() {
+        &TSX
+    } else {
+        &TS
+    };
+    slot.get_or_init(|| spec_for(javascript).compile(language).ok()) // allow-discard: metadata falls back without grammar
+        .as_ref()
+}
+
 pub(super) fn ts_syntax_for_language(
     language: &tree_sitter::Language,
 ) -> std::sync::Arc<crate::languages::types::CompiledSyntaxGrammar> {
@@ -493,3 +512,23 @@ static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
         parts: [("object", "String"), ("property", "raw")],
     }),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::compiled_for_language;
+
+    #[test]
+    fn compiled_for_language_reuses_static_grammar_across_declarations() {
+        for (js, lang) in [
+            (true, tree_sitter_javascript::language()),
+            (false, tree_sitter_typescript::language_typescript()),
+            (false, tree_sitter_typescript::language_tsx()),
+        ] {
+            let first = compiled_for_language(js, &lang).expect("compiled grammar");
+            for _ in 0..256 {
+                let next = compiled_for_language(js, &lang).expect("cached grammar");
+                assert!(std::ptr::eq(first, next));
+            }
+        }
+    }
+}
