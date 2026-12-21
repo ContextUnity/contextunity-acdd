@@ -968,7 +968,21 @@ fn assert_verify_all_failure_blocks_debloat(
             &format!("submit {gate} (fail run)"),
         );
     }
-    pass_gate(&fail_run_id, "review", "w-fail-rev");
+    for action in ["claim", "submit"] {
+        let mut args = vec![
+            action,
+            "review",
+            "--run",
+            &fail_run_id,
+            "--worker",
+            "w-fail-rev",
+        ];
+        if action == "submit" {
+            args.extend(["--action", "pass"]);
+        }
+        args.extend(["--format", "json"]);
+        run_step(&args, &format!("{action} review (fail run)"));
+    }
     run_step(
         &[
             "claim",
