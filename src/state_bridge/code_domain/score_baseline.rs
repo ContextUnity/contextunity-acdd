@@ -6,7 +6,7 @@ use super::common::CodeDomainProvider;
 use acdd_core::{
     contracts::ids::GitOid,
     format::hash::sha256_serde_json_hex,
-    git::{materialize_git_tree, resolve_git_tree_or_commit},
+    git::{materialize_git_tree_skip_symlinks, resolve_git_tree_or_commit},
     ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
     response::{QueryOptions, ResponsePolicy},
 };
@@ -73,7 +73,8 @@ pub(crate) fn run_score_with_baseline_typed(
         policy: None,
         lint,
     })?;
-    let (baseline_oid, tmp_dir) = materialize_git_tree(root, base_trimmed, "acdd-score-base")?;
+    let (baseline_oid, tmp_dir) =
+        materialize_git_tree_skip_symlinks(root, base_trimmed, "acdd-score-base")?;
     let base_db = tmp_dir.path().join(".acdd").join("code-map.sqlite");
     pipeline::build(tmp_dir.path(), &base_db, None)
         .with_context(|| format!("failed to index baseline ref '{base_trimmed}'"))?;

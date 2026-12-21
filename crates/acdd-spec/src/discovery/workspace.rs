@@ -63,12 +63,21 @@ fn is_gitignored(rel: &str, gitignored: &BTreeSet<String>) -> bool {
     false
 }
 
-/// Scan all active non-archive spec documents across `collections`.
+/// Scan all active non-archive spec documents across `collections`, skipping gitignored paths.
 pub fn collect_workspace_specs(
     root: &Path,
     collections: &BTreeMap<String, SpecConfig>,
 ) -> WorkspaceSpecScan {
-    collect_workspace_specs_cached_inner(root, collections, &mut BTreeMap::new(), true)
+    collect_workspace_specs_cached_inner(root, collections, &mut BTreeMap::new(), true, false)
+}
+
+/// Scan all active non-archive spec documents across `collections`, including gitignored paths
+/// (used by citation verification for gitignored retrospective collections).
+pub fn collect_workspace_specs_including_gitignored(
+    root: &Path,
+    collections: &BTreeMap<String, SpecConfig>,
+) -> WorkspaceSpecScan {
+    collect_workspace_specs_cached_inner(root, collections, &mut BTreeMap::new(), true, true)
 }
 
 fn static_diag_code(err: &AcddError) -> &'static str {
@@ -86,7 +95,7 @@ pub(crate) fn collect_workspace_specs_for_roadmap(
     collections: &BTreeMap<String, SpecConfig>,
     parsed: &mut BTreeMap<[u8; 32], Result<SpecDocument, AcddError>>,
 ) -> WorkspaceSpecScan {
-    collect_workspace_specs_cached_inner(root, collections, parsed, false)
+    collect_workspace_specs_cached_inner(root, collections, parsed, false, false)
 }
 
 fn collect_workspace_specs_cached_inner(
@@ -94,6 +103,7 @@ fn collect_workspace_specs_cached_inner(
     collections: &BTreeMap<String, SpecConfig>,
     parsed: &mut BTreeMap<[u8; 32], Result<SpecDocument, AcddError>>,
     strict_dep_syntax: bool,
+    include_gitignored: bool,
 ) -> WorkspaceSpecScan {
     struct SpecWalkCtx<'a> {
         root: &'a Path,
@@ -268,7 +278,11 @@ fn collect_workspace_specs_cached_inner(
     let ignored_names = acdd_core::config::load_checkout_adapter(root)
         .map(|adapter| adapter.ignored_names)
         .unwrap_or_default();
-    let gitignored = acdd_core::git::collect_gitignored_paths(root);
+    let gitignored = if include_gitignored {
+        BTreeSet::new()
+    } else {
+        acdd_core::git::collect_gitignored_paths(root)
+    };
     for (col_name, col) in collections {
         if let Err(err) = resolve_spec_schema(None, Some((col_name, col)), collections) {
             errors.push(WorkspaceSpecScanError {

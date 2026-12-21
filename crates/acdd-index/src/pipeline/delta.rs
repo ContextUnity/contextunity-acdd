@@ -10,7 +10,7 @@ use crate::db::{
 use crate::languages::{self, dependency_registry::DependencyRegistry};
 use crate::models::FileEntry;
 use crate::models::SourceSnapshotMismatch;
-use crate::scanner::{self, load_adapter};
+use crate::scanner::{self, load_adapter_with_lint};
 use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{self, checked_child, ENGINE_SCHEMA_VERSION},
@@ -141,7 +141,7 @@ fn admit_delta_generation(
     let root = canonical_root(root)?;
     // Reject invalid explicit policy before opening or publishing an index generation.
     let selected_adapter = selected_adapter
-        .map(|path| load_adapter(&root, Some(path)))
+        .map(|path| load_adapter_with_lint(&root, Some(path)))
         .transpose()?;
     if let Some(adapter) = selected_adapter.as_ref() {
         ensure_any_module_enabled(adapter)?;
@@ -165,7 +165,7 @@ fn admit_delta_generation(
     let expected = admitted.query_metadata("output_root")?;
     let current_adapter = match selected_adapter {
         Some(adapter) => adapter,
-        None => load_adapter(&root, adapter.adapter_path.as_deref())?,
+        None => load_adapter_with_lint(&root, adapter.adapter_path.as_deref())?,
     };
     ensure_any_module_enabled(&current_adapter)?;
     config::check_root_scope(&root, current_adapter.limits.allow_broad_root)?;
