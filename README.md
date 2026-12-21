@@ -122,9 +122,9 @@ Full reference: **[MCP tools](docs/reference/mcp-tools.md)** · **[CLI](docs/ref
 
 ## What's Next
 
-Current stable: `v0.9.2` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
+Current stable: `v0.9.3` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
 
-- **`v0.9.3`** — arch-lint performance and typed resolution reasons (`PF-006`), PreToolUse enforcement hooks and shield/claim signals (`UX-006`), language facts layer and tier-2 language parity (`LS-006`), agent-integrity and error-handling lint rules (`LN-006`), and architecture cleanliness index with a built-in `debloat` workflow (`LN-007`).
+- **`v0.9.4`** — generated language vocabularies and deep Python value-flow (`LS-012`), cross-repo indexer accuracy and polyglot lint guards (`LS-013`), and worktree delta overlays with build diet and throughput improvements (`PF-007`).
 - **Next** — Live Gate Board with Prometheus/OTLP telemetry (`AC-007`), offline Web UI architecture map and diff viewer (`UX-007`), structured specification indexing (`LS-010`), graph-anchored incident ledger with CI PR gatekeeper (`AC-014`/`AC-015`), zero-daemon approvals and timers (`acdd tick`, `AC-008`), and an ACP multi-harness connector (`AC-010`).
 - **Later** — authenticated HTTP MCP, interactive web steering, HMAC webhook ingress, and pluggable domain crates.
 
