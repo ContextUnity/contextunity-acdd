@@ -785,15 +785,14 @@ Verify protected configuration, receipts, and privileged delivery remain governe
     <div class="split-2col">
       <div class="panel panel-flex">
         <div class="release-col-head">
-          <h3>Next patch · v0.9.3</h3>
+          <h3>Next patch · v0.9.4</h3>
           <span class="badge-nightly">nightly · dev</span>
         </div>
-        <p class="release-col-sub">Engine performance and agent UX, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as they land:</p>
+        <p class="release-col-sub">Language resolution fidelity and worktree overlays, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as they land:</p>
         <ul class="release-list">
-          <li><strong>Engine performance</strong> — <code>acdd lint --categories all</code> cut from ~22s to under 2s via precompiled selectors, plus typed unresolved-reason ids.</li>
-          <li><strong>PreToolUse hooks &amp; pre-edit shield</strong> — <code>acdd hook pre-tool</code> redirects reads and searches to ACDD, with <code>acdd init --hooks</code> for Claude, Codex, Cursor, Gemini, and Antigravity.</li>
-          <li><strong>Language facts &amp; integrity lints</strong> — shared code stays language-free, and new rules catch test weakening, swallowed errors, and stubs.</li>
-          <li><strong>Cleanliness index</strong> — a 0–100 architecture score with a built-in <code>debloat</code> workflow.</li>
+          <li><strong>Generated language vocabularies (<code>LS-012</code>)</strong> — compile-time builtin/stdlib vocabularies generated from official declarations, deeper Python value-flow, and workspace import-root discovery.</li>
+          <li><strong>Cross-repo indexer accuracy (<code>LS-013</code>)</strong> — <code>VisibilityModel</code> for <code>over_wide_visibility</code>, capability/entropy guards for lint rules, lockfile distribution mapping, and type-narrowing fidelity from a 5-repo audit.</li>
+          <li><strong>Worktree delta overlays &amp; build diet (<code>PF-007</code>)</strong> — canonical delta overlays anchored to <code>base_tree_oid</code>, trimmed multiline decorators, faster <code>value_flow</code>/<code>persist_graph</code>, and a dedicated <code>performance</code> score axis.</li>
         </ul>
       </div>
 

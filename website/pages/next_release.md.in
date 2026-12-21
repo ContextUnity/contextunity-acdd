@@ -1,11 +1,33 @@
-# Upcoming Releases: `v0.9.3` & Next
+# Upcoming Releases: `v0.9.4` & Next
 
-`v0.9.2` shipped test-suite consolidation, the decoupled `acdd-lint` contract crate and subsystem registry, and zero-warning strict lint debt. The `v0.9.3` patch (staged on `dev`) targets engine performance, PreToolUse enforcement hooks and the pre-edit shield, the language facts layer, agent-integrity lint rules, and the architecture cleanliness index; the next wave adds the incident ledger, live observability, zero-daemon approvals, and the ACP multi-harness connector.
+`v0.9.3` shipped arch-lint performance and typed resolution reasons, PreToolUse enforcement hooks and the pre-edit shield, the language facts layer with Tier-2 parity, agent-integrity and error-handling lint rules, and the architecture cleanliness index with the embedded `debloat` workflow. The `v0.9.4` patch (staged on `dev`) targets generated language vocabularies, deep Python value-flow, cross-repo indexer accuracy and lint guards, and worktree delta overlays with build diet improvements; the next wave adds the Live Gate Board, zero-daemon approvals and timers, and the ACP multi-harness connector.
 
-- **Current stable**: `v0.9.2` (`main`)
+- **Current stable**: `v0.9.3` (`main`)
 - **Staging branch**: `dev` (published automatically as `nightly`)
 
 ---
+
+## Shipped in `v0.9.3`
+
+Installed by default with `install.sh`:
+
+### Arch-Lint Performance & Typed Resolution Reasons (`PF-006`)
+- Precompiled arch-lint selectors, distinct file-pair evaluation, parallel lint lanes, and persisted generation-keyed lint reports cut `acdd lint --categories all` from ~22s to under 2s.
+- Typed `UnresolvedReason` ids replace prose reasons, and CLI/MCP code tools share one `CodeCommand` layer and `ToolId` enum.
+
+### PreToolUse Enforcement Hooks & Pre-Edit Shield (`UX-006`)
+- `acdd hook pre-tool` redirects full-file reads and searches to ACDD and guards claim scope; `acdd init --hooks` registers hooks idempotently for Claude, Codex, Cursor, Gemini, and Antigravity.
+- Sharpened `pre_edit_shield`, projected core slices instead of dropping oversized `pre_task_slice` payloads, and larger shield/blackboard budgets.
+
+### Language Facts Layer & Tier-2 Parity (`LS-006`)
+- Shared indexer, linker, lint, and host code stays language-free (`INV-SHARED-CODE-LANGUAGE-FREE`), backed by `LanguageProfile` facts.
+- Added params, return types, explicit visibility, annotations, and test roles for Go, Java, C#, Kotlin, PHP, and Ruby (plus TypeScript decorator metadata), and closed typed mutation binding gaps.
+
+### Agent-Integrity & Error-Handling Lints (`LN-006`)
+- Fact-based `syntax.weakened_assertion` and `syntax.suppression_growth`, zero production `syntax.swallowed_error` findings, `test_strength`, reachable-stub/equality checks, `in_loop` call edges, `type_patterns` selectors, and `ClaimGrounder` provenance with `held` quarantine.
+
+### Cleanliness Index & Embedded `debloat` Workflow (`LN-007`)
+- Added `acdd score` / `code_map_analyze(mode="score")`, `code.score` non-regression gate checks, and the embedded `debloat` workflow (dogfooded on this repository alongside workflow hardening and `.acdd/workflows/release.yaml`).
 
 ## Shipped in `v0.9.2`
 
@@ -110,13 +132,11 @@ Installed by default with `install.sh`:
 - Fixed false `unresolved` `shadowed_binding` accounting on local-variable `EdgeKind::Mutates` across all languages.
 - Organized built-in framework manifests under `manifests/{rust,python,typescript,web}/` with declarative `rmcp`, `axum`, `actix`, and `clap` packs.
 
-## Planned for `v0.9.3`: Engine Performance, Agent UX & Full Linter Suite
+## Planned for `v0.9.4`: Language Resolution Fidelity, Generated Vocabularies & Worktree Overlays
 
-- **Engine performance (`PF-006`)**: Precompiled arch-lint selectors cut `acdd lint --categories all` from ~22s to under 2s; typed `UnresolvedReason` ids replace prose reasons.
-- **PreToolUse hooks & pre-edit shield (`UX-006`)**: `acdd hook pre-tool` redirects full-file reads and searches to ACDD and guards claim scope; `acdd init --hooks` registers it for Claude, Codex, Cursor, Gemini, and Antigravity.
-- **Language facts layer (`LS-006`)**: Language knowledge moves into `LanguageProfile` facts so shared code stays language-free, with Tier-2 parity for Go, Java, C#, Kotlin, PHP, and Ruby.
-- **Agent-integrity lint rules (`LN-006`)**: Rules for test weakening, swallowed errors, in-loop I/O, and unproven claims.
-- **Cleanliness index & `debloat` workflow (`LN-007`)**: `acdd score` computes a 0–100 architecture score, with an embedded `debloat` workflow.
+- **Generated language vocabularies & Python value-flow (`LS-012`)**: Replaces hand-maintained builtin/stdlib match lists with reproducible compile-time vocabularies generated from official declarations (`typeshed`, `lib.*.d.ts`, Go `api/`, Rust std), extends Python value flow, and discovers `pytest` `pythonpath` / `pyrightconfig.json` `extraPaths` import roots.
+- **Cross-repo indexer accuracy & polyglot lint guards (`LS-013`)**: Adds `VisibilityModel` (`PackageScoped` vs `FileAndBarrel`) for `over_wide_visibility`, capability/entropy guards for `intra_crate_type_homonym`/`pass_through`/`duplicates.block`, lockfile distribution-to-import mapping, type-narrowing fidelity, and `--config` / `--severity warning` ergonomics.
+- **Worktree delta overlays, build diet & throughput (`PF-007`)**: Trims oversized multiline decorators in `nodes.details` / FTS5, speeds up `value_flow` and `persist_graph`, adds a dedicated `performance` score axis, caches full lint reports per generation for `acdd score`, and replaces per-worktree full `code-map.sqlite` copies with one canonical `<primary>/.acdd/overlays/<worktree>.sqlite` delta store anchored to `base_tree_oid`.
 
 ## Planned for `v0.10`
 
