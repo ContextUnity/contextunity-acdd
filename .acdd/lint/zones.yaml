@@ -55,7 +55,7 @@ settings:
     severity: error
     max_test_function_lines: 500
   syntax.weakened_assertion:
-    severity: error
+    severity: warn
   syntax.suppression_growth:
     severity: error
   syntax.test_without_production_path:

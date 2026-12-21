@@ -99,129 +99,14 @@ fn test_weakening(
         }
     }
     let moved_from: HashSet<&Identity> = revs.moved.values().collect();
-    let deleted_prod_ids: Vec<(&Identity, &super::revision_scopes::RevisionScope)> = revs
-        .baseline
-        .iter()
-        .filter(|(id, s)| {
-            !s.is_test && s.callable && !revs.current.contains_key(*id) && !moved_from.contains(id)
-        })
-        .collect();
-    let deleted_prod_files: HashSet<&str> = deleted_prod_ids
-        .iter()
-        .filter(|((path, _), _)| !revs.current.keys().any(|(cp, _)| cp == path))
-        .map(|((path, _), _)| path.as_str())
-        .collect();
-    let deleted_prod: HashSet<&str> = deleted_prod_ids
-        .iter()
-        .map(|(_, s)| s.name.as_str())
-        .collect();
-    let deleted_prod_qual: HashSet<&str> = deleted_prod_ids
-        .iter()
-        .map(|((_, q), _)| q.as_str())
-        .collect();
-    let surviving_changed_prod_ids: Vec<(&Identity, &super::revision_scopes::RevisionScope)> =
-        production
-            .iter()
-            .filter_map(|id| {
-                let curr = revs.current.get(*id)?;
-                // Visibility narrowing alone (e.g. `pub` -> `pub(crate)`) after deleting a module's
-                // sole external caller is not a behavioral change to surviving production.
-                if let Some(prev) = revs.origin(id) {
-                    if prev.body == curr.body
-                        && prev.params == curr.params
-                        && prev.is_public
-                        && !curr.is_public
-                        && !deleted_prod_ids.is_empty()
-                    {
-                        return None;
-                    }
-                }
-                Some((*id, curr))
-            })
-            .collect();
-    let surviving_changed_prod: HashSet<&str> = surviving_changed_prod_ids
-        .iter()
-        .map(|(_, s)| s.name.as_str())
-        .collect();
-    let surviving_changed_qual: HashSet<&str> = surviving_changed_prod_ids
-        .iter()
-        .map(|((_, q), _)| q.as_str())
-        .collect();
     let removed = revs.baseline.iter().filter(|(id, s)| {
         let gone = !revs.current.contains_key(*id) && !moved_from.contains(id);
-        let in_deleted_unit = is_deleted_companion_test(&id.0, &deleted_prod_files, revs);
-        s.is_test
-            && !s.tests.is_empty()
-            && gone
-            && !in_deleted_unit
-            && !only_calls_deleted_production(
-                s,
-                (&deleted_prod, &deleted_prod_qual),
-                (&surviving_changed_prod, &surviving_changed_qual),
-            )
+        s.is_test && !s.tests.is_empty() && gone
     });
     for (id, base) in removed {
         weakened((id, base.line), &["test removed".to_owned()], Vec::new());
     }
     Ok(())
-}
-
-/// True when a removed test lives in a deleted file colocated with a completely deleted production module
-/// (e.g. `foo/tests.rs` alongside deleted `foo.rs` or `foo/mod.rs`).
-fn is_deleted_companion_test(
-    test_path: &str,
-    deleted_prod_files: &HashSet<&str>,
-    revs: &Revisions,
-) -> bool {
-    if revs.current.keys().any(|(cp, _)| cp == test_path) {
-        return false;
-    }
-    let Some((dir, _)) = test_path.rsplit_once('/') else {
-        return false;
-    };
-    let rs_sibling = format!("{dir}.rs");
-    let mod_sibling = format!("{dir}/mod.rs");
-    let py_init = format!("{dir}/__init__.py");
-    deleted_prod_files.contains(rs_sibling.as_str())
-        || deleted_prod_files.contains(mod_sibling.as_str())
-        || deleted_prod_files.contains(py_init.as_str())
-}
-
-/// True when a removed test called deleted baseline production callables and no surviving changed one.
-fn only_calls_deleted_production(
-    base: &super::revision_scopes::RevisionScope,
-    (deleted_prod, deleted_qual): (&HashSet<&str>, &HashSet<&str>),
-    (surviving_changed_prod, surviving_changed_qual): (&HashSet<&str>, &HashSet<&str>),
-) -> bool {
-    if deleted_prod.is_empty() || base.callees.is_empty() {
-        return false;
-    }
-    let matches_qual = |callee: &str, quals: &HashSet<&str>| {
-        let norm = callee.replace("::", ".");
-        norm.contains('.')
-            && quals
-                .iter()
-                .any(|q| q == &norm || q.ends_with(&format!(".{norm}")))
-    };
-    let mut called_deleted = false;
-    for callee in &base.callees {
-        if callee.contains('.') || callee.contains("::") {
-            if matches_qual(callee, surviving_changed_qual) {
-                return false;
-            }
-            if matches_qual(callee, deleted_qual) {
-                called_deleted = true;
-            }
-            continue;
-        }
-        if surviving_changed_prod.contains(callee.as_str()) {
-            return false;
-        }
-        if deleted_prod.contains(callee.as_str()) {
-            called_deleted = true;
-        }
-    }
-    called_deleted
 }
 
 /// Suppressions the diff adds without a stated reason, per scope against the baseline revision; a moved scope keeps
