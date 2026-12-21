@@ -1,5 +1,6 @@
 use crate::interner::LinkerInterner;
 use crate::languages::{
+    dependency_registry::DependencyRegistry,
     programming::python::common::normalize_python_import,
     types::{self as languages, LanguageFamily},
 };
@@ -193,10 +194,30 @@ fn lazy_import_path(module: &Node, export: &serde_json::Value) -> Option<String>
     })
 }
 
+/// Single importer-aware admission gate for Python module providers exposed via configured roots.
+pub(super) fn python_provider_admits(
+    dependencies: &DependencyRegistry,
+    importer_path: &str,
+    module_node: &Node,
+    namespace: &str,
+) -> bool {
+    let Some(profile) = crate::languages::by_id("python") else {
+        return true;
+    };
+    crate::languages::dependency_registry::python_roots::python_import_root_admits(
+        dependencies,
+        importer_path,
+        module_node,
+        namespace,
+        |rel| profile.module_name(rel),
+    )
+}
+
 fn export_provider<'a>(
     path: &str,
     module_path: &str,
     modules: &HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>,
+    dependencies: &DependencyRegistry,
 ) -> Option<&'a Node> {
     let import = normalize_python_import(path, module_path)?;
     let providers = modules
@@ -206,15 +227,16 @@ fn export_provider<'a>(
     let mut selected: Vec<_> = providers
         .iter()
         .copied()
-        .filter(|provider| languages::workspace_path(&provider.path).0 == workspace)
+        .filter(|provider| {
+            languages::workspace_path(&provider.path).0 == workspace
+                && python_provider_admits(dependencies, path, provider, &import.namespace)
+        })
         .collect();
     if selected.is_empty() && !import.relative && import.namespace.contains('.') {
-        selected.extend(
-            providers
-                .iter()
-                .copied()
-                .filter(|provider| languages::workspace_path(&provider.path).0 != workspace),
-        );
+        selected.extend(providers.iter().copied().filter(|provider| {
+            languages::workspace_path(&provider.path).0 != workspace
+                && python_provider_admits(dependencies, path, provider, &import.namespace)
+        }));
     }
     prefer_runtime_module(&mut selected);
     match selected.as_slice() {
@@ -304,25 +326,28 @@ fn import_provider<'a, 'm>(
     member: Option<&'m str>,
     modules_by_namespace: &HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>,
     by_module: &HashMap<&str, Vec<&'a Node>>,
+    dependencies: &DependencyRegistry,
 ) -> (Option<&'a Node>, Option<&'m str>) {
-    let provider = export_provider(path, import_path, modules_by_namespace);
-    let (Some(parent), Some(name)) = (provider, member) else {
+    let provider = export_provider(path, import_path, modules_by_namespace, dependencies);
+    let Some(name) = member else {
         return (provider, member);
     };
-    let qualified = format!("{}.{}", parent.qualname, name);
-    let declared = by_module
-        .get(parent.path.as_str())
-        .into_iter()
-        .flatten()
-        .any(|node| {
-            node.qualname == qualified && node.kind != crate::models::tags::NodeKind::Component
-        });
-    if declared {
-        return (provider, member);
+    if let Some(parent) = provider {
+        let qualified = format!("{}.{}", parent.qualname, name);
+        let declared = by_module
+            .get(parent.path.as_str())
+            .into_iter()
+            .flatten()
+            .any(|node| {
+                node.qualname == qualified && node.kind != crate::models::tags::NodeKind::Component
+            });
+        if declared {
+            return (provider, member);
+        }
     }
     let separator = if import_path.ends_with('.') { "" } else { "." };
     let child_path = format!("{import_path}{separator}{name}");
-    match export_provider(path, &child_path, modules_by_namespace) {
+    match export_provider(path, &child_path, modules_by_namespace, dependencies) {
         Some(child) => (Some(child), None),
         None => (provider, member),
     }
@@ -334,6 +359,7 @@ pub(super) fn package_exports<'a>(
     all: impl IntoIterator<Item = &'a Facts>,
     modules_by_namespace: &HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>,
     by_module: &HashMap<&str, Vec<&'a Node>>,
+    dependencies: &DependencyRegistry,
 ) -> PackageExports<'a> {
     let mut exports: PackageExports<'a> = HashMap::new();
     let mut pending = Vec::new();
@@ -349,7 +375,12 @@ pub(super) fn package_exports<'a>(
         collect_python_import_exports(
             (facts, module, path),
             (&mut exports, interner, &mut pending, &mut seen),
-            (node_rebindings, modules_by_namespace, by_module),
+            (
+                node_rebindings,
+                modules_by_namespace,
+                by_module,
+                dependencies,
+            ),
         );
         for export in module
             .detail_entry(crate::models::details::NodeDetailKey::EXPORTS)
@@ -363,7 +394,9 @@ pub(super) fn package_exports<'a>(
             insert_package_export(&mut exports, interner, path, name, None);
             let provider = export["module"]
                 .as_str()
-                .and_then(|module_path| export_provider(path, module_path, modules_by_namespace))
+                .and_then(|module_path| {
+                    export_provider(path, module_path, modules_by_namespace, dependencies)
+                })
                 .or_else(|| {
                     (export["local"].as_str().is_some() && export["module"].is_null())
                         .then_some(module)
@@ -397,8 +430,8 @@ pub(super) fn package_exports<'a>(
             let Some(import_path) = lazy_import_path(module, export) else {
                 continue;
             };
-            let provider =
-                export_provider(path, &import_path, modules_by_namespace).filter(|provider| {
+            let provider = export_provider(path, &import_path, modules_by_namespace, dependencies)
+                .filter(|provider| {
                     export["relative_to_module"].as_bool() != Some(true)
                         || languages::workspace_path(&provider.path).0
                             == languages::workspace_path(path).0
@@ -448,10 +481,11 @@ fn collect_python_import_exports<'a>(
         &mut PythonPendingExports<'a>,
         &mut HashSet<(&'a str, &'a str)>,
     ),
-    (node_rebindings, modules_by_namespace, by_module): (
+    (node_rebindings, modules_by_namespace, by_module, dependencies): (
         &NodeBindingIndex,
         &NamespaceModules<'a>,
         &HashMap<&str, Vec<&'a Node>>,
+        &DependencyRegistry,
     ),
 ) {
     for reference in facts
@@ -476,8 +510,14 @@ fn collect_python_import_exports<'a>(
         }
         let member = (reference.module.as_deref() != Some(reference.expression.as_str()))
             .then_some(reference.expression.as_str());
-        let (provider, member) =
-            import_provider(path, import_path, member, modules_by_namespace, by_module);
+        let (provider, member) = import_provider(
+            path,
+            import_path,
+            member,
+            modules_by_namespace,
+            by_module,
+            dependencies,
+        );
         register_export(
             exports,
             interner,

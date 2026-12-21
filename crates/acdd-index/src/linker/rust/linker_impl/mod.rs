@@ -160,6 +160,7 @@ impl ImportLinker for RustLinker {
         all: &'a dyn crate::models::FactsLookup,
         _modules_by_namespace: &ModulesByNamespace<'a>,
         _by_module: &HashMap<&'a str, Vec<&'a Node>>,
+        _dependencies: &DependencyRegistry,
     ) -> PackageExports<'a> {
         declared_exports(all.values_facts(), interner)
     }

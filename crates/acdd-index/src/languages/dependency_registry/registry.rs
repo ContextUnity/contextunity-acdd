@@ -70,6 +70,7 @@ pub struct DependencyRegistry {
         HashMap<LanguageFamily, HashMap<String, HashMap<String, String>>>,
     pub(in crate::languages) module_prefixes:
         HashMap<LanguageFamily, HashMap<String, Vec<ModulePrefix>>>,
+    pub(in crate::languages) python_import_roots: HashMap<String, Vec<String>>,
     pub(crate) own_packages: HashMap<String, HashSet<String>>,
     /// The manifest named for each manifest scope per language family: the latest non-lockfile origin, and
     /// whether any manifest of the scope failed to parse.

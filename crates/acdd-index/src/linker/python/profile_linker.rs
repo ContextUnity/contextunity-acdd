@@ -1,6 +1,6 @@
 use super::package_exports::{
-    package_exports, prefer_live_declaration, prefer_runtime_module, python_required_full_facts,
-    resolve_export,
+    package_exports, prefer_live_declaration, prefer_runtime_module, python_provider_admits,
+    python_required_full_facts, resolve_export,
 };
 use crate::interner::LinkerInterner;
 use crate::languages::profile::{
@@ -25,6 +25,61 @@ use std::path::Path;
 pub(crate) struct PythonLinker;
 
 pub(crate) static PYTHON_LINKER: PythonLinker = PythonLinker;
+
+fn extend_admitted_child_modules(
+    context: &mut ImportContext<'_, '_, '_>,
+    child_namespace: &str,
+    allow_linked: bool,
+) {
+    let workspace = languages::workspace_path(context.path).0;
+    let (path, deps) = (context.path, context.dependencies);
+    context.extend_modules_in_namespace(child_namespace, |node| {
+        languages::workspace_path(&node.path).0 == workspace
+            && python_provider_admits(deps, path, node, child_namespace)
+    });
+    if context.modules.is_empty() && allow_linked {
+        context.extend_modules_in_namespace(child_namespace, |node| {
+            languages::workspace_path(&node.path).0 != workspace
+                && python_provider_admits(deps, path, node, child_namespace)
+        });
+    }
+}
+
+fn filter_python_import_root_modules(context: &mut ImportContext<'_, '_, '_>) {
+    if context.modules.is_empty() {
+        return;
+    }
+    let path = context.path;
+    let selected_ns = context.selected_namespace;
+    let deps = context.dependencies;
+    let kept: Vec<_> = context
+        .modules
+        .iter()
+        .copied()
+        .filter(|module| python_provider_admits(deps, path, module, selected_ns))
+        .collect();
+    if kept.len() == context.modules.len() {
+        return;
+    }
+    context.clear_selection();
+    if !kept.is_empty() {
+        for module in kept {
+            context.push_module(module);
+        }
+        return;
+    }
+    if let Some(norm) = context
+        .normalized
+        .filter(|norm| !norm.relative && norm.namespace.contains('.'))
+    {
+        let workspace = languages::workspace_path(path).0;
+        let fallback_ns = norm.namespace.as_str();
+        context.extend_modules_in_namespace(fallback_ns, |node| {
+            languages::workspace_path(&node.path).0 != workspace
+                && python_provider_admits(deps, path, node, fallback_ns)
+        });
+    }
+}
 
 impl ImportLinker for PythonLinker {
     fn imported_external_member<'a>(
@@ -66,10 +121,26 @@ impl ImportLinker for PythonLinker {
         crate::linker::python::semantic_relations::compose_symbol_relations(ctx);
     }
 
+    fn module_namespaces(
+        &self,
+        profile: &dyn LanguageProfile,
+        node: &Node,
+        dependency_registry: &crate::languages::dependency_registry::DependencyRegistry,
+        out: &mut Vec<String>,
+    ) {
+        crate::languages::dependency_registry::python_roots::append_python_import_root_namespaces(
+            dependency_registry,
+            node,
+            |rel| profile.module_name(rel),
+            out,
+        );
+    }
+
     fn resolve_import<'ctx, 'a, 'input>(
         &self,
         context: &mut ImportContext<'ctx, 'a, 'input>,
     ) -> ImportResolution<'a> {
+        filter_python_import_root_modules(context);
         let paired_stub = prefer_runtime_module(context.modules);
         let mut result = resolve_default_import(context);
         result.paired_stub = paired_stub;
@@ -84,10 +155,7 @@ impl ImportLinker for PythonLinker {
                 return result;
             };
             let child_namespace = format!("{}.{}", normalized.namespace, tail);
-            let workspace = languages::workspace_path(context.path).0;
-            context.extend_modules_in_namespace(&child_namespace, |node| {
-                languages::workspace_path(&node.path).0 == workspace
-            });
+            extend_admitted_child_modules(context, &child_namespace, !normalized.relative);
             if let Some(stub) = prefer_runtime_module(context.modules) {
                 result.paired_stub = Some(stub);
             }
@@ -127,8 +195,10 @@ impl ImportLinker for PythonLinker {
         if context.candidates.is_empty() {
             let child_namespace = format!("{}.{}", context.selected_namespace, tail);
             let parent_workspace = languages::workspace_path(&module.path).0;
+            let (path, deps) = (context.path, context.dependencies);
             context.extend_candidates_in_namespace(&child_namespace, |node| {
                 languages::workspace_path(&node.path).0 == parent_workspace
+                    && python_provider_admits(deps, path, node, &child_namespace)
             });
             if let Some(stub) = prefer_runtime_module(context.candidates) {
                 result.paired_stub = Some(stub);
@@ -166,6 +236,7 @@ impl ImportLinker for PythonLinker {
         all: &'a dyn crate::models::FactsLookup,
         modules_by_namespace: &crate::linker::traits::ModulesByNamespace<'a>,
         by_module: &HashMap<&'a str, Vec<&'a Node>>,
+        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
     ) -> crate::linker::traits::PackageExports<'a> {
         package_exports(
             interner,
@@ -173,6 +244,7 @@ impl ImportLinker for PythonLinker {
             all.values_facts(),
             modules_by_namespace,
             by_module,
+            dependencies,
         )
     }
 

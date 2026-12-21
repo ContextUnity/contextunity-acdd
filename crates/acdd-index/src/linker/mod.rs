@@ -749,6 +749,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             &by_module,
             &node_rebindings,
             all,
+            dependency_registry,
             interner,
         );
         #[cfg(feature = "lang-rust")]

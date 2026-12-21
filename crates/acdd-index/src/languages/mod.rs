@@ -252,6 +252,22 @@ impl dependency_registry::DependencyRegistry {
         if matches!(profile.family().0, "javascript") {
             collect_js_import_candidates(self, profile, owner_dir, owner_path, module, &mut out);
         }
+        if profile.family().0 == "python" && !module.starts_with('.') && !module.is_empty() {
+            let mut module_candidates = BTreeSet::new();
+            push_namespace_candidates(profile, module, &mut module_candidates);
+            for import_root in dependency_registry::python_roots::python_import_roots_for_path(
+                &self.python_import_roots,
+                owner_path,
+            ) {
+                for rel in &module_candidates {
+                    out.insert(if import_root.is_empty() {
+                        rel.clone()
+                    } else {
+                        format!("{import_root}/{rel}")
+                    });
+                }
+            }
+        }
         #[cfg(feature = "lang-rust")]
         if profile.id() == "rust" {
             collect_rust_import_candidates(self, profile, owner_path, module, &mut out);

@@ -5,6 +5,7 @@ mod framework_packs;
 pub(crate) mod parser;
 /// Built-in ecosystem manifest parser implementations.
 pub(crate) mod parsers;
+pub(crate) mod python_roots;
 pub(crate) mod registry;
 #[cfg(test)]
 mod tests;

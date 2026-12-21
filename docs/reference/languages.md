@@ -77,7 +77,7 @@ Use [configuration](configuration.md) to control admitted paths and [indexing ar
 
 ACDD collects declared dependencies and `ModulePrefix` records from workspace manifests via modular `ManifestParser` plugins before linking:
 
-- **Python**: `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `Pipfile`
+- **Python**: `pyproject.toml`, `pyrightconfig.json`, `requirements*.txt`, `setup.cfg`, `Pipfile` (workspace-confined import roots from `[tool.pytest.ini_options].pythonpath`, `[tool.pyright].extraPaths`, and top-level `pyrightconfig.json` `extraPaths` with JSONC support; workspace re-exports of external/stdlib symbols classify as `external` / `external_unindexed` rather than `alias_target_missing`)
 - **JavaScript / TypeScript**: `package.json`, lockfiles, `pnpm-workspace.yaml`, `tsconfig*.json`
 - **Rust / Go / JVM**: `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`
 - **PHP / C# / Ruby / C++**: `composer.json` (PSR-4), `*.csproj` (`RootNamespace`), `Gemfile`, `*.gemspec`, `CMakeLists.txt`, `meson.build`

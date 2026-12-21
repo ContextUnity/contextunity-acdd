@@ -151,3 +151,210 @@ fn public_linker_preserves_edge_data_and_orders_edges_stably() {
         serde_json::to_vec(&run_two.edges).unwrap()
     );
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_import_roots_and_external_reexport_matrix() {
+    use acdd_core::contracts::facts::UnresolvedReason;
+    use acdd_index::ast::extract_typed;
+    use acdd_index::languages::dependency_registry::{
+        DependencyRegistry, ManifestSource, WorkspaceManifestSources,
+    };
+    use acdd_index::linker;
+
+    let manifests = [
+        ManifestSource {
+            path: "pkg_a/pyproject.toml",
+            source: "[project]\nname = \"pkg-a\"\ndependencies = [\"grpcio>=1.0\"]\n[tool.pytest.ini_options]\npythonpath = [\"tests/support\"]\n",
+        },
+        ManifestSource {
+            path: "pkg_a/pyrightconfig.json",
+            source: "{ // comment\n  \"extraPaths\": [\"extra_lib\",], }\n",
+        },
+    ];
+    let registry = DependencyRegistry::try_collect_from_sources([WorkspaceManifestSources {
+        name: "",
+        manifests: &manifests,
+    }])
+    .unwrap();
+
+    let sources = [
+        ("pkg_a/tests/support/helpers.py", "def make_fixture():\n    return 1\n"),
+        ("pkg_a/extra_lib/util.py", "def helper():\n    return 2\n"),
+        (
+            "pkg_a/extra_lib/shared/nested.py",
+            "def nested_fn():\n    return 3\n",
+        ),
+        (
+            "pkg_a/extra_lib/private_ns/secret.py",
+            "def secret_fn():\n    return 5\n",
+        ),
+        (
+            "pkg_a/tests/test_app.py",
+            "from helpers import make_fixture\nfrom util import helper\nfrom shared import nested\n",
+        ),
+        (
+            "pkg_b/tests/test_other.py",
+            "from helpers import make_fixture\nfrom private_ns import secret\n",
+        ),
+        ("pkg_a/reexport.py", "from private_ns import secret\n"),
+        ("pkg_a/consumer.py", "from pkg_a.reexport import secret\n"),
+        ("pkg_b/reexport.py", "from private_ns import secret\n"),
+        ("pkg_b/linked_reexport.py", "from shared import nested\n"),
+        (
+            "pkg_b/consumer.py",
+            "from pkg_b.reexport import secret\nfrom shared.nested import linked_fn\nfrom pkg_b.linked_reexport import nested as linked_nested\n",
+        ),
+        (
+            "[linked]/shared/nested.py",
+            "def linked_fn():\n    return 4\n",
+        ),
+        (
+            "pkg_a/compat.py",
+            "from grpc import StatusCode\nfrom pathlib import Path\n",
+        ),
+        ("pkg_a/mid.py", "from pkg_a.compat import StatusCode\n"),
+        (
+            "pkg_a/app.py",
+            "from pkg_a.compat import StatusCode\nfrom pkg_a.compat import Path\nfrom pkg_a.mid import StatusCode as MidStatus\nfrom pkg_a.compat import DoesNotExist\n",
+        ),
+        ("pkg_a/cycle_a.py", "from pkg_a.cycle_b import Missing\n"),
+        ("pkg_a/cycle_b.py", "from pkg_a.cycle_a import Missing\n"),
+    ];
+    let mut facts = BTreeMap::new();
+    for (path, src) in sources {
+        facts.insert(path.to_owned(), extract_typed(path, "python", src).unwrap());
+    }
+    let graph = linker::link_compact_with_typed_registry(&facts, None, None, &registry);
+
+    let find_cov = |path: &str, line: usize, expr: &str| {
+        graph
+            .coverage
+            .iter()
+            .find(|c| c.path.as_ref() == path && c.line == line && c.expression == expr)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing coverage for {path}:{line}:{expr}: {:?}",
+                    graph.coverage
+                )
+            })
+    };
+
+    // Configured pytest pythonpath and pyrightconfig extraPaths resolve to workspace modules.
+    assert_eq!(
+        find_cov("pkg_a/tests/test_app.py", 1, "make_fixture")
+            .status
+            .as_str(),
+        "resolved"
+    );
+    assert_eq!(
+        find_cov("pkg_a/tests/test_app.py", 2, "helper")
+            .status
+            .as_str(),
+        "resolved"
+    );
+    assert_eq!(
+        find_cov("pkg_a/tests/test_app.py", 3, "nested")
+            .status
+            .as_str(),
+        "resolved"
+    );
+    let nested_mod_id = "module:pkg_a/extra_lib/shared/nested.py";
+    let secret_mod_id = "module:pkg_a/extra_lib/private_ns/secret.py";
+    assert!(graph.edges.iter().any(|e| {
+        e.kind.as_str() == "imports"
+            && e.path.as_ref() == "pkg_a/tests/test_app.py"
+            && e.dst.as_ref() == nested_mod_id
+    }));
+
+    // Allowed namespace-child re-export resolves without AliasTargetMissing.
+    assert_eq!(
+        find_cov("pkg_a/consumer.py", 1, "secret").status.as_str(),
+        "resolved"
+    );
+    assert!(graph.edges.iter().any(|e| {
+        e.kind.as_str() == "imports"
+            && e.path.as_ref() == "pkg_a/consumer.py"
+            && e.dst.as_ref() == secret_mod_id
+    }));
+
+    // Inadmissible local alias must not suppress a valid linked-workspace fallback
+    // for direct dotted imports, parentless namespace-child imports, or their re-exports.
+    for (path, line, expr) in [
+        ("pkg_b/consumer.py", 2, "linked_fn"),
+        ("pkg_b/linked_reexport.py", 1, "nested"),
+        ("pkg_b/consumer.py", 3, "nested"),
+    ] {
+        assert_eq!(
+            find_cov(path, line, expr).status.as_str(),
+            "resolved",
+            "{path}:{line}:{expr} failed linked-workspace fallback"
+        );
+        assert!(
+            graph.edges.iter().any(|e| {
+                e.kind.as_str() == "imports"
+                    && e.path.as_ref() == path
+                    && e.line == line
+                    && e.dst.as_ref() == "module:[linked]/shared/nested.py"
+            }),
+            "{path}:{line} missing import edge to module:[linked]/shared/nested.py"
+        );
+    }
+
+    // Monorepo isolation: pkg_a's pythonpath/extraPaths must not leak into unrelated pkg_b
+    // via direct imports, namespace child-module fallbacks, or downstream re-exports.
+    for (path, line, expr) in [
+        ("pkg_b/tests/test_other.py", 1, "make_fixture"),
+        ("pkg_b/tests/test_other.py", 2, "secret"),
+        ("pkg_b/consumer.py", 1, "secret"),
+    ] {
+        assert_ne!(
+            find_cov(path, line, expr).status.as_str(),
+            "resolved",
+            "{path}:{line}:{expr} leaked across monorepo package boundary"
+        );
+        assert!(
+            !graph.edges.iter().any(|e| {
+                e.kind.as_str() == "imports"
+                    && e.path.as_ref() == path
+                    && e.dst.as_ref() == secret_mod_id
+            }),
+            "{path} emitted forbidden import edge to {secret_mod_id}"
+        );
+    }
+
+    // External, stdlib, and transitive workspace re-exports report ExternalImportCall
+    // (mapped to external_unindexed) rather than AliasTargetMissing.
+    for (line, expr, evidence, label) in [
+        (1, "StatusCode", "grpc", "direct external re-export"),
+        (2, "Path", "pathlib", "stdlib re-export"),
+        (3, "StatusCode", "grpc", "transitive external re-export"),
+    ] {
+        let cov = find_cov("pkg_a/app.py", line, expr);
+        assert_eq!(cov.status.as_str(), "external", "{label}: {cov:?}");
+        assert_eq!(
+            cov.reason,
+            UnresolvedReason::ExternalImportCall,
+            "{label}: {cov:?}"
+        );
+        assert_eq!(cov.evidence.as_ref(), evidence, "{label}: {cov:?}");
+    }
+
+    // Genuine missing symbol from an indexed internal module still reports AliasTargetMissing.
+    let missing = find_cov("pkg_a/app.py", 4, "DoesNotExist");
+    assert_eq!(missing.status.as_str(), "unresolved", "{missing:?}");
+    assert_eq!(
+        missing.reason,
+        UnresolvedReason::AliasTargetMissing,
+        "{missing:?}"
+    );
+
+    // Cyclic re-exports terminate cleanly without false external classification.
+    let cycle = find_cov("pkg_a/cycle_a.py", 1, "Missing");
+    assert_eq!(cycle.status.as_str(), "unresolved", "{cycle:?}");
+    assert_eq!(
+        cycle.reason,
+        UnresolvedReason::AliasTargetMissing,
+        "{cycle:?}"
+    );
+}

@@ -230,6 +230,7 @@ pub(crate) trait ImportLinker: Send + Sync {
         _all: &'a dyn FactsLookup,
         _modules_by_namespace: &ModulesByNamespace<'a>,
         _by_module: &HashMap<&'a str, Vec<&'a Node>>,
+        _dependencies: &DependencyRegistry,
     ) -> PackageExports<'a> {
         HashMap::new()
     }

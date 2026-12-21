@@ -313,6 +313,11 @@ fn apply_parsed_manifest(
                 .push(prefix_entry.clone());
         }
     }
+    super::python_roots::record_python_import_roots(
+        scope,
+        parsed.python_import_roots,
+        &mut registry.python_import_roots,
+    );
     if parsed.skip_dependency_recording {
         return;
     }

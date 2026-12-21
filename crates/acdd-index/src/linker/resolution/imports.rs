@@ -266,13 +266,15 @@ where
                     || r.alias.is_none()
                     || (item.normalized.is_some_and(|n| !n.symbol_path)
                         && item.candidates.len() == item.modules.len()))));
-    let is_external_alias = r.alias.as_deref().is_some_and(|a| {
+    let external_alias_origin = r.alias.as_deref().and_then(|a| {
         resolver
             .external_aliases
             .get(item.scope)
             .and_then(|e| e.get(a))
-            .is_some_and(Option::is_some)
+            .and_then(Option::as_ref)
+            .map(|(origin, _)| origin.as_str())
     });
+    let is_external_alias = external_alias_origin.is_some();
     let status = if item.unproven_guard {
         CoverageStatus::Unresolved.as_str()
     } else if resolved {
@@ -287,7 +289,7 @@ where
     } else {
         CoverageStatus::Unresolved.as_str()
     };
-    let (reason, evidence) = import_coverage_evidence(item, resolved);
+    let (reason, evidence) = import_coverage_evidence(item, resolved, external_alias_origin);
     resolver
         .graph
         .reference_coverage_reason(path, r, status, reason, evidence);
@@ -297,6 +299,7 @@ where
 fn import_coverage_evidence(
     item: &ImportItem<'_, '_, '_>,
     resolved: bool,
+    external_alias_origin: Option<&str>,
 ) -> (UnresolvedReason, Cow<'static, str>) {
     let untyped = |evidence: Cow<'static, str>| (UnresolvedReason::Unclassified, evidence);
     if item.unproven_guard {
@@ -323,6 +326,11 @@ fn import_coverage_evidence(
         (
             UnresolvedReason::MissingIndexedImport,
             item.symbol.to_owned().into(),
+        )
+    } else if let Some(origin) = external_alias_origin.filter(|_| !resolved) {
+        (
+            UnresolvedReason::ExternalImportCall,
+            origin.to_owned().into(),
         )
     } else if item.modules.len() == 1 && item.candidates.is_empty() {
         (
