@@ -151,7 +151,7 @@ fn three_crate_wiring_and_state_bridge_providers_seam() {
         7897085170651836845
     );
     assert_eq!(
-        acdd_core::config::ScannerLimits::default().max_files,
+        acdd_core::config::schema::ScannerLimits::default().max_files,
         100_000
     );
     assert!(

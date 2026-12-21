@@ -63,7 +63,8 @@ fn dependency_manifest_matrix() {
                 );
                 assert!(profile.is_stdlib("fs"));
                 assert!(profile.is_stdlib("node:fs/promises"));
-                assert!(profile.is_stdlib("node:custom-built-in"));
+                assert!(profile.is_stdlib("node:sqlite"));
+                assert!(!profile.is_stdlib("node:custom-built-in"));
                 assert!(!profile.is_stdlib("@scope/fs"));
                 assert!(profile.builtin("process"));
                 assert!(profile.builtin("Buffer"));
