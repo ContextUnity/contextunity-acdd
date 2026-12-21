@@ -127,7 +127,7 @@ acdd score src/state_bridge --format json --top 10
 acdd score --base main --format json --suggest-rules
 ```
 
-`acdd score [TARGET]` computes the deterministic 6-axis Architecture Cleanliness Score (0–100, grade `A`–`F`), complementary AI-Slop Index (`100 - score`), per-axis raw counts and size-normalized densities, and Top-N remediation hotspots over `.acdd/code-map.sqlite` (matching MCP `code_map_analyze` with `mode="score"`):
+`acdd score [TARGET]` computes the deterministic 7-axis Architecture Cleanliness Score (0–100, grade `A`–`F`), complementary AI-Slop Index (`100 - score`), per-axis raw counts and size-normalized densities, and Top-N remediation hotspots over `.acdd/code-map.sqlite` (matching MCP `code_map_analyze` with `mode="score"`):
 - `--format <markdown|json>`: global output format flag (`markdown` by default).
 - `--base <REF>`: materializes `<REF>` into a confined RAII temporary directory (rejecting symlinks, submodules, non-blobs, missing blobs, and unsafe paths without mutating the working tree), indexes it with the canonical indexer, runs `AnalyzeMode::Score` on both trees, and reports exact per-axis deltas and regressions.
 - `--top <N>`: maximum number of ranked hotspots (default `10`, capped at `100`; `0` omits hotspots).

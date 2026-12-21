@@ -1105,7 +1105,106 @@ fn analyze_score_contract_matrix() {
     let second_json = run_target("", 10, Some(w.root())).unwrap();
     assert_eq!(first_json, second_json, "scorecard must be deterministic");
     let full: Scorecard = serde_json::from_value(first_json).unwrap();
-    assert_eq!(full.axes.len(), 6);
+    assert_eq!(full.axes.len(), 7);
+    let weight_sum: f64 = full.axes.iter().map(|a| a.weight).sum();
+    assert!(
+        (weight_sum - 1.0).abs() < 1e-9,
+        "axis weights must sum to 1.00, got {weight_sum}"
+    );
+    // Verify real rule classification through analyze_with_mode (PERF-, TEST-, ARCH-, docs., catch-all).
+    let cls_ws = Workspace::new();
+    cls_ws.write(
+        "src/lib.rs",
+        "fn t_perf() {}\nfn t_test() {}\nfn t_arch() {}\nfn t_custom() {}\n\
+         pub fn run() { t_perf(); t_test(); t_arch(); t_custom(); }\n",
+    );
+    cls_ws.write("docs/guide.md", "See [missing](./does_not_exist.md).\n");
+    cls_ws.build();
+    let cls_conn = cls_ws.open();
+    let cls_lint: acdd_lint::ArchitectureConfig = serde_yaml::from_str(
+        r#"rules:
+  - id: PERF-CHECK-RULE
+    severity: warn
+    kind: ast_pattern
+    from: { paths: ["src/**"], languages: ["rust"] }
+    ast_pattern: "t_perf()"
+    message: "perf"
+  - id: TEST-CHECK-RULE
+    severity: warn
+    kind: ast_pattern
+    from: { paths: ["src/**"], languages: ["rust"] }
+    ast_pattern: "t_test()"
+    message: "test"
+  - id: ARCH-CHECK-RULE
+    severity: warn
+    kind: ast_pattern
+    from: { paths: ["src/**"], languages: ["rust"] }
+    ast_pattern: "t_arch()"
+    message: "arch"
+  - id: CUSTOM-UNCATEGORIZED
+    severity: warn
+    kind: ast_pattern
+    from: { paths: ["src/**"], languages: ["rust"] }
+    ast_pattern: "t_custom()"
+    message: "custom"
+"#,
+    )
+    .unwrap();
+    let cls_card: Scorecard = serde_json::from_value(
+        analyze_with_mode(
+            &cls_conn,
+            &AnalyzeRequest {
+                mode: AnalyzeMode::Score,
+                target: "",
+                to: None,
+                include_cycles: None,
+                page: &options(20),
+                root: Some(cls_ws.root()),
+                base: None,
+                policy: None,
+                lint: Some(&cls_lint),
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let cls_axis = |id: ScoreAxisId| cls_card.axes.iter().find(|a| a.id == id).unwrap();
+    assert!(
+        cls_axis(ScoreAxisId::Performance)
+            .signals
+            .contains_key("PERF-CHECK-RULE"),
+        "expected PERF-CHECK-RULE in Performance: {:?}",
+        cls_axis(ScoreAxisId::Performance).signals
+    );
+    assert!(
+        cls_axis(ScoreAxisId::TestSignalIsolation)
+            .signals
+            .contains_key("TEST-CHECK-RULE"),
+        "expected TEST-CHECK-RULE in TestSignalIsolation: {:?}",
+        cls_axis(ScoreAxisId::TestSignalIsolation).signals
+    );
+    assert!(
+        cls_axis(ScoreAxisId::BoundaryDocAlignment)
+            .signals
+            .contains_key("ARCH-CHECK-RULE"),
+        "expected ARCH-CHECK-RULE in BoundaryDocAlignment: {:?}",
+        cls_axis(ScoreAxisId::BoundaryDocAlignment).signals
+    );
+    assert!(
+        !cls_axis(ScoreAxisId::BoundaryDocAlignment)
+            .signals
+            .keys()
+            .any(|k| k.starts_with("PERF-") || k.starts_with("TEST-") || k == "CUSTOM-UNCATEGORIZED"),
+        "PERF-/TEST-/unknown rules must never distort BoundaryDocAlignment: {:?}",
+        cls_axis(ScoreAxisId::BoundaryDocAlignment).signals
+    );
+    assert!(
+        cls_axis(ScoreAxisId::AgentIntegrityErrorHygiene)
+            .signals
+            .contains_key("CUSTOM-UNCATEGORIZED"),
+        "expected unknown rule in non-doc catch-all AgentIntegrityErrorHygiene: {:?}",
+        cls_axis(ScoreAxisId::AgentIntegrityErrorHygiene).signals
+    );
     assert_eq!(
         full.axes.iter().map(|a| a.id).collect::<Vec<_>>(),
         ScoreAxisId::ALL.to_vec()

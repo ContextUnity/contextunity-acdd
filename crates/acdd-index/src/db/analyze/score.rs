@@ -1,4 +1,4 @@
-//! Deterministic 6-axis Architecture Cleanliness / AI-Slop Index scoring over indexed facts.
+//! Deterministic 7-axis Architecture Cleanliness / AI-Slop Index scoring over indexed facts.
 
 #[cfg(not(feature = "lint"))]
 use super::file_domains::{cognitive_complexity_limit, file_prod_lines_limit};
@@ -65,7 +65,7 @@ impl ScoreGrade {
     }
 }
 
-/// Canonical closed set of the 6 cleanliness scoring axes.
+/// Canonical closed set of the 7 cleanliness scoring axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScoreAxisId {
@@ -75,6 +75,7 @@ pub enum ScoreAxisId {
     AgentIntegrityErrorHygiene,
     TestSignalIsolation,
     BoundaryDocAlignment,
+    Performance,
 }
 
 struct AxisSpec {
@@ -85,10 +86,10 @@ struct AxisSpec {
     scale: f64,
 }
 
-const AXIS_SPECS: [AxisSpec; 6] = [
+const AXIS_SPECS: [AxisSpec; 7] = [
     AxisSpec {
         label: "Modularity & Cohesion",
-        weight: 0.20,
+        weight: 0.15,
         decay_k: 0.15,
         denom_label: "prod_files",
         scale: 100.0,
@@ -123,10 +124,17 @@ const AXIS_SPECS: [AxisSpec; 6] = [
     },
     AxisSpec {
         label: "Boundary & Doc Alignment",
-        weight: 0.15,
+        weight: 0.10,
         decay_k: 0.15,
         denom_label: "prod_and_doc_files",
         scale: 100.0,
+    },
+    AxisSpec {
+        label: "Performance",
+        weight: 0.10,
+        decay_k: 0.15,
+        denom_label: "prod_loc",
+        scale: 1000.0,
     },
 ];
 
@@ -138,6 +146,7 @@ impl ScoreAxisId {
         Self::AgentIntegrityErrorHygiene,
         Self::TestSignalIsolation,
         Self::BoundaryDocAlignment,
+        Self::Performance,
     ];
     pub const fn index(self) -> usize {
         self as usize
@@ -296,6 +305,7 @@ impl DenominatorStats {
             ScoreAxisId::AgentIntegrityErrorHygiene => self.prod_loc,
             ScoreAxisId::TestSignalIsolation => self.test_callables,
             ScoreAxisId::BoundaryDocAlignment => self.prod_files + self.doc_files,
+            ScoreAxisId::Performance => self.prod_loc,
         }
     }
 }
@@ -366,7 +376,7 @@ struct HotspotAcc {
 
 #[derive(Default)]
 struct ScoreCollector {
-    buckets: [AxisBucket; 6],
+    buckets: [AxisBucket; 7],
     hotspots: BTreeMap<(String, Option<String>), HotspotAcc>,
 }
 
@@ -594,6 +604,7 @@ fn collect_signals(
         ScoreAxisId::AgentIntegrityErrorHygiene,
         ScoreAxisId::TestSignalIsolation,
         ScoreAxisId::BoundaryDocAlignment,
+        ScoreAxisId::Performance,
     ] {
         collector.buckets[axis.index()].set_unavailable(msg.clone());
     }
@@ -700,7 +711,11 @@ fn collect_graph_dead_and_dups(
     Ok(())
 }
 
-#[cfg(feature = "lint")]
+/// Maps a lint rule identifier onto its canonical [`ScoreAxisId`].
+///
+/// `PERF-*` routes to `Performance`, `TEST-*` to `TestSignalIsolation`, `ARCH-*`/`docs.*` (plus
+/// `lint.allow_override`) to `BoundaryDocAlignment`, and uncategorized rules to the explicit
+/// non-doc catch-all `AgentIntegrityErrorHygiene`.
 fn classify_rule(rule_id: &str) -> ScoreAxisId {
     match rule_id {
         "syntax.file_prod_lines_exceeded"
@@ -730,7 +745,12 @@ fn classify_rule(rule_id: &str) -> ScoreAxisId {
         | "syntax.test_strength"
         | "syntax.weakened_assertion"
         | "syntax.test_without_production_path" => ScoreAxisId::TestSignalIsolation,
-        _ => ScoreAxisId::BoundaryDocAlignment,
+        id if id.starts_with("PERF-") => ScoreAxisId::Performance,
+        id if id.starts_with("TEST-") => ScoreAxisId::TestSignalIsolation,
+        id if id.starts_with("ARCH-") || id.starts_with("docs.") || id == "lint.allow_override" => {
+            ScoreAxisId::BoundaryDocAlignment
+        }
+        _ => ScoreAxisId::AgentIntegrityErrorHygiene,
     }
 }
 
@@ -761,7 +781,7 @@ fn load_file_centrality(
     Ok(by_path)
 }
 
-fn build_axis_scores(d: &DenominatorStats, buckets: &[AxisBucket; 6]) -> Vec<AxisScore> {
+fn build_axis_scores(d: &DenominatorStats, buckets: &[AxisBucket; 7]) -> Vec<AxisScore> {
     ScoreAxisId::ALL
         .iter()
         .map(|&id| {
@@ -910,7 +930,7 @@ pub struct ScoreDelta {
     pub axes: Vec<AxisDelta>,
 }
 
-/// Pure delta calculation comparing two [`Scorecard`] snapshots across all 6 axes.
+/// Pure delta calculation comparing two [`Scorecard`] snapshots across all 7 axes.
 pub fn compute_score_delta(before: &Scorecard, after: &Scorecard) -> ScoreDelta {
     let mut axes = Vec::with_capacity(ScoreAxisId::ALL.len());
     let mut regressed_axes = Vec::new();

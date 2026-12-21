@@ -184,9 +184,9 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
 
 > - INV-DELTA-NO-SOURCE-IO: Delta relinking and dependency-frontier logic (`crates/acdd-index/src/db/writer/delta*.rs`) consumes stored facts and indexes; it never opens workspace source files, so framework semantics come from parser-owned facts.
 
-`ARCH-L2-HOTPATH-NO-REGEX-NEW` and its `-QUALIFIED` variant (which differ in path scope) ban `Regex::new` in `crates/acdd-index` production code; `crates/acdd-index/src/reader/search.rs` is the named owner that compiles the caller-supplied `acdd_read` search pattern once per request.
+`PERF-L2-HOTPATH-NO-REGEX-NEW` and its `-QUALIFIED` variant (which differ in path scope) ban `Regex::new` in `crates/acdd-index` production code; `crates/acdd-index/src/reader/search.rs` is the named owner that compiles the caller-supplied `acdd_read` search pattern once per request.
 
-`ARCH-L2-HOTPATH-NO-GLOB-MATCH` bans uncompiled `glob_matches` calls under `crates/acdd-index/src/db/lint/arch/`: each rule compiles its selector globs once (`CompiledGlob` in `PathMembership` and `SelectorPaths`, `db/lint/catalog/membership.rs`, shared with AST-pattern file selection and the live edit pulse) and matches each distinct path once, evaluates each distinct `(src_path, dst_path)` file pair once, and reads external occurrences already gated by archive, scope, and test policy once per run, so per-edge and per-occurrence loops only run node predicates on survivors. The AST-pattern pass walks each file's tree once for all of its matchers. Arch evaluation is linear in distinct files, not rules x edges x globs. Independent rule families run in parallel lanes (`db/lint/registry/lanes.rs`): while the arch rules run on the caller's connection, the syntax and design-depth passes, the dead-tail pass, and the duplicate, cycle, and parse passes each run on their own read-only connection to the same index file, pinned to the caller's generation and holding a forked `LintIndexData` that shares one dependency registry. Findings merge in sequential pass order, so the output is the same as a sequential run. An in-memory database, a connection that cannot open, or a connection at another generation runs that lane in sequence on the caller's connection. The typed `LintReport` is evaluated once per (generation, request, diff, live architecture config) and paged from the `CodeMapReader` cache, so repeated MCP pages and `--write-allow` do not re-evaluate. `acdd lint` and `code_map_lint` also reuse a report an earlier process persisted for the same key plus the engine build (`ReportReuse::Persisted`): private `<index>.lint-report-<n>.json` sidecars beside the index (`lint_reports` in `db/cache.rs`, written by atomic rename and ignored when unsafe, corrupt, or keyed differently). The CLI and MCP open a freshness-checked index first, so any source, manifest, or adapter edit changes the generation and the key. `acdd lint --no-cache` re-evaluates and refreshes the sidecar. Gate checks (`lint.lint`) evaluate through `CodeMapReader::run_lint_with_diff`, which reuses no report and never reads a sidecar.
+`PERF-L2-HOTPATH-NO-GLOB-MATCH` bans uncompiled `glob_matches` calls under `crates/acdd-index/src/db/lint/arch/`: each rule compiles its selector globs once (`CompiledGlob` in `PathMembership` and `SelectorPaths`, `db/lint/catalog/membership.rs`, shared with AST-pattern file selection and the live edit pulse) and matches each distinct path once, evaluates each distinct `(src_path, dst_path)` file pair once, and reads external occurrences already gated by archive, scope, and test policy once per run, so per-edge and per-occurrence loops only run node predicates on survivors. The AST-pattern pass walks each file's tree once for all of its matchers. Arch evaluation is linear in distinct files, not rules x edges x globs. Independent rule families run in parallel lanes (`db/lint/registry/lanes.rs`): while the arch rules run on the caller's connection, the syntax and design-depth passes, the dead-tail pass, and the duplicate, cycle, and parse passes each run on their own read-only connection to the same index file, pinned to the caller's generation and holding a forked `LintIndexData` that shares one dependency registry. Findings merge in sequential pass order, so the output is the same as a sequential run. An in-memory database, a connection that cannot open, or a connection at another generation runs that lane in sequence on the caller's connection. The typed `LintReport` is evaluated once per (generation, request, diff, live architecture config) and paged from the `CodeMapReader` cache, so repeated MCP pages and `--write-allow` do not re-evaluate. `acdd lint` and `code_map_lint` also reuse a report an earlier process persisted for the same key plus the engine build (`ReportReuse::Persisted`): private `<index>.lint-report-<n>.json` sidecars beside the index (`lint_reports` in `db/cache.rs`, written by atomic rename and ignored when unsafe, corrupt, or keyed differently). The CLI and MCP open a freshness-checked index first, so any source, manifest, or adapter edit changes the generation and the key. `acdd lint --no-cache` re-evaluates and refreshes the sidecar. Gate checks (`lint.lint`) evaluate through `CodeMapReader::run_lint_with_diff`, which reuses no report and never reads a sidecar.
 
 ```acdd-rule
 - id: ARCH-L2-LINKER-BOUNDARY-ENTRY
@@ -219,7 +219,7 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
     paths: ["crates/acdd-index/src/linker/resolution/**"]
   message: "Language extractors must not depend on internal linker/resolution phases"
 
-- id: ARCH-L2-HOTPATH-NO-REGEX-NEW
+- id: PERF-L2-HOTPATH-NO-REGEX-NEW
   severity: error
   kind: ast_pattern
   from:
@@ -245,7 +245,7 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
         code: |
           pub fn good(s: &str) -> bool { s.contains('a') }
 
-- id: ARCH-L2-HOTPATH-NO-REGEX-NEW-QUALIFIED
+- id: PERF-L2-HOTPATH-NO-REGEX-NEW-QUALIFIED
   severity: error
   kind: ast_pattern
   from:
@@ -270,7 +270,7 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
         code: |
           pub fn owner(p: &str) -> bool { regex::Regex::new(p).is_ok() }
 
-- id: ARCH-L2-HOTPATH-NO-GLOB-MATCH
+- id: PERF-L2-HOTPATH-NO-GLOB-MATCH
   severity: error
   kind: ast_pattern
   from:
@@ -329,7 +329,7 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
           use std::fs;
           pub fn allowed() { let _ = fs::read_to_string("a"); }
 
-- id: ARCH-L2-HOTPATH-NO-SHRINK-TO-FIT
+- id: PERF-L2-HOTPATH-NO-SHRINK-TO-FIT
   severity: warn
   kind: ast_pattern
   from:
