@@ -278,13 +278,14 @@ fn run_parent_loss_case(case: &str, initialized: bool, reload: bool, inactivity:
     };
 
     if inactivity {
-        // Wait for server process to remain alive across an idle window without hanging indefinitely.
+        // Wait for server process to remain alive across an idle window using nonblocking probes.
         let idle_deadline = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < idle_deadline {
-            std::hint::spin_loop();
-            if fixture_stopped(server_pid) {
+            let alive = unsafe { libc::kill(server_pid, 0) == 0 };
+            if !alive {
                 panic!("{case}: server exited prematurely during idle window");
             }
+            std::thread::yield_now();
         }
     }
     if initialized {

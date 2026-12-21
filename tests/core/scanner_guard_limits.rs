@@ -34,7 +34,7 @@ fn scanner_scope_and_limits_matrix() {
         if manifest {
             workspace.write("acdd.yaml", "limits:\n  allow_broad_root: true\n");
         }
-        let result = scanner::check_root_scope(root, allow_broad);
+        let result = acdd_core::config::paths::check_root_scope(root, allow_broad);
         if let Some(message) = expected_error {
             assert!(result.unwrap_err().to_string().contains(message));
         } else {
@@ -365,7 +365,7 @@ fn scanner_delta_policy_matrix() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(version, scanner::ENGINE_SCHEMA_VERSION);
+            assert_eq!(version, acdd_core::config::ENGINE_SCHEMA_VERSION);
             let raw: String = conn
                 .query_row(
                     "SELECT value FROM metadata WHERE key='adapter'",
@@ -563,9 +563,9 @@ fn workspace_root_markers_are_registered_manifests_that_detect_any_ecosystem_roo
             acdd_index::languages::dependency_registry::is_dependency_manifest_filename(name),
             "{name} must match a registered manifest parser"
         );
-        assert!(scanner::check_root_scope(workspace.root(), false).is_err());
+        assert!(acdd_core::config::paths::check_root_scope(workspace.root(), false).is_err());
         workspace.write(name, "");
-        scanner::check_root_scope(workspace.root(), false).unwrap();
+        acdd_core::config::paths::check_root_scope(workspace.root(), false).unwrap();
         workspace.remove(name);
     }
 }

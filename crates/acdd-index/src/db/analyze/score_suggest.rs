@@ -3,7 +3,7 @@
 use super::score::{ScoreAxisId, Scorecard};
 use acdd_lint::{
     ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, CommonSettings, LintSeverity,
-    OptionKind, OptionValue, RuleOverride, RuleSettings,
+    OptionValue, RuleOverride, RuleSettings,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -22,21 +22,9 @@ pub struct SettingProposal {
     pub options: BTreeMap<String, OptionValue>,
 }
 
-fn threshold_options_for_builtin(builtin: BuiltinRuleId) -> BTreeMap<String, OptionValue> {
-    let mut options = BTreeMap::new();
-    for opt in builtin.decl().options {
-        let value = match opt.kind {
-            OptionKind::Count(default) if default > 1 => {
-                OptionValue::Count((default - 1).clamp(1, opt.max))
-            }
-            OptionKind::Percent(default) if default > 50 => {
-                OptionValue::Count(default.saturating_sub(5).max(50))
-            }
-            _ => continue,
-        };
-        options.insert(opt.name.as_str().to_owned(), value);
-    }
-    options
+fn threshold_options_for_builtin(_builtin: BuiltinRuleId) -> BTreeMap<String, OptionValue> {
+    // Lock rules at their calibrated built-in defaults rather than loosening `min_*` thresholds.
+    BTreeMap::new()
 }
 
 /// Read-only draft lint proposal (either an enforcing `settings:` override or an enforceable `rules:` entry).
