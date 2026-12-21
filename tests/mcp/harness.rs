@@ -71,12 +71,20 @@ impl WorkspaceSnapshot {
                 {
                     continue;
                 }
-                let meta = fs::symlink_metadata(&path).unwrap();
+                let meta = match fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => panic!("symlink_metadata {}: {err}", path.display()),
+                };
                 if meta.is_dir() {
                     dirs.push(rel);
                     stack.push(path);
                 } else if meta.is_file() {
-                    captured_files.push((rel, fs::read(&path).unwrap()));
+                    match fs::read(&path) {
+                        Ok(bytes) => captured_files.push((rel, bytes)),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(err) => panic!("read {}: {err}", path.display()),
+                    }
                 }
             }
         }
