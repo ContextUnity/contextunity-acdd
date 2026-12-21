@@ -20,6 +20,7 @@ owners:
   - src/mcp/
   - src/state_bridge/
   - tests/acdd/
+  - tests/commitment_integrity/
   - tests/core/
   - tests/incremental/
   - tests/languages/
@@ -160,6 +161,7 @@ scope:
   - crates/acdd-index/src/db/reader/diagnostics.rs
   - crates/acdd-index/src/pipeline/cold.rs
   - tests/core/
+  - tests/commitment_integrity/disk_index.rs
   - docs/reference/cli.md
 invariants:
   - 'INV-SQLITE-SELF-DESCRIBING-DIAGNOSTICS: `coverage_reasons` stays 1:1 with `UnresolvedReason::ALL`, and build JSON distinguishes wall-clock extraction duration from summed worker-thread CPU time.'
