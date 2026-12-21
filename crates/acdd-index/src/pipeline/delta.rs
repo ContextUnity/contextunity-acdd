@@ -129,6 +129,27 @@ fn validate_delta_inventory(
     Ok(())
 }
 
+fn scan_and_classify_delta(
+    root: &Path,
+    adapter: &config::Adapter,
+    previous: &[FileEntry],
+    watched: &BTreeSet<String>,
+) -> Result<(scanner::ScanReport, DependencyRegistry, f64)> {
+    let scanning = Instant::now();
+    let mut scan = scanner::scan_reusing_watching(root, adapter, previous, watched)?;
+    let scan_ms = scanning.elapsed().as_secs_f64() * 1000.;
+    let dependencies = DependencyRegistry::try_collect_with_paths(
+        root,
+        Some(adapter),
+        &scan.dependency_manifests,
+    )?;
+    let classifier = super::shared::file_role_classifier(adapter, &dependencies);
+    for entry in &mut scan.entries {
+        entry.set_role(classifier.classify(&entry.path));
+    }
+    Ok((scan, dependencies, scan_ms))
+}
+
 fn admit_delta_generation(
     root: &Path,
     db: &Path,
@@ -200,18 +221,8 @@ fn admit_delta_generation(
                 .map(|path| path.to_string_lossy().replace('\\', "/")),
         )
         .collect();
-    let scanning = Instant::now();
-    let mut scan = scanner::scan_reusing_watching(&root, &adapter, &previous, &watched)?;
-    let scan_ms = scanning.elapsed().as_secs_f64() * 1000.;
-    let dependencies = DependencyRegistry::try_collect_with_paths(
-        &root,
-        Some(&adapter),
-        &scan.dependency_manifests,
-    )?;
-    let classifier = super::shared::file_role_classifier(&adapter, &dependencies);
-    for entry in &mut scan.entries {
-        entry.set_role(classifier.classify(&entry.path));
-    }
+    let (scan, dependencies, scan_ms) =
+        scan_and_classify_delta(&root, &adapter, &previous, &watched)?;
     let previous_manifest_digest = admitted.query_metadata_opt("manifest_digest")?;
     if previous_manifest_digest.as_deref() != Some(dependencies.digest()) {
         drop(admitted);
@@ -268,6 +279,18 @@ pub(super) fn delta_inner(
     test_hooks: Option<&PipelineTestHooks>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
+    if !db.is_file() {
+        if let Some(primary_root) = crate::db::facade::overlay::linked_worktree_primary(root)? {
+            return delta_linked_worktree_overlay(
+                root,
+                &primary_root,
+                modified,
+                selected_adapter,
+                cache_dir,
+                before_publish,
+            );
+        }
+    }
     validate_code_map_target(root, db)?;
     let started = Instant::now();
 
@@ -293,4 +316,172 @@ pub(super) fn delta_inner(
         guard()?;
     }
     persist_and_report_delta(admission, hydration, db, started, test_hooks)
+}
+
+fn delta_linked_worktree_overlay(
+    root: &Path,
+    primary_root: &Path,
+    modified: &[PathBuf],
+    selected_adapter: Option<&Path>,
+    cache_dir: Option<&Path>,
+    before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
+) -> Result<Value> {
+    use crate::db::facade::overlay;
+
+    let started = Instant::now();
+    let wt_root = canonical_root(root)?;
+    let primary_db = config::resolve_code_db_path(primary_root, None);
+    if !primary_db.is_file() {
+        bail!(
+            "PRIMARY_INDEX_MISSING: primary code-map not found at '{}'; run 'acdd build' in the primary worktree first",
+            primary_db.display()
+        );
+    }
+    let overlay_path = overlay::overlay_path_for_worktree(primary_root, &wt_root)?;
+    let generation_lock = cache::exclusive_lock(&primary_db)?;
+    let _idle_readers_guard = crate::db::reader::idle::release_idle_readers(&primary_db)?;
+    if let Err(err) = overlay::prune_stale_overlays_locked(primary_root) {
+        eprintln!("stale overlay pruning skipped: {err:#}");
+    }
+    let (schema_compatible, _) = pipeline_session::probe_schema_and_adapter(
+        &primary_db,
+        primary_root,
+        ENGINE_SCHEMA_VERSION,
+    )?;
+    if !schema_compatible {
+        bail!(
+            "PRIMARY_INDEX_STALE: primary code-map at '{}' requires rebuild before updating worktree overlay",
+            primary_db.display()
+        );
+    }
+    let (admitted, adapter) = PipelineDbSession::open_admitted(&primary_db, primary_root)?;
+    let admitted_identity = cache::identity(&primary_db)?;
+    let base_tree_oid = admitted.query_metadata("output_root")?;
+    let wt_adapter_path = selected_adapter.map(Path::to_path_buf).or_else(|| {
+        adapter.adapter_path.as_deref().and_then(|abs| {
+            let rel = abs.strip_prefix(primary_root).ok()?;
+            // allow-discard: fall back to default worktree adapter when remapped path escapes worktree
+            checked_child(&wt_root, rel).ok().filter(|p| p.is_file())
+        })
+    });
+    let current_adapter = load_adapter_with_lint(&wt_root, wt_adapter_path.as_deref())?;
+    ensure_any_module_enabled(&current_adapter)?;
+    config::check_root_scope(&wt_root, current_adapter.limits.allow_broad_root)?;
+
+    let previous = admitted.inventory_snapshot()?;
+    let mut watched: BTreeSet<String> = previous.iter().map(|entry| entry.path.clone()).collect();
+    for path in modified {
+        checked_child(&wt_root, path).with_context(|| format!("inspect {}", path.display()))?;
+        watched.insert(path.to_string_lossy().replace('\\', "/"));
+    }
+    let (scan, dependencies, scan_ms) =
+        scan_and_classify_delta(&wt_root, &current_adapter, &previous, &watched)?;
+    let primary_manifest_digest = admitted.query_metadata_opt("manifest_digest")?;
+    let manifests_changed = primary_manifest_digest.as_deref() != Some(dependencies.digest());
+    let adapter_changed = current_adapter.digest != adapter.digest
+        || current_adapter.linked_workspaces != adapter.linked_workspaces;
+    let inventory_owned: BTreeMap<String, FileEntry> = scan
+        .entries
+        .iter()
+        .map(|f| (f.path.clone(), f.clone()))
+        .collect();
+    let inventory: BTreeMap<&str, &FileEntry> = inventory_owned
+        .iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    let prev_map: BTreeMap<&str, &FileEntry> =
+        previous.iter().map(|f| (f.path.as_str(), f)).collect();
+    // Treat caller `modified` strictly as scan/validation hints. Derive persisted
+    // `all_modified` purely from the real diff between primary base and live scan.
+    let mut all_modified: BTreeSet<String> = BTreeSet::new();
+    for (path, old) in &prev_map {
+        let changed = inventory.get(path).is_none_or(|f| {
+            f.digest != old.digest
+                || f.language != old.language
+                || f.is_doc != old.is_doc
+                || f.role != old.role
+        });
+        if changed {
+            all_modified.insert((*path).to_owned());
+        }
+    }
+    for path in inventory.keys() {
+        if !prev_map.contains_key(path) {
+            all_modified.insert((*path).to_owned());
+        }
+    }
+    if all_modified.is_empty() && !manifests_changed && !adapter_changed {
+        if let Some(guard) = before_publish {
+            guard()?;
+        }
+        let cleared = overlay::remove_overlay_bundle(&overlay_path);
+        return Ok(serde_json::json!({
+            "mode": "overlay",
+            "cleared": cleared,
+            "overlay_path": overlay_path.display().to_string(),
+            "base_tree_oid": base_tree_oid,
+            "modified_files": 0,
+            "affected_files": 0,
+            "rewritten_files": 0,
+            "elapsed_ms": started.elapsed().as_secs_f64() * 1000.,
+        }));
+    }
+    if manifests_changed || adapter_changed {
+        bail!(
+            "OVERLAY_POLICY_DRIFT: linked worktree adapter or dependency manifest digest differs from primary index; rebuild primary index before updating overlay"
+        );
+    }
+    validate_delta_inventory(
+        &wt_root,
+        &current_adapter,
+        &scan,
+        &inventory,
+        &prev_map,
+        &all_modified,
+    )?;
+
+    let admission = DeltaAdmission {
+        root: wt_root.clone(),
+        adapter: current_adapter,
+        dependencies,
+        scan,
+        inventory: inventory_owned,
+        previous,
+        modified: all_modified,
+        scan_ms,
+        generation_lock,
+        idle_readers_guard: _idle_readers_guard,
+        admitted,
+        admitted_identity,
+        expected: base_tree_oid.clone(),
+    };
+    let frontiers = compute_delta_frontiers(&admission, cache_dir)?;
+    let hydration = hydrate_and_link_delta(&admission, frontiers)?;
+    let base_anchor = overlay::OverlayAnchor(base_tree_oid.clone());
+    overlay::persist_worktree_overlay(overlay::OverlayWriteInputs {
+        primary_root,
+        primary_db: &primary_db,
+        worktree_root: &wt_root,
+        overlay_path: &overlay_path,
+        base_tree_oid: &base_anchor,
+        entries: &admission.scan.entries,
+        previous: &admission.previous,
+        modified: &admission.modified,
+        affected: &hydration.affected,
+        replace_files: &hydration.replace_files,
+        facts: &hydration.facts,
+        graph: &hydration.graph,
+        manifest_digest: admission.dependencies.digest(),
+        before_publish,
+    })?;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+    Ok(serde_json::json!({
+        "mode": "overlay",
+        "overlay_path": overlay_path.display().to_string(),
+        "base_tree_oid": base_tree_oid,
+        "modified_files": admission.modified.len(),
+        "affected_files": hydration.affected.len(),
+        "rewritten_files": hydration.replace_files.len(),
+        "elapsed_ms": elapsed_ms,
+    }))
 }

@@ -165,6 +165,9 @@ pub(super) fn persist_and_report_delta(
         }
     };
 
+    if let Err(err) = crate::db::facade::overlay::prune_stale_overlays_locked(&root) {
+        eprintln!("stale overlay pruning skipped after primary delta: {err:#}");
+    }
     drop(_idle_readers_guard);
     drop(generation_lock);
 

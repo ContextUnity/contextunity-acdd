@@ -277,6 +277,10 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
         &format!("pub fn selected() {{ let identity = {:?}; }}\n", linked),
     );
     let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    // Build the primary index first (linked worktree overlays require a primary base).
+    let _primary_search = client
+        .payload("acdd_search", json!({"pattern":"main","exact":true}))
+        .expect("primary MCP search should build base index");
     let result = client
         .payload(
             "acdd_search",
@@ -288,5 +292,37 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
     assert!(!cached.is_empty());
     assert!(global_copies(&cached).is_empty());
     assert!(!linked.join(".acdd/extraction-cache").exists());
+    assert!(
+        !linked.join(".acdd/code-map.sqlite").exists(),
+        "linked worktree MCP query must not create a full per-worktree code-map.sqlite"
+    );
+    // Warm-cache primary rebuild while overlay file identity stays unchanged:
+    // the server must detect primary drift, refresh cleanly, and never create a local DB.
+    let overlay_path =
+        acdd_index::db::facade::overlay::overlay_path_for_worktree(workspace.root(), &linked)
+            .expect("overlay path");
+    assert!(overlay_path.is_file(), "overlay must exist after query");
+    let overlay_bytes_before = std::fs::read(&overlay_path).expect("read overlay before");
+    workspace.write(
+        "src/primary_only.rs",
+        "pub fn primary_only_after_rebuild() {}\n",
+    );
+    workspace.build();
+    let refreshed = client
+        .payload(
+            "acdd_search",
+            json!({"pattern":"selected","exact":true,"worktree":"49"}),
+        )
+        .expect("linked query after primary rebuild should succeed");
+    assert_eq!(refreshed["nodes"]["total"], 1, "{refreshed}");
+    assert!(
+        !linked.join(".acdd/code-map.sqlite").exists(),
+        "primary rebuild must not trigger local linked DB creation"
+    );
+    assert_ne!(
+        std::fs::read(&overlay_path).expect("read overlay after"),
+        overlay_bytes_before,
+        "overlay should be re-anchored after primary rebuild"
+    );
     client.finish().expect("server must finish successfully");
 }

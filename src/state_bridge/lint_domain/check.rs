@@ -183,6 +183,19 @@ pub(crate) fn ensure_fresh_worktree_index(
     pre_scan: Option<&ScanReport>,
 ) -> Result<()> {
     let store = CodeMapStore::new(worktree, db);
+    if !db.exists()
+        && super::super::worktree_db::try_refresh_linked_overlay(
+            worktree,
+            db,
+            adapter,
+            adapter_path,
+            cache_dir,
+            pre_scan,
+            None,
+        )?
+    {
+        return Ok(());
+    }
     store.validate_target()?;
     let session = match CodeMapReader::open_locked(db, worktree) {
         Ok(session) => session,
@@ -279,10 +292,20 @@ impl LintDomainProvider {
             lint,
         } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
         let scoped_paths = resolve_lint_scope_paths(req);
-        let (wt_db, _) =
+        let (wt_db, primary_db) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
         let index_gen = if wt_db.is_file() {
             let reader = CodeMapReader::open_raw_confined_readonly(&wt_db)?;
+            index_generation(Some(&reader))
+        } else if let Some((base_db, overlay_path)) =
+            super::super::worktree_db::linked_worktree_overlay_paths(&req.worktree, &primary_db)
+        {
+            let reader = CodeMapReader::open_with_overlay(&base_db, &overlay_path)?;
+            index_generation(Some(&reader))
+        } else if primary_db.is_file()
+            && acdd_index::db::facade::overlay::linked_worktree_primary(&req.worktree)?.is_some()
+        {
+            let reader = CodeMapReader::open_raw_confined_readonly(&primary_db)?;
             index_generation(Some(&reader))
         } else {
             "no-index".to_owned()
@@ -325,7 +348,7 @@ impl LintDomainProvider {
             scoped_paths.as_deref(),
         );
 
-        let (wt_db, _) =
+        let (wt_db, primary_db) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
         let pre_scan = if !wt_db.is_file() {
             let scan = scanner::scan_with_adapter(&req.worktree, &worktree_adapter)?;
@@ -354,7 +377,22 @@ impl LintDomainProvider {
             pre_scan.as_ref(),
         )?;
 
-        let session = CodeMapReader::open_locked(&wt_db, &req.worktree)?;
+        let session = if !wt_db.is_file() {
+            if let Some((base_db, overlay_path)) =
+                super::super::worktree_db::linked_worktree_overlay_paths(&req.worktree, &primary_db)
+            {
+                acdd_index::db::LockedCodeMapSession::open_with_overlay(&base_db, &overlay_path)?
+            } else if primary_db.is_file() {
+                let primary_root =
+                    acdd_index::db::facade::overlay::linked_worktree_primary(&req.worktree)?
+                        .unwrap_or_else(|| self.root.clone());
+                CodeMapReader::open_locked(&primary_db, &primary_root)?
+            } else {
+                CodeMapReader::open_locked(&wt_db, &req.worktree)?
+            }
+        } else {
+            CodeMapReader::open_locked(&wt_db, &req.worktree)?
+        };
         let index_gen = index_generation(Some(session.reader()));
         let page = QueryOptions::resolve(
             &ResponsePolicy::default(),

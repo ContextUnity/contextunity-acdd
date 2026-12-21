@@ -310,14 +310,14 @@ fn flush_owner_language_counts<'a>(
     }
 }
 
-pub(super) struct CachedNodePath {
+pub(crate) struct CachedNodePath {
     path: Arc<str>,
     node_hash: i64,
     path_hash: i64,
 }
 
 impl CachedNodePath {
-    pub(super) fn from_shared(id: &str, path: Arc<str>) -> Self {
+    pub(crate) fn from_shared(id: &str, path: Arc<str>) -> Self {
         Self {
             node_hash: stable_hash64(id),
             path_hash: stable_hash64(&path),
@@ -476,21 +476,21 @@ fn persist_dependencies(
     batch.flush()
 }
 
-pub(super) struct GraphPersistenceTimings {
+pub(crate) struct GraphPersistenceTimings {
     pub(super) occurrences: f64,
     pub(super) edges: f64,
     pub(super) dictionaries: f64,
     pub(super) coverage: f64,
 }
 
-pub(super) struct PersistGraphParams<'a> {
-    pub(super) graph: &'a CompactGraph,
-    pub(super) facts: &'a BTreeMap<String, TypedFacts>,
-    pub(super) dependency_owners: Option<&'a std::collections::BTreeSet<String>>,
-    pub(super) materialize_edges: bool,
+pub(crate) struct PersistGraphParams<'a> {
+    pub(crate) graph: &'a CompactGraph,
+    pub(crate) facts: &'a BTreeMap<String, TypedFacts>,
+    pub(crate) dependency_owners: Option<&'a std::collections::BTreeSet<String>>,
+    pub(crate) materialize_edges: bool,
 }
 
-pub(super) fn persist_graph(
+pub(crate) fn persist_graph(
     tx: &Connection,
     path_cache: &mut PathDictionaryCache,
     node_paths: &mut hashbrown::HashMap<Cow<'_, str>, Option<CachedNodePath>>,

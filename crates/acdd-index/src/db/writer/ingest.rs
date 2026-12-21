@@ -66,7 +66,7 @@ impl StatementSkeletonsBatchWriter<'_> {
 }
 
 #[derive(Debug)]
-pub(super) struct FilePersistenceTimings {
+pub(crate) struct FilePersistenceTimings {
     pub(super) node_id: i64,
     pub(super) node_row_count: usize,
     pub(super) docs_count: usize,
@@ -87,7 +87,7 @@ pub(super) struct PersistFilesParams<'a, 'r> {
     pub(super) inventory_ready: bool,
 }
 
-pub(super) fn persist_delta_files(
+pub(crate) fn persist_delta_files(
     tx: &Connection,
     path_cache: &mut PathDictionaryCache,
     entries: &[FileEntry],
@@ -813,7 +813,7 @@ fn persist_files_impl<'data>(
     })
 }
 
-pub(super) fn append_node_search_text(search: &mut String, node: &Node, facts: &TypedFacts) {
+pub(crate) fn append_node_search_text(search: &mut String, node: &Node, facts: &TypedFacts) {
     let doc = node
         .detail_get(NodeDetailKey::DOC)
         .and_then(Value::as_str)

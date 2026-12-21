@@ -58,7 +58,15 @@ impl Server {
         } else if let Some(settings) = &self.invocation {
             rebase_invocation_settings(settings, &target).code_db
         } else {
-            acdd_core::config::resolve_code_db_path(&target, None)
+            let default_root_db = acdd_core::config::resolve_code_db_path(&root, None);
+            if self.db != default_root_db {
+                self.db
+                    .strip_prefix(&root)
+                    .map(|rel| target.join(rel))
+                    .unwrap_or_else(|_| self.db.clone())
+            } else {
+                acdd_core::config::resolve_code_db_path(&target, None)
+            }
         };
         Ok((target, db))
     }
