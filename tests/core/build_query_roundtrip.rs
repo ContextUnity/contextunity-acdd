@@ -27,8 +27,10 @@ See `ServiceClient`.
     );
 
     let db_path = ws.root().join("code_map.sqlite");
+    let build_wall_start = std::time::Instant::now();
     let report = writer::build_with_cache_dir(ws.root(), &db_path, None, &ws.path(".acdd/cache"))
         .expect("cold build failed");
+    let build_wall_ms = build_wall_start.elapsed().as_secs_f64() * 1000.0;
     assert!(report["nodes"].as_i64().unwrap_or(0) > 0);
     assert!(report["files"].as_i64().unwrap_or(0) >= 2);
     assert_eq!(
@@ -42,6 +44,25 @@ See `ServiceClient`.
     );
     assert!(report["rows_ms"].as_f64().is_some());
     assert!(report["persist_ms"].as_f64().is_some());
+    let extract_wall_ms = report["extract_wall_ms"]
+        .as_f64()
+        .expect("cold build reports explicit wall-clock pipeline duration");
+    assert!(extract_wall_ms.is_finite() && extract_wall_ms >= 0.0);
+    assert!(
+        extract_wall_ms <= build_wall_ms,
+        "extract_wall_ms ({extract_wall_ms}) must be bounded by total build duration ({build_wall_ms})"
+    );
+    #[cfg(unix)]
+    {
+        let extract_cpu_ms = report["extract_cpu_ms"]
+            .as_f64()
+            .expect("cold build reports summed process CPU time during extraction");
+        assert!(extract_cpu_ms.is_finite() && extract_cpu_ms >= 0.0);
+    }
+    let extract_ms = report["extract_ms"]
+        .as_f64()
+        .expect("cold build retains extract_ms for compatibility");
+    assert!(extract_ms.is_finite() && extract_ms >= 0.0);
 
     let conn = reader::open(&db_path, ws.root()).expect("reader open failed");
     let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();

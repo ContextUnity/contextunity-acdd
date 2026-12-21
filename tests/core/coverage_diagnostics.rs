@@ -174,6 +174,106 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
         "dynamic_callee"
     );
     assert_eq!(full_result["resolution"]["items"][0]["evidence"], "dynamic");
+
+    // coverage_reasons lookup table stays 1:1 with UnresolvedReason::ALL and supports SQL joins.
+    let reason_rows: Vec<(i64, String)> = conn
+        .prepare("SELECT reason_id, name FROM coverage_reasons ORDER BY reason_id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let expected_reasons: Vec<(i64, String)> = UnresolvedReason::ALL
+        .iter()
+        .map(|reason| (reason.id(), reason.as_str().to_owned()))
+        .collect();
+    assert_eq!(reason_rows, expected_reasons);
+
+    let sql_page = options(50);
+    let sql_options = acdd_index::db::traversal::GraphQueryOptions {
+        lint: None,
+        depth: 1,
+        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &sql_page,
+    };
+    let joined = acdd_index::db::traversal::query_with_path_options(
+        &conn,
+        "sql",
+        Some("SELECT r.name, COUNT(*) AS total FROM resolution_coverage c JOIN coverage_reasons r ON r.reason_id = c.reason_id WHERE c.status = 'unresolved' GROUP BY r.name ORDER BY r.name"),
+        None,
+        &sql_options,
+    )
+    .unwrap();
+    let joined_items = joined["rows"]["items"].as_array().unwrap();
+    assert!(!joined_items.is_empty(), "{joined}");
+    assert!(joined_items
+        .iter()
+        .any(|row| row["name"] == "dynamic_callee"));
+    assert!(joined_items
+        .iter()
+        .any(|row| row["name"] == "no_lexical_candidate"));
+
+    let hint_err = acdd_index::db::traversal::query_with_path_options(
+        &conn,
+        "sql",
+        Some("SELECT * FROM missing_table_for_hint"),
+        None,
+        &sql_options,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        hint_err.contains("coverage_reasons(reason_id, name)"),
+        "expected coverage_reasons in SQL schema hint, got: {hint_err}"
+    );
+
+    // Pre-v18 index without coverage_reasons must trigger automatic cold rebuild on delta
+    // rather than failing inside delta with `no such table: coverage_reasons`.
+    conn.execute_batch(
+        "DROP TABLE coverage_reasons; UPDATE metadata SET value='17' WHERE key='schema_version';",
+    )
+    .unwrap();
+    drop(conn);
+    workspace.write("pkg/a.py", "def a():\n    return 1\n");
+    let delta_report = acdd_index::pipeline::delta_with_selection(
+        workspace.root(),
+        &workspace.db(),
+        &[std::path::PathBuf::from("pkg/a.py")],
+        None,
+        Some(&workspace.path(".acdd/extraction-cache")),
+    )
+    .expect(
+        "pre-v18 index delta must cleanly rebuild instead of crashing on missing coverage_reasons",
+    );
+    assert_eq!(
+        delta_report["schema_version"].as_str(),
+        Some(acdd_core::config::ENGINE_SCHEMA_VERSION)
+    );
+    let rebuilt_conn = Connection::open(workspace.db()).unwrap();
+    let rebuilt_count: i64 = rebuilt_conn
+        .query_row("SELECT COUNT(*) FROM coverage_reasons", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        rebuilt_count,
+        i64::try_from(UnresolvedReason::ALL.len()).unwrap()
+    );
+
+    // Empty workspace with zero unresolved references still populates all UnresolvedReason::ALL rows.
+    let empty_ws = Workspace::new();
+    empty_ws.build();
+    let empty_conn = Connection::open(empty_ws.db()).unwrap();
+    let empty_count: i64 = empty_conn
+        .query_row("SELECT COUNT(*) FROM coverage_reasons", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        empty_count,
+        i64::try_from(UnresolvedReason::ALL.len()).unwrap()
+    );
 }
 
 #[test]
