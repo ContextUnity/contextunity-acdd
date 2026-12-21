@@ -673,7 +673,7 @@ pub enum Command {
     /// Run unified architectural, graph hygiene, syntax, and documentation lint rules.
     #[command(args_conflicts_with_subcommands = true)]
     Lint(LintArgs),
-    /// Compute the deterministic 6-axis Architecture Cleanliness / AI-Slop Index scorecard.
+    /// Compute the deterministic 7-axis Architecture Cleanliness / AI-Slop Index scorecard.
     Score(super::score::ScoreArgs),
     /// Evaluate harness tool-call hooks (`pre-tool`) without writing any state.
     Hook(super::hooks::HookArgs),
@@ -810,12 +810,12 @@ pub enum QueryCommand {
         #[arg(long)]
         path: Option<String>,
     },
-    /// Analyze diagnostics, hotspots, boundary, path, entrypoints, diff_impact, cochange, or file_domains.
+    /// Analyze diagnostics, hotspots, boundary, path, entrypoints, diff_impact, cochange, file_domains, score, or worktree_diff.
     Analyze {
         #[arg(default_value = "")]
         /// Workspace-relative file or directory scope (empty analyzes the whole workspace).
         target: String,
-        /// Analysis mode: summary (default), hotspots, boundary, path, entrypoints, diff_impact, cochange, or file_domains.
+        /// Analysis mode: summary (default), hotspots, boundary, path, entrypoints, diff_impact, cochange, file_domains, score, or worktree_diff.
         #[arg(long)]
         mode: Option<String>,
         /// Destination symbol selector for `--mode path`.

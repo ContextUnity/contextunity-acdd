@@ -21,6 +21,7 @@ pub(super) fn render_if_analyze(value: &Value, title: &str) -> Option<String> {
         "cochange" => render_cochange(&mut out, value),
         "file_domains" => render_file_domains(&mut out, value),
         "score" => render_score(&mut out, value),
+        "worktree_diff" => render_worktree_diff(&mut out, value),
         _ => return None,
     }
     Some(out)
@@ -460,4 +461,56 @@ fn render_score_delta(out: &mut String, base_ref: &str, delta: &Value) {
         ));
     }
     out.push('\n');
+}
+
+fn join_str_field(v: &Value, field: &str) -> String {
+    v[field]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+fn render_worktree_diff(out: &mut String, v: &Value) {
+    write_obj_summary(
+        out,
+        v,
+        "summary",
+        &[
+            ("active_worktrees", "active_worktrees"),
+            ("overlays_scanned", "overlays_scanned"),
+            ("stale_overlays", "stale_overlays"),
+            ("changed_files", "changed_files"),
+            ("modified_symbols", "modified_symbols"),
+            ("overlapping_files", "overlapping_files"),
+            ("overlapping_symbols", "overlapping_symbols"),
+            ("impacted_callers", "impacted_callers"),
+            ("diagnostics", "diagnostics"),
+        ],
+    );
+    render_section(out, v, "overlapping_files", "Overlapping files", |i| {
+        format!(
+            "{} — {}",
+            inline_code(text_field(i, "path").unwrap_or("?")),
+            join_str_field(i, "worktrees")
+        )
+    });
+    render_section(out, v, "overlapping_symbols", "Overlapping symbols", |i| {
+        format!("{} — {}", sym_ref(i), join_str_field(i, "worktrees"))
+    });
+    render_section(out, v, "impacted_callers", "Impacted callers", |i| {
+        format!("{} -> {}", sym_ref(i), join_str_field(i, "target_symbols"))
+    });
+    render_section(out, v, "diagnostics", "Diagnostics", |i| {
+        format!(
+            "`{}` ({}): {}",
+            text_field(i, "code").unwrap_or("DIAG"),
+            text_field(i, "worktree").unwrap_or("?"),
+            text_field(i, "message").unwrap_or("")
+        )
+    });
 }
