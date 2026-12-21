@@ -564,14 +564,12 @@ fn collect_matching_test_nodes(facts: &Facts, selector: &SymbolSelector, matched
     }
 }
 
-fn append_db_test_starts_for_file(
-    conn: &CodeMapReader,
-    rel: &str,
-    page: &QueryOptions,
+fn append_db_test_starts_from_result(
+    res: Result<Value, acdd_index::db::IndexError>,
     overlay: &mut LiveSourceOverlay,
     starts: &mut Vec<Node>,
 ) {
-    let Ok(res) = conn.tests_paged_with_path(rel, None, "inbound", page) else {
+    let Ok(res) = res else {
         return;
     };
     let Some(arr) = res.pointer("/nodes/items").and_then(Value::as_array) else {
@@ -617,8 +615,9 @@ fn discover_fallback_test_starts(
         detail: Detail::Compact,
         generation: None,
     };
-    for rel in scoped_files {
-        append_db_test_starts_for_file(conn, rel, &page, overlay, &mut starts);
+    let scoped_refs: Vec<&str> = scoped_files.iter().map(String::as_str).collect();
+    for (_rel, res) in conn.tests_inbound_batch(&scoped_refs, &page) {
+        append_db_test_starts_from_result(res, overlay, &mut starts);
     }
     starts
 }

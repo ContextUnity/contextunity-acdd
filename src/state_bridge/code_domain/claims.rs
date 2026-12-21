@@ -5,6 +5,7 @@ use super::super::worktree_scope::index_generation;
 use super::common::CodeDomainProvider;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_core::response::{CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions};
+use acdd_index::db::facade::SymbolDefiningPathMap;
 use acdd_index::db::symbols::InspectOptions;
 use acdd_index::db::LiveSourceOverlay;
 use anyhow::Result;
@@ -13,7 +14,6 @@ use std::collections::HashMap;
 
 type ParsedSymbolClaim = (Option<String>, String, String);
 type IndexedSymbolClaim = (usize, Result<ParsedSymbolClaim, String>);
-type InspectCache<'a> = HashMap<(Option<&'a str>, &'a str), Result<Option<String>, String>>;
 
 fn parse_symbol_claims(params: &Value) -> Result<Vec<IndexedSymbolClaim>, String> {
     let Some(symbols_val) = params.get("symbols") else {
@@ -114,15 +114,15 @@ impl CodeDomainProvider {
             detail: Detail::Compact,
             ..QueryOptions::resolve(&ResponsePolicy::default(), Some(1), 0, None, None)?
         };
+        let mut explicit_paths: Vec<&str> = claims
+            .iter()
+            .filter_map(|(_, entry)| entry.as_ref().ok()?.0.as_deref())
+            .collect();
+        explicit_paths.sort_unstable();
+        explicit_paths.dedup();
+        let mut indexed_digests = reader.file_digests(&explicit_paths);
         let mut file_fresh: HashMap<String, bool> = HashMap::new();
-        let mut is_file_fresh = |rel: &str| -> bool {
-            *file_fresh.entry(rel.to_owned()).or_insert_with(|| {
-                let indexed = reader.file_digest(rel);
-                // allow-discard: unreadable or missing live file is treated as stale/not fresh
-                let live_digest = overlay.read(rel).ok().map(|file| file.digest);
-                indexed.is_some() && indexed == live_digest
-            })
-        };
+        record_file_freshness(&mut file_fresh, &overlay, &indexed_digests, &explicit_paths);
         let source =
             SourceOptions::resolve(&ResponsePolicy::default(), Some(false), None, None, 0)?;
         let opts = InspectOptions {
@@ -131,7 +131,32 @@ impl CodeDomainProvider {
             coverage: CoverageOptions::default(),
             page: &page,
         };
-        let mut inspect_cache: InspectCache<'_> = HashMap::new();
+        let queries: Vec<(Option<&str>, &str)> = claims
+            .iter()
+            .filter_map(|(_, entry)| {
+                let (path, symbol, _) = entry.as_ref().ok()?;
+                if path
+                    .as_deref()
+                    .is_some_and(|rel| !file_fresh.get(rel).copied().unwrap_or(false))
+                {
+                    return None;
+                }
+                Some((path.as_deref(), symbol.as_str()))
+            })
+            .collect();
+        let inspect_cache: SymbolDefiningPathMap<'_> =
+            reader.resolve_symbol_defining_paths_batch(&req.worktree, &queries, &opts);
+        let mut def_paths: Vec<&str> = inspect_cache
+            .values()
+            .filter_map(|res| res.as_ref().ok()?.as_deref())
+            .filter(|rel| !file_fresh.contains_key(*rel))
+            .collect();
+        def_paths.sort_unstable();
+        def_paths.dedup();
+        if !def_paths.is_empty() {
+            indexed_digests.extend(reader.file_digests(&def_paths));
+            record_file_freshness(&mut file_fresh, &overlay, &indexed_digests, &def_paths);
+        }
         let mut diagnostics = Vec::new();
         for (idx, entry) in &claims {
             let claim = match entry {
@@ -143,15 +168,9 @@ impl CodeDomainProvider {
                     continue;
                 }
             };
-            if let Some(diag) = check_single_claim(
-                &reader,
-                &req.worktree,
-                &opts,
-                &mut is_file_fresh,
-                &mut inspect_cache,
-                *idx,
-                claim,
-            ) {
+            if let Some(diag) =
+                check_single_claim(&file_fresh, &inspect_cache, *idx, claim)
+            {
                 diagnostics.push(diag);
             }
         }
@@ -174,45 +193,51 @@ impl CodeDomainProvider {
     }
 }
 
+fn record_file_freshness(
+    file_fresh: &mut HashMap<String, bool>,
+    overlay: &LiveSourceOverlay,
+    digests: &HashMap<String, String>,
+    paths: &[&str],
+) {
+    for &rel in paths {
+        file_fresh.entry(rel.to_owned()).or_insert_with(|| {
+            let indexed = digests.get(rel);
+            // allow-discard: unreadable or missing live file is treated as stale/not fresh
+            let live_digest = overlay.read(rel).ok().map(|file| file.digest);
+            indexed.is_some() && indexed == live_digest.as_ref()
+        });
+    }
+}
+
 fn check_single_claim<'a>(
-    reader: &acdd_index::db::CodeMapReader,
-    worktree: &std::path::Path,
-    opts: &InspectOptions<'_>,
-    is_file_fresh: &mut impl FnMut(&str) -> bool,
-    inspect_cache: &mut InspectCache<'a>,
+    file_fresh: &HashMap<String, bool>,
+    inspect_cache: &SymbolDefiningPathMap<'a>,
     idx: usize,
     (path, symbol, raw): &'a ParsedSymbolClaim,
 ) -> Option<String> {
     if let Some(rel) = path {
-        if !is_file_fresh(rel) {
+        if !file_fresh.get(rel.as_str()).copied().unwrap_or(false) {
             return Some(format!(
                 "[CLAIM_HELD] [claim:{idx}] stale code map for '{rel}' ('{raw}')"
             ));
         }
     }
-    let resolved = inspect_cache
-        .entry((path.as_deref(), symbol.as_str()))
-        .or_insert_with(|| {
-            reader
-                .inspect_with_path_options(worktree, symbol, path.as_deref(), opts)
-                .map(|val| {
-                    val["node"]["path"]
-                        .as_str()
-                        .filter(|p| !p.is_empty())
-                        .map(str::to_owned)
-                })
-                .map_err(|err| err.to_string())
-        });
+    let resolved = inspect_cache.get(&(path.as_deref(), symbol.as_str()));
     match resolved {
-        Err(err) => Some(format!(
+        None => Some(format!(
+            "[CLAIM_HELD] [claim:{idx}] unresolved symbol '{raw}'"
+        )),
+        Some(Err(err)) => Some(format!(
             "[CLAIM_HELD] [claim:{idx}] unresolved symbol '{raw}': {err}"
         )),
-        Ok(None) => Some(format!(
+        Some(Ok(None)) => Some(format!(
             "[CLAIM_HELD] [claim:{idx}] unresolved defining path for '{raw}'"
         )),
-        Ok(Some(def_path)) if !is_file_fresh(def_path) => Some(format!(
-            "[CLAIM_HELD] [claim:{idx}] stale code map for '{def_path}' ('{raw}')"
-        )),
-        Ok(Some(_)) => None,
+        Some(Ok(Some(def_path))) if !file_fresh.get(def_path.as_str()).copied().unwrap_or(false) => {
+            Some(format!(
+                "[CLAIM_HELD] [claim:{idx}] stale code map for '{def_path}' ('{raw}')"
+            ))
+        }
+        Some(Ok(Some(_))) => None,
     }
 }

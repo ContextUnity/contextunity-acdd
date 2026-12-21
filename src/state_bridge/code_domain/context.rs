@@ -44,13 +44,18 @@ fn collect_graph_test_items(
         None,
         None,
     )?;
-    for (file_idx, rel) in snapshot
+    let scoped_files: Vec<&str> = snapshot
         .files
         .iter()
         .take(CODE_TESTS_LENS_SCOPED_FILE_LIMIT)
+        .map(String::as_str)
+        .collect();
+    for (file_idx, (_rel, res)) in reader
+        .tests_inbound_batch(&scoped_files, &page)
+        .into_iter()
         .enumerate()
     {
-        let Ok(res) = reader.tests_paged_with_path(rel, None, "inbound", &page) else {
+        let Ok(res) = res else {
             continue;
         };
         let Some(arr) = res.pointer("/nodes/items").and_then(Value::as_array) else {

@@ -998,6 +998,147 @@ fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
 }
 
 #[test]
+fn batched_reader_facades_execute_constant_sql_independent_of_input_size() {
+    use acdd_core::response::CoverageOptions;
+    use acdd_index::db::symbols::InspectOptions;
+
+    let mcp = live_mcp();
+    let ws = mcp.workspace();
+    let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let page = page_at(20, 0, None);
+    let source = acdd_core::response::SourceOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(false),
+        None,
+        None,
+        0,
+    )
+    .unwrap();
+    let inspect_opts = InspectOptions {
+        show_doc: false,
+        source: &source,
+        coverage: CoverageOptions::default(),
+        page: &page,
+    };
+
+    // file_digests: empty=0 SQL; N=4 equals N=1
+    let (empty_digests, _) = codemap.count_executed_statements(|| codemap.file_digests(&[]));
+    assert_eq!(empty_digests, 0);
+    let (d1, _) = codemap.count_executed_statements(|| codemap.file_digests(&["src/a.rs"]));
+    let (d4, dm) = codemap.count_executed_statements(|| {
+        codemap.file_digests(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"])
+    });
+    assert_eq!(d4, d1, "file_digests must stay O(1) ({d4} vs {d1})");
+    assert!(dm.contains_key("src/a.rs"));
+
+    // resolve_symbol_defining_paths_batch: empty=0 SQL; N=3 equals N=1
+    let (empty_res, _) = codemap.count_executed_statements(|| {
+        codemap.resolve_symbol_defining_paths_batch(ws.root(), &[], &inspect_opts)
+    });
+    assert_eq!(empty_res, 0);
+    let (r1, rm1) = codemap.count_executed_statements(|| {
+        codemap.resolve_symbol_defining_paths_batch(
+            ws.root(),
+            &[(Some("src/a.rs"), "prod_target")],
+            &inspect_opts,
+        )
+    });
+    let (r4, rm4) = codemap.count_executed_statements(|| {
+        codemap.resolve_symbol_defining_paths_batch(
+            ws.root(),
+            &[
+                (Some("src/a.rs"), "prod_target"),
+                (Some("src/a.rs"), "unannotated_in_a"),
+                (Some("src/d.rs"), "delta_target"),
+                (Some("src/other.rs"), "prod_target"),
+            ],
+            &inspect_opts,
+        )
+    });
+    assert_eq!(
+        r4, r1,
+        "resolve_symbol_defining_paths_batch must stay O(1) ({r4} vs {r1})"
+    );
+    assert_eq!(
+        rm1.get(&(Some("src/a.rs"), "prod_target")),
+        Some(&Ok(Some("src/a.rs".to_owned())))
+    );
+    assert_eq!(
+        rm4.get(&(Some("src/a.rs"), "unannotated_in_a")),
+        Some(&Ok(Some("src/a.rs".to_owned())))
+    );
+    assert_eq!(
+        rm4.get(&(Some("src/d.rs"), "delta_target")),
+        Some(&Ok(Some("src/d.rs".to_owned())))
+    );
+    assert_eq!(
+        rm4.get(&(Some("src/other.rs"), "prod_target")),
+        Some(&Ok(Some("src/other.rs".to_owned())))
+    );
+
+    // tests_inbound_batch: empty=0 SQL; N=4 equals N=1
+    let (empty_t, _) =
+        codemap.count_executed_statements(|| codemap.tests_inbound_batch(&[], &page));
+    assert_eq!(empty_t, 0);
+    let (t1, _) =
+        codemap.count_executed_statements(|| codemap.tests_inbound_batch(&["src/a.rs"], &page));
+    let (t4, tm4) = codemap.count_executed_statements(|| {
+        codemap.tests_inbound_batch(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"], &page)
+    });
+    assert_eq!(tm4.len(), 4);
+    assert_eq!(
+        t4, t1,
+        "tests_inbound_batch must stay O(depth), independent of N ({t4} vs {t1})"
+    );
+
+    // acdd_read_tool batch Snippet with source=true: N=1 == N=2 == N=4
+    use acdd_core::contracts::model::ReadMode;
+    use acdd_index::reader::{acdd_read_tool, ReadConfig, ReadRequest};
+    let adapter = acdd_index::scanner::Adapter::default();
+    let lint = seeded_lint(ws.root());
+    let src_on = acdd_core::response::SourceOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(true),
+        None,
+        None,
+        0,
+    )
+    .unwrap();
+    let run_snip = |paths: &[&str]| {
+        let req = ReadRequest {
+            paths: Some(paths.iter().map(|p| (*p).into()).collect()),
+            mode: ReadMode::Snippet,
+            ..Default::default()
+        };
+        codemap.count_executed_statements(|| {
+            acdd_read_tool(
+                ws.root(),
+                ReadConfig {
+                    adapter: &adapter,
+                    lint: &lint,
+                },
+                &req,
+                &page,
+                &src_on,
+                Some(&codemap),
+                None,
+            )
+            .unwrap()
+        })
+    };
+    let (sn1, s1) = run_snip(&["src/a.rs"]);
+    let (sn2, s2) = run_snip(&["src/a.rs", "src/b.rs"]);
+    let (sn4, s4) = run_snip(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"]);
+    assert!(s1["batch"][0]["source"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(s2["batch"].as_array().map(Vec::len), Some(2));
+    assert_eq!(s4["batch"].as_array().map(Vec::len), Some(4));
+    assert!(
+        sn2 == sn1 && sn4 == sn1,
+        "source-enabled snippets_batch must stay O(1) (n1={sn1}, n2={sn2}, n4={sn4})"
+    );
+}
+
+#[test]
 fn live_search_config_rules_and_all_scopes_render_file_uris() {
     let mut mcp = live_mcp();
     // F5: live acdd_search Config/Rules/All Markdown with file_uris=true and excerpts

@@ -12,6 +12,7 @@ pub use inspect::{
     snippet_paged_with_response_budget,
 };
 pub(crate) use inspect::{explain_paged_response, inspect_paged_response};
+pub(crate) use preview::source_preview_with_previous;
 pub use search::{
     search_federated, search_results_with_navigation, search_signature_hits, search_with_options,
     SearchSignatureHit,

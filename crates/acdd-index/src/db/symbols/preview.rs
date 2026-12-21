@@ -335,12 +335,34 @@ fn emit_preview_body(
     Ok(emitted)
 }
 
-pub(super) fn source_preview(
+pub(crate) fn source_preview(
     conn: &Connection,
     node: &Value,
     text: &str,
     options: &SourceOptions,
     source_bytes: usize,
+) -> Result<(String, Value)> {
+    let path = node["path"].as_str().context("invalid node path")?;
+    let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
+    let previous: usize = conn.query_row(
+        &format!(
+            "SELECT coalesce(max(n.end_line),0) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 AND n.end_line<?2 AND n.kind NOT IN('file','{}','{}')",
+            NodeKind::Module.as_str(),
+            NodeKind::Component.as_str(),
+        ),
+        rusqlite::params![path, start],
+        |r| r.get(0),
+    )?;
+    source_preview_with_previous(node, text, options, source_bytes, previous)
+}
+
+/// Pure variant of [`source_preview`] using a caller-preloaded previous sibling `end_line`.
+pub(crate) fn source_preview_with_previous(
+    node: &Value,
+    text: &str,
+    options: &SourceOptions,
+    source_bytes: usize,
+    previous: usize,
 ) -> Result<(String, Value)> {
     let path = node["path"].as_str().context("invalid node path")?;
     let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
@@ -373,15 +395,6 @@ pub(super) fn source_preview(
         options.offset <= body.len(),
         "source_offset exceeds symbol body"
     );
-    let previous: usize = conn.query_row(
-        &format!(
-            "SELECT coalesce(max(n.end_line),0) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 AND n.end_line<?2 AND n.kind NOT IN('file','{}','{}')",
-            NodeKind::Module.as_str(),
-            NodeKind::Component.as_str(),
-        ),
-        rusqlite::params![path, start],
-        |r| r.get(0),
-    )?;
     let leading_start = (start - 1)
         .saturating_sub(options.leading_lines)
         .max(previous);
