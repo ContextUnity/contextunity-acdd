@@ -1,5 +1,7 @@
 #[path = "build_manifests.rs"]
 mod build_manifests;
+#[path = "build_vocabularies.rs"]
+mod build_vocabularies;
 
 fn main() {
     generate_profiles();
@@ -199,11 +201,16 @@ fn emit_language_profile_digest(enabled: &[&Profile]) {
         std::path::PathBuf::from("Cargo.toml"),
         std::path::PathBuf::from("build.rs"),
         std::path::PathBuf::from("build_manifests.rs"),
+        std::path::PathBuf::from("build_vocabularies.rs"),
     ];
     let output =
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
     fingerprint_files.extend(build_manifests::generate_framework_manifests_to(
         std::path::Path::new("src/languages/manifests"),
+        &output,
+    ));
+    fingerprint_files.extend(build_vocabularies::generate_vocabularies_to(
+        std::path::Path::new("vocabularies"),
         &output,
     ));
 

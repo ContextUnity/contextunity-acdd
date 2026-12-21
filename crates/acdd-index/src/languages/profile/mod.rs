@@ -12,6 +12,8 @@ pub mod references;
 pub mod type_resolution;
 /// Value-flow hooks.
 pub mod value_flow;
+/// Generated language vocabulary SSOT lookups.
+pub(crate) mod vocabularies;
 
 use crate::languages::{dependency_registry::DependencyRegistry, import_context::ImportContext};
 use crate::models::Node;

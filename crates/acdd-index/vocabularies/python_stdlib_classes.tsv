@@ -1,0 +1,24 @@
+# source: typeshed stdlib inventory (Python 3.8-3.14 curated union; offline snapshot)
+abc	ABC	abc.ABC
+abc	ABCMeta	abc.ABCMeta
+collections	ChainMap	collections.ChainMap
+collections	Counter	collections.Counter
+collections	OrderedDict	collections.OrderedDict
+collections	defaultdict	collections.defaultdict
+collections	deque	collections.deque
+enum	Enum	enum.Enum
+enum	Flag	enum.Flag
+enum	IntEnum	enum.IntEnum
+enum	IntFlag	enum.IntFlag
+enum	StrEnum	enum.StrEnum
+logging	Logger	logging.Logger
+logging	LoggerAdapter	logging.LoggerAdapter
+pathlib	Path	pathlib.Path
+pathlib	PosixPath	pathlib.PosixPath
+pathlib	PurePath	pathlib.PurePath
+pathlib	PurePosixPath	pathlib.PurePosixPath
+pathlib	PureWindowsPath	pathlib.PureWindowsPath
+pathlib	WindowsPath	pathlib.WindowsPath
+sqlite3	Connection	sqlite3.Connection
+sqlite3	Cursor	sqlite3.Cursor
+unittest	TestCase	unittest.TestCase

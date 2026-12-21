@@ -456,6 +456,20 @@ pub(super) fn match_template_symbol<'a>(
             return Some(rule);
         }
     }
+    if let Some(filter) = filter_name {
+        if let Some(rule) = template_rules.iter().copied().find(|rule| {
+            matches!(
+                rule.operation,
+                languages::manifests::syntax::SyntaxOperation::TemplateSymbols { .. }
+            ) && languages::profile::vocabularies::has_member(
+                languages::profile::vocabularies::MemberVocab::TemplateFilter,
+                rule.pack.as_str(),
+                filter,
+            )
+        }) {
+            return Some(rule);
+        }
+    }
     None
 }
 

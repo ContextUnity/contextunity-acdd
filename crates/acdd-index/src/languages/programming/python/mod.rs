@@ -179,7 +179,7 @@ pub(crate) fn finish_deferred_event(
         );
     }
 }
-mod builtins;
+use crate::languages::profile::vocabularies::{self, MemberVocab, Vocab};
 pub(crate) mod common;
 mod computed_receivers;
 mod decorated_registration;
@@ -307,10 +307,10 @@ impl LanguageProfile for Python {
         )
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
-        builtins::builtin_member(receiver, member)
+        vocabularies::has_member(MemberVocab::Python, receiver, member)
     }
     fn builtin_generic(&self, receiver: &str) -> bool {
-        builtins::is_builtin_generic(receiver)
+        vocabularies::has(Vocab::PythonBuiltinGeneric, receiver)
     }
     fn id(&self) -> &'static str {
         "python"
@@ -509,7 +509,7 @@ impl LanguageProfile for Python {
     }
     fn external_import(&self, module: &str) -> Option<&'static str> {
         let root = module.split('.').next().unwrap_or(module);
-        if builtins::is_python_stdlib(root) {
+        if vocabularies::has(Vocab::PythonStdlib, root) {
             Some("Python standard library")
         } else {
             None
@@ -530,13 +530,16 @@ impl LanguageProfile for Python {
         PYTHON_PARSER.parse(filename, content).dependencies
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        builtins::is_python_stdlib(module.split('.').next().unwrap_or(module))
+        vocabularies::has(
+            Vocab::PythonStdlib,
+            module.split('.').next().unwrap_or(module),
+        )
     }
     fn builtin(&self, symbol: &str) -> bool {
-        builtins::is_python_builtin(symbol)
+        vocabularies::has(Vocab::PythonBuiltin, symbol)
     }
     fn builtin_type(&self, name: &str) -> bool {
-        builtins::is_python_builtin_type(name)
+        vocabularies::has(Vocab::PythonBuiltinType, name)
     }
 
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {

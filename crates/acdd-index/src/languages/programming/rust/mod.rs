@@ -315,10 +315,12 @@ impl LanguageProfile for Rust {
         &RUST_TYPE_SYNTAX
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        matches!(
-            module.split("::").next(),
-            Some("std" | "core" | "alloc" | "proc_macro")
-        )
+        module.split("::").next().is_some_and(|krate| {
+            crate::languages::profile::vocabularies::has(
+                crate::languages::profile::vocabularies::Vocab::RustStdlib,
+                krate,
+            )
+        })
     }
     fn extensions(&self) -> &'static [&'static str] {
         &["rs"]
@@ -614,35 +616,9 @@ impl LanguageProfile for Rust {
             return true;
         }
         if is_primitive_type(symbol)
-            || matches!(
+            || crate::languages::profile::vocabularies::has(
+                crate::languages::profile::vocabularies::Vocab::RustBuiltin,
                 symbol,
-                "Ok" | "Err"
-                    | "Some"
-                    | "None"
-                    | "drop"
-                    | "Drop"
-                    | "Fn"
-                    | "FnMut"
-                    | "FnOnce"
-                    | "Send"
-                    | "Sync"
-                    | "Sized"
-                    | "Unpin"
-                    | "Copy"
-                    | "PartialEq"
-                    | "Eq"
-                    | "PartialOrd"
-                    | "Ord"
-                    | "Hash"
-                    | "IntoIterator"
-                    | "DoubleEndedIterator"
-                    | "ExactSizeIterator"
-                    | "FromIterator"
-                    | "Extend"
-                    | "TryFrom"
-                    | "TryInto"
-                    | "Borrow"
-                    | "BorrowMut"
             )
         {
             return true;
@@ -654,32 +630,11 @@ impl LanguageProfile for Rust {
     }
 
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
-        if receiver == "str"
-            && matches!(
-                member,
-                "len"
-                    | "is_empty"
-                    | "as_bytes"
-                    | "chars"
-                    | "char_indices"
-                    | "bytes"
-                    | "trim"
-                    | "trim_start"
-                    | "trim_end"
-                    | "split"
-                    | "split_once"
-                    | "rsplit_once"
-                    | "split_whitespace"
-                    | "contains"
-                    | "starts_with"
-                    | "ends_with"
-                    | "is_ascii"
-                    | "eq_ignore_ascii_case"
-            )
-        {
-            return true;
-        }
-        if receiver == "Slice" && matches!(member, "iter" | "into_iter") {
+        if crate::languages::profile::vocabularies::has_member(
+            crate::languages::profile::vocabularies::MemberVocab::Rust,
+            receiver,
+            member,
+        ) {
             return true;
         }
         rust_std_members()

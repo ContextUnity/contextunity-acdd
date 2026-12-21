@@ -1,18 +1,11 @@
+use crate::languages::profile::vocabularies::{self, ClassVocab, Vocab};
 use crate::linker::semantic_context::{Context, Imported};
 use crate::linker::value_flow::types::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::{Node, Reference};
 use crate::semantic::types::primitives::SourcePosition;
 
 pub(in crate::linker) fn canonical_pathlib_class(class: &str) -> Option<&'static str> {
-    match class {
-        "Path" => Some("pathlib.Path"),
-        "PosixPath" => Some("pathlib.PosixPath"),
-        "WindowsPath" => Some("pathlib.WindowsPath"),
-        "PurePath" => Some("pathlib.PurePath"),
-        "PurePosixPath" => Some("pathlib.PurePosixPath"),
-        "PureWindowsPath" => Some("pathlib.PureWindowsPath"),
-        _ => None,
-    }
+    vocabularies::resolve_class(ClassVocab::PythonClass, "pathlib", class)
 }
 
 pub(in crate::linker) fn receiver_access(owner: &Node, head: &str) -> Option<(bool, bool)> {
@@ -32,15 +25,15 @@ fn external_stdlib_factory<'a>(
     at: SourcePosition,
     (imported_module, import_line, reference_expr, member): (&str, usize, &str, &str),
 ) -> Option<TypeTarget<'a>> {
-    let canonical = match (imported_module, reference_expr, member) {
-        ("logging", "logging", "getLogger") | ("logging", "getLogger", "") => "logging.Logger",
-        ("logging", "logging", "LoggerAdapter") | ("logging", "LoggerAdapter", "") => {
-            "logging.LoggerAdapter"
-        }
-        ("sqlite3", "sqlite3", "connect") | ("sqlite3", "connect", "") => "sqlite3.Connection",
-        ("pathlib", "pathlib", cls) | ("pathlib", cls, "") => canonical_pathlib_class(cls)?,
-        _ => return None,
+    let factory_name = if reference_expr == imported_module {
+        member
+    } else if member.is_empty() {
+        reference_expr
+    } else {
+        return None;
     };
+    let canonical =
+        vocabularies::resolve_class(ClassVocab::PythonFactory, imported_module, factory_name)?;
     let Symbol::Type(TypeTarget::External {
         module,
         import_line: resolved_line,
@@ -48,10 +41,8 @@ fn external_stdlib_factory<'a>(
     else {
         return None;
     };
-    if (!matches!(module.as_str(), "logging" | "sqlite3" | "pathlib")
-        && !module.starts_with("pathlib."))
-        || import_line != resolved_line
-    {
+    let root = module.split('.').next().unwrap_or(module.as_str());
+    if !vocabularies::has(Vocab::PythonStdlib, root) || import_line != resolved_line {
         return None;
     }
     Some(TypeTarget::Builtin(canonical.to_owned()))
@@ -115,7 +106,11 @@ pub(in crate::linker) fn external_factory_result<'a>(
                 return None;
             }
             let stdlib_safe = imported_module == "pathlib"
-                || (*safe && matches!(imported_module.as_str(), "logging" | "sqlite3"));
+                || (*safe
+                    && vocabularies::has(
+                        Vocab::PythonStdlib,
+                        imported_module.split('.').next().unwrap_or(imported_module),
+                    ));
             if stdlib_safe {
                 return external_stdlib_factory(
                     context,
@@ -248,46 +243,19 @@ fn resolve_external_stdlib_module(
     member: &str,
     role: SymbolRole,
 ) -> Option<String> {
-    match module {
-        "logging" => {
-            if matches!(member, "Logger" | "LoggerAdapter") {
-                Some(format!("logging.{member}"))
-            } else if matches!(reference.expression.as_str(), "Logger" | "LoggerAdapter")
-                && member.is_empty()
-            {
-                Some(format!("logging.{}", reference.expression))
-            } else if matches!(head, "Logger" | "LoggerAdapter") {
-                Some(format!("logging.{head}"))
-            } else {
-                None
-            }
-        }
-        "pathlib" => {
-            let class = if reference.expression == "pathlib" {
-                member
-            } else if member.is_empty() {
-                reference.expression.as_str()
-            } else {
-                ""
-            };
-            canonical_pathlib_class(class).map(str::to_owned)
-        }
-        "sqlite3"
-            if matches!(role, SymbolRole::Type)
-                && ((reference.expression == "sqlite3"
-                    && matches!(member, "Cursor" | "Connection"))
-                    || (matches!(reference.expression.as_str(), "Cursor" | "Connection")
-                        && member.is_empty())) =>
-        {
-            let class = if reference.expression == "sqlite3" {
-                member
-            } else {
-                reference.expression.as_str()
-            };
-            Some(format!("sqlite3.{class}"))
-        }
-        _ => None,
+    if module == "sqlite3" && !matches!(role, SymbolRole::Type) {
+        return None;
     }
+    let candidate = if reference.expression == module {
+        member
+    } else if member.is_empty() {
+        reference.expression.as_str()
+    } else if module == "logging" {
+        head
+    } else {
+        return None;
+    };
+    vocabularies::resolve_class(ClassVocab::PythonClass, module, candidate).map(str::to_owned)
 }
 
 impl<'a> crate::linker::semantic_context::context::Context<'a> {
