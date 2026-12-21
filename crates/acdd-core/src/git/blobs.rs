@@ -519,6 +519,26 @@ pub fn materialize_git_tree(
     rev: &str,
     prefix: &str,
 ) -> Result<(String, crate::fs::temp::ScopedTempDir)> {
+    materialize_git_tree_inner(worktree, rev, prefix, false)
+}
+
+/// Same as [`materialize_git_tree`], except symlink entries (`120000`) are skipped instead of
+/// failing or creating symlinks on disk (keeps confinement fail-closed while allowing baseline
+/// reads on repositories that track documentation/example symlinks).
+pub fn materialize_git_tree_skip_symlinks(
+    worktree: &Path,
+    rev: &str,
+    prefix: &str,
+) -> Result<(String, crate::fs::temp::ScopedTempDir)> {
+    materialize_git_tree_inner(worktree, rev, prefix, true)
+}
+
+fn materialize_git_tree_inner(
+    worktree: &Path,
+    rev: &str,
+    prefix: &str,
+    skip_symlinks: bool,
+) -> Result<(String, crate::fs::temp::ScopedTempDir)> {
     let oid = super::history::resolve_git_tree_or_commit(worktree, rev)?;
     let ls = run_git_raw(worktree, &["ls-tree", "-r", "-z", &oid], None, &[], None)?;
     if !ls.status.success() {
@@ -532,6 +552,9 @@ pub fn materialize_git_tree(
         let (mode, kind, obj_oid, raw_path) =
             parse_ls_tree_z_record(rec).context("malformed git ls-tree record")?;
         if mode == "120000" {
+            if skip_symlinks {
+                continue;
+            }
             bail!("BASELINE_SYMLINK_REJECTED: baseline ref '{rev}' contains a symlink entry");
         }
         if mode == "160000" {

@@ -65,7 +65,7 @@ fn parse_lint_file(rel_path: &str, yaml: &str) -> Result<ParsedLintFile, AcddErr
 
 /// Validate one standalone `.acdd/lint/*.yaml` file's YAML schema, settings, and rule syntax (cross-file zones checked on merge).
 pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> Result<(), AcddError> {
-    architecture_from_lint_yaml(&[(rel_path, yaml)]).map(|_| ())
+    architecture_from_lint_yaml_inner(&[(rel_path, yaml)], false).map(|_| ())
 }
 
 /// Declaring `path:line` of the zones and rules of one lint file (entries without a recorded position are omitted).
@@ -94,6 +94,13 @@ fn declared_sources(
 /// Merge `(rel_path, yaml)` lint file sources into one validated architecture: the single production merge path.
 pub fn architecture_from_lint_yaml(
     files: &[(&str, &str)],
+) -> Result<ArchitectureConfig, AcddError> {
+    architecture_from_lint_yaml_inner(files, true)
+}
+
+fn architecture_from_lint_yaml_inner(
+    files: &[(&str, &str)],
+    validate_rule_zones: bool,
 ) -> Result<ArchitectureConfig, AcddError> {
     let mut merged = ArchitectureConfig::default();
     let mut settings: BTreeMap<String, RuleOverride> = BTreeMap::new();
@@ -138,6 +145,18 @@ pub fn architecture_from_lint_yaml(
         }
     }
     merged.settings = RuleSettings::from(settings);
-    merged.validate()?;
+    if validate_rule_zones {
+        merged.validate()?;
+    } else {
+        ArchitectureConfig {
+            zones: merged.zones.clone(),
+            ..ArchitectureConfig::default()
+        }
+        .validate()?;
+        merged.settings.validate()?;
+        for rule in &merged.rules {
+            rule.validate(None)?;
+        }
+    }
     Ok(merged)
 }

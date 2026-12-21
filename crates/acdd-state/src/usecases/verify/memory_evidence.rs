@@ -213,8 +213,10 @@ fn preload_workspace_spec_items(
 ) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
     let mut specs_by_id: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
-    let active_scan =
-        acdd_spec::discovery::workspace::collect_workspace_specs(worktree, collections);
+    let active_scan = acdd_spec::discovery::workspace::collect_workspace_specs_including_gitignored(
+        worktree,
+        collections,
+    );
     for item in active_scan.specs {
         let entry = specs_by_id.entry(item.doc.id.clone()).or_default();
         entry.extend(item.doc.all_item_refs().into_iter().map(str::to_owned));
@@ -224,10 +226,11 @@ fn preload_workspace_spec_items(
     {
         let ignored = acdd_core::git::collect_gitignored_untracked_files(workspace_root);
         if !ignored.is_empty() {
-            let primary_scan = acdd_spec::discovery::workspace::collect_workspace_specs(
-                workspace_root,
-                collections,
-            );
+            let primary_scan =
+                acdd_spec::discovery::workspace::collect_workspace_specs_including_gitignored(
+                    workspace_root,
+                    collections,
+                );
             for item in primary_scan.specs {
                 if ignored.contains(&item.rel_path) {
                     let entry = specs_by_id.entry(item.doc.id.clone()).or_default();

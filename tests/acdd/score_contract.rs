@@ -2,7 +2,7 @@ use super::support::git_cmd;
 use acdd_core::{
     config::Adapter,
     fs::temp::ScopedTempDir,
-    git::materialize_git_tree,
+    git::{materialize_git_tree, materialize_git_tree_skip_symlinks},
     path_policy::WorkspacePathPolicy,
     ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
 };
@@ -78,6 +78,13 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
             .expect("symlink tree must fail closed")
             .to_string();
         assert!(err.contains("BASELINE_SYMLINK_REJECTED"), "{err}");
+        let (_oid_skip, mat_skip) =
+            materialize_git_tree_skip_symlinks(root, "HEAD", "acdd-score-sym-skip").unwrap();
+        assert!(mat_skip.path().join("src/lib.rs").is_file());
+        assert!(
+            std::fs::symlink_metadata(mat_skip.path().join("link.rs")).is_err(),
+            "skipped symlink must not be materialized on disk"
+        );
         git_cmd(root, &["reset", "--hard", "HEAD~1"]);
     }
 
