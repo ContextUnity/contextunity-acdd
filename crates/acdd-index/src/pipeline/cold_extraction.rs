@@ -311,10 +311,11 @@ fn extraction_worker(context: ExtractionWorkerContext) {
         let extracted = extract_candidate(&context, &classifier, candidate, &mut source).and_then(
             |(file, mut facts, linked_hit)| {
                 assign_file_component(&file.path, &mut facts, None);
-                let storage_rows = db_writer::prepare_catalog_storage_with_facts(&file, &facts)?;
+                let storage_rows =
+                    db_writer::prepare::prepare_catalog_storage_with_facts(&file, &facts)?;
                 let encoded_facts = crate::typed_facts::encode_facts(&facts)?;
                 let skeleton_blob = crate::typed_facts::encode_statement_skeletons(&facts.facts);
-                let local_facts_leaf = db_writer::local_facts_leaf(&file, &encoded_facts);
+                let local_facts_leaf = db_writer::prepare::local_facts_leaf(&file, &encoded_facts);
                 let mut catalog = SymbolCatalog::default();
                 catalog.insert_typed(file.path.clone(), facts);
                 Ok((

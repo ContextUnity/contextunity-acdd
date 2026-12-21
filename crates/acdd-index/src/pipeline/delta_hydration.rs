@@ -105,7 +105,7 @@ pub(super) fn hydrate_and_link_delta(
             .filter(|path| !facts.contains_key(path) && attempted.insert(path.clone()))
             .collect();
             if !missing_paths.is_empty() {
-                admitted.populate_temp_text_frontier(
+                admitted.populate_temp_frontier(
                     "delta_frontier_text",
                     missing_paths.iter().map(String::as_str),
                 )?;

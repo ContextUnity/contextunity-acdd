@@ -121,7 +121,7 @@ pub(super) fn changed_rust_impl_methods(
     let fetched_old: BTreeMap<String, TypedFacts> = if missing_paths.is_empty() {
         BTreeMap::new()
     } else {
-        session.populate_temp_text_frontier("delta_frontier_text", missing_paths)?;
+        session.populate_temp_frontier("delta_frontier_text", missing_paths)?;
         let raw_blobs = session.load_frontier_local_facts_blobs()?;
         raw_blobs
             .into_par_iter()
@@ -352,7 +352,7 @@ pub(super) fn named_projection_candidates(
     // Only modified/deleted inputs need an old snapshot comparison. Unchanged
     // affected providers contribute selectors after their one canonical load.
     if let Some(previous_owners) = previous_owners.filter(|owners| !owners.is_empty()) {
-        session.populate_temp_text_frontier(
+        session.populate_temp_frontier(
             "delta_frontier_text",
             previous_owners.iter().map(String::as_str),
         )?;

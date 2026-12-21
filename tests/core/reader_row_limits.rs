@@ -144,3 +144,50 @@ fn budget_overruns_classify_by_typed_variant_not_message_text() {
         IndexError::OperationInterrupted(_)
     ));
 }
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn reference_outlines_matches_single_item_selector_resolution_matrix() {
+    use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
+    use acdd_index::db::CodeMapReader;
+
+    let ws = crate::common::Workspace::new();
+    ws.write(
+        "src/alpha.rs",
+        "pub struct Worker;\nimpl Worker {\n    pub fn run(&self) {}\n}\npub fn dup() {}\n",
+    );
+    ws.write("src/sub/beta.rs", "pub fn dup() {}\n");
+    ws.build();
+
+    let codemap = CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let conn = reader::open(&ws.db(), ws.root()).unwrap();
+    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(20), 0, Some(Detail::Full), None).unwrap();
+    let exact_id: String = conn
+        .query_row(
+            "SELECT id FROM nodes WHERE name='run' AND kind='method'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let selectors = vec![
+        exact_id,
+        "Worker::run".to_owned(),
+        "src/alpha.rs:3".to_owned(),
+        "./src/alpha.rs".to_owned(),
+        "sub/beta.rs".to_owned(),
+        "dup".to_owned(),
+        "no_such_symbol_xyz".to_owned(),
+    ];
+    let outlines = codemap.reference_outlines(&selectors, 120).unwrap();
+    assert_eq!(outlines.len(), selectors.len());
+    for (sel, outline) in selectors.iter().zip(outlines.iter()) {
+        let single = reader::inspect_paged_with_path(&conn, sel, None, false, &page);
+        match single {
+            Ok(node) => assert_eq!(
+                outline["qualname"], node["node"]["qualname"],
+                "selector={sel}"
+            ),
+            Err(_) => assert_eq!(outline["unresolved"], true, "selector={sel}"),
+        }
+    }
+}

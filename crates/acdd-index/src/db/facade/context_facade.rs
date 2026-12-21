@@ -2,11 +2,9 @@
 
 use super::codemap::CodeMapReader;
 use super::codemap_handle::IndexError;
-use crate::db::reader::selectors::select_detail_with_path;
-use crate::db::reader::{CanonicalOwnerCard, SelectorError};
+use crate::db::reader::CanonicalOwnerCard;
 use crate::lint_config::LintConfig;
 use crate::models::details::NodeDetailKey;
-use acdd_core::response::Detail;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -38,38 +36,74 @@ impl CodeMapReader {
         selectors: &[String],
         max_sig_chars: usize,
     ) -> Result<Vec<Value>, IndexError> {
-        let mut resolved: BTreeMap<&str, Value> = BTreeMap::new();
-        let mut outlines = Vec::with_capacity(selectors.len());
-        for selector in selectors {
-            if !resolved.contains_key(selector.as_str()) {
-                let outline = match select_detail_with_path(
-                    self.conn(),
-                    selector,
-                    None,
-                    Detail::Full,
-                ) {
-                    Ok(node) => {
-                        let details = match &node["details"] {
-                            Value::String(text) => {
-                                serde_json::from_str(text).unwrap_or(Value::Null)
-                            }
-                            other => other.clone(),
-                        };
-                        let signature = details[NodeDetailKey::SIGNATURE]
-                            .as_str()
-                            .unwrap_or_default();
-                        json!({"selector": selector, "qualname": node["qualname"], "line": node["line"],
-                            "end_line": node["end_line"], "signature": signature.chars().take(max_sig_chars).collect::<String>()})
-                    }
-                    Err(err) if err.is::<SelectorError>() => {
-                        json!({ "selector": selector, "unresolved": true })
-                    }
-                    Err(err) => return Err(IndexError::from_anyhow(err)),
-                };
-                resolved.insert(selector, outline);
-            }
-            outlines.push(resolved[selector.as_str()].clone());
+        let conn = self.conn();
+        if selectors.is_empty() {
+            return Ok(Vec::new());
         }
+        let queries: Vec<(Option<&str>, &str)> =
+            selectors.iter().map(|s| (None, s.as_str())).collect();
+        let hits = crate::db::reader::batch::resolve_batch_nodes_checked(conn, &queries)
+            .map_err(IndexError::from_anyhow)?;
+        let mut hashes: Vec<i64> = hits
+            .iter()
+            .filter_map(|r| r.as_ref().ok().map(|h| h.node_hash))
+            .collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        let mut details_by_hash: BTreeMap<i64, (String, i64, i64, String)> = BTreeMap::new();
+        if !hashes.is_empty() {
+            let hashes_json = serde_json::to_string(&hashes)
+                .map_err(|err| IndexError::from_anyhow(err.into()))?;
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT node_hash, qualname, line, end_line, details \
+                     FROM nodes \
+                     WHERE node_hash IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))",
+                )
+                .map_err(|err| IndexError::from_anyhow(err.into()))?;
+            let rows = stmt
+                .query_map([&hashes_json], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        (
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, String>(4)?,
+                        ),
+                    ))
+                })
+                .map_err(|err| IndexError::from_anyhow(err.into()))?;
+            for row in rows {
+                let (hash, data) = row.map_err(|err| IndexError::from_anyhow(err.into()))?;
+                details_by_hash.insert(hash, data);
+            }
+        }
+        let outlines = selectors
+            .iter()
+            .zip(hits)
+            .map(|(selector, hit)| match hit {
+                Ok(node) => {
+                    let Some((qualname, line, end_line, raw_details)) =
+                        details_by_hash.get(&node.node_hash)
+                    else {
+                        return json!({ "selector": selector, "unresolved": true });
+                    };
+                    let details: Value = serde_json::from_str(raw_details).unwrap_or(Value::Null);
+                    let signature = details[NodeDetailKey::SIGNATURE]
+                        .as_str()
+                        .unwrap_or_default();
+                    json!({
+                        "selector": selector,
+                        "qualname": qualname,
+                        "line": line,
+                        "end_line": end_line,
+                        "signature": signature.chars().take(max_sig_chars).collect::<String>(),
+                    })
+                }
+                Err(_) => json!({ "selector": selector, "unresolved": true }),
+            })
+            .collect();
         Ok(outlines)
     }
 }

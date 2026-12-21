@@ -70,7 +70,7 @@ pub(super) fn compute_delta_frontiers<'a>(
         .map(|f| (f.path.as_str(), f))
         .collect();
     let frontier_tables = admission.admitted.ensure_temp_frontier_tables()?;
-    admission.admitted.populate_temp_text_frontier(
+    admission.admitted.populate_temp_frontier(
         "delta_modified_paths",
         admission.modified.iter().map(String::as_str),
     )?;
@@ -175,7 +175,7 @@ pub(super) fn load_frontier_local_facts<'a>(
     admitted: &PipelineDbSession,
     paths: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<(String, TypedFacts)>> {
-    admitted.populate_temp_text_frontier("delta_frontier_text", paths)?;
+    admitted.populate_temp_frontier("delta_frontier_text", paths)?;
     let raw_blobs = admitted.load_frontier_local_facts_blobs()?;
     raw_blobs
         .into_par_iter()
@@ -463,8 +463,10 @@ fn seed_initial_affected_owners(
                 targets
             });
         if !html_targets.is_empty() {
-            for (owner, symbol, hash) in
-                admitted.load_html_render_owners(html_targets.keys().copied())?
+            for (owner, symbol, hash) in admitted.load_html_dependents_by_kind(
+                crate::db::writer::frontier_batch::HtmlDependentKind::Renders,
+                html_targets.keys().copied(),
+            )?
             {
                 let Some(target) = languages::profile::resolve_template_target(
                     &owner,
@@ -569,7 +571,10 @@ fn expand_import_frontier(
     let mut visited_imports = import_frontier.clone();
     let mut expanded_imports = import_frontier.clone();
     while !import_frontier.is_empty() {
-        let importers = admitted.load_importing_owners(&import_frontier)?;
+        let importers = admitted.load_frontier_dependency_pairs(
+            crate::db::writer::frontier_batch::FrontierDependencyQuery::ImportingOwners,
+            &import_frontier,
+        )?;
         let (candidate_pairs, missing_paths) = collect_import_wave(
             &importers,
             inventory,
@@ -579,9 +584,10 @@ fn expand_import_frontier(
             &expanded_imports,
             affected,
         );
-        for (path, blob) in admitted.load_local_facts_blobs_for_paths(&missing_paths)? {
-            facts.insert(path, decode_facts(&blob)?);
-            loaded_fact_files += 1;
+        if !missing_paths.is_empty() {
+            let loaded = load_frontier_local_facts(admitted, missing_paths.iter().copied())?;
+            loaded_fact_files += loaded.len();
+            facts.extend(loaded);
         }
         let edges_by_pair = admitted.load_import_edges_for_owner_pairs(&candidate_pairs)?;
         let mut next = BTreeSet::new();
@@ -751,7 +757,10 @@ fn expand_html_include_targets(
         if frontier.is_empty() {
             break;
         }
-        let rows = admitted.load_html_include_targets(&frontier)?;
+        let rows = admitted.load_frontier_dependency_pairs(
+            crate::db::writer::frontier_batch::FrontierDependencyQuery::HtmlIncludeTargets,
+            &frontier,
+        )?;
         let mut next = BTreeSet::new();
         let mut record_target = |owner: &str, target: String| {
             if inventory
@@ -796,9 +805,12 @@ fn expand_html_include_dependents(
         for path in &frontier {
             targets.entry(stable_hash64(path)).or_default().push(path);
         }
-        let rows = admitted.load_html_include_dependents(targets.keys().copied())?;
+        let rows = admitted.load_html_dependents_by_kind(
+            crate::db::writer::frontier_batch::HtmlDependentKind::Includes,
+            targets.keys().copied(),
+        )?;
         let mut next = BTreeSet::new();
-        for (hash, owner) in rows {
+        for (owner, _symbol, hash) in rows {
             let Some(owner_file) = inventory.get(owner.as_str()) else {
                 continue;
             };

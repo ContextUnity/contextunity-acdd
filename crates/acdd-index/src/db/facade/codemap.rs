@@ -408,6 +408,7 @@ impl CodeMapReader {
         &self,
         paths: &[&str],
     ) -> Result<Vec<ExternalCallerRow>, IndexError> {
+        let conn = self.conn();
         let mut rows_out = Vec::new();
         for chunk in paths.chunks(256) {
             let placeholders = (1..=chunk.len())
@@ -429,8 +430,7 @@ impl CodeMapReader {
                    AND target.kind IN ('function', 'method', 'table')
                  ORDER BY tp.path, target.qualname, cp.path"
             );
-            let mut stmt = self
-                .conn()
+            let mut stmt = conn
                 .prepare(&sql)
                 .map_err(|err| IndexError::from_anyhow(err.into()))?;
             let params: Vec<SqlValue> = chunk

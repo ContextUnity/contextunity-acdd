@@ -59,10 +59,22 @@ pub(crate) fn resolve_batch_nodes(
     conn: &Connection,
     queries: &[(Option<&str>, &str)],
 ) -> Vec<Result<BatchNodeHit, String>> {
+    resolve_batch_nodes_checked(conn, queries).unwrap_or_else(|err| {
+        let msg = err.to_string();
+        vec![Err(msg); queries.len()]
+    })
+}
+
+/// Like [`resolve_batch_nodes`], but propagates non-`SelectorError` SQLite failures.
+pub(crate) fn resolve_batch_nodes_checked(
+    conn: &Connection,
+    queries: &[(Option<&str>, &str)],
+) -> Result<Vec<Result<BatchNodeHit, String>>> {
     if queries.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let (mut unique, mut index_of, mut map_idx) = (Vec::new(), HashMap::new(), Vec::with_capacity(queries.len()));
+    let (mut unique, mut index_of, mut map_idx) =
+        (Vec::new(), HashMap::new(), Vec::with_capacity(queries.len()));
     for &q in queries {
         let idx = *index_of.entry(q).or_insert_with(|| {
             let next = unique.len();
@@ -94,37 +106,56 @@ pub(crate) fn resolve_batch_nodes(
           FROM req JOIN path_dictionary p ON p.path=req.sel JOIN nodes n ON n.path_id=p.path_id AND n.kind='module' \
           WHERE (req.scope='' OR p.path=req.scope OR substr(p.path,1,length(req.scope)+1)=req.scope||'/') \
           ORDER BY 1, 5, 2";
-        if let (Ok(payload_json), Ok(mut stmt)) = (serde_json::to_string(&req_payload), conn.prepare_cached(sql_str)) {
-            if let Ok(rows) = stmt.query_map([&payload_json], |r| {
-                Ok((r.get::<_, usize>(0)?, r.get::<_, i64>(4)?, BatchNodeHit { id: r.get(1)?, path: r.get(2)?, node_hash: r.get(3)? }))
-            }) {
-                for row in rows.flatten() {
-                    grouped.entry(row.0).or_default().push((row.1, row.2));
-                }
-            }
+        let payload_json = serde_json::to_string(&req_payload)?;
+        let mut stmt = conn.prepare_cached(sql_str)?;
+        let rows = stmt.query_map([&payload_json], |r| {
+            Ok((
+                r.get::<_, usize>(0)?,
+                r.get::<_, i64>(4)?,
+                BatchNodeHit {
+                    id: r.get(1)?,
+                    path: r.get(2)?,
+                    node_hash: r.get(3)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (idx, rank, hit) = row?;
+            grouped.entry(idx).or_default().push((rank, hit));
         }
     }
-    let resolved: Vec<Result<BatchNodeHit, String>> = unique
-        .iter()
-        .enumerate()
-        .map(|(i, &(path, sel))| {
-            if let Some(cands) = grouped.get(&i) {
-                let best_rank = cands[0].0;
-                let best: Vec<&BatchNodeHit> = cands.iter().take_while(|(r, _)| *r == best_rank).map(|(_, h)| h).collect();
-                if best.len() == 1 && (best_rank == 0 || !sel.contains(':')) {
-                    return Ok(best[0].clone());
-                }
+    let mut resolved = Vec::with_capacity(unique.len());
+    for (i, &(path, sel)) in unique.iter().enumerate() {
+        if let Some(cands) = grouped.get(&i) {
+            let best_rank = cands[0].0;
+            let best: Vec<&BatchNodeHit> = cands
+                .iter()
+                .take_while(|(r, _)| *r == best_rank)
+                .map(|(_, h)| h)
+                .collect();
+            if best.len() == 1 && (best_rank == 0 || !sel.contains(':')) {
+                resolved.push(Ok(best[0].clone()));
+                continue;
             }
-            select_detail_with_path(conn, sel, path, Detail::Compact)
-                .and_then(|node| {
-                    let id = node["id"].as_str().ok_or_else(|| anyhow::anyhow!("invalid node id"))?.to_owned();
-                    let def_path = node["path"].as_str().unwrap_or_default().to_owned();
-                    Ok(BatchNodeHit { node_hash: stable_hash64(&id), id, path: def_path })
-                })
-                .map_err(|err| err.to_string())
-        })
-        .collect();
-    map_idx.into_iter().map(|i| resolved[i].clone()).collect()
+        }
+        match select_detail_with_path(conn, sel, path, Detail::Compact) {
+            Ok(node) => {
+                let id = node["id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("invalid node id"))?
+                    .to_owned();
+                let def_path = node["path"].as_str().unwrap_or_default().to_owned();
+                resolved.push(Ok(BatchNodeHit {
+                    node_hash: stable_hash64(&id),
+                    id,
+                    path: def_path,
+                }));
+            }
+            Err(err) if err.is::<super::SelectorError>() => resolved.push(Err(err.to_string())),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(map_idx.into_iter().map(|i| resolved[i].clone()).collect())
 }
 
 struct SnippetSourceBatch<'a> {
