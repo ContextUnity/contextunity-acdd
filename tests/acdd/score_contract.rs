@@ -416,6 +416,7 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
             "plan",
             "remediate",
             "lock_rules",
+            "review",
             "verify_score",
             "handoff"
         ]
@@ -432,21 +433,25 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
     };
 
-    // 1. audit -> plan
-    for gate in ["audit", "plan"] {
+    let pass_gate = |run: &str, gate: &str, worker: &str| {
         run_step(
             &[
-                "claim", gate, "--run", &run_id, "--worker", "w-plan", "--format", "json",
+                "claim", gate, "--run", run, "--worker", worker, "--format", "json",
             ],
             &format!("claim {gate}"),
         );
         run_step(
             &[
-                "submit", gate, "--run", &run_id, "--worker", "w-plan", "--action", "pass",
-                "--format", "json",
+                "submit", gate, "--run", run, "--worker", worker, "--action", "pass", "--format",
+                "json",
             ],
             &format!("submit {gate}"),
         );
+    };
+
+    // 1. audit -> plan
+    for gate in ["audit", "plan"] {
+        pass_gate(&run_id, gate, "w-plan");
     }
 
     // 2. remediate: deduplicate and remove swallowed errors in src/lib.rs.
@@ -545,6 +550,9 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
         ],
         "submit lock_rules",
     );
+
+    // 3b. review: independent reviewer approves before verify_score runs.
+    pass_gate(&run_id, "review", "w-reviewer");
 
     // 4. verify_score: first prove a score-regressing candidate fails closed against pre-debloat baseline.
     let clean_lib = fs::read_to_string(root.join("src/lib.rs")).unwrap();
@@ -960,6 +968,7 @@ fn assert_verify_all_failure_blocks_debloat(
             &format!("submit {gate} (fail run)"),
         );
     }
+    pass_gate(&fail_run_id, "review", "w-fail-rev");
     run_step(
         &[
             "claim",
