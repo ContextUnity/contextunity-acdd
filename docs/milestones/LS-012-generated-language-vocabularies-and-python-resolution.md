@@ -67,7 +67,7 @@ scope:
 invariants:
   - 'INV-GENERATED-LANGUAGE-VOCAB-SSOT: Builtin/stdlib tables are generated from pinned upstream language declarations with zero runtime interpreter/SDK dependencies.'
 acceptance_criteria:
-  - 'AC-1: Generated tables cover Python 3.8–3.14 (`typeshed`), TS/JS/Node (`lib.*.d.ts`), and Go/Rust std vocabularies as one SSOT with parity tests confirming zero regressions and complete builtin coverage.'
+  - 'AC-1: Generated tables cover Python 3.8–3.14 (`typeshed`), TS/JS/Node/DOM (`lib.*.d.ts`), Go/Rust std, POSIX/Bash CLI builtins, and standard template-engine filters (Django/Jinja) as one SSOT with parity tests confirming zero regressions and complete builtin coverage.'
 status: planned
 subtasks:
   - subtask_ref: vocab-generator-pipeline
