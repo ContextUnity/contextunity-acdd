@@ -412,13 +412,14 @@ impl Server {
         let identity = cache::identity(&active_db)?;
         store_linked_primary_binding(slot_key, primary_db.clone(), primary_identity);
         let connection = if overlay_exists {
-            CodeMapReader::open_with_overlay(&primary_db, &overlay_path)?
+            let conn = CodeMapReader::open_with_overlay(&primary_db, &overlay_path)?;
+            conn.begin_deferred()?;
+            conn
         } else {
             CodeMapReader::open_with_diagnostics(&primary_db, primary, &mut |message| {
                 eprintln!("{message}");
             })?
         };
-        connection.begin_deferred()?;
         let freshness = Freshness {
             status: if overlay_exists {
                 "overlay_composed"

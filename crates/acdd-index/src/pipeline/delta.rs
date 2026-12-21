@@ -380,25 +380,19 @@ fn delta_linked_worktree_overlay(
         .collect();
     let prev_map: BTreeMap<&str, &FileEntry> =
         previous.iter().map(|f| (f.path.as_str(), f)).collect();
+    if !modified.is_empty() {
+        validate_overlay_modified_hints(
+            &primary_db,
+            &overlay_path,
+            &previous,
+            &inventory,
+            &scan.matched_excluded,
+            modified,
+        )?;
+    }
     // Treat caller `modified` strictly as scan/validation hints. Derive persisted
     // `all_modified` purely from the real diff between primary base and live scan.
-    let mut all_modified: BTreeSet<String> = BTreeSet::new();
-    for (path, old) in &prev_map {
-        let changed = inventory.get(path).is_none_or(|f| {
-            f.digest != old.digest
-                || f.language != old.language
-                || f.is_doc != old.is_doc
-                || f.role != old.role
-        });
-        if changed {
-            all_modified.insert((*path).to_owned());
-        }
-    }
-    for path in inventory.keys() {
-        if !prev_map.contains_key(path) {
-            all_modified.insert((*path).to_owned());
-        }
-    }
+    let all_modified = collect_overlay_modified_paths(&prev_map, &inventory);
     if all_modified.is_empty() && !manifests_changed && !adapter_changed {
         if let Some(guard) = before_publish {
             guard()?;
@@ -473,4 +467,57 @@ fn delta_linked_worktree_overlay(
         "rewritten_files": hydration.replace_files.len(),
         "elapsed_ms": elapsed_ms,
     }))
+}
+
+fn validate_overlay_modified_hints(
+    primary_db: &Path,
+    overlay_path: &Path,
+    previous: &[FileEntry],
+    inventory: &BTreeMap<&str, &FileEntry>,
+    matched_excluded: &BTreeSet<String>,
+    modified: &[PathBuf],
+) -> Result<()> {
+    let overlay_prev =
+        crate::db::facade::overlay::overlay_inventory_if_anchored_locked(primary_db, overlay_path)?
+            .map(|(entries, _)| entries);
+    let validation_prev: BTreeMap<&str, &FileEntry> = overlay_prev
+        .as_deref()
+        .unwrap_or(previous)
+        .iter()
+        .map(|f| (f.path.as_str(), f))
+        .collect();
+    for path in modified {
+        let rel = path.to_string_lossy().replace('\\', "/");
+        if !inventory.contains_key(rel.as_str()) && !validation_prev.contains_key(rel.as_str()) {
+            if matched_excluded.contains(&rel) {
+                bail!("modified path outside admitted inventory: {rel}");
+            }
+            bail!("deletion was not in previous inventory: {rel}");
+        }
+    }
+    Ok(())
+}
+
+fn collect_overlay_modified_paths(
+    prev_map: &BTreeMap<&str, &FileEntry>,
+    inventory: &BTreeMap<&str, &FileEntry>,
+) -> BTreeSet<String> {
+    let mut all_modified = BTreeSet::new();
+    for (path, old) in prev_map {
+        let changed = inventory.get(path).is_none_or(|f| {
+            f.digest != old.digest
+                || f.language != old.language
+                || f.is_doc != old.is_doc
+                || f.role != old.role
+        });
+        if changed {
+            all_modified.insert((*path).to_owned());
+        }
+    }
+    for path in inventory.keys() {
+        if !prev_map.contains_key(path) {
+            all_modified.insert((*path).to_owned());
+        }
+    }
+    all_modified
 }

@@ -9,7 +9,7 @@ use std::{
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Returns the canonical workspace temporary root directory (`std::env::temp_dir()`).
-pub fn temp_dir_root() -> PathBuf {
+fn temp_dir_root() -> PathBuf {
     std::env::temp_dir()
         .canonicalize()
         .unwrap_or_else(|_| std::env::temp_dir())

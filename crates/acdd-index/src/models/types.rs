@@ -909,11 +909,6 @@ impl DocSection {
         self.content = content;
         self.invariants = invariants;
     }
-
-    /// Stamps the modification time in seconds.
-    pub fn touch(&mut self, mtime: f64) {
-        self.mtime = mtime;
-    }
 }
 
 /// Normalized AST statement unit extracted inside a callable body.

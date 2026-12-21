@@ -1194,7 +1194,9 @@ fn analyze_score_contract_matrix() {
         !cls_axis(ScoreAxisId::BoundaryDocAlignment)
             .signals
             .keys()
-            .any(|k| k.starts_with("PERF-") || k.starts_with("TEST-") || k == "CUSTOM-UNCATEGORIZED"),
+            .any(|k| k.starts_with("PERF-")
+                || k.starts_with("TEST-")
+                || k == "CUSTOM-UNCATEGORIZED"),
         "PERF-/TEST-/unknown rules must never distort BoundaryDocAlignment: {:?}",
         cls_axis(ScoreAxisId::BoundaryDocAlignment).signals
     );
