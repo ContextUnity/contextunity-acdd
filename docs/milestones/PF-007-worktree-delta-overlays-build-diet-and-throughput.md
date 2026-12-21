@@ -193,6 +193,7 @@ scope:
   - src/mcp/server/worktree.rs
   - src/mcp/server/admission.rs
   - tests/incremental/
+  - tests/mcp/cache_isolation.rs
   - docs/architecture/indexing.md
   - docs/adr/
 invariants:
