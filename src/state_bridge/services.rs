@@ -429,9 +429,10 @@ impl WorkspaceServices {
 
     fn open_linked_overlay_session(
         &self,
-        _db: &Path,
+        db: &Path,
     ) -> anyhow::Result<Option<LockedCodeMapSession>> {
-        if self.code_db.is_some() {
+        let default_wt_db = acdd_core::config::resolve_code_db_path(&self.workspace_root, None);
+        if db != default_wt_db {
             return Ok(None);
         }
         let (_, primary_candidate) = super::worktree_db::worktree_code_db_candidate(
@@ -458,9 +459,7 @@ impl WorkspaceServices {
                 )?));
             }
         }
-        if self.code_db.is_none()
-            && acdd_index::db::facade::overlay::linked_worktree_primary(&self.workspace_root)?
-                .is_some()
+        if acdd_index::db::facade::overlay::linked_worktree_primary(&self.workspace_root)?.is_some()
         {
             anyhow::bail!(
                 "PRIMARY_INDEX_MISSING: primary code-map not found at '{}'; run 'acdd build' in the primary worktree first",

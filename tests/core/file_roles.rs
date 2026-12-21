@@ -313,7 +313,10 @@ fn file_roles_edit_changes_adapter_identity_forces_cold_rebuild_and_invalidates_
     };
     acdd_index::pipeline::build_with_cache_dir(workspace.root(), &db, None, &cache).unwrap();
     let (before, warm) = (identity(), facts(&cache));
-    assert!(!warm.is_empty());
+    assert!(
+        warm.is_empty(),
+        "retired ExtractionCache must not populate disk"
+    );
     assert_eq!(role(), ["production"]);
     workspace.write(
         "acdd.yaml",
@@ -334,7 +337,7 @@ fn file_roles_edit_changes_adapter_identity_forces_cold_rebuild_and_invalidates_
     );
     assert_eq!(role(), ["test"]);
     assert!(
-        !facts(&cache).is_subset(&warm),
-        "warm entry reused despite file_roles edit"
+        facts(&cache).is_empty(),
+        "retired ExtractionCache must stay empty after cold rebuild"
     );
 }

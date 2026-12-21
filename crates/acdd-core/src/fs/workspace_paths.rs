@@ -1,4 +1,4 @@
-use super::path_primitives::{normalize_path, path_error};
+use super::path_primitives::path_error;
 use std::path::{Path, PathBuf};
 
 /// Resolve a workspace root to a canonical directory.
@@ -8,13 +8,6 @@ pub fn canonical_root(path: &Path) -> std::io::Result<PathBuf> {
         return Err(path_error("workspace root must be a directory"));
     }
     Ok(root)
-}
-
-/// Resolve a workspace-relative path, using its canonical location when present.
-pub fn resolve_workspace_path(root: &Path, path: &Path) -> PathBuf {
-    let root = root.canonicalize().unwrap_or_else(|_| normalize_path(root));
-    let joined = normalize_path(&root.join(path));
-    joined.canonicalize().unwrap_or(joined)
 }
 
 /// Return whether a path consists only of normal relative components.

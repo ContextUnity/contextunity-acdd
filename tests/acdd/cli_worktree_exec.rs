@@ -125,9 +125,14 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
     let (run_a, wt_a) = start_worktree_run(&primary, "run-alpha");
     let wt_a_str = wt_a.to_str().unwrap();
 
-    // Seed a file, index the worktree via `-C`, then delete the file on disk to test deleted-file delta.
+    // Index the primary worktree, seed a file via linked overlay delta, then delete it to test deleted-file delta.
+    let _ = acdd_ok(&primary, &[], &["build"]);
     fs::write(wt_a.join("src/to_delete.rs"), "pub fn temp_fn() {}\n").unwrap();
-    let _ = acdd_ok(&primary, &[], &["-C", wt_a_str, "build"]);
+    let _ = acdd_ok(
+        &primary,
+        &[],
+        &["-C", wt_a_str, "delta", "src/to_delete.rs"],
+    );
     fs::remove_file(wt_a.join("src/to_delete.rs")).unwrap();
 
     // Table-driven `-C <wt>` parity across code/docs and state commands without `--run`/`--worktree`.
