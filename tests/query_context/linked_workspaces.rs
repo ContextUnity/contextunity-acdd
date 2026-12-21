@@ -695,8 +695,9 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
         pipeline::build_with_cache_dir(&ws_main, &reused_db, None, &base.join("cache-reused"))
             .expect("reused build");
     assert_eq!(
-        reused_report["pipeline"]["extraction_cache_hits"], 0,
-        "fresh extraction cache must isolate linked reuse"
+        reused_report["pipeline"].get("extraction_cache_hits"),
+        None,
+        "retired extraction_cache_hits report key must not be emitted"
     );
     assert_eq!(
         reused_report["pipeline"]["linked_facts_hits"], 2,

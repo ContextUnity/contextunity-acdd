@@ -26,7 +26,7 @@ Placement rules live in `tests/AGENTS.md`. This page states only durable boundar
 > - INV-TEST-HARNESS-BOUNDARY: Keep shared Git, SQLite, workspace, transport, and default evidence construction in harness or `tests/common` code (`>= 2` callers) while the `#[test]` states preconditions, triggers, and assertions. [`execute_on`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-TEST-IN-MEMORY-FIRST: Drive pure DAG scheduling, dependency readiness, gate transitions, AST extraction, and blackboard routing in-memory (`RunHarness::in_memory()`, `ExtractorHarness`) without tempdirs, Git worktrees, or child processes unless physical isolation is under test. [`execute_snapshot_readonly`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-TEST-BINARY-BUDGET: Register test suites inside the canonical domain binaries (`tests/{acdd,core,languages,linker,mcp,query_context,commitment_integrity}.rs`) or `crates/acdd-state/tests/state_integration.rs` without adding new top-level `tests/<name>.rs` binaries. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
-> - INV-TEST-ZERO-LEAK-TEARDOWN: Clean up temporary test workspaces and `.acdd/cold-*` artifacts (`!tmp_path.exists()` in parallel unit/integration tests and `BEFORE == AFTER` for `/tmp/contextunity-test-*` at run level), never store `Workspace`, `TempDir`, or `ScopedTempDir` in `OnceLock`/`LazyLock` statics, never mutate process-global cwd or environment (`std::env::set_current_dir`/`set_var`/`remove_var`), and build indexes in tests via `pipeline::build_with_cache_dir(.., &isolated_cache_dir)` rather than `pipeline::build`, which always writes to the shared default extraction cache (enforced by lint rules `TEST-NO-STATIC-TEMP-WORKSPACE`, `TEST-NO-PROCESS-GLOBAL-ENV-MUTATION`, `TEST-ISOLATED-EXTRACTION-CACHE`). [`ScopedTempDir`](../../crates/acdd-core/src/fs/temp.rs)
+> - INV-TEST-ZERO-LEAK-TEARDOWN: Clean up temporary test workspaces and `.acdd/cold-*` artifacts (`!tmp_path.exists()` in parallel unit/integration tests and `BEFORE == AFTER` for `/tmp/contextunity-test-*` at run level), never store `Workspace`, `TempDir`, or `ScopedTempDir` in `OnceLock`/`LazyLock` statics, and never mutate process-global cwd or environment (`std::env::set_current_dir`/`set_var`/`remove_var`) (enforced by lint rules `TEST-NO-STATIC-TEMP-WORKSPACE`, `TEST-NO-PROCESS-GLOBAL-ENV-MUTATION`). `ExtractionCache` is retired as of `PF-007`, so `pipeline::build` does not write to a shared extraction cache. [`ScopedTempDir`](../../crates/acdd-core/src/fs/temp.rs)
 > - INV-TEST-PROFILE-DRIVEN-LIFECYCLE: Drive task lifecycle tests dynamically from the active `ResolvedWorkflow` rather than hardcoding private gate lists, and enforce `TASK_REVIEW_NOT_INDEPENDENT` across independent review gates. [`validate_tasks_against_profile`](../../crates/acdd-state/src/validate.rs)
 
 ## Layers
@@ -68,8 +68,8 @@ Placement rules live in `tests/AGENTS.md`. This page states only durable boundar
      non-mutation.
    - Batch independent file-pair additions before running `delta` + cold parity
      checks instead of triggering $O(N^2)$ sequential cold rebuilds.
-   - Clean up temporary `.acdd/cold-*` databases and reuse extraction caches when
-     testing linker/database parity rather than parser cold-cache misses.
+   - Clean up temporary `.acdd/cold-*` databases and reuse built SQLite
+     fixtures when testing linker/database parity rather than repeated cold builds.
 8. **Real lifetime caching and shared `OnceLock` fixtures.** Do not cache `Weak<Workspace>`
    when the caller drops the only `Arc<Workspace>` at the end of the test. Share
    immutable read-only indexed corpora via module-scoped `std::sync::OnceLock`

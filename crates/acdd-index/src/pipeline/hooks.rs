@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
@@ -9,8 +9,6 @@ type StageCleanupHook = Box<dyn Fn(&Path) + Send + Sync>;
 pub struct PipelineTestHooks {
     /// Overrides the resolved memory budget for in-process pipeline tests.
     pub memory_budget_override: Option<u64>,
-    /// Overrides the extraction cache location for in-process pipeline tests.
-    pub cache_dir_override: Option<PathBuf>,
     /// Forces producer, worker, and consumer synchronization.
     pub overlap: bool,
     /// Simulates SQLite consumer failure.
@@ -41,7 +39,6 @@ impl PipelineTestHooks {
             before_stage_cleanup: None,
             before_candidate_verify: None,
             memory_budget_override: None,
-            cache_dir_override: None,
             before_delta_persist: None,
             after_delta_failure: None,
             during_delta_verification: None,

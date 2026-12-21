@@ -57,19 +57,6 @@ pub fn encode_facts(facts: &TypedFacts) -> anyhow::Result<Vec<u8>> {
     })
 }
 
-/// Encodes facts and returns their uncompressed binary size, which the compressed frame records.
-pub fn encode_facts_with_len(facts: &TypedFacts) -> anyhow::Result<(Vec<u8>, u64)> {
-    let encoded = encode_facts(facts)?;
-    let raw_len = compressed_facts_payload(&encoded)
-        .and_then(|frame| {
-            zstd::zstd_safe::get_frame_content_size(frame)
-                .ok()
-                .flatten()
-        })
-        .ok_or_else(|| anyhow::anyhow!("encoded facts frame omits its content size"))?;
-    Ok((encoded, raw_len))
-}
-
 pub fn decode_facts(blob: &[u8]) -> anyhow::Result<TypedFacts> {
     let compressed = compressed_facts_payload(blob)
         .ok_or_else(|| anyhow::anyhow!("unsupported local facts format"))?;

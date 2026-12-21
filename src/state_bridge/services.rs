@@ -393,7 +393,7 @@ impl WorkspaceServices {
     pub fn open_fresh_codemap(
         &self,
         explicit_config: Option<&Path>,
-        cache_dir: Option<&Path>,
+        _cache_dir: Option<&Path>,
     ) -> anyhow::Result<LockedCodeMapSession> {
         #[cfg(feature = "lint")]
         {
@@ -403,7 +403,7 @@ impl WorkspaceServices {
                 &db,
                 &self.adapter,
                 explicit_config,
-                cache_dir,
+                None,
                 None,
             )?;
             if let Some(session) = self.open_linked_overlay_session(&db)? {
@@ -412,7 +412,7 @@ impl WorkspaceServices {
             Ok(CodeMapReader::open_locked(&db, &self.workspace_root)?)
         }
         #[cfg(not(feature = "lint"))]
-        self.open_or_rebuild_codemap(explicit_config, cache_dir)
+        self.open_or_rebuild_codemap(explicit_config, None)
     }
 
     /// Open a generation-locked [`LockedCodeMapSession`] on the workspace code-map without rebuilding.
@@ -429,9 +429,9 @@ impl WorkspaceServices {
 
     fn open_linked_overlay_session(
         &self,
-        db: &Path,
+        _db: &Path,
     ) -> anyhow::Result<Option<LockedCodeMapSession>> {
-        if db.is_file() {
+        if self.code_db.is_some() {
             return Ok(None);
         }
         let (_, primary_candidate) = super::worktree_db::worktree_code_db_candidate(
@@ -474,7 +474,7 @@ impl WorkspaceServices {
     pub fn open_or_rebuild_codemap(
         &self,
         explicit_config: Option<&Path>,
-        cache_dir: Option<&Path>,
+        _cache_dir: Option<&Path>,
     ) -> anyhow::Result<LockedCodeMapSession> {
         let root = &self.workspace_root;
         let db = &self.code_db_path();
@@ -482,10 +482,7 @@ impl WorkspaceServices {
             return Ok(session);
         }
         writer::validate_code_map_target(root, db)?;
-        let rebuild = || match cache_dir {
-            Some(cache_dir) => writer::build_with_cache_dir(root, db, explicit_config, cache_dir),
-            None => writer::build(root, db, explicit_config),
-        };
+        let rebuild = || writer::build(root, db, explicit_config);
         match CodeMapReader::open_locked(db, root) {
             Ok(session) => {
                 let selected = acdd_index::scanner::load_adapter_with_lint(root, explicit_config)?;

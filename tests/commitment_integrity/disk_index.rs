@@ -108,10 +108,14 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
             writer::build_with_cache_dir(&skel_source, &db2, None, &cache_dir).unwrap();
         assert_eq!(cached_report["output_root"].as_str().unwrap(), cold_root);
         assert!(
-            cached_report["pipeline"]["extraction_cache_hits"]
-                .as_u64()
-                .unwrap()
-                >= 2
+            cached_report["pipeline"]
+                .get("extraction_cache_hits")
+                .is_none(),
+            "retired extraction_cache_hits report key must not be emitted"
+        );
+        assert!(
+            !cache_dir.exists(),
+            "retired ExtractionCache directory must not be created"
         );
         assert_eq!(read_skeletons(&db2, "src/lib.rs"), Some(lib_skels.clone()));
         assert!(read_skeletons(&db2, "src/extra.rs").is_some());

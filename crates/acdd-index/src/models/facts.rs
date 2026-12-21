@@ -147,10 +147,6 @@ impl Facts {
         self.statement_fingerprints.push(fingerprints);
     }
 
-    pub fn fingerprints_mut(&mut self) -> &mut [CallableFingerprints] {
-        &mut self.statement_fingerprints
-    }
-
     pub fn set_references(&mut self, references: Vec<Reference>) {
         self.references = references;
     }

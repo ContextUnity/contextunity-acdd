@@ -1,12 +1,6 @@
 use crate::common::Workspace;
 use crate::sqlite_fixture::{IndexFixture, MetadataVersion};
-use acdd_index::db::writer::cache;
-use std::{
-    collections::BTreeSet,
-    fs,
-    ops::Deref,
-    path::{Path, PathBuf},
-};
+use std::{fs, ops::Deref, path::PathBuf};
 
 #[derive(Clone, Copy, Debug)]
 pub enum RebuildCause {
@@ -61,13 +55,8 @@ impl CacheFixture {
         self.path(".acdd/extraction-cache")
     }
 
-    pub fn clear_cache(&self) {
-        fs::remove_dir_all(self.directory()).unwrap();
-    }
-
     pub fn prepare_fallback(&self, cause: RebuildCause) {
         self.build();
-        self.clear_cache();
         match cause {
             RebuildCause::Schema => {
                 let index = IndexFixture::open(&self.db());
@@ -96,34 +85,4 @@ impl CacheFixture {
             |row| row.get(0),
         )
     }
-}
-
-pub fn entries(root: &Path) -> BTreeSet<PathBuf> {
-    fn visit(root: &Path, path: &Path, found: &mut BTreeSet<PathBuf>) {
-        let Ok(children) = fs::read_dir(path) else {
-            return;
-        };
-        for child in children.map(Result::unwrap) {
-            let path = child.path();
-            if path.is_dir() {
-                visit(root, &path, found);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "facts")
-            {
-                found.insert(path.strip_prefix(root).unwrap().to_path_buf());
-            }
-        }
-    }
-    let mut found = BTreeSet::new();
-    visit(root, root, &mut found);
-    found
-}
-
-pub fn global_copies(paths: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
-    cache::default_cache_root()
-        .into_iter()
-        .flat_map(|root| paths.iter().map(move |path| root.join(path)))
-        .filter(|path| path.exists())
-        .collect()
 }

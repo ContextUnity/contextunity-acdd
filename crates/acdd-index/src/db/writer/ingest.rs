@@ -156,11 +156,11 @@ pub(super) fn persist_files_with_ranks(
 }
 
 pub(super) struct LoadedCatalogFile {
-    pub(super) node_docs: Vec<super::cache::NodeDocumentation>,
+    pub(super) node_docs: Vec<super::payload_store::NodeDocumentation>,
     pub(super) doc_bodies: Vec<(String, Vec<String>)>,
     pub(super) local_facts_leaf: (String, String),
     pub(super) updated_local_facts: Option<Vec<u8>>,
-    pub(super) search_texts: super::cache::PackedStrings,
+    pub(super) search_texts: super::payload_store::PackedStrings,
     pub(super) reference_keys: Vec<String>,
 }
 
@@ -338,7 +338,7 @@ fn prepare_chunk_node_details(
 fn validate_staged_file_counts(
     file_path: &str,
     facts: &TypedFacts,
-    search_texts: Option<&super::cache::PackedStrings>,
+    search_texts: Option<&super::payload_store::PackedStrings>,
     doc_bodies: Option<&Vec<(String, Vec<String>)>>,
 ) -> Result<()> {
     if let Some(search_texts) = search_texts {
@@ -548,7 +548,7 @@ impl<'tx> FileNodeSink<'tx> {
         node_batch: &mut MultiValueBatch<'tx, 14, BorrowedSqlValue<'data>>,
         (file, f, owner_id): (&'tx FileEntry, &'data TypedFacts, i64),
         prepared_details: Vec<(usize, Vec<u8>)>,
-        search_texts: Option<&super::cache::PackedStrings>,
+        search_texts: Option<&super::payload_store::PackedStrings>,
     ) -> Result<()> {
         let node_id_start = self.node_id;
         self.node_id = self

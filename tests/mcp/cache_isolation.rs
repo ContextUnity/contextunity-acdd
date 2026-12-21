@@ -1,25 +1,25 @@
-use crate::cache_fixture::{entries, global_copies, CacheFixture, RebuildCause};
+use crate::cache_fixture::{CacheFixture, RebuildCause};
 use crate::harness::McpTestHarness;
 use acdd_index::pipeline;
 use serde_json::json;
 
 #[test]
-fn mcp_cold_and_adapter_rebuilds_keep_extractions_in_the_session_cache() {
+fn mcp_cold_and_adapter_rebuilds_succeed_without_extraction_cache_dir() {
     let workspace = CacheFixture::new();
-    let directory = workspace.path(".acdd/extraction-cache");
+    let directory = workspace.directory();
     let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
     for changed in [false, true] {
         if changed {
-            workspace.clear_cache();
             workspace.write("acdd.yaml", "roots: [src]\nadapter_version: changed\n");
         }
         let result = client
             .payload("code_map_overview", json!({}))
             .expect("MCP tool should succeed");
         assert_eq!(result["freshness"]["refresh"], "rebuild");
-        let cached = entries(&directory);
-        assert!(!cached.is_empty(), "adapter_changed={changed}");
-        assert!(global_copies(&cached).is_empty(), "{cached:?}");
+        assert!(
+            !directory.exists(),
+            "retired ExtractionCache directory must not be created (adapter_changed={changed})"
+        );
         assert_eq!(
             client
                 .payload("acdd_search", json!({"pattern":"isolated","exact":true}))
@@ -31,7 +31,7 @@ fn mcp_cold_and_adapter_rebuilds_keep_extractions_in_the_session_cache() {
 }
 
 #[test]
-fn shared_server_constructor_keeps_cold_admission_in_the_workspace_cache() {
+fn shared_server_constructor_cold_admission_creates_no_extraction_cache_dir() {
     let workspace = CacheFixture::new();
     let page = acdd_core::response::QueryOptions::resolve(
         &acdd_core::response::ResponsePolicy::default(),
@@ -61,15 +61,18 @@ fn shared_server_constructor_keeps_cold_admission_in_the_workspace_cache() {
         .expect("admit real shared server");
     assert_eq!(symbols["symbols"], 1);
     assert!(workspace.db().is_file());
-    let cached = entries(&workspace.path(".acdd/extraction-cache"));
-    assert!(!cached.is_empty());
-    assert!(global_copies(&cached).is_empty(), "{cached:?}");
+    assert!(!workspace.directory().exists());
 }
 
 fn assert_isolated_cache(workspace: &CacheFixture, directory: &std::path::Path, label: &str) {
-    let cached = entries(directory);
-    assert!(!cached.is_empty(), "{label}");
-    assert!(global_copies(&cached).is_empty(), "{label}: {cached:?}");
+    assert!(
+        workspace.db().is_file(),
+        "{label}: rebuilt index database must exist"
+    );
+    assert!(
+        !directory.exists(),
+        "{label}: retired ExtractionCache directory must not be created"
+    );
     assert_eq!(workspace.isolated_symbol_count().unwrap(), 1, "{label}");
 }
 
@@ -104,29 +107,29 @@ fn concurrent_workspace_delta_fallbacks_use_distinct_local_caches() {
     second.copy_source_from(&first);
     for workspace in [&first, &second] {
         workspace.build();
-        workspace.clear_cache();
         workspace.write("requirements.txt", "requests>=2.1\n");
     }
-    let cached = std::thread::scope(|scope| {
+    let counts = std::thread::scope(|scope| {
         let handles = [&first, &second].map(|workspace| {
             scope.spawn(move || {
                 workspace.delta(&["src/main.rs"]);
-                entries(&workspace.path(".acdd/extraction-cache"))
+                (
+                    workspace.isolated_symbol_count().unwrap(),
+                    workspace.directory().exists(),
+                )
             })
         });
         handles.map(|handle| handle.join().unwrap())
     });
-    assert!(!cached[0].is_empty());
-    assert_eq!(cached[0], cached[1]);
-    assert!(global_copies(&cached[0]).is_empty());
-    assert_ne!(
-        first.path(".acdd/extraction-cache"),
-        second.path(".acdd/extraction-cache")
-    );
+    assert_eq!(counts[0].0, 1);
+    assert_eq!(counts[1].0, 1);
+    assert!(!counts[0].1);
+    assert!(!counts[1].1);
+    assert_ne!(first.db(), second.db());
 }
 
 #[test]
-fn cli_build_and_query_auto_build_capture_output_with_local_extraction_caches() {
+fn cli_build_and_query_auto_build_succeed_without_extraction_cache() {
     for args in [vec!["build"], vec!["query", "overview"]] {
         let workspace = CacheFixture::new();
         let mut json_args = vec!["--format", "json"];
@@ -136,9 +139,7 @@ fn cli_build_and_query_auto_build_capture_output_with_local_extraction_caches() 
         assert!(serde_json::from_slice::<serde_json::Value>(&output.stdout)
             .unwrap()
             .is_object());
-        let cached = entries(&workspace.path(".acdd/extraction-cache"));
-        assert!(!cached.is_empty(), "{args:?}");
-        assert!(global_copies(&cached).is_empty(), "{args:?}: {cached:?}");
+        assert!(!workspace.directory().exists(), "{args:?}");
         assert_eq!(workspace.isolated_symbol_count().unwrap(), 1);
     }
 }
@@ -159,14 +160,13 @@ fn cli_delta_fallbacks_write_only_the_configured_workspace_cache() {
     }
 }
 
-fn assert_mcp_rebuild_keeps_session_cache(source_inventory: bool) {
+fn assert_mcp_rebuild_parity(source_inventory: bool) {
     let workspace = CacheFixture::new();
     let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
     client
         .payload("code_map_overview", json!({}))
         .expect("MCP tool should succeed");
-    let directory = workspace.path(".acdd/extraction-cache");
-    workspace.clear_cache();
+    let directory = workspace.directory();
     if !source_inventory {
         workspace.write("requirements.txt", "requests>=2.1\n");
     } else {
@@ -188,14 +188,9 @@ fn assert_mcp_rebuild_keeps_session_cache(source_inventory: bool) {
         result["freshness"]["refresh"], "rebuild",
         "source_inventory={source_inventory}: {result}"
     );
-    let cached = entries(&directory);
     assert!(
-        !cached.is_empty(),
+        !directory.exists(),
         "MCP source_inventory={source_inventory}"
-    );
-    assert!(
-        global_copies(&cached).is_empty(),
-        "MCP source_inventory={source_inventory}: {cached:?}"
     );
     let symbol = if !source_inventory {
         "isolated"
@@ -220,41 +215,13 @@ fn assert_mcp_rebuild_keeps_session_cache(source_inventory: bool) {
 }
 
 #[test]
-fn mcp_manifest_rebuild_keeps_the_session_cache() {
-    assert_mcp_rebuild_keeps_session_cache(false);
+fn mcp_manifest_rebuild_succeeds_without_extraction_cache() {
+    assert_mcp_rebuild_parity(false);
 }
 
 #[test]
-fn mcp_source_inventory_rebuild_keeps_the_session_cache() {
-    assert_mcp_rebuild_keeps_session_cache(true);
-}
-
-#[test]
-fn an_unwritable_explicit_cache_remains_best_effort_without_global_fallback() {
-    let first = CacheFixture::new();
-    let mut client = McpTestHarness::new(&first).expect("MCP initialize");
-    client
-        .payload("code_map_overview", json!({}))
-        .expect("MCP tool should succeed");
-    let expected_entries = entries(&first.path(".acdd/extraction-cache"));
-    assert!(!expected_entries.is_empty());
-    let blocked = CacheFixture::new();
-    blocked.copy_source_from(&first);
-    blocked.write(".acdd/extraction-cache", "blocked cache\n");
-    client.finish().expect("server must finish successfully");
-    let mut client = McpTestHarness::new(&blocked).expect("MCP initialize");
-    assert_eq!(
-        client
-            .payload("acdd_search", json!({"pattern":"isolated","exact":true}))
-            .expect("MCP tool should succeed")["nodes"]["total"],
-        1
-    );
-    assert_eq!(
-        std::fs::read(blocked.path(".acdd/extraction-cache")).unwrap(),
-        b"blocked cache\n"
-    );
-    assert!(global_copies(&expected_entries).is_empty());
-    client.finish().expect("server must finish successfully");
+fn mcp_source_inventory_rebuild_succeeds_without_extraction_cache() {
+    assert_mcp_rebuild_parity(true);
 }
 
 #[test]
@@ -272,6 +239,11 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
                 .expect("worktree path should be valid UTF-8"),
         ])
         .expect("create real selected worktree");
+    // Place a stale legacy per-worktree DB on disk; it must be ignored and untouched.
+    let stale_wt_db = linked.join(".acdd/code-map.sqlite");
+    std::fs::create_dir_all(stale_wt_db.parent().unwrap()).unwrap();
+    let stale_marker = b"stale-legacy-worktree-db-marker";
+    std::fs::write(&stale_wt_db, stale_marker).unwrap();
     workspace.write(
         ".worktrees/049-cache/src/main.rs",
         &format!("pub fn selected() {{ let identity = {:?}; }}\n", linked),
@@ -286,18 +258,18 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
             "acdd_search",
             json!({"pattern":"selected","exact":true,"worktree":"49"}),
         )
-        .expect("MCP tool should succeed");
+        .expect("MCP tool should succeed despite stale legacy worktree DB");
     assert_eq!(result["nodes"]["total"], 1, "{result}");
-    let cached = entries(&workspace.path(".acdd/extraction-cache"));
-    assert!(!cached.is_empty());
-    assert!(global_copies(&cached).is_empty());
+    assert!(workspace.db().is_file(), "primary code-map must exist");
+    assert!(!workspace.directory().exists());
     assert!(!linked.join(".acdd/extraction-cache").exists());
-    assert!(
-        !linked.join(".acdd/code-map.sqlite").exists(),
-        "linked worktree MCP query must not create a full per-worktree code-map.sqlite"
+    assert_eq!(
+        std::fs::read(&stale_wt_db).unwrap(),
+        stale_marker,
+        "stale legacy <wt>/.acdd/code-map.sqlite must remain untouched and never shadow overlay"
     );
     // Warm-cache primary rebuild while overlay file identity stays unchanged:
-    // the server must detect primary drift, refresh cleanly, and never create a local DB.
+    // the server must detect primary drift, refresh cleanly, and leave stale DB untouched.
     let overlay_path =
         acdd_index::db::facade::overlay::overlay_path_for_worktree(workspace.root(), &linked)
             .expect("overlay path");
@@ -315,9 +287,10 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
         )
         .expect("linked query after primary rebuild should succeed");
     assert_eq!(refreshed["nodes"]["total"], 1, "{refreshed}");
-    assert!(
-        !linked.join(".acdd/code-map.sqlite").exists(),
-        "primary rebuild must not trigger local linked DB creation"
+    assert_eq!(
+        std::fs::read(&stale_wt_db).unwrap(),
+        stale_marker,
+        "primary rebuild must not overwrite stale legacy local DB"
     );
     assert_ne!(
         std::fs::read(&overlay_path).expect("read overlay after"),

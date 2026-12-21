@@ -787,4 +787,77 @@ mod tests {
         let decoded_tabled = decode_facts(&encoded).expect("decode_facts");
         assert_eq!(decoded_tabled.facts.activation_signals, expected);
     }
+
+    #[test]
+    fn binary_bool_decoder_rejects_noncanonical_values() {
+        for (encoded, expected) in [
+            (0, Some(false)),
+            (1, Some(true)),
+            (2, None),
+            (u8::MAX, None),
+        ] {
+            let mut cursor = 0;
+            assert_eq!(bool::decode(&[encoded], &mut cursor), expected);
+        }
+    }
+
+    #[test]
+    fn catalog_reference_decoding_round_trips_binary_json_and_concat_frames() {
+        use crate::models::{tags, Node, Reference};
+        use serde_json::json;
+
+        let mut facts = TypedFacts::default();
+        facts.facts.push_reference(Reference {
+            source: "owner".into(),
+            expression: "callee".into(),
+            kind: "calls".into(),
+            line: 1,
+            column: 0,
+            alias: None,
+            module: None,
+            dynamic: false,
+            receiver_hint: None,
+        });
+        facts.facts.push_node(Node {
+            native_semantic: None,
+            id: "fn:src/lib.rs:hello".into(),
+            kind: tags::NodeKind::Function,
+            name: "hello".into(),
+            qualname: "crate::hello".into(),
+            path: "src/lib.rs".into(),
+            line: 10,
+            end_line: 20,
+            is_test: false,
+            language: tags::LanguageId::Rust,
+            generated: false,
+            details: json!({"async": true}),
+        });
+
+        let mut raw = Vec::new();
+        super::encode_references(&facts.references, &mut raw);
+        let encoded = zstd::stream::encode_all(raw.as_slice(), 1).unwrap();
+        assert!(
+            std::panic::catch_unwind(|| crate::typed_facts::decode_catalog_references(
+                &encoded[..encoded.len() - 1],
+                &[]
+            ))
+            .is_err()
+        );
+        for encoded in [
+            encoded,
+            zstd::stream::encode_all(serde_json::to_vec(&facts.references).unwrap().as_slice(), 1)
+                .unwrap(),
+            [
+                zstd::stream::encode_all(&raw[..2], 1).unwrap(),
+                zstd::stream::encode_all(&raw[2..], 1).unwrap(),
+            ]
+            .concat(),
+        ] {
+            assert_eq!(
+                serde_json::to_value(crate::typed_facts::decode_catalog_references(&encoded, &[]))
+                    .unwrap(),
+                serde_json::to_value(&facts.references).unwrap()
+            );
+        }
+    }
 }
