@@ -1129,7 +1129,9 @@ fn batched_reader_facades_execute_constant_sql_independent_of_input_size() {
     let (sn1, s1) = run_snip(&["src/a.rs"]);
     let (sn2, s2) = run_snip(&["src/a.rs", "src/b.rs"]);
     let (sn4, s4) = run_snip(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"]);
-    assert!(s1["batch"][0]["source"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(s1["batch"][0]["source"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
     assert_eq!(s2["batch"].as_array().map(Vec::len), Some(2));
     assert_eq!(s4["batch"].as_array().map(Vec::len), Some(4));
     assert!(

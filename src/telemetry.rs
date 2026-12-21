@@ -305,7 +305,10 @@ fn enforce_trace_retention(
         Some(max_total_bytes),
         Some(current_run_id),
     );
-    let today_log = format!("{DEBUG_LOG_PREFIX}{}{DEBUG_LOG_SUFFIX}", utc_date_and_timestamp().0);
+    let today_log = format!(
+        "{DEBUG_LOG_PREFIX}{}{DEBUG_LOG_SUFFIX}",
+        utc_date_and_timestamp().0
+    );
     prune_old_debug_logs(
         primary,
         retain_traces,
@@ -713,8 +716,14 @@ mod tests {
         );
         assert_eq!(uneven, vec![PathBuf::from(mid), PathBuf::from(old)]);
 
-        assert_eq!(decide_active_log_action(900, 50, 1000), ActiveLogAction::Append);
-        assert_eq!(decide_active_log_action(960, 50, 1000), ActiveLogAction::Rotate);
+        assert_eq!(
+            decide_active_log_action(900, 50, 1000),
+            ActiveLogAction::Append
+        );
+        assert_eq!(
+            decide_active_log_action(960, 50, 1000),
+            ActiveLogAction::Rotate
+        );
         assert_eq!(
             decide_active_log_action(0, 1001, 1000),
             ActiveLogAction::SkipOversized

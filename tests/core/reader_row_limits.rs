@@ -161,7 +161,14 @@ fn reference_outlines_matches_single_item_selector_resolution_matrix() {
 
     let codemap = CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let conn = reader::open(&ws.db(), ws.root()).unwrap();
-    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(20), 0, Some(Detail::Full), None).unwrap();
+    let page = QueryOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(20),
+        0,
+        Some(Detail::Full),
+        None,
+    )
+    .unwrap();
     let exact_id: String = conn
         .query_row(
             "SELECT id FROM nodes WHERE name='run' AND kind='method'",

@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "diagnostics_and_source/analyze_modes.rs"]
 mod analyze_modes;
+#[path = "diagnostics_and_source/analyze_score_matrix.rs"]
+mod analyze_score_matrix;
 #[path = "diagnostics_and_source/diagnostics_and_source_preview.rs"]
 mod diagnostics_and_source_preview;
 #[path = "diagnostics_and_source/overview_and_pagerank.rs"]

@@ -134,10 +134,7 @@ impl PipelineDbSession {
         &self,
         modified: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
-        self.populate_temp_frontier(
-            "delta_modified_paths",
-            modified.iter().map(String::as_str),
-        )?;
+        self.populate_temp_frontier("delta_modified_paths", modified.iter().map(String::as_str))?;
         let mut st = self.connection.prepare(
         "SELECT owner.path FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE n.kind='module' AND owner.path NOT IN(SELECT key FROM temp.delta_modified_paths)",
     )?;
@@ -253,10 +250,7 @@ impl PipelineDbSession {
         &self,
         providers: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
-        self.populate_temp_frontier(
-            "delta_frontier_text",
-            providers.iter().map(String::as_str),
-        )?;
+        self.populate_temp_frontier("delta_frontier_text", providers.iter().map(String::as_str))?;
         let mut st = self.connection.prepare(
         "SELECT json_extract(binding.value,'$.name'),json_extract(binding.value,'$.local') FROM path_dictionary p JOIN nodes n INDEXED BY idx_nodes_path ON n.path_id=p.path_id JOIN json_each(n.details,'$.exports') binding WHERE p.path IN(SELECT key FROM temp.delta_frontier_text) AND n.kind='module'",
     )?;

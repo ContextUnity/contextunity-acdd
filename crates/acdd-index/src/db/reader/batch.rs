@@ -73,8 +73,11 @@ pub(crate) fn resolve_batch_nodes_checked(
     if queries.is_empty() {
         return Ok(Vec::new());
     }
-    let (mut unique, mut index_of, mut map_idx) =
-        (Vec::new(), HashMap::new(), Vec::with_capacity(queries.len()));
+    let (mut unique, mut index_of, mut map_idx) = (
+        Vec::new(),
+        HashMap::new(),
+        Vec::with_capacity(queries.len()),
+    );
     for &q in queries {
         let idx = *index_of.entry(q).or_insert_with(|| {
             let next = unique.len();
@@ -259,21 +262,30 @@ pub(crate) fn load_snippets_batch(
     }
     let queries: Vec<(Option<&str>, &str)> = items.iter().map(|(_, s, p)| (*p, *s)).collect();
     let hits = resolve_batch_nodes(conn, &queries);
-    let mut unique_ids: Vec<&str> = hits.iter().filter_map(|r| Some(r.as_ref().ok()?.id.as_str())).collect();
+    let mut unique_ids: Vec<&str> = hits
+        .iter()
+        .filter_map(|r| Some(r.as_ref().ok()?.id.as_str()))
+        .collect();
     unique_ids.sort_unstable();
     unique_ids.dedup();
     let node_rows = match load_nodes_by_ids(conn, &unique_ids, opts.page.detail) {
         Ok(rows) => rows,
         Err(e) => {
             let msg = e.to_string();
-            return items.iter().map(|(k, _, _)| (k.clone(), Err(msg.clone()))).collect();
+            return items
+                .iter()
+                .map(|(k, _, _)| (k.clone(), Err(msg.clone())))
+                .collect();
         }
     };
     let generation = match paging::generation(conn, opts.page) {
         Ok(gen) => gen,
         Err(e) => {
             let msg = e.to_string();
-            return items.iter().map(|(k, _, _)| (k.clone(), Err(msg.clone()))).collect();
+            return items
+                .iter()
+                .map(|(k, _, _)| (k.clone(), Err(msg.clone())))
+                .collect();
         }
     };
     let mut source_batch = SnippetSourceBatch::preload(conn, root, &hits, &node_rows, opts);
@@ -284,14 +296,23 @@ pub(crate) fn load_snippets_batch(
             let res = (|| -> Result<Value, String> {
                 let hit = hit_res?;
                 validate_path(&hit.path).map_err(|e| e.to_string())?;
-                let node = node_rows.get(&hit.id).cloned().ok_or_else(|| format!("selected symbol '{}' missing from index", hit.id))?;
+                let node = node_rows
+                    .get(&hit.id)
+                    .cloned()
+                    .ok_or_else(|| format!("selected symbol '{}' missing from index", hit.id))?;
                 let mut value = json!({"node": node, "generation": generation});
                 source_batch.attach(conn, &hit.path, &mut value)?;
-                if let (Some(start), Some(end)) = (value["source_preview"]["start_line"].as_u64(), value["source_preview"]["end_line"].as_u64()) {
+                if let (Some(start), Some(end)) = (
+                    value["source_preview"]["start_line"].as_u64(),
+                    value["source_preview"]["end_line"].as_u64(),
+                ) {
                     value["header"] = json!(format!(
                         "{} {} in {}:{start}-{end}",
                         value["node"]["kind"].as_str().unwrap_or("symbol"),
-                        value["node"]["qualname"].as_str().or(value["node"]["name"].as_str()).unwrap_or(sel),
+                        value["node"]["qualname"]
+                            .as_str()
+                            .or(value["node"]["name"].as_str())
+                            .unwrap_or(sel),
                         hit.path
                     ));
                 }
@@ -309,7 +330,10 @@ fn preload_previous_end_lines(
     if targets.is_empty() {
         return HashMap::new();
     }
-    let payload: Vec<Value> = targets.iter().map(|(p, s)| json!({"p": p, "s": s})).collect();
+    let payload: Vec<Value> = targets
+        .iter()
+        .map(|(p, s)| json!({"p": p, "s": s}))
+        .collect();
     let sql_str = format!(
         "WITH req(path, start_line) AS (SELECT json_extract(value,'$.p'), CAST(json_extract(value,'$.s') AS INTEGER) FROM json_each(?1)) \
          SELECT req.path, req.start_line, coalesce(max(n.end_line), 0) FROM req \
@@ -319,15 +343,27 @@ fn preload_previous_end_lines(
         NodeKind::Module.as_str(),
         NodeKind::Component.as_str(),
     );
-    let (Ok(payload_json), Ok(mut stmt)) = (serde_json::to_string(&payload), conn.prepare_cached(&sql_str)) else {
+    let (Ok(payload_json), Ok(mut stmt)) = (
+        serde_json::to_string(&payload),
+        conn.prepare_cached(&sql_str),
+    ) else {
         return HashMap::new();
     };
-    stmt.query_map([&payload_json], |r| Ok(((r.get::<_, String>(0)?, r.get::<_, u64>(1)?), r.get::<_, usize>(2)?)))
-        .map(|rows| rows.flatten().collect())
-        .unwrap_or_default()
+    stmt.query_map([&payload_json], |r| {
+        Ok((
+            (r.get::<_, String>(0)?, r.get::<_, u64>(1)?),
+            r.get::<_, usize>(2)?,
+        ))
+    })
+    .map(|rows| rows.flatten().collect())
+    .unwrap_or_default()
 }
 
-fn load_nodes_by_ids(conn: &Connection, ids: &[&str], detail: Detail) -> Result<HashMap<String, Value>> {
+fn load_nodes_by_ids(
+    conn: &Connection,
+    ids: &[&str],
+    detail: Detail,
+) -> Result<HashMap<String, Value>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -351,11 +387,24 @@ fn expand_inbound_wave(
     visited: &mut HashSet<(i64, i64)>,
     found: &mut HashMap<i64, Vec<InboundTestHit>>,
 ) -> Vec<(i64, i64)> {
-    let (Ok(payload_json), Ok(mut stmt)) = (serde_json::to_string(frontier), conn.prepare_cached(sql_str)) else {
+    let (Ok(payload_json), Ok(mut stmt)) = (
+        serde_json::to_string(frontier),
+        conn.prepare_cached(sql_str),
+    ) else {
         return Vec::new();
     };
     let Ok(rows) = stmt.query_map([&payload_json], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, bool>(7)?, r.get::<_, Option<String>>(8)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, bool>(7)?,
+            r.get::<_, Option<String>>(8)?,
+        ))
     }) else {
         return Vec::new();
     };
@@ -364,7 +413,8 @@ fn expand_inbound_wave(
         if !visited.insert((root_hash, src_hash)) {
             continue;
         }
-        if is_test && role.as_deref() == Some(TestRole::TestCase.as_str()) && src_hash != root_hash {
+        if is_test && role.as_deref() == Some(TestRole::TestCase.as_str()) && src_hash != root_hash
+        {
             found.entry(root_hash).or_default().push((
                 depth,
                 path.clone(),
@@ -379,7 +429,11 @@ fn expand_inbound_wave(
 }
 
 /// Discover inbound covering test cases for all `selectors` in one wave-batched BFS (`O(depth)` SQL).
-pub(crate) fn tests_inbound_batch(conn: &Connection, selectors: &[&str], page: &QueryOptions) -> Vec<(String, Result<Value, String>)> {
+pub(crate) fn tests_inbound_batch(
+    conn: &Connection,
+    selectors: &[&str],
+    page: &QueryOptions,
+) -> Vec<(String, Result<Value, String>)> {
     if selectors.is_empty() {
         return Vec::new();
     }
@@ -412,7 +466,12 @@ pub(crate) fn tests_inbound_batch(conn: &Connection, selectors: &[&str], page: &
                 let mut entries = found.get(&hit.node_hash).cloned().unwrap_or_default();
                 entries.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
                 let total = entries.len();
-                let items: Vec<Value> = entries.into_iter().skip(page.offset).take(page.limit).map(|(_, _, _, _, v)| v).collect();
+                let items: Vec<Value> = entries
+                    .into_iter()
+                    .skip(page.offset)
+                    .take(page.limit)
+                    .map(|(_, _, _, _, v)| v)
+                    .collect();
                 json!({"nodes": {"items": items, "total": total}})
             });
             (sel.to_owned(), res)

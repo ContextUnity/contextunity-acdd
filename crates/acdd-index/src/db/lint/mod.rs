@@ -631,7 +631,10 @@ fn slice_report(
             .collect();
         (matched.len(), matched)
     } else {
-        (superset.rules_evaluated, superset.evaluated_rule_ids.clone())
+        (
+            superset.rules_evaluated,
+            superset.evaluated_rule_ids.clone(),
+        )
     };
     Ok(LintReport {
         categories: req_categories.to_vec(),
