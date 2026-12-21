@@ -122,7 +122,22 @@ fn test_weakening(
     let surviving_changed_prod_ids: Vec<(&Identity, &super::revision_scopes::RevisionScope)> =
         production
             .iter()
-            .filter_map(|id| Some((*id, revs.current.get(*id)?)))
+            .filter_map(|id| {
+                let curr = revs.current.get(*id)?;
+                // Visibility narrowing alone (e.g. `pub` -> `pub(crate)`) after deleting a module's
+                // sole external caller is not a behavioral change to surviving production.
+                if let Some(prev) = revs.origin(id) {
+                    if prev.body == curr.body
+                        && prev.params == curr.params
+                        && prev.is_public
+                        && !curr.is_public
+                        && !deleted_prod_ids.is_empty()
+                    {
+                        return None;
+                    }
+                }
+                Some((*id, curr))
+            })
             .collect();
     let surviving_changed_prod: HashSet<&str> = surviving_changed_prod_ids
         .iter()
