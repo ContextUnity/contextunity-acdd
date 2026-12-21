@@ -219,6 +219,8 @@ ast_pattern:
     - "config::load_adapter($$$ARGS)"
     - "acdd_index::scanner::load_adapter($$$ARGS)"
     - "scanner::load_adapter($$$ARGS)"
+    - "acdd_index::scanner::load_adapter_with_lint($$$ARGS)"
+    - "scanner::load_adapter_with_lint($$$ARGS)"
 include_tests: false
 message: "CLI and MCP load the workspace adapter through WorkspaceServices instead of the core or scanner loaders"
 fix: "Call WorkspaceServices::load_adapter (or Server::adapter_for in MCP), the zone-bound host adapter loader."
@@ -231,7 +233,7 @@ examples:
     - name: scanner_loader
       path: "src/mcp/sample.rs"
       code: |
-        pub fn bad(root: &std::path::Path) { let _ = scanner::load_adapter(root, None); }
+        pub fn bad(root: &std::path::Path) { let _ = scanner::load_adapter_with_lint(root, None); }
   pass:
     - path: "src/cli/sample.rs"
       code: |
@@ -239,7 +241,7 @@ examples:
   skip:
     - path: "src/state_bridge/services.rs"
       code: |
-        pub fn owner(root: &std::path::Path) { let _ = acdd_index::scanner::load_adapter(root, None); }
+        pub fn owner(root: &std::path::Path) { let _ = acdd_index::scanner::load_adapter_with_lint(root, None); }
 ```
 
 ```acdd-rule

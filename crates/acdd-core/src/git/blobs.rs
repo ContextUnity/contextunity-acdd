@@ -534,6 +534,11 @@ pub fn materialize_git_tree(
     for rec in ls.stdout.split(|&b| b == 0).filter(|r| !r.is_empty()) {
         let (mode, kind, obj_oid, raw_path) =
             parse_ls_tree_z_record(rec).context("malformed git ls-tree record")?;
+        let rel = std::str::from_utf8(raw_path).context("non-UTF-8 path in baseline tree")?;
+        let rel_path = Path::new(rel);
+        if !crate::fs::workspace_paths::is_normalized_relative(rel_path) || rel == ".git" {
+            bail!("BASELINE_PATH_REJECTED: unsafe path '{rel}' in baseline ref '{rev}'");
+        }
         if mode == "120000" {
             if skip_symlinks {
                 continue;
@@ -547,11 +552,6 @@ pub fn materialize_git_tree(
             bail!(
                 "BASELINE_NON_BLOB_REJECTED: baseline ref '{rev}' contains non-blob entry ({kind})"
             );
-        }
-        let rel = std::str::from_utf8(raw_path).context("non-UTF-8 path in baseline tree")?;
-        let rel_path = Path::new(rel);
-        if !crate::fs::workspace_paths::is_normalized_relative(rel_path) || rel == ".git" {
-            bail!("BASELINE_PATH_REJECTED: unsafe path '{rel}' in baseline ref '{rev}'");
         }
         entries.push((rel.to_owned(), obj_oid));
     }

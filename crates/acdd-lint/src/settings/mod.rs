@@ -11,7 +11,8 @@ pub use decl::{
 
 use acdd_core::errors::{AcddError, ErrorCode};
 use decl::REMOVED_KEYS;
-pub use decl::{OptionKind, OptionValue};
+use decl::OptionKind;
+pub use decl::OptionValue;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Mapping;

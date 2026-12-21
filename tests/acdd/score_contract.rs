@@ -252,20 +252,11 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
                 if setting["severity"].as_str() != Some(default_sev.as_str()) {
                     tightened_any = true;
                 }
-                for opt in builtin.decl().options {
-                    let default_val = match opt.kind {
-                        acdd_lint::OptionKind::Count(d) => Some(d),
-                        acdd_lint::OptionKind::Percent(d) => Some(d),
-                        _ => None,
-                    };
-                    if let (Some(d), Some(proposed)) =
-                        (default_val, setting["options"][opt.name.as_str()].as_u64())
-                    {
-                        if proposed < d as u64 {
-                            tightened_any = true;
-                        }
-                    }
-                }
+                assert!(
+                    setting.get("options").is_none()
+                        || setting["options"].as_object().is_some_and(|o| o.is_empty()),
+                    "setting suggestion must preserve calibrated built-in option defaults: {setting}"
+                );
             }
             let mut entry = serde_json::Map::new();
             entry.insert("enabled".to_owned(), setting["enabled"].clone());

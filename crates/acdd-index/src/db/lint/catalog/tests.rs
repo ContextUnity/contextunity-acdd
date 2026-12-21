@@ -304,9 +304,8 @@ fn persisted_report_written_before_skipped_rules_decodes_with_an_empty_list() {
     });
     let report: crate::db::lint::LintReport =
         serde_json::from_value(older).expect("a report persisted before skipped_rules decodes");
-    let _ = crate::db::lint::catalog::rules::embedded_universal_rules(
-        &acdd_lint::ArchitectureConfig::default(),
-    );
+    let violations = report.violations_json().expect("violations serialize");
+    assert!(violations.is_empty());
     assert_eq!(report.generation, "g");
     assert_eq!(report.rules_evaluated, 0);
     assert_eq!(report.skipped_rules.len(), 0);
