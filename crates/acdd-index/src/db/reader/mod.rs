@@ -1,5 +1,6 @@
 //! Read-only code-map SQLite admission, query execution, selectors, and projections.
 
+pub(crate) mod batch;
 pub(crate) mod diagnostics;
 pub use diagnostics::SqlStatementClass;
 pub(crate) mod docs;

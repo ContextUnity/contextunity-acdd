@@ -8,7 +8,6 @@ use crate::db::CodeMapReader;
 use crate::lint_config::LintConfig;
 use crate::scanner::Adapter;
 use acdd_core::contracts::model::ReadMode;
-use anyhow::Context as _;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -206,33 +205,14 @@ pub(super) fn resolve_snippet_entry(
     page: &super::QueryOptions,
     source: &super::SourceOptions,
 ) -> anyhow::Result<Value> {
-    let inspection = db.inspect_paged_with_path(selector, path_filter, false, page)?;
-    let path = inspection["node"]["path"]
-        .as_str()
-        .context("selected symbol has no path")?;
-    super::admitted_file(root, adapter, path)?;
-    let mut value = db.snippet_paged_with_response_budget(
-        root,
-        selector,
-        path_filter,
-        source,
+    let opts = crate::db::facade::SnippetReadOptions {
         page,
-        adapter.response.max_output_bytes,
-    )?;
-    if let (Some(start), Some(end)) = (
-        value["source_preview"]["start_line"].as_u64(),
-        value["source_preview"]["end_line"].as_u64(),
-    ) {
-        value["header"] = json!(format!(
-            "{} {} in {path}:{start}-{end}",
-            value["node"]["kind"].as_str().unwrap_or("symbol"),
-            value["node"]["qualname"]
-                .as_str()
-                .or(value["node"]["name"].as_str())
-                .unwrap_or(selector)
-        ));
-    }
-    Ok(value)
+        source,
+        max_output_bytes: adapter.response.max_output_bytes,
+    };
+    db.resolve_snippet_entry(root, selector, path_filter, &opts, |path| {
+        super::admitted_file(root, adapter, path).map(|_| ())
+    })
 }
 
 pub(super) fn resolve_preload_targets(
@@ -291,15 +271,22 @@ impl PreloadedTargets {
         } else {
             Vec::new()
         };
-        for (key, sel, path_filter) in items {
-            let val = match resolve_snippet_entry(root, adapter, db, sel, path_filter, page, source)
-            {
+        let opts = crate::db::facade::SnippetReadOptions {
+            page,
+            source,
+            max_output_bytes: adapter.response.max_output_bytes,
+        };
+        let resolved = db.snippets_batch(root, &items, &opts, |path| {
+            super::admitted_file(root, adapter, path).map(|_| ())
+        });
+        for (key, res) in resolved {
+            let val = match res {
                 Ok(val) => val,
                 Err(e) if is_batch => {
-                    self.snippets.insert(key, Err(e.to_string()));
+                    self.snippets.insert(key, Err(e));
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(anyhow::anyhow!(e)),
             };
             let node = &val["node"];
             if let Some(id) = node["id"]

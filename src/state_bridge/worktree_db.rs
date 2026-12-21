@@ -97,13 +97,20 @@ pub(super) fn open_code_db_readonly_result(
         }
     }
     let mut errors = Vec::new();
-    for candidate in [wt_candidate, primary_candidate] {
-        if candidate.is_file() {
-            match CodeMapReader::open_raw_confined_readonly(&candidate) {
-                Ok(reader) => return Ok(Some(reader)),
-                Err(err) => errors.push(format!("{}: {err}", candidate.display())),
+    let mut try_open = |candidate: &Path| {
+        if !candidate.is_file() {
+            return None;
+        }
+        match CodeMapReader::open_raw_confined_readonly(candidate) {
+            Ok(reader) => Some(reader),
+            Err(err) => {
+                errors.push(format!("{}: {err}", candidate.display()));
+                None
             }
         }
+    };
+    if let Some(reader) = try_open(&wt_candidate).or_else(|| try_open(&primary_candidate)) {
+        return Ok(Some(reader));
     }
     if !errors.is_empty() {
         return Err(AcddError::new(

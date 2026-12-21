@@ -1,0 +1,390 @@
+//! Genuine batched SQLite read helpers using `json_each` to avoid N+1 queries.
+
+use super::{projection, selectors::select_detail_with_path, sql};
+use crate::db::{paging, source::VerifiedSourceCache};
+use crate::models::{
+    stable_hash64,
+    tags::{EdgeKind, NodeKind},
+};
+use acdd_core::contracts::facts::TestRole;
+use acdd_core::response::{Detail, QueryOptions, SourceOptions};
+use anyhow::Result;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+const MAX_BATCH_CALL_GRAPH_DEPTH: usize = 32;
+type InboundTestHit = (usize, String, i64, String, Value);
+
+/// Paging, source, and byte-budget options for snippet facade resolution.
+pub(crate) struct SnippetReadOptions<'a> {
+    pub(crate) page: &'a QueryOptions,
+    pub(crate) source: &'a SourceOptions,
+    pub(crate) max_output_bytes: usize,
+}
+
+/// Compact node hit returned by [`resolve_batch_nodes`].
+#[derive(Clone, Debug)]
+pub(crate) struct BatchNodeHit {
+    pub(crate) id: String,
+    pub(crate) path: String,
+    pub(crate) node_hash: i64,
+}
+
+/// Read indexed SHA-256 digests for all requested `rel_paths` in a single `json_each` query.
+pub(crate) fn file_digests(conn: &Connection, rel_paths: &[&str]) -> HashMap<String, String> {
+    if rel_paths.is_empty() {
+        return HashMap::new();
+    }
+    let mut unique: Vec<&str> = rel_paths.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let Ok(paths_json) = serde_json::to_string(&unique) else {
+        return HashMap::new();
+    };
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT path, digest FROM files WHERE path IN (SELECT value FROM json_each(?1))",
+    ) else {
+        return HashMap::new();
+    };
+    stmt.query_map([&paths_json], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
+/// Resolve `(path_filter, selector)` pairs via one `json_each` query, falling back only for
+/// complex/ambiguous selectors to preserve single-item `select_detail_with_path` parity.
+pub(crate) fn resolve_batch_nodes(
+    conn: &Connection,
+    queries: &[(Option<&str>, &str)],
+) -> Vec<Result<BatchNodeHit, String>> {
+    if queries.is_empty() {
+        return Vec::new();
+    }
+    let (mut unique, mut index_of, mut map_idx) = (Vec::new(), HashMap::new(), Vec::with_capacity(queries.len()));
+    for &q in queries {
+        let idx = *index_of.entry(q).or_insert_with(|| {
+            let next = unique.len();
+            unique.push(q);
+            next
+        });
+        map_idx.push(idx);
+    }
+    let req_payload: Vec<Value> = unique
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, sel))| {
+            let t = sel.trim();
+            !t.is_empty() && !t.ends_with(".md")
+        })
+        .map(|(i, (path, sel))| json!({"i": i, "s": sel.trim(), "p": path.unwrap_or("")}))
+        .collect();
+    let mut grouped: HashMap<usize, Vec<(i64, BatchNodeHit)>> = HashMap::new();
+    if !req_payload.is_empty() {
+        let sql_str = "WITH req(idx, sel, scope) AS ( \
+            SELECT CAST(json_extract(value,'$.i') AS INTEGER), json_extract(value,'$.s'), json_extract(value,'$.p') FROM json_each(?1) \
+          ) \
+          SELECT req.idx, n.id, p.path, n.node_hash, CASE WHEN n.id=req.sel THEN 0 ELSE 2 END AS rank \
+          FROM req JOIN nodes n ON (n.id=req.sel OR n.name=req.sel COLLATE BINARY OR n.qualname=req.sel COLLATE BINARY) \
+          JOIN path_dictionary p ON p.path_id=n.path_id \
+          WHERE (req.scope='' OR p.path=req.scope OR substr(p.path,1,length(req.scope)+1)=req.scope||'/') \
+          UNION ALL \
+          SELECT req.idx, n.id, p.path, n.node_hash, 1 AS rank \
+          FROM req JOIN path_dictionary p ON p.path=req.sel JOIN nodes n ON n.path_id=p.path_id AND n.kind='module' \
+          WHERE (req.scope='' OR p.path=req.scope OR substr(p.path,1,length(req.scope)+1)=req.scope||'/') \
+          ORDER BY 1, 5, 2";
+        if let (Ok(payload_json), Ok(mut stmt)) = (serde_json::to_string(&req_payload), conn.prepare_cached(sql_str)) {
+            if let Ok(rows) = stmt.query_map([&payload_json], |r| {
+                Ok((r.get::<_, usize>(0)?, r.get::<_, i64>(4)?, BatchNodeHit { id: r.get(1)?, path: r.get(2)?, node_hash: r.get(3)? }))
+            }) {
+                for row in rows.flatten() {
+                    grouped.entry(row.0).or_default().push((row.1, row.2));
+                }
+            }
+        }
+    }
+    let resolved: Vec<Result<BatchNodeHit, String>> = unique
+        .iter()
+        .enumerate()
+        .map(|(i, &(path, sel))| {
+            if let Some(cands) = grouped.get(&i) {
+                let best_rank = cands[0].0;
+                let best: Vec<&BatchNodeHit> = cands.iter().take_while(|(r, _)| *r == best_rank).map(|(_, h)| h).collect();
+                if best.len() == 1 && (best_rank == 0 || !sel.contains(':')) {
+                    return Ok(best[0].clone());
+                }
+            }
+            select_detail_with_path(conn, sel, path, Detail::Compact)
+                .and_then(|node| {
+                    let id = node["id"].as_str().ok_or_else(|| anyhow::anyhow!("invalid node id"))?.to_owned();
+                    let def_path = node["path"].as_str().unwrap_or_default().to_owned();
+                    Ok(BatchNodeHit { node_hash: stable_hash64(&id), id, path: def_path })
+                })
+                .map_err(|err| err.to_string())
+        })
+        .collect();
+    map_idx.into_iter().map(|i| resolved[i].clone()).collect()
+}
+
+struct SnippetSourceBatch<'a> {
+    digests: HashMap<String, String>,
+    prev_ends: HashMap<(String, u64), usize>,
+    source_cache: VerifiedSourceCache,
+    text_cache: HashMap<String, String>,
+    root: &'a Path,
+    opts: &'a SnippetReadOptions<'a>,
+}
+
+impl<'a> SnippetSourceBatch<'a> {
+    fn preload(
+        conn: &Connection,
+        root: &'a Path,
+        hits: &[Result<BatchNodeHit, String>],
+        node_rows: &HashMap<String, Value>,
+        opts: &'a SnippetReadOptions<'a>,
+    ) -> Self {
+        let (digests, prev_ends) = if opts.source.enabled {
+            let mut unique_paths: Vec<&str> = hits
+                .iter()
+                .filter_map(|r| Some(r.as_ref().ok()?.path.as_str()))
+                .collect();
+            unique_paths.sort_unstable();
+            unique_paths.dedup();
+            let mut unique_starts: Vec<(&str, u64)> = node_rows
+                .values()
+                .filter_map(|n| Some((n["path"].as_str()?, n["line"].as_u64()?)))
+                .collect();
+            unique_starts.sort_unstable();
+            unique_starts.dedup();
+            (
+                file_digests(conn, &unique_paths),
+                preload_previous_end_lines(conn, &unique_starts),
+            )
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+        Self {
+            digests,
+            prev_ends,
+            source_cache: VerifiedSourceCache::new(),
+            text_cache: HashMap::new(),
+            root,
+            opts,
+        }
+    }
+
+    fn attach(&mut self, conn: &Connection, path: &str, value: &mut Value) -> Result<(), String> {
+        if !self.opts.source.enabled {
+            return Ok(());
+        }
+        if self.opts.source.offset > 0 && self.opts.page.generation.is_none() {
+            return Err("source continuation requires generation from the previous page; pass the previous page's generation or restart at source_offset=0".to_owned());
+        }
+        if self.opts.source.leading_lines > 20 || self.opts.source.max_body_lines == 0 {
+            return Err("invalid source preview bounds".to_owned());
+        }
+        if !self.text_cache.contains_key(path) {
+            let expected = self
+                .digests
+                .get(path)
+                .ok_or_else(|| format!("source file '{path}' missing from index"))?;
+            let text = self
+                .source_cache
+                .read_with_digest(conn, self.root, path, expected)
+                .map_err(|e| e.to_string())?;
+            self.text_cache.insert(path.to_owned(), text);
+        }
+        let start = value["node"]["line"].as_u64().unwrap_or(0);
+        let prev = self
+            .prev_ends
+            .get(&(path.to_owned(), start))
+            .copied()
+            .unwrap_or(0);
+        let (snippet, preview) = crate::db::symbols::source_preview_with_previous(
+            &value["node"],
+            &self.text_cache[path],
+            self.opts.source,
+            self.opts.max_output_bytes,
+            prev,
+        )
+        .map_err(|e| e.to_string())?;
+        value["source"] = json!(snippet);
+        value["source_preview"] = preview;
+        Ok(())
+    }
+}
+
+/// Resolve multiple snippet entries with O(1) SQL metadata loads and one confined read per unique file.
+pub(crate) fn load_snippets_batch(
+    conn: &Connection,
+    root: &Path,
+    items: &[(String, &str, Option<&str>)],
+    opts: &SnippetReadOptions<'_>,
+    validate_path: impl Fn(&str) -> anyhow::Result<()>,
+) -> Vec<(String, Result<Value, String>)> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let queries: Vec<(Option<&str>, &str)> = items.iter().map(|(_, s, p)| (*p, *s)).collect();
+    let hits = resolve_batch_nodes(conn, &queries);
+    let mut unique_ids: Vec<&str> = hits.iter().filter_map(|r| Some(r.as_ref().ok()?.id.as_str())).collect();
+    unique_ids.sort_unstable();
+    unique_ids.dedup();
+    let node_rows = match load_nodes_by_ids(conn, &unique_ids, opts.page.detail) {
+        Ok(rows) => rows,
+        Err(e) => {
+            let msg = e.to_string();
+            return items.iter().map(|(k, _, _)| (k.clone(), Err(msg.clone()))).collect();
+        }
+    };
+    let generation = match paging::generation(conn, opts.page) {
+        Ok(gen) => gen,
+        Err(e) => {
+            let msg = e.to_string();
+            return items.iter().map(|(k, _, _)| (k.clone(), Err(msg.clone()))).collect();
+        }
+    };
+    let mut source_batch = SnippetSourceBatch::preload(conn, root, &hits, &node_rows, opts);
+    items
+        .iter()
+        .zip(hits)
+        .map(|((key, sel, _), hit_res)| {
+            let res = (|| -> Result<Value, String> {
+                let hit = hit_res?;
+                validate_path(&hit.path).map_err(|e| e.to_string())?;
+                let node = node_rows.get(&hit.id).cloned().ok_or_else(|| format!("selected symbol '{}' missing from index", hit.id))?;
+                let mut value = json!({"node": node, "generation": generation});
+                source_batch.attach(conn, &hit.path, &mut value)?;
+                if let (Some(start), Some(end)) = (value["source_preview"]["start_line"].as_u64(), value["source_preview"]["end_line"].as_u64()) {
+                    value["header"] = json!(format!(
+                        "{} {} in {}:{start}-{end}",
+                        value["node"]["kind"].as_str().unwrap_or("symbol"),
+                        value["node"]["qualname"].as_str().or(value["node"]["name"].as_str()).unwrap_or(sel),
+                        hit.path
+                    ));
+                }
+                Ok(value)
+            })();
+            (key.clone(), res)
+        })
+        .collect()
+}
+
+fn preload_previous_end_lines(
+    conn: &Connection,
+    targets: &[(&str, u64)],
+) -> HashMap<(String, u64), usize> {
+    if targets.is_empty() {
+        return HashMap::new();
+    }
+    let payload: Vec<Value> = targets.iter().map(|(p, s)| json!({"p": p, "s": s})).collect();
+    let sql_str = format!(
+        "WITH req(path, start_line) AS (SELECT json_extract(value,'$.p'), CAST(json_extract(value,'$.s') AS INTEGER) FROM json_each(?1)) \
+         SELECT req.path, req.start_line, coalesce(max(n.end_line), 0) FROM req \
+         LEFT JOIN path_dictionary p ON p.path=req.path \
+         LEFT JOIN nodes n ON n.path_id=p.path_id AND n.end_line<req.start_line AND n.kind NOT IN('file','{}','{}') \
+         GROUP BY req.path, req.start_line",
+        NodeKind::Module.as_str(),
+        NodeKind::Component.as_str(),
+    );
+    let (Ok(payload_json), Ok(mut stmt)) = (serde_json::to_string(&payload), conn.prepare_cached(&sql_str)) else {
+        return HashMap::new();
+    };
+    stmt.query_map([&payload_json], |r| Ok(((r.get::<_, String>(0)?, r.get::<_, u64>(1)?), r.get::<_, usize>(2)?)))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
+fn load_nodes_by_ids(conn: &Connection, ids: &[&str], detail: Detail) -> Result<HashMap<String, Value>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let query = format!(
+        "SELECT {} FROM json_each(?1) req JOIN nodes n ON n.id=req.value JOIN path_dictionary p ON p.path_id=n.path_id",
+        projection::nodes_with_path("n", detail, "p.path")
+    );
+    let ids_json = serde_json::to_string(ids)?;
+    let fetched = sql::rows(conn, &query, &[&ids_json], ids.len().max(1))?;
+    Ok(fetched
+        .into_iter()
+        .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row)))
+        .collect())
+}
+
+fn expand_inbound_wave(
+    conn: &Connection,
+    sql_str: &str,
+    frontier: &[(i64, i64)],
+    depth: usize,
+    visited: &mut HashSet<(i64, i64)>,
+    found: &mut HashMap<i64, Vec<InboundTestHit>>,
+) -> Vec<(i64, i64)> {
+    let (Ok(payload_json), Ok(mut stmt)) = (serde_json::to_string(frontier), conn.prepare_cached(sql_str)) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([&payload_json], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, bool>(7)?, r.get::<_, Option<String>>(8)?))
+    }) else {
+        return Vec::new();
+    };
+    let mut next_frontier = Vec::new();
+    for (root_hash, src_hash, id, name, qualname, path, line, is_test, role) in rows.flatten() {
+        if !visited.insert((root_hash, src_hash)) {
+            continue;
+        }
+        if is_test && role.as_deref() == Some(TestRole::TestCase.as_str()) && src_hash != root_hash {
+            found.entry(root_hash).or_default().push((
+                depth,
+                path.clone(),
+                line,
+                id.clone(),
+                json!({"id": id, "name": name, "qualname": qualname, "path": path, "line": line}),
+            ));
+        }
+        next_frontier.push((root_hash, src_hash));
+    }
+    next_frontier
+}
+
+/// Discover inbound covering test cases for all `selectors` in one wave-batched BFS (`O(depth)` SQL).
+pub(crate) fn tests_inbound_batch(conn: &Connection, selectors: &[&str], page: &QueryOptions) -> Vec<(String, Result<Value, String>)> {
+    if selectors.is_empty() {
+        return Vec::new();
+    }
+    let queries: Vec<(Option<&str>, &str)> = selectors.iter().map(|s| (None, *s)).collect();
+    let hits = resolve_batch_nodes(conn, &queries);
+    let (mut visited, mut frontier) = (HashSet::new(), Vec::new());
+    for hit in hits.iter().filter_map(|r| r.as_ref().ok()) {
+        if visited.insert((hit.node_hash, hit.node_hash)) {
+            frontier.push((hit.node_hash, hit.node_hash));
+        }
+    }
+    let mut found: HashMap<i64, Vec<InboundTestHit>> = HashMap::new();
+    let sql_str = format!(
+        "SELECT CAST(json_extract(f.value,'$[0]') AS INTEGER), e.src_hash, n.id, n.name, n.qualname, p.path, n.line, n.is_test, json_extract(n.details,'$.test_role') \
+         FROM json_each(?1) f JOIN edges e ON e.dst_hash=CAST(json_extract(f.value,'$[1]') AS INTEGER) AND e.kind='{}' \
+         JOIN nodes n ON n.node_hash=e.src_hash JOIN path_dictionary p ON p.path_id=n.path_id",
+        EdgeKind::Calls.as_str()
+    );
+    for depth in 1..=MAX_BATCH_CALL_GRAPH_DEPTH {
+        if frontier.is_empty() {
+            break;
+        }
+        frontier = expand_inbound_wave(conn, &sql_str, &frontier, depth, &mut visited, &mut found);
+    }
+    selectors
+        .iter()
+        .zip(hits)
+        .map(|(&sel, hit_res)| {
+            let res = hit_res.map(|hit| {
+                let mut entries = found.get(&hit.node_hash).cloned().unwrap_or_default();
+                entries.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
+                let total = entries.len();
+                let items: Vec<Value> = entries.into_iter().skip(page.offset).take(page.limit).map(|(_, _, _, _, v)| v).collect();
+                json!({"nodes": {"items": items, "total": total}})
+            });
+            (sel.to_owned(), res)
+        })
+        .collect()
+}
