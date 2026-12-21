@@ -124,9 +124,66 @@ fn type_reference_matrix() {
         } else {
             &details[key][parameter]
         };
-        let found = annotation
-            .get("expr")
-            .map_or(String::new(), |v| v.to_string());
+        assert!(
+            annotation.get("expr").is_none(),
+            "persisted nodes.details must omit verbose expr AST for {path} {key} {parameter}: {details}"
+        );
+        let blob: Vec<u8> = conn
+            .query_row(
+                "SELECT facts_blob FROM local_facts WHERE path = ?1",
+                [path],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let typed = acdd_index::typed_facts::decode_facts(&blob).unwrap();
+        let local_node = typed
+            .facts
+            .nodes
+            .iter()
+            .find(|n| n.name == name && matches!(n.kind.as_str(), "function" | "method"))
+            .expect("node in local_facts");
+        let (found, expected_text) = if key == "param_types" {
+            local_node
+                .native_semantic
+                .as_deref()
+                .and_then(|s| s.parameter_types())
+                .and_then(|params| params.iter().find(|(p, _)| p == parameter))
+                .map(|(_, ann)| {
+                    (
+                        serde_json::to_string(&ann.expr).unwrap(),
+                        Some(ann.text.as_str()),
+                    )
+                })
+                .or_else(|| {
+                    let v = local_node.details.get(key)?.get(parameter)?;
+                    Some((
+                        v.get("expr")?.to_string(),
+                        v.get("text").and_then(serde_json::Value::as_str),
+                    ))
+                })
+                .unwrap_or_default()
+        } else {
+            let v = local_node.details.get(key);
+            (
+                v.and_then(|v| v.get("expr"))
+                    .map_or(String::new(), |v| v.to_string()),
+                v.and_then(|v| v.get("text"))
+                    .and_then(serde_json::Value::as_str),
+            )
+        };
+        if expected.is_empty() {
+            assert!(
+                annotation.is_null(),
+                "untyped row must omit persisted {key} {parameter}: {details}"
+            );
+        } else {
+            let text = expected_text.expect("expected canonical display text in local_facts");
+            assert_eq!(
+                annotation,
+                &serde_json::json!({ "text": text }),
+                "persisted compact {{text}} projection must match canonical local_facts text for {path} {key} {parameter}: {details}"
+            );
+        }
         assert_eq!(found, expected, "{path} {key} {parameter}");
         if key == "return_type" {
             let page = QueryOptions::resolve(

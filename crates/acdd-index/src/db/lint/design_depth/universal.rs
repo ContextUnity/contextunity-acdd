@@ -1,8 +1,7 @@
 //! Language-agnostic universal design-depth evaluators (`pass_through` and `test_only_param`).
 
 use super::super::types::{
-    load_call_site_facts, manifest_package_scope, CallSiteFacts, IndexedEdge, IndexedNode,
-    LintIndexData, LintViolation,
+    manifest_package_scope, CallSiteFacts, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
 use super::common::{is_node_excluded, is_source_language, push_violation};
 use crate::ast::fingerprints::CallSite;
@@ -124,7 +123,7 @@ pub(crate) fn collect_pass_through_violations(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let sig_info = load_callable_sig_info(conn);
-    let call_sites = load_call_site_facts(conn)?;
+    let call_sites = &index.local_facts(conn)?.call_sites;
     let mut outbound_calls: HashMap<i64, HashMap<i64, &IndexedEdge>> = HashMap::new();
     let mut trait_members: HashSet<i64> = HashSet::new();
     let mut boundary_facades: HashSet<i64> = HashSet::new();
@@ -424,7 +423,7 @@ pub(crate) fn collect_test_only_param_violations(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let sig_info = load_callable_sig_info(conn);
-    let call_sites = load_call_site_facts(conn)?;
+    let call_sites = &index.local_facts(conn)?.call_sites;
     let mut incoming: HashMap<i64, HashSet<i64>> = HashMap::new();
     for edge in edges {
         if matches!(edge.kind, EdgeKind::Calls | EdgeKind::PossibleCalls)
@@ -441,7 +440,7 @@ pub(crate) fn collect_test_only_param_violations(
             continue;
         };
         let Some((prod_sites, test_sites)) = incoming.get(&node.hash).and_then(|callers| {
-            partition_call_sites(index, nodes, &sig_info, &call_sites, callers, node)
+            partition_call_sites(index, nodes, &sig_info, call_sites, callers, node)
         }) else {
             continue;
         };

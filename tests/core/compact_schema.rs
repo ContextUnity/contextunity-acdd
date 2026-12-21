@@ -146,7 +146,38 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
         "pub fn exported(value: i32) -> i32 { value }\n",
     );
     #[cfg(feature = "lang-python")]
-    workspace.write("source/models.py", "class Service:\n    def execute(self, value: int) -> str:\n        result = value\n        result = str(result)\n        return result\n");
+    workspace.write(
+        "source/models.py",
+        concat!(
+            "import pytest\n",
+            "class Service:\n",
+            "    @pytest.mark.slow\n",
+            "    @pytest.mark.parametrize('x,y', [\n",
+            "        ('alpha_value_0001', 'beta_value_0001'),\n",
+            "        ('alpha_value_0002', 'beta_value_0002'),\n",
+            "        ('alpha_value_0003', 'beta_value_0003'),\n",
+            "        ('alpha_value_0004', 'beta_value_0004'),\n",
+            "        ('alpha_value_0005', 'beta_value_0005'),\n",
+            "        ('alpha_value_0006', 'beta_value_0006'),\n",
+            "        ('alpha_value_0007', 'beta_value_0007'),\n",
+            "        ('alpha_value_0008', 'beta_value_0008'),\n",
+            "        ('alpha_value_0009', 'beta_value_0009'),\n",
+            "        ('alpha_value_0010', 'beta_value_0010'),\n",
+            "        ('alpha_value_0011', 'beta_value_0011'),\n",
+            "        ('alpha_value_0012', 'beta_value_0012'),\n",
+            "    ])\n",
+            "    def execute(self, value: int, label: str = '') -> str:\n",
+            "        result = str(value).strip()\n",
+            "        combined = f'{label}:{result}'.upper()\n",
+            "        return combined\n",
+            "    @very_long_pkg_prefix_one.very_long_subpkg_segment_two.very_long_marker_segment_three.register_decorator_name(\n",
+            "        'ключ_данных_αβγδεζηθικλμνξοπρστυφχψω_0001_0002_0003_0004_0005_0006_0007_0008_0009_0010',\n",
+            "        'payload_tail_segment_padding_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',\n",
+            "    )\n",
+            "    def long_head(self) -> int:\n",
+            "        return 1\n",
+        ),
+    );
     let source = workspace.path("source");
     let db = workspace.path("index.sqlite");
     let cache = workspace.path(".acdd/extraction-cache");
@@ -168,6 +199,62 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
     for key in ["signature", "is_public", "param_types"] {
         assert!(details.get(key).is_some(), "missing {key}: {details}");
     }
+    for omitted in [
+        "call_sites",
+        "call_sites_truncated",
+        "call_sites_unrecorded",
+        "bindings",
+        "rebindings",
+        "assignment_events",
+    ] {
+        assert!(
+            details.get(omitted).is_none(),
+            "transient key {omitted} must be omitted from nodes.details: {details}"
+        );
+    }
+    assert_eq!(
+        details["param_types"]["value"],
+        serde_json::json!({"text": "i32"}),
+        "compact param_types text without expr AST"
+    );
+    assert_eq!(
+        details["return_type"],
+        serde_json::json!({"text": "i32"}),
+        "compact return_type text without expr AST"
+    );
+    assert!(
+        details["param_types"]["value"].get("expr").is_none()
+            && details["return_type"].get("expr").is_none(),
+        "verbose TypeExpr AST JSON must be omitted: {details}"
+    );
+    let page = acdd_core::response::QueryOptions {
+        limit: 10,
+        offset: 0,
+        detail: acdd_core::response::Detail::Compact,
+        generation: None,
+    };
+    let opts = acdd_index::db::symbols::SearchOptions {
+        kind: None,
+        classification: None,
+        path: None,
+        include_docs: false,
+        exact: false,
+        page: &page,
+    };
+    let takes_hits = acdd_index::db::symbols::search_with_options(&conn, "takes:i32", &opts)?;
+    assert!(
+        takes_hits["nodes"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["name"] == "exported")),
+        "takes:i32 must match compact param_types: {takes_hits}"
+    );
+    let returns_hits = acdd_index::db::symbols::search_with_options(&conn, "returns:i32", &opts)?;
+    assert!(
+        returns_hits["nodes"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["name"] == "exported")),
+        "returns:i32 must match compact return_type: {returns_hits}"
+    );
     #[cfg(feature = "lang-python")]
     {
         let details: String = conn.query_row(
@@ -176,10 +263,98 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
             |row| row.get(0),
         )?;
         let details: serde_json::Value = serde_json::from_str(&details)?;
-        for key in ["bindings", "rebindings", "param_types"] {
-            assert!(details.get(key).is_some(), "missing {key}: {details}");
+        assert!(
+            details.get("param_types").is_some(),
+            "missing param_types: {details}"
+        );
+        assert_eq!(
+            details["param_types"]["value"],
+            serde_json::json!({"text": "int"})
+        );
+        assert_eq!(details["return_type"], serde_json::json!({"text": "str"}));
+        assert!(
+            details["param_types"]["value"].get("expr").is_none()
+                && details["return_type"].get("expr").is_none(),
+            "verbose TypeExpr AST JSON must be omitted: {details}"
+        );
+        for omitted in ["call_sites", "bindings", "rebindings", "assignment_events"] {
+            assert!(
+                details.get(omitted).is_none(),
+                "transient key {omitted} must be omitted from nodes.details: {details}"
+            );
         }
-        workspace.write("source/models.py", "class Service:\n    def execute(self, value: int) -> str:\n        result = value\n        result = str(result)\n        return f'{result}'\n");
+        let decorators = details["decorators"].as_array().expect("decorators array");
+        assert!(
+            decorators
+                .iter()
+                .any(|d| d.as_str() == Some("@pytest.mark.slow")),
+            "simple marker must be preserved verbatim: {decorators:?}"
+        );
+        let parametrize = decorators
+            .iter()
+            .filter_map(|d| d.as_str())
+            .find(|d| d.starts_with("@pytest.mark.parametrize("))
+            .expect("parametrize head preserved");
+        let parametrize_args = &parametrize["@pytest.mark.parametrize(".len()..];
+        assert!(
+            parametrize_args.len() <= 120 && !parametrize.contains('\n'),
+            "multiline decorator args must be bounded: {parametrize:?}"
+        );
+        // Verify full canonical facts remain available in local_facts and persisted nodes.details
+        // drops >60% relative to raw node details bytes (including transient blobs & TypeExpr ASTs).
+        let (blob,): (Vec<u8>,) = conn.query_row(
+            "SELECT facts_blob FROM local_facts WHERE path='models.py'",
+            [],
+            |row| Ok((row.get(0)?,)),
+        )?;
+        let raw_typed = acdd_index::typed_facts::decode_facts(&blob)?;
+        let raw_execute = raw_typed
+            .facts
+            .nodes
+            .iter()
+            .find(|n| n.name == "execute")
+            .expect("execute in local_facts");
+        let raw_bytes = serde_json::to_vec(&raw_execute.details)?.len();
+        let persisted_bytes: i64 = conn.query_row(
+            "SELECT length(details) FROM nodes WHERE name='execute'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(
+            raw_execute.details["decorators"]
+                .as_array()
+                .is_some_and(|ds| ds
+                    .iter()
+                    .any(|d| d.as_str().is_some_and(|s| s.contains('\n')))),
+            "canonical multiline decorator must remain intact in local_facts"
+        );
+        assert!(
+            usize::try_from(persisted_bytes)? * 100 <= raw_bytes * 40,
+            "expected >=60% reduction on execute nodes.details: persisted={persisted_bytes}, raw={raw_bytes}"
+        );
+        let long_head_details: String = conn.query_row(
+            "SELECT details FROM nodes WHERE name='long_head'",
+            [],
+            |row| row.get(0),
+        )?;
+        let long_head_json: serde_json::Value = serde_json::from_str(&long_head_details)?;
+        let long_dec = long_head_json["decorators"][0]
+            .as_str()
+            .expect("long_head decorator string");
+        let expected_head = "@very_long_pkg_prefix_one.very_long_subpkg_segment_two.very_long_marker_segment_three.register_decorator_name(";
+        assert!(
+            long_dec.starts_with(expected_head) && long_dec.ends_with("...)"),
+            "long callee head must be preserved intact while multibyte args are bounded: {long_dec}"
+        );
+        let arg_part = &long_dec[expected_head.len()..];
+        assert!(
+            arg_part.len() <= 120 && !long_dec.contains('\n'),
+            "argument payload must be bounded on UTF-8 boundary: {arg_part:?}"
+        );
+        workspace.write(
+            "source/models.py",
+            "class Service:\n    def execute(self, value: int) -> str:\n        result = value\n        result = str(result)\n        return f'{result}'\n",
+        );
         let delta =
             writer::delta_with_selection(&source, &db, &["models.py".into()], None, Some(&cache))?;
         let fresh =
