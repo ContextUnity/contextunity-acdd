@@ -1,2 +1,32 @@
 version: 1
-entries: []
+entries:
+- rule_id: PERF-NO-IO-IN-LOOP
+  path: crates/acdd-core/src/git/mod.rs
+  symbol: std::fs::read
+  target: crates/acdd-core/src/git/mod.rs
+  reason: list_owned_worktrees_info calls verify_owned_worktree_registration per registered linked worktree to validate its .git gitdir pointer on disk; bounded by owned linked worktree count and cannot be batched into a single syscall.
+- rule_id: PERF-NO-IO-IN-LOOP
+  path: crates/acdd-core/src/platform/sys.rs
+  symbol: fs::read_to_string
+  target: crates/acdd-core/src/platform/sys.rs
+  reason: cgroup_v2_available_memory_bytes walks ancestor cgroup v2 directories up to root reading memory.max and memory.current virtual sysfs files per level; bounded by cgroup hierarchy depth and virtual sysfs files have no batch syscall.
+- rule_id: PERF-NO-IO-IN-LOOP
+  path: crates/acdd-state/src/usecases/run.rs
+  symbol: crates.acdd-state.src.store.sqlite.tx.SqliteTx.apply_transition_plan
+  target: crates/acdd-state/src/store/sqlite/tx.rs
+  reason: drive_task_gates is an inherently sequential durable state machine that commits each gate transition via execute_gate_node/apply_transition_plan before advancing to the next dependent gate.
+- rule_id: PERF-NO-IO-IN-LOOP
+  path: src/cli/reload.rs
+  symbol: std::fs::read
+  target: src/cli/reload.rs
+  reason: matching_servers scans Linux /proc/<pid>/cmdline virtual files via linux_matching_server_pid for processes owned by the current user; /proc exposes per-PID entries with no batch read API.
+- rule_id: PERF-NO-IO-IN-LOOP
+  path: src/mcp/server/admission.rs
+  symbol: crates.acdd-index.src.db.facade.codemap.CodeMapReader.check_rebuild_needed
+  target: crates/acdd-index/src/db/facade/codemap.rs
+  reason: Server::admit executes a bounded CAS retry loop (0..5) checking index freshness before opening a snapshot; retries terminate immediately on success or after at most 5 attempts.
+- rule_id: PERF-NO-IO-IN-LOOP
+  path: src/mcp/server/admission.rs
+  symbol: crates.acdd-index.src.db.facade.codemap.CodeMapReader.open_with_diagnostics
+  target: crates/acdd-index/src/db/facade/codemap.rs
+  reason: Server::admit executes a bounded CAS retry loop (0..5) opening or resuming CodeMapReader after checking rebuild state; retries terminate immediately on success or after at most 5 attempts.

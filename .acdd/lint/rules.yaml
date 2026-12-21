@@ -1401,7 +1401,7 @@ rules:
             }
 
   - id: PERF-NO-IO-IN-LOOP
-    severity: warn
+    severity: error
     kind: forbid_dependency
     in_loop: true
     depth: 2

@@ -340,7 +340,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/db/writer/mod.rs` (`prepare_catalog_rows`), file chunks are already dispatched across Rayon worker threads. Agents must never nest Rayon parallel iterators (`.par_iter()`) inside individual chunk workers. Inner loops must use standard sequential iteration (`.iter()`) to avoid thread pool starvation, thread parking, futex contention, and massive system CPU spikes.
 
-- INV-PERF-NO-NESTED-PAR-ITER: Never nest Rayon `.par_iter()` inside already parallelized pipeline chunks; use sequential `.iter()` within worker tasks. [`prepare_catalog_storage_with_facts`](../../crates/acdd-index/src/db/writer/mod.rs) [`persist_catalog_files`](../../crates/acdd-index/src/db/writer/ingest.rs).
+- INV-PERF-NO-NESTED-PAR-ITER: Never nest Rayon `.par_iter()` inside already parallelized pipeline chunks; use sequential `.iter()` within worker tasks. [`prepare_catalog_storage_with_facts`](../../crates/acdd-index/src/db/writer/prepare.rs) [`persist_catalog_files`](../../crates/acdd-index/src/db/writer/ingest.rs).
 
 > [!IMPORTANT]
 > Invariant: Zero-Clone Ingestion for Navigation Details
@@ -489,3 +489,23 @@ PF-007 hot-path optimizations also cache the compiled JS/TS/TSX `SyntaxGrammarSp
   include_tests: false
   message: "Call acdd_core::platform::sys::trim_allocator() instead of raw libc::malloc_trim"
 ```
+
+### `PERF-NO-IO-IN-LOOP` Enforcement Policy (`PF-008`)
+
+`PERF-NO-IO-IN-LOOP` in `.acdd/lint/rules.yaml` runs at `severity: error` workspace-wide so new N+1 filesystem, subprocess, or database I/O inside loops fails lint immediately. Pure-CPU and batch-sink DB submodules stay explicitly excluded from `to.exclude_paths` in `.acdd/lint/rules.yaml`, and `.acdd/lint/allow.yaml` records strictly the 6 irreducible bounded/state-machine/virtual-FS loops:
+
+| File | Caller / Mechanism | Target | Rationale |
+| :--- | :--- | :--- | :--- |
+| `crates/acdd-core/src/git/mod.rs` | `list_owned_worktrees_info` -> `verify_owned_worktree_registration` | `std::fs::read` | Validates `.git` gitdir pointer per registered linked worktree |
+| `crates/acdd-core/src/platform/sys.rs` | `cgroup_v2_available_memory_bytes` -> `cgroup_v2_headroom_at` | `fs::read_to_string` | Walks ancestor cgroup v2 sysfs files (`memory.max`, `memory.current`) |
+| `crates/acdd-state/src/usecases/run.rs` | `drive_task_gates` -> `execute_gate_node` | `SqliteTx.apply_transition_plan` | Sequential durable gate state machine |
+| `src/cli/reload.rs` | `matching_servers` -> `linux_matching_server_pid` | `std::fs::read` | Scans per-PID Linux `/proc/<pid>/cmdline` entries |
+| `src/mcp/server/admission.rs` | `Server::admit` -> `check_rebuild_needed` | `CodeMapReader::check_rebuild_needed` | Bounded CAS retry loop (`0..5`) |
+| `src/mcp/server/admission.rs` | `Server::admit` -> `open_or_resume_reader` | `CodeMapReader::open_with_diagnostics` | Bounded CAS retry loop (`0..5`) |
+
+> [!IMPORTANT]
+> Invariant: Zero-Warning `PERF-NO-IO-IN-LOOP` Baseline
+>
+> `PERF-NO-IO-IN-LOOP` enforces `severity: error` workspace-wide with 0 errors, 0 warnings, and strictly the 6 narrow symbol-scoped entries above in `.acdd/lint/allow.yaml`. Never suppress real N+1 loops in `.acdd/lint/allow.yaml`.
+
+- INV-NO-IO-IN-LOOP-ZERO-WARNINGS: Enforce `PERF-NO-IO-IN-LOOP` at `severity: error` with 0 errors, 0 warnings, and strictly 6 irreducible baseline entries in `.acdd/lint/allow.yaml`. [`list_owned_worktrees_info`](../../crates/acdd-core/src/git/mod.rs) [`cgroup_v2_available_memory_bytes`](../../crates/acdd-core/src/platform/sys.rs) [`drive_task_gates`](../../crates/acdd-state/src/usecases/run.rs) [`matching_servers`](../../src/cli/reload.rs) [`admit`](../../src/mcp/server/admission.rs).
