@@ -1,8 +1,7 @@
-#![cfg(any(feature = "lang-python", feature = "lang-rust"))]
-
 use crate::languages::harness::ExtractorHarness;
 use acdd_index::languages;
 
+#[cfg(any(feature = "lang-python", feature = "lang-rust"))]
 fn assert_builtin_calls(path: &str, language: &str, names: &[&str], source: &str) {
     let profile = languages::require(language).unwrap();
     for name in names {
@@ -318,5 +317,268 @@ fn run() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn generated_vocabulary_ssot_parity_and_coverage() {
+    struct VocabCase<'a> {
+        lang: &'a str,
+        stdlib: &'a str,
+        builtins: &'a [&'a str],
+        absent: &'a [&'a str],
+        members: &'a [(&'a str, &'a str, bool)],
+    }
+    let cases: &[VocabCase<'_>] = &[
+        #[cfg(feature = "lang-python")]
+        VocabCase {
+            lang: "python",
+            stdlib: "tomllib",
+            builtins: &[
+                "__import__",
+                "PythonFinalizationError",
+                "ExceptionGroup",
+                "BaseExceptionGroup",
+                "Self",
+                "Never",
+                "TypeGuard",
+                "TypeIs",
+            ],
+            absent: &["not_a_real_py_builtin"],
+            members: &[
+                ("dict", "get", true),
+                ("tuple", "count", true),
+                ("str", "removeprefix", true),
+                ("pathlib.Path", "read_text", true),
+                ("logging.Logger", "warning", true),
+                ("sqlite3.Connection", "execute", true),
+                ("dict", "no_such_member", false),
+            ],
+        },
+        #[cfg(feature = "lang-typescript")]
+        VocabCase {
+            lang: "typescript",
+            stdlib: "node:fs/promises",
+            builtins: &[
+                "EvalError",
+                "URIError",
+                "structuredClone",
+                "AbortController",
+                "Document",
+                "Object.hasOwn",
+                "Buffer.from",
+            ],
+            absent: &["notARealTsBuiltin", "HTMLFakeNonexistentElement"],
+            members: &[
+                ("Array", "findLast", true),
+                ("Web.Response", "json", true),
+                ("Map", "has", true),
+                ("Map", "noSuchMember", false),
+            ],
+        },
+        #[cfg(feature = "lang-go")]
+        VocabCase {
+            lang: "go",
+            stdlib: "weak",
+            builtins: &["make", "clear", "min", "max", "append"],
+            absent: &["not_a_go_builtin"],
+            members: &[],
+        },
+        #[cfg(feature = "lang-rust")]
+        VocabCase {
+            lang: "rust",
+            stdlib: "std::path",
+            builtins: &["Some", "Ok", "Err", "drop", "TryFrom"],
+            absent: &["not_a_rust_builtin"],
+            members: &[("str", "split_once", true), ("Slice", "iter", true)],
+        },
+        #[cfg(feature = "lang-bash")]
+        VocabCase {
+            lang: "bash",
+            stdlib: "awk",
+            builtins: &[
+                "bind", "cd", "cksum", "disown", "export", "fc", "history", "local", "paste",
+                "awk", "sed", "grep", "find", "xargs",
+            ],
+            absent: &["not_a_bash_builtin_xyz"],
+            members: &[],
+        },
+    ];
+    for case in cases {
+        let profile = languages::require(case.lang).unwrap();
+        if !case.stdlib.is_empty() {
+            assert!(
+                profile.is_stdlib(case.stdlib),
+                "{} missing stdlib {}",
+                case.lang,
+                case.stdlib
+            );
+        }
+        for name in case.builtins {
+            assert!(
+                profile.builtin(name),
+                "{} missing builtin {name}",
+                case.lang
+            );
+        }
+        for name in case.absent {
+            assert!(
+                !profile.builtin(name),
+                "{} unexpectedly has builtin {name}",
+                case.lang
+            );
+        }
+        for (receiver, member, expected) in case.members {
+            assert_eq!(
+                profile.builtin_member(receiver, member),
+                *expected,
+                "{} {receiver}.{member}",
+                case.lang
+            );
+        }
+    }
+    #[cfg(feature = "lang-typescript")]
+    {
+        let ts = languages::require("typescript").unwrap();
+        for ok in [
+            "fs/promises",
+            "node:fs/promises",
+            "node:test",
+            "node:test/reporters",
+            "node:sqlite",
+        ] {
+            assert!(ts.is_stdlib(ok), "ts missing stdlib {ok}");
+        }
+        for bad in ["node:", "node:fs/typo", "test", "test/reporters", "sqlite"] {
+            assert!(!ts.is_stdlib(bad), "ts unexpectedly accepted stdlib {bad}");
+        }
+        for dom_ok in ["HTMLInputElement", "HTMLDivElement", "SVGSVGElement"] {
+            assert!(ts.builtin_type(dom_ok), "ts missing DOM type {dom_ok}");
+        }
+        assert!(!ts.builtin_type("HTMLFakeNonexistentElement"));
+    }
+    #[cfg(feature = "lang-go")]
+    {
+        let go = languages::require("go").unwrap();
+        for ok in [
+            "encoding/json",
+            "net/http",
+            "net/http/cgi",
+            "net/http/cookiejar",
+            "net/http/fcgi",
+            "net/http/httptrace",
+            "archive/zip",
+            "weak",
+        ] {
+            assert!(go.is_stdlib(ok), "go missing stdlib {ok}");
+        }
+        assert!(!go.is_stdlib("fmt/example"));
+    }
+    #[cfg(feature = "lang-python")]
+    {
+        let stdlib = ExtractorHarness::for_lang("python").at_path("f.py").linked(
+            "from collections import namedtuple\nfrom dataclasses import dataclass, make_dataclass\nclass C(dataclass):\n    pass\ndef run():\n    r = namedtuple('R', ['a'])\n    make_dataclass('I', ['x'])\n    return r\n",
+        );
+        fn at_line<'a>(
+            g: &'a crate::languages::harness::LinkedFacts,
+            line: usize,
+            expr: &str,
+        ) -> (&'a str, &'a str) {
+            g.coverage
+                .iter()
+                .find(|c| c.line == line && c.expression == expr)
+                .map(|c| (c.status.as_str(), c.evidence.as_str()))
+                .unwrap_or_else(|| panic!("missing {expr}@{line}: {:?}", g.coverage))
+        }
+        assert_eq!(
+            at_line(&stdlib, 6, "namedtuple"),
+            ("external", "collections")
+        );
+        assert_eq!(
+            at_line(&stdlib, 7, "make_dataclass"),
+            ("external", "dataclasses")
+        );
+        assert!(stdlib
+            .coverage
+            .iter()
+            .all(|c| !c.evidence.contains("dataclasses.dataclass")));
+        let shadowed = ExtractorHarness::for_lang("python").at_path("s.py").linked(
+            "from collections import namedtuple\ndef namedtuple(*a): return None\ndef run():\n    return namedtuple('R', ['a'])\n",
+        );
+        assert_eq!(at_line(&shadowed, 4, "namedtuple"), ("unresolved", ""));
+        let unknown = ExtractorHarness::for_lang("python").at_path("u.py").linked(
+            "from dataclasses import no_such_factory\ndef run():\n    x = no_such_factory()\n    x.read_text()\n",
+        );
+        assert_eq!(at_line(&unknown, 4, "x.read_text"), ("external", ""));
+    }
+    #[cfg(all(feature = "lang-html", feature = "lang-python"))]
+    {
+        let workspace = crate::languages::PersistedWorkspaceHarness::new();
+        workspace.write(
+            "dj/pyproject.toml",
+            "[project]\nname = 'dj'\ndependencies = ['django>=5']\n",
+        );
+        workspace.write(
+            "dj/templates/page.html",
+            "<div {{ attrs|xmlattr }}>{{ rows|groupby('k') }}{{ name|truncatechars:8 }}{{ name|custom_unloaded_filter_xyz }}</div>\n",
+        );
+        workspace.write(
+            "jj/pyproject.toml",
+            "[project]\nname = 'jj'\ndependencies = ['jinja2>=3']\n",
+        );
+        workspace.write(
+            "jj/site/env.py",
+            "from pathlib import Path\nfrom jinja2 import Environment, FileSystemLoader\nenv = Environment(loader=FileSystemLoader(str(Path(__file__).parent / 'templates')))\n",
+        );
+        workspace.write(
+            "jj/site/templates/page.html",
+            "<div {{ attrs|xmlattr }}>{{ rows|groupby('k') }}{{ name|custom_unloaded_filter_xyz }}</div>\n",
+        );
+        let conn = workspace.build_and_open();
+        let status = |path: &str, expr: &str| -> String {
+            conn.query_row(
+                "SELECT rc.status FROM resolution_coverage rc \
+                 JOIN path_dictionary p ON p.path_id = rc.path_id \
+                 JOIN coverage_expressions e ON e.expression_id = rc.expression_id \
+                 WHERE p.path = ?1 AND e.expression = ?2",
+                [path, expr],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            status("dj/templates/page.html", "template.filter.xmlattr"),
+            "unresolved"
+        );
+        assert_eq!(
+            status("dj/templates/page.html", "template.filter.groupby"),
+            "unresolved"
+        );
+        assert_eq!(
+            status("dj/templates/page.html", "template.filter.truncatechars"),
+            "external"
+        );
+        assert_eq!(
+            status(
+                "dj/templates/page.html",
+                "template.filter.custom_unloaded_filter_xyz"
+            ),
+            "unresolved"
+        );
+        assert_eq!(
+            status("jj/site/templates/page.html", "template.filter.xmlattr"),
+            "external"
+        );
+        assert_eq!(
+            status("jj/site/templates/page.html", "template.filter.groupby"),
+            "external"
+        );
+        assert_eq!(
+            status(
+                "jj/site/templates/page.html",
+                "template.filter.custom_unloaded_filter_xyz"
+            ),
+            "unresolved"
+        );
     }
 }

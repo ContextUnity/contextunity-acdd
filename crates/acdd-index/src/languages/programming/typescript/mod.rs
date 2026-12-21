@@ -31,11 +31,11 @@ use prototypes::{has_static_child, prototype_assignment};
 pub use types::kind;
 
 pub(crate) mod commonjs;
+use crate::languages::profile::vocabularies::{self, MemberVocab, Vocab};
 use commonjs::{
     collect_require_bindings, require_is_shadowed, required_module, stable_module_binding,
 };
 pub(crate) use commonjs::{commonjs_bindings, commonjs_default_callable};
-mod builtins;
 mod deferred;
 pub(in crate::languages) mod grammar;
 use metadata::{relate_signature_types, relate_type_heritage};
@@ -308,7 +308,7 @@ impl LanguageProfile for TypeScript {
         crate::languages::dependency_registry::parsers::npm::extract_dependencies(filename, content)
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        builtins::is_stdlib_module(module)
+        vocabularies::has(Vocab::TsStdlib, module)
     }
     fn extensions(&self) -> &'static [&'static str] {
         if self.javascript {
@@ -481,17 +481,17 @@ impl LanguageProfile for TypeScript {
         }
     }
     fn builtin(&self, symbol: &str) -> bool {
-        builtins::is_builtin(symbol)
+        dom::receivers::browser_global_type(symbol) || vocabularies::has(Vocab::TsBuiltin, symbol)
     }
     fn builtin_type(&self, name: &str) -> bool {
-        builtins::is_builtin_type(name)
+        dom::receivers::browser_global_type(name) || vocabularies::has(Vocab::TsBuiltinType, name)
     }
 
     fn builtin_generic(&self, receiver: &str) -> bool {
         matches!(receiver, "Array" | "Map" | "Set")
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
-        builtins::is_builtin_member(receiver, member)
+        vocabularies::has_member(MemberVocab::TypeScript, receiver, member)
     }
 
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {

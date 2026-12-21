@@ -1,0 +1,12 @@
+# source: typeshed stdlib inventory (Python 3.8-3.14 curated union; offline snapshot)
+collections	namedtuple	tuple
+dataclasses	make_dataclass	type
+logging	LoggerAdapter	logging.LoggerAdapter
+logging	getLogger	logging.Logger
+pathlib	Path	pathlib.Path
+pathlib	PosixPath	pathlib.PosixPath
+pathlib	PurePath	pathlib.PurePath
+pathlib	PurePosixPath	pathlib.PurePosixPath
+pathlib	PureWindowsPath	pathlib.PureWindowsPath
+pathlib	WindowsPath	pathlib.WindowsPath
+sqlite3	connect	sqlite3.Connection

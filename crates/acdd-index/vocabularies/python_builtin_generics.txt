@@ -1,0 +1,15 @@
+# source: typeshed stdlib inventory (Python 3.8-3.14 curated union; offline snapshot)
+Dict
+Iterable
+List
+Mapping
+MutableMapping
+Sequence
+Set
+Tuple
+Type
+dict
+list
+set
+tuple
+type

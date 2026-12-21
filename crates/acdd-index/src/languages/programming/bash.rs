@@ -1,5 +1,6 @@
 use crate::ast::syntax::{field, text};
 use crate::languages::profile::language_profile::LanguageProfile;
+use crate::languages::profile::vocabularies;
 use crate::languages::types::{
     BindingGrammarSpec, BindingRule, CallForm, DeclarationRole, ImportPath, MetricsGrammarSpec,
     SyntaxContext, SyntaxGrammarSpec,
@@ -62,67 +63,6 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ..SyntaxGrammarSpec::DEFAULT
 };
 
-const STDLIB_BUILTINS: &[&str] = &[
-    ".",
-    ":",
-    "[",
-    "[[",
-    "alias",
-    "bg",
-    "break",
-    "builtin",
-    "caller",
-    "cd",
-    "command",
-    "compgen",
-    "complete",
-    "compopt",
-    "continue",
-    "declare",
-    "dirs",
-    "echo",
-    "enable",
-    "eval",
-    "exec",
-    "exit",
-    "export",
-    "false",
-    "fg",
-    "getopts",
-    "hash",
-    "help",
-    "jobs",
-    "kill",
-    "let",
-    "local",
-    "logout",
-    "mapfile",
-    "popd",
-    "printf",
-    "pushd",
-    "pwd",
-    "read",
-    "readarray",
-    "readonly",
-    "return",
-    "set",
-    "shift",
-    "shopt",
-    "source",
-    "suspend",
-    "test",
-    "times",
-    "trap",
-    "true",
-    "type",
-    "typeset",
-    "ulimit",
-    "umask",
-    "unalias",
-    "unset",
-    "wait",
-];
-
 fn is_top_level_or_exported(node: Syntax<'_>, source: &str) -> bool {
     let mut current = node.parent();
     let mut exported = false;
@@ -183,7 +123,7 @@ impl LanguageProfile for Bash {
     }
 
     fn is_stdlib(&self, module: &str) -> bool {
-        STDLIB_BUILTINS.contains(&module)
+        vocabularies::has(vocabularies::Vocab::BashBuiltin, module)
     }
 
     fn builtin(&self, name: &str) -> bool {

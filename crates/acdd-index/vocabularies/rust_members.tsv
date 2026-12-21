@@ -1,0 +1,21 @@
+# source: Rust standard crate roots (std/core/alloc/proc_macro; Rust 1.85)
+Slice	into_iter
+Slice	iter
+str	as_bytes
+str	bytes
+str	char_indices
+str	chars
+str	contains
+str	ends_with
+str	eq_ignore_ascii_case
+str	is_ascii
+str	is_empty
+str	len
+str	rsplit_once
+str	split
+str	split_once
+str	split_whitespace
+str	starts_with
+str	trim
+str	trim_end
+str	trim_start

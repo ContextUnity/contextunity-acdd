@@ -94,10 +94,10 @@ pub fn typed_dom_property(receiver: &str, property: &str) -> Option<&'static str
 }
 
 pub(in super::super) fn browser_global_type(name: &str) -> bool {
-    if typed_dom_receiver(name).is_some() {
-        return true;
-    }
-    matches!(name, "Response" | "Request" | "FormData" | "Blob" | "File")
+    crate::languages::profile::vocabularies::has(
+        crate::languages::profile::vocabularies::Vocab::TsDomGlobal,
+        name,
+    )
 }
 
 pub(super) fn collect_dom_function_receivers(

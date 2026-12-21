@@ -12,6 +12,8 @@ owners:
   - crates/acdd-index/src/linker/
   - crates/acdd-index/src/ast/
   - crates/acdd-index/build.rs
+  - crates/acdd-index/build_vocabularies.rs
+  - crates/acdd-index/vocabularies/
   - scripts/
   - tests/receivers/
   - tests/languages/
@@ -60,8 +62,22 @@ tags:
   - default
 scope:
   - scripts/
-  - crates/acdd-index/src/languages/programming/
+  - crates/acdd-index/build.rs
+  - crates/acdd-index/build_vocabularies.rs
+  - crates/acdd-index/vocabularies/
   - crates/acdd-index/src/languages/profile/
+  - crates/acdd-index/src/languages/programming/python/builtins.rs
+  - crates/acdd-index/src/languages/programming/python/mod.rs
+  - crates/acdd-index/src/languages/programming/typescript/builtins.rs
+  - crates/acdd-index/src/languages/programming/typescript/mod.rs
+  - crates/acdd-index/src/languages/programming/typescript/dom/
+  - crates/acdd-index/src/languages/programming/bash.rs
+  - crates/acdd-index/src/languages/programming/go.rs
+  - crates/acdd-index/src/languages/programming/rust/mod.rs
+  - crates/acdd-index/src/languages/markup/html/
+  - crates/acdd-index/src/linker/html/templates.rs
+  - crates/acdd-index/src/linker/python/semantic_context.rs
+  - crates/acdd-index/src/linker/python/base_resolution.rs
   - tests/languages/
   - docs/architecture/indexing.md
 invariants:
@@ -82,13 +98,19 @@ subtasks:
 task_ref: python-chained-value-flow-and-bound-methods
 target: "Resolve Python chained self.a.b field lookups, a().b() return-type chains, module-level bound-method variables, type aliases, **kwargs/*args, cls(), and super().method()"
 contract_revision: 1
-depends_on: []
+depends_on:
+  - generated-language-vocabularies-ssot
 tags:
   - default
 scope:
-  - crates/acdd-index/src/languages/programming/python/
-  - crates/acdd-index/src/linker/python/
-  - crates/acdd-index/src/linker/resolution/
+  - crates/acdd-index/src/languages/programming/python/value_flow/
+  - crates/acdd-index/src/linker/python/value_flow.rs
+  - crates/acdd-index/src/linker/python/receivers.rs
+  - crates/acdd-index/src/linker/python/resolution.rs
+  - crates/acdd-index/src/linker/python/semantic_context.rs
+  - crates/acdd-index/src/linker/python/profile_linker.rs
+  - crates/acdd-index/src/linker/resolution/value_flow_phase/
+  - crates/acdd-index/src/linker/value_flow/
   - tests/receivers/python/
   - tests/linker/
 invariants:
@@ -109,14 +131,16 @@ subtasks:
 task_ref: workspace-import-roots-and-external-reexports
 target: "Discover Python import roots from pytest pythonpath and pyrightconfig.json extraPaths, and classify re-exported external symbols accurately"
 contract_revision: 1
-depends_on: []
+depends_on:
+  - python-chained-value-flow-and-bound-methods
 tags:
   - default
 scope:
   - crates/acdd-index/src/languages/dependency_registry/
-  - crates/acdd-index/src/languages/programming/python/
-  - crates/acdd-index/src/linker/python/
-  - crates/acdd-index/src/linker/resolution/
+  - crates/acdd-index/src/languages/mod.rs
+  - crates/acdd-index/src/linker/python/package_exports.rs
+  - crates/acdd-index/src/linker/python/profile_linker.rs
+  - crates/acdd-index/src/linker/resolution/imports.rs
   - tests/framework_manifests/
   - tests/linker/
   - docs/reference/

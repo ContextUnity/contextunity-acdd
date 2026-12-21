@@ -1,0 +1,19 @@
+# source: Go stdlib api inventory (Go 1.24; offline snapshot)
+append
+cap
+clear
+close
+complex
+copy
+delete
+imag
+len
+make
+max
+min
+new
+panic
+print
+println
+real
+recover

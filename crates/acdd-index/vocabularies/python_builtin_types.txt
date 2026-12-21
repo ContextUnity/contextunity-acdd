@@ -1,0 +1,12 @@
+# source: typeshed stdlib inventory (Python 3.8-3.14 curated union; offline snapshot)
+bool
+bytearray
+bytes
+dict
+float
+frozenset
+int
+list
+set
+str
+tuple

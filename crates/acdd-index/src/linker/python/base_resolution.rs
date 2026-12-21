@@ -154,15 +154,35 @@ fn resolve_python_imported_base<'a>(
     }
     if targets.is_empty() && modules.is_empty() && !normalized.relative {
         let module = import.module.as_deref().unwrap_or(&import.expression);
-        let mut canonical = module.to_owned();
-        if import.expression != module {
-            canonical.push('.');
-            canonical.push_str(&import.expression);
-        }
-        if !tail.is_empty() {
-            canonical.push('.');
-            canonical.push_str(tail);
-        }
+        let candidate = if import.expression == module {
+            tail
+        } else if tail.is_empty() {
+            import.expression.as_str()
+        } else {
+            ""
+        };
+        let canonical = (!candidate.is_empty())
+            .then(|| {
+                crate::languages::profile::vocabularies::resolve_class(
+                    crate::languages::profile::vocabularies::ClassVocab::PythonClass,
+                    module,
+                    candidate,
+                )
+            })
+            .flatten()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let mut canonical = module.to_owned();
+                if import.expression != module {
+                    canonical.push('.');
+                    canonical.push_str(&import.expression);
+                }
+                if !tail.is_empty() {
+                    canonical.push('.');
+                    canonical.push_str(tail);
+                }
+                canonical
+            });
         return Base::External(canonical, module, import.line);
     }
     Base::Unknown

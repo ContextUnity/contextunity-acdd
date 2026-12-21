@@ -1,6 +1,7 @@
 use crate::ast::syntax::{field, text};
 use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
+use crate::languages::profile::vocabularies;
 use crate::languages::types::{
     call, module_stem, parse_package_declaration, BindingGrammarSpec, BindingLhsRule, BindingRule,
     CallForm, DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata,
@@ -156,56 +157,7 @@ impl LanguageProfile for Go {
             .dependencies
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        const STANDARD_PACKAGES: &[&str] = &[
-            "archive",
-            "bufio",
-            "bytes",
-            "cmp",
-            "compress",
-            "container",
-            "context",
-            "crypto",
-            "database",
-            "debug",
-            "embed",
-            "encoding",
-            "errors",
-            "expvar",
-            "flag",
-            "fmt",
-            "go",
-            "hash",
-            "html",
-            "image",
-            "index",
-            "io",
-            "iter",
-            "log",
-            "maps",
-            "math",
-            "mime",
-            "net",
-            "os",
-            "path",
-            "plugin",
-            "reflect",
-            "regexp",
-            "runtime",
-            "slices",
-            "sort",
-            "strconv",
-            "strings",
-            "sync",
-            "syscall",
-            "testing",
-            "text",
-            "time",
-            "unicode",
-            "unique",
-            "unsafe",
-        ];
-        let root = module.split('/').next().unwrap_or(module);
-        STANDARD_PACKAGES.contains(&root)
+        vocabularies::has(vocabularies::Vocab::GoStdlib, module)
     }
     fn extensions(&self) -> &'static [&'static str] {
         &["go"]
@@ -293,27 +245,7 @@ impl LanguageProfile for Go {
         }
     }
     fn builtin(&self, symbol: &str) -> bool {
-        matches!(
-            symbol,
-            "make"
-                | "new"
-                | "len"
-                | "cap"
-                | "append"
-                | "copy"
-                | "delete"
-                | "recover"
-                | "close"
-                | "panic"
-                | "print"
-                | "println"
-                | "clear"
-                | "min"
-                | "max"
-                | "complex"
-                | "real"
-                | "imag"
-        )
+        vocabularies::has(vocabularies::Vocab::GoBuiltin, symbol)
     }
 
     fn normalize_import(&self, _owner: &str, module: &str) -> Option<ImportPath> {

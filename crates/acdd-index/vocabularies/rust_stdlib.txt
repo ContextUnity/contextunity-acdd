@@ -1,0 +1,5 @@
+# source: Rust standard crate roots (std/core/alloc/proc_macro; Rust 1.85)
+alloc
+core
+proc_macro
+std
