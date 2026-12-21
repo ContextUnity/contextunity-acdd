@@ -191,6 +191,7 @@ scope:
   - crates/acdd-index/src/linker/
   - src/state_bridge/
   - src/mcp/server/worktree.rs
+  - src/mcp/server/admission.rs
   - tests/incremental/
   - docs/architecture/indexing.md
   - docs/adr/
