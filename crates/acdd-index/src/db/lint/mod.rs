@@ -69,6 +69,9 @@ pub struct LintRequest<'a> {
 pub struct LintReport {
     categories: Vec<LintCategory>,
     pub(crate) rules_evaluated: usize,
+    /// Rule identifiers actively evaluated in this run (excludes disabled rules).
+    #[serde(default)]
+    pub(crate) evaluated_rule_ids: Vec<String>,
     pub(crate) violations: Vec<LintViolation>,
     reuse_hints: Vec<String>,
     /// Enabled diff-scoped rules that could not compare against a baseline revision, with why.
@@ -233,6 +236,7 @@ fn evaluate_lint_uncached(
     Ok(LintReport {
         categories,
         rules_evaluated: active_rules.len(),
+        evaluated_rule_ids: active_rules.iter().map(|r| r.spec.id.clone()).collect(),
         violations,
         reuse_hints: diff_reuse_hints,
         skipped_rules: registry::skipped_rules(&passes, &inputs.baseline, diff),
@@ -615,21 +619,24 @@ fn slice_report(
     };
     let need_rules = req_categories.contains(&LintCategory::Arch)
         || req_categories.contains(&LintCategory::Docs);
-    let rules_evaluated = if !need_rules {
-        0
+    let (rules_evaluated, evaluated_rule_ids) = if !need_rules {
+        (0, Vec::new())
     } else if let Some(ids) = rule_ids {
         let arch_cfg = catalog::rules::resolve_architecture(request.architecture);
-        catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?
+        let matched: Vec<String> = catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?
             .rules
-            .iter()
+            .into_iter()
             .filter(|r| ids.iter().any(|id| id == &r.spec.id))
-            .count()
+            .map(|r| r.spec.id)
+            .collect();
+        (matched.len(), matched)
     } else {
-        superset.rules_evaluated
+        (superset.rules_evaluated, superset.evaluated_rule_ids.clone())
     };
     Ok(LintReport {
         categories: req_categories.to_vec(),
         rules_evaluated,
+        evaluated_rule_ids,
         violations,
         reuse_hints,
         skipped_rules,
@@ -938,6 +945,7 @@ mod tests {
         let superset = Arc::new(LintReport {
             categories: LintCategory::ALL.to_vec(),
             rules_evaluated: 12,
+            evaluated_rule_ids: Vec::new(),
             violations: vec![
                 mk(
                     LintCategory::Syntax,

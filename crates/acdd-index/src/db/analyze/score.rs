@@ -350,7 +350,6 @@ impl AxisBucket {
             self.coverage_notes.insert(note.into());
         }
     }
-    #[cfg(not(feature = "lint"))]
     fn set_unavailable(&mut self, note: impl Into<String>) {
         self.coverage = Some(AxisCoverage::Unavailable);
         self.coverage_notes.insert(note.into());
@@ -546,6 +545,18 @@ fn collect_signals(
         let note = "no architecture lint config provided".to_owned();
         partial_reasons.push(note.clone());
         collector.buckets[ScoreAxisId::BoundaryDocAlignment.index()].set_partial(note);
+    }
+    let perf_evaluated = report.evaluated_rule_ids.iter().any(|id| {
+        id.starts_with("PERF-")
+            && !report
+                .skipped_rules
+                .iter()
+                .any(|s| s.rule_id.as_str() == id)
+    });
+    if !perf_evaluated {
+        let note = "no PERF-* rules evaluated".to_owned();
+        partial_reasons.push(note.clone());
+        collector.buckets[ScoreAxisId::Performance.index()].set_unavailable(note);
     }
     record_allow_debt(
         inputs.root,

@@ -18,6 +18,8 @@ use std::time::Instant;
 
 /// Default maximum total size (in MiB) across retained `.acdd/run/*` trace directories.
 const DEFAULT_MAX_RETAINED_TRACE_MIB: u64 = 128;
+const DEBUG_LOG_PREFIX: &str = "command-log-debug--";
+const DEBUG_LOG_SUFFIX: &str = ".jsonl";
 
 /// W3C Trace Context span guard recording bounded span events into `<primary_worktree>/.acdd/run/<run_id>/traces.jsonl`.
 pub struct SpanGuard {
@@ -303,6 +305,142 @@ fn enforce_trace_retention(
         Some(max_total_bytes),
         Some(current_run_id),
     );
+    let today_log = format!("{DEBUG_LOG_PREFIX}{}{DEBUG_LOG_SUFFIX}", utc_date_and_timestamp().0);
+    prune_old_debug_logs(
+        primary,
+        retain_traces,
+        max_retained_trace_mib,
+        Some(&today_log),
+        None,
+    );
+}
+
+struct DebugLogCandidate {
+    name: String,
+    mtime: std::time::SystemTime,
+    bytes: u64,
+    path: PathBuf,
+}
+
+/// Pure retention selector returning debug log paths that exceed count or byte bounds.
+fn select_debug_logs_to_prune(
+    entries: Vec<DebugLogCandidate>,
+    exempt_file: Option<&str>,
+    reserved_active_bytes: Option<u64>,
+    retain_traces: usize,
+    max_total_bytes: u64,
+) -> Vec<PathBuf> {
+    let mut kept_count = usize::from(exempt_file.is_some() && reserved_active_bytes.is_some());
+    let mut kept_bytes = reserved_active_bytes.unwrap_or(0);
+    let mut candidates = Vec::new();
+    for entry in entries {
+        if exempt_file == Some(entry.name.as_str()) {
+            if reserved_active_bytes.is_none() {
+                kept_count = kept_count.saturating_add(1);
+                kept_bytes = kept_bytes.saturating_add(entry.bytes);
+            }
+        } else {
+            candidates.push(entry);
+        }
+    }
+    // Sort newest first by filename (YYYY-MM-DD) descending, then mtime descending.
+    candidates.sort_by(|a, b| b.name.cmp(&a.name).then_with(|| b.mtime.cmp(&a.mtime)));
+
+    let max_files = retain_traces.max(1);
+    let mut prune = Vec::new();
+    let mut iter = candidates.into_iter();
+    for candidate in iter.by_ref() {
+        let next_bytes = kept_bytes.saturating_add(candidate.bytes);
+        if kept_count < max_files && next_bytes <= max_total_bytes {
+            kept_count = kept_count.saturating_add(1);
+            kept_bytes = next_bytes;
+        } else {
+            prune.push(candidate.path);
+            break;
+        }
+    }
+    prune.extend(iter.map(|c| c.path));
+    prune
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveLogAction {
+    Append,
+    Rotate,
+    SkipOversized,
+}
+
+fn decide_active_log_action(
+    active_bytes: u64,
+    entry_bytes: u64,
+    max_total_bytes: u64,
+) -> ActiveLogAction {
+    if entry_bytes > max_total_bytes {
+        ActiveLogAction::SkipOversized
+    } else if active_bytes.saturating_add(entry_bytes) > max_total_bytes {
+        ActiveLogAction::Rotate
+    } else {
+        ActiveLogAction::Append
+    }
+}
+
+/// Prunes old or oversized `.acdd/command-log-debug--*.jsonl` files under `retain_traces` and
+/// `max_retained_trace_mib` bounds, exempting `exempt_file` and never following symlinks.
+fn prune_old_debug_logs(
+    primary: &Path,
+    retain_traces: usize,
+    max_retained_trace_mib: u64,
+    exempt_file: Option<&str>,
+    reserved_active_bytes: Option<u64>,
+) {
+    let acdd_dir = primary.join(".acdd");
+    let Ok(dir_meta) = std::fs::symlink_metadata(&acdd_dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&acdd_dir) else {
+        return;
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(DEBUG_LOG_PREFIX) || !name.ends_with(DEBUG_LOG_SUFFIX) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        found.push(DebugLogCandidate {
+            name: name.to_owned(),
+            mtime: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            bytes: meta.len(),
+            path,
+        });
+    }
+
+    let max_total_bytes = max_retained_trace_mib.saturating_mul(1024 * 1024);
+    for old_path in select_debug_logs_to_prune(
+        found,
+        exempt_file,
+        reserved_active_bytes,
+        retain_traces,
+        max_total_bytes,
+    ) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "debug log pruning is best-effort and reruns later"
+        )]
+        // allow-discard: best-effort retention; failures keep logs
+        let _ = std::fs::remove_file(old_path);
+    }
 }
 
 fn utc_date_and_timestamp() -> (String, String) {
@@ -391,15 +529,50 @@ fn write_entry_sync(root: &Path, date: &str, line: &str) {
     let resolved = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
     let target_root = resolved.canonicalize().unwrap_or(resolved);
     let rel_dir = Path::new(".acdd");
-    let rel_file = rel_dir.join(format!("command-log-debug--{date}.jsonl"));
+    let file_name = format!("{DEBUG_LOG_PREFIX}{date}{DEBUG_LOG_SUFFIX}");
+    let rel_file = rel_dir.join(&file_name);
     let directory = target_root.join(rel_dir);
     let destination = target_root.join(&rel_file);
     if let Err(error) = ensure_confined_dir_all(&target_root, rel_dir) {
         report_log_error("create directory", &directory, &error);
         return;
     }
+    let retain_traces = acdd_core::config::load_adapter(&target_root, None)
+        .map(|a| a.retain_traces)
+        .unwrap_or(acdd_core::config::DEFAULT_RETAIN_TRACES);
+    let max_total_bytes = DEFAULT_MAX_RETAINED_TRACE_MIB.saturating_mul(1024 * 1024);
+    let entry_bytes = u64::try_from(line.len().saturating_add(1)).unwrap_or(u64::MAX);
+    let active_bytes = std::fs::symlink_metadata(&destination)
+        .ok()
+        .filter(|m| !m.file_type().is_symlink() && m.is_file())
+        .map_or(0, |m| m.len());
+    let action = decide_active_log_action(active_bytes, entry_bytes, max_total_bytes);
+    let resulting_active_bytes = match action {
+        ActiveLogAction::SkipOversized => {
+            report_log_error(
+                "skip oversized entry in",
+                &destination,
+                &format!("entry {entry_bytes} bytes exceeds {max_total_bytes}-byte cap"),
+            );
+            return;
+        }
+        ActiveLogAction::Rotate => entry_bytes,
+        ActiveLogAction::Append => active_bytes.saturating_add(entry_bytes),
+    };
+    prune_old_debug_logs(
+        &target_root,
+        retain_traces,
+        DEFAULT_MAX_RETAINED_TRACE_MIB,
+        Some(&file_name),
+        Some(resulting_active_bytes),
+    );
     let mut open_opts = OpenOptions::new();
-    open_opts.create(true).append(true);
+    open_opts.create(true);
+    if action == ActiveLogAction::Rotate {
+        open_opts.write(true).truncate(true);
+    } else {
+        open_opts.append(true);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -463,4 +636,88 @@ pub fn log_cli(
     };
 
     write_entry(root, &date_str, &entry);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        decide_active_log_action, select_debug_logs_to_prune, ActiveLogAction, DebugLogCandidate,
+    };
+    use std::path::PathBuf;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn cand(name: &str, secs: u64, bytes: u64) -> DebugLogCandidate {
+        DebugLogCandidate {
+            name: name.to_owned(),
+            mtime: UNIX_EPOCH + Duration::from_secs(secs),
+            bytes,
+            path: PathBuf::from(name),
+        }
+    }
+
+    #[test]
+    fn select_debug_logs_to_prune_enforces_count_and_byte_caps() {
+        let today = "command-log-debug--2099-01-01.jsonl";
+        let old = "command-log-debug--2020-01-01.jsonl";
+        let mid = "command-log-debug--2020-01-02.jsonl";
+        let new = "command-log-debug--2020-01-03.jsonl";
+
+        let by_count = select_debug_logs_to_prune(
+            vec![
+                cand(today, 1, 10),
+                cand(old, 10, 10),
+                cand(mid, 20, 10),
+                cand(new, 30, 10),
+            ],
+            Some(today),
+            None,
+            2,
+            1024,
+        );
+        assert_eq!(by_count, vec![PathBuf::from(mid), PathBuf::from(old)]);
+
+        // Cleanup without a pending write or on-disk active file must not evict within-bound history.
+        let cleanup = select_debug_logs_to_prune(
+            vec![cand(mid, 20, 10), cand(new, 30, 10)],
+            Some(today),
+            None,
+            2,
+            1024,
+        );
+        assert!(cleanup.is_empty());
+        // New day file not yet on disk still reserves 1 slot on write; reserved bytes evict hist.
+        let new_day = select_debug_logs_to_prune(
+            vec![cand(mid, 20, 10), cand(new, 30, 10)],
+            Some(today),
+            Some(50),
+            2,
+            1024,
+        );
+        assert_eq!(new_day, vec![PathBuf::from(mid)]);
+        let post_write = select_debug_logs_to_prune(
+            vec![cand(today, 1, 1), cand(new, 30, 127)],
+            Some(today),
+            Some(2),
+            2,
+            128,
+        );
+        assert_eq!(post_write, vec![PathBuf::from(new)]);
+
+        // Strict oldest-first eviction: 600 fits in 1000, 500 does not, so 100 is also evicted.
+        let uneven = select_debug_logs_to_prune(
+            vec![cand(new, 30, 600), cand(mid, 20, 500), cand(old, 10, 100)],
+            None,
+            None,
+            10,
+            1000,
+        );
+        assert_eq!(uneven, vec![PathBuf::from(mid), PathBuf::from(old)]);
+
+        assert_eq!(decide_active_log_action(900, 50, 1000), ActiveLogAction::Append);
+        assert_eq!(decide_active_log_action(960, 50, 1000), ActiveLogAction::Rotate);
+        assert_eq!(
+            decide_active_log_action(0, 1001, 1000),
+            ActiveLogAction::SkipOversized
+        );
+    }
 }

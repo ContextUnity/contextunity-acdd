@@ -152,4 +152,26 @@ fn debug_logger_writes_to_acdd_directory() {
     assert_eq!(mcp_entry["tool"], "code_map_inspect");
     assert_eq!(mcp_entry["parameters"]["selector"], "foo::bar");
     assert_eq!(mcp_entry["output"]["found"], true);
+
+    // Count retention via SpanGuard::finish: keep today's log plus newest historical log when retain_traces=2.
+    let acdd_dir = root.join(".acdd");
+    let old_log = acdd_dir.join("command-log-debug--2020-01-01.jsonl");
+    let mid_log = acdd_dir.join("command-log-debug--2020-01-02.jsonl");
+    let new_log = acdd_dir.join("command-log-debug--2020-01-03.jsonl");
+    fs::write(&old_log, "{\"old\":true}\n").unwrap();
+    fs::write(&mid_log, "{\"mid\":true}\n").unwrap();
+    fs::write(&new_log, "{\"new\":true}\n").unwrap();
+    let ctx = WorktreeSpanContext {
+        run_id: RunId::new("run-debug-retention").unwrap(),
+        node_id: acdd_core::contracts::ids::NodeId::new("t1.build").unwrap(),
+        trace_id: TraceId::new(),
+        span_id: SpanId::new(),
+    };
+    let mut retain_guard = SpanGuard::from_worktree_context(root, Some(&ctx), "acdd_verify", 2);
+    retain_guard.set_status("ok");
+    retain_guard.finish();
+    assert!(expected_jsonl_file.exists(), "exempt today log kept");
+    assert!(new_log.exists(), "newest historical log kept");
+    assert!(!mid_log.exists(), "older historical log pruned by count");
+    assert!(!old_log.exists(), "oldest historical log pruned by count");
 }
