@@ -10,9 +10,9 @@ pub use decl::{
 };
 
 use acdd_core::errors::{AcddError, ErrorCode};
-use decl::REMOVED_KEYS;
 use decl::OptionKind;
 pub use decl::OptionValue;
+use decl::REMOVED_KEYS;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Mapping;

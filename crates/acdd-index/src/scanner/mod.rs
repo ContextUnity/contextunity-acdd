@@ -19,10 +19,10 @@ use crate::models::FileEntry;
 use acdd_core::config::paths::check_root_scope;
 pub use acdd_core::config::paths::resolve_file_path;
 use acdd_core::config::resolve_memory_budget_bytes;
-pub use acdd_core::config::schema::{Adapter, LinkedWorkspace};
 use acdd_core::config::schema::ScannerLimits;
 #[cfg(test)]
 use acdd_core::config::schema::SpecConfig;
+pub use acdd_core::config::schema::{Adapter, LinkedWorkspace};
 pub use traverse::{
     nested_files_ignoring, skips_rel_path, try_workspace_files_ignoring, workspace_files,
     workspace_files_ignoring, PathPatterns, WalkOptions,
@@ -120,7 +120,6 @@ pub struct BuildReport {
     /// Schema version used by the engine to create the database.
     pub engine_schema_version: &'static str,
 }
-
 
 type DirEntryCache = BTreeMap<PathBuf, BTreeMap<std::ffi::OsString, fs::FileType>>;
 
