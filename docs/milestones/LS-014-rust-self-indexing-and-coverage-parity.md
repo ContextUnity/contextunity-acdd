@@ -1,18 +1,19 @@
 ---
 id: LS-014-rust-self-indexing-and-coverage-parity
-title: "Rust self-indexing accuracy (macro newtypes, integration test crate roots, primitive builtins) and coverage-reason parity"
+title: "Rust self-indexing accuracy (macro projection, #[path] test crate roots, builtins, closures) and canonical coverage-reason parity"
 spec: contract
 status: planned
-depends_on:
-  - LS-013-cross-repo-indexer-accuracy-and-lint-guards
+depends_on: []
 guidance:
   hitl: pro
 owners:
+  - crates/acdd-core/src/contracts/
   - crates/acdd-index/src/ast/
   - crates/acdd-index/src/db/analyze/
   - crates/acdd-index/src/db/reader/
   - crates/acdd-index/src/languages/programming/rust/
   - crates/acdd-index/src/linker/
+  - src/format/discovery/
   - tests/core/
   - tests/languages/
   - tests/linker/
@@ -23,13 +24,14 @@ owners:
   - ROADMAP.md
   - CHANGELOG.md
 invariants:
-  - 'INV-RUST-MACRO-DECLARATION-EXTRACT: Declarative `macro_rules!` newtype and key-enum invocations (`define_ident_newtype!`, `define_oid_newtype!`, and sibling declaration-generating patterns) emit addressable Rust type nodes and standard inherent methods without fabricating unverified links.'
-  - 'INV-RUST-INTEGRATION-CRATE-ROOT: Rust integration test binaries (`tests/<bin>.rs` and `crates/*/tests/<bin>.rs`) resolve `crate::` imports relative to their enclosing integration-test crate root rather than `src/lib.rs`, and primitive associated constants (`usize::MAX`, etc.) classify as `language_builtin`.'
-  - 'INV-COVERAGE-REASON-SURFACE-PARITY: SQL `resolution_coverage`/`coverage_reasons` labels and `code_map_overview` diagnostic buckets report consistent reason names without silently relabeling `shadowed_binding` into `unresolved_receiver_type`.'
+  - 'INV-SINGLE-OWNER: Extend the existing declarative macro projector (`languages/programming/rust/macros/`), keep one canonical `UnresolvedReason` label table in `crates/acdd-core/src/contracts/facts.rs`, and never fabricate unverified heuristic links.'
+  - 'INV-RUST-INTEGRATION-CRATE-ROOT: Rust integration test binaries (`tests/<bin>.rs`, `crates/*/tests/<bin>.rs`), `#[path = "..."] mod ...;` declarations, and `#[cfg(test)]` `use super::*` resolve against their owning crate/module root while isolating `src/lib.rs`.'
+  - 'INV-COVERAGE-REASON-SURFACE-PARITY: Every `UnresolvedReason` variant maps 1:1 from linker emission through persisted `coverage_reasons.name` to `code_map_overview`, with primary and linked workspace diagnostics kept separate.'
 acceptance_criteria:
-  - 'AC-1: Macro-generated domain newtypes and key enums (`RunId`, `WorkerId`, `TaskRef`, `RunName`, `NodeId`, `RuleId`, `SessionId`, `ThreadId`, `CommandId`, `ActionId`, `NodeDetailKey`) materialize as addressable Rust nodes so cross-crate imports and `::new`/`as_str` calls resolve without cascading `alias_target_missing`, `no_lexical_candidate`, and `no_verified_method` failures.'
-  - 'AC-2: All 69 `missing_indexed_import` unresolved entries in `contextunity-acdd` integration test suites (`tests/mcp/*.rs`, `crates/acdd-state/tests/state_integration/**/*.rs`, `tests/framework_manifests/**/*.rs`) resolve `crate::...` against their owning `tests/<bin>.rs` root, primitive associated constants (`usize::MAX`, etc.) classify as `language_builtin`, and `trait_object_dispatch` `analysis_gap` (570) is explicitly tracked and classified with deterministic diagnostics.'
-  - 'AC-3: `resolution_coverage` / `coverage_reasons` SQL queries and `code_map_overview` share one canonical reason-label mapping, reconciling the `shadowed_binding` (8,066 in `commerce`) vs `unresolved_receiver_type` (7,728) discrepancy.'
+  - 'AC-1: Extending the existing `project_cross_module_macros` projector handles multi-arm/recursive/nested `macro_rules!` (`define_ident_newtype!`, `define_oid_newtype!`, `impl_validated_str_newtype!`, `closed_wire_enum!`, `closed_lint_enum!`, `tool_ids!`, `std::thread_local!`) across crates, achieving `0` `macro_expansion_not_analyzed` for declarative macros while explicitly fencing proc/cfg-ambiguous macros.'
+  - 'AC-2: `#[path = "..."] mod ...;` declarations, integration-test `crate::` roots, `#[cfg(test)]` `use super::*` through `pub use` re-exports, primitive associated constants (`usize::MAX`, `u64::MAX`, `u32::MAX`, `i64::MAX`), `impl WorkspaceTrait for Primitive` (`binary.rs`), and prelude `Type::from` resolve cleanly; and closed `trait_object_dispatch` emits deterministic `possible_calls` edges (ADR 0010) while preserving already-resolved sites.'
+  - 'AC-3: `UnresolvedReason` adds canonical `UnresolvedReceiverType` and `DynamicCallback` variants (append-only IDs, bumped `schema_version`), linker emits them directly instead of falling back to `ShadowedBinding`, `diagnostics.rs` removes `.contains(''.'')` text relabeling across all 4 reason substitutions (`ShadowedBinding`, `ExternalImportCall`, `ambiguous`), one label table in `acdd-core` serves SQL and `overview`, and `overview` separates primary vs linked workspace counts.'
+  - 'AC-4: Language-agnostic receiver inference resolves closure parameters, iterator items, `with ... as` bindings, union receivers, and intermediate call chains (`s.trim().is_empty()`, `workspace.root().join()`), removing false `dynamic_callee` labels.'
 required_skills:
   - acdd
   - contract-planning
@@ -38,71 +40,44 @@ repositories: []
 linked_to: []
 ---
 
-# LS-014: Rust self-indexing accuracy and coverage-reason parity
+# LS-014: Rust self-indexing accuracy and canonical coverage-reason parity
 
-Addresses the Rust-specific indexer/linker gaps and cross-surface coverage-reason drift uncovered by the 6-repository audit (`contextunity-acdd` was outside `LS-013`'s 5-repo audit scope and currently sits at 82.0% Resolution Health with 22,302 unresolved references). Closes macro-generated newtype/enum visibility, integration-test crate-root `crate::` resolution, Rust primitive associated constant classification, `trait_object_dispatch` accounting, and `shadowed_binding` vs `unresolved_receiver_type` parity between SQL and `code_map_overview`.
+Independent of `LS-013` (`depends_on: []` — improves ACDD's own `dead_tails` and `perf.no_io_in_loop` precision immediately). Snapshot counts from the 6-repo audit (`~22,302` unresolved, `69` `missing_indexed_import`, `570` `trait_object_dispatch`, `9,110` `shadowed_binding`) are historical context; acceptance criteria are behavioral.
 
 ## Tasks in this milestone
 
-### task: rust-macro-newtype-and-enum-extraction
+### task: rust-macro-projection-expansion
 
 ```yaml
-task_ref: rust-macro-newtype-and-enum-extraction
-target: "Extract addressable Rust type declarations and standard inherent methods from declarative `macro_rules!`-generated newtype and string-key enum invocations (`define_ident_newtype!`, `define_oid_newtype!`, `NodeDetailKey`) without fabricating heuristic links"
+task_ref: rust-macro-projection-expansion
+target: "Extend the existing `project_cross_module_macros` projector to handle multi-arm, recursive, and nested declarative `macro_rules!` invocations (`define_ident_newtype!`, `define_oid_newtype!`, `impl_validated_str_newtype!`, `closed_wire_enum!`, `closed_lint_enum!`, `tool_ids!`, `std::thread_local!`) across crates without fabricating links for proc or cfg-ambiguous macros"
 contract_revision: 1
 depends_on: []
 tags:
   - default
 scope:
-  - crates/acdd-index/src/languages/programming/rust/
-  - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/languages/programming/rust/macros/
+  - crates/acdd-index/src/linker/
   - tests/languages/
 invariants:
-  - 'INV-RUST-MACRO-DECLARATION-EXTRACT: Declaration-generating Rust `macro_rules!` invocations emit deterministic type and method nodes backed by the macro definition in the same crate.'
+  - 'INV-SINGLE-OWNER: Extend the existing declarative macro projector in `languages/programming/rust/macros/` instead of adding a parallel macro synthesizer.'
 acceptance_criteria:
-  - 'AC-1: `RunId`, `WorkerId`, `TaskRef`, `RunName`, `NodeId`, `RuleId`, `SessionId`, `ThreadId`, `CommandId`, `ActionId`, and `NodeDetailKey` materialize as addressable Rust nodes with inherent `new`/`as_str` methods, eliminating their cascading `alias_target_missing`, `no_lexical_candidate`, and `no_verified_method` diagnostics.'
+  - 'AC-1: Declarative macro-generated newtypes, enums, tool-id tables, and `thread_local!` bindings materialize as addressable Rust nodes across crates (`0` `macro_expansion_not_analyzed` for declarative macros), with explicit negative boundaries for proc macros and cfg-ambiguous expansions.'
 status: planned
 subtasks:
-  - subtask_ref: rust-macro-rules-type-synthesis
-    title: "Match local macro_rules! definitions generating struct/enum items and emit addressable Rust nodes at invocation sites"
-  - subtask_ref: rust-macro-newtype-regression-tests
-    title: "Add table-driven Rust macro newtype/enum extraction and method-resolution regression tests"
+  - subtask_ref: expand-cross-module-macro-projector
+    title: "Support multi-arm/recursive/nested macro_rules! patterns (newtypes, validated str, closed enums, tool_ids, thread_local) across crates"
+  - subtask_ref: rust-macro-projection-tests
+    title: "Add cross-crate macro projection and proc/cfg-ambiguous negative-boundary regression tests"
 ```
 
-### task: coverage-reason-overview-and-sql-parity
+### task: rust-test-crate-roots-path-attr-and-builtins
 
 ```yaml
-task_ref: coverage-reason-overview-and-sql-parity
-target: "Unify `resolution_coverage` / `coverage_reasons` SQL labels and `code_map_overview` diagnostic bucket names so `shadowed_binding` and `unresolved_receiver_type` report identical semantics across both surfaces"
+task_ref: rust-test-crate-roots-path-attr-and-builtins
+target: "Resolve Rust `#[path = \"...\"] mod ...;` declarations, integration-test `crate::` roots, `#[cfg(test)]` `use super::*` via `pub use` re-exports, primitive associated constants (`usize::MAX`, etc.), `impl WorkspaceTrait for Primitive`, prelude `Type::from`, and closed `trait_object_dispatch` `possible_calls` edges"
 contract_revision: 1
 depends_on: []
-tags:
-  - default
-scope:
-  - crates/acdd-index/src/db/reader/
-  - crates/acdd-index/src/db/analyze/
-  - tests/core/
-  - docs/reference/acdd.md
-invariants:
-  - 'INV-COVERAGE-REASON-SURFACE-PARITY: Every `UnresolvedReason` variant maps 1:1 between persisted `coverage_reasons.name` and rendered `code_map_overview` diagnostics.'
-acceptance_criteria:
-  - 'AC-3: SQL queries against `resolution_coverage` + `coverage_reasons` and `code_map_overview` produce identical counts and reason names for `shadowed_binding` and `unresolved_receiver_type`, with regression coverage proving zero silent relabeling.'
-status: planned
-subtasks:
-  - subtask_ref: reconcile-shadowed-binding-overview-mapping
-    title: "Align overview diagnostic aggregation with persisted coverage_reasons.name so shadowed_binding is never silently relabeled as unresolved_receiver_type"
-  - subtask_ref: coverage-reason-parity-tests-and-docs
-    title: "Add SQL-vs-overview parity tests and document canonical coverage_reasons semantics in docs/reference/acdd.md"
-```
-
-### task: rust-integration-test-crate-roots-and-builtins
-
-```yaml
-task_ref: rust-integration-test-crate-roots-and-builtins
-target: "Bind `crate::` resolution inside Rust integration test binaries (`tests/<bin>.rs` and `crates/*/tests/<bin>.rs`) to their owning test crate root, classify primitive associated constants (`usize::MAX`) as `language_builtin`, and surface explicit `trait_object_dispatch` diagnostics"
-contract_revision: 1
-depends_on:
-  - rust-macro-newtype-and-enum-extraction
 tags:
   - default
 scope:
@@ -112,13 +87,68 @@ scope:
   - tests/receivers/
   - docs/architecture/indexing.md
 invariants:
-  - 'INV-RUST-INTEGRATION-CRATE-ROOT: Every Rust integration test binary acts as its own `crate::` resolution root while keeping `src/lib.rs` resolution isolated.'
+  - 'INV-RUST-INTEGRATION-CRATE-ROOT: Every integration test binary, `#[path]` module, and `#[cfg(test)]` submodule resolves relative to its owning crate/module root without polluting `src/lib.rs`.'
 acceptance_criteria:
-  - 'AC-2: All 69 `missing_indexed_import` unresolved entries across `tests/mcp/*.rs`, `crates/acdd-state/tests/state_integration/**/*.rs`, and `tests/framework_manifests/**/*.rs` resolve against their owning `tests/<bin>.rs` crate root; `usize::MAX` and sibling primitive associated constants classify as `language_builtin`; and `trait_object_dispatch` `analysis_gap` entries (570) are explicitly accounted for without false `no_verified_method` noise.'
+  - 'AC-2: Integration-test `crate::` imports, `#[path = "..."] mod ...;` modules (clearing cascading test unresolved entries in `tests/core.rs`/`tests/mcp.rs`), `#[cfg(test)]` `use super::*` through `pub use`, primitive assoc consts, `impl Trait for Primitive`, and prelude `Type::from` resolve cleanly; closed `trait_object_dispatch` emits deterministic `possible_calls` edges (ADR 0010).'
 status: planned
 subtasks:
-  - subtask_ref: rust-integration-test-crate-root-resolution
-    title: "Resolve crate:: paths inside tests/<bin>/ submodules against their enclosing integration-test root file"
-  - subtask_ref: rust-primitive-assoc-consts-and-trait-dispatch
-    title: "Classify Rust primitive associated constants as language_builtin and verify trait_object_dispatch analysis_gap accounting"
+  - subtask_ref: path-attr-test-roots-and-cfg-test-reexports
+    title: "Resolve #[path = '...'] mod declarations, integration-test crate:: roots, and #[cfg(test)] pub use re-exports"
+  - subtask_ref: primitive-builtins-and-trait-object-possible-calls
+    title: "Classify primitive assoc consts, impl Trait for Primitive, prelude Type::from, and emit possible_calls for closed trait_object_dispatch"
+```
+
+### task: coverage-reason-canonical-parity
+
+```yaml
+task_ref: coverage-reason-canonical-parity
+target: "Add append-only `UnresolvedReason::{UnresolvedReceiverType, DynamicCallback}` variants in `acdd-core`, emit them directly from the linker instead of `ShadowedBinding`, eliminate all 4 text relabelings in `diagnostics.rs`, share one label table between SQL and `overview`, and separate primary vs linked workspace counts in `overview`"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/contracts/facts.rs
+  - crates/acdd-index/src/linker/resolution/value_flow_phase/dispatch.rs
+  - crates/acdd-index/src/db/reader/diagnostics.rs
+  - crates/acdd-index/src/db/reader/search.rs
+  - src/format/discovery/overview.rs
+  - tests/core/
+  - docs/reference/acdd.md
+invariants:
+  - 'INV-COVERAGE-REASON-SURFACE-PARITY: Every `UnresolvedReason` variant maps 1:1 from linker emission through `coverage_reasons.name` to rendered `overview` buckets, keeping primary and linked workspace counts separate.'
+acceptance_criteria:
+  - 'AC-3: `UnresolvedReceiverType` and `DynamicCallback` persist directly with bumped `schema_version`; `.contains(''.'')` heuristic relabeling is removed for all 4 substitutions (`ShadowedBinding`, `ExternalImportCall`, `ambiguous`); SQL and `code_map_overview` report identical counts and labels; and `overview` displays primary vs linked workspace counts separately.'
+status: planned
+subtasks:
+  - subtask_ref: canonical-unresolved-reason-variants-and-emission
+    title: "Add UnresolvedReceiverType and DynamicCallback to UnresolvedReason (append-only, schema bump) and emit directly from linker"
+  - subtask_ref: remove-diagnostics-relabeling-and-split-overview
+    title: "Remove diagnostics.rs text relabeling, share one acdd-core label table, and separate primary vs linked counts in overview"
+```
+
+### task: closure-iterator-and-chain-receiver-inference
+
+```yaml
+task_ref: closure-iterator-and-chain-receiver-inference
+target: "Infer types for closure parameters, iterator items, `with ... as` bindings, union receivers, and intermediate call chains (`s.trim().is_empty()`, `workspace.root().join()`) language-agnostically, removing false `dynamic_callee` diagnostics"
+contract_revision: 1
+depends_on:
+  - rust-test-crate-roots-path-attr-and-builtins
+  - coverage-reason-canonical-parity
+tags:
+  - default
+scope:
+  - crates/acdd-index/src/linker/resolution/value_flow_phase/
+  - tests/receivers/
+invariants:
+  - 'INV-SHARED-CODE-LANGUAGE-FREE: Closure/iterator/chain receiver inference runs on language-agnostic value-flow facts without hardcoded language branches.'
+acceptance_criteria:
+  - 'AC-4: Closure parameters, iterator elements, `with ... as` targets, union receivers, and chained calls (`s.trim().is_empty()`, `workspace.root().join()`) resolve deterministically without false `dynamic_callee` or `shadowed_binding` fallbacks.'
+status: planned
+subtasks:
+  - subtask_ref: closure-and-iterator-item-type-inference
+    title: "Propagate expected parameter and item types into closures, iterators, and with-as bindings"
+  - subtask_ref: union-receiver-and-chain-resolution
+    title: "Resolve union receivers and intermediate method-chain types with regression matrix in tests/receivers/"
 ```
