@@ -2,7 +2,7 @@ use super::support::git_cmd;
 use acdd_core::{
     config::Adapter,
     fs::temp::ScopedTempDir,
-    git::{materialize_git_tree, materialize_git_tree_skip_symlinks},
+    git::materialize_git_tree,
     path_policy::WorkspacePathPolicy,
     ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
 };
@@ -59,13 +59,15 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
     init_fixture_repo(root);
 
     // 1. Confined materialization + unresolved ref rejection + clean drop.
-    let (oid, mat) = materialize_git_tree(root, "HEAD", "acdd-score-test").unwrap();
+    let (oid, mat) = materialize_git_tree(root, "HEAD", "acdd-score-test", false).unwrap();
     assert!(!oid.is_empty());
     assert!(mat.path().join("src/lib.rs").is_file());
     let mat_path = mat.path().to_path_buf();
     drop(mat);
     assert!(!mat_path.exists(), "ScopedTempDir must clean up on drop");
-    assert!(materialize_git_tree(root, "refs/heads/does-not-exist", "acdd-score-test").is_err());
+    assert!(
+        materialize_git_tree(root, "refs/heads/does-not-exist", "acdd-score-test", false).is_err()
+    );
 
     // Symlink rejection in a committed tree.
     #[cfg(unix)]
@@ -73,13 +75,13 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
         std::os::unix::fs::symlink("src/lib.rs", root.join("link.rs")).unwrap();
         git_cmd(root, &["add", "link.rs"]);
         git_cmd(root, &["commit", "-m", "add symlink"]);
-        let err = materialize_git_tree(root, "HEAD", "acdd-score-sym")
+        let err = materialize_git_tree(root, "HEAD", "acdd-score-sym", false)
             .err()
             .expect("symlink tree must fail closed")
             .to_string();
         assert!(err.contains("BASELINE_SYMLINK_REJECTED"), "{err}");
         let (_oid_skip, mat_skip) =
-            materialize_git_tree_skip_symlinks(root, "HEAD", "acdd-score-sym-skip").unwrap();
+            materialize_git_tree(root, "HEAD", "acdd-score-sym-skip", true).unwrap();
         assert!(mat_skip.path().join("src/lib.rs").is_file());
         assert!(
             std::fs::symlink_metadata(mat_skip.path().join("link.rs")).is_err(),
@@ -100,7 +102,7 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
         ],
     );
     git_cmd(root, &["commit", "-m", "add submodule"]);
-    let sub_err = materialize_git_tree(root, "HEAD", "acdd-score-sub")
+    let sub_err = materialize_git_tree(root, "HEAD", "acdd-score-sub", false)
         .err()
         .expect("submodule tree must fail closed")
         .to_string();

@@ -512,28 +512,11 @@ fn normalize_no_index_mode_headers(
 }
 
 /// Materializes the Git tree at `rev` into a confined RAII temporary directory without mutating
-/// `worktree`. Fails closed on missing/malformed refs, symlinks (`120000`), submodules (`160000`),
-/// or path traversal entries. Returns `(canonical_oid, ScopedTempDir)`.
+/// `worktree`. Fails closed on missing/malformed refs, submodules (`160000`), non-blobs, or path
+/// traversal entries. When `skip_symlinks` is `true`, symlink entries (`120000`) are skipped
+/// instead of failing or creating symlinks on disk; when `false`, symlinks fail closed with
+/// `BASELINE_SYMLINK_REJECTED`. Returns `(canonical_oid, ScopedTempDir)`.
 pub fn materialize_git_tree(
-    worktree: &Path,
-    rev: &str,
-    prefix: &str,
-) -> Result<(String, crate::fs::temp::ScopedTempDir)> {
-    materialize_git_tree_inner(worktree, rev, prefix, false)
-}
-
-/// Same as [`materialize_git_tree`], except symlink entries (`120000`) are skipped instead of
-/// failing or creating symlinks on disk (keeps confinement fail-closed while allowing baseline
-/// reads on repositories that track documentation/example symlinks).
-pub fn materialize_git_tree_skip_symlinks(
-    worktree: &Path,
-    rev: &str,
-    prefix: &str,
-) -> Result<(String, crate::fs::temp::ScopedTempDir)> {
-    materialize_git_tree_inner(worktree, rev, prefix, true)
-}
-
-fn materialize_git_tree_inner(
     worktree: &Path,
     rev: &str,
     prefix: &str,
