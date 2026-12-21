@@ -21,6 +21,14 @@ pub(in crate::linker) fn literal_type<'a>(
     }
 }
 
+fn is_self_receiver_call(owner: &Node, callee: &str) -> bool {
+    callee == "self"
+        && owner
+            .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
+            .as_str()
+            == Some("self")
+}
+
 pub(in crate::linker) fn constructor_result<'a>(
     owner: &'a Node,
     callee: &str,
@@ -28,6 +36,9 @@ pub(in crate::linker) fn constructor_result<'a>(
     resolver: &dyn SemanticResolver<'a>,
 ) -> Option<TypeTarget<'a>> {
     if owner.language != crate::models::tags::LanguageId::Python {
+        return None;
+    }
+    if is_self_receiver_call(owner, callee) {
         return None;
     }
     if let Symbol::Type(target @ (TypeTarget::Local(_) | TypeTarget::Builtin(_))) =
@@ -44,8 +55,12 @@ pub(in crate::linker) fn constructor_symbol<'a>(
     at: SourcePosition,
     resolver: &dyn SemanticResolver<'a>,
 ) -> Option<Symbol<'a>> {
-    (owner.language == crate::models::tags::LanguageId::Python)
-        .then(|| resolver.resolve_symbol(owner, expression, at, SymbolRole::Constructor))
+    if owner.language != crate::models::tags::LanguageId::Python
+        || is_self_receiver_call(owner, expression)
+    {
+        return None;
+    }
+    Some(resolver.resolve_symbol(owner, expression, at, SymbolRole::Constructor))
 }
 
 pub(in crate::linker) fn dotted_member_result<'a>(
@@ -184,6 +199,66 @@ pub(in crate::linker) fn synthetic_property_result<'a>(
     None
 }
 
+fn chained_field_member_result<'a>(
+    index: &(impl ValueFlowLookup<'a> + ?Sized),
+    owner: &'a Node,
+    mut class: &'a Node,
+    callee: &str,
+    at: SourcePosition,
+    resolver: &dyn SemanticResolver<'a>,
+    trace: Option<&ReadTrace<'a, '_>>,
+) -> Option<TypeTarget<'a>> {
+    let (fields, member) = callee.rsplit_once('.')?;
+    let mut parts = fields.split('.').peekable();
+    let mut current = None;
+    for _ in 0..crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
+        let Some(field) = parts.next() else {
+            break;
+        };
+        let next = index.field_type(class, field, trace)?;
+        if let TypeTarget::Local(next_class) = next {
+            class = next_class;
+            current = Some(next);
+            continue;
+        }
+        return parts
+            .peek()
+            .is_none()
+            .then(|| synthetic_member_result(index, owner, next, member, at, resolver, trace))
+            .flatten();
+    }
+    if parts.peek().is_some() {
+        return None;
+    }
+    let target = current?;
+    if let Symbol::Callable(callable) = resolver.resolve_member(target, member, owner, at) {
+        if let Some(ret) = index.return_type(callable, trace) {
+            return Some(ret.clone());
+        }
+    }
+    resolver.resolve_member_result(target, member, owner, at)
+}
+
+fn enter_member_result<'a>(
+    index: &(impl ValueFlowLookup<'a> + ?Sized),
+    owner: &'a Node,
+    receiver: &TypeTarget<'a>,
+    callee: &str,
+    at: SourcePosition,
+    resolver: &dyn SemanticResolver<'a>,
+    trace: Option<&ReadTrace<'a, '_>>,
+) -> TypeTarget<'a> {
+    let Symbol::Callable(enter_fn) = resolver.resolve_member(receiver, callee, owner, at) else {
+        return receiver.clone();
+    };
+    let returned = if callee == "__aenter__" {
+        index.async_return_type(enter_fn)
+    } else {
+        index.return_type(enter_fn, trace)
+    };
+    returned.cloned().unwrap_or(TypeTarget::Unknown)
+}
+
 pub(in crate::linker) fn synthetic_member_result<'a>(
     index: &(impl ValueFlowLookup<'a> + ?Sized),
     owner: &'a Node,
@@ -214,18 +289,9 @@ pub(in crate::linker) fn synthetic_member_result<'a>(
     if matches!(callee, "__enter__" | "__aenter__")
         && !matches!(receiver, TypeTarget::Unknown | TypeTarget::Ambiguous)
     {
-        if let Symbol::Callable(enter_fn) = resolver.resolve_member(receiver, callee, owner, at) {
-            return Some(
-                if callee == "__aenter__" {
-                    index.async_return_type(enter_fn)
-                } else {
-                    index.return_type(enter_fn, trace)
-                }
-                .cloned()
-                .unwrap_or(TypeTarget::Unknown),
-            );
-        }
-        return Some(receiver.clone());
+        return Some(enter_member_result(
+            index, owner, receiver, callee, at, resolver, trace,
+        ));
     }
     if is_pathlib_target(receiver) {
         let mut method = callee;
@@ -239,6 +305,13 @@ pub(in crate::linker) fn synthetic_member_result<'a>(
             "read_bytes" => Some(TypeTarget::Builtin("bytes".to_owned())),
             _ => None,
         };
+    }
+    if let TypeTarget::Local(class) = receiver {
+        if let Some(target) =
+            chained_field_member_result(index, owner, class, callee, at, resolver, trace)
+        {
+            return Some(target);
+        }
     }
     synthetic_property_result(owner, receiver, callee)
 }

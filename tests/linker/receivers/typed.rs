@@ -191,18 +191,19 @@ fn typed_external_receivers_retain_actual_import_provenance() {
 #[cfg(feature = "lang-python")]
 #[test]
 fn receiver_rebinding_shadowing_and_unspecified_types_stay_unresolved() {
-    for body in [
-        "def run(client: Worker, other):\n    client = other\n    return client.get()\n",
-        "def run(client): return client.get()\n",
-        "def run(client: Worker):\n    def nested(client): return client.get()\n    return nested(client)\n",
-        "def run(client: Worker | Other): return client.get()\n",
-        "def run(*client: Worker): return client.get()\n",
-        "def run(**client: Worker): return client.get()\n",
-        "def outer(Worker):\n    def inner(client: Worker): return client.get()\n    return inner\n",
+    for (body, expected_status) in [
+        ("def run(client: Worker, other):\n    client = other\n    return client.get()\n", "unresolved"),
+        ("def run(client): return client.get()\n", "unresolved"),
+        ("def run(client: Worker):\n    def nested(client): return client.get()\n    return nested(client)\n", "unresolved"),
+        ("def run(client: Worker | Other): return client.get()\n", "unresolved"),
+        ("def run(*client: Worker): return client.get()\n", "unresolved"),
+        // In Python **client: Worker binds client as dict[str, Worker], so .get() is dict.get (external), never Worker.get.
+        ("def run(**client: Worker): return client.get()\n", "external"),
+        ("def outer(Worker):\n    def inner(client: Worker): return client.get()\n    return inner\n", "unresolved"),
     ] {
         let source = format!("class Worker:\n    def get(self): return 1\n{body}");
         let (_, graph) = linked(&[("service.py", "python", &source)]);
-        assert_eq!(call(&graph, "client.get").status, "unresolved", "{source}");
+        assert_eq!(call(&graph, "client.get").status, expected_status, "{source}");
         assert!(!graph.edges.iter().any(|edge| edge.evidence == "client.get"), "{source}");
     }
 }

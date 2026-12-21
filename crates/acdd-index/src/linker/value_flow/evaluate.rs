@@ -284,8 +284,12 @@ impl<'a> ValueFlowIndex<'a> {
         {
             return result;
         }
-        let receiver =
+        let mut receiver =
             self.evaluate_tracked(owner, receiver_expr, at, resolver, definitions, trace);
+        if matches!(receiver, TypeTarget::Unknown) {
+            receiver =
+                self.resolve_fallback_member_receiver(owner, receiver_expr, at, resolver, trace);
+        }
         if let Symbol::Callable(callable) = resolver.resolve_member(&receiver, callee, owner, at) {
             if let Some(result) = self.return_type(callable, trace) {
                 if linker.is_none_or(|linker| linker.accept_member_return(callee, result)) {
@@ -325,21 +329,19 @@ impl<'a> ValueFlowIndex<'a> {
                 .unwrap_or(TypeTarget::Unknown);
         }
         let binding = self.lookup(owner, receiver, at, trace);
-        let receiver_type = binding.cloned().unwrap_or_else(|| {
-            symbol_type(resolver.resolve_symbol(owner, receiver, at, SymbolRole::Type))
-        });
-        if binding.is_none()
-            && matches!(&receiver_type, TypeTarget::Local(node) if matches!(node.kind.as_str(), "class" | "struct" | "interface" | "enum"))
-        {
-            return match resolver.resolve_symbol(
+        let receiver_type =
+            self.resolve_field_receiver_type(owner, receiver, at, resolver, trace, binding);
+        if binding.is_none() {
+            if let Some(target) = Self::resolve_unbound_field_target(
                 owner,
-                &format!("{receiver}.{member}"),
+                receiver,
+                member,
+                &receiver_type,
                 at,
-                SymbolRole::Callable,
+                resolver,
             ) {
-                Symbol::Callable(node) => TypeTarget::Callable(node),
-                _ => TypeTarget::Unknown,
-            };
+                return target;
+            }
         }
         if let Some(class) = linker.and_then(|l| l.local_receiver_class(&receiver_type)) {
             if let Some(target) = self.field_type(class, member, trace) {

@@ -343,8 +343,21 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &dyn SemanticResolver<'a>,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
+        if expression.len() > self.limits.name_bytes
+            || expression.matches('.').count() > self.limits.alias_depth
+        {
+            return None;
+        }
         if let Some(target) = self.lookup(owner, expression, at, trace) {
-            return Some(target);
+            if !matches!(target, TypeTarget::Unknown)
+                || owner
+                    .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
+                    .as_str()
+                    != Some(expression)
+                || owner.rebinding_names().any(|r| r == expression)
+            {
+                return Some(target);
+            }
         }
         if let Some((receiver, member)) = expression.rsplit_once('.') {
             let linker =

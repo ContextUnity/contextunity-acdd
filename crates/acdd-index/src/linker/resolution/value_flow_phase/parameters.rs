@@ -5,6 +5,42 @@ use crate::models::{tags::NodeKind, Node};
 use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use hashbrown::HashMap;
 
+fn resolve_value_flow_class_alias<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    node: &'a Node,
+    annotation: &str,
+    member: &str,
+    type_candidates: &[&'a Node],
+) -> Option<ReceiverType<'res>>
+where
+    'a: 'file,
+{
+    if !member.is_empty() {
+        return None;
+    }
+    let single_alias_var = matches!(
+        type_candidates,
+        [candidate] if matches!(candidate.kind, NodeKind::Variable | NodeKind::Constant)
+    );
+    if !single_alias_var && !(type_candidates.is_empty() && !annotation.contains('.')) {
+        return None;
+    }
+    let Some(crate::linker::value_flow::TypeTarget::ClassType(inner)) =
+        ctx.input.value_flow.lookup(
+            node,
+            annotation,
+            crate::linker::value_flow::types::node_position(node),
+            None,
+        )
+    else {
+        return None;
+    };
+    let crate::linker::value_flow::TypeTarget::Local(class) = inner.as_ref() else {
+        return None;
+    };
+    (class.kind == NodeKind::Class).then_some(ReceiverType::Local(class))
+}
+
 fn resolve_parameter_annotation_receiver<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     node: &'a Node,
@@ -57,6 +93,11 @@ where
         && ctx.nullable_parameter_wrapper(&annotation, node)
     {
         return None;
+    }
+    if let Some(receiver) =
+        resolve_value_flow_class_alias(ctx, node, &annotation, member, type_candidates)
+    {
+        return Some(receiver);
     }
     type_candidates.retain(|candidate| {
         matches!(
