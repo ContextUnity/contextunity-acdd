@@ -2,13 +2,13 @@
 //! later `acdd lint` and `code_map_lint` processes reuse (index build output under ADR 0006).
 
 use super::super::cache::suffix;
-use anyhow::Result;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Reports rotate through this many sidecar slots, chosen by key.
 const SLOTS: u8 = 4;
+const SUPERSET_SLOT: &str = "superset";
 const MAX_BYTES: u64 = 64 << 20;
 
 #[derive(Serialize, Deserialize)]
@@ -19,30 +19,16 @@ struct Sidecar<T> {
     report: T,
 }
 
-/// The report persisted beside `db` under `key` unless `refresh`; otherwise `evaluate`s and persists it.
-///
-/// A sidecar that is absent, not a regular file, oversized, corrupt, or another key's is a miss. Persisting is best
-/// effort: an unwritable index directory only loses reuse by later processes.
-pub(crate) fn load_or_store<T: Serialize + DeserializeOwned>(
-    db: &Path,
-    key: &str,
-    refresh: bool,
-    evaluate: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    let (path, hit) = sidecar(db, key, !refresh);
-    if let Some(report) = hit {
-        return Ok(report);
-    }
-    let report = evaluate()?;
+/// Best-effort write of a keyed report payload to an explicit sidecar slot path.
+pub(crate) fn store_at<T: Serialize>(path: &Path, key: &str, report: &T) {
     let payload = Sidecar {
         version: 1,
         key: key.to_owned(),
-        report: &report,
+        report,
     };
     if let Ok(bytes) = serde_json::to_vec(&payload) {
-        acdd_core::fs::atomic::atomic_write(&path, &bytes, false).ok(); // allow-discard: best-effort sidecar cache write; report already computed
+        acdd_core::fs::atomic::atomic_write(path, &bytes, false).ok(); // allow-discard: best-effort sidecar cache write; report already computed
     }
-    Ok(report)
 }
 
 /// The sidecar slot path of `key` beside `db`, plus its report when `read` and the slot holds `key`'s report
@@ -53,7 +39,26 @@ pub(crate) fn sidecar<T: DeserializeOwned>(
     read: bool,
 ) -> (PathBuf, Option<T>) {
     let slot = key.bytes().next().unwrap_or(0) % SLOTS;
-    let path = suffix(db, &format!(".lint-report-{slot}.json"));
+    sidecar_in_slot(db, key, &slot.to_string(), read)
+}
+
+/// The dedicated superset sidecar slot beside `db`, isolated from narrower rotating report slots
+/// (`INV-LINT-CACHE-SUPERSET-SLICING`).
+pub(crate) fn sidecar_superset<T: DeserializeOwned>(
+    db: &Path,
+    key: &str,
+    read: bool,
+) -> (PathBuf, Option<T>) {
+    sidecar_in_slot(db, key, SUPERSET_SLOT, read)
+}
+
+fn sidecar_in_slot<T: DeserializeOwned>(
+    db: &Path,
+    key: &str,
+    slot_name: &str,
+    read: bool,
+) -> (PathBuf, Option<T>) {
+    let path = suffix(db, &format!(".lint-report-{slot_name}.json"));
     let report = read.then(|| {
         let (parent, name) = (path.parent()?, path.file_name()?);
         let file =

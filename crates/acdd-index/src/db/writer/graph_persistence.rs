@@ -301,7 +301,7 @@ impl<'a> PreparedCoverage<'a> {
 fn flush_owner_language_counts<'a>(
     path_id: i64,
     pending: &mut Vec<(&'a str, &'a str, i64)>,
-    language_counts: &mut BTreeMap<(i64, &'a str, &'a str), i64>,
+    language_counts: &mut hashbrown::HashMap<(i64, &'a str, &'a str), i64>,
 ) {
     for (language, status, count) in pending.drain(..) {
         *language_counts
@@ -617,13 +617,23 @@ fn persist_unique_edges_phase<'a>(
         "INSERT INTO edges(src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrence_count) VALUES",
     )?;
     if let Some(prepared) = prepared {
+        let mut current_path: Option<&str> = None;
+        let mut current_path_id = 0i64;
         for row in &prepared.unique_edges {
             let edge = row.edge;
+            let path_id = if current_path == Some(edge.path.as_ref()) {
+                current_path_id
+            } else {
+                let id = path_cache.get_or_insert(tx, &edge.path)?;
+                current_path = Some(edge.path.as_ref());
+                current_path_id = id;
+                id
+            };
             edge_batch.push([
                 BorrowedSqlValue::Integer(row.src_hash),
                 BorrowedSqlValue::Text(edge.kind.as_str()),
                 BorrowedSqlValue::Integer(row.dst_hash),
-                BorrowedSqlValue::Integer(path_cache.get_or_insert(tx, &edge.path)?),
+                BorrowedSqlValue::Integer(path_id),
                 BorrowedSqlValue::Integer(i64::try_from(edge.line)?),
                 BorrowedSqlValue::Integer(
                     *evidence_ids
@@ -779,7 +789,8 @@ pub(super) fn persist_graph_prepared(
         coverage,
         coverage_rows.len().min(facts.len()),
     )?;
-    let mut language_counts: BTreeMap<(i64, &str, &str), i64> = BTreeMap::new();
+    let mut language_counts: hashbrown::HashMap<(i64, &str, &str), i64> =
+        hashbrown::HashMap::with_capacity(coverage_rows.len().min(facts.len()).saturating_mul(2));
     let mut current_path = None;
     let mut current_owner_id = None;
     let mut owner_language_counts = Vec::new();
@@ -844,7 +855,9 @@ pub(super) fn persist_graph_prepared(
         tx,
         "INSERT INTO coverage_language_counts(path_id,language,status,records) VALUES",
     )?;
-    for ((path_id, language, status), count) in language_counts {
+    let mut sorted_counts: Vec<_> = language_counts.into_iter().collect();
+    sorted_counts.sort_unstable_by_key(|(key, _)| *key);
+    for ((path_id, language, status), count) in sorted_counts {
         language_count_batch.push([
             BorrowedSqlValue::Integer(path_id),
             BorrowedSqlValue::Text(language),

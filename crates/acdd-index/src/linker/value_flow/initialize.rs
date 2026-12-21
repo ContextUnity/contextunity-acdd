@@ -404,12 +404,15 @@ impl<'a> ValueFlowIndex<'a> {
             .and_then(|callable| return_elements.get(callable.id.as_str()))
             .cloned()
         {
-            self.collection_elements
+            let names = self
+                .collection_elements
                 .entry(owner.id.as_str())
-                .or_default()
-                .entry(binding.name.to_owned())
-                .or_default()
-                .push((binding.position, element));
+                .or_default();
+            if let Some(elements) = names.get_mut(binding.name) {
+                elements.push((binding.position, element));
+            } else {
+                names.insert(binding.name.to_owned(), vec![(binding.position, element)]);
+            }
         }
     }
 

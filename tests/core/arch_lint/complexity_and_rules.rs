@@ -787,3 +787,162 @@ fn test_line_limits_contract_matrix() {
         assert_eq!(flagged(rule, path), expected, "{rule} {path}: {res}");
     }
 }
+
+#[test]
+fn lint_report_cache_superset_persisted_parity_and_invalidation_matrix() {
+    use acdd_index::db::lint::{run_lint_with_diff, LintRequest, ReportReuse};
+    use acdd_index::db::CodeMapReader;
+    use acdd_lint::LintSeverity;
+    let ws = Workspace::new();
+    ws.write(
+        "src/lib.rs",
+        "pub fn alpha() -> i32 { 1 }\npub fn beta() -> i32 { 2 }\n",
+    );
+    ws.write("src/other.rs", "pub fn gamma() -> i32 { alpha() }\n");
+    ws.write(
+        ".acdd/lint/rules.yaml",
+        "rules:\n  - id: ARCH-SUPERSET-TEST\n    severity: warn\n    kind: forbid_dependency\n    from:\n      paths: [\"src/other.rs\"]\n    to:\n      paths: [\"src/lib.rs\"]\n    message: \"test rule\"\n",
+    );
+    ws.write(
+        ".acdd/lint/allow.yaml",
+        "version: 1\nentries:\n  - rule_id: ARCH-SUPERSET-TEST\n    path: src/other.rs\n    reason: \"fixture allow parity\"\n",
+    );
+    ws.build();
+    let db = ws.root().join(".acdd/code-map.sqlite");
+    let (_, lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    let reader = CodeMapReader::open(&db, ws.root()).unwrap();
+    let direct_conn = ws.open();
+    let superset_path = ws
+        .root()
+        .join(".acdd/code-map.sqlite.lint-report-superset.json");
+
+    let run_pair = |r: &CodeMapReader, req: &LintRequest<'_>, reuse| {
+        let cached = r
+            .lint_report(req, None, reuse)
+            .unwrap()
+            .page(req, None)
+            .unwrap();
+        let direct = run_lint_with_diff(&direct_conn, req, None).unwrap();
+        (cached, direct)
+    };
+    let opts = page(1, 0, None);
+    let full_req = LintRequest {
+        target: None,
+        paths: None,
+        categories: Some(LintCategory::ALL),
+        rule_ids: None,
+        minimum_severity: Some(LintSeverity::Warn),
+        architecture: Some(&lint),
+        workspace_root: Some(ws.root()),
+        page: &opts,
+    };
+    let first = reader
+        .lint_report(&full_req, None, ReportReuse::Persisted)
+        .unwrap();
+    assert!(
+        superset_path.is_file(),
+        "persisted superset sidecar created"
+    );
+
+    let first_page = first.page(&full_req, None).unwrap();
+    let gen_str = first_page["generation"].as_str().unwrap();
+    let rule_ids = ["ARCH-SUPERSET-TEST".to_owned()];
+    let (syntax, arch) = ([LintCategory::Syntax], [LintCategory::Arch]);
+    let page_1 = page(1, 1, Some(gen_str));
+    for (name, target, cats, rules, min_sev, pg) in [
+        (
+            "syntax_cat",
+            None,
+            Some(syntax.as_slice()),
+            None,
+            None,
+            &opts,
+        ),
+        (
+            "arch_rule",
+            None,
+            Some(LintCategory::ALL),
+            Some(rule_ids.as_slice()),
+            None,
+            &opts,
+        ),
+        (
+            "target_arch",
+            Some("src/other.rs"),
+            Some(arch.as_slice()),
+            None,
+            None,
+            &opts,
+        ),
+        (
+            "error_min",
+            None,
+            Some(LintCategory::ALL),
+            None,
+            Some(LintSeverity::Error),
+            &opts,
+        ),
+        (
+            "paged_offset",
+            None,
+            Some(LintCategory::ALL),
+            None,
+            None,
+            &page_1,
+        ),
+    ] {
+        let req = LintRequest {
+            target,
+            paths: None,
+            categories: cats,
+            rule_ids: rules,
+            minimum_severity: min_sev,
+            architecture: Some(&lint),
+            workspace_root: Some(ws.root()),
+            page: pg,
+        };
+        let (cached, direct) = run_pair(&reader, &req, ReportReuse::Persisted);
+        assert_eq!(
+            cached["summary"], direct["summary"],
+            "{name} summary parity"
+        );
+        assert_eq!(cached["items"], direct["items"], "{name} items parity");
+        assert_eq!(cached["total"], direct["total"], "{name} total parity");
+        assert_eq!(
+            cached["generation"], direct["generation"],
+            "{name} gen parity"
+        );
+    }
+    let second = reader
+        .lint_report(&full_req, None, ReportReuse::Persisted)
+        .unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &second),
+        "superset slot retained"
+    );
+
+    let refreshed = reader
+        .lint_report(&full_req, None, ReportReuse::Refresh)
+        .unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&first, &refreshed),
+        "Refresh re-evaluates"
+    );
+
+    ws.write(
+        ".acdd/lint/zones.yaml",
+        "settings:\n  syntax.test_file_lines_exceeded:\n    max_test_file_lines: 42\n",
+    );
+    let (_, alt_lint) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    let alt_req = LintRequest {
+        architecture: Some(&alt_lint),
+        ..full_req
+    };
+    let alt = reader
+        .lint_report(&alt_req, None, ReportReuse::Persisted)
+        .unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&refreshed, &alt),
+        "config change invalidates"
+    );
+}

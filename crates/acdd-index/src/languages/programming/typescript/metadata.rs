@@ -277,11 +277,8 @@ pub(super) fn metadata_with_documented(
 ) -> SymbolMetadata {
     let (param_types, params) =
         extract_param_types_with_documented(javascript, node, source, file, &documented);
-    let syntax = super::grammar::spec_for(javascript) // allow-discard: metadata falls back without grammar
-        .compile_cached(&node.language())
-        .ok();
+    let syntax = super::grammar::compiled_for_language(javascript, &node.language());
     let decorators = syntax
-        .as_deref()
         .map(|syntax| {
             crate::ast::declarations::decorators(node, syntax)
                 .into_iter()
@@ -289,8 +286,7 @@ pub(super) fn metadata_with_documented(
                 .collect()
         })
         .unwrap_or_default();
-    let param_bindings =
-        crate::ast::bindings::callable_param_bindings(node, source, syntax.as_deref());
+    let param_bindings = crate::ast::bindings::callable_param_bindings(node, source, syntax);
     let is_async = text(node, source).trim_start().starts_with("async ");
     // The declared annotation, kept whole (`Promise<Widget>`) where the flow return of an async or
     // Promise-returning callable is `Unknown`.
