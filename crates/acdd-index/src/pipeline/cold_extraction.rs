@@ -30,6 +30,7 @@ type CandidateExtraction = (
     FileEntry,
     TypedFacts,
     bool,
+    bool,
     Option<Vec<u8>>,
     Option<Vec<crate::models::Edge>>,
     Option<Vec<u8>>,
@@ -73,7 +74,19 @@ fn extract_candidate(
         worker.extraction_cache.load_for_build(&key, cache_limit)
     {
         touch_cached_facts(&mut facts, file.mtime_ns);
-        return Ok((file, facts, true, encoded, components, skeleton_blob, key));
+        return Ok((
+            file,
+            facts,
+            true,
+            false,
+            encoded,
+            components,
+            skeleton_blob,
+            key,
+        ));
+    }
+    if let Some(facts) = worker.linked_facts.hydrate_for_file(&file) {
+        return Ok((file, facts, false, true, None, None, None, key));
     }
     let spec_paths = adapter.spec_paths();
     let zones = adapter.index_zones.keys().cloned().collect();
@@ -85,7 +98,7 @@ fn extract_candidate(
         &spec_paths,
         Some(&zones),
     )?;
-    Ok((file, facts, false, None, None, None, key))
+    Ok((file, facts, false, false, None, None, None, key))
 }
 
 fn produce_cold_candidates(
@@ -131,6 +144,7 @@ pub(super) fn run_cold_pipeline(
         adapter,
         dependencies,
         extraction_cache,
+        linked_facts,
         effective_ruleset_hash,
         session,
         budget_bytes,
@@ -186,6 +200,7 @@ pub(super) fn run_cold_pipeline(
         let worker_adapter = Arc::clone(&adapter);
         let worker_dependencies = Arc::clone(&dependencies);
         let worker_extraction_cache = Arc::clone(&extraction_cache);
+        let worker_linked_facts = Arc::clone(&linked_facts);
         let worker_ruleset_hash = Arc::clone(&effective_ruleset_hash);
         let worker_rx = Arc::clone(&work_rx);
         let worker_tx = result_tx.clone();
@@ -199,6 +214,7 @@ pub(super) fn run_cold_pipeline(
                 adapter: worker_adapter,
                 dependencies: worker_dependencies,
                 extraction_cache: worker_extraction_cache,
+                linked_facts: worker_linked_facts,
                 effective_ruleset_hash: worker_ruleset_hash,
                 work_rx: worker_rx,
                 result_tx: worker_tx,
@@ -285,6 +301,7 @@ pub(super) fn run_cold_pipeline(
         extracted_files: counters.extracted_files.load(Ordering::Acquire),
         ingested_files: counters.ingested_files.load(Ordering::Acquire),
         extraction_cache_hits: counters.extraction_cache_hits.load(Ordering::Acquire),
+        linked_facts_hits: counters.linked_facts_hits.load(Ordering::Acquire),
         scan_ms,
         extraction_ms: counters.extraction_nanos.load(Ordering::Acquire) as f64 / 1_000_000.,
         sqlite_ingest_ms: counters.ingestion_nanos.load(Ordering::Acquire) as f64 / 1_000_000.,
@@ -370,7 +387,16 @@ fn extraction_worker(context: ExtractionWorkerContext) {
         }
         let extraction_started = Instant::now();
         let extracted = extract_candidate(&context, &classifier, candidate, &mut source).and_then(
-            |(file, mut facts, cache_hit, cached, components, cached_skeletons, key)| {
+            |(
+                file,
+                mut facts,
+                cache_hit,
+                linked_hit,
+                cached,
+                components,
+                cached_skeletons,
+                key,
+            )| {
                 assign_file_component(&file.path, &mut facts, None);
                 let storage_rows = db_writer::prepare_catalog_storage_with_facts(&file, &facts)?;
                 let cached = cached
@@ -401,6 +427,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                     local_facts_leaf,
                     storage_rows,
                     cache_hit,
+                    linked_hit,
                 ))
             },
         );
@@ -416,6 +443,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             local_facts_leaf,
             storage_rows,
             cache_hit,
+            linked_hit,
         ) = match extracted {
             Ok(value) => value,
             Err(error) => {
@@ -434,6 +462,9 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             counters
                 .extraction_cache_hits
                 .fetch_add(1, Ordering::AcqRel);
+        }
+        if linked_hit {
+            counters.linked_facts_hits.fetch_add(1, Ordering::AcqRel);
         }
         counters.extracted_files.fetch_add(1, Ordering::AcqRel);
         let item = PipelineItem {

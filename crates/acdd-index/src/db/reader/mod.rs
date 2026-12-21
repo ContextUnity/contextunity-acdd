@@ -7,6 +7,7 @@ mod enclosing;
 pub(crate) mod governance;
 pub mod idle;
 pub(crate) mod inspect;
+pub(crate) mod linked_facts;
 pub(crate) mod open;
 pub(crate) mod projection;
 mod search;
@@ -24,6 +25,7 @@ pub use governance::{
     Headroom, LintCounts, PreloadedGovernance,
 };
 pub use inspect::inspect_paged_with_path;
+pub(crate) use linked_facts::LinkedLocalFactsIndex;
 pub use open::{
     check_rebuild_needed, inventory_snapshot, open, open_locked, open_raw_confined_readonly,
     open_strict_readonly_snapshot, open_with_diagnostics, read_policy, validate_database_header,

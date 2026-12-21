@@ -223,12 +223,19 @@ fn atomic_build(
         )?;
         let extract_wall_start = Instant::now();
         let extract_cpu_start = acdd_core::platform::sys::process_cpu_time_ms();
+        let linked_facts = Arc::new(db_reader::LinkedLocalFactsIndex::load(
+            &adapter.linked_workspaces,
+            candidates.iter().map(|c| c.path.as_str()),
+            &dependency_manifests,
+            memory_budget / 4,
+        ));
         let (mut streamed, pipeline_metrics) = run_cold_pipeline(ColdPipelineInputs {
             root,
             payload_spool_path: &payload_spool_path,
             adapter,
             dependencies: Arc::clone(&dependencies),
             extraction_cache: Arc::clone(&extraction_cache),
+            linked_facts,
             effective_ruleset_hash: Arc::<str>::from(extraction_cache::effective_ruleset_hash(
                 &adapter.digest,
                 dependencies.digest(),
@@ -317,6 +324,7 @@ fn atomic_build(
             "extracted_files": pipeline_metrics.extracted_files,
             "ingested_files": pipeline_metrics.ingested_files,
             "extraction_cache_hits": pipeline_metrics.extraction_cache_hits,
+            "linked_facts_hits": pipeline_metrics.linked_facts_hits,
         });
         report["sqlite_ingest_ms"] = json!(pipeline_metrics.sqlite_ingest_ms);
         report["framework_rule_diagnostics"] = json!(dependencies.framework_rule_diagnostics(
