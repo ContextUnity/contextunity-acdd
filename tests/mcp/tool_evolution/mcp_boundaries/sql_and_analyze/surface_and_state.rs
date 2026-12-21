@@ -198,6 +198,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             "diff_impact",
             "cochange",
             "file_domains",
+            "worktree_diff",
         ])
     );
 
@@ -356,6 +357,11 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             vec!["query", "analyze", "src/core.py", "--mode", "file_domains"],
             "file_domains",
         ),
+        (
+            json!({"mode": "worktree_diff"}),
+            vec!["query", "analyze", "--mode", "worktree_diff"],
+            "worktree_diff",
+        ),
     ];
     let mcp_analyze: Vec<(Value, String)> = analyze_cases
         .iter()
@@ -424,6 +430,14 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             json!({"mode": "file_domains", "base": "HEAD~1"}),
             "'base' is only supported for mode='diff_impact', 'cochange', or 'score'",
         ),
+        (
+            json!({"mode": "worktree_diff", "lint": true}),
+            "lint=true cannot be combined with mode='worktree_diff'",
+        ),
+        (
+            json!({"mode": "worktree_diff", "base": "HEAD~1"}),
+            "'base' is only supported for mode='diff_impact', 'cochange', or 'score'",
+        ),
     ] {
         let err = m
             .text("code_map_analyze", bad_args)
@@ -472,7 +486,20 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         assert_eq!(cli_val["mode"], *expected_mode);
         if *expected_mode == "file_domains" {
             assert_eq!(mcp_val["files"]["items"], cli_val["files"]["items"]);
-            assert_eq!(mcp_val["summary"], cli_val["summary"]);
+            assert_eq!(
+                mcp_val["summary"], cli_val["summary"],
+                "mcp_diag={} cli_diag={}",
+                mcp_val["diagnostics"], cli_val["diagnostics"]
+            );
+        } else if *expected_mode == "worktree_diff" {
+            assert_eq!(
+                mcp_val["summary"], cli_val["summary"],
+                "mcp_diag={} cli_diag={}",
+                mcp_val["diagnostics"], cli_val["diagnostics"]
+            );
+            assert_eq!(mcp_val["worktrees"], cli_val["worktrees"]);
+            assert_eq!(mcp_val["read_only"], true);
+            assert_eq!(mcp_val["summary"]["active_worktrees"], 0);
         }
         let mcp_json = serde_json::to_string(&mcp_val).unwrap();
         let cli_json = serde_json::to_string(&cli_val).unwrap();
@@ -614,5 +641,187 @@ gates:
     assert_eq!(bb_wait["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(bb_wait["items"][0]["payload"], "ping @mcp-w2");
 
+    m.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn pf007_worktree_diff_conflict_slice_and_readonly_confinement_contract() {
+    let run_acdd = |args: &[&str], root: &std::path::Path| {
+        let out = crate::cli::run_acdd_with_root("--root", root, args);
+        assert!(
+            out.status.success(),
+            "acdd {args:?} failed in {}: stdout={} stderr={}",
+            root.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    // 1. Non-git workspace returns clean empty slice without error or panic.
+    let nongit = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src]\nmodules: {code: true}\n"),
+        ("src/lib.rs", "pub fn lonely() {}\n"),
+    ]);
+    run_acdd(&["build"], nongit.root());
+    let nongit_val = nongit
+        .query(&["query", "analyze", "--mode", "worktree_diff"])
+        .expect("non-git worktree_diff should succeed cleanly");
+    assert_eq!(nongit_val["mode"], "worktree_diff");
+    assert_eq!(nongit_val["read_only"], true);
+    assert_eq!(nongit_val["summary"]["active_worktrees"], 0);
+    assert_eq!(nongit_val["summary"]["overlapping_files"], 0);
+
+    // 2. Primary repo with two active linked worktrees editing overlapping file & symbol.
+    let primary = Workspace::with_files(&[
+        (".gitignore", ".acdd/\n.worktrees/\n"),
+        (
+            "src/lib.rs",
+            "pub fn shared() -> i32 { 1 }\npub fn caller() -> i32 { shared() + 1 }\n",
+        ),
+    ]);
+    primary.seed_git().expect("seed git repo");
+    run_acdd(&["build"], primary.root());
+
+    let wt_a = primary.path(".worktrees/wt-a");
+    let wt_b = primary.path(".worktrees/wt-b");
+    for wt in [&wt_a, &wt_b] {
+        primary
+            .run_git(&["worktree", "add", "--detach", wt.to_str().unwrap()])
+            .expect("add linked worktree");
+    }
+    fs::write(
+        wt_a.join("src/lib.rs"),
+        "pub fn shared() -> i32 { 10 }\npub fn caller() -> i32 { shared() + 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        wt_b.join("src/lib.rs"),
+        "pub fn shared() -> i32 { 20 }\npub fn caller() -> i32 { shared() + 1 }\n",
+    )
+    .unwrap();
+    run_acdd(&["delta", "src/lib.rs"], &wt_a);
+    run_acdd(&["delta", "src/lib.rs"], &wt_b);
+
+    // Plant an unowned overlay file (for a deleted worktree) and verify it is ignored and untouched.
+    let unowned_overlay = primary.path(".acdd/overlays/deleted-wt-deadbe.sqlite");
+    let unowned_bytes = b"not-an-owned-overlay-bytes".to_vec();
+    fs::create_dir_all(unowned_overlay.parent().unwrap()).unwrap();
+    fs::write(&unowned_overlay, &unowned_bytes).unwrap();
+
+    let mut m = McpTestHarness::new(&primary).expect("MCP initialize");
+    let mcp_val = m
+        .payload("code_map_analyze", json!({"mode": "worktree_diff"}))
+        .expect("MCP worktree_diff");
+    let mcp_md = m
+        .text(
+            "code_map_analyze",
+            json!({"mode": "worktree_diff", "format": "markdown"}),
+        )
+        .expect("MCP worktree_diff markdown");
+    let cli_val = primary
+        .query(&["query", "analyze", "--mode", "worktree_diff"])
+        .expect("CLI worktree_diff");
+
+    assert_eq!(
+        mcp_val["summary"], cli_val["summary"],
+        "mcp_diag={} cli_diag={}",
+        mcp_val["diagnostics"], cli_val["diagnostics"]
+    );
+    assert_eq!(mcp_val["overlapping_files"], cli_val["overlapping_files"]);
+    assert_eq!(
+        mcp_val["overlapping_symbols"],
+        cli_val["overlapping_symbols"]
+    );
+    assert_eq!(mcp_val["impacted_callers"], cli_val["impacted_callers"]);
+    assert_eq!(mcp_val["read_only"], true);
+    assert_eq!(mcp_val["summary"]["active_worktrees"], 2);
+    assert_eq!(mcp_val["summary"]["overlays_scanned"], 2);
+    assert_eq!(mcp_val["summary"]["stale_overlays"], 0);
+    assert_eq!(mcp_val["summary"]["overlapping_files"], 1);
+    assert_eq!(mcp_val["overlapping_files"][0]["path"], "src/lib.rs");
+    assert_eq!(
+        mcp_val["overlapping_files"][0]["worktrees"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert!(
+        mcp_val["overlapping_symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "shared" && s["worktrees"].as_array().map(Vec::len) == Some(2)),
+        "expected overlapping symbol 'shared': {mcp_val}"
+    );
+    assert!(
+        mcp_val["impacted_callers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "caller"),
+        "expected impacted caller 'caller': {mcp_val}"
+    );
+    assert!(mcp_md.contains("worktree_diff") && mcp_md.contains("Overlapping files"));
+    assert_eq!(
+        fs::read(&unowned_overlay).unwrap(),
+        unowned_bytes,
+        "unowned overlay must never be mutated during read-only worktree_diff"
+    );
+
+    // 3. Stale overlay anchor drift is reported explicitly without failing or mutating overlays.
+    primary.write(
+        "src/lib.rs",
+        "pub fn shared() -> i32 { 999 }\npub fn caller() -> i32 { shared() + 1 }\n",
+    );
+    primary.build();
+    let stale_val = m
+        .payload("code_map_analyze", json!({"mode": "worktree_diff"}))
+        .expect("stale overlay worktree_diff must not fail");
+    assert_eq!(stale_val["summary"]["stale_overlays"], 2);
+    assert!(
+        stale_val["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "OVERLAY_STALE_ANCHOR"),
+        "expected OVERLAY_STALE_ANCHOR diagnostic: {stale_val}"
+    );
+
+    // 4. Malformed owned overlays (missing overlay_meta / missing overlay_changed_files)
+    // emit OVERLAY_UNREADABLE and keep the query successful and read-only.
+    let wt_a_overlay =
+        acdd_index::db::facade::overlay::overlay_path_for_worktree(primary.root(), &wt_a)
+            .expect("wt_a overlay path");
+    for setup_sql in [
+        "CREATE TABLE unrelated (k TEXT);",
+        "CREATE TABLE overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); \
+         INSERT INTO overlay_meta VALUES ('base_tree_oid', 'deadbeef'), ('schema_version', '18');",
+    ] {
+        fs::remove_file(&wt_a_overlay).expect("remove previous wt_a overlay");
+        let conn = rusqlite::Connection::open(&wt_a_overlay).expect("create malformed overlay");
+        conn.execute_batch(setup_sql)
+            .expect("seed malformed overlay");
+        drop(conn);
+        let bad_val = m
+            .payload("code_map_analyze", json!({"mode": "worktree_diff"}))
+            .expect("malformed owned overlay must not abort worktree_diff");
+        assert_eq!(bad_val["summary"]["active_worktrees"], 2);
+        assert!(
+            bad_val["worktrees"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["overlay_status"] == "unreadable"),
+            "expected unreadable worktree for sql='{setup_sql}': {bad_val}"
+        );
+        assert!(
+            bad_val["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "OVERLAY_UNREADABLE"),
+            "expected OVERLAY_UNREADABLE diagnostic for sql='{setup_sql}': {bad_val}"
+        );
+    }
     m.finish().expect("server must finish successfully");
 }

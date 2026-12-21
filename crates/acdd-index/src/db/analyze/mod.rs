@@ -11,6 +11,7 @@ mod path;
 pub mod score;
 #[cfg(feature = "lint")]
 pub mod score_suggest;
+mod worktree_diff;
 
 use crate::db::{
     paging::QueryBudget, reader::diagnostics::analyze_summary_paged,
@@ -38,6 +39,7 @@ pub enum AnalyzeMode {
     Cochange,
     FileDomains,
     Score,
+    WorktreeDiff,
 }
 
 impl AnalyzeMode {
@@ -51,6 +53,7 @@ impl AnalyzeMode {
         Self::Cochange,
         Self::FileDomains,
         Self::Score,
+        Self::WorktreeDiff,
     ];
 
     pub const fn as_str(&self) -> &'static str {
@@ -64,6 +67,7 @@ impl AnalyzeMode {
             Self::Cochange => "cochange",
             Self::FileDomains => "file_domains",
             Self::Score => "score",
+            Self::WorktreeDiff => "worktree_diff",
         }
     }
 }
@@ -183,6 +187,12 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
             req.lint,
             &budget,
         ),
+        AnalyzeMode::WorktreeDiff => {
+            let root = req
+                .root
+                .context("worktree_diff mode requires a workspace root")?;
+            worktree_diff::analyze_worktree_diff(conn, root, req.target, req.page, &budget)
+        }
     }?;
     budget.check()?;
     Ok(result)
