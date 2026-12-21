@@ -62,18 +62,6 @@ impl PipelineDbSession {
         db_reader::inventory_snapshot(&self.connection)
     }
 
-    pub fn load_frontier_local_facts_blobs(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut st = self.connection.prepare(
-            "SELECT path,facts_blob FROM local_facts WHERE path IN(SELECT key FROM temp.delta_frontier_text)",
-        )?;
-        let rows = st
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
     pub fn begin_staging(
         &mut self,
         payload_spool_path: &Path,
@@ -129,22 +117,6 @@ impl PipelineDbSession {
             tables: Some(tables),
         })
     }
-
-    pub fn populate_temp_text_frontier<'a>(
-        &self,
-        table: &str,
-        values: impl IntoIterator<Item = &'a str>,
-    ) -> Result<()> {
-        populate_temp_frontier(&self.connection, table, values)
-    }
-
-    pub fn populate_temp_int_frontier(
-        &self,
-        table: &str,
-        values: impl IntoIterator<Item = i64>,
-    ) -> Result<()> {
-        populate_temp_frontier(&self.connection, table, values)
-    }
 }
 
 impl PipelineDbSession {
@@ -162,7 +134,7 @@ impl PipelineDbSession {
         &self,
         modified: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
-        self.populate_temp_text_frontier(
+        self.populate_temp_frontier(
             "delta_modified_paths",
             modified.iter().map(String::as_str),
         )?;
@@ -200,7 +172,7 @@ impl PipelineDbSession {
     }
 
     pub(crate) fn load_old_semantic_keys(&self, seeds: &BTreeSet<String>) -> Result<Vec<String>> {
-        self.populate_temp_text_frontier("delta_frontier_text", seeds.iter().map(String::as_str))?;
+        self.populate_temp_frontier("delta_frontier_text", seeds.iter().map(String::as_str))?;
         let mut old = self.connection.prepare(
         "SELECT k.key FROM shared_owners s JOIN shared_keys k ON k.key_hash=s.key_hash JOIN path_dictionary p ON p.path_id=s.owner_id WHERE s.kind_id=1 AND p.path IN(SELECT key FROM temp.delta_frontier_text) AND typeof(k.key)='text' AND k.key LIKE 'semantic:%'",
     )?;
@@ -214,7 +186,7 @@ impl PipelineDbSession {
         &self,
         keys: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
-        self.populate_temp_text_frontier("delta_frontier_text", keys.iter().map(String::as_str))?;
+        self.populate_temp_frontier("delta_frontier_text", keys.iter().map(String::as_str))?;
         let mut owners = self.connection.prepare(
         "SELECT DISTINCT p.path FROM shared_owners s JOIN shared_keys k ON k.key_hash=s.key_hash JOIN path_dictionary p ON p.path_id=s.owner_id WHERE s.kind_id=1 AND k.key IN(SELECT key FROM temp.delta_frontier_text)",
     )?;
@@ -222,31 +194,6 @@ impl PipelineDbSession {
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
-    }
-
-    pub(crate) fn query_named_domain_owners(
-        &self,
-        selectors: &[(String, String, String, bool)],
-        mut on_match: impl FnMut(String, String, String, bool),
-    ) -> Result<()> {
-        let mut query = self.connection.prepare(
-        "SELECT DISTINCT p.path FROM shared_owners domain JOIN shared_keys dk ON dk.key_hash=domain.key_hash JOIN path_dictionary p ON p.path_id=domain.owner_id WHERE domain.kind_id=1 AND domain.key_hash=?1 AND dk.key=?2 AND (?3='' OR EXISTS(SELECT 1 FROM shared_owners key_owner JOIN shared_keys kk ON kk.key_hash=key_owner.key_hash WHERE key_owner.owner_id=domain.owner_id AND key_owner.kind_id=1 AND key_owner.key_hash IN(?4,?5) AND kk.key IN(?3,'')))",
-    )?;
-        for (owner, domain, key, definition) in selectors {
-            for row in query.query_map(
-                params![
-                    crate::models::stable_hash64(domain),
-                    domain,
-                    key,
-                    crate::models::stable_hash64(key),
-                    crate::models::stable_hash64("")
-                ],
-                |row| row.get::<_, String>(0),
-            )? {
-                on_match(row?, owner.clone(), domain.clone(), *definition);
-            }
-        }
-        Ok(())
     }
 
     fn query_frontier_text_set(
@@ -257,28 +204,13 @@ impl PipelineDbSession {
         if keys.is_empty() {
             return Ok(BTreeSet::new());
         }
-        self.populate_temp_text_frontier("delta_frontier_text", keys.iter().map(String::as_str))?;
+        self.populate_temp_frontier("delta_frontier_text", keys.iter().map(String::as_str))?;
         let mut owners = BTreeSet::new();
         let mut statement = self.connection.prepare(sql)?;
         for row in statement.query_map([], |row| row.get::<_, String>(0))? {
             owners.insert(row?);
         }
         Ok(owners)
-    }
-
-    fn query_frontier_text_pairs(
-        &self,
-        keys: &BTreeSet<String>,
-        sql: &str,
-    ) -> Result<Vec<(String, String)>> {
-        self.populate_temp_text_frontier("delta_frontier_text", keys.iter().map(String::as_str))?;
-        let mut stmt = self.connection.prepare_cached(sql)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
     }
 
     pub(crate) fn load_persisted_possible_call_owners(
@@ -307,7 +239,7 @@ impl PipelineDbSession {
         &self,
         paths: &[&str],
     ) -> Result<Vec<Vec<u8>>> {
-        self.populate_temp_text_frontier("delta_frontier_text", paths.iter().copied())?;
+        self.populate_temp_frontier("delta_frontier_text", paths.iter().copied())?;
         let mut st = self.connection.prepare(
         "SELECT facts_blob FROM local_facts WHERE path IN(SELECT key FROM temp.delta_frontier_text)",
     )?;
@@ -321,7 +253,7 @@ impl PipelineDbSession {
         &self,
         providers: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
-        self.populate_temp_text_frontier(
+        self.populate_temp_frontier(
             "delta_frontier_text",
             providers.iter().map(String::as_str),
         )?;
@@ -345,7 +277,7 @@ impl PipelineDbSession {
         &self,
         changed_resolution: &BTreeSet<String>,
     ) -> Result<Vec<(String, String, String, String)>> {
-        self.populate_temp_text_frontier(
+        self.populate_temp_frontier(
             "delta_changed_resolution",
             changed_resolution.iter().map(String::as_str),
         )?;
@@ -378,35 +310,15 @@ impl PipelineDbSession {
         Ok(rows)
     }
 
-    pub(crate) fn load_html_render_owners(
-        &self,
-        target_hashes: impl IntoIterator<Item = i64>,
-    ) -> Result<Vec<(String, String, i64)>> {
-        self.populate_temp_int_frontier("delta_frontier_int", target_hashes)?;
-        let mut st = self.connection.prepare(
-        "SELECT p.path,d.symbol,d.target_hash FROM dependencies d JOIN path_dictionary p ON p.path_id=d.owner_id WHERE d.kind='renders' AND d.target_hash IN(SELECT key FROM temp.delta_frontier_int)",
-    )?;
-        let rows = st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
     pub(crate) fn load_shared_owners_for_names(
         &self,
         names: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
-        self.populate_temp_int_frontier(
+        self.populate_temp_frontier(
             "delta_frontier_int",
             names.iter().map(|name| crate::models::stable_hash64(name)),
         )?;
-        self.populate_temp_text_frontier("delta_frontier_text", names.iter().map(String::as_str))?;
+        self.populate_temp_frontier("delta_frontier_text", names.iter().map(String::as_str))?;
         let mut st = self.connection.prepare(
         "SELECT p.path FROM shared_owners s JOIN shared_keys k ON k.key_hash=s.key_hash LEFT JOIN nodes key_node ON typeof(k.key)='integer' AND key_node.node_id=k.key JOIN path_dictionary p ON p.path_id=s.owner_id WHERE s.kind_id=1 AND s.key_hash IN(SELECT key FROM temp.delta_frontier_int) AND (CASE WHEN typeof(k.key)='integer' THEN key_node.qualname ELSE k.key END) IN(SELECT key FROM temp.delta_frontier_text)",
     )?;
@@ -416,51 +328,13 @@ impl PipelineDbSession {
         Ok(rows)
     }
 
-    pub(crate) fn load_importing_owners(
-        &self,
-        frontier: &BTreeSet<String>,
-    ) -> Result<Vec<(String, String)>> {
-        self.query_frontier_text_pairs(
-
-        frontier,
-        "SELECT DISTINCT owner.path,target.path FROM dependencies d JOIN path_dictionary owner ON owner.path_id=d.owner_id JOIN files target ON target.path_hash=d.target_hash WHERE d.kind='imports' AND target.path IN(SELECT key FROM temp.delta_frontier_text)",
-    )
-    }
-
     pub(crate) fn load_rendered_targets(&self, providers: &[&str]) -> Result<Vec<String>> {
-        self.populate_temp_text_frontier("delta_frontier_text", providers.iter().copied())?;
+        self.populate_temp_frontier("delta_frontier_text", providers.iter().copied())?;
         let mut old_targets = self.connection.prepare(
         "SELECT DISTINCT f.path FROM dependencies d JOIN path_dictionary owner ON owner.path_id=d.owner_id JOIN files f ON f.path_hash=d.target_hash WHERE d.kind='renders' AND owner.path IN(SELECT key FROM temp.delta_frontier_text)",
     )?;
         let rows = old_targets
             .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    pub(crate) fn load_html_include_targets(
-        &self,
-        frontier: &BTreeSet<String>,
-    ) -> Result<Vec<(String, String)>> {
-        self.query_frontier_text_pairs(
-
-        frontier,
-        "SELECT owner.path,f.path FROM dependencies d JOIN path_dictionary owner ON owner.path_id=d.owner_id JOIN files f ON f.path_hash=d.target_hash WHERE d.kind='includes' AND owner.path IN(SELECT key FROM temp.delta_frontier_text)",
-    )
-    }
-
-    pub(crate) fn load_html_include_dependents(
-        &self,
-        target_hashes: impl IntoIterator<Item = i64>,
-    ) -> Result<Vec<(i64, String)>> {
-        self.populate_temp_int_frontier("delta_frontier_int", target_hashes)?;
-        let mut incoming = self.connection.prepare_cached(
-        "SELECT DISTINCT d.target_hash, owner.path FROM dependencies d JOIN path_dictionary owner ON owner.path_id=d.owner_id WHERE d.kind='includes' AND d.target_hash IN(SELECT key FROM temp.delta_frontier_int)",
-    )?;
-        let rows = incoming
-            .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -479,7 +353,7 @@ impl PipelineDbSession {
         &self,
         roots: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
-        self.populate_temp_text_frontier("delta_frontier_text", roots.iter().map(String::as_str))?;
+        self.populate_temp_frontier("delta_frontier_text", roots.iter().map(String::as_str))?;
         let mut st = self.connection.prepare(
         "SELECT DISTINCT p.path FROM nodes n INDEXED BY idx_nodes_name JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.name IN(SELECT key FROM temp.delta_frontier_text) AND n.kind='template_loader_root'",
     )?;
@@ -560,8 +434,8 @@ impl PipelineDbSession {
         tokens: &BTreeSet<String>,
         suffix_ids: &BTreeSet<String>,
     ) -> Result<Vec<(Node, bool)>> {
-        self.populate_temp_text_frontier("delta_frontier_text", tokens.iter().map(String::as_str))?;
-        self.populate_temp_text_frontier(
+        self.populate_temp_frontier("delta_frontier_text", tokens.iter().map(String::as_str))?;
+        self.populate_temp_frontier(
             "delta_frontier_text_2",
             suffix_ids.iter().map(String::as_str),
         )?;
@@ -654,13 +528,13 @@ impl<'a> PipelineStagingSession<'a> {
     }
 }
 
-struct TempFrontierWriteGuard<'a> {
+pub(super) struct TempFrontierWriteGuard<'a> {
     conn: &'a Connection,
     restore_query_only: bool,
 }
 
 impl<'a> TempFrontierWriteGuard<'a> {
-    fn enter(conn: &'a Connection) -> Result<Self> {
+    pub(super) fn enter(conn: &'a Connection) -> Result<Self> {
         let restore_query_only: bool = conn.query_row("PRAGMA query_only", [], |r| r.get(0))?;
         if restore_query_only {
             conn.execute_batch("PRAGMA query_only = OFF;")?;
@@ -698,22 +572,6 @@ impl Drop for TempFrontierTables<'_> {
             drop(self.tables.take());
         }
     }
-}
-
-fn populate_temp_frontier<T: rusqlite::ToSql>(
-    conn: &Connection,
-    table: &str,
-    values: impl IntoIterator<Item = T>,
-) -> Result<()> {
-    let _guard = TempFrontierWriteGuard::enter(conn)?;
-    conn.execute_batch(&format!("DELETE FROM temp.{table};"))?;
-    let mut stmt = conn.prepare_cached(&format!(
-        "INSERT OR IGNORE INTO temp.{table}(key) VALUES(?1)"
-    ))?;
-    for value in values {
-        stmt.execute([value])?;
-    }
-    Ok(())
 }
 
 /// Checkpoints all WAL frames, rejecting busy or incomplete results.

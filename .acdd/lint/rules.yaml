@@ -1260,6 +1260,146 @@ rules:
                 pipeline::build(&ws, &opts, None).unwrap();
             }
 
+  - id: ARCH-WORKTREE-DB-DEFAULT-CHECK
+    severity: error
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/mcp/server/**"
+        - "crates/acdd-index/src/pipeline/**"
+      exclude_paths: ["**/tests.rs", "**/tests/**"]
+      languages: ["rust"]
+    # Note: AstCombinator supports pattern/any_of/not/inside/has (no sibling precedes/follows yet).
+    ast_pattern:
+      any_of:
+        - "acdd_index::db::facade::overlay::linked_worktree_primary($ROOT)"
+        - "crate::db::facade::overlay::linked_worktree_primary($ROOT)"
+      not:
+        any_of:
+          - "acdd_index::db::facade::overlay::linked_worktree_primary($ROOT)"
+          - "crate::db::facade::overlay::linked_worktree_primary($ROOT)"
+        inside:
+          any_of:
+            - "if $DB == acdd_core::config::resolve_code_db_path($ROOT, None) { $$$BODY }"
+            - pattern: "if $DB == $DEFAULT { $$$BODY }"
+              inside:
+                pattern: "{ $$$ }"
+                has:
+                  pattern: "let $DEFAULT = acdd_core::config::resolve_code_db_path($ROOT, None);"
+            - pattern: "{ $$$ }"
+              has:
+                pattern: "if $DB != $DEFAULT { return $RET; }"
+    message: "Overlay routing via linked_worktree_primary must first verify the target database matches acdd_core::config::resolve_code_db_path(root, None)"
+    fix: "Guard linked_worktree_primary(root) with a check against acdd_core::config::resolve_code_db_path(root, None) so explicit custom --db paths are never redirected to a linked-worktree overlay."
+    examples:
+      fail:
+        - name: unguarded_linked_worktree_primary
+          path: "crates/acdd-index/src/pipeline/sample.rs"
+          code: |
+            fn bad(root: &Path) -> Option<PathBuf> {
+                crate::db::facade::overlay::linked_worktree_primary(root).ok().flatten()
+            }
+        - name: default_computed_then_unconditional_route
+          path: "crates/acdd-index/src/pipeline/sample.rs"
+          code: |
+            fn bad(root: &Path, _db: &Path) -> Option<PathBuf> {
+                let _default_db = acdd_core::config::resolve_code_db_path(root, None);
+                crate::db::facade::overlay::linked_worktree_primary(root).ok().flatten()
+            }
+        - name: custom_db_comparison
+          path: "crates/acdd-index/src/pipeline/sample.rs"
+          code: |
+            fn bad(root: &Path, db: &Path, custom_db: &Path) -> Option<PathBuf> {
+                if db == custom_db {
+                    return crate::db::facade::overlay::linked_worktree_primary(root).ok().flatten();
+                }
+                None
+            }
+      pass:
+        - name: guarded_linked_worktree_primary
+          path: "crates/acdd-index/src/pipeline/sample.rs"
+          code: |
+            fn good(root: &Path, db: &Path) -> Option<PathBuf> {
+                let default_db = acdd_core::config::resolve_code_db_path(root, None);
+                if db == default_db {
+                    return crate::db::facade::overlay::linked_worktree_primary(root).ok().flatten();
+                }
+                None
+            }
+        - name: early_return_guarded_linked_worktree_primary
+          path: "src/mcp/server/sample.rs"
+          code: |
+            fn good(self_db: &Path, root: &Path) -> Result<Option<PathBuf>> {
+                let default_db = acdd_core::config::resolve_code_db_path(root, None);
+                if self_db != default_db {
+                    return Ok(None);
+                }
+                acdd_index::db::facade::overlay::linked_worktree_primary(root)
+            }
+
+  - id: ARCH-NO-DOUBLE-BEGIN-DEFERRED
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["src/**", "crates/**"]
+      exclude_paths: ["**/tests.rs", "**/tests/**"]
+      languages: ["rust"]
+    ast_pattern:
+      pattern: "$CONN.begin_deferred()"
+      inside:
+        pattern: "{ $$$ }"
+        has:
+          any_of:
+            - "let $CONN = CodeMapReader::open_with_diagnostics($$$ARGS)?;"
+            - "let $CONN = CodeMapReader::open($$$ARGS)?;"
+      not:
+        pattern: "$CONN.begin_deferred()"
+        inside:
+          pattern: "{ $$$ }"
+          has:
+            any_of:
+              - "$CONN.rollback()"
+              - "Some($CONN)"
+    message: "CodeMapReader::open / open_with_diagnostics already starts a BEGIN DEFERRED transaction; do not call begin_deferred() again on the returned reader"
+    fix: "Remove the redundant begin_deferred() call (only CodeMapReader::open_with_overlay returns a reader without an active transaction)."
+    examples:
+      fail:
+        - name: double_begin_after_open_with_diagnostics
+          path: "src/mcp/server/sample.rs"
+          code: |
+            fn bad(primary: &Path, root: &Path) -> Result<CodeMapReader> {
+                let conn = CodeMapReader::open_with_diagnostics(primary, root, &mut |_| {})?;
+                conn.begin_deferred()?;
+                Ok(conn)
+            }
+        - name: double_begin_after_open_with_intervening_read
+          path: "src/mcp/server/sample.rs"
+          code: |
+            fn bad(primary: &Path, root: &Path) -> Result<CodeMapReader> {
+                let conn = CodeMapReader::open(primary, root)?;
+                let _v = conn.metadata_value("schema_version")?;
+                conn.begin_deferred()?;
+                Ok(conn)
+            }
+      pass:
+        - name: begin_after_open_with_overlay
+          path: "src/mcp/server/sample.rs"
+          code: |
+            fn good(primary: &Path, overlay: &Path) -> Result<CodeMapReader> {
+                let conn = CodeMapReader::open_with_overlay(primary, overlay)?;
+                conn.begin_deferred()?;
+                Ok(conn)
+            }
+        - name: rollback_then_rebegin_after_open
+          path: "src/mcp/server/sample.rs"
+          code: |
+            fn good(primary: &Path, root: &Path) -> Result<CodeMapReader> {
+                let conn = CodeMapReader::open(primary, root)?;
+                conn.rollback()?;
+                conn.begin_deferred()?;
+                Ok(conn)
+            }
+
   - id: PERF-NO-IO-IN-LOOP
     severity: warn
     kind: forbid_dependency
@@ -1268,8 +1408,18 @@ rules:
     from:
       paths: ["src/**", "crates/**", "app/**"]
       exclude_paths:
-        - "crates/acdd-index/src/db/**"
+        - "crates/acdd-index/src/db/*.rs"
+        - "crates/acdd-index/src/db/analyze/**"
+        - "crates/acdd-index/src/db/commitments/**"
+        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-index/src/db/reader/**"
+        - "crates/acdd-index/src/db/symbols/**"
+        - "crates/acdd-index/src/db/traversal/**"
+        - "crates/acdd-index/src/db/writer/**"
+        - "crates/acdd-index/src/db/facade/overlay.rs"
         - "crates/acdd-state/src/store/sqlite/**"
+        - "**/build.rs"
+        - "crates/acdd-index/build_*.rs"
     to:
       paths:
         - "crates/acdd-index/src/db/writer/**"
@@ -1287,8 +1437,17 @@ rules:
         - "crates/acdd-index/src/db/reader/shields.rs"
         - "crates/acdd-index/src/db/reader/selectors.rs"
         - "crates/acdd-index/src/db/reader/enclosing.rs"
+        - "crates/acdd-index/src/db/reader/linked_facts.rs"
         - "crates/acdd-index/src/db/source.rs"
-        - "crates/acdd-index/src/db/writer/staging.rs"
+        - "crates/acdd-index/src/db/facade/codemap_handle.rs"
+        - "crates/acdd-index/src/db/facade/hook_facts.rs"
+        - "crates/acdd-index/src/db/writer/prepare.rs"
+        - "crates/acdd-index/src/db/writer/seal.rs"
+        - "crates/acdd-index/src/db/writer/node_domain.rs"
+        - "crates/acdd-index/src/db/writer/batch.rs"
+        - "crates/acdd-index/src/db/writer/ingest.rs"
+        - "crates/acdd-index/src/db/writer/payload_store.rs"
+        - "crates/acdd-index/src/db/writer/frontier_batch.rs"
       external_symbols:
         - "std::fs::read"
         - "std::fs::read_to_string"
