@@ -37,7 +37,7 @@ pub(super) fn is_query_budget_exhaustion(error: &anyhow::Error) -> bool {
 fn sql_schema_hint(error: anyhow::Error) -> anyhow::Error {
     let message = error.to_string();
     if message.contains("no such column") || message.contains("no such table") {
-        error.context(format!("{message}; Schema hint: nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id) joins path_dictionary(path_id, path) on path_id; edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count) joins nodes on src_hash=node_hash and dst_hash=node_hash; files(path, status, digest, size, language, is_test, generated, path_hash, file_role); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant)."))
+        error.context(format!("{message}; Schema hint: nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id) joins path_dictionary(path_id, path) on path_id; edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count) joins nodes on src_hash=node_hash and dst_hash=node_hash; resolution_coverage(path_id, line, expression_id, status, evidence_id, reason_id) joins coverage_reasons(reason_id, name) on reason_id and coverage_expressions(expression_id, expression) on expression_id; files(path, status, digest, size, language, is_test, generated, path_hash, file_role); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant)."))
     } else {
         error
     }

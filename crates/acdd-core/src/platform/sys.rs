@@ -204,6 +204,30 @@ pub fn trim_allocator() {
     }
 }
 
+/// Returns current process CPU time summed across all threads, in milliseconds.
+///
+/// Uses `CLOCK_PROCESS_CPUTIME_ID` on Unix (Linux and macOS); returns `None` on other targets.
+#[inline]
+pub fn process_cpu_time_ms() -> Option<f64> {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid writable `timespec` for the duration of the call.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+        if rc == 0 {
+            return Some((ts.tv_sec as f64) * 1_000.0 + (ts.tv_nsec as f64) / 1_000_000.0);
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// Read the OS process start-time token for `pid` to distinguish reused PIDs across sessions.
 ///
 /// - On Linux, parses field 22 (`starttime` in clock ticks) after the final `')'` of `/proc/{pid}/stat`.

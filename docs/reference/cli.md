@@ -36,7 +36,7 @@ acdd delta . src/module.py src/other.py
 ```
 
 - **`scan`**: reports admitted files without writing an index.
-- **`build`**: creates a full SQLite code & docs index.
+- **`build`**: creates a full SQLite code & docs index. With `--format json`, reports explicit wall-clock parallel pipeline duration (`extract_wall_ms`, bracketing `run_cold_pipeline`) alongside process CPU time summed across all threads during that interval (`extract_cpu_ms`, via `CLOCK_PROCESS_CPUTIME_ID` on Unix; omitted on unsupported targets) and retains `extract_ms` (summed per-worker `Instant::elapsed()` extraction time) for compatibility.
 - **`delta`**: updates the listed changed or deleted paths in an existing index.
 - **`--adapter <PATH>`**: selects a workspace configuration file for `scan`/`build` (fails if conflicting with `--config`).
 - **`open_or_rebuild`**: `query`, `docs`, and `ast grep` build a missing or schema-incompatible index automatically, though existing indexed files still require `build` or `delta` after source edits.
@@ -101,7 +101,7 @@ acdd --format json query overview
   - `query run impact` keeps depth `2` as its default; both forms accept `--depth`.
 - **`query tests`**: supports `--direction inbound` (covering tests) and `--direction outbound` (production targets exercised by a test).
 - **`query search`** orders module indexed-text matches behind concrete matches before selecting the page. It includes the top-hit graph pulse for navigation. See the [MCP search reference](mcp-tools.md#selectors-and-graph-queries) for ranking and MCP request options.
-- **`query run <op>`**: executes `overview`, `inspect`, `explain`, `impact`, `tests`, `prove_removal`, `slice`, `unwired`, `sql`, `untested`, `implementations`, `duplicates`, or `dead_tails`.
+- **`query run <op>`**: executes `overview`, `inspect`, `explain`, `impact`, `tests`, `prove_removal`, `slice`, `unwired`, `sql`, `untested`, `implementations`, `duplicates`, or `dead_tails`. For `sql`, join `resolution_coverage.reason_id` against `coverage_reasons(reason_id, name)` instead of hardcoding numeric reason IDs.
 - **`query analyze`**: accepts an indexed path, empty workspace target, or, without `--mode`, one read-only SQL statement recognized by SQLite (an explicit `--mode summary` always treats the target as a path). `summary` is the default mode, computing cycles in CLI diagnostic mode (MCP uses `include_cycles: true`); other modes are `--mode hotspots|boundary|path|entrypoints|diff_impact|cochange|file_domains|score` (with `--to` for `path` and optional `--base` for `diff_impact`/`cochange`/`score`).
 - **`query inspect --show-source`** returns the digest-checked symbol body (omitting resolution `coverage` by default, matching MCP `code_map_inspect`). Continue with `--source-offset` and the previous page's `--generation`. Source pages break on line boundaries, and terminal JSON previews retain null continuation fields. See [limits and freshness](../runbooks/limits-and-freshness.md).
 - **`--format markdown|json`**: global output flag valid before or after any subcommand; Markdown renders verified vs. candidate edge evidence, while JSON preserves exact structured payloads.

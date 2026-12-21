@@ -264,11 +264,24 @@ pub(super) fn prefill_changed_coverage_expressions<'a>(
 
 pub(super) struct CoverageDictionaryCache;
 
+/// Populates `coverage_reasons(reason_id, name)` 1:1 from `UnresolvedReason::ALL`.
+pub(super) fn populate_coverage_reasons(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO coverage_reasons(reason_id,name) VALUES(?1,?2) \
+         ON CONFLICT(reason_id) DO UPDATE SET name=excluded.name",
+    )?;
+    for reason in acdd_core::contracts::facts::UnresolvedReason::ALL {
+        stmt.execute(params![reason.id(), reason.as_str()])?;
+    }
+    Ok(())
+}
+
 impl CoverageDictionaryCache {
     pub(super) fn prefill_evidence<'a>(
         conn: &Connection,
         graph: &'a CompactGraph,
     ) -> Result<hashbrown::HashMap<&'a str, i64>> {
+        populate_coverage_reasons(conn)?;
         prefill_coverage_dictionary(
             conn,
             "coverage_evidence",

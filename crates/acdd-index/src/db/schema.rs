@@ -125,6 +125,11 @@ CREATE TABLE IF NOT EXISTS coverage_expressions (
     expression TEXT NOT NULL UNIQUE
 );
 
+CREATE TABLE IF NOT EXISTS coverage_reasons (
+    reason_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+);
+
 CREATE TABLE IF NOT EXISTS resolution_coverage (
     path_id INTEGER NOT NULL REFERENCES path_dictionary(path_id),
     line INTEGER NOT NULL,

@@ -221,6 +221,8 @@ fn atomic_build(
             memory_budget,
             test_hooks.as_deref().is_some_and(|h| h.fail_consumer),
         )?;
+        let extract_wall_start = Instant::now();
+        let extract_cpu_start = acdd_core::platform::sys::process_cpu_time_ms();
         let (mut streamed, pipeline_metrics) = run_cold_pipeline(ColdPipelineInputs {
             root,
             payload_spool_path: &payload_spool_path,
@@ -238,6 +240,10 @@ fn atomic_build(
             scan_ms,
             test_hooks: test_hooks.clone(),
         })?;
+        let extract_wall_ms = extract_wall_start.elapsed().as_secs_f64() * 1000.;
+        let extract_cpu_ms = extract_cpu_start
+            .zip(acdd_core::platform::sys::process_cpu_time_ms())
+            .map(|(start, end)| (end - start).max(0.0));
         streamed
             .entries
             .sort_by(|left, right| left.path.cmp(&right.path));
@@ -298,6 +304,10 @@ fn atomic_build(
         report["scanned_bytes"] = json!(pipeline_metrics.scanned_bytes);
         report["scan_ms"] = json!(pipeline_metrics.scan_ms);
         report["extract_ms"] = json!(pipeline_metrics.extraction_ms);
+        report["extract_wall_ms"] = json!(extract_wall_ms);
+        if let Some(cpu_ms) = extract_cpu_ms {
+            report["extract_cpu_ms"] = json!(cpu_ms);
+        }
         report["components_ms"] = json!(components_ms);
         report["pipeline"] = json!({
             "budget_bytes": pipeline_metrics.budget_bytes,
