@@ -198,7 +198,7 @@ pub struct DeltaPersistResult {
     pub rewritten_files: usize,
 }
 
-fn purge_affected_delta_rows(
+pub(crate) fn purge_affected_delta_rows(
     tx: &Connection,
     path_cache: &mut PathDictionaryCache,
     affected: &BTreeSet<String>,
@@ -238,7 +238,7 @@ fn purge_affected_delta_rows(
     Ok(())
 }
 
-fn reaggregate_delta_edges(
+pub(crate) fn reaggregate_delta_edges(
     tx: &Connection,
     path_cache: &mut PathDictionaryCache,
     affected: &BTreeSet<String>,
@@ -305,6 +305,114 @@ fn reaggregate_delta_edges(
     Ok(())
 }
 
+pub(crate) struct DeltaTempTables<'a> {
+    pub(crate) orphan_table: super::temp_table::TempTableGuard<'a>,
+    pub(crate) changed_table: super::temp_table::TempTableGuard<'a>,
+    pub(crate) replaced_table: super::temp_table::TempTableGuard<'a>,
+    pub(crate) candidates_table: super::temp_table::TempTableGuard<'a>,
+}
+
+/// Prepares the shared delta temp tables (`candidate_orphan_evidence`, `changed_edge_keys`,
+/// `replaced_nodes`, `entrypoint_candidates`) and initial `commitment_owners`.
+pub(crate) fn prepare_delta_tables<'a>(
+    tx: &'a Connection,
+    path_cache: &mut PathDictionaryCache,
+    affected: &BTreeSet<String>,
+    replace_files: &BTreeSet<String>,
+    graph_edges: Option<&[crate::models::compact_graph::CompactEdge]>,
+    attach_overlay_edges: bool,
+) -> Result<(DeltaTempTables<'a>, BTreeSet<String>)> {
+    let orphan_table = super::temp_table::TempTableGuard::new(
+        tx,
+        "candidate_orphan_evidence",
+        "(evidence_id INTEGER PRIMARY KEY) WITHOUT ROWID",
+    )?;
+    let changed_table = super::temp_table::TempTableGuard::new(
+        tx,
+        "changed_edge_keys",
+        "(src_hash INTEGER,dst_hash INTEGER,kind TEXT,PRIMARY KEY(src_hash,dst_hash,kind))",
+    )?;
+    for path in affected {
+        let owner_id = path_cache.get_or_insert(tx, path)?;
+        exec_cached(
+            tx,
+            "INSERT OR IGNORE INTO changed_edge_keys SELECT src_hash,dst_hash,kind FROM edge_occurrences WHERE owner_id=?1",
+            [owner_id],
+        )?;
+    }
+    if let Some(edges) = graph_edges {
+        let mut changed_edge_batch = changed_table
+            .batch::<3, BorrowedSqlValue<'_>>("INSERT OR IGNORE INTO changed_edge_keys VALUES")?;
+        for e in edges {
+            changed_edge_batch.push([
+                BorrowedSqlValue::Integer(stable_hash64(&e.src)),
+                BorrowedSqlValue::Integer(stable_hash64(&e.dst)),
+                BorrowedSqlValue::Text(e.kind.as_str()),
+            ])?;
+        }
+        changed_edge_batch.flush()?;
+    }
+    if attach_overlay_edges {
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO changed_edge_keys SELECT src_hash,dst_hash,kind FROM ov.edge_occurrences;",
+        )?;
+    }
+    let replaced_table = super::temp_table::TempTableGuard::new(
+        tx,
+        "replaced_nodes",
+        "(id TEXT PRIMARY KEY,node_hash INTEGER NOT NULL)",
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO replaced_nodes SELECT n.id,n.node_hash FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE owner.path IN(SELECT value FROM json_each(?1))",
+        [serde_json::to_string(replace_files)?],
+    )?;
+    let candidates_table = super::entrypoints::prepare_candidates(tx)?;
+    super::entrypoints::add_delta_candidates(tx, replace_files)?;
+    let mut commitment_owners = affected.clone();
+    commitment_owners.extend(
+        tx.prepare_cached("SELECT DISTINCT p.path FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE (e.src_hash,e.dst_hash,e.kind)IN(SELECT src_hash,dst_hash,kind FROM changed_edge_keys)")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+    );
+    Ok((
+        DeltaTempTables {
+            orphan_table,
+            changed_table,
+            replaced_table,
+            candidates_table,
+        },
+        commitment_owners,
+    ))
+}
+
+/// Builds the borrowed node-id to path cache shared by `persist_delta` and overlay writing.
+pub(crate) fn build_node_path_cache<'a>(
+    facts: &'a BTreeMap<String, TypedFacts>,
+) -> hashbrown::HashMap<std::borrow::Cow<'a, str>, Option<CachedNodePath>> {
+    let mut node_paths = hashbrown::HashMap::with_capacity(
+        facts
+            .values()
+            .map(|file_facts| file_facts.nodes.len())
+            .sum(),
+    );
+    let mut shared_paths = hashbrown::HashMap::<&str, std::sync::Arc<str>>::new();
+    for file_facts in facts.values() {
+        for node in &file_facts.nodes {
+            let shared_path = shared_paths
+                .entry(node.path.as_str())
+                .or_insert_with(|| std::sync::Arc::<str>::from(node.path.as_str()));
+            node_paths.insert(
+                std::borrow::Cow::Borrowed(node.id.as_str()),
+                Some(CachedNodePath::from_shared(
+                    &node.id,
+                    std::sync::Arc::clone(shared_path),
+                )),
+            );
+        }
+    }
+    node_paths
+}
+
 /// Persists incremental delta changes into SQLite database.
 pub fn persist_delta(
     inputs: DeltaPersistenceInputs<'_>,
@@ -369,49 +477,22 @@ pub fn persist_delta(
             dirty_fts.doc_search = doc_search_changed(&tx, path, facts.get(path))?;
         }
     }
-    let orphan_table = super::temp_table::TempTableGuard::new(
+    let (
+        DeltaTempTables {
+            orphan_table,
+            changed_table,
+            replaced_table,
+            candidates_table,
+        },
+        mut commitment_owners,
+    ) = prepare_delta_tables(
         &tx,
-        "candidate_orphan_evidence",
-        "(evidence_id INTEGER PRIMARY KEY) WITHOUT ROWID",
+        &mut path_cache,
+        affected,
+        replace_files,
+        Some(&graph.edges),
+        false,
     )?;
-    let changed_table = super::temp_table::TempTableGuard::new(
-        &tx,
-        "changed_edge_keys",
-        "(src_hash INTEGER,dst_hash INTEGER,kind TEXT,PRIMARY KEY(src_hash,dst_hash,kind))",
-    )?;
-    for path in affected {
-        let owner_id = path_cache.get_or_insert(&tx, path)?;
-        exec_cached(
-            &tx,
-            "INSERT OR IGNORE INTO changed_edge_keys SELECT src_hash,dst_hash,kind FROM edge_occurrences WHERE owner_id=?1",
-            [owner_id],
-        )?;
-    }
-    let mut changed_edge_batch = changed_table
-        .batch::<3, BorrowedSqlValue<'_>>("INSERT OR IGNORE INTO changed_edge_keys VALUES")?;
-    for e in &graph.edges {
-        changed_edge_batch.push([
-            BorrowedSqlValue::Integer(stable_hash64(&e.src)),
-            BorrowedSqlValue::Integer(stable_hash64(&e.dst)),
-            BorrowedSqlValue::Text(e.kind.as_str()),
-        ])?;
-    }
-    changed_edge_batch.flush()?;
-    drop(changed_edge_batch);
-    let replaced_table = super::temp_table::TempTableGuard::new(
-        &tx,
-        "replaced_nodes",
-        "(id TEXT PRIMARY KEY,node_hash INTEGER NOT NULL)",
-    )?;
-    tx.execute("INSERT OR IGNORE INTO replaced_nodes SELECT n.id,n.node_hash FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE owner.path IN(SELECT value FROM json_each(?1))", [serde_json::to_string(&replace_files)?])?;
-    let candidates_table = super::entrypoints::prepare_candidates(&tx)?;
-    super::entrypoints::add_delta_candidates(&tx, replace_files)?;
-    let mut commitment_owners = affected.clone();
-    commitment_owners.extend(
-        tx.prepare_cached("SELECT DISTINCT p.path FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE (e.src_hash,e.dst_hash,e.kind)IN(SELECT src_hash,dst_hash,kind FROM changed_edge_keys)")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-    );
     purge_affected_delta_rows(&tx, &mut path_cache, affected, replace_files, &dirty_fts)?;
     let delete_ms = deleting.elapsed().as_secs_f64() * 1000.;
     let changed_entries: Vec<_> = entries
@@ -422,29 +503,7 @@ pub fn persist_delta(
     let files_writing = Instant::now();
     persist_delta_files(&tx, &mut path_cache, &changed_entries, facts, dirty_fts)?;
     let files_ms = files_writing.elapsed().as_secs_f64() * 1000.;
-    let mut node_paths: hashbrown::HashMap<std::borrow::Cow<'_, str>, Option<CachedNodePath>> =
-        hashbrown::HashMap::with_capacity(
-            facts
-                .values()
-                .map(|file_facts| file_facts.nodes.len())
-                .sum(),
-        );
-    let mut shared_paths = hashbrown::HashMap::<&str, std::sync::Arc<str>>::new();
-    for file_facts in facts.values() {
-        for node in &file_facts.nodes {
-            let shared_path = shared_paths
-                .entry(node.path.as_str())
-                .or_insert_with(|| std::sync::Arc::<str>::from(node.path.as_str()));
-            node_paths.insert(
-                std::borrow::Cow::Borrowed(node.id.as_str()),
-                Some(CachedNodePath::from_shared(
-                    &node.id,
-                    std::sync::Arc::clone(shared_path),
-                )),
-            );
-        }
-    }
-    drop(shared_paths);
+    let mut node_paths = build_node_path_cache(facts);
     let graph_writing = Instant::now();
     let graph_result = persist_graph(
         &tx,

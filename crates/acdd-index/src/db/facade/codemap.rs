@@ -113,7 +113,7 @@ impl LockedCodeMapSession {
         Ok(Self::from_parts(conn, lock))
     }
 
-    fn from_parts(conn: Connection, lock: FileLockGuard) -> Self {
+    pub(super) fn from_parts(conn: Connection, lock: FileLockGuard) -> Self {
         Self {
             reader: CodeMapReader::from_connection(conn),
             _lock: lock,
@@ -127,7 +127,7 @@ impl LockedCodeMapSession {
 }
 
 impl CodeMapReader {
-    fn from_connection(conn: Connection) -> Self {
+    pub(super) fn from_connection(conn: Connection) -> Self {
         Self {
             conn,
             #[cfg(feature = "lint")]

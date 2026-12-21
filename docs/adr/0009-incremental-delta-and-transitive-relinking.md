@@ -49,3 +49,11 @@ Delta mutations commit in one fenced SQLite transaction and publish updated grap
 
 - Incremental delta updates maintain 100% `output_root` and graph-edge parity with full cold rebuilds.
 - Parallel extraction, batch Zstd hydration, and `TEMP TABLE` frontier joins accelerate multi-file delta refreshes without compromising transactional isolation.
+
+### 3. Primary-Anchored Linked-Worktree Delta Overlays (`PF-007`)
+
+Linked Git worktrees detected via [`primary_worktree_root`](../../crates/acdd-core/src/git/mod.rs) do not create duplicate full `code-map.sqlite` files. Instead, `CodeMapStore::delta` persists changed/added/deleted file frontiers, `overlay_tombstones`, and transitively relinked rows in `<primary>/.acdd/overlays/<slug>-<hash>.sqlite` anchored to `overlay_meta.base_tree_oid` (the primary DB's `metadata.output_root`) via [`overlay_path_for_worktree`](../../crates/acdd-index/src/db/facade/overlay.rs).
+
+- **Fail-closed anchor & missing-primary checks**: Missing primary `code-map.sqlite` returns `PRIMARY_INDEX_MISSING`; a rebuilt primary index advancing `output_root` triggers `OVERLAY_STALE_ANCHOR` rather than serving mixed-generation edges.
+- **Read-only composition**: [`open_composed_readonly_locked`](../../crates/acdd-index/src/db/facade/overlay.rs) composes `base ∪ overlay − tombstones` into a generation-fenced composed cache through canonical `writer::delta` reuse (`INV-OVERLAY-TRANSITIVE-PARITY`).
+- **Automatic pruning**: [`prune_stale_overlays_locked`](../../crates/acdd-index/src/db/facade/overlay.rs) removes orphaned overlays and composed caches under the primary `generation_lock` for worktrees no longer listed by [`list_owned_worktrees_info`](../../crates/acdd-core/src/git/mod.rs) (`INV-GIT-SINGLE-OWNER`).

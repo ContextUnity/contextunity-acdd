@@ -18,10 +18,10 @@ pub mod cache;
 pub mod delta;
 #[doc(hidden)]
 pub use delta as delta_persist;
-mod dictionary;
+pub(crate) mod dictionary;
 pub(crate) mod entrypoints;
 pub(crate) mod graph_persistence;
-mod ingest;
+pub(crate) mod ingest;
 #[cfg(feature = "lint")]
 pub(crate) mod lint_reports;
 mod node_domain;

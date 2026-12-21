@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Allocate the target set before graph changes so removed occurrences remain visible.
-pub(super) fn prepare_candidates(
+pub(crate) fn prepare_candidates(
     conn: &Connection,
 ) -> Result<super::temp_table::TempTableGuard<'_>> {
     super::temp_table::TempTableGuard::new(
@@ -20,7 +20,7 @@ pub(super) fn prepare_candidates(
 }
 
 /// Add targets of changed relationships and nodes replaced by a delta.
-pub(super) fn add_delta_candidates(
+pub(crate) fn add_delta_candidates(
     conn: &Connection,
     replace_files: &BTreeSet<String>,
 ) -> Result<()> {

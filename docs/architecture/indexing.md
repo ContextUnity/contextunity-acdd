@@ -77,6 +77,8 @@ Attribute and decorator roles persist as one `attribute_roles` detail (`test_onl
 
 A root workspace owns the index under its `.acdd` directory by default. Linked workspaces add files to that same index when enabled and available. Each linked workspace has its own roots and ignore settings. A source root is an inventory boundary; it does not by itself declare an import prefix. Use the actual package and module structure when interpreting imports.
 
+Linked Git worktrees persist incremental delta frontiers and tombstones in `<primary>/.acdd/overlays/<slug>-<hash>.sqlite` anchored to `overlay_meta.base_tree_oid` (`metadata.output_root`) via [`crates/acdd-index/src/db/facade/overlay.rs`](../../crates/acdd-index/src/db/facade/overlay.rs). Readers compose `base ∪ overlay − tombstones` without mutating the primary index or creating a full per-worktree `code-map.sqlite`, failing closed on missing primary indexes or stale anchors and pruning orphaned overlays for removed worktrees via `list_owned_worktrees_info`.
+
 `build` creates a full index. `delta` updates it from changed and deleted files. `scan` reports admitted files without creating an index. The MCP server checks indexed ownership, source inventory, adapter configuration, and file changes before serving database-backed requests. When the indexed state is stale, it updates affected files or rebuilds as needed. CLI readers use the index already on disk; run `build` or `delta` after editing source before relying on CLI results.
 
 > [!IMPORTANT]

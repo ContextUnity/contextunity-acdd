@@ -641,3 +641,443 @@ fn large_directory_is_paged_without_graph_expansion() {
     assert_eq!(dense["edges"]["items"].as_array().unwrap().len(), 1);
     assert_eq!(dense["edges"]["has_more"], true);
 }
+
+#[test]
+fn linked_worktree_overlay_parity_tombstones_anchor_and_pruning() {
+    use acdd_index::db::{facade::overlay, CodeMapReader};
+    use acdd_index::pipeline::CodeMapStore;
+    use std::process::Command;
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+            ])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let primary = Workspace::with_files(&[
+        ("pyproject.toml", "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[project.scripts]\nrun-app = \"pkg.consumer:run\"\n"),
+        ("pkg/provider.py", "def greet():\n    return 1\n"),
+        (
+            "pkg/consumer.py",
+            "from pkg.provider import greet\n\ndef run():\n    return greet() + greet()\n\nif __name__ == '__main__':\n    run()\n",
+        ),
+        (
+            "pkg/consumer2.py",
+            "from pkg.provider import greet\n\ndef run_two():\n    return greet()\n",
+        ),
+        ("pkg/unaffected.py", "def standalone():\n    return 99\n"),
+        ("pkg/obsolete.py", "def dead_fn():\n    return 42\n"),
+        (
+            "docs/guide.md",
+            "# Guide\n\nPrimary guide mentions alpha_marker.\n",
+        ),
+    ]);
+    let primary_root = primary.root().to_path_buf();
+    let primary_db = primary.db().to_path_buf();
+    // Non-git directory is never treated as a linked worktree.
+    assert!(overlay::linked_worktree_primary(&primary_root)
+        .unwrap()
+        .is_none());
+
+    git(&primary_root, &["init", "-b", "main"]);
+    git(&primary_root, &["add", "-A"]);
+    git(&primary_root, &["commit", "-m", "initial"]);
+
+    // Primary worktree itself returns None (no self-overlay).
+    assert!(overlay::linked_worktree_primary(&primary_root)
+        .unwrap()
+        .is_none());
+
+    let wt_dir = primary_root.join(".worktrees/wt-overlay");
+    std::fs::create_dir_all(wt_dir.parent().unwrap()).unwrap();
+    git(
+        &primary_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-overlay",
+            wt_dir.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+
+    // Missing primary code-map.sqlite fails closed without creating a per-worktree DB.
+    let wt_db = wt_dir.join(".acdd/code-map.sqlite");
+    std::fs::write(
+        wt_dir.join("pkg/provider.py"),
+        "def greet():\n    return 2\n",
+    )
+    .unwrap();
+    let missing_err = CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[std::path::PathBuf::from("pkg/provider.py")], None, None)
+        .unwrap_err();
+    assert!(
+        missing_err.to_string().contains("PRIMARY_INDEX_MISSING"),
+        "unexpected err: {missing_err}"
+    );
+    assert!(!wt_db.exists());
+
+    // Build primary index and verify linked worktree delta writes ONLY <primary>/.acdd/overlays/*.sqlite.
+    CodeMapStore::new(&primary_root, &primary_db)
+        .build(None, None)
+        .unwrap();
+    let primary_root_before = CodeMapReader::open_raw_confined_readonly(&primary_db)
+        .unwrap()
+        .metadata_value("output_root")
+        .unwrap();
+
+    // Delete pkg/obsolete.py, edit docs/guide.md, and change pkg/provider.py signature
+    // (placing unchanged pkg/consumer.py in affected-only via transitive relink).
+    std::fs::remove_file(wt_dir.join("pkg/obsolete.py")).unwrap();
+    std::fs::write(
+        wt_dir.join("pkg/provider.py"),
+        "def greet(name=None, *, extra=1):\n    return extra\n",
+    )
+    .unwrap();
+    std::fs::write(
+        wt_dir.join("docs/guide.md"),
+        "# Guide\n\nUpdated guide mentions beta_marker.\n",
+    )
+    .unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(
+            &[
+                std::path::PathBuf::from("pkg/provider.py"),
+                std::path::PathBuf::from("pkg/obsolete.py"),
+                std::path::PathBuf::from("docs/guide.md"),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(
+        !wt_db.exists(),
+        "linked worktree must never create a full code-map.sqlite"
+    );
+    let primary_root_after = CodeMapReader::open_raw_confined_readonly(&primary_db)
+        .unwrap()
+        .metadata_value("output_root")
+        .unwrap();
+    assert_eq!(
+        primary_root_before, primary_root_after,
+        "primary index must remain immutable"
+    );
+
+    let overlay_path = overlay::overlay_path_for_worktree(&primary_root, &wt_dir).unwrap();
+    assert!(
+        overlay_path.is_file(),
+        "overlay sqlite should exist at {}",
+        overlay_path.display()
+    );
+    assert!(overlay_path.starts_with(primary_root.canonicalize().unwrap().join(".acdd/overlays")));
+    let ov_conn = rusqlite::Connection::open(&overlay_path).unwrap();
+    let base_tree_oid: String = ov_conn
+        .query_row(
+            "SELECT value FROM overlay_meta WHERE key='base_tree_oid'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let affected_consumer: i64 = ov_conn
+        .query_row(
+            "SELECT count(*) FROM overlay_affected_owners WHERE path='pkg/consumer.py'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let tombstoned_consumer: i64 = ov_conn
+        .query_row(
+            "SELECT count(*) FROM overlay_tombstones WHERE path='pkg/consumer.py'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let affected_unaffected: i64 = ov_conn
+        .query_row(
+            "SELECT count(*) FROM overlay_affected_owners WHERE path='pkg/unaffected.py'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let tombstoned_unaffected: i64 = ov_conn
+        .query_row(
+            "SELECT count(*) FROM overlay_tombstones WHERE path='pkg/unaffected.py'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(ov_conn);
+    assert_eq!(base_tree_oid, primary_root_before);
+    assert_eq!(
+        affected_consumer, 1,
+        "unchanged importer must be in overlay_affected_owners"
+    );
+    assert_eq!(
+        tombstoned_consumer, 0,
+        "unchanged importer must NOT be in overlay_tombstones"
+    );
+    assert_eq!(
+        affected_unaffected, 0,
+        "unaffected file must NOT be in overlay_affected_owners"
+    );
+    assert_eq!(
+        tombstoned_unaffected, 0,
+        "unaffected file must NOT be in overlay_tombstones"
+    );
+
+    // Compare composed base ∪ overlay − tombstones against a cold build of the same worktree tree.
+    let cold_ws = Workspace::with_files(&[
+        ("pyproject.toml", "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[project.scripts]\nrun-app = \"pkg.consumer:run\"\n"),
+        (
+            "pkg/provider.py",
+            "def greet(name=None, *, extra=1):\n    return extra\n",
+        ),
+        (
+            "pkg/consumer.py",
+            "from pkg.provider import greet\n\ndef run():\n    return greet() + greet()\n\nif __name__ == '__main__':\n    run()\n",
+        ),
+        (
+            "pkg/consumer2.py",
+            "from pkg.provider import greet\n\ndef run_two():\n    return greet()\n",
+        ),
+        ("pkg/unaffected.py", "def standalone():\n    return 99\n"),
+        (
+            "docs/guide.md",
+            "# Guide\n\nUpdated guide mentions beta_marker.\n",
+        ),
+    ]);
+    cold_ws.build();
+    let composed = CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap();
+    let cold = CodeMapReader::open_raw_confined_readonly(&cold_ws.db()).unwrap();
+
+    // Limit must stay within 1..=100 (API contract).
+    let page = options(100);
+    let query_set = |reader: &CodeMapReader, sql: &str| -> Vec<String> {
+        let out = reader
+            .query_with_path_options(
+                "sql",
+                Some(sql),
+                None,
+                &traversal::GraphQueryOptions {
+                    lint: None,
+                    depth: 1,
+                    direction: traversal::ImpactDirection::Inbound,
+                    coverage: CoverageOptions::default(),
+                    page: &page,
+                },
+            )
+            .unwrap();
+        let rows = out["rows"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("unexpected sql response shape: {out}"));
+        rows.iter()
+            .map(|r| {
+                let cell = if let Some(arr) = r.as_array() {
+                    &arr[0]
+                } else if let Some(obj) = r.as_object() {
+                    obj.values().next().expect("row object has a column")
+                } else {
+                    r
+                };
+                match cell {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }
+            })
+            .collect()
+    };
+    let nodes_sql = "SELECT id FROM nodes ORDER BY id";
+    let edges_sql = "SELECT coalesce(s.id, '<MISSING>') || '->' || e.kind || '->' || coalesce(d.id, '<MISSING>') || ':' || e.occurrence_count FROM edges e LEFT JOIN nodes s ON s.node_hash=e.src_hash LEFT JOIN nodes d ON d.node_hash=e.dst_hash ORDER BY 1";
+    let files_sql = "SELECT path FROM files ORDER BY path";
+    let fts_sql = "SELECT n.id FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid WHERE node_search MATCH 'greet' ORDER BY n.id";
+    let dead_fts_sql = "SELECT count(*) FROM node_search WHERE node_search MATCH 'dead_fn'";
+    let doc_alpha_sql = "SELECT count(*) FROM doc_search WHERE doc_search MATCH 'alpha_marker'";
+    let doc_beta_sql = "SELECT count(*) FROM doc_search WHERE doc_search MATCH 'beta_marker'";
+    // Exclude doc_sections/local_facts for docs/guide.md because doc extraction embeds file mtime.
+    let commit_sql = "SELECT d.domain || ':' || coalesce(p.path, '*') || ':' || hex(d.digest) FROM domain_commitments d LEFT JOIN path_dictionary p ON p.path_id=d.owner_id WHERE NOT (d.domain IN ('doc_sections', 'local_facts') AND (p.path='docs/guide.md' OR p.path IS NULL)) ORDER BY 1";
+    assert_eq!(query_set(&composed, files_sql), query_set(&cold, files_sql));
+    assert_eq!(query_set(&composed, nodes_sql), query_set(&cold, nodes_sql));
+    let composed_edges = query_set(&composed, edges_sql);
+    let cold_edges = query_set(&cold, edges_sql);
+    assert_eq!(composed_edges, cold_edges);
+    assert!(
+        composed_edges
+            .iter()
+            .any(|e| e.contains("consumer.py") && e.contains("greet") && e.ends_with(":2")),
+        "multi-occurrence calls edge occurrence_count must be preserved: {composed_edges:?}"
+    );
+    assert!(
+        !composed_edges.iter().any(|e| e.contains("<MISSING>")),
+        "composed graph must have zero dangling edges"
+    );
+    assert!(
+        query_set(&composed, nodes_sql)
+            .iter()
+            .any(|id| id.contains("consumer.py") && id.ends_with(":run")),
+        "unchanged importer must remain in composed graph: {:?}",
+        query_set(&composed, nodes_sql)
+    );
+    assert!(
+        !query_set(&composed, nodes_sql)
+            .iter()
+            .any(|id| id.contains("dead_fn")),
+        "tombstone must hide deleted symbol"
+    );
+    assert_eq!(
+        query_set(&composed, fts_sql),
+        query_set(&cold, fts_sql),
+        "node_search FTS (keyed by node_hash) must match cold build"
+    );
+    assert_eq!(
+        query_set(&composed, dead_fts_sql),
+        vec!["0".to_owned()],
+        "tombstoned symbol must be absent from node_search FTS"
+    );
+    assert_eq!(
+        query_set(&composed, doc_alpha_sql),
+        vec!["0".to_owned()],
+        "old doc content must be removed from doc_search FTS"
+    );
+    assert_eq!(
+        query_set(&composed, doc_beta_sql),
+        vec!["1".to_owned()],
+        "updated doc content must be indexed in doc_search FTS"
+    );
+    let entrypoints_sql = "SELECT id || ':' || coalesce(json_extract(details,'$.entrypoint'), '') FROM nodes WHERE json_extract(details,'$.entrypoint') IS NOT NULL ORDER BY id";
+    let composed_entrypoints = query_set(&composed, entrypoints_sql);
+    let cold_entrypoints = query_set(&cold, entrypoints_sql);
+    assert!(
+        !composed_entrypoints.is_empty(),
+        "fixture must project at least one entrypoint row"
+    );
+    assert!(
+        composed_entrypoints
+            .iter()
+            .any(|e| e.contains("consumer.py") && e.contains(":run:")),
+        "registered consumer entrypoint must be projected with effective category: {composed_entrypoints:?}"
+    );
+    assert_eq!(
+        composed_entrypoints, cold_entrypoints,
+        "entrypoints must match cold build"
+    );
+    assert_eq!(
+        query_set(&composed, commit_sql),
+        query_set(&cold, commit_sql),
+        "domain_commitments must match cold build after canonical writer::delta sealing"
+    );
+    // Repeated open must hit the generation-fenced composed cache cleanly.
+    let composed_cache = std::path::PathBuf::from(format!(
+        "{}.composed.sqlite",
+        overlay_path.to_string_lossy()
+    ));
+    assert!(composed_cache.is_file(), "composed cache should exist");
+    let composed_cached = CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap();
+    assert_eq!(
+        query_set(&composed_cached, nodes_sql),
+        query_set(&cold, nodes_sql)
+    );
+    drop(composed_cached);
+    drop(composed);
+    drop(cold);
+
+    // Repeated delta: add an overlay-only file, then delete it cleanly without error.
+    let temp_added = wt_dir.join("pkg/temp_added.py");
+    std::fs::write(&temp_added, "def temp_fn():\n    return 7\n").unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[std::path::PathBuf::from("pkg/temp_added.py")], None, None)
+        .unwrap();
+    std::fs::remove_file(&temp_added).unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[std::path::PathBuf::from("pkg/temp_added.py")], None, None)
+        .unwrap();
+    assert!(!wt_db.exists());
+
+    // Rebuilding primary advances output_root; stale overlay fails closed.
+    std::fs::write(
+        primary_root.join("pkg/extra.py"),
+        "def extra():\n    return 9\n",
+    )
+    .unwrap();
+    CodeMapStore::new(&primary_root, &primary_db)
+        .build(None, None)
+        .unwrap();
+    let stale_err = CodeMapReader::open_with_overlay(&primary_db, &overlay_path)
+        .err()
+        .expect("stale overlay must fail closed");
+    assert!(
+        stale_err.to_string().contains("OVERLAY_STALE_ANCHOR"),
+        "unexpected stale err: {stale_err}"
+    );
+    // Re-anchoring via delta succeeds after primary rebuild and reflects wt_dir (which lacks pkg/extra.py).
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[], None, None)
+        .unwrap();
+    let reanchored = CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap();
+    assert!(!query_set(&reanchored, files_sql).contains(&"pkg/extra.py".to_owned()));
+    drop(reanchored);
+
+    // Reverting linked worktree to match primary identically clears its overlay cleanly via hint.
+    for rel in [
+        "pkg/provider.py",
+        "pkg/obsolete.py",
+        "pkg/extra.py",
+        "docs/guide.md",
+    ] {
+        std::fs::copy(primary_root.join(rel), wt_dir.join(rel)).unwrap();
+    }
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[std::path::PathBuf::from("pkg/provider.py")], None, None)
+        .unwrap();
+    assert!(
+        !overlay_path.exists(),
+        "equal-to-primary worktree delta must clear overlay"
+    );
+
+    // Re-create an overlay + composed cache, remove the linked worktree, and verify primary build prunes both.
+    std::fs::write(
+        wt_dir.join("pkg/provider.py"),
+        "def greet():\n    return 3\n",
+    )
+    .unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[std::path::PathBuf::from("pkg/provider.py")], None, None)
+        .unwrap();
+    let _ = CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap();
+    assert!(overlay_path.is_file());
+    assert!(composed_cache.is_file());
+    git(
+        &primary_root,
+        &["worktree", "remove", "--force", wt_dir.to_str().unwrap()],
+    );
+    CodeMapStore::new(&primary_root, &primary_db)
+        .build(None, None)
+        .unwrap();
+    assert!(
+        !overlay_path.exists(),
+        "primary build must automatically prune orphaned overlay"
+    );
+    assert!(
+        !composed_cache.exists(),
+        "primary build must automatically prune orphaned composed cache"
+    );
+    assert!(
+        !std::path::PathBuf::from(format!("{}.lock", composed_cache.to_string_lossy())).exists(),
+        "primary build must automatically prune orphaned composed cache lockfile"
+    );
+}

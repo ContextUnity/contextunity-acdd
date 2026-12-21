@@ -11,7 +11,7 @@ pub mod services;
 pub(crate) mod spec_collection;
 pub(crate) mod spec_domain;
 mod specs_digest;
-mod worktree_db;
+pub(crate) mod worktree_db;
 mod worktree_scope;
 
 pub(crate) use code_domain::{

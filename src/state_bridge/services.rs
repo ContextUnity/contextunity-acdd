@@ -406,10 +406,68 @@ impl WorkspaceServices {
                 cache_dir,
                 None,
             )?;
+            if let Some(session) = self.open_linked_overlay_session(&db)? {
+                return Ok(session);
+            }
             Ok(CodeMapReader::open_locked(&db, &self.workspace_root)?)
         }
         #[cfg(not(feature = "lint"))]
         self.open_or_rebuild_codemap(explicit_config, cache_dir)
+    }
+
+    /// Open a generation-locked [`LockedCodeMapSession`] on the workspace code-map without rebuilding.
+    pub fn open_locked_codemap(&self) -> Result<LockedCodeMapSession, IndexError> {
+        let db = self.code_db_path();
+        if let Some(session) = self
+            .open_linked_overlay_session(&db)
+            .map_err(IndexError::from_anyhow)?
+        {
+            return Ok(session);
+        }
+        CodeMapReader::open_locked(&db, &self.workspace_root)
+    }
+
+    fn open_linked_overlay_session(
+        &self,
+        db: &Path,
+    ) -> anyhow::Result<Option<LockedCodeMapSession>> {
+        if db.is_file() {
+            return Ok(None);
+        }
+        let (_, primary_candidate) = super::worktree_db::worktree_code_db_candidate(
+            &self.workspace_root,
+            &self.target_root,
+            self.code_db.as_deref(),
+        );
+        if let Some((base_db, overlay_path)) = super::worktree_db::linked_worktree_overlay_paths(
+            &self.workspace_root,
+            &primary_candidate,
+        ) {
+            return Ok(Some(LockedCodeMapSession::open_with_overlay(
+                &base_db,
+                &overlay_path,
+            )?));
+        }
+        if primary_candidate.is_file() {
+            if let Some(primary) =
+                acdd_index::db::facade::overlay::linked_worktree_primary(&self.workspace_root)?
+            {
+                return Ok(Some(CodeMapReader::open_locked(
+                    &primary_candidate,
+                    &primary,
+                )?));
+            }
+        }
+        if self.code_db.is_none()
+            && acdd_index::db::facade::overlay::linked_worktree_primary(&self.workspace_root)?
+                .is_some()
+        {
+            anyhow::bail!(
+                "PRIMARY_INDEX_MISSING: primary code-map not found at '{}'; run 'acdd build' in the primary worktree first",
+                primary_candidate.display()
+            );
+        }
+        Ok(None)
     }
 
     /// Open a generation-locked [`LockedCodeMapSession`], rebuilding the index if missing or stale.
@@ -420,6 +478,9 @@ impl WorkspaceServices {
     ) -> anyhow::Result<LockedCodeMapSession> {
         let root = &self.workspace_root;
         let db = &self.code_db_path();
+        if let Some(session) = self.open_linked_overlay_session(db)? {
+            return Ok(session);
+        }
         writer::validate_code_map_target(root, db)?;
         let rebuild = || match cache_dir {
             Some(cache_dir) => writer::build_with_cache_dir(root, db, explicit_config, cache_dir),
@@ -453,11 +514,6 @@ impl WorkspaceServices {
                 }
             }
         }
-    }
-
-    /// Open a generation-locked [`LockedCodeMapSession`] on the workspace code-map without rebuilding.
-    pub fn open_locked_codemap(&self) -> Result<LockedCodeMapSession, IndexError> {
-        CodeMapReader::open_locked(&self.code_db_path(), &self.workspace_root)
     }
 
     /// The one code-map location both open policies resolve (`code_db` override or the default).

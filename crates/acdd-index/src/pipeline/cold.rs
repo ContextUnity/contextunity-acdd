@@ -115,6 +115,9 @@ fn publish_staged_generation(
     }
     manage_publication_sidecars(output, SidecarDisposition::Reject)?;
     fs::rename(temporary, output)?;
+    if let Err(err) = crate::db::facade::overlay::prune_stale_overlays_locked(root) {
+        eprintln!("stale overlay pruning skipped after primary build: {err:#}");
+    }
     let receipt = cache::publish_verified(
         output,
         root,
