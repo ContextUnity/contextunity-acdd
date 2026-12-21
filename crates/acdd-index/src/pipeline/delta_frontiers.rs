@@ -466,8 +466,7 @@ fn seed_initial_affected_owners(
             for (owner, symbol, hash) in admitted.load_html_dependents_by_kind(
                 crate::db::writer::frontier_batch::HtmlDependentKind::Renders,
                 html_targets.keys().copied(),
-            )?
-            {
+            )? {
                 let Some(target) = languages::profile::resolve_template_target(
                     &owner,
                     &symbol,

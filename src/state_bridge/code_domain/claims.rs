@@ -168,9 +168,7 @@ impl CodeDomainProvider {
                     continue;
                 }
             };
-            if let Some(diag) =
-                check_single_claim(&file_fresh, &inspect_cache, *idx, claim)
-            {
+            if let Some(diag) = check_single_claim(&file_fresh, &inspect_cache, *idx, claim) {
                 diagnostics.push(diag);
             }
         }
@@ -233,7 +231,9 @@ fn check_single_claim<'a>(
         Some(Ok(None)) => Some(format!(
             "[CLAIM_HELD] [claim:{idx}] unresolved defining path for '{raw}'"
         )),
-        Some(Ok(Some(def_path))) if !file_fresh.get(def_path.as_str()).copied().unwrap_or(false) => {
+        Some(Ok(Some(def_path)))
+            if !file_fresh.get(def_path.as_str()).copied().unwrap_or(false) =>
+        {
             Some(format!(
                 "[CLAIM_HELD] [claim:{idx}] stale code map for '{def_path}' ('{raw}')"
             ))

@@ -95,7 +95,12 @@ impl CodeMapReader {
     ) -> Vec<(String, Result<Value, IndexError>)> {
         batch::tests_inbound_batch(self.conn(), selectors, page)
             .into_iter()
-            .map(|(sel, res)| (sel, res.map_err(|e| IndexError::from_anyhow(anyhow::anyhow!(e)))))
+            .map(|(sel, res)| {
+                (
+                    sel,
+                    res.map_err(|e| IndexError::from_anyhow(anyhow::anyhow!(e))),
+                )
+            })
             .collect()
     }
 }
