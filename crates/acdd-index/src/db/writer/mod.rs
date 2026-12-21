@@ -13,8 +13,6 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs::File, path::Path, time::Instant};
 
 mod batch;
-/// Database extraction cache facilities.
-pub mod cache;
 pub mod delta;
 #[doc(hidden)]
 pub use delta as delta_persist;
@@ -29,15 +27,16 @@ pub mod pipeline_session;
 mod seal;
 pub mod temp_table;
 
-use cache::PreparedCatalogStorage;
 use dictionary::PathDictionaryCache;
 use graph_persistence::CachedNodePath;
 use ingest::{
     append_node_search_text, persist_catalog_files, persist_files_with_ranks, LoadedCatalogFile,
 };
 
-mod payload_store;
-use payload_store::StagedPreparedStorage;
+pub(crate) mod payload_store;
+use payload_store::{
+    NodeDocumentation, PackedStrings, PreparedCatalogStorage, StagedPreparedStorage,
+};
 
 /// Staged payloads for an indexed file entry.
 #[derive(Debug)]
@@ -70,7 +69,7 @@ pub(crate) fn prepare_catalog_storage_with_facts(
     file: &FileEntry,
     facts: &TypedFacts,
 ) -> Result<PreparedCatalogStorage> {
-    let mut search_texts = cache::PackedStrings::default();
+    let mut search_texts = PackedStrings::default();
     let mut node_docs = Vec::new();
     for (index, node) in facts.nodes.iter().enumerate() {
         search_texts.append_with(|buf| append_node_search_text(buf, node, facts))?;
@@ -84,7 +83,7 @@ pub(crate) fn prepare_catalog_storage_with_facts(
                 .filter(|value| non_empty_detail(value))
                 .cloned();
             if doc.is_some() || docstring.is_some() {
-                node_docs.push(cache::NodeDocumentation {
+                node_docs.push(NodeDocumentation {
                     index: u32::try_from(index).context("node index exceeds u32")?,
                     doc,
                     docstring,
@@ -231,7 +230,7 @@ fn load_staged_catalog_chunk(
                         StagedPreparedStorage::Spilled(slice) => {
                             let bytes = payload_store::read_spool(spool, slice)?;
                             (
-                                cache::decode_prepared_catalog_storage_payload(&bytes)?,
+                                payload_store::decode_prepared_catalog_storage_payload(&bytes)?,
                                 restoring.elapsed().as_secs_f64() * 1000.,
                             )
                         }

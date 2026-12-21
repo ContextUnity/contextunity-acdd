@@ -10,11 +10,7 @@ use crate::{
         cache,
         facade::pipeline_facade,
         reader as db_reader,
-        writer::{
-            self as db_writer,
-            cache::{self as extraction_cache, ExtractionCache},
-            pipeline_session,
-        },
+        writer::{self as db_writer, pipeline_session},
     },
     languages::dependency_registry::DependencyRegistry,
     linker, scanner,
@@ -179,7 +175,6 @@ fn atomic_build(
     root: &Path,
     output: &Path,
     adapter: &Adapter,
-    extraction_cache: Arc<ExtractionCache>,
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
@@ -237,12 +232,7 @@ fn atomic_build(
             payload_spool_path: &payload_spool_path,
             adapter,
             dependencies: Arc::clone(&dependencies),
-            extraction_cache: Arc::clone(&extraction_cache),
             linked_facts,
-            effective_ruleset_hash: Arc::<str>::from(extraction_cache::effective_ruleset_hash(
-                &adapter.digest,
-                dependencies.digest(),
-            )),
             session,
             budget_bytes: memory_budget,
             candidates,
@@ -326,7 +316,6 @@ fn atomic_build(
             "oversized_admissions": pipeline_metrics.oversized_admissions,
             "extracted_files": pipeline_metrics.extracted_files,
             "ingested_files": pipeline_metrics.ingested_files,
-            "extraction_cache_hits": pipeline_metrics.extraction_cache_hits,
             "linked_facts_hits": pipeline_metrics.linked_facts_hits,
         });
         report["sqlite_ingest_ms"] = json!(pipeline_metrics.sqlite_ingest_ms);
@@ -376,70 +365,35 @@ fn atomic_build(
 
 /// Builds and publishes a sealed index for the workspace.
 pub fn build(root: &Path, output: &Path, adapter_path: Option<&Path>) -> Result<Value> {
-    build_inner(root, output, adapter_path, None, None, None)
+    build_inner_with_options(root, output, adapter_path, None, None)
 }
 
-/// Builds index with optional adapter selection, cache dir, test hooks, and pre-publication guard.
+/// Builds index with optional adapter selection, retired cache dir, test hooks, and pre-publication guard.
 pub fn build_with_selection_and_guard(
     root: &Path,
     output: &Path,
     adapter_path: Option<&Path>,
-    cache_dir: Option<&Path>,
+    _cache_dir: Option<&Path>,
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
-    build_inner(
-        root,
-        output,
-        adapter_path,
-        cache_dir,
-        test_hooks,
-        before_publish,
-    )
+    build_inner_with_options(root, output, adapter_path, test_hooks, before_publish)
 }
 
-pub(super) fn build_inner(
-    root: &Path,
-    output: &Path,
-    adapter_path: Option<&Path>,
-    cache_dir: Option<&Path>,
-    test_hooks: Option<Arc<PipelineTestHooks>>,
-    before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
-    let cache_dir_opt = cache_dir.map(Path::to_path_buf).or_else(|| {
-        test_hooks
-            .as_ref()
-            .and_then(|hooks| hooks.cache_dir_override.clone())
-            .or_else(|| {
-                extraction_cache::default_cache_root()
-                    .map(|path| acdd_core::fs::workspace_paths::resolve_workspace_path(root, &path))
-            })
-    });
-    build_inner_with_cache(
-        root,
-        output,
-        adapter_path,
-        Arc::new(ExtractionCache::new(cache_dir_opt)),
-        test_hooks,
-        before_publish,
-    )
-}
-
-/// Builds index overriding default extraction cache directory.
+/// Builds index; `ExtractionCache` is retired so `_cache_dir` is ignored.
 pub fn build_with_cache_dir(
     root: &Path,
     output: &Path,
     adapter_path: Option<&Path>,
-    cache_dir: &Path,
+    _cache_dir: &Path,
 ) -> Result<Value> {
-    build_inner(root, output, adapter_path, Some(cache_dir), None, None)
+    build_inner_with_options(root, output, adapter_path, None, None)
 }
 
-fn build_inner_with_cache(
+fn build_inner_with_options(
     root: &Path,
     output: &Path,
     adapter_path: Option<&Path>,
-    extraction_cache: Arc<ExtractionCache>,
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
@@ -463,14 +417,7 @@ fn build_inner_with_cache(
         .into());
     }
     config::check_root_scope(&root, adapter.limits.allow_broad_root)?;
-    let mut report = atomic_build(
-        &root,
-        output,
-        &adapter,
-        extraction_cache,
-        test_hooks,
-        before_publish,
-    )?;
+    let mut report = atomic_build(&root, output, &adapter, test_hooks, before_publish)?;
     report["elapsed_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
     report["output"] = json!(output);
     Ok(report)

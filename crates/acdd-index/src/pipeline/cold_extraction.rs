@@ -1,6 +1,5 @@
 use super::budget::ByteBudget;
 use super::component_graph::assign_file_component;
-use super::hydration::{extraction_cache_key_and_limit, touch_cached_facts};
 use super::runtime::{
     ColdPipelineInputs, ExtractionWorkerContext, PipelineConsumerOutput, PipelineControl,
     PipelineCounters, PipelineItem, PipelineMetrics, PipelineWork,
@@ -26,16 +25,7 @@ use std::{
     time::Instant,
 };
 
-type CandidateExtraction = (
-    FileEntry,
-    TypedFacts,
-    bool,
-    bool,
-    Option<Vec<u8>>,
-    Option<Vec<crate::models::Edge>>,
-    Option<Vec<u8>>,
-    String,
-);
+type CandidateExtraction = (FileEntry, TypedFacts, bool);
 
 fn extract_candidate(
     worker: &ExtractionWorkerContext,
@@ -62,31 +52,8 @@ fn extract_candidate(
     let source_digest = acdd_core::format::hash::sha256_hex(source.as_bytes());
     let role = classifier.classify(&candidate.path);
     let file = candidate.into_entry(source_digest, role);
-    let (key, cache_limit) = extraction_cache_key_and_limit(
-        &file.digest,
-        &file.path,
-        &file.language,
-        &worker.effective_ruleset_hash,
-        file.bytes,
-        adapter.limits.max_file_bytes,
-    );
-    if let Some((mut facts, encoded, components, skeleton_blob)) =
-        worker.extraction_cache.load_for_build(&key, cache_limit)
-    {
-        touch_cached_facts(&mut facts, file.mtime_ns);
-        return Ok((
-            file,
-            facts,
-            true,
-            false,
-            encoded,
-            components,
-            skeleton_blob,
-            key,
-        ));
-    }
     if let Some(facts) = worker.linked_facts.hydrate_for_file(&file) {
-        return Ok((file, facts, false, true, None, None, None, key));
+        return Ok((file, facts, true));
     }
     let spec_paths = adapter.spec_paths();
     let zones = adapter.index_zones.keys().cloned().collect();
@@ -98,7 +65,7 @@ fn extract_candidate(
         &spec_paths,
         Some(&zones),
     )?;
-    Ok((file, facts, false, false, None, None, None, key))
+    Ok((file, facts, false))
 }
 
 fn produce_cold_candidates(
@@ -143,9 +110,7 @@ pub(super) fn run_cold_pipeline(
         payload_spool_path,
         adapter,
         dependencies,
-        extraction_cache,
         linked_facts,
-        effective_ruleset_hash,
         session,
         budget_bytes,
         candidates,
@@ -199,9 +164,7 @@ pub(super) fn run_cold_pipeline(
         let worker_root = root.clone();
         let worker_adapter = Arc::clone(&adapter);
         let worker_dependencies = Arc::clone(&dependencies);
-        let worker_extraction_cache = Arc::clone(&extraction_cache);
         let worker_linked_facts = Arc::clone(&linked_facts);
-        let worker_ruleset_hash = Arc::clone(&effective_ruleset_hash);
         let worker_rx = Arc::clone(&work_rx);
         let worker_tx = result_tx.clone();
         let worker_control = Arc::clone(&control);
@@ -213,9 +176,7 @@ pub(super) fn run_cold_pipeline(
                 root: worker_root,
                 adapter: worker_adapter,
                 dependencies: worker_dependencies,
-                extraction_cache: worker_extraction_cache,
                 linked_facts: worker_linked_facts,
-                effective_ruleset_hash: worker_ruleset_hash,
                 work_rx: worker_rx,
                 result_tx: worker_tx,
                 control: worker_control,
@@ -300,7 +261,6 @@ pub(super) fn run_cold_pipeline(
         oversized_admissions: byte_state.oversized_admissions,
         extracted_files: counters.extracted_files.load(Ordering::Acquire),
         ingested_files: counters.ingested_files.load(Ordering::Acquire),
-        extraction_cache_hits: counters.extraction_cache_hits.load(Ordering::Acquire),
         linked_facts_hits: counters.linked_facts_hits.load(Ordering::Acquire),
         scan_ms,
         extraction_ms: counters.extraction_nanos.load(Ordering::Acquire) as f64 / 1_000_000.,
@@ -311,46 +271,8 @@ pub(super) fn run_cold_pipeline(
     Ok((output, metrics))
 }
 
-fn cached_component_edges_match(
-    file: &FileEntry,
-    facts: &TypedFacts,
-    previous: Option<&[crate::models::Edge]>,
-) -> bool {
-    if file.is_doc || !facts.docs.is_empty() {
-        return false;
-    }
-    let Some(previous) = previous else {
-        return false;
-    };
-    let current = facts
-        .edges
-        .iter()
-        .filter(|edge| edge.src.starts_with("component:"));
-    previous.len() == current.clone().count()
-        && previous.iter().zip(current).all(|(a, b)| {
-            (
-                &a.src,
-                &a.dst,
-                &a.kind,
-                &a.path,
-                a.line,
-                &a.evidence,
-                &a.confidence,
-            ) == (
-                &b.src,
-                &b.dst,
-                &b.kind,
-                &b.path,
-                b.line,
-                &b.evidence,
-                &b.confidence,
-            )
-        })
-}
-
 fn extraction_worker(context: ExtractionWorkerContext) {
     let ExtractionWorkerContext {
-        extraction_cache,
         work_rx,
         result_tx,
         control,
@@ -387,35 +309,11 @@ fn extraction_worker(context: ExtractionWorkerContext) {
         }
         let extraction_started = Instant::now();
         let extracted = extract_candidate(&context, &classifier, candidate, &mut source).and_then(
-            |(
-                file,
-                mut facts,
-                cache_hit,
-                linked_hit,
-                cached,
-                components,
-                cached_skeletons,
-                key,
-            )| {
+            |(file, mut facts, linked_hit)| {
                 assign_file_component(&file.path, &mut facts, None);
                 let storage_rows = db_writer::prepare_catalog_storage_with_facts(&file, &facts)?;
-                let cached = cached
-                    .filter(|_| cached_component_edges_match(&file, &facts, components.as_deref()));
-                let (encoded_facts, skeleton_blob) = match cached {
-                    Some(encoded) => (encoded, cached_skeletons),
-                    None => {
-                        let (encoded, length) = crate::typed_facts::encode_facts_with_len(&facts)?;
-                        let skeletons =
-                            crate::typed_facts::encode_statement_skeletons(&facts.facts);
-                        extraction_cache.store_encoded_with_skeletons(
-                            &key,
-                            &encoded,
-                            length,
-                            skeletons.as_deref(),
-                        );
-                        (encoded, skeletons)
-                    }
-                };
+                let encoded_facts = crate::typed_facts::encode_facts(&facts)?;
+                let skeleton_blob = crate::typed_facts::encode_statement_skeletons(&facts.facts);
                 let local_facts_leaf = db_writer::local_facts_leaf(&file, &encoded_facts);
                 let mut catalog = SymbolCatalog::default();
                 catalog.insert_typed(file.path.clone(), facts);
@@ -426,7 +324,6 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                     skeleton_blob,
                     local_facts_leaf,
                     storage_rows,
-                    cache_hit,
                     linked_hit,
                 ))
             },
@@ -442,7 +339,6 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             skeleton_blob,
             local_facts_leaf,
             storage_rows,
-            cache_hit,
             linked_hit,
         ) = match extracted {
             Ok(value) => value,
@@ -458,11 +354,6 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                 continue;
             }
         };
-        if cache_hit {
-            counters
-                .extraction_cache_hits
-                .fetch_add(1, Ordering::AcqRel);
-        }
         if linked_hit {
             counters.linked_facts_hits.fetch_add(1, Ordering::AcqRel);
         }

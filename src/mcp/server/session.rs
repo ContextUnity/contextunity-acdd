@@ -155,9 +155,7 @@ async fn serve_session(
                 }
                 command.env("ACDD_DB", &settings.code_db);
             }
-            if let Some(cache_dir) = cache_dir.as_ref() {
-                command.env("ACDD_EXTRACTION_CACHE_DIR", cache_dir);
-            }
+            let _ = cache_dir;
             Err(command.exec())
         };
         loop {

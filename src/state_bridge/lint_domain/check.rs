@@ -183,7 +183,8 @@ pub(crate) fn ensure_fresh_worktree_index(
     pre_scan: Option<&ScanReport>,
 ) -> Result<()> {
     let store = CodeMapStore::new(worktree, db);
-    if !db.exists()
+    let default_wt_db = acdd_core::config::resolve_code_db_path(worktree, None);
+    if db == default_wt_db
         && super::super::worktree_db::try_refresh_linked_overlay(
             worktree,
             db,
@@ -350,7 +351,10 @@ impl LintDomainProvider {
 
         let (wt_db, primary_db) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
-        let pre_scan = if !wt_db.is_file() {
+        let default_wt_db = acdd_core::config::resolve_code_db_path(&req.worktree, None);
+        let is_linked_default = wt_db == default_wt_db
+            && acdd_index::db::facade::overlay::linked_worktree_primary(&req.worktree)?.is_some();
+        let pre_scan = if is_linked_default || !wt_db.is_file() {
             let scan = scanner::scan_with_adapter(&req.worktree, &worktree_adapter)?;
             if scan.entries.is_empty() {
                 return Ok(DomainCheckOutcome::Passed {
@@ -365,19 +369,16 @@ impl LintDomainProvider {
         } else {
             None
         };
-        let cache_dir = acdd_index::db::writer::cache::cache_root_or(Some(
-            req.worktree.join(".acdd/extraction-cache"),
-        ));
         ensure_fresh_worktree_index(
             &req.worktree,
             &wt_db,
             &worktree_adapter,
             local_adapter_path.as_deref(),
-            cache_dir.as_deref(),
+            None,
             pre_scan.as_ref(),
         )?;
 
-        let session = if !wt_db.is_file() {
+        let session = if is_linked_default || !wt_db.is_file() {
             if let Some((base_db, overlay_path)) =
                 super::super::worktree_db::linked_worktree_overlay_paths(&req.worktree, &primary_db)
             {

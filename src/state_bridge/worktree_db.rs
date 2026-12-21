@@ -57,7 +57,8 @@ pub(super) fn open_code_db_readonly_result(
     code_db: Option<&Path>,
 ) -> Result<Option<CodeMapReader>, AcddError> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
-    if !wt_candidate.is_file() {
+    let default_wt_db = acdd_core::config::resolve_code_db_path(worktree, None);
+    if wt_candidate == default_wt_db {
         if let Some((base_db, overlay_path)) =
             linked_worktree_overlay_paths(worktree, &primary_candidate)
         {
@@ -69,6 +70,30 @@ pub(super) fn open_code_db_readonly_result(
                         format!("failed to compose worktree overlay: {err}"),
                     )
                 });
+        }
+        if acdd_index::db::facade::overlay::linked_worktree_primary(worktree)
+            .map_err(|err| {
+                AcddError::new(
+                    ErrorCode::BackendConflict,
+                    format!("failed to resolve primary worktree: {err}"),
+                )
+            })?
+            .is_some()
+        {
+            if primary_candidate.is_file() {
+                return CodeMapReader::open_raw_confined_readonly(&primary_candidate)
+                    .map(Some)
+                    .map_err(|err| {
+                        AcddError::new(
+                            ErrorCode::BackendConflict,
+                            format!(
+                                "failed to open primary code-map database '{}': {err}",
+                                primary_candidate.display()
+                            ),
+                        )
+                    });
+            }
+            return Ok(None);
         }
     }
     let mut errors = Vec::new();
@@ -99,13 +124,31 @@ pub(crate) fn open_strict_readonly_code_snapshot(
     code_db: Option<&Path>,
 ) -> Option<LockedCodeMapSession> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
-    if !wt_candidate.is_file() {
+    let default_wt_db = acdd_core::config::resolve_code_db_path(worktree, None);
+    if wt_candidate == default_wt_db {
         if let Some((base_db, overlay_path)) =
             linked_worktree_overlay_paths(worktree, &primary_candidate)
         {
             // Never silently serve un-overlaid primary DB when an overlay exists but fails to compose.
             // allow-discard: non-blocking snapshot returns None on overlay error
             return LockedCodeMapSession::open_with_overlay(&base_db, &overlay_path).ok();
+        }
+        if let Some(primary_root) =
+            // allow-discard: non-blocking snapshot returns None when primary lookup fails
+            acdd_index::db::facade::overlay::linked_worktree_primary(worktree)
+                    .ok()
+                    .flatten()
+        {
+            if primary_candidate.is_file() {
+                // allow-discard: return None when primary snapshot unavailable
+                return LockedCodeMapSession::open_strict_readonly_snapshot(
+                    &primary_candidate,
+                    &primary_root,
+                    None,
+                )
+                .ok();
+            }
+            return None;
         }
     }
     if wt_candidate.is_file() {

@@ -85,7 +85,7 @@ impl Server {
             root,
             &self.db,
             adapter,
-            self.extraction_cache_dir.as_deref(),
+            None,
             None,
             Some(&guard),
         )
@@ -101,7 +101,7 @@ impl Server {
             self.invocation
                 .as_ref()
                 .and_then(|settings| settings.config.as_deref()),
-            self.extraction_cache_dir.as_deref(),
+            None,
             Some(&guard),
         )
     }
@@ -192,7 +192,7 @@ impl Server {
         request_adapter: &scanner::Adapter,
     ) -> Result<Option<Freshness>> {
         let default_db = acdd_core::config::resolve_code_db_path(root, None);
-        if self.db.is_file() || self.db != default_db {
+        if self.db != default_db {
             return Ok(None);
         }
         let Some(primary) = acdd_index::db::facade::overlay::linked_worktree_primary(root)? else {
@@ -397,7 +397,7 @@ impl Server {
             &self.db,
             adapter,
             selected,
-            self.extraction_cache_dir.as_deref(),
+            None,
             None,
             Some(&guard),
         )?;

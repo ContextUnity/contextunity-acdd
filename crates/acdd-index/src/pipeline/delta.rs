@@ -31,9 +31,9 @@ pub fn delta_with_selection(
     db: &Path,
     modified: &[PathBuf],
     adapter: Option<&Path>,
-    cache_dir: Option<&Path>,
+    _cache_dir: Option<&Path>,
 ) -> Result<Value> {
-    delta_inner(root, db, modified, adapter, cache_dir, None, None)
+    delta_inner(root, db, modified, adapter, None, None)
 }
 
 /// Applies a delta with an explicit adapter selection and pre-publish daemon guard.
@@ -42,10 +42,10 @@ pub fn delta_with_selection_and_guard(
     db: &Path,
     modified: &[PathBuf],
     adapter: Option<&Path>,
-    cache_dir: Option<&Path>,
+    _cache_dir: Option<&Path>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
-    delta_inner(root, db, modified, adapter, cache_dir, None, before_publish)
+    delta_inner(root, db, modified, adapter, None, before_publish)
 }
 
 /// Applies a delta with test synchronization around a persistence failure.
@@ -54,20 +54,10 @@ pub fn delta_with_test_hooks(
     root: &Path,
     db: &Path,
     modified: &[PathBuf],
-    cache_dir: &Path,
+    _cache_dir: &Path,
     hooks: &PipelineTestHooks,
 ) -> Result<Value> {
-    delta_inner(root, db, modified, None, Some(cache_dir), Some(hooks), None)
-}
-
-fn rebuild_with_cache_dir(
-    root: &Path,
-    db: &Path,
-    adapter: Option<&Path>,
-    cache_dir: Option<&Path>,
-    before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
-    super::cold::build_with_selection_and_guard(root, db, adapter, cache_dir, None, before_publish)
+    delta_inner(root, db, modified, None, Some(hooks), None)
 }
 
 enum AdmissionResult {
@@ -275,18 +265,17 @@ pub(super) fn delta_inner(
     db: &Path,
     modified: &[PathBuf],
     selected_adapter: Option<&Path>,
-    cache_dir: Option<&Path>,
     test_hooks: Option<&PipelineTestHooks>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
-    if !db.is_file() {
+    let default_db = acdd_core::config::resolve_code_db_path(root, None);
+    if db == default_db {
         if let Some(primary_root) = crate::db::facade::overlay::linked_worktree_primary(root)? {
             return delta_linked_worktree_overlay(
                 root,
                 &primary_root,
                 modified,
                 selected_adapter,
-                cache_dir,
                 before_publish,
             );
         }
@@ -299,18 +288,19 @@ pub(super) fn delta_inner(
             if let Some(guard) = before_publish {
                 guard()?;
             }
-            return rebuild_with_cache_dir(
+            return super::cold::build_with_selection_and_guard(
                 root,
                 db,
                 adapter_path.as_deref(),
-                cache_dir,
+                None,
+                None,
                 before_publish,
             );
         }
         AdmissionResult::Admitted(admission) => *admission,
     };
 
-    let frontiers = compute_delta_frontiers(&admission, cache_dir)?;
+    let frontiers = compute_delta_frontiers(&admission)?;
     let hydration = hydrate_and_link_delta(&admission, frontiers)?;
     if let Some(guard) = before_publish {
         guard()?;
@@ -323,7 +313,6 @@ fn delta_linked_worktree_overlay(
     primary_root: &Path,
     modified: &[PathBuf],
     selected_adapter: Option<&Path>,
-    cache_dir: Option<&Path>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
     use crate::db::facade::overlay;
@@ -455,7 +444,7 @@ fn delta_linked_worktree_overlay(
         admitted_identity,
         expected: base_tree_oid.clone(),
     };
-    let frontiers = compute_delta_frontiers(&admission, cache_dir)?;
+    let frontiers = compute_delta_frontiers(&admission)?;
     let hydration = hydrate_and_link_delta(&admission, frontiers)?;
     let base_anchor = overlay::OverlayAnchor(base_tree_oid.clone());
     overlay::persist_worktree_overlay(overlay::OverlayWriteInputs {

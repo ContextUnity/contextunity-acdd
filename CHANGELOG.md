@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+
+- **Retired `ExtractionCache` disk mirror (`PF-007` Wave 7)**: Deleted `crates/acdd-index/src/db/writer/cache.rs` and removed `ExtractionCache` read/write plumbing from cold and delta indexing pipelines (`pipeline/{cold,cold_extraction,hydration,runtime,delta_frontiers}.rs`), consolidating `PreparedCatalogStorage` / `PackedStrings` in `crates/acdd-index/src/db/writer/payload_store.rs`. Linked workspaces reuse compatible `local_facts` directly, and linked Git worktrees persist delta frontiers in `<primary>/.acdd/overlays/<worktree>.sqlite`.
+
 ## [0.9.3] - 2026-12-21
 
 ### Added

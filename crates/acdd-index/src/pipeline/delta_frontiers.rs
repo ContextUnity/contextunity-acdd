@@ -1,4 +1,4 @@
-use super::hydration::extract_typed_with_cache;
+use super::hydration::extract_typed_file;
 use super::invalidation::{
     changed_rust_impl_methods, delta_components, module_exposes_provider_contract,
     named_projection_candidates, persisted_possible_call_owners, resolution_identity_changed_facts,
@@ -6,10 +6,7 @@ use super::invalidation::{
 };
 use crate::db::{
     cache,
-    writer::{
-        cache::{self as extraction_cache, ExtractionCache},
-        pipeline_session::{PipelineDbSession, TempFrontierTables},
-    },
+    writer::pipeline_session::{PipelineDbSession, TempFrontierTables},
 };
 use crate::languages::{
     self, dependency_registry::DependencyRegistry, module_name,
@@ -24,8 +21,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-    sync::Arc,
+    path::PathBuf,
     time::Instant,
 };
 
@@ -62,7 +58,6 @@ pub(super) struct DeltaFrontiers<'a> {
 
 pub(super) fn compute_delta_frontiers<'a>(
     admission: &'a DeltaAdmission,
-    cache_dir: Option<&Path>,
 ) -> Result<DeltaFrontiers<'a>> {
     let inventory: BTreeMap<&str, &FileEntry> = admission
         .inventory
@@ -81,9 +76,8 @@ pub(super) fn compute_delta_frontiers<'a>(
     )?;
 
     let extracting = Instant::now();
-    let extracted = extract_modified_and_detect_resolution_changes(
-        admission, cache_dir, &inventory, &previous,
-    )?;
+    let extracted =
+        extract_modified_and_detect_resolution_changes(admission, &inventory, &previous)?;
     let mut facts = extracted.facts;
     let changed_resolution = extracted.changed_resolution;
     let old_modified_facts = extracted.old_modified_facts;
@@ -191,7 +185,6 @@ pub(super) fn load_frontier_local_facts<'a>(
 
 fn extract_modified_and_detect_resolution_changes(
     admission: &DeltaAdmission,
-    cache_dir: Option<&Path>,
     inventory: &BTreeMap<&str, &FileEntry>,
     previous: &BTreeMap<&str, &FileEntry>,
 ) -> Result<ExtractedDeltaFacts> {
@@ -201,13 +194,6 @@ fn extract_modified_and_detect_resolution_changes(
     let modified = &admission.modified;
     let admitted = &admission.admitted;
 
-    let extraction_cache = Arc::new(ExtractionCache::new(match cache_dir {
-        Some(dir) => Some(dir.to_owned()),
-        None => extraction_cache::default_cache_root()
-            .map(|path| acdd_core::fs::workspace_paths::resolve_workspace_path(root, &path)),
-    }));
-    let effective_ruleset_hash =
-        extraction_cache::effective_ruleset_hash(&adapter.digest, dependencies.digest());
     let modified_files: Vec<&FileEntry> = modified
         .iter()
         .filter_map(|path| inventory.get(path.as_str()).copied())
@@ -215,15 +201,7 @@ fn extract_modified_and_detect_resolution_changes(
     let extracted_pairs: Vec<(String, TypedFacts)> = modified_files
         .par_iter()
         .map_init(String::new, |source, &file| {
-            let extracted = extract_typed_with_cache(
-                root,
-                file,
-                adapter,
-                dependencies,
-                &extraction_cache,
-                &effective_ruleset_hash,
-                source,
-            )?;
+            let extracted = extract_typed_file(root, file, adapter, dependencies, source)?;
             Ok((file.path.clone(), extracted))
         })
         .collect::<Result<_>>()?;

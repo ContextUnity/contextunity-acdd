@@ -125,9 +125,6 @@ See `ServiceClient`.
         std::sync::Arc::get_mut(&mut hooks)
             .unwrap()
             .memory_budget_override = budget;
-        std::sync::Arc::get_mut(&mut hooks)
-            .unwrap()
-            .cache_dir_override = Some(ws.path(".acdd/cache"));
         let report = writer::build_with_selection_and_guard(
             ws.root(),
             &output,
@@ -181,8 +178,13 @@ See `ServiceClient`.
         writer::build_with_cache_dir(ws.root(), &refreshed_path, None, &ws.path(".acdd/cache"))
             .unwrap();
     assert_eq!(
-        refreshed["pipeline"]["extraction_cache_hits"], refreshed["files"],
-        "every file, including README.md, must hit the seeded V5 cache"
+        refreshed["pipeline"].get("extraction_cache_hits"),
+        None,
+        "retired extraction_cache_hits report key must not be emitted"
+    );
+    assert!(
+        !ws.path(".acdd/cache").exists(),
+        "retired ExtractionCache directory must not be created"
     );
     let connection = reader::open(&refreshed_path, ws.root()).unwrap();
     let mtime: f64 = connection

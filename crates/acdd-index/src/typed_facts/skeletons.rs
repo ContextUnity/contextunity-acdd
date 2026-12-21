@@ -124,25 +124,3 @@ pub fn decode_statement_skeletons(blob: &[u8]) -> Option<Vec<(String, Vec<u64>)>
         u64::decode,
     )
 }
-
-/// Hydrates `StatementFingerprint.skeleton_hash` fields in `facts` from a decoded skeleton blob.
-pub(crate) fn hydrate_statement_skeletons(facts: &mut Facts, blob: &[u8]) -> bool {
-    let Some(decoded) = decode_statement_skeletons(blob) else {
-        return false;
-    };
-    let mut by_node: std::collections::HashMap<&str, &[u64]> =
-        std::collections::HashMap::with_capacity(decoded.len());
-    for (node_id, skeletons) in &decoded {
-        by_node.insert(node_id.as_str(), skeletons.as_slice());
-    }
-    for entry in facts.fingerprints_mut() {
-        if let Some(skeletons) = by_node.get(entry.node_id.as_str()) {
-            if skeletons.len() == entry.statements.len() {
-                for (stmt, &skeleton_hash) in entry.statements.iter_mut().zip(skeletons.iter()) {
-                    stmt.skeleton_hash = skeleton_hash;
-                }
-            }
-        }
-    }
-    true
-}

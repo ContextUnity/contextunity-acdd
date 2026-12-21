@@ -5,7 +5,10 @@ use super::hooks::PipelineTestHooks;
 use crate::{
     db::{
         reader::LinkedLocalFactsIndex,
-        writer::{cache::ExtractionCache, pipeline_session::PipelineDbSession, StagedFilePayload},
+        writer::{
+            payload_store::PreparedCatalogStorage, pipeline_session::PipelineDbSession,
+            StagedFilePayload,
+        },
     },
     languages::dependency_registry::DependencyRegistry,
     models::FileEntry,
@@ -67,7 +70,6 @@ impl PipelineControl {
 pub(super) struct PipelineCounters {
     pub(super) extracted_files: AtomicUsize,
     pub(super) ingested_files: AtomicUsize,
-    pub(super) extraction_cache_hits: AtomicUsize,
     pub(super) linked_facts_hits: AtomicUsize,
     pub(super) extraction_nanos: AtomicU64,
     pub(super) ingestion_nanos: AtomicU64,
@@ -85,7 +87,7 @@ pub(super) struct PipelineItem {
     pub(super) encoded_facts: Vec<u8>,
     pub(super) skeleton_blob: Option<Vec<u8>>,
     pub(super) local_facts_leaf: (String, String),
-    pub(super) storage_rows: crate::db::writer::cache::PreparedCatalogStorage,
+    pub(super) storage_rows: PreparedCatalogStorage,
     pub(super) permit: MemoryPermit,
 }
 
@@ -93,9 +95,7 @@ pub(super) struct ExtractionWorkerContext {
     pub(super) root: PathBuf,
     pub(super) adapter: Arc<Adapter>,
     pub(super) dependencies: Arc<DependencyRegistry>,
-    pub(super) extraction_cache: Arc<ExtractionCache>,
     pub(super) linked_facts: Arc<LinkedLocalFactsIndex>,
-    pub(super) effective_ruleset_hash: Arc<str>,
     pub(super) work_rx: Arc<Mutex<Receiver<PipelineWork>>>,
     pub(super) result_tx: SyncSender<std::result::Result<PipelineItem, String>>,
     pub(super) control: Arc<PipelineControl>,
@@ -108,9 +108,7 @@ pub(super) struct ColdPipelineInputs<'a> {
     pub(super) payload_spool_path: &'a Path,
     pub(super) adapter: &'a Adapter,
     pub(super) dependencies: Arc<DependencyRegistry>,
-    pub(super) extraction_cache: Arc<ExtractionCache>,
     pub(super) linked_facts: Arc<LinkedLocalFactsIndex>,
-    pub(super) effective_ruleset_hash: Arc<str>,
     pub(super) session: PipelineDbSession,
     pub(super) budget_bytes: u64,
     pub(super) candidates: Vec<BuildCandidate>,
@@ -134,7 +132,6 @@ pub(super) struct PipelineMetrics {
     pub(super) oversized_admissions: u64,
     pub(super) extracted_files: usize,
     pub(super) ingested_files: usize,
-    pub(super) extraction_cache_hits: usize,
     pub(super) linked_facts_hits: usize,
     pub(super) scan_ms: f64,
     pub(super) extraction_ms: f64,
