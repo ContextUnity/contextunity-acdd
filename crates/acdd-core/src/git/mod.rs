@@ -7,8 +7,8 @@ mod repo;
 
 pub use blobs::{
     diff_worktree_file_against_rev, git_object_ids_at_paths_batch, git_paths_clean_against_head,
-    materialize_git_tree, materialize_git_tree_skip_symlinks, read_git_blob_utf8,
-    read_git_blobs_at_paths_batch, read_git_blobs_utf8_batch,
+    materialize_git_tree, read_git_blob_utf8, read_git_blobs_at_paths_batch,
+    read_git_blobs_utf8_batch,
 };
 pub use exec::{format_git_failure, git_command, git_stdout, run_git_raw, scrub_git_env};
 pub use history::{

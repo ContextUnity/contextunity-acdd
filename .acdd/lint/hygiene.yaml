@@ -17,8 +17,6 @@ settings:
   duplicates.parallel_helper:
     enabled: true
     severity: error
-    min_callees: 3
-    min_similar_percent: 75
   duplicates.signature_homonym:
     enabled: true
     severity: error
