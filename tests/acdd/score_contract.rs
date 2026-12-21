@@ -132,7 +132,7 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
     );
     let score_json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(score_json["mode"], "score");
-    assert_eq!(score_json["axes"].as_array().unwrap().len(), 6);
+    assert_eq!(score_json["axes"].as_array().unwrap().len(), 7);
     assert_eq!(score_json["delta"]["overall_delta"], 0.0);
 
     // Markdown output smoke check.
@@ -183,7 +183,7 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
     let receipt: Value = serde_json::from_str(receipt_str).unwrap();
     assert!(receipt["before"]["overall_score"].is_number(), "{receipt}");
     assert!(receipt["after"]["overall_score"].is_number(), "{receipt}");
-    assert_eq!(receipt["delta"]["axes"].as_array().unwrap().len(), 6);
+    assert_eq!(receipt["delta"]["axes"].as_array().unwrap().len(), 7);
     assert_eq!(receipt["baseline_oid"].as_str().unwrap().len(), 40);
 
     let fail = providers
