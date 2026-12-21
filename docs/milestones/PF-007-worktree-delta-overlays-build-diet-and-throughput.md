@@ -10,12 +10,15 @@ owners:
   - crates/acdd-core/src/
   - crates/acdd-index/src/ast/
   - crates/acdd-index/src/languages/
+  - crates/acdd-index/src/models/
+  - crates/acdd-index/src/semantic/types/
   - crates/acdd-index/src/db/
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/linker/
   - src/cli/
   - src/format/
   - src/mcp/
+  - src/state_bridge/
   - tests/acdd/
   - tests/core/
   - tests/incremental/
@@ -76,7 +79,10 @@ tags:
 scope:
   - crates/acdd-index/src/ast/
   - crates/acdd-index/src/languages/
+  - crates/acdd-index/src/models/
+  - crates/acdd-index/src/semantic/types/
   - crates/acdd-index/src/db/writer/
+  - crates/acdd-index/src/db/symbols/search/
   - crates/acdd-index/src/db/lint/types.rs
   - crates/acdd-index/src/db/lint/arch/edges.rs
   - crates/acdd-index/src/db/lint/design_depth/universal.rs
@@ -111,6 +117,9 @@ scope:
   - crates/acdd-index/src/linker/
   - crates/acdd-index/src/languages/profile/
   - crates/acdd-index/src/languages/programming/typescript/
+  - crates/acdd-index/src/db/cache.rs
+  - crates/acdd-index/src/db/facade/codemap.rs
+  - crates/acdd-index/src/db/analyze/mod.rs
   - crates/acdd-index/src/db/writer/
   - crates/acdd-index/src/db/lint/mod.rs
   - crates/acdd-index/src/pipeline/
@@ -174,6 +183,8 @@ scope:
   - crates/acdd-index/src/db/
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/linker/
+  - src/state_bridge/
+  - src/mcp/server/worktree.rs
   - tests/incremental/
   - docs/architecture/indexing.md
   - docs/adr/
@@ -202,6 +213,7 @@ tags:
 scope:
   - crates/acdd-index/src/db/analyze/
   - src/cli/
+  - src/format/analyze.rs
   - src/mcp/
   - tests/mcp/
   - docs/reference/cli.md
@@ -232,8 +244,11 @@ scope:
   - crates/acdd-index/src/db/writer/
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/db/lint/edit_pulse/
+  - src/state_bridge/
+  - src/mcp/server/worktree.rs
   - tests/core/
   - tests/incremental/
+  - docs/architecture/indexing.md
   - docs/architecture/performance.md
   - CHANGELOG.md
 invariants:
@@ -263,8 +278,10 @@ scope:
   - docs/architecture/indexing.md
   - tests/acdd/
   - tests/mcp/
+  - tests/query_context/diagnostics_and_source/analyze_modes.rs
   - docs/reference/cli.md
   - docs/reference/mcp-tools.md
+  - docs/reference/mcp-markdown-contracts.md
 invariants:
   - 'INV-SCORE-AXIS-TRUTHFULNESS: `PERF-*` and `TEST-*` rules never distort `boundary_doc_alignment`; weights sum strictly to `1.00` (`modularity_cohesion: 0.15`, `api_encapsulation: 0.15`, `duplication_dead_weight: 0.20`, `agent_integrity_error_hygiene: 0.20`, `test_signal_isolation: 0.10`, `boundary_doc_alignment: 0.10`, `performance: 0.10`); uncategorized custom rules go to an explicit non-doc catch-all.'
 acceptance_criteria:
