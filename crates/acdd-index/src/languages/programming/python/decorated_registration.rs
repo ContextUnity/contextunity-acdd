@@ -90,12 +90,80 @@ fn decorator_name_argument<'a>(
     (name, name_status)
 }
 
+struct ParsedCallee<'t, 'a> {
+    receiver: &'a str,
+    terminal: &'a str,
+    is_dotted: bool,
+    arguments: Option<tree_sitter::Node<'t>>,
+}
+
+fn decorator_callee_and_args<'t, 'a>(
+    decorator: tree_sitter::Node<'t>,
+    source: &'a str,
+) -> Option<ParsedCallee<'t, 'a>> {
+    let expression = decorator.named_child(0)?;
+    let (callee, arguments) = if expression.kind() == "call" {
+        (
+            expression.child_by_field_name("function")?,
+            expression.child_by_field_name("arguments"),
+        )
+    } else {
+        (expression, None)
+    };
+    let callee_text = text(callee, source);
+    let (receiver, terminal, is_dotted) = match callee.kind() {
+        "attribute" => {
+            let object = text(callee.child_by_field_name("object")?, source).trim();
+            let attr = text(callee.child_by_field_name("attribute")?, source).trim();
+            (object, attr, true)
+        }
+        "identifier" => {
+            let ident = callee_text.trim();
+            (ident, ident, false)
+        }
+        _ => return None,
+    };
+    (!callee_text.is_empty() && !terminal.is_empty()).then_some(ParsedCallee {
+        receiver,
+        terminal,
+        is_dotted,
+        arguments,
+    })
+}
+
+fn match_decorator_receiver<'a>(
+    parsed: &ParsedCallee<'_, 'a>,
+    member: &str,
+    imported_decorator: bool,
+) -> Option<&'a str> {
+    let receiver = if imported_decorator {
+        if parsed.is_dotted && parsed.terminal != member {
+            return None;
+        }
+        parsed.receiver.split('.').next()?
+    } else {
+        if !parsed.is_dotted || parsed.terminal != member {
+            return None;
+        }
+        parsed.receiver
+    };
+    (!receiver.is_empty()
+        && receiver
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
+    .then_some(receiver)
+}
+
 fn extract_decorator_candidate(
     ctx: &SyntaxContext<'_, '_>,
     rule: &crate::languages::manifests::syntax::SyntaxRule,
     decorator: tree_sitter::Node<'_>,
+    parsed: &ParsedCallee<'_, '_>,
+    facts: &Facts,
 ) -> Option<serde_json::Value> {
     let SyntaxOperation::DecoratedRegistration {
+        modules,
+        constructor,
         member,
         name_keyword,
         imported_decorator,
@@ -104,36 +172,42 @@ fn extract_decorator_candidate(
     else {
         return None;
     };
-    let expression = decorator.named_child(0)?;
-    let (callee, arguments) = if expression.kind() == "call" {
-        (
-            expression.child_by_field_name("function"),
-            expression.child_by_field_name("arguments"),
-        )
-    } else {
-        (Some(expression), None)
-    };
-    let callee_text = text(callee?, ctx.source);
-    let receiver = if *imported_decorator {
-        callee_text.split('.').next().unwrap_or("")
-    } else {
-        callee_text.strip_suffix(&format!(".{member}"))?
-    };
-    if receiver.is_empty()
-        || !receiver
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        || !decorator_binds_at_module(decorator, ctx.source, receiver)
-    {
+    let receiver = match_decorator_receiver(parsed, member, *imported_decorator)?;
+    let line = decorator.start_position().row + ctx.offset + 1;
+    if *imported_decorator && !parsed.is_dotted {
+        // Reuse canonical import confirmation (module owner + no intervening reassignment).
+        let module_id = facts
+            .nodes
+            .iter()
+            .find(|n| n.kind == crate::models::tags::NodeKind::Module)
+            .map(|n| n.id.as_str());
+        let module_id = module_id?;
+        if !imported_constructor(
+            facts,
+            module_id,
+            parsed.terminal,
+            line,
+            modules,
+            constructor,
+        ) {
+            return None;
+        }
+    }
+    if !decorator_binds_at_module(decorator, ctx.source, receiver) {
         return None;
     }
-    let (name, name_status) = decorator_name_argument(arguments, ctx.source, name_keyword);
+    let callee = if parsed.is_dotted {
+        format!("{}.{}", parsed.receiver, parsed.terminal)
+    } else {
+        parsed.terminal.to_owned()
+    };
+    let (name, name_status) = decorator_name_argument(parsed.arguments, ctx.source, name_keyword);
     Some(json!({
         "pack": rule.pack,
         "rule": rule.id,
         "receiver": receiver,
-        "callee": callee_text,
-        "line": decorator.start_position().row + ctx.offset + 1,
+        "callee": callee,
+        "line": line,
         "name": name,
         "name_status": name_status,
     }))
@@ -144,14 +218,22 @@ pub(super) fn decorator_candidates(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
         return;
     }
     let syntax = ctx.syntax.expect("Python syntax spec");
-    let decorators = declarations::decorators(ctx.node, syntax);
-    if decorators.is_empty() {
+    let parsed: Vec<_> = declarations::decorators(ctx.node, syntax)
+        .into_iter()
+        .filter_map(|decorator| {
+            let callee = decorator_callee_and_args(decorator, ctx.source)?;
+            Some((decorator, callee))
+        })
+        .collect();
+    if parsed.is_empty() {
         return;
     }
     let mut candidates = Vec::new();
     syntax_operations::for_each_decorated_registration_rule(|rule| {
-        for &decorator in &decorators {
-            if let Some(candidate) = extract_decorator_candidate(ctx, rule, decorator) {
+        for (decorator, callee) in &parsed {
+            if let Some(candidate) =
+                extract_decorator_candidate(ctx, rule, *decorator, callee, facts)
+            {
                 candidates.push(candidate);
             }
         }
@@ -513,6 +595,159 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
                 rules,
                 &mut seen_ids,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decorator_prefilter_matrix_alias_whitespace_and_unrelated_bare() {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_python::language())
+            .expect("python grammar");
+        let rule = SyntaxRule {
+            id: acdd_core::contracts::ids::RuleId::new("command").expect("rule id"),
+            pack: "click".into(),
+            language: "python".into(),
+            display: crate::languages::manifests::syntax::SyntaxDisplay::default(),
+            package_family: None,
+            activation: Vec::new(),
+            operation: SyntaxOperation::DecoratedRegistration {
+                modules: vec!["click".into()],
+                constructor: "command".into(),
+                member: "command".into(),
+                name_keyword: "name".into(),
+                provider: "click".into(),
+                imported_decorator: true,
+                category: RegistrationCategory::CliCommand,
+            },
+        };
+        let make_module = |events: serde_json::Value| Node {
+            id: "py:m".into(),
+            kind: crate::models::tags::NodeKind::Module,
+            name: "app".into(),
+            qualname: "app".into(),
+            path: "app.py".into(),
+            line: 1,
+            end_line: 10,
+            is_test: false,
+            language: crate::models::tags::LanguageId::Python,
+            generated: false,
+            details: json!({ crate::models::details::NodeDetailKey::ASSIGNMENT_EVENTS: events }),
+            native_semantic: None,
+        };
+        let cases = [
+            (
+                "unrelated_bare",
+                "def my_dec(f): return f\n@property\n@my_dec\ndef target(): pass\n",
+                vec![make_module(json!([]))],
+                vec![],
+                None,
+            ),
+            (
+                "direct_alias",
+                "from click import command as cmd\n@cmd\ndef target(): pass\n",
+                vec![make_module(json!([]))],
+                vec![crate::models::Reference {
+                    source: "py:m".into(),
+                    expression: "command".into(),
+                    module: Some("click".into()),
+                    alias: Some("cmd".into()),
+                    kind: "imports".into(),
+                    line: 1,
+                    column: 0,
+                    dynamic: false,
+                    receiver_hint: None,
+                }],
+                Some("cmd"),
+            ),
+            (
+                "shadowed_alias",
+                "from click import command as cmd\ncmd = my_dec\n@cmd\ndef target(): pass\n",
+                vec![make_module(
+                    json!([{ "name": "cmd", "callee": "my_dec", "line": 2 }]),
+                )],
+                vec![crate::models::Reference {
+                    source: "py:m".into(),
+                    expression: "command".into(),
+                    module: Some("click".into()),
+                    alias: Some("cmd".into()),
+                    kind: "imports".into(),
+                    line: 1,
+                    column: 0,
+                    dynamic: false,
+                    receiver_hint: None,
+                }],
+                None,
+            ),
+            (
+                "attribute_whitespace",
+                "import click as cli\n@cli . command()\ndef target(): pass\n",
+                vec![make_module(json!([]))],
+                vec![crate::models::Reference {
+                    source: "py:m".into(),
+                    expression: "click".into(),
+                    module: Some("click".into()),
+                    alias: Some("cli".into()),
+                    kind: "imports".into(),
+                    line: 1,
+                    column: 0,
+                    dynamic: false,
+                    receiver_hint: None,
+                }],
+                Some("cli.command"),
+            ),
+        ];
+        let file_state = crate::languages::types::LanguageFileState::default();
+        for (label, source, nodes, references, expected_callee) in cases {
+            let tree = parser.parse(source, None).expect("parse python");
+            let root = tree.root_node();
+            let mut cursor = root.walk();
+            let decorated = root
+                .named_children(&mut cursor)
+                .find(|n| n.kind() == "decorated_definition")
+                .expect("decorated_definition");
+            let mut dc = decorated.walk();
+            let mut got = Vec::new();
+            let facts = Facts {
+                nodes,
+                references,
+                ..Default::default()
+            };
+            let ctx = SyntaxContext::new(decorated, source, "py:target", 0, &file_state);
+            for dec in decorated.named_children(&mut dc) {
+                if dec.kind() != "decorator" {
+                    continue;
+                }
+                if let Some(parsed) = decorator_callee_and_args(dec, source) {
+                    if let Some(cand) =
+                        extract_decorator_candidate(&ctx, &rule, dec, &parsed, &facts)
+                    {
+                        let callee = cand["callee"].as_str().unwrap_or_default().to_owned();
+                        if label == "attribute_whitespace" {
+                            let line = json_usize(cand["line"].as_u64().unwrap_or(0));
+                            assert!(
+                                imported_constructor(
+                                    &facts,
+                                    "py:m",
+                                    &callee,
+                                    line,
+                                    &["click".into()],
+                                    "command",
+                                ),
+                                "normalized attribute-whitespace callee must pass imported_constructor"
+                            );
+                        }
+                        got.push(callee);
+                    }
+                }
+            }
+            let expected: Vec<String> = expected_callee.into_iter().map(str::to_owned).collect();
+            assert_eq!(got, expected, "case {label}");
         }
     }
 }

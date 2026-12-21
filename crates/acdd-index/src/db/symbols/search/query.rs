@@ -311,7 +311,7 @@ fn try_type_filter_search(
             NodeDetailKey::RETURN_TYPE
         )
     } else {
-        "EXISTS (SELECT 1 FROM json_each(n.details,'$.param_types') p WHERE json_extract(p.value,'$.text') LIKE ?1 ESCAPE '\\')".to_owned()
+        "EXISTS (SELECT 1 FROM json_each(n.details,'$.param_types') p WHERE CASE WHEN p.type='object' THEN json_extract(p.value,'$.text') ELSE p.value END LIKE ?1 ESCAPE '\\')".to_owned()
     };
     let scope_filter = scope_filter_sql(2, 3, 6, 7);
     let sql = format!(

@@ -103,6 +103,26 @@ impl Serialize for ParameterTypesView<'_> {
     }
 }
 
+/// Compact persisted projection of parameter types: `{ name: { "text": display_text } }`.
+pub(crate) struct CompactParameterTypesView<'a>(pub &'a NodeSemanticEntry);
+
+impl Serialize for CompactParameterTypesView<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct TextOnly<'t> {
+            text: &'t str,
+        }
+        serializer.collect_map(self.0.parameters().map(|(name, annotation)| {
+            (
+                name,
+                TextOnly {
+                    text: &annotation.text,
+                },
+            )
+        }))
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct NodeSemanticDto<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]

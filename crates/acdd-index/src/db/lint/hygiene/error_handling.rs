@@ -3,7 +3,7 @@
 use super::integrity_rules::report;
 use crate::ast::visitor::integrity_facts::{ErrorDiscardKind, ErrorHandlingFacts};
 use crate::db::lint::types::{
-    decode_json_col, decode_json_opt, load_call_site_facts, CallSiteFacts, LintScope, LintViolation,
+    decode_json_col, CallSiteFacts, LintIndexData, LintViolation, NodeTypeFacts,
 };
 use crate::languages::{by_id, types::ErrorHandlingSpec};
 use crate::models::tags::EdgeKind;
@@ -13,18 +13,11 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
-#[derive(serde::Deserialize)]
-struct ParamTypeEntry {
-    #[serde(default)]
-    expr: Option<TypeExpr>,
-}
-
 struct ErrorRow {
     node_hash: i64,
     path: String,
     qualname: String,
     language: String,
-    param_types: HashMap<String, ParamTypeEntry>,
     facts: ErrorHandlingFacts,
 }
 
@@ -36,21 +29,19 @@ struct CalleeInfo {
 fn load_error_rows(conn: &Connection) -> Result<Vec<ErrorRow>> {
     let mut stmt = conn.prepare(
         "SELECT n.node_hash, p.path, n.qualname, n.language,
-                json_extract(n.details, '$.param_types'),
                 json_extract(n.details, '$.error_handling_facts')
          FROM nodes n
          JOIN path_dictionary p ON p.path_id = n.path_id
          WHERE json_extract(n.details, '$.error_handling_facts') IS NOT NULL",
     )?;
     let rows = stmt.query_map([], |row| {
-        let raw_facts: String = row.get(5)?;
+        let raw_facts: String = row.get(4)?;
         Ok(ErrorRow {
             node_hash: row.get(0)?,
             path: row.get(1)?,
             qualname: row.get(2)?,
             language: row.get(3)?,
-            param_types: decode_json_opt(4, row.get(4)?)?,
-            facts: decode_json_col(5, &raw_facts)?,
+            facts: decode_json_col(4, &raw_facts)?,
         })
     })?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
@@ -59,6 +50,7 @@ fn load_error_rows(conn: &Connection) -> Result<Vec<ErrorRow>> {
 fn load_line_callees(
     conn: &Connection,
     src_hashes: &[i64],
+    node_types: &HashMap<i64, NodeTypeFacts>,
 ) -> Result<HashMap<(i64, usize), Vec<CalleeInfo>>> {
     if src_hashes.is_empty() {
         return Ok(HashMap::new());
@@ -67,8 +59,7 @@ fn load_line_callees(
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
-        "SELECT o.src_hash, o.line, dst.name,
-                json_extract(dst.details, '$.return_type.expr')
+        "SELECT o.src_hash, o.line, dst.node_hash, dst.name
          FROM edge_occurrences o
          JOIN nodes src ON src.node_hash = o.src_hash AND o.owner_id = src.path_id
          JOIN nodes dst ON dst.node_hash = o.dst_hash
@@ -81,12 +72,12 @@ fn load_line_callees(
     while let Some(row) = rows.next()? {
         let src: i64 = row.get(0)?;
         let line = crate::models::sql_usize(row.get::<_, i64>(1)?, 1);
-        let raw_expr: Option<String> = row.get(3)?;
-        let return_type = raw_expr
-            .map(|s| decode_json_col::<TypeExpr>(3, &s))
-            .transpose()?;
+        let dst_hash: i64 = row.get(2)?;
+        let return_type = node_types
+            .get(&dst_hash)
+            .and_then(|t| t.return_type.as_ref().map(|ann| ann.expr.clone()));
         map.entry((src, line)).or_default().push(CalleeInfo {
-            name: row.get(2)?,
+            name: row.get(3)?,
             return_type,
         });
     }
@@ -127,12 +118,17 @@ fn resolve_fallible_callee<'a>(
     Some(callee.name.as_str())
 }
 
+struct DiscardContext<'a> {
+    node_types: &'a HashMap<i64, NodeTypeFacts>,
+    line_callees: &'a HashMap<(i64, usize), Vec<CalleeInfo>>,
+}
+
 fn check_discard(
     row: &ErrorRow,
+    ctx: &DiscardContext<'_>,
     call_sites: Option<&CallSiteFacts>,
     discard: &crate::ast::visitor::integrity_facts::ErrorDiscardSite,
     spec: &ErrorHandlingSpec,
-    line_callees: &HashMap<(i64, usize), Vec<CalleeInfo>>,
     seen: &mut HashSet<(i64, usize, Option<String>)>,
     violations: &mut Vec<LintViolation>,
 ) {
@@ -141,10 +137,15 @@ fn check_discard(
         let Some(name) = discard.scrutinee.as_deref() else {
             return;
         };
-        let fallible = row
-            .param_types
-            .get(name)
-            .and_then(|p| p.expr.as_ref())
+        let fallible = ctx
+            .node_types
+            .get(&row.node_hash)
+            .and_then(|t| {
+                t.param_types
+                    .iter()
+                    .find(|(param, _)| param == name)
+                    .map(|(_, ann)| &ann.expr)
+            })
             .is_some_and(|e| is_fallible_return_type(e, spec.fallible_return_patterns));
         if fallible && seen.insert((row.node_hash, discard.line, None)) {
             report(
@@ -173,7 +174,7 @@ fn check_discard(
     {
         return;
     }
-    let Some(callees) = line_callees.get(&(row.node_hash, site_line)) else {
+    let Some(callees) = ctx.line_callees.get(&(row.node_hash, site_line)) else {
         return;
     };
     let Some(callee) = resolve_fallible_callee(callees, hint, spec) else {
@@ -196,14 +197,16 @@ fn check_discard(
 /// Reports swallowed errors (discarded fallible results and empty/log-only handlers).
 pub(in crate::db::lint) fn collect_error_handling_violations(
     conn: &Connection,
-    scope: &LintScope,
+    index: &LintIndexData,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
+    let scope = &index.scope;
     let rows = load_error_rows(conn)?;
     if rows.is_empty() {
         return Ok(());
     }
-    let call_sites_by_node = load_call_site_facts(conn)?;
+    let local = index.local_facts(conn)?;
+    let (call_sites_by_node, node_types) = (&local.call_sites, &local.node_types);
     let src_hashes: Vec<i64> = rows
         .iter()
         .filter(|r| {
@@ -215,7 +218,7 @@ pub(in crate::db::lint) fn collect_error_handling_violations(
         })
         .map(|r| r.node_hash)
         .collect();
-    let line_callees = load_line_callees(conn, &src_hashes)?;
+    let line_callees = load_line_callees(conn, &src_hashes, node_types)?;
     let mut seen: HashSet<(i64, usize, Option<String>)> = HashSet::new();
     for row in rows.iter().filter(|r| scope.in_scope(&r.path)) {
         let Some(spec) = error_spec(&row.language) else {
@@ -236,18 +239,14 @@ pub(in crate::db::lint) fn collect_error_handling_violations(
                 );
             }
         }
+        let ctx = DiscardContext {
+            node_types,
+            line_callees: &line_callees,
+        };
         let call_sites = call_sites_by_node.get(&row.node_hash);
         if !call_sites.is_some_and(|c| c.truncated) {
             for discard in &row.facts.discards {
-                check_discard(
-                    row,
-                    call_sites,
-                    discard,
-                    spec,
-                    &line_callees,
-                    &mut seen,
-                    violations,
-                );
+                check_discard(row, &ctx, call_sites, discard, spec, &mut seen, violations);
             }
         }
     }
@@ -261,71 +260,104 @@ mod tests {
 
     #[test]
     fn fail_closed_on_unknown_and_ambiguous_sites() {
+        use crate::models::{stable_hash64, tags::NodeKind, Facts, Node};
+        use crate::typed_facts::{encode_facts, TypedFacts};
         let conn = Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize_code_map_schema(&conn).unwrap();
         conn.execute_batch(
-            "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT);
-             CREATE TABLE path_dictionary (path_id INTEGER PRIMARY KEY, path TEXT);
-             CREATE TABLE nodes (node_hash INTEGER PRIMARY KEY, path_id INTEGER, name TEXT, qualname TEXT, language TEXT, details TEXT);
-             CREATE TABLE edge_occurrences (src_hash INTEGER, dst_hash INTEGER, owner_id INTEGER, kind TEXT, line INTEGER);
-             INSERT INTO path_dictionary VALUES (1, 'src/lib.rs');",
-        ).unwrap();
-        let save_det = serde_json::json!({"return_type": {"expr": {"kind": "path", "segments": ["errors", "Result"]}}});
-        conn.execute(
-            "INSERT INTO nodes VALUES (10, 1, 'save', 'save', 'rust', ?1)",
-            [save_det.to_string()],
+            "INSERT INTO path_dictionary VALUES (1, 'src/lib.rs');
+             INSERT INTO coverage_evidence VALUES (1, 'call');",
         )
         .unwrap();
+        let make_node = |id: &str, details: serde_json::Value| Node {
+            id: id.into(),
+            kind: NodeKind::Function,
+            name: id.into(),
+            qualname: id.into(),
+            path: "src/lib.rs".into(),
+            line: 1,
+            end_line: 10,
+            is_test: false,
+            language: crate::models::tags::LanguageId::Rust,
+            generated: false,
+            details,
+            native_semantic: None,
+        };
+        let save_id = "save";
+        let save_hash = stable_hash64(save_id);
+        let save_det = serde_json::json!({"return_type": {"text": "errors::Result<()>", "expr": {"kind": "path", "segments": ["errors", "Result"]}}});
+        conn.execute(
+            "INSERT INTO nodes (node_hash, path_id, owner_path_id, id, kind, name, qualname, line, end_line, is_test, language, generated, details) VALUES (?1, 1, 1, 'save', 'function', 'save', 'save', 1, 10, 0, 'rust', 0, '{}')",
+            [save_hash],
+        )
+        .unwrap();
+        let mut local_nodes = vec![make_node(save_id, save_det)];
         let site = serde_json::json!({"callee": "save", "line": 5, "args": [], "keywords": []});
         let facts = |line: usize| serde_json::json!({"discards": [ErrorDiscardSite { kind: ErrorDiscardKind::LetUnderscore, callee: Some("save".into()), scrutinee: None, line, call_line: None }]});
         let callers = [
             (
-                1,
                 "unrec",
                 serde_json::json!({"error_handling_facts": facts(5), "call_sites": [site], "call_sites_unrecorded": [5]}),
-                vec![(5, 10)],
+                vec![(5, save_hash)],
             ),
             (
-                2,
                 "trunc",
                 serde_json::json!({"error_handling_facts": facts(5), "call_sites": [site], "call_sites_truncated": true}),
-                vec![(5, 10)],
+                vec![(5, save_hash)],
             ),
             (
-                3,
                 "ambig",
                 serde_json::json!({"error_handling_facts": facts(5), "call_sites": [site, site]}),
-                vec![(5, 10), (5, 10)],
+                vec![(5, save_hash), (5, save_hash)],
             ),
             (
-                4,
                 "missing_site",
                 serde_json::json!({"error_handling_facts": facts(5)}),
-                vec![(5, 10)],
+                vec![(5, save_hash)],
             ),
             (
-                5,
                 "exact",
                 serde_json::json!({"error_handling_facts": facts(5), "call_sites": [site]}),
-                vec![(5, 10)],
+                vec![(5, save_hash)],
             ),
         ];
-        for (h, q, det, occs) in callers {
+        for (q, det, occs) in callers {
+            let h = stable_hash64(q);
             conn.execute(
-                "INSERT INTO nodes VALUES (?1, 1, ?2, ?2, 'rust', ?3)",
-                rusqlite::params![h, q, det.to_string()],
+                "INSERT INTO nodes (node_hash, path_id, owner_path_id, id, kind, name, qualname, line, end_line, is_test, language, generated, details) VALUES (?1, 1, 1, ?2, 'function', ?2, ?2, 1, 10, 0, 'rust', 0, ?3)",
+                rusqlite::params![
+                    h,
+                    q,
+                    serde_json::json!({"error_handling_facts": facts(5)}).to_string()
+                ],
             )
             .unwrap();
-            for (l, dst) in occs {
+            local_nodes.push(make_node(q, det));
+            for (ord, (l, dst)) in occs.into_iter().enumerate() {
                 conn.execute(
-                    "INSERT INTO edge_occurrences VALUES (?1, ?2, 1, 'calls', ?3)",
-                    rusqlite::params![h, dst, l],
+                    "INSERT INTO edge_occurrences (owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id) VALUES (1, ?1, ?2, ?3, 'calls', ?4, 1, 1)",
+                    rusqlite::params![i64::try_from(ord).unwrap() + h.wrapping_mul(10), h, dst, l],
                 )
                 .unwrap();
             }
         }
+        let blob = encode_facts(&TypedFacts {
+            facts: Facts {
+                nodes: local_nodes,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_facts VALUES ('src/lib.rs', 'd', 'rust', 0, 0, ?1)",
+            [blob],
+        )
+        .unwrap();
         let mut violations = Vec::new();
-        let scope = LintScope::from_request(&conn, None, None).unwrap();
-        collect_error_handling_violations(&conn, &scope, &mut violations).unwrap();
+        let scope = crate::db::lint::types::LintScope::from_request(&conn, None, None).unwrap();
+        let index = LintIndexData::load_base(&conn, scope).unwrap();
+        collect_error_handling_violations(&conn, &index, &mut violations).unwrap();
         let reported: Vec<&str> = violations
             .iter()
             .filter_map(|v| v.symbol.as_deref())

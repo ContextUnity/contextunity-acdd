@@ -1,4 +1,5 @@
-use crate::ast::fingerprints::CallSite;
+mod local_facts;
+
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::paging;
 use crate::db::reader::{
@@ -21,6 +22,7 @@ use acdd_core::path_policy::{glob_matches, normalize_rel_path};
 pub use acdd_lint::RuleSource;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::{ensure, Context as _, Result};
+pub(super) use local_facts::{CallSiteFacts, LocalFactsBundle, NodeTypeFacts};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -440,6 +442,8 @@ pub(super) struct LintIndexData {
     pub(super) externals_by_path: Option<HashMap<String, Vec<usize>>>,
     /// Shared by every [`Self::fork`] of one lint run, so all rule lanes read one registry.
     dependency_registry: std::sync::Arc<std::sync::OnceLock<Option<DependencyRegistry>>>,
+    /// Shared decoded `local_facts` bundle, decoded strictly at most once per lint run.
+    local_facts: std::sync::Arc<std::sync::OnceLock<std::result::Result<LocalFactsBundle, String>>>,
 }
 
 impl LintIndexData {
@@ -476,6 +480,7 @@ impl LintIndexData {
             external_occurrences: None,
             externals_by_path: None,
             dependency_registry: std::sync::Arc::default(),
+            local_facts: std::sync::Arc::default(),
         })
     }
 
@@ -493,7 +498,18 @@ impl LintIndexData {
             external_occurrences: None,
             externals_by_path: None,
             dependency_registry: std::sync::Arc::clone(&self.dependency_registry),
+            local_facts: std::sync::Arc::clone(&self.local_facts),
         }
+    }
+
+    /// Decode `local_facts` strictly once per lint run and cache types, call-site facts, and evicted keys.
+    pub(super) fn local_facts(&self, conn: &Connection) -> Result<&LocalFactsBundle> {
+        self.local_facts
+            .get_or_init(|| {
+                local_facts::load_local_facts_bundle(conn).map_err(|err| format!("{err:#}"))
+            })
+            .as_ref()
+            .map_err(|msg| anyhow::anyhow!("{msg}"))
     }
 
     /// The workspace dependency registry, collected once per lint run (from the explicit root or
@@ -621,10 +637,30 @@ impl LintIndexData {
                     },
                 );
             }
+            self.hydrate_node_types(conn, &mut map)?;
             self.nodes = Some(map);
             self.nodes_by_path = Some(by_path);
         }
         Ok(self.nodes.as_ref().expect("nodes initialized"))
+    }
+
+    fn hydrate_node_types(
+        &self,
+        conn: &Connection,
+        nodes: &mut HashMap<i64, IndexedNode>,
+    ) -> Result<()> {
+        let bundle = self.local_facts(conn)?;
+        for (&hash, facts) in &bundle.node_types {
+            if let Some(node) = nodes.get_mut(&hash) {
+                node.fill_missing_types(facts.clone());
+            }
+        }
+        for (&hash, keys) in &bundle.details_keys {
+            if let Some(node) = nodes.get_mut(&hash) {
+                node.merge_details_keys(keys);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn ensure_edges(&mut self, conn: &Connection) -> Result<&[IndexedEdge]> {
@@ -776,77 +812,6 @@ pub(super) fn decode_json_col<T: serde::de::DeserializeOwned>(
     })
 }
 
-/// Shared optional JSON column decoder defaulting only SQL `NULL` (never malformed JSON).
-pub(super) fn decode_json_opt<T: serde::de::DeserializeOwned + Default>(
-    col: usize,
-    raw: Option<String>,
-) -> rusqlite::Result<T> {
-    match raw {
-        Some(ref s) => decode_json_col(col, s),
-        None => Ok(T::default()),
-    }
-}
-
-/// Persisted ADR 0017 call-site facts for one callable node.
-#[derive(Debug, Default)]
-pub(super) struct CallSiteFacts {
-    pub(super) truncated: bool,
-    pub(super) unrecorded_lines: HashSet<usize>,
-    pub(super) sites: Vec<CallSite>,
-}
-
-impl CallSiteFacts {
-    /// Return the unique recorded site for `(line, callee)`, or `None` when truncated, unrecorded, or ambiguous.
-    pub(super) fn unique_site(&self, line: usize, callee: &str) -> Option<&CallSite> {
-        if self.truncated || self.unrecorded_lines.contains(&line) {
-            return None;
-        }
-        let mut matched = self
-            .sites
-            .iter()
-            .filter(|s| s.line == line && s.callee == callee);
-        let first = matched.next()?;
-        matched.next().is_none().then_some(first)
-    }
-}
-
-/// Load persisted ADR 0017 call-site facts for every node that carries them, propagating decode errors.
-pub(super) fn load_call_site_facts(conn: &Connection) -> Result<HashMap<i64, CallSiteFacts>> {
-    let _budget = QueryBudget::new(conn);
-    let mut out = HashMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT n.node_hash,
-                json_extract(n.details, '$.call_sites_truncated') IS NOT NULL,
-                json_extract(n.details, '$.call_sites_unrecorded'),
-                json_extract(n.details, '$.call_sites')
-         FROM nodes n
-         WHERE json_extract(n.details, '$.call_sites') IS NOT NULL
-            OR json_extract(n.details, '$.call_sites_truncated') IS NOT NULL
-            OR json_extract(n.details, '$.call_sites_unrecorded') IS NOT NULL",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        let hash: i64 = row.get(0)?;
-        let truncated: bool = row.get(1)?;
-        let unrecorded_lines: HashSet<usize> = decode_json_opt::<Vec<usize>>(2, row.get(2)?)?
-            .into_iter()
-            .collect();
-        let sites: Vec<CallSite> = decode_json_opt(3, row.get(3)?)?;
-        Ok((
-            hash,
-            CallSiteFacts {
-                truncated,
-                unrecorded_lines,
-                sites,
-            },
-        ))
-    })?;
-    for row in rows {
-        let (hash, facts) = row?;
-        out.insert(hash, facts);
-    }
-    Ok(out)
-}
-
 impl NodeLintDetails {
     pub(super) fn parse(raw: &str) -> Self {
         serde_json::from_str::<Value>(raw).map_or_else(
@@ -861,13 +826,8 @@ impl NodeLintDetails {
     /// Facts of an already-decoded details object (live nodes carry the intrinsic `entrypoint_base`).
     pub(super) fn from_value(val: &Value) -> Self {
         let text = |key| val.get(key).and_then(Value::as_str);
-        let annotation = |key| {
+        let str_list = |key| {
             val.get(key)
-                .and_then(|v| TypeAnnotation::deserialize(v).ok())
-        };
-        Self {
-            decorators: val
-                .get(NodeDetailKey::DECORATORS)
                 .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
@@ -875,7 +835,14 @@ impl NodeLintDetails {
                         .map(str::to_owned)
                         .collect()
                 })
-                .unwrap_or_default(),
+                .unwrap_or_default()
+        };
+        let annotation = |key| {
+            val.get(key)
+                .and_then(|v| TypeAnnotation::deserialize(v).ok())
+        };
+        Self {
+            decorators: str_list(NodeDetailKey::DECORATORS),
             pass_through_exempt: crate::models::details::AttributeRoles::of(val)
                 .pass_through_exempt,
             receiver_type: annotation(NodeDetailKey::RECEIVER_TYPE),
@@ -886,28 +853,10 @@ impl NodeLintDetails {
                 .or_else(|| text(NodeDetailKey::ENTRYPOINT_BASE))
                 .and_then(EntrypointCategory::parse),
             field_type: annotation("field_type"),
-            params: val
-                .get(NodeDetailKey::PARAMS)
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            params: str_list(NodeDetailKey::PARAMS),
             param_types: val
-                .get(NodeDetailKey::PARAM_TYPES)
-                .and_then(Value::as_object)
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(k, v)| {
-                            TypeAnnotation::deserialize(v)
-                                .ok()
-                                .map(|ann| (k.clone(), ann))
-                        })
-                        .collect()
-                })
+                .as_object()
+                .map(local_facts::decode_param_types_lenient)
                 .unwrap_or_default(),
             return_type: annotation(NodeDetailKey::RETURN_TYPE),
             ..Self::default()
@@ -934,6 +883,24 @@ impl IndexedNode {
             return None;
         };
         segments.last().map(String::as_str)
+    }
+
+    pub(super) fn fill_missing_types(&mut self, facts: NodeTypeFacts) {
+        self.receiver_type = self.receiver_type.take().or(facts.receiver_type);
+        self.impl_trait = self.impl_trait.take().or(facts.impl_trait);
+        self.field_type = self.field_type.take().or(facts.field_type);
+        if self.param_types.is_empty() {
+            self.param_types = facts.param_types;
+        }
+        self.return_type = self.return_type.take().or(facts.return_type);
+    }
+
+    pub(super) fn merge_details_keys(&mut self, keys: &[NodeDetailKey]) {
+        for &key in keys {
+            if !self.details_keys.contains(&key) {
+                self.details_keys.push(key);
+            }
+        }
     }
 
     pub(super) fn is_type_declaration(&self) -> bool {

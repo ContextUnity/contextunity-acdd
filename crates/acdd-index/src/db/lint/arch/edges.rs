@@ -11,8 +11,7 @@ use crate::db::lint::catalog::rules::{
     LoadedRule,
 };
 use crate::db::lint::types::{
-    load_call_site_facts, CallSiteFacts, ExternalOccurrence, IndexedEdge, IndexedNode,
-    LintIndexData, LintViolation,
+    CallSiteFacts, ExternalOccurrence, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::semantic::types::primitives::TypeExpr;
@@ -201,21 +200,20 @@ struct LoopEdgeState {
 }
 
 /// ADR 0017 site/occurrence join resolving `in_loop` for call edges and external calls.
-#[derive(Default)]
-pub(super) struct InLoopIndex {
-    call_sites_by_node: HashMap<i64, CallSiteFacts>,
+pub(super) struct InLoopIndex<'a> {
+    call_sites_by_node: &'a HashMap<i64, CallSiteFacts>,
     edge_state: HashMap<(i64, i64), LoopEdgeState>,
 }
 
-impl InLoopIndex {
+impl<'a> InLoopIndex<'a> {
     /// Join preloaded `index.call_occurrences` against persisted call-site facts (fail-closed on decode errors).
-    pub(super) fn load(conn: &Connection, index: &LintIndexData) -> anyhow::Result<Self> {
+    pub(super) fn load(conn: &Connection, index: &'a LintIndexData) -> anyhow::Result<Self> {
         let nodes = index.nodes.as_ref().expect("nodes loaded");
         let occurrences = index
             .call_occurrences
             .as_ref()
             .expect("call_occurrences loaded");
-        let call_sites_by_node = load_call_site_facts(conn)?;
+        let call_sites_by_node = &index.local_facts(conn)?.call_sites;
         let mut edge_state: HashMap<(i64, i64), LoopEdgeState> = HashMap::new();
         for (&(src_hash, dst_hash), spots) in occurrences {
             let (Some(src), Some(dst)) = (nodes.get(&src_hash), nodes.get(&dst_hash)) else {
@@ -311,13 +309,13 @@ pub(super) struct ArchGraph<'a> {
     /// In-scope, non-archive external occurrences with whether they lie outside test code.
     externals: Vec<(&'a ExternalOccurrence, bool)>,
     /// Optional ADR 0017 `in_loop` index loaded only when at least one rule sets `in_loop`.
-    in_loop: Option<InLoopIndex>,
+    in_loop: Option<InLoopIndex<'a>>,
     /// Direct outgoing edges by source node hash (for 1-hop loop dependency checks).
     outgoing_by_src: HashMap<i64, Vec<(&'a IndexedEdge, &'a IndexedNode)>>,
 }
 
 impl<'a> ArchGraph<'a> {
-    pub(super) fn build(index: &'a LintIndexData, in_loop: Option<InLoopIndex>) -> Self {
+    pub(super) fn build(index: &'a LintIndexData, in_loop: Option<InLoopIndex<'a>>) -> Self {
         let nodes = index.nodes.as_ref().expect("nodes loaded");
         let edges = index.edges.as_deref().expect("edges loaded");
         let mut pair_ids: HashMap<(&str, &str), usize> = HashMap::new();

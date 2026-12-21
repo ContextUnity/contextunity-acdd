@@ -244,11 +244,9 @@ impl Evaluator {
                     conn, scope, root, enabled, out,
                 )
             }
-            Self::ErrorHandling => hygiene::error_handling::collect_error_handling_violations(
-                conn,
-                &cx.index.scope,
-                out,
-            ),
+            Self::ErrorHandling => {
+                hygiene::error_handling::collect_error_handling_violations(conn, cx.index, out)
+            }
             Self::TestStrength => {
                 hygiene::test_strength::collect_test_strength_violations(conn, cx.index, out)
             }

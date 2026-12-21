@@ -309,6 +309,26 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
     )?;
     let cold_connection = Connection::open(&cold_db)?;
     let cold_details = node_details(&cold_connection, "execute")?;
+    let local_node_bindings =
+        |conn: &Connection, name: &str| -> anyhow::Result<serde_json::Value> {
+            let blob: Vec<u8> = conn.query_row(
+                "SELECT facts_blob FROM local_facts WHERE path='src/models.py'",
+                [],
+                |row| row.get(0),
+            )?;
+            let typed = acdd_index::typed_facts::decode_facts(&blob)?;
+            let node = typed
+                .facts
+                .nodes
+                .iter()
+                .find(|n| n.name == name)
+                .expect("node in local_facts");
+            Ok(serde_json::json!({
+                "bindings": node.native_semantic.as_deref().and_then(|s| s.binding_names()),
+                "rebindings": node.native_semantic.as_deref().and_then(|s| s.rebinding_names()),
+            }))
+        };
+    let cold_local = local_node_bindings(&cold_connection, "execute")?;
 
     workspace.write(
         "src/models.py",
@@ -322,6 +342,7 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
         Some(&workspace.path(".acdd/extraction-cache")),
     )?;
     let delta_details = node_details(&cold_connection, "execute")?;
+    let delta_local = local_node_bindings(&cold_connection, "execute")?;
 
     let fresh_db = workspace.root().join(".acdd/fresh_cold.sqlite");
     pipeline::build_with_cache_dir(
@@ -332,20 +353,37 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
     )?;
     let fresh_connection = Connection::open(&fresh_db)?;
     let fresh_details = node_details(&fresh_connection, "execute")?;
+    let fresh_local = local_node_bindings(&fresh_connection, "execute")?;
 
     assert_eq!(cold_details["param_types"]["value"]["text"], "int");
     assert_eq!(cold_details["receiver_type"]["text"], "Service");
-    assert!(cold_details["bindings"].as_array().is_some());
-    assert!(cold_details["rebindings"].as_array().is_some());
+    assert!(cold_details["param_types"]["value"].get("expr").is_none());
+    assert!(cold_details["receiver_type"].get("expr").is_none());
+    for evicted in ["bindings", "rebindings"] {
+        assert!(
+            cold_details.get(evicted).is_none(),
+            "{evicted} must be omitted from persisted nodes.details: {cold_details}"
+        );
+    }
+    assert!(cold_local["bindings"].as_array().is_some());
+    assert!(cold_local["rebindings"].as_array().is_some());
+    assert_eq!(
+        delta_local, cold_local,
+        "local_facts bindings changed in delta"
+    );
+    assert_eq!(
+        fresh_local, delta_local,
+        "local_facts bindings differ between delta and cold build"
+    );
 
     // Modify file and run delta indexing
-    for key in ["bindings", "rebindings", "param_types", "receiver_type"] {
+    for key in ["param_types", "receiver_type"] {
         assert_eq!(
             delta_details[key], cold_details[key],
             "{key} changed in delta"
         );
     }
-    for key in ["bindings", "rebindings", "param_types", "receiver_type"] {
+    for key in ["param_types", "receiver_type"] {
         assert_eq!(
             fresh_details[key], delta_details[key],
             "{key} differs between delta and cold build"
