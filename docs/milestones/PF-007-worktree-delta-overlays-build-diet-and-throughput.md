@@ -199,3 +199,60 @@ subtasks:
   - subtask_ref: parity-and-docs-cleanup
     title: "Verify full workspace parity and update performance/indexing docs and CHANGELOG"
 ```
+
+### task: score-axis-perf-classification
+
+```yaml
+task_ref: score-axis-perf-classification
+target: "Add dedicated 7th `performance` axis (`weight: 0.10`) in `crates/acdd-index/src/db/analyze/score.rs`, route `PERF-` generically to `performance` and `TEST-` generically to `test_signal_isolation`, keep `boundary_doc_alignment` (`weight: 0.10`) strictly for `ARCH-*`/`docs.*`, and re-prefix the 4 `ARCH-L2-HOTPATH-*` rules in `docs/architecture/indexing.md` to `PERF-L2-HOTPATH-*`"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-index/src/db/analyze/
+  - src/format/analyze.rs
+  - docs/architecture/indexing.md
+  - tests/acdd/
+  - tests/mcp/
+  - docs/reference/cli.md
+  - docs/reference/mcp-tools.md
+invariants:
+  - 'INV-SCORE-AXIS-TRUTHFULNESS: `PERF-*` and `TEST-*` rules never distort `boundary_doc_alignment`; weights sum strictly to `1.00` (`modularity_cohesion: 0.15`, `api_encapsulation: 0.15`, `duplication_dead_weight: 0.20`, `agent_integrity_error_hygiene: 0.20`, `test_signal_isolation: 0.10`, `boundary_doc_alignment: 0.10`, `performance: 0.10`); uncategorized custom rules go to an explicit non-doc catch-all.'
+acceptance_criteria:
+  - 'AC-6: `classify_rule` maps `PERF-` -> `Performance`, `TEST-` -> `TestSignalIsolation`, `ARCH-`/`docs.` -> `BoundaryDocAlignment`, and unknown rules to an explicit non-doc catch-all; the 4 `ARCH-L2-HOTPATH-*` rules in `docs/architecture/indexing.md` move to `PERF-L2-HOTPATH-*`; CLI/MCP formatting, parity tests, and reference docs are updated.'
+status: planned
+subtasks:
+  - subtask_ref: split-perf-score-axis
+    title: "Add 7th `performance` axis (0.10), route `PERF-` and `TEST-` generically, and isolate unknown custom rules from `boundary_doc_alignment`"
+  - subtask_ref: re-prefix-hotpath-rules
+    title: "Move `ARCH-L2-HOTPATH-*` rules in `docs/architecture/indexing.md` to `PERF-L2-HOTPATH-*` with zero leftover references"
+  - subtask_ref: score-axis-tests-and-docs
+    title: "Update CLI/MCP scorecard formatting, contract tests, and reference docs"
+```
+
+### task: linked-workspace-local-facts-reuse
+
+```yaml
+task_ref: linked-workspace-local-facts-reuse
+target: "Hydrate pre-existing linked-workspace `local_facts` during cold builds instead of re-extracting unchanged linked repositories (e.g. 69% of files / 213.9s CPU `extract_ms` in `contextunity-ext-commerce`)"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-index/src/pipeline/
+  - crates/acdd-index/src/db/
+  - tests/core/
+  - tests/query_context/
+invariants:
+  - 'INV-LINKED-FACTS-PARITY: Reusing linked-workspace `local_facts` produces identical graph nodes, edges, and commitments as cold extraction and fails closed to extraction when missing or stale.'
+acceptance_criteria:
+  - 'AC-7: Cold builds reuse compatible pre-indexed linked-workspace `local_facts` when index identity and content hashes match, cutting linked re-extraction without losing commitment parity.'
+status: planned
+subtasks:
+  - subtask_ref: hydrate-linked-local-facts
+    title: "Load compatible linked-workspace local_facts during cold extraction"
+  - subtask_ref: linked-facts-parity-tests
+    title: "Add cold-vs-reused linked-workspace commitment parity tests"
+```
