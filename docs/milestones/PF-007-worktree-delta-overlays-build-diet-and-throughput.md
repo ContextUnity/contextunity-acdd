@@ -84,6 +84,8 @@ scope:
   - crates/acdd-index/src/db/writer/
   - crates/acdd-index/src/db/symbols/search/
   - crates/acdd-index/src/db/lint/types.rs
+  - crates/acdd-index/src/db/lint/types/
+  - crates/acdd-index/src/db/lint/registry.rs
   - crates/acdd-index/src/db/lint/arch/edges.rs
   - crates/acdd-index/src/db/lint/design_depth/universal.rs
   - crates/acdd-index/src/db/lint/hygiene/error_handling.rs
