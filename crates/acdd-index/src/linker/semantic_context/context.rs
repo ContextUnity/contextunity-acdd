@@ -881,7 +881,7 @@ impl<'a> Context<'a> {
             .member_state(receiver.language.as_str())
             .filter(|state| state.handles_receiver(receiver))
         {
-            return match state.lookup_member(receiver, member, associated, caller) {
+            return match state.lookup_local_member(receiver, member, associated, caller) {
                 languages::profile::member_index::LanguageMemberResult::Ambiguous => {
                     Symbol::Ambiguous
                 }

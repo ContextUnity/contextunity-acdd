@@ -1,15 +1,17 @@
 mod annotations;
 mod branches;
 mod expr;
+mod signature;
 mod type_imports;
 
-use annotations::{
-    annotation, annotation_reference_positions, extract_python_callback_params,
-    record_python_lambda_callback_params,
-};
+use annotations::{annotation, record_python_lambda_callback_params};
 use branches::{branch_blocks, direct_assignment, direct_branch_end};
 pub(super) use expr::{call_value_depth, value_depth};
 use expr::{literal_value, receiver_call};
+use signature::{
+    is_classmethod_only_decorated, parameter_name, populate_callable_signature,
+    push_collection_element_if_list,
+};
 use type_imports::type_only_imports;
 pub(crate) use type_imports::AliasWrites;
 
@@ -18,7 +20,7 @@ use crate::ast::walk::{collect, SyntaxCollector};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
 use crate::languages::types::source_end;
 use crate::semantic::types::{
-    model::{CollectionElementFact, ValueExpr, ValueFlowFacts},
+    model::{ValueExpr, ValueFlowFacts},
     primitives::{SourcePosition, TypeExpr},
 };
 use std::collections::HashSet;
@@ -47,35 +49,6 @@ pub(crate) struct PythonValueFlowCollector<'a, 'tree> {
     collect_summary: bool,
     collect_return_summary: bool,
     summary: BodySummary,
-}
-
-fn parameter_name<'a>(parameter: Node<'_>, source: &'a str) -> Option<&'a str> {
-    if parameter.kind() == "identifier" {
-        return Some(text(parameter, source));
-    }
-    field(parameter, source, "name").or_else(|| {
-        parameter
-            .named_child(0)
-            .filter(|n| n.kind() == "identifier")
-            .map(|n| text(n, source))
-    })
-}
-
-fn push_collection_element_if_list(
-    core: &mut ValueFlowCollectorCore,
-    name: &str,
-    position: SourcePosition,
-    parsed: &TypeExpr,
-) {
-    if let TypeExpr::Applied { base, args } = parsed {
-        if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable") && args.len() == 1 {
-            core.facts_mut().push(CollectionElementFact {
-                name: name.to_owned(),
-                position,
-                element_type: args[0].clone(),
-            });
-        }
-    }
 }
 
 fn type_alias_facts(node: Node<'_>, source: &str) -> ValueFlowFacts {
@@ -694,8 +667,10 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         let decorated = node
             .parent()
             .is_some_and(|parent| parent.kind() == "decorated_definition");
-        let initially_uncertain =
-            callable && (decorated || text(node, source).trim_start().starts_with("async "));
+        let transparent_classmethod = decorated && is_classmethod_only_decorated(node, source);
+        let initially_uncertain = callable
+            && ((decorated && !transparent_classmethod)
+                || text(node, source).trim_start().starts_with("async "));
         let receiver = callable
             .then(|| node.child_by_field_name("parameters")?.named_child(0))
             .flatten()
@@ -705,7 +680,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         collector.body = body;
         collector.class_scope = node.kind() == "class_definition";
         collector.local_scope = callable || is_lambda;
-        collector.decorated = decorated;
+        collector.decorated = decorated && !transparent_classmethod;
         collector.receiver = receiver;
         collector.init = field(node, source, "name") == Some("__init__");
         collector.uncertain_callable = initially_uncertain;
@@ -714,76 +689,9 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         if is_lambda {
             record_python_lambda_callback_params(node, source, &mut collector.core);
         } else if callable {
-            Self::populate_callable_signature(node, source, receiver, &mut collector.core);
+            populate_callable_signature(node, source, receiver, &mut collector.core);
         }
         collector
-    }
-
-    fn collect_callable_parameter(
-        node: Node<'tree>,
-        parameter: Node<'_>,
-        source: &'a str,
-        core: &mut ValueFlowCollectorCore,
-    ) -> crate::semantic::types::model::CallableParameter {
-        let param_name = parameter_name(parameter, source);
-        let (type_expr, callback_params) =
-            parameter
-                .child_by_field_name("type")
-                .map_or((TypeExpr::Unknown, Vec::new()), |ty| {
-                    annotation_reference_positions(ty, source, core.facts_mut());
-                    let parsed = annotation(ty, source);
-                    if let Some(name) = param_name {
-                        push_collection_element_if_list(
-                            core,
-                            name,
-                            crate::languages::types::source_start(node),
-                            &parsed,
-                        );
-                    }
-                    (parsed, extract_python_callback_params(ty, source))
-                });
-        crate::semantic::types::model::CallableParameter {
-            name: param_name.map(str::to_owned),
-            type_expr,
-            callback_params,
-        }
-    }
-
-    fn populate_callable_signature(
-        node: Node<'tree>,
-        source: &'a str,
-        receiver: Option<&'a str>,
-        core: &mut ValueFlowCollectorCore,
-    ) {
-        let mut sig_params = Vec::new();
-        if let Some(parameters) = node.child_by_field_name("parameters") {
-            let mut cursor = parameters.walk();
-            for (idx, parameter) in parameters.named_children(&mut cursor).enumerate() {
-                if idx == 0 && receiver.is_some() {
-                    continue;
-                }
-                let param = Self::collect_callable_parameter(node, parameter, source, core);
-                if sig_params.len() < 128 {
-                    sig_params.push(param);
-                }
-            }
-        }
-        if let Some(ret) = node.child_by_field_name("return_type") {
-            annotation_reference_positions(ret, source, core.facts_mut());
-        }
-        if !sig_params.iter().any(|p| !p.callback_params.is_empty()) {
-            return;
-        }
-        let sig = crate::semantic::types::model::CallableSignature {
-            has_receiver: receiver.is_some(),
-            params: sig_params,
-            return_type: node
-                .child_by_field_name("return_type")
-                .map(|ret| annotation(ret, source)),
-        };
-        if sig.valid() {
-            core.facts_mut().callable_signature = Some(sig);
-        }
     }
     pub(crate) fn module_aliases(&self) -> HashSet<String> {
         self.aliases

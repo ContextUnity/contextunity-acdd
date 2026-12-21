@@ -2,6 +2,7 @@
 
 mod call_result_hints;
 mod evaluate;
+mod field_aliases;
 mod initialize;
 mod lookup;
 mod scope_init;
