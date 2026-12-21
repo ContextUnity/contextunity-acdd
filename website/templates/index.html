@@ -546,8 +546,105 @@ settings:
   </div>
 </section>
 
+<!-- 6b. CLEANLINESS SCORE & DEBLOAT -->
+<section class="section section-band" id="score">
+  <div class="container">
+    <div class="section-head">
+      <div class="section-kicker">Architecture Cleanliness Score</div>
+      <h2>One deterministic 0–100 score — not guesswork</h2>
+      <p>
+        <code>acdd score</code> (and MCP <code>code_map_analyze(mode="score")</code>) turns your full code-graph lint run into a size-normalized <strong>0–100 Cleanliness Score</strong> (grade <code>A–F</code>) and its complementary <strong>AI-Slop Index</strong> (<code>100 − score</code>). Every axis decays smoothly as <code>100 × exp(−k × density)</code> against a real codebase denominator, so a 300k-LOC repo and a 5k-LOC repo are scored on the same scale — with PageRank-weighted Top-N hotspots and ready-to-lock <code>--suggest-rules</code> drafts.
+      </p>
+    </div>
+
+    <div class="metric-strip" aria-label="Self-hosted v0.9.3 debloat run result">
+      <div class="metric-cell">
+        <span class="metric-val">94.63</span>
+        <span class="metric-label">Cleanliness Score (Grade A, +3.48)</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-val">5.37</span>
+        <span class="metric-label">AI-Slop Index (8.85 → 5.37)</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-val">0</span>
+        <span class="metric-label">Allowlist overrides (allow.yaml)</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-val">5 / 6</span>
+        <span class="metric-label">Axes at 99.9–100.0</span>
+      </div>
+    </div>
+
+    <div class="split-2col">
+      <div class="table-frame">
+        <table class="data-table table-numeric">
+          <thead>
+            <tr>
+              <th>Axis</th>
+              <th>Weight</th>
+              <th>Normalized by</th>
+              <th>v0.9.3</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Modularity &amp; Cohesion</strong></td>
+              <td data-label="Weight">20%</td>
+              <td data-label="Normalized by"><code>prod_files</code></td>
+              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
+            </tr>
+            <tr>
+              <td><strong>API &amp; Encapsulation Depth</strong></td>
+              <td data-label="Weight">15%</td>
+              <td data-label="Normalized by"><code>prod_public_symbols</code></td>
+              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Duplication &amp; Dead Weight</strong></td>
+              <td data-label="Weight">20%</td>
+              <td data-label="Normalized by"><code>prod_symbols</code></td>
+              <td data-label="v0.9.3" class="delta-good"><strong>99.93</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Agent Integrity &amp; Error Hygiene</strong></td>
+              <td data-label="Weight">20%</td>
+              <td data-label="Normalized by"><code>prod_loc</code></td>
+              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Test Signal &amp; Isolation</strong></td>
+              <td data-label="Weight">10%</td>
+              <td data-label="Normalized by"><code>test_callables</code></td>
+              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Boundary &amp; Doc Alignment</strong></td>
+              <td data-label="Weight">15%</td>
+              <td data-label="Normalized by"><code>prod_and_doc_files</code></td>
+              <td data-label="v0.9.3">64.30</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-frame">
+        <pre><code># Score the repo, show Top-10 hotspots &amp; draft lock-in rules
+acdd score --top 10 --suggest-rules
+
+# Compare current tree against a baseline ref
+acdd score --base main
+
+# Run the built-in debloat workflow end to end
+# audit → plan → remediate → lock_rules → review → verify_score → handoff
+acdd start --workflow debloat --goal "Burn down lint debt" --worktree</code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- 7. ACDD WORKFLOWS & GATE EXPLORER -->
-<section class="section section-band" id="workflows">
+<section class="section" id="workflows">
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">ACDD Workflows</div>
