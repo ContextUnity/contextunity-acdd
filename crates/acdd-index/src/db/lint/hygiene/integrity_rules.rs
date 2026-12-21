@@ -99,14 +99,52 @@ fn test_weakening(
         }
     }
     let moved_from: HashSet<&Identity> = revs.moved.values().collect();
+    let deleted_prod: HashSet<&str> = revs
+        .baseline
+        .iter()
+        .filter(|(id, s)| {
+            !s.is_test && s.callable && !revs.current.contains_key(*id) && !moved_from.contains(id)
+        })
+        .map(|(_, s)| s.name.as_str())
+        .collect();
+    let surviving_changed_prod: HashSet<&str> = production
+        .iter()
+        .filter_map(|id| revs.current.get(*id))
+        .map(|s| s.name.as_str())
+        .collect();
     let removed = revs.baseline.iter().filter(|(id, s)| {
         let gone = !revs.current.contains_key(*id) && !moved_from.contains(id);
-        s.is_test && !s.tests.is_empty() && gone
+        s.is_test
+            && !s.tests.is_empty()
+            && gone
+            && !only_calls_deleted_production(s, &deleted_prod, &surviving_changed_prod)
     });
     for (id, base) in removed {
         weakened((id, base.line), &["test removed".to_owned()], Vec::new());
     }
     Ok(())
+}
+
+/// True when a removed test called deleted baseline production callables and no surviving changed one.
+fn only_calls_deleted_production(
+    base: &super::revision_scopes::RevisionScope,
+    deleted_prod: &HashSet<&str>,
+    surviving_changed_prod: &HashSet<&str>,
+) -> bool {
+    if deleted_prod.is_empty() || base.callees.is_empty() {
+        return false;
+    }
+    let mut called_deleted = false;
+    for callee in &base.callees {
+        let name = callee.rsplit(['.', ':']).next().unwrap_or(callee.as_str());
+        if surviving_changed_prod.contains(name) {
+            return false;
+        }
+        if deleted_prod.contains(name) {
+            called_deleted = true;
+        }
+    }
+    called_deleted
 }
 
 /// Suppressions the diff adds without a stated reason, per scope against the baseline revision; a moved scope keeps
