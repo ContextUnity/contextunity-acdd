@@ -15,6 +15,7 @@ owners:
   - crates/acdd-index/src/db/
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/typed_facts/
   - src/cli/
   - src/format/
   - src/mcp/
@@ -251,6 +252,7 @@ tags:
 scope:
   - crates/acdd-index/src/db/writer/
   - crates/acdd-index/src/pipeline/
+  - crates/acdd-index/src/typed_facts/
   - crates/acdd-index/src/db/lint/edit_pulse/
   - src/state_bridge/
   - src/mcp/server/worktree.rs
