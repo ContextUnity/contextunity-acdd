@@ -62,17 +62,6 @@ impl PipelineDbSession {
         db_reader::inventory_snapshot(&self.connection)
     }
 
-    pub fn load_local_facts_blob_opt(&self, path: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT facts_blob FROM local_facts WHERE path=?1",
-                [path],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
     pub fn load_frontier_local_facts_blobs(&self) -> Result<Vec<(String, Vec<u8>)>> {
         let mut st = self.connection.prepare(
             "SELECT path,facts_blob FROM local_facts WHERE path IN(SELECT key FROM temp.delta_frontier_text)",
@@ -314,26 +303,6 @@ impl PipelineDbSession {
     )
     }
 
-    pub(crate) fn load_import_edges_for_owner_pair(
-        &self,
-        owner: &str,
-        upstream: &str,
-    ) -> Result<Vec<(usize, String, String)>> {
-        let mut statement = self.connection.prepare(
-        "SELECT DISTINCT edge.line,evidence.evidence,target.kind FROM edge_occurrences edge JOIN nodes target ON target.node_hash=edge.dst_hash JOIN path_dictionary owner ON owner.path_id=edge.owner_id JOIN path_dictionary target_path ON target_path.path_id=target.path_id JOIN coverage_evidence evidence ON evidence.evidence_id=edge.evidence_id WHERE owner.path=?1 AND target_path.path=?2 AND edge.kind='imports'",
-    )?;
-        let rows = statement
-            .query_map([owner, upstream], |row| {
-                Ok((
-                    row.get::<_, usize>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
     pub(crate) fn load_frontier_local_facts_only_blobs(
         &self,
         paths: &[&str],
@@ -397,18 +366,6 @@ impl PipelineDbSession {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
-    }
-
-    pub(crate) fn load_previous_module_identity(
-        &self,
-        path: &str,
-    ) -> Result<Option<(String, String, String)>> {
-        let mut st = self.connection.prepare_cached(
-        "SELECT n.id,n.qualname,n.language FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE owner.path=?1 AND n.kind='module'",
-    )?;
-        Ok(st
-            .query_row([path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .optional()?)
     }
 
     pub(crate) fn load_dependency_owners_for_changed_resolution(&self) -> Result<Vec<String>> {

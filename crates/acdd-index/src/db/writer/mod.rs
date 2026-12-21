@@ -18,6 +18,7 @@ pub mod delta;
 pub use delta as delta_persist;
 pub(crate) mod dictionary;
 pub(crate) mod entrypoints;
+mod frontier_batch;
 pub(crate) mod graph_persistence;
 pub(crate) mod ingest;
 #[cfg(feature = "lint")]

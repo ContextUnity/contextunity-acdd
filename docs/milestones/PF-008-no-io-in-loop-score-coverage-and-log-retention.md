@@ -12,7 +12,7 @@ owners:
   - crates/acdd-index/src/db/
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/reader/
-  - crates/acdd-state/src/store/sqlite/
+  - crates/acdd-state/src/store/
   - crates/acdd-state/src/usecases/
   - src/cli/
   - src/mcp/
@@ -23,6 +23,7 @@ owners:
   - tests/acdd/
   - tests/core/
   - tests/mcp/
+  - tests/query_context/
   - crates/acdd-state/tests/state_integration/
   - docs/architecture/
   - docs/reference/
@@ -64,11 +65,13 @@ tags:
   - default
 scope:
   - crates/acdd-index/src/pipeline/delta_frontiers.rs
+  - crates/acdd-index/src/pipeline/invalidation.rs
+  - crates/acdd-index/src/pipeline/tests.rs
   - crates/acdd-index/src/db/writer/
   - crates/acdd-state/src/usecases/lifecycle/cleanup.rs
-  - crates/acdd-state/src/store/sqlite/
+  - crates/acdd-state/src/store/
   - crates/acdd-state/tests/state_integration/
-  - tests/core/
+  - tests/core/delta_rollback.rs
 invariants:
   - 'INV-NO-IO-IN-LOOP-ZERO-WARNINGS: Delta frontier identity/provider lookups and tombstone cleanup persistence execute in batched queries or a single transaction outside item loops.'
 acceptance_criteria:
@@ -93,7 +96,7 @@ tags:
 scope:
   - crates/acdd-index/src/reader/shields.rs
   - crates/acdd-index/src/db/reader/
-  - crates/acdd-index/src/db/facade/codemap.rs
+  - crates/acdd-index/src/db/facade/
   - src/state_bridge/code_domain/claims.rs
   - src/state_bridge/code_domain/context.rs
   - src/state_bridge/code_domain/seam.rs
@@ -124,6 +127,8 @@ scope:
   - crates/acdd-index/src/db/analyze/score.rs
   - src/telemetry.rs
   - tests/acdd/
+  - tests/core/telemetry_spans.rs
+  - tests/query_context/diagnostics_and_source/analyze_modes.rs
   - docs/reference/acdd.md
 invariants:
   - 'INV-SCORE-AXIS-HONEST-COVERAGE: Unconfigured score axes never inflate `overall_score` with vacuous `100.0 / full` scores.'
@@ -146,6 +151,7 @@ target: "Separate the 15 false-positive / overbroad `PERF-NO-IO-IN-LOOP` sites a
 contract_revision: 1
 depends_on:
   - batch-delta-and-state-io
+  - batch-reader-and-bridge-queries
 tags:
   - default
 scope:
@@ -159,7 +165,7 @@ scope:
 invariants:
   - 'INV-SPLIT-ALONG-DOMAIN-SEAMS: Pure CPU preparation, batch sinks, and wave-batched frontier loaders live in dedicated domain modules rather than broad wildcard suppressions.'
 acceptance_criteria:
-  - 'AC-3: (B1) `cold_extraction.rs:186,311,314,317` pure helpers (`local_facts_leaf`, `prepare_catalog_storage_with_facts`) move to `db/writer/prepare.rs` with `prepare.rs` + `db/reader/linked_facts.rs` in `to.exclude_paths`; (B2) `**/build.rs` and `crates/acdd-index/build_*.rs` are excluded in `from.exclude_paths` (`build.rs:250`, `build_vocabularies.rs:160`); (B3) `staging.rs:61,63,65` (`MultiValueBatch::push`, `PayloadStore::stage_prepared`) are cleanly separated via `db/writer/ingest.rs` + `db/writer/payload_store.rs` exclusion or `db/writer/staging.rs`; and (B4) `delta_frontiers.rs:533,710,755` and `delta_hydration.rs:86,108,112` wave-batched helpers move to `db/writer/frontier_batch.rs` excluded in `to.exclude_paths`.'
+  - 'AC-3: (B1) `cold_extraction.rs:186,311,314,317` pure helpers (`local_facts_leaf`, `prepare_catalog_storage_with_facts`) move to `db/writer/prepare.rs` with `prepare.rs` + `db/reader/linked_facts.rs` in `to.exclude_paths`; (B2) `**/build.rs` and `crates/acdd-index/build_*.rs` are excluded in `from.exclude_paths` (`build.rs:250`, `build_vocabularies.rs:160`); (B3) `staging.rs:61,63,65` (`MultiValueBatch::push`, `PayloadStore::stage_prepared`) are cleanly separated via `db/writer/ingest.rs` + `db/writer/payload_store.rs` exclusion or `db/writer/staging.rs`; (B4) `delta_frontiers.rs:533,710,755` and `delta_hydration.rs:86,108,112` wave-batched helpers move to `db/writer/frontier_batch.rs` excluded in `to.exclude_paths`; and (B5) narrow `PERF-NO-IO-IN-LOOP` `from.exclude_paths` so `crates/acdd-index/src/db/facade/**` stays checked (closing the #2768 blind spot), and add `ARCH-WORKTREE-DB-DEFAULT-CHECK` and `ARCH-NO-DOUBLE-BEGIN-DEFERRED` rules in `.acdd/lint/rules.yaml` with pass/fail examples.'
 status: planned
 subtasks:
   - subtask_ref: extract-pure-prepare-and-frontier-batch-modules

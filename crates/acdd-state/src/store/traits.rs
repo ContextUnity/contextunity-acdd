@@ -236,6 +236,9 @@ pub trait StateTx {
     /// Clear `cleanup_pending = 0` on `run_tombstones` once post-commit file/ref/worktree cleanup completes.
     fn mark_tombstone_cleaned(&mut self, run_id: &RunId) -> Result<(), AcddError>;
 
+    /// Clear `cleanup_pending = 0` on `run_tombstones` for all `run_ids` in one transaction.
+    fn mark_tombstones_cleaned(&mut self, run_ids: &[RunId]) -> Result<(), AcddError>;
+
     /// Delete a single cleared tombstone (`terminal_status = 'cleared'`) from `run_tombstones`.
     fn purge_cleared_tombstone(&mut self, run_id: &RunId) -> Result<(), AcddError>;
 

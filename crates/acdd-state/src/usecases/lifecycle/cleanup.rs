@@ -172,12 +172,27 @@ pub(crate) fn resume_pending_tombstone_cleanups_dyn(
     backend: &dyn StateBackend,
     layout: Option<&RepoWorktreeLayout>,
 ) -> Result<Vec<String>, AcddError> {
-    let mut cleaned = Vec::new();
-    for tomb in list_all_tombstones(backend)?
-        .iter()
+    let pending: Vec<_> = list_all_tombstones(backend)?
+        .into_iter()
         .filter(|t| t.cleanup_pending)
-    {
-        cleaned.extend(cleanup_tombstone(config, backend, tomb, layout)?);
+        .collect();
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let primary = primary_workspace_root(config);
+    let mut cleaned = Vec::new();
+    let mut cleaned_ids = Vec::new();
+    for tomb in &pending {
+        let (items, all_ok) = cleanup_tombstone_resources(config, &primary, tomb, layout)?;
+        cleaned.extend(items);
+        if all_ok {
+            cleaned_ids.push(tomb.run_id.clone());
+        }
+    }
+    #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
+    let _ = prune_old_run_trace_dirs(&primary, backend, config.retain_traces, None, None); // allow-discard: trace pruning retried on next cleanup
+    if !cleaned_ids.is_empty() {
+        exec_tx_with(backend, |tx| tx.mark_tombstones_cleaned(&cleaned_ids))?;
     }
     Ok(cleaned)
 }
@@ -189,13 +204,28 @@ pub(in crate::usecases) fn cleanup_tombstone(
     locked: Option<&RepoWorktreeLayout>,
 ) -> Result<Vec<String>, AcddError> {
     let primary = primary_workspace_root(config);
+    let (cleaned, all_ok) = cleanup_tombstone_resources(config, &primary, tomb, locked)?;
+    #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
+    let _ = prune_old_run_trace_dirs(&primary, backend, config.retain_traces, None, None); // allow-discard: trace pruning retried on next cleanup
+    if all_ok {
+        exec_tx_with(backend, |tx| tx.mark_tombstone_cleaned(&tomb.run_id))?;
+    }
+    Ok(cleaned)
+}
+
+fn cleanup_tombstone_resources(
+    config: &StateEngineConfig,
+    primary: &Path,
+    tomb: &RunTombstoneRecord,
+    locked: Option<&RepoWorktreeLayout>,
+) -> Result<(Vec<String>, bool), AcddError> {
     let mut workspaces = config
         .linked_workspaces
         .values()
         .map(|ws| canonicalize_macos_var(ws))
         .collect::<BTreeSet<_>>();
-    if locked.is_none() && resolve_repo_layout_optional(&primary)?.is_some() {
-        workspaces.insert(primary.clone());
+    if locked.is_none() && resolve_repo_layout_optional(primary)?.is_some() {
+        workspaces.insert(primary.to_path_buf());
     }
     let mut cleaned = Vec::new();
     let mut all_ok = true;
@@ -208,22 +238,22 @@ pub(in crate::usecases) fn cleanup_tombstone(
             workspaces.insert(canonicalize_macos_var(ws));
         }
         let result = match entry.kind.as_str() {
-            "spec_file" => match checked_child(workspace.unwrap_or(&primary), path) {
+            "spec_file" => match checked_child(workspace.unwrap_or(primary), path) {
                 Ok(target) if !target.exists() => continue,
                 Ok(target) => fs::remove_file(target).is_ok(),
                 Err(_) => false,
             },
             "worktree" => {
-                remove_worktree_and_branch(&primary, Some(path), None, entry.force).is_ok()
+                remove_worktree_and_branch(primary, Some(path), None, entry.force).is_ok()
             }
             "branch" => {
                 let force = entry.force
                     || (tomb.terminal_status == TerminalStatus::Completed
                         && tomb.closed_commit.as_ref().is_some_and(|closed| {
-                            is_branch_merged_into_ref(&primary, &entry.path_or_ref, closed.as_str()) // allow-discard: failed merge probe does not force-delete
+                            is_branch_merged_into_ref(primary, &entry.path_or_ref, closed.as_str()) // allow-discard: failed merge probe does not force-delete
                                 .unwrap_or(false)
                         }));
-                remove_worktree_and_branch(&primary, None, Some(&entry.path_or_ref), force).is_ok()
+                remove_worktree_and_branch(primary, None, Some(&entry.path_or_ref), force).is_ok()
             }
             _ => continue,
         };
@@ -236,10 +266,5 @@ pub(in crate::usecases) fn cleanup_tombstone(
         Ok(refs) => cleaned.extend(refs),
         Err(_) => all_ok = false,
     }
-    #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
-    let _ = prune_old_run_trace_dirs(&primary, backend, config.retain_traces, None, None); // allow-discard: trace pruning retried on next cleanup
-    if all_ok {
-        exec_tx_with(backend, |tx| tx.mark_tombstone_cleaned(&tomb.run_id))?;
-    }
-    Ok(cleaned)
+    Ok((cleaned, all_ok))
 }

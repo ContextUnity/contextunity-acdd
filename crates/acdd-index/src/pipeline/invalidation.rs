@@ -568,48 +568,38 @@ fn has_exported_provider_contract(
 }
 
 pub(super) fn module_exposes_provider_contract(
-    session: &PipelineDbSession,
-    owner: &str,
-    upstream: &str,
-    facts: &mut BTreeMap<String, TypedFacts>,
-    loaded_fact_files: &mut usize,
-) -> Result<bool> {
-    if !facts.contains_key(owner) {
-        let Some(blob) = session.load_local_facts_blob_opt(owner)? else {
-            return Ok(true);
-        };
-        facts.insert(owner.to_owned(), decode_facts(&blob)?);
-        *loaded_fact_files += 1;
-    }
-    let typed = facts.get(owner).expect("module facts were loaded");
+    typed: Option<&TypedFacts>,
+    import_edge_rows: &[(usize, String, String)],
+) -> bool {
+    let Some(typed) = typed else {
+        return true;
+    };
     let Some(module) = typed
         .facts
         .nodes
         .iter()
         .find(|node| node.kind == crate::models::tags::NodeKind::Module)
     else {
-        return Ok(true);
+        return true;
     };
     let mut import_edges: BTreeMap<(usize, String), ImportTargetKinds> = BTreeMap::new();
-    for (line, expression, target_kind) in
-        session.load_import_edges_for_owner_pair(owner, upstream)?
-    {
+    for (line, expression, target_kind) in import_edge_rows {
         import_edges
-            .entry((line, expression))
+            .entry((*line, expression.clone()))
             .or_default()
-            .record(&target_kind);
+            .record(target_kind);
     }
     if import_edges.is_empty() {
-        return Ok(true);
+        return true;
     }
     let Some(imports) = collect_provider_imports(typed, module, &import_edges) else {
-        return Ok(true);
+        return true;
     };
     let Some(exports) = module
         .detail_get(NodeDetailKey::EXPORTS)
         .and_then(Value::as_array)
     else {
-        return Ok(true);
+        return true;
     };
     let explicit_reexport = exports.iter().any(|export| {
         let export_module = export["module"].as_str();
@@ -619,11 +609,9 @@ pub(super) fn module_exposes_provider_contract(
                 && local.is_some_and(|local| imports.imported_names.contains(local)))
     });
     if explicit_reexport {
-        return Ok(true);
+        return true;
     }
-    Ok(has_exported_provider_contract(
-        typed, module, exports, &imports,
-    ))
+    has_exported_provider_contract(typed, module, exports, &imports)
 }
 
 pub(super) fn resolution_identity_changed_facts(
