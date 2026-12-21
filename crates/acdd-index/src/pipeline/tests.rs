@@ -1,7 +1,6 @@
 use super::invalidation::{contract_mentions_import, module_exposes_provider_contract};
-use crate::{db::writer::pipeline_session::PipelineDbSession, typed_facts::TypedFacts};
-use rusqlite::Connection;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::typed_facts::TypedFacts;
+use std::collections::BTreeSet;
 
 #[test]
 fn import_contract_matching_observes_identifier_boundaries_and_unknowns() {
@@ -62,38 +61,8 @@ fn import_contract_matching_observes_identifier_boundaries_and_unknowns() {
 fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
     use crate::models::{Facts, Node, Reference};
 
-    let missing_facts_db = Connection::open_in_memory().unwrap();
-    missing_facts_db
-        .execute_batch("CREATE TABLE local_facts(path TEXT PRIMARY KEY, facts_blob BLOB);")
-        .unwrap();
-    let missing_session = PipelineDbSession::from_connection(missing_facts_db);
-    let mut facts = BTreeMap::new();
-    let mut loaded_fact_files = 0;
-    assert!(module_exposes_provider_contract(
-        &missing_session,
-        "middle.py",
-        "provider.py",
-        &mut facts,
-        &mut loaded_fact_files
-    )
-    .unwrap());
+    assert!(module_exposes_provider_contract(None, &[]));
 
-    let ambiguous_facts_db = Connection::open_in_memory().unwrap();
-    ambiguous_facts_db
-        .execute_batch(
-            "CREATE TABLE local_facts(path TEXT PRIMARY KEY, facts_blob BLOB);
-             CREATE TABLE path_dictionary(path_id INTEGER PRIMARY KEY, path TEXT UNIQUE);
-             CREATE TABLE nodes(node_hash INTEGER PRIMARY KEY, path_id INTEGER, kind TEXT);
-             CREATE TABLE edge_occurrences(line INTEGER, dst_hash INTEGER, owner_id INTEGER, evidence_id INTEGER, kind TEXT);
-             CREATE TABLE coverage_evidence(evidence_id INTEGER PRIMARY KEY, evidence TEXT);
-             INSERT INTO path_dictionary(path_id,path) VALUES(1,'middle.py'),(2,'provider.py');
-             INSERT INTO nodes(node_hash,path_id,kind) VALUES(1,1,'module'),(2,2,'module'),(3,2,'function');
-             INSERT INTO coverage_evidence(evidence_id,evidence) VALUES(1,'provider');
-             INSERT INTO edge_occurrences(line,dst_hash,owner_id,evidence_id,kind) VALUES
-                (1,2,1,1,'imports'),(1,3,1,1,'imports');",
-        )
-        .unwrap();
-    let ambiguous_session = PipelineDbSession::from_connection(ambiguous_facts_db);
     let module = Node {
         native_semantic: None,
         id: "module:middle.py".to_owned(),
@@ -123,15 +92,14 @@ fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
         }],
         ..Facts::default()
     });
-    facts.insert("middle.py".to_owned(), typed);
+    let ambiguous_edges = [
+        (1, "provider".to_owned(), "module".to_owned()),
+        (1, "provider".to_owned(), "function".to_owned()),
+    ];
     assert!(module_exposes_provider_contract(
-        &ambiguous_session,
-        "middle.py",
-        "provider.py",
-        &mut facts,
-        &mut loaded_fact_files
-    )
-    .unwrap());
+        Some(&typed),
+        &ambiguous_edges
+    ));
 }
 
 #[test]
@@ -141,19 +109,7 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
         semantic::types::{model::ValueFlowFacts, primitives::TypeExpr},
     };
 
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE local_facts(path TEXT PRIMARY KEY, facts_blob BLOB);
-         CREATE TABLE path_dictionary(path_id INTEGER PRIMARY KEY, path TEXT UNIQUE);
-         CREATE TABLE nodes(node_hash INTEGER PRIMARY KEY, path_id INTEGER, kind TEXT);
-         CREATE TABLE edge_occurrences(line INTEGER, dst_hash INTEGER, owner_id INTEGER, evidence_id INTEGER, kind TEXT);
-         CREATE TABLE coverage_evidence(evidence_id INTEGER PRIMARY KEY, evidence TEXT);
-         INSERT INTO path_dictionary(path_id,path) VALUES(1,'middle.py'),(2,'provider.py');
-         INSERT INTO nodes(node_hash,path_id,kind) VALUES(1,2,'module');
-         INSERT INTO coverage_evidence(evidence_id,evidence) VALUES(1,'provider');
-         INSERT INTO edge_occurrences(line,dst_hash,owner_id,evidence_id,kind) VALUES(1,1,1,1,'imports');",
-    )
-    .unwrap();
+    let edges = [(1, "provider".to_owned(), "module".to_owned())];
 
     let module = Node {
         native_semantic: None,
@@ -213,17 +169,10 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
             ..ValueFlowFacts::default()
         },
     );
-    let db_session = PipelineDbSession::from_connection(db);
-    let mut facts = BTreeMap::from([("middle.py".to_owned(), exposed_facts)]);
-    let mut loaded_fact_files = 0;
     assert!(module_exposes_provider_contract(
-        &db_session,
-        "middle.py",
-        "provider.py",
-        &mut facts,
-        &mut loaded_fact_files
-    )
-    .unwrap());
+        Some(&exposed_facts),
+        &edges
+    ));
 
     let mut known_facts = TypedFacts::from_public(public_facts());
     known_facts.flows.insert(
@@ -235,28 +184,16 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
             ..ValueFlowFacts::default()
         },
     );
-    facts.insert("middle.py".to_owned(), known_facts);
     assert!(!module_exposes_provider_contract(
-        &db_session,
-        "middle.py",
-        "provider.py",
-        &mut facts,
-        &mut loaded_fact_files
-    )
-    .unwrap());
+        Some(&known_facts),
+        &edges
+    ));
 
-    facts.insert(
-        "middle.py".to_owned(),
-        TypedFacts::from_public(public_facts()),
-    );
+    let unknown_facts = TypedFacts::from_public(public_facts());
     assert!(module_exposes_provider_contract(
-        &db_session,
-        "middle.py",
-        "provider.py",
-        &mut facts,
-        &mut loaded_fact_files
-    )
-    .unwrap());
+        Some(&unknown_facts),
+        &edges
+    ));
 }
 
 #[test]

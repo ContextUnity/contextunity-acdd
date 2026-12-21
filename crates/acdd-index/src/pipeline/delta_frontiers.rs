@@ -284,12 +284,12 @@ fn insert_changed_symbol_names(
 }
 
 fn collect_current_resolution_names(
-    admitted: &PipelineDbSession,
     facts: &BTreeMap<String, TypedFacts>,
     dependencies: &DependencyRegistry,
+    previous_module: Option<&(String, String, String)>,
     path: &str,
     names: &mut BTreeSet<String>,
-) -> Result<()> {
+) {
     let mod_name = module_name(path);
     names.insert(mod_name.clone());
     let (_, local_path) = config::workspace_path(path);
@@ -305,17 +305,14 @@ fn collect_current_resolution_names(
     let mut stable_module = false;
     if let Some(f) = facts.get(path) {
         names.extend(linker::configured_result_names(f, dependencies));
-        let previous_module = admitted.load_previous_module_identity(path)?;
-        stable_module = previous_module
-            .as_ref()
-            .is_some_and(|(id, qualname, language)| {
-                f.nodes.iter().any(|n| {
-                    n.kind == crate::models::tags::NodeKind::Module
-                        && &n.id == id
-                        && &n.qualname == qualname
-                        && n.language.as_str() == language
-                })
-            });
+        stable_module = previous_module.is_some_and(|(id, qualname, language)| {
+            f.nodes.iter().any(|n| {
+                n.kind == crate::models::tags::NodeKind::Module
+                    && &n.id == id
+                    && &n.qualname == qualname
+                    && n.language.as_str() == language
+            })
+        });
         for n in &f.nodes {
             insert_changed_symbol_names(
                 names,
@@ -333,7 +330,6 @@ fn collect_current_resolution_names(
             names.insert(last.to_owned());
         }
     }
-    Ok(())
 }
 
 fn collect_changed_resolution_names(
@@ -396,8 +392,20 @@ fn collect_changed_resolution_names(
             names.extend(linker::configured_result_names(old, dependencies));
         }
     }
+    let fact_paths: Vec<&str> = changed_resolution
+        .iter()
+        .filter(|path| facts.contains_key(*path))
+        .map(String::as_str)
+        .collect();
+    let previous_modules = admitted.load_previous_module_identities(&fact_paths)?;
     for path in changed_resolution {
-        collect_current_resolution_names(admitted, facts, dependencies, path, &mut names)?;
+        collect_current_resolution_names(
+            facts,
+            dependencies,
+            previous_modules.get(path.as_str()),
+            path,
+            &mut names,
+        );
     }
     Ok(names)
 }
@@ -507,6 +515,37 @@ fn seed_initial_affected_owners(
     Ok(affected)
 }
 
+fn collect_import_wave<'a>(
+    importers: &'a [(String, String)],
+    inventory: &BTreeMap<&str, &FileEntry>,
+    is_supported: impl Fn(&str) -> bool,
+    facts: &BTreeMap<String, TypedFacts>,
+    visited_imports: &mut BTreeSet<String>,
+    expanded_imports: &BTreeSet<String>,
+    affected: &mut BTreeSet<String>,
+) -> (Vec<(&'a str, &'a str)>, Vec<&'a str>) {
+    let mut missing_fact_owners = BTreeSet::new();
+    let mut candidate_pairs = Vec::new();
+    for (owner, upstream) in importers {
+        let supported = inventory
+            .get(owner.as_str())
+            .is_some_and(|file| is_supported(&file.language));
+        if !supported {
+            continue;
+        }
+        if visited_imports.insert(owner.clone()) {
+            affected.insert(owner.clone());
+        }
+        if !expanded_imports.contains(owner.as_str()) {
+            candidate_pairs.push((owner.as_str(), upstream.as_str()));
+            if !facts.contains_key(owner.as_str()) {
+                missing_fact_owners.insert(owner.as_str());
+            }
+        }
+    }
+    (candidate_pairs, missing_fact_owners.into_iter().collect())
+}
+
 fn expand_import_frontier(
     admitted: &PipelineDbSession,
     changed_resolution: &BTreeSet<String>,
@@ -531,25 +570,30 @@ fn expand_import_frontier(
     let mut expanded_imports = import_frontier.clone();
     while !import_frontier.is_empty() {
         let importers = admitted.load_importing_owners(&import_frontier)?;
+        let (candidate_pairs, missing_paths) = collect_import_wave(
+            &importers,
+            inventory,
+            is_supported,
+            facts,
+            &mut visited_imports,
+            &expanded_imports,
+            affected,
+        );
+        for (path, blob) in admitted.load_local_facts_blobs_for_paths(&missing_paths)? {
+            facts.insert(path, decode_facts(&blob)?);
+            loaded_fact_files += 1;
+        }
+        let edges_by_pair = admitted.load_import_edges_for_owner_pairs(&candidate_pairs)?;
         let mut next = BTreeSet::new();
-        for (owner, upstream) in importers {
-            let supported = inventory
-                .get(owner.as_str())
-                .is_some_and(|file| is_supported(&file.language));
-            if supported && visited_imports.insert(owner.clone()) {
-                affected.insert(owner.clone());
-            }
-            if supported
-                && module_exposes_provider_contract(
-                    admitted,
-                    &owner,
-                    &upstream,
-                    facts,
-                    &mut loaded_fact_files,
-                )?
-                && expanded_imports.insert(owner.clone())
+        for (owner, upstream) in candidate_pairs {
+            let edges = edges_by_pair
+                .get(&(owner.to_owned(), upstream.to_owned()))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if module_exposes_provider_contract(facts.get(owner), edges)
+                && expanded_imports.insert(owner.to_owned())
             {
-                next.insert(owner);
+                next.insert(owner.to_owned());
             }
         }
         import_frontier = next;

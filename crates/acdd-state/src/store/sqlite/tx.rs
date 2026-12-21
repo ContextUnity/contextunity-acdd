@@ -738,6 +738,39 @@ impl StateTx for SqliteTx<'_> {
         )
     }
 
+    fn mark_tombstones_cleaned(&mut self, run_ids: &[RunId]) -> Result<(), AcddError> {
+        if run_ids.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<&str> = run_ids
+            .iter()
+            .map(RunId::as_str)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut total_changed = 0usize;
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "UPDATE run_tombstones SET cleanup_pending = 0 WHERE run_id IN ({placeholders})"
+            );
+            total_changed += self
+                .conn
+                .execute(&sql, rusqlite::params_from_iter(chunk.iter().copied()))
+                .map_err(|err| map_write_err(err, "mark_tombstones_cleaned"))?;
+        }
+        if total_changed != ids.len() {
+            return Err(AcddError::new(
+                ErrorCode::BackendConflict,
+                format!(
+                    "mark_tombstones_cleaned updated {total_changed} of {} run_tombstone rows",
+                    ids.len()
+                ),
+            ));
+        }
+        self.bump_write_seq()
+    }
+
     fn purge_cleared_tombstone(&mut self, run_id: &RunId) -> Result<(), AcddError> {
         self.write_one_tombstone(
             "DELETE FROM run_tombstones WHERE run_id = ?1 AND terminal_status = 'cleared'",

@@ -602,3 +602,96 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
         Some(2)
     );
 }
+
+#[test]
+fn mark_tombstones_cleaned_batches_dedupes_and_rejects_missing_rows() {
+    let harness = RunHarness::in_memory().unwrap();
+    let rid1 = RunId::new("run-batch-1").unwrap();
+    let rid2 = RunId::new("run-batch-2").unwrap();
+    let missing = RunId::new("run-batch-missing").unwrap();
+    let seed_tomb = |rid: &RunId, name: &str| {
+        let mut graph =
+            RunHarness::build_sample_graph(rid.as_str(), name, "/repo", None, &[]).unwrap();
+        graph.run.spec_path = None;
+        let generation = graph.run.generation;
+        harness.seed_run(&graph).unwrap();
+        let pre = StoragePreconditions {
+            expected_run_generation: generation,
+            expected_node_versions: Vec::new(),
+            expected_claim_revision: None,
+            expected_contract_revision: None,
+            expected_worker_id: None,
+            required_predecessor_trees: Vec::new(),
+        };
+        let tomb = RunTombstoneRecord {
+            run_id: rid.clone(),
+            run_name: RunName::new(name).unwrap(),
+            collection: None,
+            workspace: "/repo".to_owned(),
+            spec_id: None,
+            title: name.to_owned(),
+            profile_id: acdd_core::contracts::ids::ProfileId::new("code").unwrap(),
+            is_ephemeral: false,
+            generation: generation + 1,
+            terminal_status: TerminalStatus::Completed,
+            target_base: Some("main".to_owned()),
+            target_base_commit: Some(oid_commit('1')),
+            archive_path: None,
+            closed_commit: Some(oid_commit('2')),
+            cleanup_pending: true,
+            cleanup_manifest: Vec::new(),
+            summary_json: "{}".to_owned(),
+            metrics_json: "{}".to_owned(),
+            closed_at: "2026-11-17T10:03:00.000Z".to_owned(),
+        };
+        harness
+            .exec_tx(|tx| tx.archive_and_prune_run(&pre, &tomb))
+            .unwrap();
+    };
+    seed_tomb(&rid1, "batch-1");
+    seed_tomb(&rid2, "batch-2");
+
+    // Empty batch is a no-op.
+    harness
+        .exec_tx(|tx| tx.mark_tombstones_cleaned(&[]))
+        .unwrap();
+    assert!(
+        harness
+            .load_tombstone(&rid1)
+            .unwrap()
+            .unwrap()
+            .cleanup_pending
+    );
+
+    // Partial missing row fails closed without updating valid rows.
+    let err = harness
+        .exec_tx(|tx| tx.mark_tombstones_cleaned(&[rid1.clone(), missing.clone()]))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BackendConflict);
+    assert!(
+        harness
+            .load_tombstone(&rid1)
+            .unwrap()
+            .unwrap()
+            .cleanup_pending
+    );
+
+    // Deduplicated valid batch clears all tombstones in one transaction.
+    harness
+        .exec_tx(|tx| tx.mark_tombstones_cleaned(&[rid1.clone(), rid2.clone(), rid1.clone()]))
+        .unwrap();
+    assert!(
+        !harness
+            .load_tombstone(&rid1)
+            .unwrap()
+            .unwrap()
+            .cleanup_pending
+    );
+    assert!(
+        !harness
+            .load_tombstone(&rid2)
+            .unwrap()
+            .unwrap()
+            .cleanup_pending
+    );
+}
