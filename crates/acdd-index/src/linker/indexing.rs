@@ -163,6 +163,7 @@ pub(super) fn package_exports<'index, 'a>(
     by_module: &'index HashMap<&'a str, Vec<&'a Node>>,
     node_rebindings: &'index super::NodeBindingIndex,
     all: &'a dyn crate::FactsLookup,
+    dependencies: &DependencyRegistry,
     interner: &mut LinkerInterner<'a>,
 ) -> HashMap<&'static str, PackageExports<'a>> {
     let language_profiles: HashMap<&'static str, &'static dyn LanguageProfile> = profiles
@@ -180,6 +181,7 @@ pub(super) fn package_exports<'index, 'a>(
                     all,
                     modules_by_namespace,
                     by_module,
+                    dependencies,
                 ),
             )
         })

@@ -255,6 +255,7 @@ impl ImportLinker for TypeScriptLinker {
         all: &'a dyn crate::models::FactsLookup,
         modules: &ModulesByNamespace<'a>,
         by_module: &HashMap<&'a str, Vec<&'a Node>>,
+        _dependencies: &crate::languages::dependency_registry::DependencyRegistry,
     ) -> PackageExports<'a> {
         package_exports(interner, all.values_facts(), modules, by_module)
     }

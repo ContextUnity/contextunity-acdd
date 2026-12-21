@@ -304,3 +304,120 @@ basic-package>=1""",
         }
     }
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_import_roots_and_confinement_matrix() {
+    use acdd_index::languages::dependency_registry::{
+        is_dependency_manifest_filename, ManifestSource, WorkspaceManifestSources,
+    };
+    assert!(is_dependency_manifest_filename("pyrightconfig.json"));
+    let profile = languages::require("python").unwrap();
+
+    // Array and string pythonpath, pyright extraPaths, JSONC comments/trailing commas,
+    // confinement rejection of traversal/absolute paths, and monorepo isolation.
+    let manifests = [
+        ManifestSource {
+            path: "pkg_a/pyproject.toml",
+            source: r#"
+[tool.pytest.ini_options]
+pythonpath = [".", "./tests/support", "../outside", "/etc", "a/../b"]
+
+[tool.pyright]
+extraPaths = ["pkg_extra"]
+"#,
+        },
+        ManifestSource {
+            path: "pkg_a/pyrightconfig.json",
+            source: r#"{
+  // JSONC line comment
+  "extraPaths": [
+    "type_stubs",
+    "tools.v1",
+    "../escape",
+    "/abs/path",
+  ],
+}"#,
+        },
+        ManifestSource {
+            path: "pkg_b/pyproject.toml",
+            source: "[tool.pytest.ini_options]\npythonpath = \"tests/b_support src_b\"\n",
+        },
+        ManifestSource {
+            path: "broken/pyrightconfig.json",
+            source: "{ not valid json",
+        },
+    ];
+    let linked_manifests = [ManifestSource {
+        path: "pyrightconfig.json",
+        source: r#"{"extraPaths": ["extras"]}"#,
+    }];
+    let registry = DependencyRegistry::try_collect_from_sources([
+        WorkspaceManifestSources {
+            name: "",
+            manifests: &manifests,
+        },
+        WorkspaceManifestSources {
+            name: "linked",
+            manifests: &linked_manifests,
+        },
+    ])
+    .expect("malformed pyrightconfig.json must fail closed without error");
+
+    let a_candidates = registry.import_file_candidates(None, "pkg_a/tests/test_a.py", "helpers");
+    for expected in [
+        "pkg_a/helpers.py",
+        "pkg_a/tests/support/helpers.py",
+        "pkg_a/pkg_extra/helpers.py",
+        "pkg_a/type_stubs/helpers.py",
+        "pkg_a/tools.v1/helpers.py",
+    ] {
+        assert!(
+            a_candidates.iter().any(|c| c == expected),
+            "expected {expected} in {a_candidates:?}"
+        );
+    }
+    for forbidden in [
+        "outside/helpers.py",
+        "etc/helpers.py",
+        "escape/helpers.py",
+        "abs/path/helpers.py",
+        "pkg_a/tools/v1/helpers.py",
+    ] {
+        assert!(
+            !a_candidates.iter().any(|c| c == forbidden),
+            "unconfined root leaked {forbidden} in {a_candidates:?}"
+        );
+    }
+
+    // Linked workspace roots preserve their [linked]/ prefix.
+    let linked_candidates = registry.import_file_candidates(None, "[linked]/app.py", "helpers");
+    assert!(
+        linked_candidates
+            .iter()
+            .any(|c| c == "[linked]/extras/helpers.py"),
+        "expected [linked]/extras/helpers.py in {linked_candidates:?}"
+    );
+    assert!(
+        !linked_candidates.iter().any(|c| c == "extras/helpers.py"),
+        "unqualified linked root candidate leaked in {linked_candidates:?}"
+    );
+
+    // pkg_b sees its own string-form pythonpath and never pkg_a's roots.
+    let b_candidates = registry.import_file_candidates(None, "pkg_b/tests/test_b.py", "helpers");
+    assert!(b_candidates
+        .iter()
+        .any(|c| c == "pkg_b/tests/b_support/helpers.py"));
+    assert!(b_candidates.iter().any(|c| c == "pkg_b/src_b/helpers.py"));
+    assert!(!b_candidates.iter().any(|c| c.starts_with("pkg_a/")));
+
+    // Malformed pyrightconfig.json records no external dependencies and no roots.
+    let broken_candidates = registry.import_file_candidates(None, "broken/test_x.py", "helpers");
+    assert!(!broken_candidates
+        .iter()
+        .any(|c| c.starts_with("pkg_a/") || c.starts_with("pkg_b/")));
+    assert_ne!(
+        registry.classification_for_path(profile, "extraPaths", "pkg_a/a.py"),
+        Some("external dependency (manifest)".to_owned())
+    );
+}

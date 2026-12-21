@@ -7,14 +7,24 @@ pub(crate) fn nearest_ancestor_directory<T>(
     path: &str,
     mut find: impl FnMut(&str) -> Option<T>,
 ) -> Option<T> {
+    let mut found = None;
+    visit_ancestor_directories(path, |directory| {
+        found = find(directory);
+        found.is_none()
+    });
+    found
+}
+
+/// Visits every directory from `path`'s parent up to its workspace root while `visit` returns `true`.
+pub(crate) fn visit_ancestor_directories(path: &str, mut visit: impl FnMut(&str) -> bool) {
     let workspace = workspace_path(path).0;
     let mut directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
     loop {
-        if let Some(found) = find(directory) {
-            return Some(found);
+        if !visit(directory) {
+            return;
         }
         if directory.is_empty() || (!workspace.is_empty() && directory == workspace) {
-            return None;
+            return;
         }
         directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
     }

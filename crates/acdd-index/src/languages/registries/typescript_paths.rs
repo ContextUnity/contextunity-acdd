@@ -197,7 +197,7 @@ fn advance_json_string(byte: u8, out: &mut Vec<u8>, quoted: &mut bool, escaped: 
     }
 }
 
-fn parse_jsonc(content: &str) -> Option<serde_json::Value> {
+pub(crate) fn parse_jsonc(content: &str) -> Option<serde_json::Value> {
     if let Ok(value) = serde_json::from_str(content) {
         return Some(value);
     }

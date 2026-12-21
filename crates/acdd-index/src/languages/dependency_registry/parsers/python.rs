@@ -1,6 +1,6 @@
 use super::super::parser::{Ecosystem, ManifestParser, ParsedManifest};
 
-/// Parser for Python manifests (`pyproject.toml`, `requirements*.txt`, `setup.cfg`, `Pipfile`).
+/// Parser for Python manifests (`pyproject.toml`, `pyrightconfig.json`, `requirements*.txt`, `setup.cfg`, `Pipfile`).
 pub(crate) struct PythonParser;
 
 /// Shared Python manifest parser instance.
@@ -10,6 +10,7 @@ impl ManifestParser for PythonParser {
     fn filenames(&self) -> &'static [&'static str] {
         &[
             "pyproject.toml",
+            "pyrightconfig.json",
             "requirements*.txt",
             "setup.cfg",
             "Pipfile",
@@ -25,6 +26,8 @@ impl ManifestParser for PythonParser {
             parse_setup_cfg(content, &mut parsed);
         } else if base == "pyproject.toml" {
             parse_pyproject_toml(content, &mut parsed);
+        } else if base == "pyrightconfig.json" {
+            super::super::python_roots::parse_pyright_config(content, &mut parsed);
         } else if base == "Pipfile" {
             parse_pipfile(content, &mut parsed);
         }
@@ -157,6 +160,7 @@ fn parse_pyproject_toml(source: &str, parsed: &mut ParsedManifest) {
     {
         parse_pyproject_poetry_table(poetry, parsed);
     }
+    super::super::python_roots::collect_pyproject_import_roots(&root, parsed);
 }
 
 fn parse_pipfile(source: &str, parsed: &mut ParsedManifest) {
