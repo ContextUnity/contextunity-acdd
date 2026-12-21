@@ -22,6 +22,7 @@ owners:
   - tests/acdd/
   - tests/core/
   - tests/incremental/
+  - tests/languages/
   - tests/mcp/
   - tests/query_context/
   - docs/architecture/
@@ -90,6 +91,7 @@ scope:
   - crates/acdd-index/src/db/lint/design_depth/universal.rs
   - crates/acdd-index/src/db/lint/hygiene/error_handling.rs
   - tests/core/
+  - tests/languages/profiles/type_reference_facts.rs
   - docs/architecture/performance.md
 invariants:
   - 'INV-NODE-DETAILS-BOUNDED: `nodes.details` stores strictly a compact query/UI projection while `local_facts` serves linker and lint call-site/type-AST consumers with zero semantic regressions.'
