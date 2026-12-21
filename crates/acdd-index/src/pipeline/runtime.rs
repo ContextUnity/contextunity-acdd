@@ -3,7 +3,10 @@
 use super::budget::{ByteBudget, MemoryPermit};
 use super::hooks::PipelineTestHooks;
 use crate::{
-    db::writer::{cache::ExtractionCache, pipeline_session::PipelineDbSession, StagedFilePayload},
+    db::{
+        reader::LinkedLocalFactsIndex,
+        writer::{cache::ExtractionCache, pipeline_session::PipelineDbSession, StagedFilePayload},
+    },
     languages::dependency_registry::DependencyRegistry,
     models::FileEntry,
     scanner::{self, BuildCandidate},
@@ -65,6 +68,7 @@ pub(super) struct PipelineCounters {
     pub(super) extracted_files: AtomicUsize,
     pub(super) ingested_files: AtomicUsize,
     pub(super) extraction_cache_hits: AtomicUsize,
+    pub(super) linked_facts_hits: AtomicUsize,
     pub(super) extraction_nanos: AtomicU64,
     pub(super) ingestion_nanos: AtomicU64,
 }
@@ -90,6 +94,7 @@ pub(super) struct ExtractionWorkerContext {
     pub(super) adapter: Arc<Adapter>,
     pub(super) dependencies: Arc<DependencyRegistry>,
     pub(super) extraction_cache: Arc<ExtractionCache>,
+    pub(super) linked_facts: Arc<LinkedLocalFactsIndex>,
     pub(super) effective_ruleset_hash: Arc<str>,
     pub(super) work_rx: Arc<Mutex<Receiver<PipelineWork>>>,
     pub(super) result_tx: SyncSender<std::result::Result<PipelineItem, String>>,
@@ -104,6 +109,7 @@ pub(super) struct ColdPipelineInputs<'a> {
     pub(super) adapter: &'a Adapter,
     pub(super) dependencies: Arc<DependencyRegistry>,
     pub(super) extraction_cache: Arc<ExtractionCache>,
+    pub(super) linked_facts: Arc<LinkedLocalFactsIndex>,
     pub(super) effective_ruleset_hash: Arc<str>,
     pub(super) session: PipelineDbSession,
     pub(super) budget_bytes: u64,
@@ -129,6 +135,7 @@ pub(super) struct PipelineMetrics {
     pub(super) extracted_files: usize,
     pub(super) ingested_files: usize,
     pub(super) extraction_cache_hits: usize,
+    pub(super) linked_facts_hits: usize,
     pub(super) scan_ms: f64,
     pub(super) extraction_ms: f64,
     pub(super) sqlite_ingest_ms: f64,

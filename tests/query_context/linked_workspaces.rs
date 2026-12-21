@@ -617,3 +617,301 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
         "toggling ws_opt_in to lint:false must suppress its violations: {paths2:?}"
     );
 }
+
+#[test]
+fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
+    use acdd_index::db::reader as db_reader;
+    use acdd_index::pipeline;
+    use rusqlite::Connection;
+
+    let temp_dir = acdd_core::fs::temp::ScopedTempDir::create("acdd-linked-reuse").unwrap();
+    let base = temp_dir.path();
+
+    let ws_main = base.join("main");
+    let ws_linked = base.join("commerce");
+    fs::create_dir_all(ws_main.join("src")).unwrap();
+    fs::create_dir_all(ws_linked.join("src")).unwrap();
+
+    fs::write(
+        ws_main.join("src/app.py"),
+        "from orders import compute_total\n\ndef checkout(items):\n    return compute_total(items)\n",
+    )
+    .unwrap();
+    let orders_v1 = "def normalize_price(p):\n    return max(0, p)\n\ndef compute_total(items):\n    return sum(normalize_price(i) for i in items)\n";
+    let helpers_v1 = "def format_currency(amount):\n    return f\"${amount:.2f}\"\n";
+    fs::write(ws_linked.join("src/orders.py"), orders_v1).unwrap();
+    fs::write(ws_linked.join("src/helpers.py"), helpers_v1).unwrap();
+
+    fs::write(
+        ws_linked.join("acdd.yaml"),
+        "adapter_version: 1\nroots:\n  - src\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_main.join("acdd.yaml"),
+        format!(
+            "adapter_version: 1\nroots:\n  - src\nlinked_workspaces:\n  - name: commerce\n    path: \"{}\"\n    roots:\n      - src\n",
+            ws_linked.display()
+        ),
+    )
+    .unwrap();
+
+    let snapshot_graph = |db_path: &std::path::Path, root: &std::path::Path| {
+        let conn = db_reader::open(db_path, root).expect("open db");
+        let nodes: Vec<(String, String, String, String)> = conn
+            .prepare("SELECT id, kind, name, qualname FROM nodes ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let edges: Vec<(i64, String, i64, i64)> = conn
+            .prepare("SELECT src_hash, kind, dst_hash, line FROM edges ORDER BY src_hash, kind, dst_hash")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (nodes, edges)
+    };
+
+    // 1. Baseline cold build with no linked code-map.sqlite.
+    let cold_db = base.join("main-cold.sqlite");
+    let cold_report =
+        pipeline::build_with_cache_dir(&ws_main, &cold_db, None, &base.join("cache-cold"))
+            .expect("cold build");
+    assert_eq!(cold_report["pipeline"]["linked_facts_hits"], 0);
+    let cold_root = cold_report["output_root"].as_str().unwrap().to_owned();
+    let cold_graph = snapshot_graph(&cold_db, &ws_main);
+
+    // 2. Build standalone linked workspace DB, then build main with a fresh extraction cache.
+    let linked_db = ws_linked.join(".acdd/code-map.sqlite");
+    pipeline::build_with_cache_dir(&ws_linked, &linked_db, None, &base.join("cache-linked"))
+        .expect("linked standalone build");
+    let linked_mtime_before = fs::metadata(&linked_db).unwrap().modified().unwrap();
+
+    let reused_db = base.join("main-reused.sqlite");
+    let reused_report =
+        pipeline::build_with_cache_dir(&ws_main, &reused_db, None, &base.join("cache-reused"))
+            .expect("reused build");
+    assert_eq!(
+        reused_report["pipeline"]["extraction_cache_hits"], 0,
+        "fresh extraction cache must isolate linked reuse"
+    );
+    assert_eq!(
+        reused_report["pipeline"]["linked_facts_hits"], 2,
+        "both unchanged linked code files should hydrate from linked local_facts: {reused_report}"
+    );
+    assert_eq!(
+        reused_report["output_root"].as_str().unwrap(),
+        cold_root,
+        "reused linked local_facts must match cold build Merkle output_root bit-for-bit"
+    );
+    assert_eq!(
+        snapshot_graph(&reused_db, &ws_main),
+        cold_graph,
+        "reused linked local_facts must produce identical nodes and edges"
+    );
+    assert_eq!(
+        fs::metadata(&linked_db).unwrap().modified().unwrap(),
+        linked_mtime_before,
+        "linked database must never be mutated during cold build"
+    );
+
+    // 3. Modify one linked file -> hash mismatch fails closed for that file while reusing the other.
+    fs::write(
+        ws_linked.join("src/orders.py"),
+        "def normalize_price(p):\n    return max(1, p)\n\ndef compute_total(items):\n    return sum(normalize_price(i) for i in items)\n",
+    )
+    .unwrap();
+    let stale_cold_db = base.join("main-stale-cold.sqlite");
+    let stale_reused_db = base.join("main-stale-reused.sqlite");
+    let stale_reused_report = pipeline::build_with_cache_dir(
+        &ws_main,
+        &stale_reused_db,
+        None,
+        &base.join("cache-stale-reused"),
+    )
+    .expect("reused build with one stale linked file");
+    assert_eq!(
+        stale_reused_report["pipeline"]["linked_facts_hits"], 1,
+        "only unchanged linked file should be reused: {stale_reused_report}"
+    );
+    // Compare against a truly cold build with linked DB moved aside.
+    let linked_backup = base.join("linked-backup.sqlite");
+    fs::rename(&linked_db, &linked_backup).unwrap();
+    let stale_cold_report = pipeline::build_with_cache_dir(
+        &ws_main,
+        &stale_cold_db,
+        None,
+        &base.join("cache-stale-cold"),
+    )
+    .expect("cold build with modified linked file");
+    assert_eq!(
+        stale_reused_report["output_root"], stale_cold_report["output_root"],
+        "mixed reused + re-extracted build must match cold build output_root"
+    );
+    assert_eq!(
+        snapshot_graph(&stale_reused_db, &ws_main),
+        snapshot_graph(&stale_cold_db, &ws_main),
+        "mixed reused + re-extracted build must match cold nodes and edges"
+    );
+
+    // 4. Schema mismatch fails closed cleanly to cold extraction.
+    fs::write(ws_linked.join("src/orders.py"), orders_v1).unwrap();
+    let restored_cold_db = base.join("main-restored-cold.sqlite");
+    let restored_cold_report = pipeline::build_with_cache_dir(
+        &ws_main,
+        &restored_cold_db,
+        None,
+        &base.join("cache-restored-cold"),
+    )
+    .expect("cold build with restored linked file");
+    let restored_cold_root = restored_cold_report["output_root"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let restored_cold_graph = snapshot_graph(&restored_cold_db, &ws_main);
+    assert_eq!(
+        restored_cold_graph, cold_graph,
+        "restored linked file must produce identical graph as initial cold build"
+    );
+    fs::rename(&linked_backup, &linked_db).unwrap();
+    {
+        let conn = Connection::open(&linked_db).unwrap();
+        conn.execute(
+            "UPDATE metadata SET value='999' WHERE key='schema_version'",
+            [],
+        )
+        .unwrap();
+    }
+    let mismatch_db = base.join("main-schema-mismatch.sqlite");
+    let mismatch_report = pipeline::build_with_cache_dir(
+        &ws_main,
+        &mismatch_db,
+        None,
+        &base.join("cache-schema-mismatch"),
+    )
+    .expect("build with incompatible linked schema");
+    assert_eq!(
+        mismatch_report["pipeline"]["linked_facts_hits"], 0,
+        "incompatible linked schema must fail closed"
+    );
+    assert_eq!(
+        mismatch_report["output_root"].as_str().unwrap(),
+        restored_cold_root,
+        "schema-mismatch fallback must match cold output_root"
+    );
+
+    // 5. Symlinked linked database path fails closed without following symlink.
+    #[cfg(unix)]
+    {
+        let moved_db = base.join("moved-linked.sqlite");
+        fs::rename(&linked_db, &moved_db).unwrap();
+        std::os::unix::fs::symlink(&moved_db, &linked_db).unwrap();
+        let symlink_db = base.join("main-symlink.sqlite");
+        let symlink_report = pipeline::build_with_cache_dir(
+            &ws_main,
+            &symlink_db,
+            None,
+            &base.join("cache-symlink"),
+        )
+        .expect("build with symlinked linked DB");
+        assert_eq!(
+            symlink_report["pipeline"]["linked_facts_hits"], 0,
+            "symlinked linked database must fail closed"
+        );
+        assert_eq!(
+            symlink_report["output_root"].as_str().unwrap(),
+            restored_cold_root
+        );
+    }
+
+    // 6. Manifest identity & MainRegistration fail-closed parity (F1 + F2).
+    let ws_ep = base.join("ep-commerce");
+    let ws_ep_main = base.join("ep-main");
+    fs::create_dir_all(ws_ep.join("src")).unwrap();
+    fs::create_dir_all(ws_ep_main.join("src")).unwrap();
+    fs::write(ws_ep_main.join("src/app.py"), "def run():\n    return 1\n").unwrap();
+    fs::write(ws_ep.join("src/orders.py"), orders_v1).unwrap();
+    fs::write(
+        ws_ep.join("pyproject.toml"),
+        "[project]\nname = \"commerce\"\nversion = \"0.1.0\"\n[project.scripts]\ncommerce = \"orders:compute_total\"\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_ep.join("acdd.yaml"),
+        "adapter_version: 1\nroots:\n  - src\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_ep_main.join("acdd.yaml"),
+        format!(
+            "adapter_version: 1\nroots:\n  - src\nlinked_workspaces:\n  - name: commerce\n    path: \"{}\"\n    roots:\n      - src\n",
+            ws_ep.display()
+        ),
+    )
+    .unwrap();
+    let ep_linked_db = ws_ep.join(".acdd/code-map.sqlite");
+    pipeline::build_with_cache_dir(&ws_ep, &ep_linked_db, None, &base.join("cache-ep-linked"))
+        .expect("standalone ep linked build");
+    let ep_reused_db = base.join("ep-main-reused.sqlite");
+    let ep_reused = pipeline::build_with_cache_dir(
+        &ws_ep_main,
+        &ep_reused_db,
+        None,
+        &base.join("cache-ep-reused"),
+    )
+    .expect("ep reused build");
+    assert_eq!(
+        ep_reused["pipeline"]["linked_facts_hits"], 0,
+        "MainRegistration file must fail closed to cold extraction"
+    );
+    let ep_linked_bak = base.join("ep-linked-bak.sqlite");
+    fs::rename(&ep_linked_db, &ep_linked_bak).unwrap();
+    let ep_cold_db = base.join("ep-main-cold.sqlite");
+    let ep_cold =
+        pipeline::build_with_cache_dir(&ws_ep_main, &ep_cold_db, None, &base.join("cache-ep-cold"))
+            .expect("ep cold build");
+    assert_eq!(
+        ep_reused["output_root"], ep_cold["output_root"],
+        "MainRegistration fallback must match cold output_root bit-for-bit"
+    );
+    assert_eq!(
+        snapshot_graph(&ep_reused_db, &ws_ep_main),
+        snapshot_graph(&ep_cold_db, &ws_ep_main),
+        "MainRegistration node ids and edges must match cold extraction"
+    );
+    // Mutate only pyproject.toml [project.scripts] without rebuilding linked DB -> stale manifest fails closed.
+    fs::rename(&ep_linked_bak, &ep_linked_db).unwrap();
+    fs::write(
+        ws_ep.join("pyproject.toml"),
+        "[project]\nname = \"commerce\"\nversion = \"0.1.0\"\n[project.scripts]\nshop = \"orders:compute_total\"\n",
+    )
+    .unwrap();
+    let stale_manifest_db = base.join("ep-main-stale-manifest.sqlite");
+    let stale_manifest_report = pipeline::build_with_cache_dir(
+        &ws_ep_main,
+        &stale_manifest_db,
+        None,
+        &base.join("cache-ep-stale-manifest"),
+    )
+    .expect("stale manifest build");
+    assert_eq!(
+        stale_manifest_report["pipeline"]["linked_facts_hits"], 0,
+        "stale linked manifest_digest must fail closed"
+    );
+    fs::remove_file(&ep_linked_db).unwrap();
+    let stale_manifest_cold_db = base.join("ep-main-stale-manifest-cold.sqlite");
+    let stale_manifest_cold_report = pipeline::build_with_cache_dir(
+        &ws_ep_main,
+        &stale_manifest_cold_db,
+        None,
+        &base.join("cache-ep-stale-manifest-cold"),
+    )
+    .expect("stale manifest cold build");
+    assert_eq!(
+        stale_manifest_report["output_root"], stale_manifest_cold_report["output_root"],
+        "stale manifest fallback must match cold output_root bit-for-bit"
+    );
+}
