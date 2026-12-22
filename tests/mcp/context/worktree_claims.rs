@@ -442,11 +442,10 @@ fn mcp_worktree_selectors_ignore_state_db_and_config_changes() {
         .call("code_map_overview", json!({}))
         .expect("MCP transport");
     assert_eq!(malformed["result"]["isError"], true, "{malformed}");
+    let err_text = malformed["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
-        malformed["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("state_db"),
+        err_text.contains("ACDD_WORKFLOW_SCHEMA_INVALID")
+            && err_text.contains("invalid type: sequence, expected a string"),
         "{malformed}"
     );
     // An explicit target does not depend on the primary state-store configuration.

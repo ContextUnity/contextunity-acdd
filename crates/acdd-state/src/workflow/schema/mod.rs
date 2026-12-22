@@ -8,7 +8,7 @@ mod save;
 
 pub use agents::*;
 pub use commands_proofs::*;
-pub use common::*;
+pub(crate) use common::*;
 pub use gates::*;
 pub use save::*;
 

@@ -22,7 +22,6 @@ mod tests;
 use claim::admit_claim;
 #[cfg(any(test, feature = "test-support"))]
 pub use graph::build_initial_run_graph;
-pub use inputs::effective_task_tags;
 pub(crate) use inputs::SwarmSubmitEvaluation;
 pub use inputs::{
     ActionExecutionOutcome, BuildGraphInput, ClaimDecision, ClaimInput, ExtendScopeInput,

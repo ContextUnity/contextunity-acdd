@@ -76,22 +76,25 @@ fn lexical_module(path: &str, facts: &Facts, scope_id: &str) -> String {
 /// (`::x`) or out-of-crate (`super` past the root) paths. A leading segment that is not
 /// `crate`/`self`/`super` is a child module of `base`, so dependency paths never match a local module.
 fn qualified_module(base: &str, qualifier: &str) -> Option<String> {
-    let mut module: Vec<&str> = base
-        .split("::")
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    for (index, segment) in qualifier.split("::").enumerate() {
-        match segment {
-            "crate" if index == 0 => module.clear(),
-            "self" if index == 0 => {}
-            "super" => {
-                module.pop()?;
-            }
-            "" => return None,
-            _ => module.push(segment),
-        }
+    let mut segments = qualifier.split("::").peekable();
+    let rooted = segments.next_if_eq(&"crate").is_some();
+    if !rooted {
+        segments.next_if_eq(&"self");
     }
-    Some(module.join("::"))
+    let start = if rooted { "" } else { base };
+    let module: Vec<&str> = start.split("::").filter(|s| !s.is_empty()).collect();
+    segments
+        .try_fold(module, |mut module, segment| {
+            match segment {
+                "super" => {
+                    module.pop()?;
+                }
+                "" => return None,
+                _ => module.push(segment),
+            }
+            Some(module)
+        })
+        .map(|module| module.join("::"))
 }
 
 /// Name an import binds: its alias, or the last path segment.

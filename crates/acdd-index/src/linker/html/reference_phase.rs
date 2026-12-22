@@ -1,34 +1,34 @@
 use crate::languages;
 use crate::languages::manifests::syntax::RuleProvenance;
 use crate::linker::{
-    html,
+    html::{reference_state::TemplateReferenceState, scripts, template_roots, templates},
     resolution::input::ResolutionInput,
     traits::{ReferenceExtension, ReferenceExtensionFactory},
 };
 use acdd_core::contracts::facts::UnresolvedReason;
 
 pub(crate) struct WorkspaceReferences<'a> {
-    templates: html::templates::TemplateRegistry<'a>,
-    roots: html::template_roots::TemplateRootRegistry<'a>,
-    scripts: html::scripts::ScriptRegistry<'a>,
+    templates: templates::TemplateRegistry<'a>,
+    roots: template_roots::TemplateRootRegistry<'a>,
+    scripts: scripts::ScriptRegistry<'a>,
 }
 
 impl<'a> WorkspaceReferences<'a> {
     pub(crate) fn new(input: &crate::linker::traits::ReferenceWorkspace<'a>) -> Self {
         Self {
-            templates: html::templates::TemplateRegistry::build(
+            templates: templates::TemplateRegistry::build(
                 input.all,
                 input.flows,
                 input.interner,
                 input.dependencies,
             ),
-            roots: html::template_roots::TemplateRootRegistry::build(
+            roots: template_roots::TemplateRootRegistry::build(
                 input.all,
                 input.dependencies,
                 input.flows,
                 input.interner,
             ),
-            scripts: html::scripts::ScriptRegistry::build(
+            scripts: scripts::ScriptRegistry::build(
                 input.all,
                 input.imports,
                 input.modules,
@@ -177,7 +177,7 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
             dependency_registry,
             graph,
         );
-        Some(Box::new(html::TemplateReferenceState {
+        Some(Box::new(TemplateReferenceState {
             templates: html_templates,
             scripts: &self.scripts,
             loads: template_loads,
@@ -188,7 +188,7 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
 }
 
 fn emit_template_load_edges(
-    html_templates: &html::templates::TemplateRegistry<'_>,
+    html_templates: &templates::TemplateRegistry<'_>,
     path: &str,
     template_loads: &[&crate::models::Reference],
     template_rules: &[&languages::manifests::syntax::SyntaxRule],
@@ -218,7 +218,7 @@ fn emit_template_load_edges(
             continue;
         }
         match html_templates.library(path, &load.expression, dependency_registry) {
-            html::templates::Match::Unique { module, origin, .. } => {
+            templates::Match::Unique { module, origin, .. } => {
                 let provenance = origin
                     .as_ref()
                     .map(|origin| RuleProvenance::of(origin).to_string())
@@ -244,7 +244,7 @@ fn emit_template_load_edges(
             outcome => graph.reference_coverage_reason(
                 path,
                 load,
-                if matches!(outcome, html::templates::Match::Ambiguous) {
+                if matches!(outcome, templates::Match::Ambiguous) {
                     "ambiguous"
                 } else {
                     "unresolved"

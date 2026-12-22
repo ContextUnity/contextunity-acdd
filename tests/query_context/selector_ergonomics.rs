@@ -131,7 +131,7 @@ fn design_depth_lints_matrix() {
     );
     clean.write(
         "app/src/caller.py",
-        "from pkg.src.deep import public_entry\n\ndef run():\n    return public_entry()\n",
+        "from pkg.src.deep import public_entry\n\ndef run():\n    return public_entry()\n\n\nif __name__ == \"__main__\":\n    run()\n",
     );
     for i in 0..13 {
         clean.write(

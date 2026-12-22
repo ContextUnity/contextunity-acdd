@@ -797,7 +797,8 @@ mod tests {
             (u8::MAX, None),
         ] {
             let mut cursor = 0;
-            assert_eq!(bool::decode(&[encoded], &mut cursor), expected);
+            let decoded = <bool as BinaryDecode>::decode(&[encoded], &mut cursor);
+            assert_eq!(decoded, expected);
         }
     }
 
