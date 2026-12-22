@@ -1,3 +1,4 @@
+use super::ancestry::is_directory_ancestor;
 pub(crate) use crate::languages::types::Ecosystem;
 
 /// Workspace-relative module namespace prefix declared by a dependency manifest.
@@ -28,6 +29,66 @@ pub(crate) struct RustManifestInfo {
     pub root_crate: Option<String>,
 }
 
+/// Python import roots one manifest declares, or one manifest scope collects from its manifests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PythonConfigRoots {
+    /// Roots every file under the scope may use (`pythonpath`, top-level `extraPaths`), in declaration order.
+    base_roots: Vec<String>,
+    /// Pyright `executionEnvironments[]` in declaration order; a file belongs to the first one containing it.
+    execution_environments: Vec<PythonExecutionEnvironment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PythonExecutionEnvironment {
+    root: String,
+    extra_paths: Vec<String>,
+}
+
+impl PythonConfigRoots {
+    pub(crate) fn push_base_root(&mut self, root: String) {
+        if !self.base_roots.contains(&root) {
+            self.base_roots.push(root);
+        }
+    }
+
+    /// Declares an execution environment rooted at `root`.
+    pub(crate) fn push_environment(&mut self, root: String, extra_paths: Vec<String>) {
+        self.execution_environments
+            .push(PythonExecutionEnvironment { root, extra_paths });
+    }
+
+    /// Appends the roots of `declared`, each mapped through `join`; an unmappable root is dropped.
+    pub(crate) fn extend_joined(
+        &mut self,
+        declared: Self,
+        join: impl Fn(&String) -> Option<String>,
+    ) {
+        for root in declared.base_roots.iter().filter_map(&join) {
+            self.push_base_root(root);
+        }
+        for environment in declared.execution_environments {
+            if let Some(root) = join(&environment.root) {
+                self.push_environment(
+                    root,
+                    environment.extra_paths.iter().filter_map(&join).collect(),
+                );
+            }
+        }
+    }
+
+    /// Roots of the scope that apply to `path`: the base roots, then its execution environment's `extraPaths`.
+    pub(crate) fn applicable_to(&self, path: &str) -> impl Iterator<Item = &str> {
+        let environment = self
+            .execution_environments
+            .iter()
+            .find(|environment| is_directory_ancestor(&environment.root, path));
+        self.base_roots
+            .iter()
+            .chain(environment.into_iter().flat_map(|found| &found.extra_paths))
+            .map(String::as_str)
+    }
+}
+
 /// Typed output produced by a [`ManifestParser`] plugin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedManifest {
@@ -39,8 +100,8 @@ pub(crate) struct ParsedManifest {
     pub own_packages: Vec<String>,
     /// Module namespace prefixes declared by the manifest.
     pub module_prefixes: Vec<ModulePrefix>,
-    /// Normalized relative Python import roots (`pythonpath`, `extraPaths`).
-    pub(crate) python_import_roots: Vec<String>,
+    /// Normalized manifest-relative Python import roots (`pythonpath`, `extraPaths`, execution environments).
+    pub(crate) python_import_roots: PythonConfigRoots,
     /// Candidate entrypoints declared by the manifest.
     pub(crate) entrypoints: Vec<ParsedEntrypoint>,
     /// Optional Cargo library metadata.
@@ -58,7 +119,7 @@ impl ParsedManifest {
             dependencies: Vec::new(),
             own_packages: Vec::new(),
             module_prefixes: Vec::new(),
-            python_import_roots: Vec::new(),
+            python_import_roots: PythonConfigRoots::default(),
             entrypoints: Vec::new(),
             rust_info: None,
             skip_dependency_recording: false,
@@ -107,9 +168,9 @@ impl ParsedManifest {
         self.push_module_prefix(namespace, String::new());
     }
 
-    /// Records a normalized relative Python import root declared by this manifest.
-    pub(crate) fn push_python_import_root(&mut self, root: String) {
-        self.python_import_roots.push(root);
+    /// Declares the manifest's Python import roots.
+    pub(crate) fn set_python_import_roots(&mut self, roots: PythonConfigRoots) {
+        self.python_import_roots = roots;
     }
 
     pub(crate) fn set_rust_info(&mut self, info: RustManifestInfo) {
@@ -126,8 +187,6 @@ impl ParsedManifest {
         self.dependencies.dedup();
         self.module_prefixes.sort_unstable();
         self.module_prefixes.dedup();
-        self.python_import_roots.sort_unstable();
-        self.python_import_roots.dedup();
         self
     }
 }

@@ -43,14 +43,15 @@ pub(crate) fn required_full_facts(
     dependencies: &languages::dependency_registry::DependencyRegistry,
 ) -> BTreeSet<String> {
     let mut required = BTreeSet::new();
-    let mut python_catalog_by_scope: Option<HashMap<(&str, &str), Vec<&str>>> = None;
+    let mut python_catalog: Option<PythonCatalog<'_>> = None;
     for (owner, facts) in facts.iter_facts() {
-        let mut loads = facts
+        let loaded_names: HashSet<&str> = facts
             .references
             .iter()
             .filter(|reference| reference.kind == "template_loads")
-            .peekable();
-        if loads.peek().is_none() {
+            .map(|load| load.expression.as_str())
+            .collect();
+        if loaded_names.is_empty() {
             continue;
         }
         let Some(scope) =
@@ -58,13 +59,19 @@ pub(crate) fn required_full_facts(
         else {
             continue;
         };
-        let workspace = languages::workspace_path(owner).0;
-        let python_by_scope = python_catalog_by_scope
-            .get_or_insert_with(|| index_python_catalog_by_scope(catalog, dependencies));
-        let Some(scoped_paths) = python_by_scope.get(&(workspace, scope)) else {
+        let catalog =
+            python_catalog.get_or_insert_with(|| PythonCatalog::index(catalog, dependencies));
+        let candidates: Vec<(&str, &str)> = loaded_names
+            .into_iter()
+            .flat_map(|name| {
+                catalog
+                    .candidates(owner, scope, name)
+                    .map(move |path| (name, path))
+            })
+            .collect();
+        if candidates.is_empty() {
             continue;
-        };
-        let loaded_names: HashSet<&str> = loads.map(|load| load.expression.as_str()).collect();
+        }
         let rules = dependencies.language_context_for_path(owner);
         for rule in &rules.syntax_rules {
             let languages::manifests::syntax::SyntaxOperation::TemplateLibrary {
@@ -73,37 +80,71 @@ pub(crate) fn required_full_facts(
             else {
                 continue;
             };
-            for &path in scoped_paths {
-                if template_library_name(path, directory)
-                    .is_some_and(|name| loaded_names.contains(name))
-                {
-                    required.insert(path.to_owned());
-                }
-            }
+            required.extend(
+                candidates
+                    .iter()
+                    .filter(|(name, path)| template_library_name(path, directory) == Some(*name))
+                    .map(|(_, path)| (*path).to_owned()),
+            );
         }
     }
     required
 }
 
-fn index_python_catalog_by_scope<'a>(
-    catalog: &[(&'a str, &str)],
-    dependencies: &'a languages::dependency_registry::DependencyRegistry,
-) -> HashMap<(&'a str, &'a str), Vec<&'a str>> {
-    let mut by_scope: HashMap<(&'a str, &'a str), Vec<&'a str>> = HashMap::new();
-    for &(path, language) in catalog {
-        if language != "python" {
-            continue;
+/// Python catalog paths by file stem, indexed once per batch.
+#[derive(Default)]
+struct PythonCatalog<'a> {
+    by_scope_and_stem: HashMap<(&'a str, &'a str), Vec<&'a str>>,
+    /// Paths every linked workspace exports.
+    linked_by_stem: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> PythonCatalog<'a> {
+    fn index(
+        catalog: &[(&'a str, &str)],
+        dependencies: &'a languages::dependency_registry::DependencyRegistry,
+    ) -> Self {
+        let mut indexed = Self::default();
+        for &(path, language) in catalog {
+            if language != "python" {
+                continue;
+            }
+            let file = path.rsplit('/').next().unwrap_or(path);
+            let (Some(stem), Some(scope)) = (
+                file.strip_suffix(".py"),
+                dependencies.nearest_manifest_scope_for_path(LanguageFamily("python"), path),
+            ) else {
+                continue;
+            };
+            if !languages::workspace_path(path).0.is_empty() {
+                indexed.linked_by_stem.entry(stem).or_default().push(path);
+            }
+            let scoped = indexed.by_scope_and_stem.entry((scope, stem));
+            scoped.or_default().push(path);
         }
-        if let Some(path_scope) =
-            dependencies.nearest_manifest_scope_for_path(LanguageFamily("python"), path)
-        {
-            by_scope
-                .entry((languages::workspace_path(path).0, path_scope))
-                .or_default()
-                .push(path);
-        }
+        indexed
     }
-    by_scope
+
+    /// Files that may define the library `name` for `owner`: those of its own `scope`, and for the primary
+    /// workspace also those its linked workspaces export.
+    fn candidates<'s>(
+        &'s self,
+        owner: &str,
+        scope: &'s str,
+        name: &'s str,
+    ) -> impl Iterator<Item = &'s str> {
+        let stem = name.rsplit('/').next().unwrap_or(name);
+        let linked = languages::workspace_path(owner)
+            .0
+            .is_empty()
+            .then(|| self.linked_by_stem.get(stem));
+        self.by_scope_and_stem
+            .get(&(scope, stem))
+            .into_iter()
+            .chain(linked.flatten())
+            .flatten()
+            .copied()
+    }
 }
 
 struct Library<'a> {
@@ -143,6 +184,8 @@ pub(super) fn node_value_flow<'a>(
 
 pub(in crate::linker) struct TemplateRegistry<'a> {
     by_scope: HashMap<String, HashMap<&'a str, Vec<Library<'a>>>>,
+    /// Linked-workspace libraries by name, as `(scope, index)` into `by_scope`, indexed once per build.
+    linked: HashMap<&'a str, Vec<(String, usize)>>,
 }
 
 impl<'a> TemplateRegistry<'a> {
@@ -246,7 +289,8 @@ impl<'a> TemplateRegistry<'a> {
                     });
             }
         }
-        Self { by_scope }
+        let linked = linked_library_index(&by_scope);
+        Self { by_scope, linked }
     }
 
     pub(in crate::linker) fn library(
@@ -325,10 +369,26 @@ impl<'a> TemplateRegistry<'a> {
         owner: &str,
         name: &str,
         dependencies: &languages::dependency_registry::DependencyRegistry,
-    ) -> Option<&[Library<'a>]> {
+    ) -> Option<Vec<&Library<'a>>> {
         let scope =
             dependencies.nearest_manifest_scope_for_path(LanguageFamily("python"), owner)?;
-        self.by_scope.get(scope)?.get(name).map(Vec::as_slice)
+        let own = self
+            .by_scope
+            .get(scope)
+            .and_then(|libraries| libraries.get(name));
+        // Only primary-workspace owners stitch to libraries a linked workspace exports.
+        let found: Vec<_> = match own {
+            Some(own) => own.iter().collect(),
+            None if languages::workspace_path(owner).0.is_empty() => self
+                .linked
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(|(scope, index)| &self.by_scope[scope][name][*index])
+                .collect(),
+            None => Vec::new(),
+        };
+        (!found.is_empty()).then_some(found)
     }
 }
 
@@ -486,4 +546,21 @@ pub(crate) fn builtin_evidence(
         );
     }
     "builtin:shared_template".to_owned()
+}
+
+/// Indexes, by library name, every library a linked-workspace scope (`[name]/...`) defines as
+/// `(scope, index into that scope's libraries of the name)`.
+fn linked_library_index<'a>(
+    by_scope: &HashMap<String, HashMap<&'a str, Vec<Library<'a>>>>,
+) -> HashMap<&'a str, Vec<(String, usize)>> {
+    let mut linked: HashMap<&'a str, Vec<(String, usize)>> = HashMap::new();
+    for (scope, libraries) in by_scope.iter().filter(|(scope, _)| scope.starts_with('[')) {
+        for (&name, defined) in libraries {
+            linked
+                .entry(name)
+                .or_default()
+                .extend((0..defined.len()).map(|index| (scope.clone(), index)));
+        }
+    }
+    linked
 }

@@ -1,7 +1,7 @@
 //! Python workspace import-root discovery (`pyproject.toml`, `pyrightconfig.json`) and lookup.
 
 use super::ancestry::visit_ancestor_directories;
-use super::parser::ParsedManifest;
+use super::parser::{ParsedManifest, PythonConfigRoots};
 use super::registry::{join_workspace_root, DependencyRegistry};
 use crate::languages::registries::typescript_paths::parse_jsonc;
 use crate::languages::types::workspace_path;
@@ -36,74 +36,72 @@ pub(super) fn normalize_python_import_root(raw: &str) -> Option<String> {
 
 /// Extracts Python import roots from `pyproject.toml`:
 /// - `[tool.pytest.ini_options].pythonpath` (string or array of strings)
-/// - `[tool.pyright].extraPaths` (array of strings)
+/// - `[tool.pyright].extraPaths` and `[[tool.pyright.executionEnvironments]].extraPaths` (arrays of strings)
 pub(super) fn collect_pyproject_import_roots(root: &toml::Table, parsed: &mut ParsedManifest) {
     let Some(tool) = root.get("tool").and_then(toml::Value::as_table) else {
         return;
     };
-    if let Some(pythonpath) = tool
+    let mut roots = PythonConfigRoots::default();
+    let pythonpath = tool
         .get("pytest")
-        .and_then(toml::Value::as_table)
-        .and_then(|pytest| pytest.get("ini_options"))
-        .and_then(toml::Value::as_table)
-        .and_then(|opts| opts.get("pythonpath"))
-    {
-        push_toml_pythonpath(pythonpath, parsed);
+        .and_then(|pytest| pytest.get("ini_options")?.get("pythonpath"));
+    let items: Vec<&str> = match pythonpath {
+        Some(toml::Value::String(raw)) => raw.split_ascii_whitespace().collect(),
+        Some(toml::Value::Array(items)) => items.iter().filter_map(toml::Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    for root in items.into_iter().filter_map(normalize_python_import_root) {
+        roots.push_base_root(root);
     }
-    if let Some(extra_paths) = tool
+    // TOML and JSON configs share one reader over the JSON value model.
+    if let Some(pyright) = tool
         .get("pyright")
-        .and_then(toml::Value::as_table)
-        .and_then(|pyright| pyright.get("extraPaths"))
-        .and_then(toml::Value::as_array)
+        .and_then(|pyright| serde_json::to_value(pyright).ok())
     {
-        push_toml_root_array(extra_paths, parsed);
+        collect_pyright_roots(&pyright, &mut roots);
     }
+    parsed.set_python_import_roots(roots);
 }
 
-fn push_toml_pythonpath(value: &toml::Value, parsed: &mut ParsedManifest) {
-    match value {
-        toml::Value::String(raw) => {
-            for item in raw.split_ascii_whitespace() {
-                if let Some(norm) = normalize_python_import_root(item) {
-                    parsed.push_python_import_root(norm);
-                }
-            }
+/// Reads a Pyright config's top-level `extraPaths` and its `executionEnvironments[]`. An environment whose
+/// required `root` is missing, not a string, or unconfined is dropped, never widened to the whole scope.
+fn collect_pyright_roots(config: &serde_json::Value, roots: &mut PythonConfigRoots) {
+    let array = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let extra_paths = |value: &serde_json::Value| {
+        array(value, "extraPaths")
+            .iter()
+            .filter_map(|item| normalize_python_import_root(item.as_str()?))
+            .collect::<Vec<_>>()
+    };
+    for root in extra_paths(config) {
+        roots.push_base_root(root);
+    }
+    for environment in array(config, "executionEnvironments") {
+        let root = environment.get("root").and_then(serde_json::Value::as_str);
+        if let Some(root) = root.and_then(normalize_python_import_root) {
+            roots.push_environment(root, extra_paths(&environment));
         }
-        toml::Value::Array(items) => push_toml_root_array(items, parsed),
-        _ => {}
     }
 }
 
-fn push_toml_root_array(items: &[toml::Value], parsed: &mut ParsedManifest) {
-    for item in items.iter().filter_map(toml::Value::as_str) {
-        if let Some(norm) = normalize_python_import_root(item) {
-            parsed.push_python_import_root(norm);
-        }
-    }
-}
-
-/// Parses `pyrightconfig.json` top-level `extraPaths` (supporting JSONC comments and trailing commas).
+/// Parses `pyrightconfig.json` (supporting JSONC comments and trailing commas).
 ///
 /// Marks the manifest as `skip_recording_dependencies()`; marks it `malformed` on invalid JSON/JSONC.
-/// Structured so successor milestones can add `executionEnvironments[].extraPaths` via
-/// [`push_extra_paths_value`].
 pub(super) fn parse_pyright_config(content: &str, parsed: &mut ParsedManifest) {
     parsed.skip_recording_dependencies();
-    let Some(root) = parse_jsonc(content) else {
-        parsed.mark_malformed();
-        return;
-    };
-    push_extra_paths_value(root.get("extraPaths"), parsed);
-}
-
-fn push_extra_paths_value(value: Option<&serde_json::Value>, parsed: &mut ParsedManifest) {
-    let Some(items) = value.and_then(serde_json::Value::as_array) else {
-        return;
-    };
-    for item in items.iter().filter_map(serde_json::Value::as_str) {
-        if let Some(norm) = normalize_python_import_root(item) {
-            parsed.push_python_import_root(norm);
+    match parse_jsonc(content) {
+        Some(config) => {
+            let mut roots = PythonConfigRoots::default();
+            collect_pyright_roots(&config, &mut roots);
+            parsed.set_python_import_roots(roots);
         }
+        None => parsed.mark_malformed(),
     }
 }
 
@@ -126,9 +124,9 @@ pub(super) fn join_confined_python_root(scope: &str, relative: &str) -> Option<S
 }
 
 /// Returns ordered workspace-relative Python import roots declared by ancestor manifests of `path`
-/// within the same workspace.
+/// within the same workspace, selecting at most one execution environment per declaring scope.
 pub(crate) fn python_import_roots_for_path<'a>(
-    roots_by_scope: &'a HashMap<String, Vec<String>>,
+    roots_by_scope: &'a HashMap<String, PythonConfigRoots>,
     path: &str,
 ) -> Vec<&'a str> {
     if roots_by_scope.is_empty() {
@@ -136,10 +134,10 @@ pub(crate) fn python_import_roots_for_path<'a>(
     }
     let mut collected = Vec::new();
     visit_ancestor_directories(path, |directory| {
-        if let Some(entries) = roots_by_scope.get(directory) {
-            for entry in entries {
-                if !collected.contains(&entry.as_str()) {
-                    collected.push(entry.as_str());
+        if let Some(config) = roots_by_scope.get(directory) {
+            for root in config.applicable_to(path) {
+                if !collected.contains(&root) {
+                    collected.push(root);
                 }
             }
         }
@@ -168,20 +166,19 @@ pub(crate) fn append_python_import_root_namespaces(
     }
 }
 
-/// Records normalized workspace-confined Python import roots under `scope`.
+/// Merges the manifest-relative roots `declared` at `scope` into that scope as workspace-confined paths.
 pub(super) fn record_python_import_roots(
     scope: &str,
-    rel_roots: Vec<String>,
-    roots_by_scope: &mut HashMap<String, Vec<String>>,
+    declared: PythonConfigRoots,
+    roots_by_scope: &mut HashMap<String, PythonConfigRoots>,
 ) {
-    for rel_root in rel_roots {
-        if let Some(root) = join_confined_python_root(scope, &rel_root) {
-            let entries = roots_by_scope.entry(scope.to_owned()).or_default();
-            if !entries.contains(&root) {
-                entries.push(root);
-            }
-        }
+    if declared == PythonConfigRoots::default() {
+        return;
     }
+    roots_by_scope
+        .entry(scope.to_owned())
+        .or_default()
+        .extend_joined(declared, |root| join_confined_python_root(scope, root));
 }
 
 /// Reports whether `importer_path` is permitted to resolve `module_node` under `namespace`.
@@ -228,7 +225,7 @@ pub(crate) fn python_import_root_admits(
     })
 }
 
-fn relative_under_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+pub(super) fn relative_under_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     if root.is_empty() {
         return Some(workspace_path(path).1);
     }

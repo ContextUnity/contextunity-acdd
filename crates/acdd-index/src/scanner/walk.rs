@@ -313,6 +313,12 @@ pub(super) fn walk_candidate_paths(
             &adapter.ignored_names,
             &mut walker.dependency_manifests,
         )?;
+        let linked_roots = adapter.linked_workspaces.iter().map(|linked| &*linked.path);
+        for workspace_root in std::iter::once(root).chain(linked_roots) {
+            walker.dependency_manifests.extend(
+                crate::languages::dependency_registry::lockfile_paths(workspace_root),
+            );
+        }
     }
     Ok(walker.dependency_manifests.into_iter().collect())
 }
@@ -402,7 +408,7 @@ fn collect_ancestor_directories(
     for source_root in source_roots {
         let mut directory = source_root.parent();
         while let Some(path) = directory {
-            if !path.starts_with(workspace_root) || path == workspace_root {
+            if !path.starts_with(workspace_root) {
                 break;
             }
             let relative = path
@@ -417,6 +423,10 @@ fn collect_ancestor_directories(
                 break;
             }
             directories.insert(path.to_path_buf());
+            // The workspace root itself holds the manifests (root `pyproject.toml`) naming its components.
+            if path == workspace_root {
+                break;
+            }
             directory = path.parent();
         }
     }

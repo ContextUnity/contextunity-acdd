@@ -1,16 +1,19 @@
 //! `arch.unresolved_import`: imports that no workspace symbol, standard library, or manifest dependency explains.
 
-use crate::db::lint::design_depth::common::{is_node_excluded, push_violation};
+use crate::db::lint::design_depth::common::push_violation;
 use crate::db::lint::types::{LintIndexData, LintViolation};
-use crate::languages::dependency_registry::DependencyRegistry;
-use crate::languages::types::Ecosystem;
+use crate::languages::dependency_registry::{
+    provenance::{ImportProvenance, ModuleDefinition},
+    DependencyRegistry,
+};
+use crate::languages::types::{workspace_path, Ecosystem, LanguageFamily};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::Result;
 use rusqlite::Connection;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// Reports each import with no indexed provider whose root names no workspace namespace or type, is no
+/// Reports each import with no indexed provider that names no module reachable from the importing file, is no
 /// standard-library module, and is declared by no manifest of the importing file's nearest manifest scope; languages
 /// without ecosystem manifests and scopes with an unparsable manifest are never reported.
 pub(in crate::db::lint) fn collect_unresolved_import_violations(
@@ -26,24 +29,35 @@ pub(in crate::db::lint) fn collect_unresolved_import_violations(
     let fallback = DependencyRegistry::default();
     let registry = collected.unwrap_or(&fallback);
     let nodes = index.nodes.iter().flat_map(|nodes| nodes.values());
-    let workspace_names: HashSet<&str> = nodes
-        .filter(|n| {
-            matches!(
-                n.kind.as_str(),
-                "module"
-                    | "module_declaration"
-                    | "namespace"
-                    | "class"
-                    | "struct"
-                    | "enum"
-                    | "trait"
-                    | "interface"
-                    | "type"
-                    | "impl"
-            ) && !is_node_excluded(index, n)
-        })
-        .map(|n| n.name.as_str())
-        .collect();
+    // Modules by language family and by every head segment an import of them can start with: each directory and
+    // file name of the path, or the namespace the source declares. A class or type explains nothing.
+    let mut definitions: HashMap<(LanguageFamily, &str), Vec<ModuleDefinition<'_>>> =
+        HashMap::new();
+    for node in nodes.filter(|n| {
+        matches!(
+            n.kind.as_str(),
+            "module" | "module_declaration" | "namespace"
+        ) && !(n.is_test || n.generated || index.is_test_location(&n.path, n.line))
+    }) {
+        let Some(profile) = crate::languages::by_id(&node.language) else {
+            continue;
+        };
+        let (path, is_file) = (node.path.as_str(), node.kind == "module");
+        let (workspace, local) = workspace_path(path);
+        let declared = if is_file {
+            let qualname = node.qualname.strip_prefix(workspace);
+            let qualname = qualname.map(|name| name.trim_start_matches('.'));
+            qualname.filter(|name| *name != profile.module_name(local))
+        } else {
+            Some(node.name.as_str())
+        };
+        let segments = local.split('/').filter(|_| is_file).chain(declared);
+        for head in segments.filter_map(|segment| segment.split('.').next()) {
+            let family = (profile.family(), head);
+            let definition = ModuleDefinition { path, declared };
+            definitions.entry(family).or_default().push(definition);
+        }
+    }
     let mut seen = HashSet::new();
     let occurrences = index.external_occurrences.as_deref().unwrap_or_default();
     for occurrence in occurrences {
@@ -62,17 +76,25 @@ pub(in crate::db::lint) fn collect_unresolved_import_violations(
             .contains(separator)
             .then(|| module.replace('.', separator));
         let module = restored.as_deref().unwrap_or(module);
-        let head = module.split(separator).next();
+        let head = module.split(['.', '/', ':']).next().unwrap_or(module);
         if !index.scope.in_scope(path)
             || index.is_test_location(path, occurrence.line.unwrap_or(1))
-            || head.is_some_and(|head| workspace_names.contains(head))
             || Ecosystem::from_family(family.0).is_none()
             || profile.is_stdlib(module)
             || !seen.insert((path, module.to_owned()))
         {
             continue;
         }
-        let Some(manifest) = registry.undeclared_by_nearest_manifest(family, module, path) else {
+        let defined = definitions
+            .get(&(family, head))
+            .map_or(&[][..], Vec::as_slice);
+        let ImportProvenance::Unresolved(manifest) = registry.import_provenance(
+            family,
+            |file| profile.module_name(file),
+            module,
+            path,
+            defined,
+        ) else {
             continue;
         };
         let message = format!(

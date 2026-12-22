@@ -11,6 +11,8 @@ owners:
   - crates/acdd-core/src/
   - crates/acdd-lint/src/
   - crates/acdd-state/src/machine/
+  - crates/acdd-state/src/validate.rs
+  - crates/acdd-index/src/ast/visitor/integrity_facts.rs
   - crates/acdd-index/src/db/
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/linker/
@@ -18,11 +20,13 @@ owners:
   - crates/acdd-index/src/scanner/
   - src/cli/
   - src/mcp/
+  - src/state_bridge/services.rs
   - .acdd/lint/
   - tests/acdd/
   - tests/core/
   - tests/framework_manifests/
   - tests/languages/
+  - tests/query_context/
   - docs/architecture/
   - docs/reference/
   - docs/milestones/LS-013-cross-repo-indexer-accuracy-and-lint-guards.md
@@ -72,6 +76,7 @@ scope:
   - crates/acdd-lint/src/closed_enums.rs
   - src/cli/
   - src/mcp/
+  - src/state_bridge/services.rs
   - tests/acdd/
   - docs/reference/cli.md
 invariants:
@@ -156,7 +161,7 @@ subtasks:
 ```yaml
 task_ref: visibility-model-and-framework-reachability
 target: "Declare `VisibilityModel` (`PackageScoped` vs `FileAndBarrel`) with separate visibility and export-reachability capabilities, emit `EdgeKind::References` on workspace `ReceiverType` for `framework_magic` and locally imported argument objects, report only outer dead roots in `dead_tails` (credited in `phantom_tested`), and recognize declarative callbacks, bare decorators, external-base overrides, bodyless overload/Protocol defs, and dynamic-import test harnesses"
-contract_revision: 1
+contract_revision: 2
 depends_on:
   - file-roles-generated-stubs-and-rust-test-prefix
 tags:
@@ -164,7 +169,12 @@ tags:
 scope:
   - crates/acdd-index/src/languages/profile/
   - crates/acdd-index/src/languages/manifests/
-  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/linker/rust/
+  - crates/acdd-index/src/linker/framework/
+  - crates/acdd-index/src/linker/facts/
+  - crates/acdd-index/src/linker/value_flow/
+  - crates/acdd-index/src/linker/semantic_context/
+  - crates/acdd-index/src/linker/resolution/mod.rs
   - crates/acdd-index/src/db/lint/hygiene/dead_tails.rs
   - crates/acdd-index/src/db/lint/hygiene/production_paths.rs
   - crates/acdd-index/src/db/lint/hygiene/unused_public_api/
@@ -174,7 +184,7 @@ scope:
 invariants:
   - 'INV-SHARED-CODE-LANGUAGE-FREE: Visibility tiers, framework-magic reference edges, and dead-tail entrypoint recognition come from `LanguageProfile` and manifests.'
 acceptance_criteria:
-  - 'AC-4: `over_wide_visibility` checks only single-file-only symbols or unused barrel exports in `FileAndBarrel` languages without counting dead internal imports as live consumers; `framework_magic` emits `EdgeKind::References` for `CliConfig.model_validate` and `CliRunner().invoke(app)`; `dead_tails` reports only outer dead roots (stopping nested-function inflation) and names them in `phantom_tested`; and bare decorators, external-base overrides, bodyless overload/Protocol defs, alias/subscript/return-closure references, declarative admin/ORM/URL callbacks, and `importlib.util.spec_from_file_location` harnesses are credited.'
+  - 'AC-4: `over_wide_visibility` checks only single-file-only symbols or unused barrel exports in `FileAndBarrel` languages without counting dead internal imports as live consumers; `framework_magic` emits `EdgeKind::References` for `CliConfig.model_validate` and `CliRunner().invoke(app)`; `dead_tails` reports only outer dead roots (stopping nested-function inflation) and names them in `phantom_tested`; bare decorators, external-base overrides, bodyless overload/Protocol defs, alias/subscript/return-closure references, declarative admin/ORM/URL callbacks, and `importlib.util.spec_from_file_location` harnesses are credited; and valid Rust scoped imports (e.g. `use LintCategory::{..}` unmasked by #2955 / #2958) resolve in `linker/rust/` with zero regression on `contextunity-acdd` (`arch.unresolved_import` back at <= 10).'
 status: planned
 subtasks:
   - subtask_ref: profile-visibility-model-and-framework-refs

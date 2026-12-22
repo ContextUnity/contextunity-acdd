@@ -29,3 +29,12 @@ pub(crate) fn visit_ancestor_directories(path: &str, mut visit: impl FnMut(&str)
         directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
     }
 }
+
+/// Whether the file or directory `path` is `dir` or lies below it (`""` contains every path).
+pub(super) fn is_directory_ancestor(dir: &str, path: &str) -> bool {
+    dir.is_empty()
+        || path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+}

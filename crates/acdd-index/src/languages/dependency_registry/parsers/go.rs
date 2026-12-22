@@ -8,11 +8,25 @@ pub(crate) static GO_PARSER: GoParser = GoParser;
 
 impl ManifestParser for GoParser {
     fn filenames(&self) -> &'static [&'static str] {
-        &["go.mod"]
+        #[cfg(feature = "lang-go")]
+        {
+            &["go.mod", "go.sum"]
+        }
+        #[cfg(not(feature = "lang-go"))]
+        {
+            &["go.mod"]
+        }
     }
 
-    fn parse(&self, _filename: &str, content: &str) -> ParsedManifest {
+    fn parse(&self, filename: &str, content: &str) -> ParsedManifest {
         let mut parsed = ParsedManifest::new(Ecosystem::Go);
+        #[cfg(not(feature = "lang-go"))]
+        let _ = filename;
+        #[cfg(feature = "lang-go")]
+        if filename == "go.sum" {
+            parsed.extend_dependencies(content.lines().filter_map(first_module_token));
+            return parsed.finish();
+        }
         let mut in_require_block = false;
         for raw in content.lines() {
             let line = raw
