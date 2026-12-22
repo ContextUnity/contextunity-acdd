@@ -1,6 +1,8 @@
 //! Built-in language-agnostic design-depth lint evaluators over indexed graph facts.
 
 pub(crate) mod common;
+mod field_leak;
+pub(super) use field_leak::field_leak;
 pub(crate) mod universal;
 
 use super::types::{IndexedEdge, IndexedNode, LintIndexData, LintScope, LintViolation};
@@ -10,7 +12,7 @@ use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
 use acdd_core::contracts::facts::FileRole;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
-use common::{is_node_excluded, is_source_language, push_violation};
+use common::{edge_nodes, is_node_excluded, is_source_language, push_violation, with_graph};
 use petgraph::graphmap::DiGraphMap;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -77,21 +79,6 @@ fn load_generated_and_stub_exclusions(conn: &Connection, dir: &str) -> Generated
     exclusions
 }
 
-/// Loads the graph facts once per run, then runs `collect` over edges passing the shared confidence gate.
-fn with_graph(
-    conn: &Connection,
-    index: &mut LintIndexData,
-    collect: impl FnOnce(&LintIndexData, &HashMap<i64, IndexedNode>, &[IndexedEdge]),
-) -> Result<()> {
-    index.ensure_nodes(conn)?;
-    index.ensure_edges(conn)?;
-    let nodes = index.nodes.as_ref().expect("nodes initialized");
-    let edges = index.edges.as_deref().expect("edges initialized");
-    let confident: Vec<IndexedEdge> = edges.iter().filter(|e| e.is_confident()).cloned().collect();
-    collect(index, nodes, &confident);
-    Ok(())
-}
-
 /// `arch.design_depth.wide_directory`.
 pub(super) fn wide_directory(
     conn: &Connection,
@@ -156,18 +143,6 @@ pub(super) fn tangle(
     })
 }
 
-/// `arch.design_depth.field_leak`.
-pub(super) fn field_leak(
-    conn: &Connection,
-    index: &mut LintIndexData,
-    cfg: &ArchitectureConfig,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    with_graph(conn, index, |index, nodes, edges| {
-        collect_field_leaks(index, nodes, edges, cfg, violations);
-    })
-}
-
 /// `arch.design_depth.pass_through`.
 pub(super) fn pass_through(
     conn: &Connection,
@@ -209,18 +184,6 @@ pub(super) fn test_only_param(
         );
     })?;
     inner
-}
-
-fn edge_nodes<'a>(
-    index: &LintIndexData,
-    nodes: &'a HashMap<i64, IndexedNode>,
-    edge: &IndexedEdge,
-) -> Option<(&'a IndexedNode, &'a IndexedNode)> {
-    let (src, dst) = (nodes.get(&edge.src_hash)?, nodes.get(&edge.dst_hash)?);
-    if is_node_excluded(index, src) || is_node_excluded(index, dst) {
-        return None;
-    }
-    Some((src, dst))
 }
 
 fn format_preview(items: &[String], cap: usize) -> String {
@@ -802,116 +765,4 @@ pub(crate) fn directory_entry_counts(
         .iter()
         .map(|&dir| (dir.to_owned(), entries.get(dir).map_or(0, BTreeSet::len)))
         .collect())
-}
-
-/// A mutation stays inside the owner's encapsulation boundary when the caller is an owner method
-/// or the field is known module-private and the caller lives in the same file. Restricted
-/// (`pub(crate)`-like) and missing field visibility are treated as exported.
-fn is_within_encapsulation(
-    caller: &IndexedNode,
-    field: &IndexedNode,
-    owner: &IndexedNode,
-    direct_type_methods: &HashSet<(i64, i64)>,
-) -> bool {
-    let receiver_base = caller.receiver_base();
-    caller.hash == owner.hash
-        || direct_type_methods.contains(&(owner.hash, caller.hash))
-        || (caller.path == owner.path && receiver_base == Some(owner.name.as_str()))
-        || receiver_base == Some(owner.qualname.as_str())
-        || caller
-            .qualname
-            .strip_prefix(&owner.qualname)
-            .is_some_and(|rest| rest.starts_with('.'))
-        || (field.explicit_is_public == Some(false) && caller.path == field.path)
-}
-
-/// Type membership from `contains` edges: the owning type of each field, and the
-/// `(type, callable)` pairs declared directly inside a type.
-fn type_membership(
-    index: &LintIndexData,
-    nodes: &HashMap<i64, IndexedNode>,
-    edges: &[IndexedEdge],
-) -> (HashMap<i64, i64>, HashSet<(i64, i64)>) {
-    let mut field_owner: HashMap<i64, i64> = HashMap::new();
-    let mut direct_type_methods: HashSet<(i64, i64)> = HashSet::new();
-    for edge in edges {
-        if edge.kind != EdgeKind::Contains {
-            continue;
-        }
-        let Some((src, dst)) = edge_nodes(index, nodes, edge) else {
-            continue;
-        };
-        if matches!(src.kind.as_str(), "struct" | "class" | "enum" | "component") {
-            if dst.kind == "field" {
-                field_owner.insert(dst.hash, src.hash);
-            } else if matches!(dst.kind.as_str(), "method" | "function") {
-                direct_type_methods.insert((src.hash, dst.hash));
-            }
-        }
-    }
-    (field_owner, direct_type_methods)
-}
-
-fn collect_field_leaks(
-    index: &LintIndexData,
-    nodes: &HashMap<i64, IndexedNode>,
-    edges: &[IndexedEdge],
-    cfg: &ArchitectureConfig,
-    violations: &mut Vec<LintViolation>,
-) {
-    let (field_owner, direct_type_methods) = type_membership(index, nodes, edges);
-    for edge in edges {
-        if edge.kind != EdgeKind::Mutates || !index.scope.in_scope(&edge.path) {
-            continue;
-        }
-        let (Some(caller), Some(field)) = (nodes.get(&edge.src_hash), nodes.get(&edge.dst_hash))
-        else {
-            continue;
-        };
-        let Some(&owner_hash) = field_owner.get(&field.hash) else {
-            continue;
-        };
-        let Some(owner) = nodes.get(&owner_hash) else {
-            continue;
-        };
-        if is_node_excluded(index, caller)
-            || is_node_excluded(index, field)
-            || is_node_excluded(index, owner)
-        {
-            continue;
-        }
-        if is_within_encapsulation(caller, field, owner, &direct_type_methods) {
-            continue;
-        }
-        let guarded = cfg
-            .settings
-            .rule(BuiltinRuleId::DesignDepthFieldLeak)
-            .names(RuleOption::GuardedTypes);
-        if !guarded.is_empty()
-            && !guarded.iter().any(|g| {
-                owner.name == *g
-                    || owner.qualname == *g
-                    || owner.id == *g
-                    || owner.path.starts_with(g.as_str())
-            })
-        {
-            continue;
-        }
-        push_violation(
-            violations,
-            cfg,
-            BuiltinRuleId::DesignDepthFieldLeak,
-            (
-                edge.path.clone(),
-                Some(edge.line),
-                Some(field.id.clone()),
-                Some(owner.id.clone()),
-            ),
-            format!(
-                "field leak: '{}' mutates field '{}.{}' outside '{}' methods",
-                caller.name, owner.name, field.name, owner.name
-            ),
-            "Encapsulate field mutation behind a method on the owning type.",
-        );
-    }
 }

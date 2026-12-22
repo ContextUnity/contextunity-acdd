@@ -3,7 +3,9 @@
 use super::super::types::{
     manifest_package_scope, CallSiteFacts, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
-use super::common::{is_node_excluded, is_source_language, push_violation};
+use super::common::{
+    is_conventional_callable, is_node_excluded, is_source_language, push_violation, CallableSigInfo,
+};
 use crate::ast::fingerprints::CallSite;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
@@ -14,13 +16,6 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-struct CallableSigInfo {
-    cognitive_complexity: usize,
-    params: Vec<String>,
-    /// Identifiers the parameters bind, from the profile's AST binding owner; empty when it publishes none.
-    param_bindings: Vec<String>,
-}
-
 /// The typed detail `key` of a callable, or its default when absent or malformed.
 fn typed<T: serde::de::DeserializeOwned + Default>(details: &Value, key: &str) -> T {
     details
@@ -29,7 +24,9 @@ fn typed<T: serde::de::DeserializeOwned + Default>(details: &Value, key: &str) -
         .unwrap_or_default()
 }
 
-fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
+pub(in crate::db::lint) fn load_callable_sig_info(
+    conn: &Connection,
+) -> HashMap<i64, CallableSigInfo> {
     let mut out = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
         "SELECT node_hash, details FROM nodes WHERE generated = 0 AND kind IN ('function', 'method')",
@@ -50,6 +47,7 @@ fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
                     hash,
                     CallableSigInfo {
                         cognitive_complexity: cc,
+                        has_loop: typed(&details, NodeDetailKey::HAS_LOOP),
                         params: typed(&details, NodeDetailKey::PARAMS),
                         param_bindings: typed(&details, NodeDetailKey::PARAM_BINDINGS),
                     },
@@ -114,6 +112,46 @@ fn sorted_prod_callables<'a>(
     out
 }
 
+/// Members that override a same-named member of an ancestor type, whose shape the ancestor dictates.
+fn override_members(nodes: &HashMap<i64, IndexedNode>, edges: &[IndexedEdge]) -> HashSet<i64> {
+    let mut members: HashMap<i64, Vec<&IndexedNode>> = HashMap::new();
+    let mut parents: HashMap<i64, Vec<i64>> = HashMap::new();
+    for edge in edges {
+        match edge.kind {
+            EdgeKind::Contains => members
+                .entry(edge.src_hash)
+                .or_default()
+                .extend(nodes.get(&edge.dst_hash)),
+            EdgeKind::Inherits | EdgeKind::Bases | EdgeKind::Implements | EdgeKind::Extends => {
+                parents
+                    .entry(edge.src_hash)
+                    .or_default()
+                    .push(edge.dst_hash);
+            }
+            _ => {}
+        }
+    }
+    let mut overrides = HashSet::new();
+    for (owner, direct) in &parents {
+        let mut seen = HashSet::from([*owner]);
+        let mut stack = direct.clone();
+        let mut inherited: HashSet<&str> = HashSet::new();
+        while let Some(ancestor) = stack.pop() {
+            if seen.insert(ancestor) {
+                let declared = members.get(&ancestor).into_iter().flatten();
+                inherited.extend(declared.map(|m| m.name.as_str()));
+                stack.extend(parents.get(&ancestor).into_iter().flatten());
+            }
+        }
+        let own = members.get(owner).into_iter().flatten();
+        overrides.extend(
+            own.filter(|m| inherited.contains(m.name.as_str()))
+                .map(|m| m.hash),
+        );
+    }
+    overrides
+}
+
 pub(crate) fn collect_pass_through_violations(
     conn: &Connection,
     index: &LintIndexData,
@@ -125,7 +163,7 @@ pub(crate) fn collect_pass_through_violations(
     let sig_info = load_callable_sig_info(conn);
     let call_sites = &index.local_facts(conn)?.call_sites;
     let mut outbound_calls: HashMap<i64, HashMap<i64, &IndexedEdge>> = HashMap::new();
-    let mut trait_members: HashSet<i64> = HashSet::new();
+    let mut trait_members = override_members(nodes, edges);
     let mut boundary_facades: HashSet<i64> = HashSet::new();
     let registry = index.dependency_registry(conn, None);
     for edge in edges {
@@ -154,6 +192,7 @@ pub(crate) fn collect_pass_through_violations(
             || boundary_facades.contains(&node.hash)
             || node.entrypoint.is_some()
             || node.pass_through_exempt
+            || is_conventional_callable(node, sig_info.get(&node.hash))
         {
             continue;
         }
@@ -435,6 +474,7 @@ pub(crate) fn collect_test_only_param_violations(
                 .insert(edge.src_hash);
         }
     }
+    let registry = index.dependency_registry(conn, None);
     for node in sorted_prod_callables(index, nodes) {
         let Some(info) = sig_info.get(&node.hash).filter(|i| !i.params.is_empty()) else {
             continue;
@@ -444,8 +484,14 @@ pub(crate) fn collect_test_only_param_violations(
         }) else {
             continue;
         };
+        let library_api = node.explicit_is_public == Some(true)
+            && manifest_package_scope(registry, &node.language, &node.path).is_some();
         for (idx, param_name) in info.params.iter().enumerate() {
-            if test_sites.iter().any(|a| a.passes(idx, param_name))
+            // A public option of a manifest package that tests set by name is library surface: callers outside the
+            // workspace may set it, and production omitting it here proves it has a default.
+            let public_option = library_api && test_sites.iter().all(|a| a.args.len() <= idx);
+            if !public_option
+                && test_sites.iter().any(|a| a.passes(idx, param_name))
                 && !prod_sites.iter().any(|a| a.passes(idx, param_name))
             {
                 push_violation(

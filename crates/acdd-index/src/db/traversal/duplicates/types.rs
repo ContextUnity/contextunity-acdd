@@ -1,7 +1,9 @@
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::NodeKind;
 use crate::models::StatementFingerprint;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 #[cfg(feature = "lint")]
 pub(crate) use acdd_lint::DUPLICATE_MIN_LINES;
@@ -32,6 +34,8 @@ pub(crate) struct DuplicateCandidate {
     pub(crate) inbound_callers: usize,
     pub(crate) impl_trait: Option<String>,
     pub(crate) is_standard_mapper_impl: bool,
+    /// Declared `async`: a callable is only offered for reuse to one of the same parity.
+    pub(crate) is_async: bool,
     /// Rust visibility restriction (`None`: unrestricted or not Rust), see `effective_restriction`.
     pub(crate) restriction: Option<String>,
 }
@@ -206,4 +210,50 @@ pub(super) fn path_matches_probe(path: &str, scope: &str, probe_paths: Option<&[
     }
     let s = scope.trim_end_matches('/');
     path == s || path.starts_with(&format!("{s}/"))
+}
+
+/// Content hash of a statement run: the key exact and block clones are matched by.
+pub(super) fn hash_statement_slice(stmts: &[StatementFingerprint]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for stmt in stmts {
+        hasher.update(stmt.hash.to_le_bytes());
+        hasher.update(stmt.token_count.to_le_bytes());
+    }
+    hasher.finalize().into()
+}
+
+pub(super) struct PreparedDupCandidate {
+    pub(super) body_hash: Option<[u8; 32]>,
+    pub(super) statements: Vec<StatementFingerprint>,
+}
+
+pub(super) fn dedup_sort_and_count_locations(
+    candidates: &[DuplicateCandidate],
+    mut raw: Vec<DuplicateLocation>,
+    counted_duplicate_locations: &mut HashSet<(String, usize)>,
+) -> Option<(Vec<DuplicateLocation>, usize)> {
+    let mut unique = Vec::new();
+    let mut seen = HashSet::new();
+    for loc in raw.drain(..) {
+        if seen.insert((candidates[loc.candidate_idx].path.as_str(), loc.line)) {
+            unique.push(loc);
+        }
+    }
+    if unique.len() < 2 {
+        return None;
+    }
+    unique.sort_by(|a, b| {
+        candidates[a.candidate_idx]
+            .path
+            .cmp(&candidates[b.candidate_idx].path)
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    let dup_count = unique[1..]
+        .iter()
+        .filter(|loc| {
+            counted_duplicate_locations
+                .insert((candidates[loc.candidate_idx].path.clone(), loc.line))
+        })
+        .count();
+    Some((unique, dup_count))
 }

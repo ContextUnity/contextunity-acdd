@@ -1358,3 +1358,5 @@ fn symbol_selector_sql_and_memory_predicates_agree_on_segments_wildcards_and_cas
         assert_eq!(memory, expected, "{raw}");
     }
 }
+
+mod lint_guards;
