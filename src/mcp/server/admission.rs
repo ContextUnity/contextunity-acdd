@@ -5,7 +5,7 @@ use super::types::{
 };
 use acdd_core::platform::telemetry::unix_epoch_ms;
 use acdd_index::{
-    db::{cache, cache::Identity, reader::idle, CodeMapReader},
+    db::{cache, cache::Identity, facade::deferred_tx::ReaderTx, reader::idle, CodeMapReader},
     pipeline::SourceSnapshotMismatch,
     scanner,
 };
@@ -145,17 +145,15 @@ impl Server {
     ) -> Result<Identity> {
         let identity = admitted_identity.map_or_else(|| cache::identity(&self.db), Ok)?;
         if let Some(cached) = slot.as_mut().filter(|cached| cached.identity == identity) {
-            match &cached.connection {
-                Some(connection) => connection.begin_deferred()?,
+            match cached.connection.take() {
+                Some(reader) => cached.connection = Some(reader.activate()?),
                 None => {
-                    cached.connection = Some(CodeMapReader::open_with_diagnostics(
-                        &self.db,
-                        root,
-                        &mut |message| {
+                    cached.connection = Some(ReaderTx::opened(
+                        CodeMapReader::open_with_diagnostics(&self.db, root, &mut |message| {
                             eprintln!("{message}");
                             cached.diagnostics.push(message);
-                        },
-                    )?);
+                        })?,
+                    ));
                 }
             }
             return Ok(identity);
@@ -165,10 +163,14 @@ impl Server {
         // cleanup on the dropped connection does not invalidate our own baseline.
         let identity = cache::identity(&self.db)?;
         let mut diagnostics = Vec::new();
-        let connection = CodeMapReader::open_with_diagnostics(&self.db, root, &mut |message| {
-            eprintln!("{message}");
-            diagnostics.push(message);
-        })?;
+        let connection = ReaderTx::opened(CodeMapReader::open_with_diagnostics(
+            &self.db,
+            root,
+            &mut |message| {
+                eprintln!("{message}");
+                diagnostics.push(message);
+            },
+        )?);
         *slot = Some(CachedConnection {
             identity: identity.clone(),
             connection: Some(connection),
@@ -191,11 +193,8 @@ impl Server {
         root: &Path,
         request_adapter: &scanner::Adapter,
     ) -> Result<Option<Freshness>> {
-        let default_db = acdd_core::config::resolve_code_db_path(root, None);
-        if self.db != default_db {
-            return Ok(None);
-        }
-        let Some(primary) = acdd_index::db::facade::overlay::linked_worktree_primary(root)? else {
+        let Some(primary) = acdd_index::db::facade::overlay::boundary_entry(root, Some(&self.db))?
+        else {
             return Ok(None);
         };
         self.admit_linked_overlay(slot, root, &primary, request_adapter)
@@ -231,6 +230,7 @@ impl Server {
                 .ok_or_else(|| anyhow::anyhow!("database unavailable"))?
                 .connection
                 .as_ref()
+                .map(ReaderTx::reader)
                 .ok_or_else(|| anyhow::anyhow!("database connection unavailable"))?;
             if let Some(freshness) = recent_freshness(slot, adapter) {
                 return Ok(freshness);
@@ -382,8 +382,9 @@ impl Server {
                 && cached.adapter_digest == adapter.digest
             {
                 if let Some(freshness) = recent_freshness(slot, adapter) {
-                    if let Some(conn) = cached.connection.as_ref() {
-                        conn.begin_deferred()?;
+                    if let Some(reader) = slot.as_mut().and_then(|c| c.connection.take()) {
+                        let cached = slot.as_mut().expect("slot checked above");
+                        cached.connection = Some(reader.activate()?);
                         return Ok(freshness);
                     }
                 }
@@ -413,12 +414,13 @@ impl Server {
         store_linked_primary_binding(slot_key, primary_db.clone(), primary_identity);
         let connection = if overlay_exists {
             let conn = CodeMapReader::open_with_overlay(&primary_db, &overlay_path)?;
-            conn.begin_deferred()?;
-            conn
+            ReaderTx::idle(conn).activate()?
         } else {
-            CodeMapReader::open_with_diagnostics(&primary_db, primary, &mut |message| {
-                eprintln!("{message}");
-            })?
+            let conn =
+                CodeMapReader::open_with_diagnostics(&primary_db, primary, &mut |message| {
+                    eprintln!("{message}");
+                })?;
+            ReaderTx::opened(conn)
         };
         let freshness = Freshness {
             status: if overlay_exists {
@@ -426,10 +428,10 @@ impl Server {
             } else {
                 "source_inventory_matched"
             },
-            output_root: connection.metadata_value("output_root")?,
-            corpus_hash: connection.metadata_value("corpus_hash")?,
+            output_root: connection.reader().metadata_value("output_root")?,
+            corpus_hash: connection.reader().metadata_value("corpus_hash")?,
             checked_at_unix_ms: unix_epoch_ms(),
-            files_checked: connection.inventory_snapshot()?.len(),
+            files_checked: connection.reader().inventory_snapshot()?.len(),
             inventory_scan_ms: 0.0,
             refresh: "overlay",
         };
@@ -551,24 +553,28 @@ impl Server {
             .transpose()?;
         let _read_lock = cache::shared_lock(&active_db)?;
         let cached = slot
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| anyhow::anyhow!("database unavailable"))?;
         let connection = cached
             .connection
-            .as_ref()
+            .take()
             .ok_or_else(|| anyhow::anyhow!("database connection unavailable"))?;
-        let result = f(connection);
+        let result = f(connection.reader());
         let after = cache::identity(&active_db);
         let primary_after = linked_primary
             .as_ref()
             .map(|(primary_db, _)| cache::identity(primary_db));
-        let ended = connection.rollback();
-        if let Err(error) = ended {
-            *slot = None;
-            return match result {
-                Err(original) => Err(original.context(format!("query rollback failed: {error}"))),
-                Ok(_) => Err(error.into()),
-            };
+        match connection.deactivate() {
+            Ok(idle) => cached.connection = Some(idle),
+            Err(error) => {
+                *slot = None;
+                return match result {
+                    Err(original) => {
+                        Err(original.context(format!("query rollback failed: {error}")))
+                    }
+                    Ok(_) => Err(error.into()),
+                };
+            }
         }
         let expected_primary = linked_primary.as_ref().map(|(_, id)| id);
         if let Err(error) =

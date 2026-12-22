@@ -146,13 +146,6 @@ impl CodeMapReader {
             .map_err(|err| IndexError::from_anyhow(err.into()))
     }
 
-    /// Begin a deferred read transaction on this connection.
-    pub fn begin_deferred(&self) -> Result<(), IndexError> {
-        self.conn
-            .execute_batch("BEGIN DEFERRED")
-            .map_err(|err| IndexError::from_anyhow(err.into()))
-    }
-
     /// Read a required string value from the `metadata` table by `key`.
     pub fn metadata_value(&self, key: &str) -> Result<String, IndexError> {
         self.conn

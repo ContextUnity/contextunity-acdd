@@ -111,8 +111,17 @@ fn overlay_dir_confined(primary_root: &Path) -> Result<PathBuf> {
         .with_context(|| format!("confine overlays dir under '{}'", primary_canon.display()))
 }
 
-/// Returns `Some(primary_root)` when `root` is a linked Git worktree (never for primary or non-git dirs).
-pub fn linked_worktree_primary(root: &Path) -> Result<Option<PathBuf>> {
+/// The single overlay boundary router: `Some(primary_root)` when `root` is a linked Git worktree
+/// (never for primary or non-git dirs) and `db`, when given, is the default code-map path of `root`,
+/// so an explicit custom `--db` is never redirected to a linked-worktree overlay.
+pub fn boundary_entry(root: &Path, db: Option<&Path>) -> Result<Option<PathBuf>> {
+    if db.is_some_and(|db| db != acdd_core::config::resolve_code_db_path(root, None)) {
+        return Ok(None);
+    }
+    linked_worktree_primary(root)
+}
+
+fn linked_worktree_primary(root: &Path) -> Result<Option<PathBuf>> {
     let canon = canonicalize_macos_var(&canonical_root(root)?);
     let Some(primary) = primary_worktree_root(&canon) else {
         return Ok(None);

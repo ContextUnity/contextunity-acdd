@@ -7,12 +7,12 @@ use pattern::{prepare_search_pattern, PatternMode, PatternSearchDiagnostic, Prep
 use super::syntax::text;
 use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::languages::{self, AstSearchCapabilities, LanguageProfile};
+use acdd_lint::AstMatch;
 pub(crate) use anchors::source_may_decode_literal;
 pub(crate) use anchors::source_satisfies_anchors as matchers_satisfy_anchors;
 use anchors::{extract_required_anchors, source_satisfies_anchors};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
-use std::ops::Range;
 use std::sync::Arc;
 use tree_sitter::{Node as Syntax, Parser, Tree};
 
@@ -157,7 +157,9 @@ fn structural_match(
         if p.is_empty() {
             return t.is_empty();
         }
-        if let Some(name) = text(p[0], ps).strip_prefix("__ACDD_MANY_") {
+        // Only a leaf token is a wildcard; a container whose text merely starts with the marker is not.
+        let leaf = (p[0].child_count() == 0).then(|| text(p[0], ps));
+        if let Some(name) = leaf.and_then(|t| t.strip_prefix("__ACDD_MANY_")) {
             return match_wildcard_sequence(name, (&p[1..], t), (ps, ts), caps, budget, options);
         }
         if t.is_empty()
@@ -195,8 +197,8 @@ fn structural_match(
 pub struct SearchPage {
     /// Match records returned for this page.
     pub items: Vec<serde_json::Value>,
-    /// Exact byte span of each item, in the same order.
-    pub spans: Vec<Range<usize>>,
+    /// Span, parent span, and `$VAR` bindings of each item, in the same order.
+    pub ast_matches: Vec<AstMatch>,
     /// Number of matching syntax nodes observed while producing the page.
     pub matched: usize,
     /// Whether the syntax tree was fully traversed for this query.
@@ -208,14 +210,14 @@ pub struct SearchPage {
 impl SearchPage {
     fn new(
         items: Vec<serde_json::Value>,
-        spans: Vec<Range<usize>>,
+        ast_matches: Vec<AstMatch>,
         matched: usize,
         complete: bool,
         work_limited: bool,
     ) -> Self {
         Self {
             items,
-            spans,
+            ast_matches,
             matched,
             complete,
             work_limited,
@@ -324,7 +326,7 @@ fn record_tree_match(
     bounded: bool,
     matched_count: &mut usize,
     matches: &mut Vec<serde_json::Value>,
-    spans: &mut Vec<Range<usize>>,
+    ast_matches: &mut Vec<AstMatch>,
 ) -> bool {
     *matched_count += 1;
     if *matched_count <= target.offset {
@@ -333,8 +335,15 @@ fn record_tree_match(
     if matches.len() == target.limit {
         return true;
     }
+    let bindings = (captures.iter())
+        .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+        .collect();
+    ast_matches.push(AstMatch {
+        span: node.byte_range(),
+        parent_span: node.parent().map(|parent| parent.byte_range()),
+        bindings,
+    });
     matches.push(json!({"path":target.path,"line":node.start_position().row+1,"end_line":node.end_position().row+1,"text":text(node,target.source),"captures":captures}));
-    spans.push(node.byte_range());
     !bounded && matches.len() >= target.limit
 }
 
@@ -346,7 +355,7 @@ struct TreeWalk<'v> {
     syntax: Option<Arc<CompiledSyntaxGrammar>>,
     budget: SearchBudget,
     matches: Vec<serde_json::Value>,
-    spans: Vec<Range<usize>>,
+    ast_matches: Vec<AstMatch>,
     matched_count: usize,
     page: Option<SearchPage>,
 }
@@ -368,7 +377,7 @@ impl<'v> TreeWalk<'v> {
             syntax,
             budget,
             matches: Vec::new(),
-            spans: Vec::new(),
+            ast_matches: Vec::new(),
             matched_count: 0,
             page: None,
         })
@@ -398,7 +407,11 @@ impl<'v> TreeWalk<'v> {
         if self.budget.exhausted {
             return self.finish(false, true);
         }
-        let (count, matches, spans) = (&mut self.matched_count, &mut self.matches, &mut self.spans);
+        let (count, matches, spans) = (
+            &mut self.matched_count,
+            &mut self.matches,
+            &mut self.ast_matches,
+        );
         if matched && record_tree_match(node, target, captures, bounded, count, matches, spans) {
             return self.finish(false, false);
         }
@@ -408,7 +421,7 @@ impl<'v> TreeWalk<'v> {
     fn finish(&mut self, complete: bool, work_limited: bool) -> bool {
         let (items, spans) = (
             std::mem::take(&mut self.matches),
-            std::mem::take(&mut self.spans),
+            std::mem::take(&mut self.ast_matches),
         );
         let page = SearchPage::new(items, spans, self.matched_count, complete, work_limited);
         self.page = Some(page);

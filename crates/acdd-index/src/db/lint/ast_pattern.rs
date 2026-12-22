@@ -9,7 +9,7 @@ use super::types::{ArchSourceProvider, IndexedNode, LintIndexData, LintViolation
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher, SearchPage};
 use crate::ast::SEARCH_MATCH_HORIZON;
 use crate::db::source::VerifiedSourceCache;
-use acdd_lint::{ArchitectureConfig, AstPatternSpec, ZoneSelector};
+use acdd_lint::{ArchitectureConfig, AstMatch, AstPatternSpec, ZoneSelector};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use rusqlite::Connection;
@@ -144,7 +144,7 @@ pub(super) fn compile_rules<'a>(
 }
 
 /// Exact leaf spans per rule slot for one file, from a single parse of every active leaf matcher.
-type LeafSpans<'a> = BTreeMap<usize, HashMap<&'a str, Vec<Range<usize>>>>;
+type LeafSpans<'a> = BTreeMap<usize, HashMap<&'a str, Vec<AstMatch>>>;
 
 fn ensure_complete(id: &str, page: &SearchPage, path: &str, limit: usize) -> Result<()> {
     if page.work_limited {
@@ -186,7 +186,7 @@ fn search_file<'a>(
         spans
             .entry(slot)
             .or_default()
-            .insert(leaf, entry.page.spans);
+            .insert(leaf, entry.page.ast_matches);
     }
     Ok(spans)
 }
@@ -194,7 +194,7 @@ fn search_file<'a>(
 /// Kept spans of one rule with their 1-based start lines (spans are sorted, so lines count forward).
 fn rule_hits(
     spec: &AstPatternSpec,
-    leaf_spans: &HashMap<&str, Vec<Range<usize>>>,
+    leaf_spans: &HashMap<&str, Vec<AstMatch>>,
     source: &str,
 ) -> Vec<(usize, Range<usize>)> {
     let (mut pos, mut line) = (0, 1);

@@ -690,7 +690,7 @@ fn linked_worktree_overlay_parity_tombstones_anchor_and_pruning() {
     let primary_root = primary.root().to_path_buf();
     let primary_db = primary.db().to_path_buf();
     // Non-git directory is never treated as a linked worktree.
-    assert!(overlay::linked_worktree_primary(&primary_root)
+    assert!(overlay::boundary_entry(&primary_root, None)
         .unwrap()
         .is_none());
 
@@ -699,7 +699,7 @@ fn linked_worktree_overlay_parity_tombstones_anchor_and_pruning() {
     git(&primary_root, &["commit", "-m", "initial"]);
 
     // Primary worktree itself returns None (no self-overlay).
-    assert!(overlay::linked_worktree_primary(&primary_root)
+    assert!(overlay::boundary_entry(&primary_root, None)
         .unwrap()
         .is_none());
 

@@ -40,7 +40,7 @@ pub(super) fn linked_worktree_overlay_paths(
     primary_candidate: &Path,
 ) -> Option<(PathBuf, PathBuf)> {
     // allow-discard: fall back to legacy candidate lookup when worktree overlay path is unavailable
-    let primary = acdd_index::db::facade::overlay::linked_worktree_primary(worktree).ok()??;
+    let primary = acdd_index::db::facade::overlay::boundary_entry(worktree, None).ok()??;
     let overlay =
         // allow-discard: fall back to legacy candidate lookup when overlay path cannot be confined
         acdd_index::db::facade::overlay::overlay_path_for_worktree(&primary, worktree).ok()?;
@@ -71,7 +71,7 @@ pub(super) fn open_code_db_readonly_result(
                     )
                 });
         }
-        if acdd_index::db::facade::overlay::linked_worktree_primary(worktree)
+        if acdd_index::db::facade::overlay::boundary_entry(worktree, None)
             .map_err(|err| {
                 AcddError::new(
                     ErrorCode::BackendConflict,
@@ -142,7 +142,7 @@ pub(crate) fn open_strict_readonly_code_snapshot(
         }
         if let Some(primary_root) =
             // allow-discard: non-blocking snapshot returns None when primary lookup fails
-            acdd_index::db::facade::overlay::linked_worktree_primary(worktree)
+            acdd_index::db::facade::overlay::boundary_entry(worktree, None)
                     .ok()
                     .flatten()
         {
@@ -335,7 +335,7 @@ pub(crate) fn try_refresh_linked_overlay(
     pre_scan: Option<&acdd_index::scanner::ScanReport>,
     before_publish: Option<&(dyn Fn() -> anyhow::Result<()> + Sync)>,
 ) -> anyhow::Result<bool> {
-    let Some(primary) = acdd_index::db::facade::overlay::linked_worktree_primary(worktree)? else {
+    let Some(primary) = acdd_index::db::facade::overlay::boundary_entry(worktree, Some(db))? else {
         return Ok(false);
     };
     let primary_db = acdd_core::config::resolve_code_db_path(&primary, None);

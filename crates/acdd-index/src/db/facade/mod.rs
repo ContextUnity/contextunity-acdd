@@ -6,6 +6,7 @@ pub use batch_facade::SymbolDefiningPathMap;
 pub mod codemap;
 pub mod codemap_handle;
 mod context_facade;
+pub mod deferred_tx;
 pub mod hook_facts;
 pub mod overlay;
 pub mod pipeline_facade;
