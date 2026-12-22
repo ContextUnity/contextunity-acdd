@@ -197,6 +197,8 @@ struct LoopEdgeState {
     first_true_line: Option<usize>,
     first_false_line: Option<usize>,
     saw_unknown_or_true: bool,
+    /// An occurrence whose call site is ambiguous, unrecorded, or truncated: whether it lies in a loop is unknown.
+    saw_unknown: bool,
 }
 
 /// ADR 0017 site/occurrence join resolving `in_loop` for call edges and external calls.
@@ -238,6 +240,7 @@ impl<'a> InLoopIndex<'a> {
                     }
                     None => {
                         state.saw_unknown_or_true = true;
+                        state.saw_unknown = true;
                     }
                 }
             }
@@ -248,7 +251,7 @@ impl<'a> InLoopIndex<'a> {
         })
     }
 
-    fn matches_edge(&self, src_hash: i64, dst_hash: i64, wanted: bool) -> Option<usize> {
+    pub(super) fn matches_edge(&self, src_hash: i64, dst_hash: i64, wanted: bool) -> Option<usize> {
         let state = self.edge_state.get(&(src_hash, dst_hash))?;
         if wanted {
             state.first_true_line
@@ -259,43 +262,47 @@ impl<'a> InLoopIndex<'a> {
         }
     }
 
+    /// Whether some call site of the edge has an unknown `in_loop` (ambiguous, unrecorded, or truncated).
+    pub(super) fn has_unknown_site(&self, src_hash: i64, dst_hash: i64) -> bool {
+        (self.edge_state.get(&(src_hash, dst_hash))).is_some_and(|state| state.saw_unknown)
+    }
+
     fn matches_external(
         &self,
         index: &LintIndexData,
         ext: &ExternalOccurrence,
         wanted: bool,
     ) -> bool {
-        let Some(line) = ext.line else {
-            return false;
-        };
-        let Some(callee) = acdd_lint::normalize_external_symbol_segments(ext.display_symbol())
+        self.external_caller(index, ext, Some(wanted)).is_some()
+    }
+
+    /// The innermost callable with call-site facts that encloses `ext`, when its recorded call site's `in_loop` equals
+    /// `wanted` (`None` admits any site).
+    pub(super) fn external_caller<'i>(
+        &self,
+        index: &'i LintIndexData,
+        ext: &ExternalOccurrence,
+        wanted: Option<bool>,
+    ) -> Option<&'i IndexedNode> {
+        let line = ext.line?;
+        let callee = acdd_lint::normalize_external_symbol_segments(ext.display_symbol())
             .into_iter()
-            .last()
-        else {
-            return false;
-        };
-        let (Some(nodes), Some(by_path)) = (&index.nodes, &index.nodes_by_path) else {
-            return false;
-        };
-        let Some(hashes) = by_path.get(&ext.path) else {
-            return false;
-        };
-        let mut enclosing = hashes
-            .iter()
+            .last()?;
+        let (nodes, by_path) = (index.nodes.as_ref()?, index.nodes_by_path.as_ref()?);
+        let caller = (by_path.get(&ext.path)?.iter())
             .filter_map(|h| nodes.get(h))
             .filter(|n| {
                 line >= n.line
                     && line <= n.end_line
                     && self.call_sites_by_node.contains_key(&n.hash)
             })
-            .min_by_key(|n| n.end_line.saturating_sub(n.line));
-        let Some(caller) = enclosing.take() else {
-            return false;
-        };
-        self.call_sites_by_node
-            .get(&caller.hash)
-            .and_then(|info| info.unique_site(line, callee))
-            .is_some_and(|site| site.in_loop == wanted)
+            .min_by_key(|n| n.end_line.saturating_sub(n.line))?;
+        let site = self
+            .call_sites_by_node
+            .get(&caller.hash)?
+            .unique_site(line, callee);
+        let admitted = wanted.is_none_or(|w| site.is_some_and(|s| s.in_loop == w));
+        admitted.then_some(caller)
     }
 }
 

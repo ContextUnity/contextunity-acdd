@@ -1,0 +1,2 @@
+# Python standard-library and ubiquitous HTTP I/O the `perf.no_io_in_loop` lint follows.
+io_sinks = ["open", "subprocess.run", "subprocess.check_output", "subprocess.check_call", "subprocess.Popen", "os.listdir", "requests.get", "requests.post", "urllib.request.urlopen"]

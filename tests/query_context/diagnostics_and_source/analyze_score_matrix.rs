@@ -39,7 +39,7 @@ fn assert_perf_unavailable_and_omitted(card: &acdd_index::db::analyze::score::Sc
     assert!(perf
         .coverage_note
         .as_deref()
-        .is_some_and(|n| n.contains("PERF-*")));
+        .is_some_and(|n| n.contains("no Performance rules evaluated")));
     let (wsum, wtot) = card
         .axes
         .iter()
@@ -52,6 +52,22 @@ fn assert_perf_unavailable_and_omitted(card: &acdd_index::db::analyze::score::Sc
         "expected Performance weight 0.10 omitted, got {wtot}"
     );
     assert_eq!(card.overall_score, ((wsum / wtot) * 100.0).round() / 100.0);
+}
+
+/// The built-in `perf.no_io_in_loop` evaluates the Performance axis: full coverage and no violations.
+fn assert_perf_evaluated(card: &acdd_index::db::analyze::score::Scorecard) {
+    use acdd_index::db::analyze::score::model::AxisCoverage;
+    use acdd_lint::ScoreAxisId;
+    let perf = card
+        .axes
+        .iter()
+        .find(|a| a.id == ScoreAxisId::Performance)
+        .unwrap();
+    assert_eq!(
+        (perf.coverage, perf.score, perf.density),
+        (AxisCoverage::Full, 100.0, 0.0)
+    );
+    assert_eq!(perf.coverage_note, None);
 }
 
 #[test]
@@ -92,8 +108,19 @@ fn analyze_score_contract_matrix() {
     assert_eq!(empty.overall_score, 100.0);
     assert_eq!(empty.ai_slop_index, 0.0);
     assert_eq!(empty.grade, ScoreGrade::A);
-    assert_perf_unavailable_and_omitted(&empty);
-    let dis_lint: acdd_lint::ArchitectureConfig = serde_yaml::from_str("rules:\n  - { id: PERF-OFF, enabled: false, kind: ast_pattern, from: { paths: [\"src/**\"], languages: [\"rust\"] }, ast_pattern: \"x()\", message: \"off\" }\n").unwrap();
+    assert_perf_evaluated(&empty);
+    let mut dis_lint: acdd_lint::ArchitectureConfig = serde_yaml::from_str("rules:\n  - { id: PERF-OFF, enabled: false, kind: ast_pattern, from: { paths: [\"src/**\"], languages: [\"rust\"] }, ast_pattern: \"x()\", message: \"off\" }\n").unwrap();
+    dis_lint.settings = std::collections::BTreeMap::from([(
+        "perf.no_io_in_loop".to_owned(),
+        acdd_lint::RuleOverride {
+            common: acdd_lint::CommonSettings {
+                enabled: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )])
+    .into();
     let dis_card: Scorecard = serde_json::from_value(
         analyze_with_mode(
             &empty_conn,
@@ -342,7 +369,7 @@ fn analyze_score_contract_matrix() {
     let axis3 = axis(ScoreAxisId::DuplicationDeadWeight);
     let axis4 = axis(ScoreAxisId::AgentIntegrityErrorHygiene);
     let axis5 = axis(ScoreAxisId::TestSignalIsolation);
-    assert_perf_unavailable_and_omitted(&full);
+    assert_perf_evaluated(&full);
     assert!(
         axis1.signals.keys().any(|k| k.starts_with("cycles.")),
         "expected cycles signal in Axis 1, got {:?}",

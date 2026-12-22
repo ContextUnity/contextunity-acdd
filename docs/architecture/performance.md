@@ -490,22 +490,27 @@ PF-007 hot-path optimizations also cache the compiled JS/TS/TSX `SyntaxGrammarSp
   message: "Call acdd_core::platform::sys::trim_allocator() instead of raw libc::malloc_trim"
 ```
 
-### `PERF-NO-IO-IN-LOOP` Enforcement Policy (`PF-008`)
+### `perf.no_io_in_loop` Enforcement Policy (`PF-008`, `LN-008`)
 
-`PERF-NO-IO-IN-LOOP` in `.acdd/lint/rules.yaml` runs at `severity: error` workspace-wide so new N+1 filesystem, subprocess, or database I/O inside loops fails lint immediately. Pure-CPU and batch-sink DB submodules stay explicitly excluded from `to.exclude_paths` in `.acdd/lint/rules.yaml`, and `.acdd/lint/allow.yaml` records strictly the 6 irreducible bounded/state-machine/virtual-FS loops. Each entry is scoped to its loop-owning `caller` and carries a `reason`, so a new loop in the same file still errors and the entry costs `0.0` in `analyze --mode score` (an entry without `caller` or `reason` is legacy and costs `0.5` `lint.allow_override`; an entry matching no finding on a full run warns `lint.stale_allow_entry`):
+`perf.no_io_in_loop` is a built-in rule (`warn` by default, active in every repository, charging the `Performance` score axis through its rule metadata). It reports a loop-body call that reaches an I/O sink within `max_hops` calls (default `3`, at most `4`): the I/O sinks are the `io_sinks` symbols of the bundled and local framework manifests (a list of external symbols matched on `::`, `.`, and `/` segments, merged across bundled and local packs and masked by `enabled = false`; bundled: Rust `std::fs`/`File`/`OpenOptions`/`Command`, Python `open`/`subprocess`/`requests`, Node `fs`/`child_process`), so the rule carries no language branches. The reach is a memoized breadth-first search over confident call edges from each callee, so cycles terminate and every helper is searched once; the finding names the loop-owning `caller`, the first helper in `via`, and the sink. A call site whose loop context is unknown (ambiguous, unrecorded, or truncated call-site facts) and that reaches a sink is never counted as clean: the run lists `perf.no_io_in_loop` under `skipped_rules` with the number of such sites (partial coverage), and `analyze --mode score` marks the `Performance` axis partial. `acdd lint --live-edit` evaluates the same rule over the edited buffers. This repository sets `severity: error` in `.acdd/lint/zones.yaml`, so new N+1 filesystem or subprocess I/O inside loops fails lint immediately, and `.acdd/lint/allow.yaml` records strictly the 12 irreducible bounded loops below. Each entry is scoped to its loop-owning `caller` and carries a `reason`, so a new loop in the same file still errors and the entry costs `0.0` in `analyze --mode score` (an entry without `caller` or `reason` is legacy and costs `0.5` `lint.allow_override`; an entry matching no finding on a full run warns `lint.stale_allow_entry`):
 
 | File | Caller / Mechanism | Target | Rationale |
 | :--- | :--- | :--- | :--- |
 | `crates/acdd-core/src/git/mod.rs` | `list_owned_worktrees_info` -> `verify_owned_worktree_registration` | `std::fs::read` | Validates `.git` gitdir pointer per registered linked worktree |
 | `crates/acdd-core/src/platform/sys.rs` | `cgroup_v2_available_memory_bytes` -> `cgroup_v2_headroom_at` | `fs::read_to_string` | Walks ancestor cgroup v2 sysfs files (`memory.max`, `memory.current`) |
-| `crates/acdd-state/src/usecases/run.rs` | `drive_task_gates` -> `execute_gate_node` | `SqliteTx.apply_transition_plan` | Sequential durable gate state machine |
+| `crates/acdd-index/build.rs`, `crates/acdd-index/build_vocabularies.rs` | `emit_language_profile_digest`, `generate_vocabularies_to` | `std::fs::read`, `std::fs::read_to_string` | Build scripts reading their fixed input lists once |
+| `crates/acdd-index/src/reader/mod.rs` | `read_batch` -> `acdd_read_single` | `File::open` | One bounded batch of distinct caller-selected files |
+| `crates/acdd-index/src/reader/search.rs` | `search_directory_or_glob` -> `is_binary_prefix` | `File::open` | One scan over the admitted candidate files |
+| `crates/acdd-state/src/git_ops/task_snapshot.rs` | `rollback_snapshot_restore` -> `rollback_snapshot_path` | `fs::read` | Restores each recorded snapshot path once |
+| `crates/acdd-state/src/runner/command.rs` | `execute_gate_commands` -> `shell_command` | `Command::new` | Independent ordered gate commands whose exit status gates the next |
+| `crates/acdd-state/src/store/sqlite/notify.rs` | `notify_unix_disk_waiters` -> `load_matching_waiter_sock` | `std::fs::read` | One record file per waiter socket |
 | `src/cli/reload.rs` | `matching_servers` -> `linux_matching_server_pid` | `std::fs::read` | Scans per-PID Linux `/proc/<pid>/cmdline` entries |
-| `src/mcp/server/admission.rs` | `Server::admit` -> `check_rebuild_needed` | `CodeMapReader::check_rebuild_needed` | Bounded CAS retry loop (`0..5`) |
-| `src/mcp/server/admission.rs` | `Server::admit` -> `open_or_resume_reader` | `CodeMapReader::open_with_diagnostics` | Bounded CAS retry loop (`0..5`) |
+| `src/state_bridge/docs_domain/walk.rs` | `compute_docs_digest` | `fs::read` | Hashes each admitted documentation file once |
+| `src/state_bridge/lint_domain/check.rs` | `hash_scoped_lint_sources` -> `hash_file_or_marker` | `fs::read` | Hashes each scoped lint source file once |
 
 > [!IMPORTANT]
-> Invariant: Zero-Warning `PERF-NO-IO-IN-LOOP` Baseline
+> Invariant: Zero-Warning `perf.no_io_in_loop` Baseline
 >
-> `PERF-NO-IO-IN-LOOP` enforces `severity: error` workspace-wide with 0 errors, 0 warnings, and strictly the 6 narrow caller-scoped entries above in `.acdd/lint/allow.yaml`. Never suppress real N+1 loops in `.acdd/lint/allow.yaml`.
+> `perf.no_io_in_loop` enforces `severity: error` workspace-wide with 0 errors, 0 warnings, and strictly the 12 narrow caller-scoped entries above in `.acdd/lint/allow.yaml`. Never suppress real N+1 loops in `.acdd/lint/allow.yaml`.
 
-- INV-NO-IO-IN-LOOP-ZERO-WARNINGS: Enforce `PERF-NO-IO-IN-LOOP` at `severity: error` with 0 errors, 0 warnings, and strictly 6 irreducible caller-scoped baseline entries in `.acdd/lint/allow.yaml`. [`list_owned_worktrees_info`](../../crates/acdd-core/src/git/mod.rs) [`cgroup_v2_available_memory_bytes`](../../crates/acdd-core/src/platform/sys.rs) [`drive_task_gates`](../../crates/acdd-state/src/usecases/run.rs) [`matching_servers`](../../src/cli/reload.rs) [`admit`](../../src/mcp/server/admission.rs).
+- INV-NO-IO-IN-LOOP-ZERO-WARNINGS: Enforce `perf.no_io_in_loop` at `severity: error` with 0 errors, 0 warnings, and strictly 12 irreducible caller-scoped baseline entries in `.acdd/lint/allow.yaml`. [`list_owned_worktrees_info`](../../crates/acdd-core/src/git/mod.rs) [`cgroup_v2_available_memory_bytes`](../../crates/acdd-core/src/platform/sys.rs) [`matching_servers`](../../src/cli/reload.rs) [`read_batch`](../../crates/acdd-index/src/reader/mod.rs) [`execute_gate_commands`](../../crates/acdd-state/src/runner/command.rs).

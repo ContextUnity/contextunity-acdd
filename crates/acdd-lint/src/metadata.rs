@@ -73,6 +73,7 @@ impl BuiltinRuleId {
             | R::SyntaxAlwaysTrueEquality
             | R::SyntaxSwallowedError
             | R::UnresolvedImport => (A::AgentIntegrityErrorHygiene, None),
+            R::PerfNoIoInLoop => (A::Performance, None),
         };
         RuleMetadata { axis, dominance }
     }

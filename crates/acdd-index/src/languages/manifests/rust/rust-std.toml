@@ -1,5 +1,7 @@
 # Rust standard library prelude traits and fundamental types
 enabled = true
+# I/O the `perf.no_io_in_loop` lint follows: external symbols (matched on `::`, `.`, `/` segments).
+io_sinks = ["std::fs::read", "std::fs::read_to_string", "std::fs::write", "std::fs::OpenOptions::open", "std::fs::File::open", "std::fs::File::create", "std::process::Command::new", "fs::read", "fs::read_to_string", "fs::write", "OpenOptions::open", "File::open", "File::create", "Command::new"]
 
 [[class_hierarchy_receivers]]
 bases = ["std::process::Command", "Command"]

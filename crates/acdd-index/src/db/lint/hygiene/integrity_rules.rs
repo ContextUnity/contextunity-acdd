@@ -43,9 +43,10 @@ pub(in crate::db::lint) fn collect_integrity_violations(
     Ok(())
 }
 
-/// Test scopes whose assertions weakened against the baseline revision while the diff changes production
-/// callables: fewer strict or total assertions, a changed expected literal, or an added skip marker. Assertions a test
-/// gained through helpers it newly calls count as its own; a removed test counts as fully weakened.
+/// Test scopes whose assertions weakened against the baseline revision: fewer strict or total assertions or an added
+/// skip marker (an expected literal replaced by another is neutral). Assertions a test gained through helpers it newly
+/// calls, however deep, count as its own; a removed test counts as fully weakened. Test-only diffs are evaluated too;
+/// the finding names the changed production callables the test reaches, if any.
 fn test_weakening(
     conn: &Connection,
     index: &mut LintIndexData,
@@ -53,28 +54,24 @@ fn test_weakening(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let production = revs.changed_production();
-    if production.is_empty() {
-        return Ok(());
-    }
     index.ensure_nodes(conn)?;
     index.ensure_edges(conn)?;
     let calls = test_callees(conn, index, revs)?;
     let mut weakened =
         |(id, line): (&Identity, usize), reasons: &[String], reached: Vec<&Identity>| {
-            let named = if reached.is_empty() {
-                production.iter().copied().collect::<Vec<_>>()
-            } else {
-                reached
-            };
-            let named: Vec<&str> = (named.into_iter().take(MAX_NAMED_SYMBOLS))
+            let named: Vec<&str> = (reached.into_iter().take(MAX_NAMED_SYMBOLS))
                 .map(|id| id.1.as_str())
                 .collect();
+            let touched = if named.is_empty() {
+                String::new()
+            } else {
+                format!(" while the diff changes production: {}", named.join(", "))
+            };
             let message = format!(
-                "test '{}' weakened vs {} ({}) while the diff changes production: {}",
+                "test '{}' weakened vs {} ({}){touched}",
                 id.1,
                 label,
-                reasons.join(", "),
-                named.join(", ")
+                reasons.join(", ")
             );
             let rule = BuiltinRuleId::SyntaxWeakenedAssertion;
             report(violations, rule, (id, line), message);
@@ -169,25 +166,7 @@ fn weakening(base: &TestFacts, now: &TestFacts) -> Vec<String> {
     if now.skips > base.skips {
         reasons.push(format!("skip markers {} -> {}", base.skips, now.skips));
     }
-    let lost = unmatched(&base.literals, &now.literals);
-    let gained = unmatched(&now.literals, &base.literals);
-    if let (Some(old), Some(new)) = (lost.first(), gained.first()) {
-        reasons.push(format!("expected literal {old:?} -> {new:?}"));
-    }
     reasons
-}
-
-/// Entries of `from` left after removing one match in `other` per entry of `other`.
-fn unmatched<'a>(from: &'a [String], other: &[String]) -> Vec<&'a String> {
-    let mut left: Vec<&String> = other.iter().collect();
-    let mut rest = Vec::new();
-    for item in from {
-        match left.iter().position(|l| *l == item) {
-            Some(at) => drop(left.swap_remove(at)),
-            None => rest.push(item),
-        }
-    }
-    rest
 }
 
 /// The callees of every current test scope from indexed call edges, with the test facts of the helpers among them.
@@ -210,9 +189,25 @@ fn test_callees<'i>(
         tests.extend(node.map(|n| (n.hash, id)));
     }
     let calls = (edges.iter()).filter(|e| e.kind == EdgeKind::Calls && e.is_confident());
-    let pairs: Vec<(&Identity, &IndexedNode)> = calls
-        .filter_map(|e| Some((*tests.get(&e.src_hash)?, nodes.get(&e.dst_hash)?)))
-        .collect();
+    let mut out: HashMap<i64, Vec<&IndexedNode>> = HashMap::new();
+    for (src, dst) in calls.filter_map(|e| Some((e.src_hash, nodes.get(&e.dst_hash)?))) {
+        out.entry(src).or_default().push(dst);
+    }
+    // Test helpers are followed transitively: an assertion moved into a nested helper still counts for the test.
+    let mut pairs: Vec<(&Identity, &IndexedNode)> = Vec::new();
+    for (&root, &test) in &tests {
+        let (mut seen, mut stack) = (HashSet::from([root]), vec![root]);
+        while let Some(at) = stack.pop() {
+            for &callee in out.get(&at).into_iter().flatten() {
+                if seen.insert(callee.hash) {
+                    pairs.push((test, callee));
+                    if is_test_helper(callee, index) {
+                        stack.push(callee.hash);
+                    }
+                }
+            }
+        }
+    }
     let helper_ids: Vec<&str> = (pairs.iter())
         .filter(|(_, n)| is_test_helper(n, index))
         .map(|(_, n)| n.id.as_str())

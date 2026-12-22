@@ -42,6 +42,9 @@ pub struct FrameworkManifest {
     /// Relative path prefixes or segments treated as test contexts by dead_tails.
     #[serde(default)]
     pub test_context_paths: Vec<String>,
+    /// External symbols (matched on `::`, `.`, `/` segments) of filesystem, subprocess, or network I/O that `perf.no_io_in_loop` follows.
+    #[serde(default)]
+    pub io_sinks: Vec<String>,
 }
 
 /// External members supplied by a known base class.
@@ -436,6 +439,7 @@ impl FrameworkManifest {
                 self.subclass_entrypoints,
                 &bundled.subclass_entrypoints,
             ),
+            io_sinks: merge_unique_strings(self.io_sinks, &bundled.io_sinks),
             test_context_paths: merge_unique_strings(
                 self.test_context_paths,
                 &bundled.test_context_paths,
@@ -521,6 +525,7 @@ impl FrameworkManifest {
         }
         validate_string_list(&self.subclass_entrypoints, "subclass_entrypoints")?;
         validate_string_list(&self.test_context_paths, "test_context_paths")?;
+        validate_string_list(&self.io_sinks, "io_sinks")?;
         Ok(())
     }
 

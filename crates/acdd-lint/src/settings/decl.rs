@@ -48,6 +48,7 @@ closed_lint_enum! {
         DesignDepthOverWideVisibility => "arch.design_depth.over_wide_visibility",
         DesignDepthExtractedStateCarrier => "arch.design_depth.extracted_state_carrier",
         UnresolvedImport => "arch.unresolved_import",
+        PerfNoIoInLoop => "perf.no_io_in_loop",
         DuplicatesExact => "duplicates.exact",
         DuplicatesBlock => "duplicates.block",
         DuplicatesSimilar => "duplicates.similar",
@@ -104,6 +105,7 @@ closed_lint_enum! {
         MinSimilarPercent => "min_similar_percent",
         MinCallees => "min_callees",
         MinParams => "min_params",
+        MaxHops => "max_hops",
         CeilingMargin => "ceiling_margin",
         HarnessRoots => "harness_roots",
         Zones => "zones",
@@ -256,7 +258,7 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
         at_least: &[(RuleOption::MaxCognitiveComplexityCeiling, RuleOption::MaxCognitiveComplexity)],
         ..rule("syntax.cognitive_complexity_exceeded", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable cognitive complexity exceeds the configured ratchet limit.", "Flatten nesting, use early returns, or extract cohesive domain phases with narrow inputs (do not smear branches into a single-caller state-carrier helper).")
     },
-    rule("syntax.weakened_assertion", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Test whose assertions were removed, relaxed, re-expected, or skipped while the same diff changes production code.", "Restore the removed or relaxed assertions and fix production code, or explain the contract change; never add skip/ignore markers to silence failures."),
+    rule("syntax.weakened_assertion", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Test whose assertions were removed, relaxed, or skipped in the diff (an expected literal replaced by another is neutral).", "Restore the removed or relaxed assertions and fix production code, or explain the contract change; never add skip/ignore markers to silence failures."),
     rule("syntax.suppression_growth", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Diagnostic suppression (lint, type-check, or warning) added without a stated reason vs diff baseline.", "Fix the underlying diagnostic instead of silencing it; only add a suppression with an explicit reason in the language's supported form."),
     rule("syntax.special_case", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production code reads a test-environment flag, or branches on a literal that a strict test assertion expects while no config file or other production owner holds it.", "Implement the general behavior or move legitimate constants into one config owner; never branch on test environments or hardcode expected outputs."),
     RuleDecl {
@@ -294,6 +296,10 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
         ..rule("arch.design_depth.extracted_state_carrier", Arch, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Newly added same-file single-caller private helper carrying many non-receiver parameters whose caller dropped across the cognitive complexity ceiling.", "Simplify the caller's control flow directly (early returns, data-driven tables, or cohesive phases with narrow inputs) instead of extracting a state-carrier helper.")
     },
     rule("arch.unresolved_import", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Import resolves to no workspace symbol, is no standard-library module, and names no dependency of the nearest manifest.", "Declare the dependency in the nearest manifest, fix the import path, or remove the dead import; do not silence with wildcard ignores."),
+    RuleDecl {
+        options: &[OptionDecl { max: 4, ..count(RuleOption::MaxHops, OptionKind::Count(3)) }],
+        ..rule("perf.no_io_in_loop", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Loop body performs filesystem or subprocess I/O declared by the framework manifests' `io_sinks`, directly or through up to `max_hops` calls (a call site the index cannot resolve counts as partial coverage).", "Move the I/O before the loop and iterate over the preloaded batch; when the loop is a bounded state machine or virtual-filesystem walk, record it in the allow baseline with a reason.")
+    },
     rule("duplicates.exact", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Identical normalized AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract one shared canonical owner or parameterize the variation; do not disguise clones by renaming locals or reordering statements."),
     rule("duplicates.block", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract one shared canonical helper or parameterize the variation; do not copy-paste blocks with cosmetic edits."),
     RuleDecl {

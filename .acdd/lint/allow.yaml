@@ -1,38 +1,74 @@
 version: 1
 entries:
-- rule_id: PERF-NO-IO-IN-LOOP
+- rule_id: perf.no_io_in_loop
   path: crates/acdd-core/src/git/mod.rs
   symbol: std::fs::read
   target: crates/acdd-core/src/git/mod.rs
   caller: list_owned_worktrees_info
   reason: list_owned_worktrees_info calls verify_owned_worktree_registration per registered linked worktree to validate its .git gitdir pointer on disk; bounded by owned linked worktree count and cannot be batched into a single syscall.
-- rule_id: PERF-NO-IO-IN-LOOP
+- rule_id: perf.no_io_in_loop
   path: crates/acdd-core/src/platform/sys.rs
   symbol: fs::read_to_string
   target: crates/acdd-core/src/platform/sys.rs
   caller: cgroup_v2_available_memory_bytes
   reason: cgroup_v2_available_memory_bytes walks ancestor cgroup v2 directories up to root reading memory.max and memory.current virtual sysfs files per level; bounded by cgroup hierarchy depth and virtual sysfs files have no batch syscall.
-- rule_id: PERF-NO-IO-IN-LOOP
-  path: crates/acdd-state/src/usecases/run.rs
-  symbol: crates.acdd-state.src.store.sqlite.tx.SqliteTx.apply_transition_plan
-  target: crates/acdd-state/src/store/sqlite/tx.rs
-  caller: drive_task_gates
-  reason: drive_task_gates is an inherently sequential durable state machine that commits each gate transition via execute_gate_node/apply_transition_plan before advancing to the next dependent gate.
-- rule_id: PERF-NO-IO-IN-LOOP
+- rule_id: perf.no_io_in_loop
+  path: crates/acdd-index/build.rs
+  symbol: std::fs::read
+  target: crates/acdd-index/build.rs
+  caller: emit_language_profile_digest
+  reason: emit_language_profile_digest hashes each language profile source file once at build time; a build script reading its fixed input list is not a runtime hot path.
+- rule_id: perf.no_io_in_loop
+  path: crates/acdd-index/build_vocabularies.rs
+  symbol: std::fs::read_to_string
+  target: crates/acdd-index/build_vocabularies.rs
+  caller: generate_vocabularies_to
+  reason: generate_vocabularies_to reads each vocabulary source file once at build time; a build script reading its fixed input list is not a runtime hot path.
+- rule_id: perf.no_io_in_loop
+  path: crates/acdd-index/src/reader/mod.rs
+  symbol: File::open
+  target: crates/acdd-index/src/reader/mod.rs
+  caller: read_batch
+  reason: read_batch serves one bounded batch of caller-selected files and must open each distinct file to read its requested slice; there is no multi-file read syscall to batch into.
+- rule_id: perf.no_io_in_loop
+  path: crates/acdd-index/src/reader/search.rs
+  symbol: File::open
+  target: crates/acdd-index/src/reader/search.rs
+  caller: search_directory_or_glob
+  reason: search_directory_or_glob scans each admitted candidate file once, opening it to sniff its binary prefix and read its text; the scan is bounded by the admitted file set and has no batch read API.
+- rule_id: perf.no_io_in_loop
+  path: crates/acdd-state/src/git_ops/task_snapshot.rs
+  symbol: fs::read
+  target: crates/acdd-state/src/git_ops/task_snapshot.rs
+  caller: rollback_snapshot_restore
+  reason: rollback_snapshot_restore reads each recorded snapshot path once to restore it; bounded by the snapshot's path list and each file is distinct.
+- rule_id: perf.no_io_in_loop
+  path: crates/acdd-state/src/runner/command.rs
+  symbol: Command::new
+  target: crates/acdd-state/src/runner/process.rs
+  caller: execute_gate_commands
+  reason: execute_gate_commands runs each declared gate command as its own subprocess in order, because every command is an independent step whose exit status gates the next.
+- rule_id: perf.no_io_in_loop
+  path: crates/acdd-state/src/store/sqlite/notify.rs
+  symbol: std::fs::read
+  target: crates/acdd-state/src/store/sqlite/notify.rs
+  caller: notify_unix_disk_waiters
+  reason: notify_unix_disk_waiters reads each waiter socket record file once to match and wake it; bounded by the waiter directory entries and each record is a distinct file.
+- rule_id: perf.no_io_in_loop
   path: src/cli/reload.rs
   symbol: std::fs::read
   target: src/cli/reload.rs
   caller: matching_servers
   reason: matching_servers scans Linux /proc/<pid>/cmdline virtual files via linux_matching_server_pid for processes owned by the current user; /proc exposes per-PID entries with no batch read API.
-- rule_id: PERF-NO-IO-IN-LOOP
-  path: src/mcp/server/admission.rs
-  symbol: crates.acdd-index.src.db.facade.codemap.CodeMapReader.check_rebuild_needed
-  target: crates/acdd-index/src/db/facade/codemap.rs
-  caller: Server::admit
-  reason: Server::admit executes a bounded CAS retry loop (0..5) checking index freshness before opening a snapshot; retries terminate immediately on success or after at most 5 attempts.
-- rule_id: PERF-NO-IO-IN-LOOP
-  path: src/mcp/server/admission.rs
-  symbol: crates.acdd-index.src.db.facade.codemap.CodeMapReader.open_with_diagnostics
-  target: crates/acdd-index/src/db/facade/codemap.rs
-  caller: Server::admit
-  reason: Server::admit executes a bounded CAS retry loop (0..5) opening or resuming CodeMapReader after checking rebuild state; retries terminate immediately on success or after at most 5 attempts.
+- rule_id: perf.no_io_in_loop
+  path: src/state_bridge/docs_domain/walk.rs
+  symbol: fs::read
+  target: src/state_bridge/docs_domain/walk.rs
+  caller: compute_docs_digest
+  reason: compute_docs_digest hashes every admitted documentation file once to build the docs digest; each file is distinct and there is no batch read API.
+- rule_id: perf.no_io_in_loop
+  path: src/state_bridge/lint_domain/check.rs
+  symbol: fs::read
+  target: src/state_bridge/lint_domain/check.rs
+  caller: hash_scoped_lint_sources
+  reason: hash_scoped_lint_sources hashes each scoped lint source file once to bind the lint receipt; each file is distinct and there is no batch read API.

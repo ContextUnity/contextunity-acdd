@@ -118,10 +118,11 @@ impl Default for LintViolation {
 }
 
 impl LintViolation {
-    /// Records the suppression pipeline's classification: the rule's score axis and the enclosing callable.
+    /// Records the suppression pipeline's classification: the rule's score axis and the enclosing callable (a finding that
+    /// already names its `caller` keeps it).
     pub(super) fn classify(&mut self, axis: ScoreAxisId, caller: Option<String>) {
         self.axis = Some(axis);
-        self.caller = caller;
+        self.caller = caller.or(self.caller.take());
     }
 
     /// Marks the finding as already reported by a higher-ranked finding on the same symbol.
