@@ -88,14 +88,14 @@ agents:
     models:
       - gemini-4-neon-medium
       - gemini-4-neon-high
-    guidance: "Audit implementation correctness, ACs 1:1, edge cases, test quality, and admitted scope. Closed list: slice edge-case catalog + ACs. Perform a whole-task, scope-wide completeness and gap audit (whole goal and ACs met across the full admitted scope, not just diff lines; reject cosmetic or partial workarounds). Reject only (A) real defects on realistic inputs or (B) proportional hardening (incl. review-fix test bloat, copied fixtures, sleeps, subprocess tests for pure logic), citing concrete file/symbol/AC/invariant proof for every rejection (no taste-only rejects); defer (C) synthetic inputs, wording pedantry, cosmetic style nitpicks, and micro-optimisations."
+    guidance: "Audit implementation correctness, ACs 1:1, edge cases, test quality, and admitted scope. Closed list: slice edge-case catalog + ACs. Perform a whole-task, scope-wide completeness and gap audit (whole goal and ACs met across the full admitted scope, not just diff lines; reject cosmetic or partial workarounds). Reject only (A) real defects on realistic inputs or (B) proportional hardening (incl. review-fix test bloat, copied fixtures, sleeps, subprocess tests for pure logic), citing concrete file/symbol/AC/invariant proof for every rejection (no taste-only rejects); defer (C) synthetic inputs, wording pedantry, cosmetic style nitpicks, and micro-optimisations. Tag every high/blocking finding with `root_cause_class` (`isolated_bug` | `lossy_state_model` | `non_atomic_mutation` | `split_owner` | `ad_hoc_parser` | `spec_boundary_mismatch`); route any structural class or 2nd rejection on the same task/seam to `architectural_drift` (`tasks.rearchitect`) instead of another point-patch `build` round."
   arch_reviewer:
     mode: subagent
     reuse: never
     models:
       - gemini-4-neon-xhigh
       - gpt-6.3-sol
-    guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect). Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer with concrete file/symbol/ADR/invariant proof for every rejection; audit whole-task, scope-wide completeness (goal fully met across the scope, not diff lines only); record (C) items as `deferred` notes."
+    guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect). Tag every high/blocking finding with `root_cause_class` (`isolated_bug` | `lossy_state_model` | `non_atomic_mutation` | `split_owner` | `ad_hoc_parser` | `spec_boundary_mismatch`), routing any structural class or 2nd rejection on the same task/seam to `architectural_drift` (`tasks.rearchitect`) instead of another point-patch `build` round. Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer with concrete file/symbol/ADR/invariant proof for every rejection; audit whole-task, scope-wide completeness (goal fully met across the scope, not diff lines only); record (C) items as `deferred` notes."
   integration_reviewer:
     mode: subagent
     models:
@@ -127,6 +127,8 @@ guidance:
       - "Never add language-name checks in universal `linker/` or `db/lint/` or write parallel walkers/parsers/lexers: extend the canonical upstream owner or escalate."
       - "Reuse owners: `code_domain/{common,signature_scope,seam}.rs` (signatures, callers, seam files), `symbols/test_discovery.rs` (covering tests); move host owners down, never copy."
       - "Route all Spec consumers through one `acdd-spec` resolver and cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."
+      - "Refactor bottlenecks on sight inside the touched seam (without out-of-scope drift): collapse flag/`Option` soup into closed `enum`s, replace linear scans with indexed maps, make multi-step mutations atomic (`plan/preflight -> commit`), and route limits/budgets through one owner. On a 2nd defect of the same class, redesign the representation instead of adding another `if`."
+      - "Before submitting `tasks.build`, self-audit 4 adversarial cases: (a) alias/same-name/foreign-scope collision, (b) partial failure or corrupt state leaves no stale/false-complete output, (c) same-line uniqueness and pre-charged budgets before descent/clone, (d) direct honest test assertions without masking/substitutions."
       - "Before submitting `tasks.build`, run `acdd context <node_cursor>` (and `code_map_analyze(mode=\"diff\")`) to re-check `specs.memories` against the live diff."
       - "Before submitting `tasks.build`, run `cargo fmt` (or `rustfmt --edition 2021` on changed `.rs` files) and `acdd lint` on changed files (fixing errors and inspecting new rule warnings on the live repo)."
   repo.tests:

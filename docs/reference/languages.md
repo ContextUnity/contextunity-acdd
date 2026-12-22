@@ -77,7 +77,7 @@ Use [configuration](configuration.md) to control admitted paths and [indexing ar
 
 ACDD collects declared dependencies and `ModulePrefix` records from workspace manifests via modular `ManifestParser` plugins before linking:
 
-- **Python**: `pyproject.toml`, `pyrightconfig.json`, `requirements*.txt`, `setup.cfg`, `Pipfile` (workspace-confined import roots from `[tool.pytest.ini_options].pythonpath`, `[tool.pyright].extraPaths`, and top-level `pyrightconfig.json` `extraPaths` with JSONC support; workspace re-exports of external/stdlib symbols classify as `external` / `external_unindexed` rather than `alias_target_missing`)
+- **Python**: `pyproject.toml`, `pyrightconfig.json`, `requirements*.txt`, `setup.cfg`, `Pipfile` (workspace-confined import roots from `[tool.pytest.ini_options].pythonpath`, `[tool.pyright].extraPaths`, and top-level `pyrightconfig.json` `extraPaths` with JSONC support; workspace re-exports of external/stdlib symbols classify as `external` / `external_import_call` rather than `alias_target_missing`)
 - **JavaScript / TypeScript**: `package.json`, lockfiles, `pnpm-workspace.yaml`, `tsconfig*.json`
 - **Rust / Go / JVM**: `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`
 - **PHP / C# / Ruby / C++**: `composer.json` (PSR-4), `*.csproj` (`RootNamespace`), `Gemfile`, `*.gemspec`, `CMakeLists.txt`, `meson.build`
@@ -100,7 +100,7 @@ ACDD collects declared dependencies and `ModulePrefix` records from workspace ma
   - 2–8 distinct targets emit bounded `possible_calls` edges separate from exact calls; >8 widens to `Unknown/Incomplete` (see [ADR 0010](../adr/0010-static-value-flow-and-receiver-resolution.md)).
 - **Trait objects, inheritance & macros**:
   - Rust trait-object dispatch and Python `abc.ABC` methods navigate to the base declaration (`inferred`) plus up to 8 concrete `possible_calls` targets (with explicit `trait_object_dispatch` gaps: `resolved` when `1..=8` indexed implementations exist, `unresolved` when `0` or `> 8`); >8 suppresses concrete fan-out.
-  - Declarative `macro_rules!` struct/enum exports (`rust/macros.rs`) and `impl Trait for $ty` expansions are indexed, while macro invocations record `macro_expansion_not_analyzed` without arbitrary expansion.
+  - Declarative `macro_rules!` item/impl expansions (`languages/programming/rust/macros/`: newtypes, enums, `std::thread_local!`, and standalone impls on unique existing nominal types) project across modules and workspace crates with fail-closed proc/cfg-ambiguous boundaries, while expression-position and unrepresented macro invocations retain explicit `macro_expansion_not_analyzed` (`analysis_gap`) markers.
 - **Rust chains & `Deref`**: tracks multi-segment calls (<=8 segments, 512B), `#[derive(...)]`, `#[derive(clap::Parser)]` `Self` constructors, `#[serde(...)]` callbacks, generic-bounded inherent methods, external Cargo re-exports (`RustForwarding`), nominal `Deref` targets, and `.as_ref()`/`.as_mut()`/`.ok()` transformations.
 - **Rust entrypoints & inline module exports**: Declarative packs in `manifests/rust/` project `rmcp` (`mcp_tool`), `axum`/`actix` (`http_route`), and split-file `clap` (`cli_command_registration -> handles`) entrypoints; scoped inline `mod` blocks publish visibility-aware named and wildcard `pub use` `EXPORTS` facts for crate-root `RustForwarding` resolution.
 
