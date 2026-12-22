@@ -348,6 +348,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
             "arch.design_depth.test_only_param",
             "arch.design_depth.over_wide_visibility",
             "arch.unresolved_import",
+            "perf.no_io_in_loop",
             "duplicates.parallel_helper",
             "duplicates.signature_homonym"
         ])
