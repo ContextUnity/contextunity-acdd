@@ -47,6 +47,7 @@ pub(in crate::db::lint) fn builtin_rule(
             enabled: Some(rule.enabled()),
             severity: Some(rule.severity()),
             invariant: rule.invariant().map(str::to_owned),
+            ..Default::default()
         },
         kind: ArchRuleKind::Builtin,
         from: None,

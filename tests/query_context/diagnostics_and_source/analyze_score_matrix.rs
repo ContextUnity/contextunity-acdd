@@ -25,7 +25,8 @@ fn score_ws(ws: &Workspace) -> Scorecard {
 }
 
 fn assert_perf_unavailable_and_omitted(card: &acdd_index::db::analyze::score::Scorecard) {
-    use acdd_index::db::analyze::score::{AxisCoverage, ScoreAxisId};
+    use acdd_index::db::analyze::score::model::AxisCoverage;
+    use acdd_lint::ScoreAxisId;
     let perf = card
         .axes
         .iter()
@@ -55,7 +56,8 @@ fn assert_perf_unavailable_and_omitted(card: &acdd_index::db::analyze::score::Sc
 
 #[test]
 fn analyze_score_contract_matrix() {
-    use acdd_index::db::analyze::score::{AxisCoverage, ScoreAxisId, ScoreGrade, Scorecard};
+    use acdd_index::db::analyze::score::model::{AxisCoverage, ScoreGrade, Scorecard};
+    use acdd_lint::ScoreAxisId;
 
     // 1. Empty workspace (indexed empty root, zero files/symbols/callables) -> non-NaN, zero hotspots.
     let empty_w = Workspace::new();
@@ -206,7 +208,7 @@ fn analyze_score_contract_matrix() {
     );
     cls_ws.write(
         "docs/guide.md",
-        "See [missing](./does_not_exist.md).\n\n```acdd-rule\nid: PERF-DOC-CLEAN\nseverity: warn\nkind: ast_pattern\nfrom: { paths: [\"src/**\"], languages: [\"rust\"] }\nast_pattern: \"never_matches_anything()\"\nmessage: \"clean\"\n```\n",
+        "See [missing](./does_not_exist.md).\n\n```acdd-rule\nid: PERF-DOC-CLEAN\nseverity: warn\naxis: performance\nkind: ast_pattern\nfrom: { paths: [\"src/**\"], languages: [\"rust\"] }\nast_pattern: \"never_matches_anything()\"\nmessage: \"clean\"\n```\n",
     );
     cls_ws.build();
     let cls_conn = cls_ws.open();
@@ -225,12 +227,14 @@ fn analyze_score_contract_matrix() {
         r#"rules:
   - id: PERF-CHECK-RULE
     severity: warn
+    axis: performance
     kind: ast_pattern
     from: { paths: ["src/**"], languages: ["rust"] }
     ast_pattern: "t_perf()"
     message: "perf"
   - id: TEST-CHECK-RULE
     severity: warn
+    axis: test_signal_isolation
     kind: ast_pattern
     from: { paths: ["src/**"], languages: ["rust"] }
     ast_pattern: "t_test()"
@@ -243,6 +247,7 @@ fn analyze_score_contract_matrix() {
     message: "arch"
   - id: CUSTOM-UNCATEGORIZED
     severity: warn
+    axis: agent_integrity_error_hygiene
     kind: ast_pattern
     from: { paths: ["src/**"], languages: ["rust"] }
     ast_pattern: "t_custom()"
@@ -250,6 +255,13 @@ fn analyze_score_contract_matrix() {
 "#,
     )
     .unwrap();
+    assert!(
+        serde_yaml::from_str::<acdd_lint::ArchitectureConfig>(
+            "rules:\n  - id: PERF-BAD\n    axis: bogus\n    kind: forbid_cycles\n"
+        )
+        .is_err(),
+        "an unknown axis is a schema error"
+    );
     let cls_card: Scorecard = serde_json::from_value(
         analyze_with_mode(
             &cls_conn,
@@ -416,6 +428,24 @@ fn analyze_score_contract_matrix() {
         .unwrap();
     assert_eq!(axis6.denominator_label, "prod_and_doc_files");
     assert_eq!(axis6.signals.get("lint.allow_override"), Some(&1));
+    // A documented entry (`caller` + `reason`) costs nothing; only the legacy fixture above is charged.
+    w.write(
+        ".acdd/lint/allow.yaml",
+        "version: 1\nentries:\n  - rule_id: syntax.swallowed_error\n    path: src/lib.rs\n    caller: run\n    reason: bounded loop\n",
+    );
+    let documented: Scorecard =
+        serde_json::from_value(run_target("src/", 10, Some(w.root())).unwrap()).unwrap();
+    assert_eq!(documented.denominators.allow_entries, 1);
+    assert_eq!(
+        documented
+            .axes
+            .iter()
+            .find(|a| a.id == ScoreAxisId::BoundaryDocAlignment)
+            .unwrap()
+            .signals
+            .get("lint.allow_override"),
+        None
+    );
 
     // R2-F2: Size-normalized tiny vs 2x scaled repo with identical smell density -> identical Axis 3 score.
     let tiny = Workspace::new();

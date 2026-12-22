@@ -202,6 +202,26 @@ closed_wire_enum! {
     }
 }
 
+closed_wire_enum! {
+    /// Canonical closed set of the 7 cleanliness scoring axes (compiled with or without the `lint` feature).
+    pub enum ScoreAxisId {
+        ModularityCohesion => "modularity_cohesion",
+        ApiEncapsulation => "api_encapsulation",
+        DuplicationDeadWeight => "duplication_dead_weight",
+        AgentIntegrityErrorHygiene => "agent_integrity_error_hygiene",
+        TestSignalIsolation => "test_signal_isolation",
+        BoundaryDocAlignment => "boundary_doc_alignment",
+        Performance => "performance",
+    }
+}
+
+impl ScoreAxisId {
+    /// Position in [`Self::ALL`].
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// Declares the persisted node detail keys once: the closed enum plus a `&'static str` constant per key.
 macro_rules! node_detail_keys {
     ($($variant:ident $konst:ident => $wire:literal),+ $(,)?) => {

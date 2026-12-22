@@ -167,6 +167,9 @@ impl RuleSettings {
                 }
             }
             over.common.validate(&ctx)?;
+            if over.common.axis.is_some() {
+                return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("{ctx}.axis is declared by the built-in rule catalog; only repository rules set it")));
+            }
             if let Some(examples) = &over.examples {
                 examples.validate(&format!("{ctx}.examples"))?;
             }

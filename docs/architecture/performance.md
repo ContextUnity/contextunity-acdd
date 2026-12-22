@@ -492,7 +492,7 @@ PF-007 hot-path optimizations also cache the compiled JS/TS/TSX `SyntaxGrammarSp
 
 ### `PERF-NO-IO-IN-LOOP` Enforcement Policy (`PF-008`)
 
-`PERF-NO-IO-IN-LOOP` in `.acdd/lint/rules.yaml` runs at `severity: error` workspace-wide so new N+1 filesystem, subprocess, or database I/O inside loops fails lint immediately. Pure-CPU and batch-sink DB submodules stay explicitly excluded from `to.exclude_paths` in `.acdd/lint/rules.yaml`, and `.acdd/lint/allow.yaml` records strictly the 6 irreducible bounded/state-machine/virtual-FS loops:
+`PERF-NO-IO-IN-LOOP` in `.acdd/lint/rules.yaml` runs at `severity: error` workspace-wide so new N+1 filesystem, subprocess, or database I/O inside loops fails lint immediately. Pure-CPU and batch-sink DB submodules stay explicitly excluded from `to.exclude_paths` in `.acdd/lint/rules.yaml`, and `.acdd/lint/allow.yaml` records strictly the 6 irreducible bounded/state-machine/virtual-FS loops. Each entry is scoped to its loop-owning `caller` and carries a `reason`, so a new loop in the same file still errors and the entry costs `0.0` in `analyze --mode score` (an entry without `caller` or `reason` is legacy and costs `0.5` `lint.allow_override`; an entry matching no finding on a full run warns `lint.stale_allow_entry`):
 
 | File | Caller / Mechanism | Target | Rationale |
 | :--- | :--- | :--- | :--- |
@@ -506,6 +506,6 @@ PF-007 hot-path optimizations also cache the compiled JS/TS/TSX `SyntaxGrammarSp
 > [!IMPORTANT]
 > Invariant: Zero-Warning `PERF-NO-IO-IN-LOOP` Baseline
 >
-> `PERF-NO-IO-IN-LOOP` enforces `severity: error` workspace-wide with 0 errors, 0 warnings, and strictly the 6 narrow symbol-scoped entries above in `.acdd/lint/allow.yaml`. Never suppress real N+1 loops in `.acdd/lint/allow.yaml`.
+> `PERF-NO-IO-IN-LOOP` enforces `severity: error` workspace-wide with 0 errors, 0 warnings, and strictly the 6 narrow caller-scoped entries above in `.acdd/lint/allow.yaml`. Never suppress real N+1 loops in `.acdd/lint/allow.yaml`.
 
-- INV-NO-IO-IN-LOOP-ZERO-WARNINGS: Enforce `PERF-NO-IO-IN-LOOP` at `severity: error` with 0 errors, 0 warnings, and strictly 6 irreducible baseline entries in `.acdd/lint/allow.yaml`. [`list_owned_worktrees_info`](../../crates/acdd-core/src/git/mod.rs) [`cgroup_v2_available_memory_bytes`](../../crates/acdd-core/src/platform/sys.rs) [`drive_task_gates`](../../crates/acdd-state/src/usecases/run.rs) [`matching_servers`](../../src/cli/reload.rs) [`admit`](../../src/mcp/server/admission.rs).
+- INV-NO-IO-IN-LOOP-ZERO-WARNINGS: Enforce `PERF-NO-IO-IN-LOOP` at `severity: error` with 0 errors, 0 warnings, and strictly 6 irreducible caller-scoped baseline entries in `.acdd/lint/allow.yaml`. [`list_owned_worktrees_info`](../../crates/acdd-core/src/git/mod.rs) [`cgroup_v2_available_memory_bytes`](../../crates/acdd-core/src/platform/sys.rs) [`drive_task_gates`](../../crates/acdd-state/src/usecases/run.rs) [`matching_servers`](../../src/cli/reload.rs) [`admit`](../../src/mcp/server/admission.rs).
