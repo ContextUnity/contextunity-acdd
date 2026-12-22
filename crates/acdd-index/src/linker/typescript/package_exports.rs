@@ -10,6 +10,7 @@ use crate::languages::{
     programming::typescript::commonjs::normalize_ts_import,
     types::{self as languages, LanguageFamily},
 };
+use crate::linker::indexing::prefer_runtime_module;
 use crate::linker::traits::{
     insert_package_export, package_export, ModulesByNamespace, PackageExports,
 };
@@ -22,20 +23,69 @@ fn provider<'a>(path: &str, module: &str, modules: &ModulesByNamespace<'a>) -> O
         .get(&LanguageFamily("javascript"))?
         .get(&namespace.namespace)?;
     let owner = languages::workspace_path(path).0;
-    let local: Vec<_> = candidates
+    let mut selected: Vec<_> = candidates
         .iter()
         .copied()
         .filter(|node| languages::workspace_path(&node.path).0 == owner)
         .collect();
-    let candidates = if local.is_empty() && !namespace.relative {
-        candidates.as_slice()
-    } else {
-        &local
-    };
-    match candidates {
-        [node] => Some(*node),
+    if selected.is_empty() && !namespace.relative {
+        selected.clone_from(candidates);
+    }
+    prefer_runtime_module(&mut selected);
+    match selected[..] {
+        [node] => Some(node),
         _ => None,
     }
+}
+
+/// Runtime modules paired with their declaration files.
+fn companion_modules<'a>(modules: &ModulesByNamespace<'a>) -> Vec<(&'a Node, &'a Node)> {
+    modules
+        .get(&LanguageFamily("javascript"))
+        .into_iter()
+        .flat_map(HashMap::values)
+        .filter(|providers| providers.len() > 1)
+        .filter_map(|providers| {
+            let mut runtime = providers.clone();
+            let declaration = prefer_runtime_module(&mut runtime)?;
+            Some((runtime[0], declaration))
+        })
+        .collect()
+}
+
+/// Adds the exports only a declaration file resolves to its runtime module, and reports whether any were
+/// added. Bindings the runtime module resolves, re-exports from another module, or stars into keep their
+/// owner; `default` stays with the runtime module, whose CommonJS form may not be a named binding.
+fn merge_companion_exports<'a>(
+    state: &mut PackageExportBuildState<'a>,
+    companions: &[(&'a Node, &'a Node)],
+    reexported: &HashSet<(&'a str, &'a str)>,
+) -> bool {
+    let mut changed = false;
+    for (runtime, declaration) in companions {
+        let declared = state
+            .interner
+            .lookup_path(&declaration.path)
+            .and_then(|path| state.exports.get(&path))
+            .cloned()
+            .unwrap_or_default();
+        let path = state.interner.intern_path(&runtime.path);
+        let exports = state.exports.entry(path).or_default();
+        for (name_id, node) in declared.into_iter().filter(|(_, node)| node.is_some()) {
+            let name = state.interner.resolve_symbol(name_id);
+            let binding = (runtime.path.as_str(), name);
+            let undeclared = match exports.get(&name_id) {
+                None => true,
+                Some(None) => state.seen.contains(&binding) && !reexported.contains(&binding),
+                Some(Some(_)) => false,
+            };
+            if name != "default" && undeclared {
+                exports.insert(name_id, node);
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 pub(super) fn target<'a>(
@@ -299,13 +349,24 @@ pub(super) fn package_exports<'a>(
             );
         }
     }
-    propagate_package_export_iterations(
-        &mut state.interner,
-        &mut state.exports,
-        &state.seen,
-        &state.stars,
-        &state.pending,
-    );
+    let companions = companion_modules(modules);
+    let reexported = state
+        .pending
+        .iter()
+        .map(|(owner, name, ..)| (*owner, *name))
+        .collect();
+    loop {
+        propagate_package_export_iterations(
+            &mut state.interner,
+            &mut state.exports,
+            &state.seen,
+            &state.stars,
+            &state.pending,
+        );
+        if !merge_companion_exports(&mut state, &companions, &reexported) {
+            break;
+        }
+    }
     *interner = state.interner;
     state.exports
 }

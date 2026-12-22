@@ -71,11 +71,11 @@ impl<'a> NamespaceIndexes<'a> {
         let mut family_module_stems: HashMap<LanguageFamily, std::collections::HashSet<&str>> =
             HashMap::new();
         for (path, profile) in &profiles {
-            if profile.linker().needs_family_module_stems() {
+            if let Some(stem) = profile.linker().family_module_stem(path) {
                 family_module_stems
                     .entry(profile.family())
                     .or_default()
-                    .insert(languages::module_stem(path).trim_end_matches("/index"));
+                    .insert(stem);
             }
         }
         let files: Vec<_> = all.iter_facts().collect();
@@ -155,6 +155,36 @@ fn collect_node_namespaces(
         }
     }
     namespaces
+}
+
+/// Pairs the only runtime module in `modules` with the declaration files sharing its workspace and module
+/// name: `modules` keeps the runtime module, and the first declaration file is returned.
+pub(in crate::linker) fn prefer_runtime_module<'a>(
+    modules: &mut Vec<&'a Node>,
+) -> Option<&'a Node> {
+    if modules.len() < 2 {
+        return None;
+    }
+    let (declarations, runtime): (Vec<&Node>, Vec<&Node>) =
+        modules.iter().copied().partition(|node| {
+            languages::by_id(node.language.as_str())
+                .is_some_and(|profile| profile.is_declaration_file(&node.path))
+        });
+    let [provider] = runtime[..] else {
+        return None;
+    };
+    let identity = |node: &'a Node| {
+        (
+            languages::workspace_path(&node.path).0,
+            languages::module_name(&node.path),
+        )
+    };
+    let module = identity(provider);
+    if declarations.iter().any(|node| identity(node) != module) {
+        return None;
+    }
+    *modules = runtime;
+    declarations.first().copied()
 }
 
 pub(super) fn package_exports<'index, 'a>(

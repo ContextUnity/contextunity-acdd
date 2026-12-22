@@ -1,6 +1,6 @@
 use super::package_exports::{
-    package_exports, prefer_live_declaration, prefer_runtime_module, python_provider_admits,
-    python_required_full_facts, resolve_export,
+    package_exports, prefer_live_declaration, python_provider_admits, python_required_full_facts,
+    resolve_export,
 };
 use crate::interner::LinkerInterner;
 use crate::languages::profile::{
@@ -9,12 +9,12 @@ use crate::languages::profile::{
 };
 use crate::languages::types::{self as languages};
 use crate::languages::LanguageProfile;
-use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
     package_export, resolve_default_import, BuiltinPropertyLookup, ImportContext, ImportResolution,
     LanguageLinker,
 };
 use crate::linker::value_flow::types::TypeTarget;
+use crate::linker::{indexing::prefer_runtime_module, model::types::NodeBindingIndex};
 use crate::models::{Facts, Node};
 use crate::semantic::types::primitives::SourcePosition;
 use crate::semantic::types::primitives::TypeExpr;
@@ -263,12 +263,6 @@ impl ImportLinker for PythonLinker {
 
     fn reference_identity_changed(&self, _path: &str, old: &Facts, new: &Facts) -> bool {
         reference_identity_changed(old, new)
-    }
-
-    fn is_declaration_only(&self, path: &str) -> bool {
-        Path::new(path)
-            .extension()
-            .is_some_and(|extension| extension == "pyi")
     }
 
     fn resolve_imported_member<'a>(

@@ -1,5 +1,6 @@
 //! Core traits implemented by compiled language profiles and their linkers.
 
+mod dependency_classification;
 /// Import and module resolution hooks.
 pub mod imports;
 /// Syntax-extraction profile contract.

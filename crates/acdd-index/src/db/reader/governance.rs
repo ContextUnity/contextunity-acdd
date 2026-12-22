@@ -1,7 +1,7 @@
 #[cfg(feature = "lint")]
 use super::super::lint::{selector_matches_file, ValidatedArchitectureRules};
 use super::super::paging;
-use super::sql::rows;
+use super::sql::{capped_groups, rows};
 use crate::lint_config::LintConfig;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
@@ -40,8 +40,7 @@ fn direct_invariants_for_groups(
          ORDER BY g.group_key, n.name, ip.path, n.line",
         rule = NodeDetailKey::RULE,
     ))?;
-    let mut grouped: BTreeMap<String, Vec<DirectInvariantRow>> = BTreeMap::new();
-    for row in stmt.query_map([param], |r| {
+    capped_groups(&mut stmt, [param], DIRECT_INVARIANT_LIMIT, |r| {
         Ok((
             r.get::<_, String>(0)?,
             DirectInvariantRow {
@@ -51,14 +50,7 @@ fn direct_invariants_for_groups(
                 source_line: r.get(4)?,
             },
         ))
-    })? {
-        let (group_key, item) = row?;
-        let list = grouped.entry(group_key).or_default();
-        if list.len() < DIRECT_INVARIANT_LIMIT {
-            list.push(item);
-        }
-    }
-    Ok(grouped)
+    })
 }
 
 fn governing_invariants_for_cte(

@@ -1,6 +1,6 @@
 use crate::{
     db::commitments::{key as leaf_key, new_leaf_hasher, LeafEncode},
-    models::{stable_hash64, Node},
+    models::{stable_hash64, FileEntry, Node},
 };
 use anyhow::{Context, Result};
 use hashbrown::HashMap;
@@ -53,22 +53,21 @@ impl<'a> NodeDomain<'a> {
     }
 }
 
-pub(super) fn local_facts_leaf(
-    path: &str,
-    digest: &str,
-    language: &str,
-    is_test: bool,
+/// Computes the commitment leaf of one `local_facts` row from the values that row persists.
+pub(crate) fn local_facts_leaf(
+    file: &FileEntry,
+    generated: bool,
     facts_blob: &[u8],
 ) -> (String, String) {
-    let mut hasher = new_leaf_hasher("local_facts", path);
+    let mut hasher = new_leaf_hasher("local_facts", &file.path);
     hasher.update([0xff]);
-    hasher.encode_text(path);
-    hasher.encode_text(digest);
-    hasher.encode_text(language);
-    hasher.encode_int(i64::from(is_test));
-    hasher.encode_int(0);
+    hasher.encode_text(&file.path);
+    hasher.encode_text(&file.digest);
+    hasher.encode_text(&file.language);
+    hasher.encode_int(i64::from(file.role.is_test()));
+    hasher.encode_int(i64::from(generated));
     hasher.encode_blob(facts_blob);
-    let key = leaf_key("local_facts", path);
+    let key = leaf_key("local_facts", &file.path);
     let digest = hex::encode(hasher.finalize());
     (key, digest)
 }

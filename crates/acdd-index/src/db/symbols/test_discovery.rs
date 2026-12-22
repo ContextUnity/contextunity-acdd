@@ -2,7 +2,7 @@ use crate::db::paging;
 use crate::db::reader::projection;
 use crate::db::reader::{
     selectors::{escape_like, select_detail_with_path},
-    sql::rows,
+    sql::{capped_groups, rows},
 };
 use crate::models::{
     stable_hash64,
@@ -55,6 +55,21 @@ struct CallPath {
 }
 
 impl CallPath {
+    /// This path grown by one call edge: `node` is prepended when walking inbound (caller side) and appended otherwise.
+    fn extended(&self, node: &CallNode, edge: (String, i64), inbound: bool) -> Self {
+        let mut path = self.clone();
+        if inbound {
+            path.hashes.insert(0, node.hash);
+            path.nodes.insert(0, node.key());
+            path.edges.insert(0, edge);
+        } else {
+            path.hashes.push(node.hash);
+            path.nodes.push(node.key());
+            path.edges.push(edge);
+        }
+        path
+    }
+
     fn precedes(&self, other: &Self) -> bool {
         (&self.nodes, &self.edges) < (&other.nodes, &other.edges)
     }
@@ -98,6 +113,76 @@ fn selected_call_node(conn: &Connection, hash: i64) -> Result<CallNode> {
     )
 }
 
+/// Reads one breadth-first call-edge layer from `frontier`, failing closed beyond the per-frontier edge budget.
+fn expand_frontier(conn: &Connection, frontier: &[i64], inbound: bool) -> Result<Vec<Value>> {
+    let frontier_json = serde_json::to_string(frontier)?;
+    let (next_hash, current_hash) = if inbound {
+        ("e.src_hash", "e.dst_hash")
+    } else {
+        ("e.dst_hash", "e.src_hash")
+    };
+    let sql = format!(
+        "SELECT {next_hash} AS hash,{current_hash} AS parent_hash,min(e.line) AS edge_line,ep.path AS edge_path,n.id,n.name,p.path,n.line,n.is_test,json_extract(n.details,'$.test_role') AS test_role FROM edges e JOIN json_each(?1) frontier ON {current_hash}=CAST(frontier.value AS INTEGER) JOIN nodes n ON n.node_hash={next_hash} JOIN path_dictionary p ON p.path_id=n.path_id JOIN path_dictionary ep ON ep.path_id=e.path_id WHERE e.kind='{}' GROUP BY {next_hash},{current_hash},ep.path ORDER BY p.path,n.line,n.id,edge_line,edge_path LIMIT {}",
+        EdgeKind::Calls.as_str(),
+        MAX_CALL_GRAPH_EDGES_PER_FRONTIER + 1
+    );
+    let expanded = rows(
+        conn,
+        &sql,
+        &[&frontier_json],
+        MAX_CALL_GRAPH_EDGES_PER_FRONTIER + 1,
+    )?;
+    if expanded.len() > MAX_CALL_GRAPH_EDGES_PER_FRONTIER {
+        bail!(
+            "verified test call graph exceeds the per-frontier budget; narrow the selected symbol or path"
+        );
+    }
+    Ok(expanded)
+}
+
+/// Keeps, per unvisited node reached by `expanded`, the deterministically preferred path extending a known parent path.
+fn best_next_paths(
+    expanded: Vec<Value>,
+    visited: &HashSet<i64>,
+    paths: &HashMap<i64, CallPath>,
+    inbound: bool,
+) -> Result<HashMap<i64, (CallNode, CallPath)>> {
+    let mut next_paths: HashMap<i64, (CallNode, CallPath)> = HashMap::new();
+    for row in expanded {
+        let candidate_node = call_node(&row)?;
+        if visited.contains(&candidate_node.hash) {
+            continue;
+        }
+        let parent_hash = row["parent_hash"]
+            .as_i64()
+            .context("invalid call graph parent hash")?;
+        let parent_path = paths
+            .get(&parent_hash)
+            .context("call graph frontier lost its path")?;
+        let edge = (
+            row["edge_path"]
+                .as_str()
+                .context("invalid call edge path")?
+                .to_owned(),
+            row["edge_line"]
+                .as_i64()
+                .context("invalid call edge line")?,
+        );
+        let candidate = parent_path.extended(&candidate_node, edge, inbound);
+        match next_paths.entry(candidate_node.hash) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((candidate_node, candidate));
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if candidate.precedes(&entry.get().1) {
+                    entry.insert((candidate_node, candidate));
+                }
+            }
+        }
+    }
+    Ok(next_paths)
+}
+
 fn call_paths(
     conn: &Connection,
     selected_hash: i64,
@@ -118,100 +203,15 @@ fn call_paths(
         if frontier.is_empty() {
             return Ok((nodes, paths));
         }
-        let frontier_json = serde_json::to_string(&frontier)?;
-        let (next_hash, current_hash) = if inbound {
-            ("e.src_hash", "e.dst_hash")
-        } else {
-            ("e.dst_hash", "e.src_hash")
-        };
-        let sql = format!(
-            "SELECT {next_hash} AS hash,{current_hash} AS parent_hash,min(e.line) AS edge_line,ep.path AS edge_path,n.id,n.name,p.path,n.line,n.is_test,json_extract(n.details,'$.test_role') AS test_role FROM edges e JOIN json_each(?1) frontier ON {current_hash}=CAST(frontier.value AS INTEGER) JOIN nodes n ON n.node_hash={next_hash} JOIN path_dictionary p ON p.path_id=n.path_id JOIN path_dictionary ep ON ep.path_id=e.path_id WHERE e.kind='{}' GROUP BY {next_hash},{current_hash},ep.path ORDER BY p.path,n.line,n.id,edge_line,edge_path LIMIT {}",
-            EdgeKind::Calls.as_str(),
-            MAX_CALL_GRAPH_EDGES_PER_FRONTIER + 1
-        );
-        let expanded = rows(
-            conn,
-            &sql,
-            &[&frontier_json],
-            MAX_CALL_GRAPH_EDGES_PER_FRONTIER + 1,
-        )?;
-        if expanded.len() > MAX_CALL_GRAPH_EDGES_PER_FRONTIER {
-            bail!(
-                "verified test call graph exceeds the per-frontier budget; narrow the selected symbol or path"
-            );
-        }
-        let mut next_paths: HashMap<i64, (CallNode, CallPath)> = HashMap::new();
-        for row in expanded {
-            let candidate_node = call_node(&row)?;
-            if visited.contains(&candidate_node.hash) {
-                continue;
-            }
-            let parent_hash = row["parent_hash"]
-                .as_i64()
-                .context("invalid call graph parent hash")?;
-            let parent_path = paths
-                .get(&parent_hash)
-                .context("call graph frontier lost its path")?;
-            let edge = (
-                row["edge_path"]
-                    .as_str()
-                    .context("invalid call edge path")?
-                    .to_owned(),
-                row["edge_line"]
-                    .as_i64()
-                    .context("invalid call edge line")?,
-            );
-            let mut hashes = Vec::with_capacity(parent_path.hashes.len() + 1);
-            let mut node_keys = Vec::with_capacity(parent_path.nodes.len() + 1);
-            let mut edges = Vec::with_capacity(parent_path.edges.len() + 1);
-            if inbound {
-                hashes.push(candidate_node.hash);
-                hashes.extend(parent_path.hashes.iter().copied());
-                node_keys.push(candidate_node.key());
-                node_keys.extend(parent_path.nodes.iter().cloned());
-                edges.push(edge);
-                edges.extend(parent_path.edges.iter().cloned());
-            } else {
-                hashes.extend(parent_path.hashes.iter().copied());
-                hashes.push(candidate_node.hash);
-                node_keys.extend(parent_path.nodes.iter().cloned());
-                node_keys.push(candidate_node.key());
-                edges.extend(parent_path.edges.iter().cloned());
-                edges.push(edge);
-            }
-            let candidate = CallPath {
-                hashes,
-                nodes: node_keys,
-                edges,
-            };
-            let entry = next_paths.entry(candidate_node.hash);
-            match entry {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert((candidate_node, candidate));
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    if candidate.precedes(&entry.get().1) {
-                        entry.insert((candidate_node, candidate));
-                    }
-                }
-            }
-        }
+        let expanded = expand_frontier(conn, &frontier, inbound)?;
+        let next_paths = best_next_paths(expanded, &visited, &paths, inbound)?;
         if paths.len().saturating_add(next_paths.len()) > MAX_CALL_GRAPH_NODES {
             bail!(
                 "verified test call graph exceeds the node budget; narrow the selected symbol or path"
             );
         }
         frontier = next_paths.keys().copied().collect();
-        frontier.sort_by_key(|hash| {
-            next_paths
-                .get(hash)
-                .map(|(node, _)| node.key())
-                .unwrap_or_else(|| NodeKey {
-                    path: String::new(),
-                    line: 0,
-                    id: String::new(),
-                })
-        });
+        frontier.sort_by_key(|hash| next_paths.get(hash).map(|(node, _)| node.key()));
         for (hash, (node, path)) in next_paths {
             visited.insert(hash);
             nodes.insert(hash, node);
@@ -357,6 +357,66 @@ pub fn verified_calls_covered_hashes(
     Ok(covered)
 }
 
+/// Splits a symbol name into lowercase alphanumeric words at case and punctuation boundaries.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for ch in name.chars() {
+        if ch.is_uppercase() && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        if ch.is_alphanumeric() {
+            current.push(ch.to_ascii_lowercase());
+        } else if !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// Name-based test-case search used when the call graph reaches no covering test; hits carry `lexical_fallback`.
+fn lexical_test_candidates(
+    conn: &Connection,
+    name: &str,
+    id: &str,
+    options: &QueryOptions,
+) -> Result<Value> {
+    let words = name_words(name);
+    let snake = escape_like(&words.join("_"));
+    let lexical_query = if words.len() > 1 {
+        let all_words = words
+            .iter()
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        format!("\"{name}\" OR ({all_words})")
+    } else {
+        format!("\"{name}\"")
+    };
+    let mut nodes = paging::query(
+        conn,
+        &format!(
+            "SELECT {},json_extract(n.details,'$.test_role') AS test_role FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE node_search MATCH ?1 AND n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' AND f.is_test=1 AND n.kind IN('{}','{}','{}','{}') AND n.id!=?2 AND (n.name=?3 COLLATE NOCASE OR n.name=('test_'||?3) COLLATE NOCASE OR n.name LIKE ('%'||?4||'%') ESCAPE '\\' OR f.path LIKE ('%'||?4||'%') ESCAPE '\\') ORDER BY bm25(node_search),p.path,n.line,n.id",
+            projection::nodes_with_path("n", options.detail, "p.path"),
+            NodeKind::Function.as_str(),
+            NodeKind::Method.as_str(),
+            NodeKind::Class.as_str(),
+            NodeKind::Struct.as_str(),
+        ),
+        &[&lexical_query, &id, &name, &snake],
+        options,
+    )?;
+    if let Some(items) = nodes["items"].as_array_mut() {
+        for item in items {
+            item["connection"] = json!({"relation":"lexical_fallback"});
+        }
+    }
+    Ok(nodes)
+}
+
 /// Discovers test cases covering or covered by symbols matching selector.
 pub fn tests_paged_with_path(
     conn: &Connection,
@@ -419,59 +479,12 @@ pub fn tests_paged_with_path(
     )?;
     let mut discovery_method = "graph";
     if inbound && nodes["total"].as_u64() == Some(0) {
-        let name = node["name"].as_str().unwrap_or_default();
-        let mut words = Vec::new();
-        let mut current = String::new();
-        for ch in name.chars() {
-            if ch.is_uppercase() && !current.is_empty() {
-                words.push(std::mem::take(&mut current));
-            }
-            if ch.is_alphanumeric() {
-                current.push(ch.to_ascii_lowercase());
-            } else if !current.is_empty() {
-                words.push(std::mem::take(&mut current));
-            }
+        let fallback =
+            lexical_test_candidates(conn, node["name"].as_str().unwrap_or_default(), id, options)?;
+        if fallback["total"].as_u64().is_some_and(|total| total > 0) {
+            discovery_method = "lexical_fallback";
         }
-        if !current.is_empty() {
-            words.push(current);
-        }
-        let snake = escape_like(&words.join("_"));
-        let lexical_query = if words.len() > 1 {
-            format!(
-                "\"{}\" OR ({})",
-                name,
-                words
-                    .iter()
-                    .map(|w| format!("\"{w}\""))
-                    .collect::<Vec<_>>()
-                    .join(" AND ")
-            )
-        } else {
-            format!("\"{name}\"")
-        };
-        if !lexical_query.is_empty() {
-            nodes = paging::query(
-                conn,
-                &format!(
-                    "SELECT {},json_extract(n.details,'$.test_role') AS test_role FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE node_search MATCH ?1 AND n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' AND f.is_test=1 AND n.kind IN('{}','{}','{}','{}') AND n.id!=?2 AND (n.name=?3 COLLATE NOCASE OR n.name=('test_'||?3) COLLATE NOCASE OR n.name LIKE ('%'||?4||'%') ESCAPE '\\' OR f.path LIKE ('%'||?4||'%') ESCAPE '\\') ORDER BY bm25(node_search),p.path,n.line,n.id",
-                    projection::nodes_with_path("n", options.detail, "p.path"),
-                    NodeKind::Function.as_str(),
-                    NodeKind::Method.as_str(),
-                    NodeKind::Class.as_str(),
-                    NodeKind::Struct.as_str(),
-                ),
-                &[&lexical_query, &id, &name, &snake],
-                options,
-            )?;
-            if nodes["total"].as_u64().is_some_and(|total| total > 0) {
-                discovery_method = "lexical_fallback";
-                if let Some(items) = nodes["items"].as_array_mut() {
-                    for item in items {
-                        item["connection"] = json!({"relation":"lexical_fallback"});
-                    }
-                }
-            }
-        }
+        nodes = fallback;
     }
     let scope_note = if unresolved_count > 0 {
         format!(
@@ -491,10 +504,8 @@ pub(crate) fn batch_verified_covering_tests_for_paths(
     paths: &[String],
     max_per_path: usize,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    let mut out: std::collections::BTreeMap<String, Vec<String>> =
-        std::collections::BTreeMap::new();
     if paths.is_empty() || max_per_path == 0 {
-        return Ok(out);
+        return Ok(std::collections::BTreeMap::new());
     }
     let paths_json = serde_json::to_string(paths)?;
     let (calls, test_case) = (EdgeKind::Calls.as_str(), TestRole::TestCase.as_str());
@@ -513,14 +524,7 @@ pub(crate) fn batch_verified_covering_tests_for_paths(
          WHERE tc.is_test = 1 AND json_extract(tc.details, '$.test_role') = '{test_case}' \
          ORDER BY 1, 2"
     ))?;
-    for row in stmt.query_map([paths_json], |r| {
+    capped_groups(&mut stmt, [paths_json], max_per_path, |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
-        let (target_path, test_id) = row?;
-        let entry = out.entry(target_path).or_default();
-        if entry.len() < max_per_path {
-            entry.push(test_id);
-        }
-    }
-    Ok(out)
+    })
 }

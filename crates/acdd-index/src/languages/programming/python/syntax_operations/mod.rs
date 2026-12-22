@@ -12,6 +12,7 @@ pub(super) mod grammar;
 mod prepared_state;
 pub(super) mod receiver_registration;
 pub(super) mod reverse_route;
+pub(super) mod routes;
 pub(super) mod visit;
 use prepared_state::{PreparedSyntaxContext, PREPARED_SYNTAX_CONTEXT};
 use receiver_registration::{collect_receiver_registrations, prepare_receiver_registrations};

@@ -29,7 +29,7 @@ pub(in crate::db::lint) fn collect_test_strength_violations(
     let (Some(nodes), Some(edges)) = (&index.nodes, &index.edges) else {
         return Ok(());
     };
-    let is_test_node = |n: &IndexedNode| n.is_test || index.is_file_test(&n.path);
+    let is_test_node = |n: &IndexedNode| !n.generated && (n.is_test || index.is_file_test(&n.path));
     let test_ids: Vec<&str> = nodes
         .values()
         .filter(|n| is_test_node(n))
@@ -54,35 +54,21 @@ pub(in crate::db::lint) fn collect_test_strength_violations(
     let mut reported_sleeps: HashSet<(String, usize)> = HashSet::new();
     let rule = BuiltinRuleId::SyntaxTestStrength;
     let tests = nodes.values().filter(|n| {
-        n.is_test && n.test_role == Some(TestRole::TestCase) && index.scope.in_scope(&n.path)
+        !n.generated
+            && n.is_test
+            && n.test_role == Some(TestRole::TestCase)
+            && index.scope.in_scope(&n.path)
     });
     for test in tests {
         if !has_test_facts(&test.language) {
             continue;
         }
-        let own = facts_by_id.get(&test.id).cloned().unwrap_or_default();
-        let mut credited = own.clone();
-        report_sleeps(test, &own, &mut reported_sleeps, violations);
-        let mut visited = HashSet::from([test.hash]);
-        let mut stack: Vec<i64> = helper_calls
-            .get(&test.hash)
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect();
-        while let Some(helper_hash) = stack.pop() {
-            if !visited.insert(helper_hash) {
-                continue;
-            }
-            let Some(helper) = nodes.get(&helper_hash) else {
-                continue;
-            };
-            if let Some(hfacts) = facts_by_id.get(&helper.id) {
-                credited.credit(hfacts);
-                report_sleeps(helper, hfacts, &mut reported_sleeps, violations);
-            }
-            if let Some(next) = helper_calls.get(&helper_hash) {
-                stack.extend(next.iter().copied());
+        let mut credited = facts_by_id.get(&test.id).cloned().unwrap_or_default();
+        report_sleeps(test, &credited, &mut reported_sleeps, violations);
+        for helper in reached_helpers(test.hash, &helper_calls, nodes) {
+            if let Some(facts) = facts_by_id.get(&helper.id) {
+                credited.credit(facts);
+                report_sleeps(helper, facts, &mut reported_sleeps, violations);
             }
         }
         let id = (test.path.clone(), test.qualname.clone());
@@ -99,6 +85,24 @@ pub(in crate::db::lint) fn collect_test_strength_violations(
         }
     }
     Ok(())
+}
+
+/// Every helper `test` reaches transitively over `calls`, each once.
+fn reached_helpers<'a>(
+    test: i64,
+    calls: &HashMap<i64, Vec<i64>>,
+    nodes: &'a HashMap<i64, IndexedNode>,
+) -> Vec<&'a IndexedNode> {
+    let mut visited = HashSet::from([test]);
+    let mut stack = calls.get(&test).cloned().unwrap_or_default();
+    let mut reached = Vec::new();
+    while let Some(helper) = stack.pop() {
+        if visited.insert(helper) {
+            reached.extend(nodes.get(&helper));
+            stack.extend(calls.get(&helper).into_iter().flatten());
+        }
+    }
+    reached
 }
 
 fn report_sleeps(

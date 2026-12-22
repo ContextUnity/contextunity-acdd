@@ -8,7 +8,9 @@ use crate::{
     typed_facts::TypedFacts,
 };
 use acdd_core::config::{resolve_file_path, Adapter};
-use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig, FileRolePatterns};
+use acdd_core::file_roles::{
+    FileRoleClassifier, FileRoleConfig, FileRolePatterns, GeneratedEvidence,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +38,35 @@ pub(super) fn file_role_classifier(
         },
         ..config
     })
+}
+
+/// Marks every node of `typed` generated when `classifier` classifies the file as generated from its path plus
+/// extraction evidence (header comment in `source`, or a declaration-only companion/ambient stub); declared
+/// `production` patterns win for every evidence kind. Persistence derives `nodes.generated`, `files.generated`,
+/// and `files.file_role` from these flags (cold and delta alike).
+pub(super) fn mark_generated(
+    typed: &mut TypedFacts,
+    classifier: &FileRoleClassifier,
+    file: &FileEntry,
+    source: &str,
+) {
+    let stub = crate::languages::by_id(&file.language)
+        .is_some_and(|profile| profile.is_declaration_file(&file.path));
+    let evidence = if stub {
+        GeneratedEvidence::DeclarationStub
+    } else {
+        GeneratedEvidence::from_source(source)
+    };
+    if classifier
+        .classify_with(&file.path, evidence)
+        .is_generated()
+    {
+        typed
+            .facts
+            .nodes
+            .iter_mut()
+            .for_each(|n| n.generated = true);
+    }
 }
 
 pub(super) static NONCE: AtomicU64 = AtomicU64::new(0);

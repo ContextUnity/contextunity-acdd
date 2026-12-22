@@ -4,8 +4,8 @@ use crate::languages::{
     programming::python::common::normalize_python_import,
     types::{self as languages, LanguageFamily},
 };
-use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{insert_package_export, package_export, PackageExports};
+use crate::linker::{indexing::prefer_runtime_module, model::types::NodeBindingIndex};
 use crate::models::{Facts, Node};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
@@ -532,27 +532,4 @@ fn collect_python_import_exports<'a>(
             by_module,
         );
     }
-}
-
-pub(super) fn prefer_runtime_module<'a>(modules: &mut Vec<&'a Node>) -> Option<&'a Node> {
-    if modules.len() != 2 {
-        return None;
-    }
-    let runtime = modules.iter().position(|node| node.path.ends_with(".py"));
-    let stub = modules.iter().position(|node| node.path.ends_with(".pyi"));
-    let (Some(runtime), Some(stub)) = (runtime, stub) else {
-        return None;
-    };
-    let runtime_stem = modules[runtime].path.strip_suffix(".py");
-    let stub_stem = modules[stub].path.strip_suffix(".pyi");
-    if runtime_stem == stub_stem
-        && languages::workspace_path(&modules[runtime].path).0
-            == languages::workspace_path(&modules[stub].path).0
-    {
-        let stub_node = modules[stub];
-        modules.swap(0, runtime);
-        modules.truncate(1);
-        return Some(stub_node);
-    }
-    None
 }

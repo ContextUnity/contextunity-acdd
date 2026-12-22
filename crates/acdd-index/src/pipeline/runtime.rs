@@ -88,6 +88,7 @@ pub(super) struct PipelineItem {
     pub(super) skeleton_blob: Option<Vec<u8>>,
     pub(super) local_facts_leaf: (String, String),
     pub(super) storage_rows: PreparedCatalogStorage,
+    pub(super) generated: bool,
     pub(super) permit: MemoryPermit,
 }
 

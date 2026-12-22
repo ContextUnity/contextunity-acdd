@@ -144,6 +144,11 @@ fn collect_es_export_statement(node: Syntax<'_>, source: &str, result: &mut Vec<
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
+        // `export declare class A` wraps the exported declaration.
+        let child = Some(child)
+            .filter(|child| child.kind() == "ambient_declaration")
+            .and_then(|ambient| ambient.named_child(0))
+            .unwrap_or(child);
         match child.kind() {
             "export_clause" => collect_es_export_clause(child, source, module, type_only, result),
             "namespace_export" => {

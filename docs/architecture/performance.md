@@ -133,7 +133,7 @@ Milestone 031 (`m-cold-indexing-throughput-and-memory-optimization`) addressed c
 - **Decoupled Linking State**: Historically, `TypedFacts` retained full AST details (`value_flow`, `bindings`, `rebindings`, `param_types`, and span details) in a workspace-wide map during global cross-file linking. Milestone 031 replaced this with `SymbolCatalog` (`crates/acdd-index/src/typed_facts/catalog.rs`, `crates/acdd-index/src/linker/model/compact.rs`, `crates/acdd-index/src/linker/mod.rs`).
 - **Catalog Admission**: Workers invoke `SymbolCatalog::insert_typed(...)` to omit storage-only detail fields and duplicate storage payloads. The linking catalog retains native binding metadata and typed flows needed for resolution.
 - **Precomputed Staged Storage**: Heavyweight storage rows are precomputed during extraction and Zstd-compressed into `PreparedCatalogStorage` within `StagedFilePayload` (`crates/acdd-index/src/db/writer/`).
-- **Bounded Chunk Hydration**: In `populate_owned` (`crates/acdd-index/src/db/writer/mod.rs`, `crates/acdd-index/src/db/writer/ingest.rs`), `LoadedCatalogFile` structures are loaded and persisted in bounded parallel chunks of up to 500 files (`MAX_MULTI_VALUE_BATCH_ROWS = 500`). Each payload chunk is dropped immediately after SQLite insertion, preventing simultaneous coexistence of raw ASTs and database rows.
+- **Bounded Chunk Hydration**: In `populate_owned` (`crates/acdd-index/src/db/writer/mod.rs`, `crates/acdd-index/src/db/writer/ingest/mod.rs`), `LoadedCatalogFile` structures are loaded and persisted in bounded parallel chunks of up to 500 files (`MAX_MULTI_VALUE_BATCH_ROWS = 500`). Each payload chunk is dropped immediately after SQLite insertion, preventing simultaneous coexistence of raw ASTs and database rows.
 
 ### 3. Allocator Arena Trimming
 
@@ -340,14 +340,14 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/db/writer/mod.rs` (`prepare_catalog_rows`), file chunks are already dispatched across Rayon worker threads. Agents must never nest Rayon parallel iterators (`.par_iter()`) inside individual chunk workers. Inner loops must use standard sequential iteration (`.iter()`) to avoid thread pool starvation, thread parking, futex contention, and massive system CPU spikes.
 
-- INV-PERF-NO-NESTED-PAR-ITER: Never nest Rayon `.par_iter()` inside already parallelized pipeline chunks; use sequential `.iter()` within worker tasks. [`prepare_catalog_storage_with_facts`](../../crates/acdd-index/src/db/writer/prepare.rs) [`persist_catalog_files`](../../crates/acdd-index/src/db/writer/ingest.rs).
+- INV-PERF-NO-NESTED-PAR-ITER: Never nest Rayon `.par_iter()` inside already parallelized pipeline chunks; use sequential `.iter()` within worker tasks. [`prepare_catalog_storage_with_facts`](../../crates/acdd-index/src/db/writer/prepare.rs) [`persist_catalog_files`](../../crates/acdd-index/src/db/writer/ingest/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: Zero-Clone Ingestion for Navigation Details
 >
-> In `crates/acdd-index/src/db/writer/ingest.rs` (`persist_files_impl`), database batch writes must never clone `Node` instances or allocate intermediate JSON maps to strip transient fields (`"doc"`, `"docstring"`). Filter fields on-the-fly during serialization through borrowed adapters (`NavigationDetails`) directly referencing source nodes.
+> In `crates/acdd-index/src/db/writer/ingest/mod.rs` (`persist_files_impl`), database batch writes must never clone `Node` instances or allocate intermediate JSON maps to strip transient fields (`"doc"`, `"docstring"`). Filter fields on-the-fly during serialization through borrowed adapters (`NavigationDetails`) directly referencing source nodes.
 
-- INV-PERF-ZERO-NODE-CLONES-ON-INGEST: Filter navigation details during serialization through borrowed wrappers without cloning `Node` instances in batch write loops. [`persist_files_impl`](../../crates/acdd-index/src/db/writer/ingest.rs) [`NavigationDetails`](../../crates/acdd-index/src/models/navigation.rs).
+- INV-PERF-ZERO-NODE-CLONES-ON-INGEST: Filter navigation details during serialization through borrowed wrappers without cloning `Node` instances in batch write loops. [`persist_files_impl`](../../crates/acdd-index/src/db/writer/ingest/mod.rs) [`NavigationDetails`](../../crates/acdd-index/src/models/navigation.rs).
 
 > [!IMPORTANT]
 > Invariant: Manifest Syntax Rule Interning
@@ -373,9 +373,9 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Zero-Clone Ingestion for Batched Node Attributes
 >
-> In `crates/acdd-index/src/db/writer/ingest.rs` (`persist_files_impl`), `node_batch` rows must borrow string attributes (`id`, `kind`, `name`, `qualname`, `language`) as `&str` (`BorrowedSqlValue::Text`) directly from the active loaded chunk rather than allocating owned `String`s (`BorrowedSqlValue::OwnedText`). The lifetime of `node_batch` is strictly bounded by the loaded chunk, flushing before the chunk is dropped to eliminate hundreds of thousands of heap string clones while keeping dynamic details in `BorrowedSqlValue::OwnedJsonText`.
+> In `crates/acdd-index/src/db/writer/ingest/mod.rs` (`persist_files_impl`), `node_batch` rows must borrow string attributes (`id`, `kind`, `name`, `qualname`, `language`) as `&str` (`BorrowedSqlValue::Text`) directly from the active loaded chunk rather than allocating owned `String`s (`BorrowedSqlValue::OwnedText`). The lifetime of `node_batch` is strictly bounded by the loaded chunk, flushing before the chunk is dropped to eliminate hundreds of thousands of heap string clones while keeping dynamic details in `BorrowedSqlValue::OwnedJsonText`.
 
-- INV-PERF-ZERO-CLONE-BATCHED-NODES: Borrow node string attributes directly from loaded file chunks in batch insertion loops without heap-cloning strings. [`persist_files_impl`](../../crates/acdd-index/src/db/writer/ingest.rs) [`BorrowedSqlValue`](../../crates/acdd-index/src/db/writer/batch.rs).
+- INV-PERF-ZERO-CLONE-BATCHED-NODES: Borrow node string attributes directly from loaded file chunks in batch insertion loops without heap-cloning strings. [`persist_files_impl`](../../crates/acdd-index/src/db/writer/ingest/mod.rs) [`BorrowedSqlValue`](../../crates/acdd-index/src/db/writer/batch.rs).
 
 > [!IMPORTANT]
 > Invariant: Deferred Transient Node Paths Cache

@@ -55,10 +55,11 @@ pub(super) fn consume_pipeline_results(
                     skeleton_blob,
                     local_facts_leaf,
                     storage_rows,
+                    generated,
                     permit,
                 } = item;
                 let path = file.path.clone();
-                local_facts_writer.push(&file, encoded_facts)?;
+                local_facts_writer.push(&file, encoded_facts, generated)?;
                 if let Some(skeleton_blob) = skeleton_blob {
                     skeletons_writer.push(&path, skeleton_blob)?;
                 }

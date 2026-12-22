@@ -630,11 +630,12 @@ pub(crate) fn normalize_ts_import(
         .is_some_and(|ext| {
             matches!(
                 ext,
-                "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+                // `./types.d` names the declaration file `types.d.ts`.
+                "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "d"
             ) || (cfg!(feature = "lang-vue") && ext == "vue")
                 || (cfg!(feature = "lang-html") && matches!(ext, "html" | "htm" | "j2"))
         }) {
-        crate::languages::types::module_stem(module)
+        crate::languages::registries::javascript_packages::javascript_stem(module)
     } else {
         module
     };

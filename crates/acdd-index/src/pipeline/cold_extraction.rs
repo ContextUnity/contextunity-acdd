@@ -5,8 +5,8 @@ use super::runtime::{
     PipelineCounters, PipelineItem, PipelineMetrics, PipelineWork,
 };
 use super::shared::{
-    extract_typed_source_with_digest, file_role_classifier, open_and_read_verified_source,
-    EXTRACTION_MEMORY_MULTIPLIER,
+    extract_typed_source_with_digest, file_role_classifier, mark_generated,
+    open_and_read_verified_source, EXTRACTION_MEMORY_MULTIPLIER,
 };
 use super::staging::consume_pipeline_results;
 use crate::models::SourceSnapshotMismatch;
@@ -57,7 +57,7 @@ fn extract_candidate(
     }
     let spec_paths = adapter.spec_paths();
     let zones = adapter.index_zones.keys().cloned().collect();
-    let facts = extract_typed_source_with_digest(
+    let mut facts = extract_typed_source_with_digest(
         &file,
         source,
         &file.digest,
@@ -65,6 +65,7 @@ fn extract_candidate(
         &spec_paths,
         Some(&zones),
     )?;
+    mark_generated(&mut facts, classifier, &file, source);
     Ok((file, facts, false))
 }
 
@@ -315,7 +316,9 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                     db_writer::prepare::prepare_catalog_storage_with_facts(&file, &facts)?;
                 let encoded_facts = crate::typed_facts::encode_facts(&facts)?;
                 let skeleton_blob = crate::typed_facts::encode_statement_skeletons(&facts.facts);
-                let local_facts_leaf = db_writer::prepare::local_facts_leaf(&file, &encoded_facts);
+                let generated = db_writer::ingest::persisted_role(&file, &facts).is_generated();
+                let local_facts_leaf =
+                    db_writer::local_facts_leaf(&file, generated, &encoded_facts);
                 let mut catalog = SymbolCatalog::default();
                 catalog.insert_typed(file.path.clone(), facts);
                 Ok((
@@ -325,6 +328,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                     skeleton_blob,
                     local_facts_leaf,
                     storage_rows,
+                    generated,
                     linked_hit,
                 ))
             },
@@ -340,6 +344,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             skeleton_blob,
             local_facts_leaf,
             storage_rows,
+            generated,
             linked_hit,
         ) = match extracted {
             Ok(value) => value,
@@ -366,6 +371,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             skeleton_blob,
             local_facts_leaf,
             storage_rows,
+            generated,
             permit,
         };
         if let Err(error) = result_tx.send(Ok(item)) {

@@ -1,3 +1,5 @@
+#[cfg(feature = "lang-typescript")]
+mod imports;
 pub(crate) mod members;
 #[cfg(feature = "lang-typescript")]
 mod package_exports;

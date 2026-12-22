@@ -13,12 +13,60 @@ const DOC_EXTENSIONS: &[&str] = &["md", "mdx", "markdown", "rst", "adoc"];
 const GENERATED_SUFFIXES: &[&str] = &[
     "_pb2.py",
     "_pb2_grpc.py",
+    "_pb2.pyi",
+    "_pb2_grpc.pyi",
+    ".g.ts",
     ".pb.go",
     ".pb.rs",
     ".g.dart",
     ".designer.cs",
 ];
 const TEST_FILE_SUFFIXES: &[&str] = &["_test.go", "_test.py", "_spec.rb"];
+/// Language conventions where a leading `test_` marks a test file; Rust uses `tests.rs`/`tests/`, so `src/test_*.rs` is production.
+const TEST_PREFIX_EXCLUDED_EXTENSIONS: &[&str] = &["rs"];
+/// Number of leading lines scanned for a generated-code marker.
+const GENERATED_HEADER_LINES: usize = 10;
+const GENERATED_HEADER_MARKERS: &[&str] = &["@generated", "do not edit", "code generated"];
+
+/// Source-derived evidence that a file is generated, supplied by extraction (the classifier itself performs no I/O).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GeneratedEvidence {
+    /// No generated marker was observed.
+    #[default]
+    Absent,
+    /// A generated-code marker appears in a comment within the file header window.
+    Header,
+    /// The language profile reports a declaration-only file (compiled `.pyi`/`.d.ts` companion or ambient stub).
+    DeclarationStub,
+}
+
+impl GeneratedEvidence {
+    /// Inspect only comment lines in the leading lines of `source`; markers in code, strings, or deeper lines are ignored.
+    pub fn from_source(source: &str) -> Self {
+        let found = source
+            .lines()
+            .take(GENERATED_HEADER_LINES)
+            .map(str::trim_start)
+            .filter(|line| is_comment_line(line))
+            .any(|line| {
+                let line = line.to_ascii_lowercase();
+                GENERATED_HEADER_MARKERS.iter().any(|m| line.contains(m))
+            });
+        if found {
+            Self::Header
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+/// Language-neutral comment-line prefixes; `#` excludes Rust attributes and shebangs.
+fn is_comment_line(line: &str) -> bool {
+    ["//", "/*", "*", "--", "<!--", ";"]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+        || (line.starts_with('#') && !line.starts_with("#[") && !line.starts_with("#!"))
+}
 
 /// Declared `file_roles:` pattern lists from `acdd.yaml`; `production` wins over the built-in test, bench, and generated conventions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -119,6 +167,11 @@ impl FileRoleClassifier {
 
     /// Classify a workspace-relative path; separators and case are normalized once here.
     pub fn classify(&self, rel: &str) -> FileRole {
+        self.classify_with(rel, GeneratedEvidence::Absent)
+    }
+
+    /// Classify with extraction-supplied generated evidence; declared `production` patterns still win over it.
+    pub fn classify_with(&self, rel: &str, evidence: GeneratedEvidence) -> FileRole {
         let lowered = rel.replace('\\', "/").to_ascii_lowercase();
         let path = normalize_rel_path(&lowered).unwrap_or(lowered);
         let path = path.as_str();
@@ -137,7 +190,8 @@ impl FileRoleClassifier {
         if matches_any(&cfg.patterns.production) {
             return FileRole::Production;
         }
-        if matches_any(&cfg.patterns.generated)
+        if evidence != GeneratedEvidence::Absent
+            || matches_any(&cfg.patterns.generated)
             || path.starts_with("generated/")
             || path.contains("/generated/")
             || file.contains(".generated.")
@@ -151,7 +205,8 @@ impl FileRoleClassifier {
             return FileRole::Bench;
         }
         let test_file = matches!(file, "tests.rs" | "test.rs")
-            || file.starts_with("test_")
+            || (file.starts_with("test_") && !TEST_PREFIX_EXCLUDED_EXTENSIONS.contains(&ext))
+            || file == "conftest.py"
             || file.contains(".test.")
             || file.contains(".spec.")
             || TEST_FILE_SUFFIXES.iter().any(|s| file.ends_with(s));
