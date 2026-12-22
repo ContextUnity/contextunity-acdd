@@ -11,6 +11,7 @@ owners:
   - crates/acdd-lint/src/
   - crates/acdd-index/src/ast/
   - crates/acdd-index/src/db/
+  - crates/acdd-index/src/languages/dependency_registry/
   - crates/acdd-index/src/languages/manifests/
   - crates/acdd-index/src/pipeline/
   - src/cli/
@@ -197,6 +198,7 @@ tags:
   - default
 scope:
   - crates/acdd-lint/src/settings/
+  - crates/acdd-index/src/languages/dependency_registry/registry.rs
   - crates/acdd-index/src/languages/manifests/
   - crates/acdd-index/src/db/lint/
   - crates/acdd-index/src/db/analyze/score/
@@ -254,7 +256,8 @@ scope:
   - tests/languages/support.rs
   - tests/linker/
   - tests/mcp/
-  - tests/query_context/
+  - tests/query_context/ast_search.rs
+  - tests/query_context/linked_workspaces.rs
 invariants:
   - 'INV-NO-DEAD-CODE-SHIMS: `ARCH-ACYCLIC-HOST-MODULES`, `TEST-ISOLATED-EXTRACTION-CACHE`, and `pipeline::cold::build_with_cache_dir` are deleted cleanly.'
   - 'INV-SINGLE-OWNER: `.acdd/lint/` keeps exactly four canonical files (`zones.yaml`, `settings.yaml`, `rules.yaml`, `allow.yaml`) while the filename-agnostic `lint_dirs` loader keeps legacy `hygiene.yaml`/`design_depth.yaml` layouts in other repos loading with zero filename-specific compatibility code.'

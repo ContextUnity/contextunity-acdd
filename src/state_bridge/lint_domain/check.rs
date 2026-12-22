@@ -183,18 +183,15 @@ pub(crate) fn ensure_fresh_worktree_index(
     pre_scan: Option<&ScanReport>,
 ) -> Result<()> {
     let store = CodeMapStore::new(worktree, db);
-    let default_wt_db = acdd_core::config::resolve_code_db_path(worktree, None);
-    if db == default_wt_db
-        && super::super::worktree_db::try_refresh_linked_overlay(
-            worktree,
-            db,
-            adapter,
-            adapter_path,
-            cache_dir,
-            pre_scan,
-            None,
-        )?
-    {
+    if super::super::worktree_db::try_refresh_linked_overlay(
+        worktree,
+        db,
+        adapter,
+        adapter_path,
+        cache_dir,
+        pre_scan,
+        None,
+    )? {
         return Ok(());
     }
     store.validate_target()?;
@@ -304,7 +301,7 @@ impl LintDomainProvider {
             let reader = CodeMapReader::open_with_overlay(&base_db, &overlay_path)?;
             index_generation(Some(&reader))
         } else if primary_db.is_file()
-            && acdd_index::db::facade::overlay::linked_worktree_primary(&req.worktree)?.is_some()
+            && acdd_index::db::facade::overlay::boundary_entry(&req.worktree, None)?.is_some()
         {
             let reader = CodeMapReader::open_raw_confined_readonly(&primary_db)?;
             index_generation(Some(&reader))
@@ -351,9 +348,8 @@ impl LintDomainProvider {
 
         let (wt_db, primary_db) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
-        let default_wt_db = acdd_core::config::resolve_code_db_path(&req.worktree, None);
-        let is_linked_default = wt_db == default_wt_db
-            && acdd_index::db::facade::overlay::linked_worktree_primary(&req.worktree)?.is_some();
+        let is_linked_default =
+            acdd_index::db::facade::overlay::boundary_entry(&req.worktree, Some(&wt_db))?.is_some();
         let pre_scan = if is_linked_default || !wt_db.is_file() {
             let scan = scanner::scan_with_adapter(&req.worktree, &worktree_adapter)?;
             if scan.entries.is_empty() {
@@ -385,7 +381,7 @@ impl LintDomainProvider {
                 acdd_index::db::LockedCodeMapSession::open_with_overlay(&base_db, &overlay_path)?
             } else if primary_db.is_file() {
                 let primary_root =
-                    acdd_index::db::facade::overlay::linked_worktree_primary(&req.worktree)?
+                    acdd_index::db::facade::overlay::boundary_entry(&req.worktree, None)?
                         .unwrap_or_else(|| self.root.clone());
                 CodeMapReader::open_locked(&primary_db, &primary_root)?
             } else {

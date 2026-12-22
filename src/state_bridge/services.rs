@@ -451,7 +451,7 @@ impl WorkspaceServices {
         }
         if primary_candidate.is_file() {
             if let Some(primary) =
-                acdd_index::db::facade::overlay::linked_worktree_primary(&self.workspace_root)?
+                acdd_index::db::facade::overlay::boundary_entry(&self.workspace_root, None)?
             {
                 return Ok(Some(CodeMapReader::open_locked(
                     &primary_candidate,
@@ -459,8 +459,7 @@ impl WorkspaceServices {
                 )?));
             }
         }
-        if acdd_index::db::facade::overlay::linked_worktree_primary(&self.workspace_root)?.is_some()
-        {
+        if acdd_index::db::facade::overlay::boundary_entry(&self.workspace_root, None)?.is_some() {
             anyhow::bail!(
                 "PRIMARY_INDEX_MISSING: primary code-map not found at '{}'; run 'acdd build' in the primary worktree first",
                 primary_candidate.display()

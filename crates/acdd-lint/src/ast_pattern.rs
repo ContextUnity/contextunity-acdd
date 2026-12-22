@@ -1,13 +1,40 @@
-//! `ast_pattern` schema: a plain pattern string or a combinator tree of `any_of`, `not`, `inside`, `has`.
+//! `ast_pattern` schema: a plain pattern string or a combinator tree of `any_of`, `not`, `inside`,
+//! `has`, `precedes`, `follows`, unifying `$VAR` bindings across the tree.
 
 use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 const MAX_DEPTH: usize = 16;
+
+/// One leaf match: exact byte span, the enclosing node's span, and the `$VAR` texts it bound.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AstMatch {
+    pub span: Range<usize>,
+    pub parent_span: Option<Range<usize>>,
+    pub bindings: BTreeMap<String, String>,
+}
+
+impl AstMatch {
+    /// `self` with `other`'s bindings merged in, or `None` when a shared `$VAR` differs.
+    fn unify(&self, other: &Self) -> Option<Self> {
+        let mut merged = self.clone();
+        for (name, value) in &other.bindings {
+            if merged
+                .bindings
+                .entry(name.clone())
+                .or_insert_with(|| value.clone())
+                != value
+            {
+                return None;
+            }
+        }
+        Some(merged)
+    }
+}
 
 /// Plain AST pattern, or a combinator object evaluated over exact byte spans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -34,6 +61,12 @@ pub struct AstCombinator {
     pub inside: Option<AstPatternSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has: Option<AstPatternSpec>,
+    /// A sibling (same parent) match that starts at or after this match ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precedes: Option<AstPatternSpec>,
+    /// A sibling (same parent) match that ends at or before this match starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follows: Option<AstPatternSpec>,
 }
 
 impl AstCombinator {
@@ -43,6 +76,8 @@ impl AstCombinator {
             ("not", &self.not),
             ("inside", &self.inside),
             ("has", &self.has),
+            ("precedes", &self.precedes),
+            ("follows", &self.follows),
         ];
         let any_of = self.any_of.iter().flatten().enumerate();
         let any_of = any_of.map(|(i, spec)| (format!("any_of[{i}]"), spec));
@@ -91,14 +126,18 @@ impl AstPatternSpec {
                     Err(bad) => return bad,
                 },
                 ("any_of", _) => return invalid("must be a list"),
-                ("not" | "inside" | "has", _) => match Self::from_value(value, &at) {
-                    bad @ Self::Invalid(..) => return bad,
-                    spec => match name {
-                        "not" => combinator.not = Some(spec),
-                        "inside" => combinator.inside = Some(spec),
-                        _ => combinator.has = Some(spec),
-                    },
-                },
+                ("not" | "inside" | "has" | "precedes" | "follows", _) => {
+                    match Self::from_value(value, &at) {
+                        bad @ Self::Invalid(..) => return bad,
+                        spec => match name {
+                            "not" => combinator.not = Some(spec),
+                            "inside" => combinator.inside = Some(spec),
+                            "has" => combinator.has = Some(spec),
+                            "precedes" => combinator.precedes = Some(spec),
+                            _ => combinator.follows = Some(spec),
+                        },
+                    }
+                }
                 _ => return invalid("is an unknown field"),
             }
         }
@@ -186,41 +225,71 @@ impl AstPatternSpec {
 
     /// Spans kept by the combinator tree, sorted and deduplicated by `(start, end)`.
     ///
-    /// `leaf` returns the exact byte spans of one leaf pattern in the file.
-    pub fn eval(&self, leaf: &impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range<usize>> {
+    /// `leaf` returns the matches (span, parent span, `$VAR` bindings) of one leaf pattern in the file.
+    pub fn eval(&self, leaf: &impl Fn(&str) -> Vec<AstMatch>) -> Vec<Range<usize>> {
+        let mut spans: Vec<_> = self
+            .eval_matches(leaf)
+            .into_iter()
+            .map(|m| m.span)
+            .collect();
+        spans.dedup();
+        spans
+    }
+
+    /// Matches kept by the tree; each `inside`/`has`/`precedes`/`follows` partner must unify its
+    /// bindings with the match, and a match survives once per distinct unification.
+    fn eval_matches(&self, leaf: &impl Fn(&str) -> Vec<AstMatch>) -> Vec<AstMatch> {
         let combinator = match self {
             Self::Pattern(pattern) => return Self::normalize(leaf(pattern)),
             Self::Invalid(..) => return Vec::new(),
             Self::Combinator(combinator) => combinator,
         };
-        let mut spans = combinator.pattern.as_deref().map(leaf).unwrap_or_default();
-        spans.extend(
-            combinator
-                .any_of
-                .iter()
-                .flatten()
-                .flat_map(|child| child.eval(leaf)),
+        let mut found = combinator.pattern.as_deref().map(leaf).unwrap_or_default();
+        found.extend(
+            (combinator.any_of.iter().flatten()).flat_map(|child| child.eval_matches(leaf)),
         );
-        let mut spans = Self::normalize(spans);
+        let mut found = Self::normalize(found);
+        if let Some(excluded) = combinator.not.as_ref().map(|spec| spec.eval_matches(leaf)) {
+            found.retain(|m| !excluded.iter().any(|x| x.span == m.span));
+        }
         let enclosing = |outer: &Range<usize>, inner: &Range<usize>| {
             outer != inner && outer.start <= inner.start && inner.end <= outer.end
         };
-        if let Some(excluded) = combinator.not.as_ref().map(|spec| spec.eval(leaf)) {
-            spans.retain(|span| !excluded.contains(span));
+        let siblings = |a: &AstMatch, b: &AstMatch| a.parent_span == b.parent_span;
+        type RelPredicate<'a> = dyn Fn(&AstMatch, &AstMatch) -> bool + 'a;
+        let relations: [(&Option<AstPatternSpec>, &RelPredicate<'_>); 4] = [
+            (&combinator.inside, &|m, p| enclosing(&p.span, &m.span)),
+            (&combinator.has, &|m, p| enclosing(&m.span, &p.span)),
+            (&combinator.precedes, &|m, p| {
+                siblings(m, p) && m.span.end <= p.span.start
+            }),
+            (&combinator.follows, &|m, p| {
+                siblings(m, p) && p.span.end <= m.span.start
+            }),
+        ];
+        for (spec, related) in relations {
+            let Some(partners) = spec.as_ref().map(|spec| spec.eval_matches(leaf)) else {
+                continue;
+            };
+            found = (found.iter())
+                .flat_map(|m| {
+                    partners
+                        .iter()
+                        .filter(|p| related(m, p))
+                        .filter_map(|p| m.unify(p))
+                })
+                .collect();
+            found = Self::normalize(found);
         }
-        if let Some(outers) = combinator.inside.as_ref().map(|spec| spec.eval(leaf)) {
-            spans.retain(|span| outers.iter().any(|outer| enclosing(outer, span)));
-        }
-        if let Some(inners) = combinator.has.as_ref().map(|spec| spec.eval(leaf)) {
-            spans.retain(|span| inners.iter().any(|inner| enclosing(span, inner)));
-        }
-        spans
+        found
     }
 
-    fn normalize(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
-        spans.sort_by_key(|span| (span.start, span.end));
-        spans.dedup();
-        spans
+    fn normalize(mut matches: Vec<AstMatch>) -> Vec<AstMatch> {
+        matches.sort_by(|a, b| {
+            (a.span.start, a.span.end, &a.bindings).cmp(&(b.span.start, b.span.end, &b.bindings))
+        });
+        matches.dedup();
+        matches
     }
 }
 
@@ -315,12 +384,20 @@ mod tests {
 
     #[test]
     fn eval_unions_excludes_and_nests_by_exact_byte_spans() {
-        let leaf = |pattern: &str| match pattern {
+        let spans = |pattern: &str| match pattern {
             "a" => vec![10..20, 0..5],
             "b" => vec![0..5, 30..40],
             "outer" => one(0, 50),
             "inner" => vec![12..14, 10..20],
             _ => Vec::new(),
+        };
+        let leaf = |pattern: &str| {
+            (spans(pattern).into_iter())
+                .map(|span| AstMatch {
+                    span,
+                    ..AstMatch::default()
+                })
+                .collect()
         };
         for (yaml, expected) in [
             ("a", vec![0..5, 10..20]),
@@ -351,5 +428,55 @@ mod tests {
             spec("{ any_of: [a, { pattern: b, not: c }], has: d }").leaves(),
             BTreeSet::from(["a", "b", "c", "d"])
         );
+    }
+
+    #[test]
+    fn eval_unifies_bindings_and_orders_siblings() {
+        // (pattern, span, parent, bindings)
+        type Row = (
+            &'static str,
+            Range<usize>,
+            Option<Range<usize>>,
+            &'static [(&'static str, &'static str)],
+        );
+        let rows: [Row; 8] = [
+            ("call", 10..20, Some(0..50), &[("X", "v")]),
+            ("call", 60..70, Some(0..50), &[("X", "w")]),
+            ("fn", 0..50, None, &[("X", "v")]),
+            ("fn", 55..90, None, &[("X", "other")]),
+            ("first", 1..5, Some(0..50), &[("X", "v")]),
+            ("second", 6..9, Some(0..50), &[("X", "v")]),
+            ("second", 6..9, Some(0..30), &[("X", "v")]),
+            ("tail", 40..45, Some(0..50), &[("X", "q")]),
+        ];
+        let leaf = |pattern: &str| {
+            let hits = rows.iter().filter(|row| row.0 == pattern);
+            hits.map(|(_, span, parent, bindings)| AstMatch {
+                span: span.clone(),
+                parent_span: parent.clone(),
+                bindings: bindings
+                    .iter()
+                    .map(|(k, v)| ((*k).into(), (*v).into()))
+                    .collect(),
+            })
+            .collect()
+        };
+        for (yaml, expected) in [
+            // same `$X` text in pattern and inside keeps only the consistent pair
+            ("{ pattern: call, inside: fn }", one(10, 20)),
+            ("{ pattern: call, has: fn }", vec![]),
+            ("{ pattern: first, precedes: second }", one(1, 5)),
+            ("{ pattern: first, precedes: tail }", vec![]),
+            ("{ pattern: second, follows: first }", one(6, 9)),
+            ("{ pattern: first, follows: second }", vec![]),
+            // three-leaf unification: pattern/inside/has all bind `$X`
+            ("{ pattern: fn, has: call, inside: fn }", vec![]),
+            (
+                "{ pattern: fn, has: { pattern: call, follows: first } }",
+                one(0, 50),
+            ),
+        ] {
+            assert_eq!(spec(yaml).eval(&leaf), expected, "{yaml}");
+        }
     }
 }

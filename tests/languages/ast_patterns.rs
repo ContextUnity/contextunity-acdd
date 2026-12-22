@@ -273,6 +273,8 @@ fn ast_pattern_capabilities() {
             ("impl Foo { $$$ }", "impl Foo"),
             ("mod rust", "mod rust;"),
             ("let value = $EXPR", "let value = 42;"),
+            ("fn local() { $$$BODY }", "fn local()"),
+            ("fn local() { let value = $X; $$$REST }", "fn local()"),
         ] {
             cases.push(Case {
                 case_id:

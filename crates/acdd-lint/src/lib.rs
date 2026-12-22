@@ -25,7 +25,7 @@ pub use allow::{
 pub use architecture::{
     external_symbol_matches_prefix, normalize_external_symbol_segments, ArchitectureConfig,
 };
-pub use ast_pattern::AstPatternSpec;
+pub use ast_pattern::{AstMatch, AstPatternSpec};
 pub use check_input::lint_check_input_schema;
 pub use closed_enums::{LintCategory, LintSeverity};
 pub use lint_file::validate_lint_file_yaml;

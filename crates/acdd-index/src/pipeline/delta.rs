@@ -268,17 +268,14 @@ pub(super) fn delta_inner(
     test_hooks: Option<&PipelineTestHooks>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
-    let default_db = acdd_core::config::resolve_code_db_path(root, None);
-    if db == default_db {
-        if let Some(primary_root) = crate::db::facade::overlay::linked_worktree_primary(root)? {
-            return delta_linked_worktree_overlay(
-                root,
-                &primary_root,
-                modified,
-                selected_adapter,
-                before_publish,
-            );
-        }
+    if let Some(primary_root) = crate::db::facade::overlay::boundary_entry(root, Some(db))? {
+        return delta_linked_worktree_overlay(
+            root,
+            &primary_root,
+            modified,
+            selected_adapter,
+            before_publish,
+        );
     }
     validate_code_map_target(root, db)?;
     let started = Instant::now();

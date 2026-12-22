@@ -37,7 +37,7 @@ pub(super) struct Freshness {
 /// Cached read-only code-map reader and workspace inventory freshness metadata.
 pub(crate) struct CachedConnection {
     pub(super) identity: Identity,
-    pub(super) connection: Option<acdd_index::db::CodeMapReader>,
+    pub(super) connection: Option<acdd_index::db::facade::deferred_tx::ReaderTx>,
     pub(super) adapter_digest: String,
     pub(super) adapter_path: Option<PathBuf>,
     pub(super) workspace_root: PathBuf,
