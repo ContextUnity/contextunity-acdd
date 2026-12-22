@@ -28,7 +28,8 @@ These are protective ceilings, not latency promises. A query may finish earlier,
 ## Keeping the index current
 
 - **`worktree` selector**: supported across all 17 built-in MCP tools and `<domain>_<name>` plugin tools (omission keeps the server root; explicit selection uses that worktree's adapter and `.acdd/code-map.sqlite`, while Git worktrees share `<primary_worktree>/.acdd/state.sqlite` via `git rev-parse --path-format=absolute --git-common-dir`).
-- **`--db` / `ACDD_DB`**: overrides the default code index path (`<root>/.acdd/code-map.sqlite`).
+- **`--db` / `ACDD_DB`**: overrides the default code index path (`<root>/.acdd/code-map.sqlite`). An existing database built for a different workspace root fails closed with `DB_WORKSPACE_ROOT_MISMATCH` (never rebuilt or read); pass the matching database or omit `--db`.
+- **CLI trace spans**: lifecycle commands (`claim`, `verify`, `submit`, ...) append to the active run `traces.jsonl`; read-only commands (`query`, `read`, `search`, `lint`, `status`, ...) do so only under an explicit `--run`, `ACDD_RUN`, or `TRACEPARENT`.
 - **`--state-db` / `ACDD_STATE_DB` / `state_db`**: overrides the default state DB (`<primary_worktree>/.acdd/state.sqlite`).
 - **`--root` / `ACDD_WORKSPACE_ROOT`**: selects the target repository root (defaults to `.`).
 - **MCP freshness vs. CLI**: MCP validates workspace identity and `adapter.digest` per call and auto-runs `delta` or `build` (reusing warm inventory checks for up to 5 seconds), whereas CLI queries read the on-disk index until you run `build` or `delta`.

@@ -397,7 +397,7 @@ impl WorkspaceServices {
     ) -> anyhow::Result<LockedCodeMapSession> {
         #[cfg(feature = "lint")]
         {
-            let db = self.code_db_path();
+            let db = self.code_db_path()?;
             super::lint_domain::ensure_fresh_worktree_index(
                 &self.workspace_root,
                 &db,
@@ -417,7 +417,7 @@ impl WorkspaceServices {
 
     /// Open a generation-locked [`LockedCodeMapSession`] on the workspace code-map without rebuilding.
     pub fn open_locked_codemap(&self) -> Result<LockedCodeMapSession, IndexError> {
-        let db = self.code_db_path();
+        let db = self.code_db_path().map_err(IndexError::from_anyhow)?;
         if let Some(session) = self
             .open_linked_overlay_session(&db)
             .map_err(IndexError::from_anyhow)?
@@ -476,7 +476,7 @@ impl WorkspaceServices {
         _cache_dir: Option<&Path>,
     ) -> anyhow::Result<LockedCodeMapSession> {
         let root = &self.workspace_root;
-        let db = &self.code_db_path();
+        let db = &self.code_db_path()?;
         if let Some(session) = self.open_linked_overlay_session(db)? {
             return Ok(session);
         }
@@ -513,17 +513,32 @@ impl WorkspaceServices {
     }
 
     /// The one code-map location both open policies resolve (`code_db` override or the default).
-    fn code_db_path(&self) -> PathBuf {
-        acdd_core::config::resolve_code_db_path(&self.workspace_root, self.code_db.as_deref())
+    ///
+    /// An explicit database built for another workspace fails closed before any overlay or rebuild decision.
+    fn code_db_path(&self) -> anyhow::Result<PathBuf> {
+        let db =
+            acdd_core::config::resolve_code_db_path(&self.workspace_root, self.code_db.as_deref());
+        if db != acdd_core::config::resolve_code_db_path(&self.workspace_root, None) {
+            CodeMapReader::ensure_workspace_identity(&db, &self.workspace_root)?;
+        }
+        Ok(db)
     }
 
     /// Open a strictly non-mutating, non-blocking read-only snapshot with primary-worktree fallback.
-    pub fn open_strict_readonly_codemap(&self) -> Option<LockedCodeMapSession> {
-        super::worktree_db::open_strict_readonly_code_snapshot(
+    ///
+    /// An explicit `--db` built for another workspace fails closed (`DB_WORKSPACE_ROOT_MISMATCH`).
+    pub fn open_strict_readonly_codemap(&self) -> anyhow::Result<Option<LockedCodeMapSession>> {
+        self.ensure_explicit_db_identity()?;
+        Ok(super::worktree_db::open_strict_readonly_code_snapshot(
             &self.workspace_root,
             &self.target_root,
             self.code_db.as_deref(),
-        )
+        ))
+    }
+
+    /// Fail closed when an explicit `--db` belongs to another workspace; a no-op for the default path.
+    pub fn ensure_explicit_db_identity(&self) -> anyhow::Result<()> {
+        self.code_db_path().map(drop)
     }
 
     /// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.

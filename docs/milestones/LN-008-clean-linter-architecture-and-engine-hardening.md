@@ -22,14 +22,12 @@ owners:
   - docs/adr/
   - docs/architecture/
   - docs/reference/
+  - docs/runbooks/limits-and-freshness.md
   - docs/milestones/LN-008-clean-linter-architecture-and-engine-hardening.md
   - AGENTS.md
   - ROADMAP.md
   - CHANGELOG.md
-  - tests/acdd/
-  - tests/core/
-  - tests/mcp/
-  - tests/query_context/
+  - tests/
 invariants:
   - 'INV-READ-SURFACES-RESPONSE-ONLY: Explicit `--db <foreign>` mismatches fail closed with `DB_WORKSPACE_ROOT_MISMATCH` instead of triggering cold rebuilds, and read-only CLI queries never append spans to an unrelated active run `traces.jsonl`.'
   - 'INV-SINGLE-OWNER: `RuleMetadata` (`axis`, `dominance`), `LintViolation.caller`, and the single `SuppressionPipeline` (`raw -> visible/suppressed/stale`) own rule classification, allow matching, and score projection across CLI, MCP, `lint.lint`, and `analyze --mode score`.'
@@ -60,34 +58,36 @@ Establishes a clean, non-overlapping linter architecture under ADR 0016/0017 whi
 
 ```yaml
 task_ref: readonly-isolation-batch-correctness-and-oncelock
-target: "Fail closed on foreign `--db` workspace mismatches, stop read-only CLI queries from writing active-run `traces.jsonl`, cache `load_adapter` in `write_entry_sync`, fix the `OnceLock` root-poisoning race in `preload_dependency_registry`, propagate typed errors in `batch.rs` (`PF-008 #2786`), and remove unused parameters from `resolve_symbol_defining_paths_batch`"
+target: "Fail closed on foreign `--db` workspace mismatches, stop read-only CLI queries from writing active-run `traces.jsonl`, cache `load_adapter` in `write_entry_sync`, propagate typed errors in `batch.rs` (`PF-008 #2786`), and remove unused parameters from `resolve_symbol_defining_paths_batch`"
 contract_revision: 1
 depends_on: []
 tags:
   - default
 scope:
+  - crates/acdd-core/src/errors.rs
   - crates/acdd-index/src/db/reader/open.rs
   - crates/acdd-index/src/db/reader/batch.rs
   - crates/acdd-index/src/db/reader/selectors.rs
   - crates/acdd-index/src/db/facade/batch_facade.rs
-  - crates/acdd-index/src/db/lint/registry.rs
   - src/state_bridge/services.rs
   - src/state_bridge/mod.rs
   - src/state_bridge/code_domain/claims.rs
   - src/cli/mod.rs
   - src/telemetry.rs
+  - docs/reference/tasks.md
+  - docs/runbooks/limits-and-freshness.md
   - tests/core/
   - tests/mcp/
 invariants:
   - 'INV-READ-SURFACES-RESPONSE-ONLY: Read-only queries never rebuild foreign SQLite databases and never append spans to an unrelated active run trace file.'
 acceptance_criteria:
-  - 'AC-1: Passing `--db <foreign.sqlite>` returns `DB_WORKSPACE_ROOT_MISMATCH` without cold rebuild; read-only CLI commands write `traces.jsonl` only for lifecycle commands or explicit `--run`/`ACDD_RUN`/`TRACEPARENT`; `write_entry_sync` caches `load_adapter`; `preload_dependency_registry` always passes `cx.sources.root()`; `file_digests`, `preload_previous_end_lines`, and `expand_inbound_wave` propagate typed SQL errors instead of returning empty `Ok(...)` while negative/qualified batch selectors remain bounded (`PF-008 #2786`); and unused `root`/`_opts` are removed from `resolve_symbol_defining_paths_batch`.'
+  - 'AC-1: Passing `--db <foreign.sqlite>` returns `DB_WORKSPACE_ROOT_MISMATCH` without cold rebuild; read-only CLI commands write `traces.jsonl` only for lifecycle commands or explicit `--run`/`ACDD_RUN`/`TRACEPARENT`; `write_entry_sync` caches `load_adapter`; `file_digests`, `preload_previous_end_lines`, and `expand_inbound_wave` propagate typed SQL errors instead of returning empty `Ok(...)` while negative/qualified batch selectors remain bounded (`PF-008 #2786`); and unused `root`/`_opts` are removed from `resolve_symbol_defining_paths_batch`. (The `preload_dependency_registry` `OnceLock` fix lives in `violation-caller-allow-policy-dominance-and-score`, which owns `db/lint/registry.rs`.)'
 status: planned
 subtasks:
   - subtask_ref: readonly-db-mismatch-and-traces-gating
     title: "Enforce fail-closed DB_WORKSPACE_ROOT_MISMATCH on foreign --db and gate traces.jsonl appends to lifecycle commands or explicit run selectors"
-  - subtask_ref: telemetry-cache-oncelock-and-batch-typed-errors
-    title: "Cache load_adapter in write_entry_sync, fix OnceLock workspace_root poisoning in registry.rs, type batch.rs errors (#2786), and drop unused params in batch_facade.rs"
+  - subtask_ref: telemetry-cache-and-batch-typed-errors
+    title: "Cache load_adapter in write_entry_sync, type batch.rs errors (#2786), and drop unused params in batch_facade.rs"
 ```
 
 ### task: violation-caller-allow-policy-dominance-and-score
@@ -103,28 +103,45 @@ scope:
   - crates/acdd-lint/src/allow.rs
   - crates/acdd-lint/src/metadata.rs
   - crates/acdd-lint/src/lib.rs
-  - crates/acdd-index/src/db/lint/types/mod.rs
+  - crates/acdd-lint/src/rule.rs
+  - crates/acdd-lint/src/settings/
+  - crates/acdd-index/src/db/lint/types/
   - crates/acdd-index/src/db/lint/allow.rs
   - crates/acdd-index/src/db/lint/mod.rs
-  - crates/acdd-index/src/db/lint/arch/edges.rs
+  - crates/acdd-index/src/db/lint/eval.rs
+  - crates/acdd-index/src/db/lint/registry.rs
+  - crates/acdd-index/src/db/lint/arch/
+  - crates/acdd-index/src/db/lint/catalog/
+  - crates/acdd-index/src/db/lint/design_depth/
+  - crates/acdd-index/src/db/lint/hygiene/
+  - crates/acdd-index/src/db/lint/edit_pulse/
+  - crates/acdd-index/src/db/lint/duplicates.rs
+  - crates/acdd-index/src/db/lint/syntax.rs
+  - crates/acdd-index/src/db/lint/docs_lint.rs
+  - crates/acdd-index/src/db/analyze/score.rs
   - crates/acdd-index/src/db/analyze/score/
+  - crates/acdd-index/src/db/analyze/score_suggest.rs
   - src/format/analyze.rs
+  - src/format/lint.rs
+  - src/state_bridge/lint_domain/check.rs
   - .acdd/lint/allow.yaml
   - docs/architecture/performance.md
   - docs/reference/cli.md
-  - tests/acdd/allow_baseline_and_seam_deferral.rs
-  - tests/query_context/diagnostics_and_source/analyze_score_matrix.rs
+  - docs/reference/mcp-tools.md
+  - tests/acdd/
+  - tests/query_context/diagnostics_and_source/
+  - tests/query_context/selector_ergonomics.rs
 invariants:
   - 'INV-SINGLE-OWNER: `RuleMetadata`, `LintViolation.caller`, and `SuppressionPipeline` are the sole owners of axis routing, dominance suppression, allow matching, and score projection.'
   - 'INV-SCORE-NO-DOUBLE-PENALTY: Suppressed findings never penalize primary axes; documented `caller + reason` exceptions cost `0.0` while legacy omissions cost `0.5` `lint.allow_override`.'
 acceptance_criteria:
-  - 'AC-2: `LintViolation` populates `caller` (enclosing callable/loop owner), `axis` (from `RuleMetadata`), `via`, `allow_status`, and `suppressed_by_dominance`; `DominanceRank` suppresses lower-rank duplicate findings on the same `(path, owner_symbol)`; all 6 `.acdd/lint/allow.yaml` entries bind to true loop-owner callers (`list_owned_worktrees_info`, `cgroup_v2_available_memory_bytes`, `matching_servers`, `drive_task_gates`, `Server::admit` x2) so a new loop in the same file still errors; clean allowlisted workspace scores `100.00 / A` with `0.0` double penalty while legacy un-scoped allow fixtures still incur `0.5` `lint.allow_override` and dead entries warn `lint.stale_allow_entry`; `score.rs` is split below 1000 LOC; Markdown `hotspots` display `path :: symbol [top_signals]` and `unavailable` axes render as `—`; and `docs/architecture/performance.md` fixes `#2800` wording.'
+  - 'AC-2: `LintViolation` populates `caller` (enclosing callable/loop owner), `axis` (from `RuleMetadata`), `via`, `allow_status`, and `suppressed_by_dominance`; `DominanceRank` suppresses lower-rank duplicate findings on the same `(path, owner_symbol)`; all 6 `.acdd/lint/allow.yaml` entries bind to true loop-owner callers (`list_owned_worktrees_info`, `cgroup_v2_available_memory_bytes`, `matching_servers`, `drive_task_gates`, `Server::admit` x2) so a new loop in the same file still errors; clean allowlisted workspace scores `100.00 / A` with `0.0` double penalty while legacy un-scoped allow fixtures still incur `0.5` `lint.allow_override` and dead entries warn `lint.stale_allow_entry`; `score.rs` is split below 1000 LOC; Markdown `hotspots` display `path :: symbol [top_signals]` and `unavailable` axes render as `—`; and `docs/architecture/performance.md` fixes `#2800` wording; and `preload_dependency_registry` never poisons its `OnceLock` with `workspace_root = None` (always seeded from `cx.sources.root()`, AC-1 item owned here with `registry.rs`).'
 status: planned
 subtasks:
   - subtask_ref: lint-violation-caller-rule-metadata-and-dominance
     title: "Add LintViolation.caller/via/allow_status, RuleMetadata.axis, and DominanceRank pass"
   - subtask_ref: suppression-pipeline-caller-allow-and-score-split
-    title: "Implement unified SuppressionPipeline with two-tier allow scoring, narrow all 6 allow.yaml entries to loop owners, split score.rs, fix hotspots format, and fix #2800"
+    title: "Implement unified SuppressionPipeline with two-tier allow scoring, narrow all 6 allow.yaml entries to loop owners, split score.rs, fix hotspots format, fix #2800, and seed the dependency-registry OnceLock from cx.sources.root()"
 ```
 
 ### task: ast-combinator-v2-wildcard-fix-and-typestate-guards
@@ -133,23 +150,28 @@ subtasks:
 task_ref: ast-combinator-v2-wildcard-fix-and-typestate-guards
 target: "Fix multiline `$$$X` wildcard matching and unsupported-language directory skipping in `ast grep`, add `AstMatch` (`bindings` + `precedes`/`follows`) metavar unification to `AstCombinator` v2 in `acdd-lint` (`PF-008 #2791`), and supersede `ARCH-NO-DOUBLE-BEGIN-DEFERRED` and `ARCH-WORKTREE-DB-DEFAULT-CHECK` with typestate `DeferredCodeMapTx` and a single private `linked_worktree_primary` overlay router"
 contract_revision: 1
-depends_on: []
+depends_on:
+  - readonly-isolation-batch-correctness-and-oncelock
+  - violation-caller-allow-policy-dominance-and-score
 tags:
   - default
 scope:
   - crates/acdd-lint/src/ast_pattern.rs
-  - crates/acdd-index/src/ast/search/mod.rs
-  - crates/acdd-index/src/ast/search/pattern.rs
+  - crates/acdd-index/src/ast/search/
   - crates/acdd-index/src/db/lint/ast_pattern.rs
-  - crates/acdd-index/src/db/facade/codemap.rs
-  - crates/acdd-index/src/db/facade/overlay.rs
+  - crates/acdd-index/src/db/facade/
+  - crates/acdd-index/src/pipeline/delta.rs
   - src/mcp/server/admission.rs
   - src/state_bridge/worktree_db.rs
   - src/state_bridge/services.rs
   - src/state_bridge/lint_domain/check.rs
   - .acdd/lint/rules.yaml
+  - docs/reference/mcp-tools.md
+  - docs/reference/cli.md
+  - docs/architecture/cross-platform.md
   - tests/core/
   - tests/mcp/
+  - tests/query_context/ast_search.rs
 invariants:
   - 'INV-LINT-CONTRACT-CRATE: `AstMatch` and `AstCombinator` v2 remain pure contract logic in `crates/acdd-lint` without `tree-sitter` or `rusqlite`.'
 acceptance_criteria:
@@ -174,19 +196,23 @@ depends_on:
 tags:
   - default
 scope:
-  - crates/acdd-lint/src/builtin/
+  - crates/acdd-lint/src/settings/
   - crates/acdd-index/src/languages/manifests/
-  - crates/acdd-index/src/db/lint/arch/edges.rs
-  - crates/acdd-index/src/db/lint/edit_pulse/rules.rs
-  - crates/acdd-index/src/db/lint/hygiene/integrity_rules.rs
+  - crates/acdd-index/src/db/lint/
+  - crates/acdd-index/src/db/analyze/score/
   - .acdd/lint/rules.yaml
-  - .acdd/lint/settings.yaml
+  - .acdd/lint/zones.yaml
+  - .acdd/lint/hygiene.yaml
+  - .acdd/lint/allow.yaml
+  - ROADMAP.md
+  - docs/architecture/performance.md
+  - docs/reference/configuration.md
   - tests/query_context/
   - tests/acdd/
 invariants:
   - 'INV-SHARED-CODE-LANGUAGE-FREE: Built-in `perf.no_io_in_loop` reads I/O sinks from `LanguageProfile` and framework manifests rather than hardcoded language branches, and unknown `in_loop` sites emit partial coverage instead of passing silently.'
 acceptance_criteria:
-  - 'AC-4: Built-in `perf.no_io_in_loop` (`warn` default, `error` override in `acdd` `settings.yaml`) detects direct and transitive (up to 3–4 hop) I/O sinks including `fs::read`, `fs::write`, `OpenOptions::open`, and unprefixed `Command::new` across Rust/Python/TS with live-edit parity and activates the `Performance` axis in product repos; and `syntax.weakened_assertion` removes its `all_prod` fallback, credits transitive helpers, distinguishes neutral expected-literal edits from weakening, supports test-only diffs, and passes as `severity: error`.'
+  - 'AC-4: Built-in `perf.no_io_in_loop` (`warn` default, `error` override in the `acdd` repository lint settings, which `rule-consolidation-and-four-file-lint-layout` relocates into `settings.yaml`) detects direct and transitive (up to 3–4 hop) I/O sinks including `fs::read`, `fs::write`, `OpenOptions::open`, and unprefixed `Command::new` across Rust/Python/TS with live-edit parity and activates the `Performance` axis in product repos; and `syntax.weakened_assertion` removes its `all_prod` fallback, credits transitive helpers, distinguishes neutral expected-literal edits from weakening, supports test-only diffs, and passes as `severity: error`.'
 status: planned
 subtasks:
   - subtask_ref: builtin-perf-no-io-in-loop-nhop-bfs
@@ -207,18 +233,21 @@ depends_on:
 tags:
   - default
 scope:
-  - crates/acdd-lint/src/config.rs
-  - crates/acdd-lint/src/rules.rs
-  - crates/acdd-index/src/db/lint/arch/predicates.rs
-  - crates/acdd-index/src/pipeline/cold.rs
+  - crates/acdd-lint/src/rule.rs
+  - crates/acdd-lint/src/lint_file.rs
+  - crates/acdd-lint/src/architecture.rs
+  - crates/acdd-lint/src/settings/
+  - crates/acdd-index/src/db/lint/arch/
+  - crates/acdd-index/src/pipeline/
   - .acdd/lint/
   - docs/architecture/
   - docs/adr/
+  - docs/reference/
   - AGENTS.md
   - tests/
 invariants:
   - 'INV-NO-DEAD-CODE-SHIMS: `ARCH-ACYCLIC-HOST-MODULES`, `TEST-ISOLATED-EXTRACTION-CACHE`, and `pipeline::cold::build_with_cache_dir` are deleted cleanly.'
-  - 'INV-SINGLE-OWNER: `.acdd/lint/` keeps exactly four canonical files (`zones.yaml`, `settings.yaml`, `rules.yaml`, `allow.yaml`) with temporary backward-compatible loading for legacy `hygiene.yaml`/`design_depth.yaml` in other repos.'
+  - 'INV-SINGLE-OWNER: `.acdd/lint/` keeps exactly four canonical files (`zones.yaml`, `settings.yaml`, `rules.yaml`, `allow.yaml`) while the filename-agnostic `lint_dirs` loader keeps legacy `hygiene.yaml`/`design_depth.yaml` layouts in other repos loading with zero filename-specific compatibility code.'
 acceptance_criteria:
   - 'AC-5: Repository rule count drops from `122` to `~76–79` (`22->1` lang, `8->1` read-surface, `3->1` collections, `4->2` state-context, `2->1` walk/temp/set_current_dir, `5` DAG pairs via `forbid_external_symbols`, `2` doc-pairs, `ARCH-ACYCLIC-HOST-MODULES` removed, `TEST-ISOLATED-EXTRACTION-CACHE` + `build_with_cache_dir` removed, `ARCH-NO-HARDCODED-FRAMEWORK-IN-GENERIC` added); `pre_edit_shield` no longer overflows on `crates/acdd-index/**`; `.acdd/lint/` uses 4 files; and `800` warn / `1000` error file-LOC limits match across `settings.yaml`, `AGENTS.md`, and `docs/architecture/modularity.md`.'
 status: planned
@@ -226,5 +255,5 @@ subtasks:
   - subtask_ref: consolidate-rules-and-retire-dead-cache-shim
     title: "Add forbid_external_symbols, fold duplicate YAML/doc rule families (122 -> ~77), add ARCH-NO-HARDCODED-FRAMEWORK-IN-GENERIC, and delete ARCH-ACYCLIC-HOST-MODULES, TEST-ISOLATED-EXTRACTION-CACHE, and build_with_cache_dir"
   - subtask_ref: four-file-lint-layout-and-loc-ceiling-parity
-    title: "Unify .acdd/lint/ into zones/settings/rules/allow (with legacy loader fallback) and synchronize 800/1000 LOC limits in AGENTS.md and modularity.md"
+    title: "Unify .acdd/lint/ into zones/settings/rules/allow (legacy layouts keep loading through the filename-agnostic loader) and synchronize 800/1000 LOC limits in AGENTS.md and modularity.md"
 ```

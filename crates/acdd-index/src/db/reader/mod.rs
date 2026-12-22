@@ -28,8 +28,9 @@ pub use governance::{
 pub use inspect::inspect_paged_with_path;
 pub(crate) use linked_facts::LinkedLocalFactsIndex;
 pub use open::{
-    check_rebuild_needed, inventory_snapshot, open, open_locked, open_raw_confined_readonly,
-    open_strict_readonly_snapshot, open_with_diagnostics, read_policy, validate_database_header,
+    check_rebuild_needed, ensure_workspace_identity, inventory_snapshot, open, open_locked,
+    open_raw_confined_readonly, open_strict_readonly_snapshot, open_with_diagnostics, read_policy,
+    validate_database_header,
 };
 pub use search::{documentation_hubs, overview_for_path, overview_with_options};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};

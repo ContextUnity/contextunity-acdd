@@ -11,9 +11,11 @@ use acdd_state::git_ops::worktree::resolve_repo_layout;
 use acdd_state::usecases::lifecycle::prune_old_run_trace_dirs_for_state_db;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// Default maximum total size (in MiB) across retained `.acdd/run/*` trace directories.
@@ -528,6 +530,21 @@ fn write_entry(root: &Path, date: &str, entry: &DebugLogEntry<'_>) {
     }
 }
 
+/// Resolves `retain_traces` once per workspace root for the process lifetime.
+fn cached_retain_traces(root: &Path) -> usize {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *cache.entry(root.to_path_buf()).or_insert_with(|| {
+        acdd_core::config::load_adapter(root, None)
+            .map_or(acdd_core::config::DEFAULT_RETAIN_TRACES, |a| {
+                a.retain_traces
+            })
+    })
+}
+
 fn write_entry_sync(root: &Path, date: &str, line: &str) {
     let resolved = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
     let target_root = resolved.canonicalize().unwrap_or(resolved);
@@ -540,9 +557,7 @@ fn write_entry_sync(root: &Path, date: &str, line: &str) {
         report_log_error("create directory", &directory, &error);
         return;
     }
-    let retain_traces = acdd_core::config::load_adapter(&target_root, None)
-        .map(|a| a.retain_traces)
-        .unwrap_or(acdd_core::config::DEFAULT_RETAIN_TRACES);
+    let retain_traces = cached_retain_traces(&target_root);
     let max_total_bytes = DEFAULT_MAX_RETAINED_TRACE_MIB.saturating_mul(1024 * 1024);
     let entry_bytes = u64::try_from(line.len().saturating_add(1)).unwrap_or(u64::MAX);
     let active_bytes = std::fs::symlink_metadata(&destination)

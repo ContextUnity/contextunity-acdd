@@ -3,6 +3,7 @@ use super::super::commitments::{
     compiled_capability, read_metadata, read_metadata_optional, MetadataKey, MAX_SQLITE_VALUE_BYTES,
 };
 use super::types::IndexRebuildRequired;
+use acdd_core::errors::{AcddError, ErrorCode};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags};
@@ -321,12 +322,7 @@ pub fn open_with_diagnostics(
     let conn = open_raw_confined_readonly(&open_path)?;
     conn.execute_batch("PRAGMA mmap_size=268435456;")?;
     conn.execute_batch("BEGIN DEFERRED")?;
-    let has_metadata_table: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_metadata_table {
+    if !has_metadata_table(&conn)? {
         validate_database_integrity(&conn)?;
         return Err(
             IndexRebuildRequired("legacy database missing metadata table; rebuild index").into(),
@@ -408,10 +404,59 @@ pub fn inventory_snapshot(conn: &Connection) -> Result<Vec<crate::models::FileEn
         .context("invalid inventory snapshot")
 }
 
+/// Returns the persisted workspace root when it differs from `root`.
+fn foreign_workspace_root(conn: &Connection, root: &Path) -> Result<Option<String>> {
+    let stored = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
+    Ok((Path::new(&stored) != root.canonicalize()?).then_some(stored))
+}
+
+/// Fails closed with `DB_WORKSPACE_ROOT_MISMATCH` when an existing explicit database belongs to another workspace.
+///
+/// Missing, unreadable, or non-openable files and legacy databases without metadata are left to the
+/// normal admission path, which owns their diagnostics (e.g. `TASK_DATABASE_COLLISION`).
+pub fn ensure_workspace_identity(path: &Path, root: &Path) -> Result<()> {
+    let opened = std::fs::symlink_metadata(path)
+        .map_err(anyhow::Error::from)
+        .and_then(|metadata| {
+            ensure!(metadata.is_file(), "database must be a regular file");
+            validate_database_header(path)?;
+            let lock = cache::shared_lock(path)?;
+            Ok((lock, open_raw_confined_readonly(path)?))
+        });
+    let Ok((_generation_lock, conn)) = opened else {
+        return Ok(());
+    };
+    if !has_metadata_table(&conn)? {
+        return Ok(());
+    }
+    match foreign_workspace_root(&conn, root)? {
+        Some(stored) => Err(AcddError::new(
+            ErrorCode::DbWorkspaceRootMismatch,
+            format!(
+                "database '{}' was built for workspace '{stored}', not '{}'",
+                path.display(),
+                root.display()
+            ),
+        )
+        .with_hint(
+            "pass the database built for this workspace, or omit --db to use the default index",
+        )
+        .into()),
+        None => Ok(()),
+    }
+}
+
+fn has_metadata_table(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 /// Validates workspace root matches database metadata.
 fn validate_workspace(conn: &Connection, root: &Path) -> Result<()> {
-    let stored = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
-    if Path::new(&stored) != root.canonicalize()? {
+    if let Some(stored) = foreign_workspace_root(conn, root)? {
         return Err(anyhow::Error::new(super::IndexRebuildRequired(
             "database belongs to a different workspace",
         ))
@@ -443,12 +488,7 @@ pub fn check_rebuild_needed(
     let _generation_lock = cache::shared_lock(db_path)?;
     let conn = open_raw_confined_readonly(db_path)?;
     conn.execute_batch("BEGIN DEFERRED")?;
-    let has_metadata_table: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_metadata_table {
+    if !has_metadata_table(&conn)? {
         validate_database_header(db_path)?;
         validate_database_integrity(&conn)?;
         return Ok(true);

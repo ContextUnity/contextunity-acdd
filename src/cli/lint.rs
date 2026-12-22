@@ -117,7 +117,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     require_subsystem(ctx.adapter, SubsystemId::Lint)?;
     if let Some(LintCommand::Eval { rule }) = &args.subcommand {
         let rule_ids = rule.as_deref().and_then(trimmed_rule_ids);
-        let snapshot = ctx.services.open_strict_readonly_codemap();
+        let snapshot = ctx.services.open_strict_readonly_codemap()?;
         let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
             reader: snapshot.as_ref().map(|s| s.reader()),
             architecture: Some(ctx.services.lint()),
@@ -172,7 +172,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     };
     let env = ctx.code_env();
     if command.action == LintAction::ListRules {
-        let snapshot = ctx.services.open_strict_readonly_codemap();
+        let snapshot = ctx.services.open_strict_readonly_codemap()?;
         let catalog = command.catalog(&env, snapshot.as_ref().map(|s| s.reader()))?;
         return Ok(rendered(ctx, catalog));
     }
@@ -203,7 +203,7 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         (live_paths, tool_result) = super::hooks::live_edit_input(ctx.root, ctx.adapter);
     }
     let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-    let snapshot = ctx.services.open_strict_readonly_codemap();
+    let snapshot = ctx.services.open_strict_readonly_codemap()?;
     let reader = snapshot.as_ref().map(|s| s.reader());
     let report = acdd_index::db::evaluate_edit_pulse(
         reader,

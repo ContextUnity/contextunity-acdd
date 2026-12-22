@@ -120,6 +120,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             adapter: adapter_arg,
             verbose: _,
         } => {
+            ctx.services.ensure_explicit_db_identity()?;
             let adapter_path = resolve_cli_adapter_path(
                 ctx.root,
                 adapter_arg.as_deref(),
@@ -178,6 +179,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             if modified_files.is_empty() {
                 bail!("delta requires at least one modified file");
             }
+            ctx.services.ensure_explicit_db_identity()?;
             let adapter_path = resolve_cli_adapter_path(
                 ctx.root,
                 None,
@@ -325,8 +327,10 @@ fn dispatch_read_with_session(
             node_ctx.as_ref(),
         )
     };
+    // The non-index fallback below swallows open errors, so fail closed on a foreign `--db` first.
+    ctx.services.ensure_explicit_db_identity()?;
     if request.mode == acdd_core::contracts::model::ReadMode::Delta {
-        let locked = ctx.services.open_strict_readonly_codemap();
+        let locked = ctx.services.open_strict_readonly_codemap()?;
         run_read(locked.as_ref().map(|s| s.reader()))
     } else if request.requires_index(ctx.adapter)? {
         let session = ctx

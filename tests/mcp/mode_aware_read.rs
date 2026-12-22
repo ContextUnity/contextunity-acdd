@@ -999,61 +999,39 @@ fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
 
 #[test]
 fn batched_reader_facades_execute_constant_sql_independent_of_input_size() {
-    use acdd_core::response::CoverageOptions;
-    use acdd_index::db::symbols::InspectOptions;
-
     let mcp = live_mcp();
     let ws = mcp.workspace();
     let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let page = page_at(20, 0, None);
-    let source = acdd_core::response::SourceOptions::resolve(
-        &ResponsePolicy::default(),
-        Some(false),
-        None,
-        None,
-        0,
-    )
-    .unwrap();
-    let inspect_opts = InspectOptions {
-        show_doc: false,
-        source: &source,
-        coverage: CoverageOptions::default(),
-        page: &page,
-    };
 
     // file_digests: empty=0 SQL; N=4 equals N=1
-    let (empty_digests, _) = codemap.count_executed_statements(|| codemap.file_digests(&[]));
+    let (empty_digests, _) =
+        codemap.count_executed_statements(|| codemap.file_digests(&[]).unwrap());
     assert_eq!(empty_digests, 0);
-    let (d1, _) = codemap.count_executed_statements(|| codemap.file_digests(&["src/a.rs"]));
+    let (d1, _) =
+        codemap.count_executed_statements(|| codemap.file_digests(&["src/a.rs"]).unwrap());
     let (d4, dm) = codemap.count_executed_statements(|| {
-        codemap.file_digests(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"])
+        codemap
+            .file_digests(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"])
+            .unwrap()
     });
     assert_eq!(d4, d1, "file_digests must stay O(1) ({d4} vs {d1})");
     assert!(dm.contains_key("src/a.rs"));
 
     // resolve_symbol_defining_paths_batch: empty=0 SQL; N=3 equals N=1
-    let (empty_res, _) = codemap.count_executed_statements(|| {
-        codemap.resolve_symbol_defining_paths_batch(ws.root(), &[], &inspect_opts)
-    });
+    let (empty_res, _) =
+        codemap.count_executed_statements(|| codemap.resolve_symbol_defining_paths_batch(&[]));
     assert_eq!(empty_res, 0);
     let (r1, rm1) = codemap.count_executed_statements(|| {
-        codemap.resolve_symbol_defining_paths_batch(
-            ws.root(),
-            &[(Some("src/a.rs"), "prod_target")],
-            &inspect_opts,
-        )
+        codemap.resolve_symbol_defining_paths_batch(&[(Some("src/a.rs"), "prod_target")])
     });
     let (r4, rm4) = codemap.count_executed_statements(|| {
-        codemap.resolve_symbol_defining_paths_batch(
-            ws.root(),
-            &[
-                (Some("src/a.rs"), "prod_target"),
-                (Some("src/a.rs"), "unannotated_in_a"),
-                (Some("src/d.rs"), "delta_target"),
-                (Some("src/other.rs"), "prod_target"),
-            ],
-            &inspect_opts,
-        )
+        codemap.resolve_symbol_defining_paths_batch(&[
+            (Some("src/a.rs"), "prod_target"),
+            (Some("src/a.rs"), "unannotated_in_a"),
+            (Some("src/d.rs"), "delta_target"),
+            (Some("src/other.rs"), "prod_target"),
+        ])
     });
     assert_eq!(
         r4, r1,
