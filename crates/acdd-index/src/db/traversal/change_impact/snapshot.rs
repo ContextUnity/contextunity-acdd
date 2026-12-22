@@ -339,7 +339,7 @@ pub(super) fn collect_change_snapshot(
             }
         })
         .transpose()?;
-    let adapter = config::load_adapter(root, None)?;
+    let adapter = config::load_adapter_index_only(root, None)?;
     let exposure = source::PathExposureFilter::new(root, &adapter, policy)?;
     let graph_generation = read_metadata(conn, MetadataKey::OutputRoot)?;
     let mut fingerprint = Sha256::new();

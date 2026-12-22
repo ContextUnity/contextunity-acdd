@@ -678,7 +678,7 @@ rules:
         - "src/cli/dispatch_code.rs"
         - "src/cli/lint.rs"
         - "src/cli/docs_check.rs"
-        - "src/mcp/tools/code_tools.rs"
+        - "src/mcp/tools/code_tools/**"
         - "src/state_bridge/overview.rs"
         - "src/state_bridge/mod.rs"
         - "src/format/**"

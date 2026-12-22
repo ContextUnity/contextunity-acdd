@@ -1,5 +1,7 @@
 //! `acdd.yaml` `specs:` registry, confined ref resolution, `.acdd/lint/` merge, and workflow schema seam tests (AC-03).
 
+use super::super::support::init_git_repo_on_branch;
+use crate::common::cli::run_acdd_with_root;
 use acdd_core::config::schema::{RoadmapColorMode, RoadmapDisplayConfig};
 use acdd_core::config::{
     default_specs, load_adapter, load_adapter_report, policy, read_policy_from_value, SpecConfig,
@@ -338,6 +340,28 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
         assert_eq!(err.code, ErrorCode::SpecSchemaInvalid, "{label}: {err}");
     }
 
+    // 2b. Legacy `specs.<name>.profile` drift: state loads fail with a rename hint, index loads ignore it,
+    // and index-owned keys stay strictly validated.
+    let drifted = "specs:\n  a:\n    path: docs/a\n    profile: code\n";
+    fs::write(root.join("acdd.yaml"), drifted).unwrap();
+    let hint = load_adapter(root, None).unwrap_err().to_string();
+    assert!(hint.contains("profile -> workflow"), "{hint}");
+    assert!(acdd_index::scanner::load_workspace(root, None).is_ok());
+    init_git_repo_on_branch(root, "main");
+    fs::write(root.join("src/lib.rs"), "pub fn base() -> i32 { 2 }\n").unwrap();
+    for args in [
+        &["build"][..],
+        &["query", "analyze", "--mode", "cochange"],
+        &["query", "impact", "--changes", "unstaged"],
+        &["read", "--selector", "base", "src/lib.rs"],
+    ] {
+        let out = run_acdd_with_root("--root", root, args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+    }
+    fs::write(root.join("acdd.yaml"), format!("roots: 5\n{drifted}")).unwrap();
+    assert!(acdd_index::scanner::load_workspace(root, None).is_err());
+
     // 3. .acdd/lint/*.yaml collision matrix (duplicate zone, duplicate rule.id, conflicting scalar, traversal).
     fs::write(root.join("acdd.yaml"), "roots: [.]\n").unwrap();
     let lint_collision_cases: &[(&str, &str, &str)] = &[
@@ -438,4 +462,28 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
     let def = SpecConfig::default();
     assert_eq!(def.digits, 3);
     assert!(def.effective_roadmap(None));
+}
+
+#[test]
+fn explicit_adapter_state_db_collision_is_refused_even_when_root_config_is_clean() {
+    use acdd_index::pipeline::{build, validate_code_map_target};
+    let dir = ScopedTempDir::create("acdd_cfg_collision").unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.rs"), "fn a() {}\n").unwrap();
+    fs::write(root.join("acdd.yaml"), "state_db: .acdd/state.sqlite\n").unwrap();
+    fs::write(root.join("alt.yaml"), "state_db: out/index.sqlite\n").unwrap();
+    let target = root.join("out/index.sqlite");
+    let alt = root.join("alt.yaml");
+    validate_code_map_target(root, &target, None).unwrap();
+    for error in [
+        validate_code_map_target(root, &target, Some(&alt)).unwrap_err(),
+        build(root, &target, Some(&alt)).unwrap_err(),
+    ] {
+        assert!(
+            error.to_string().contains("TASK_DATABASE_COLLISION"),
+            "{error:#}"
+        );
+    }
+    assert!(!target.exists());
 }

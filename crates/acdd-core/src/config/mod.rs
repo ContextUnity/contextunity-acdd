@@ -19,8 +19,8 @@ pub use constants::{
 };
 pub use linked::workspace_path;
 pub use loader::{
-    load_adapter, load_adapter_report, load_checkout_adapter, persisted_adapter_path, policy,
-    read_policy_from_value, validate_external_spec_yaml,
+    load_adapter, load_adapter_index_only, load_adapter_report, load_checkout_adapter,
+    persisted_adapter_path, policy, read_policy_from_value, validate_external_spec_yaml,
 };
 
 pub use memory_budget::resolve_memory_budget_bytes;

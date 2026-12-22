@@ -479,7 +479,7 @@ impl WorkspaceServices {
         if let Some(session) = self.open_linked_overlay_session(db)? {
             return Ok(session);
         }
-        writer::validate_code_map_target(root, db)?;
+        writer::validate_code_map_target(root, db, explicit_config)?;
         let rebuild = || writer::build(root, db, explicit_config);
         match CodeMapReader::open_locked(db, root) {
             Ok(session) => {

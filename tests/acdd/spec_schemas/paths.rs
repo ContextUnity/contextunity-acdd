@@ -212,7 +212,7 @@ gates:
             ),
             (
                 "docs/milestones/AC-001.md",
-                "---\nid: AC-001\ntitle: M1\nstatus: active\n---\n### task: t1\n```yaml\ntarget: docs\nscope: [docs/design/**]\n```\n",
+                "---\nid: AC-001\ntitle: M1\nstatus: active\nowners: [docs/design/**]\n---\n### task: t1\n```yaml\ntarget: docs\nscope: [docs/design/**]\n```\n### task: t2\n```yaml\ntarget: docs\nscope: [docs/missing/**]\n```\n### task: t3\n```yaml\ntarget: docs\nscope: [docs/design/*.txt]\n```\n",
             ),
         ],
     );
@@ -233,6 +233,23 @@ gates:
             .any(|w| w["code"] == "EMPTY_GLOB_MATCH" && w["lens"] == "paths.ghost"),
         "validate_workspace must emit EMPTY_GLOB_MATCH: {ws_report:?}"
     );
+    // Task scope warnings: t2 `docs/missing/**` is nonexistent and outside `owners: [docs/design/**]`; t3 matches no file.
+    let mut scope_warnings: Vec<_> = ws_report
+        .warnings
+        .iter()
+        .filter(|w| w["code"].as_str().is_some_and(|c| c.starts_with("SCOPE_")))
+        .map(|w| (w["code"].as_str().unwrap(), w["message"].as_str().unwrap()))
+        .collect();
+    scope_warnings.sort_unstable();
+    assert_eq!(scope_warnings.len(), 3, "{scope_warnings:?}");
+    assert_eq!(scope_warnings[0].0, "SCOPE_GLOB_UNMATCHED");
+    assert!(scope_warnings[0].1.contains("'t3'"), "{scope_warnings:?}");
+    assert_eq!(scope_warnings[1].0, "SCOPE_OUTSIDE_OWNERS");
+    assert_eq!(scope_warnings[2].0, "SCOPE_PATH_NONEXISTENT");
+    assert!(scope_warnings
+        .iter()
+        .skip(1)
+        .all(|(_, m)| m.contains("'t2'") && m.contains("docs/missing/**")));
 
     // Validated sibling workflow examples (skills/acdd/references/acdd-workflow-examples/*.yaml migrated in Wave 5).
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));

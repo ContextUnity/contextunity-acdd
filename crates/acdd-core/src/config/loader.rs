@@ -132,16 +132,41 @@ fn merge_external_spec_ref(
     Ok(())
 }
 
+/// Whether an adapter load validates the state-engine `specs:` workflow schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdapterLoadMode {
+    /// Pure index/query/lint loads: `specs.<name>.workflow` (and the legacy `profile`) keys are ignored.
+    IndexOnly,
+    /// State commands: the full strict schema, with `profile -> workflow` rename hints.
+    FullState,
+}
+
+fn load_adapter_logged(
+    root: &Path,
+    adapter_path: Option<&Path>,
+    mode: AdapterLoadMode,
+) -> std::result::Result<Adapter, AcddError> {
+    let report = load_adapter_inner(root, adapter_path, false, mode)?;
+    for msg in &report.linked_workspace_errors {
+        eprintln!("[acdd] {msg}; skipping");
+    }
+    Ok(report.adapter)
+}
+
 /// Loads and normalizes workspace adapter configuration (logging linked-workspace warnings to stderr).
 pub fn load_adapter(
     root: &Path,
     adapter_path: Option<&Path>,
 ) -> std::result::Result<Adapter, AcddError> {
-    let report = load_adapter_inner(root, adapter_path, false)?;
-    for msg in &report.linked_workspace_errors {
-        eprintln!("[acdd] {msg}; skipping");
-    }
-    Ok(report.adapter)
+    load_adapter_logged(root, adapter_path, AdapterLoadMode::FullState)
+}
+
+/// Index/lint adapter load that ignores unrelated state-engine `specs:` workflow schema drift.
+pub fn load_adapter_index_only(
+    root: &Path,
+    adapter_path: Option<&Path>,
+) -> std::result::Result<Adapter, AcddError> {
+    load_adapter_logged(root, adapter_path, AdapterLoadMode::IndexOnly)
 }
 
 /// Loads a checkout's adapter for spec, state-routing, and linked-workspace reads (roadmap and spec/state
@@ -151,7 +176,7 @@ pub fn load_adapter(
 /// validation, and never loads `.acdd/lint`: another checkout's lint configuration may predate this
 /// binary's lint schema. Strict lint loading stays on [`load_adapter`] (runtime load and `acdd validate`).
 pub fn load_checkout_adapter(root: &Path) -> std::result::Result<Adapter, AcddError> {
-    let report = load_adapter_inner(root, None, true)?;
+    let report = load_adapter_inner(root, None, true, AdapterLoadMode::FullState)?;
     for msg in &report.linked_workspace_errors {
         eprintln!("[acdd] {msg}; skipping");
     }
@@ -163,7 +188,7 @@ pub fn load_adapter_report(
     root: &Path,
     adapter_path: Option<&Path>,
 ) -> std::result::Result<StrictAdapterReport, AcddError> {
-    load_adapter_inner(root, adapter_path, false)
+    load_adapter_inner(root, adapter_path, false, AdapterLoadMode::FullState)
 }
 
 fn insert_if_some<T: serde::Serialize>(
@@ -223,6 +248,7 @@ fn parse_adapter_config_file(
     adapter_path: Option<&Path>,
     selected: Option<&Path>,
     checkout_only: bool,
+    mode: AdapterLoadMode,
 ) -> std::result::Result<(AdapterFile, Option<PathBuf>, Option<String>), AcddError> {
     let Some(path) = selected else {
         return Ok((AdapterFile::default(), None, None));
@@ -247,46 +273,68 @@ fn parse_adapter_config_file(
     let explicit_adapter_path = adapter_path.is_some().then(|| canonical.clone());
     let content = fs::read_to_string(&canonical)
         .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
-    let parsed: AdapterFile = if checkout_only {
-        let mut yaml_val: serde_yaml::Value = serde_yaml::from_str(&content).map_err(|e| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("invalid acdd.yaml schema: {e}"),
-            )
-        })?;
+    let schema_error = |e: serde_yaml::Error| {
+        let hint = if e.to_string().contains("unknown field `profile`") {
+            " (hint: rename specs.<name>.profile -> workflow)"
+        } else {
+            ""
+        };
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid acdd.yaml schema: {e}{hint}"),
+        )
+    };
+    let parsed: AdapterFile = if checkout_only || mode == AdapterLoadMode::IndexOnly {
+        let mut yaml_val: serde_yaml::Value =
+            serde_yaml::from_str(&content).map_err(schema_error)?;
         if let Some(map) = yaml_val.as_mapping_mut() {
-            for legacy_key in ["architecture", "profiles_dirs"] {
-                map.remove(serde_yaml::Value::String(legacy_key.to_owned()));
+            if checkout_only {
+                for legacy_key in ["architecture", "profiles_dirs"] {
+                    map.remove(serde_yaml::Value::String(legacy_key.to_owned()));
+                }
+            }
+            if mode == AdapterLoadMode::IndexOnly {
+                strip_state_engine_spec_keys(map);
             }
         }
-        serde_yaml::from_value(yaml_val).map_err(|e| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("invalid acdd.yaml schema: {e}"),
-            )
-        })?
+        serde_yaml::from_value(yaml_val).map_err(schema_error)?
     } else {
-        serde_yaml::from_str(&content).map_err(|e| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("invalid acdd.yaml schema: {e}"),
-            )
-        })?
+        serde_yaml::from_str(&content).map_err(schema_error)?
     };
     Ok((parsed, explicit_adapter_path, Some(content)))
+}
+
+/// Drops the state-engine-only `workflow`/`profile` keys from every `specs:` entry so index-only loads
+/// ignore workflow schema drift while every index/lint key stays strictly validated.
+fn strip_state_engine_spec_keys(root: &mut serde_yaml::Mapping) {
+    let Some(specs) = root
+        .get_mut(serde_yaml::Value::String("specs".to_owned()))
+        .and_then(serde_yaml::Value::as_mapping_mut)
+    else {
+        return;
+    };
+    for entry in specs
+        .values_mut()
+        .filter_map(serde_yaml::Value::as_mapping_mut)
+    {
+        for key in ["workflow", "profile"] {
+            entry.remove(serde_yaml::Value::String(key.to_owned()));
+        }
+    }
 }
 
 fn load_adapter_inner(
     root: &Path,
     adapter_path: Option<&Path>,
     checkout_only: bool,
+    mode: AdapterLoadMode,
 ) -> std::result::Result<StrictAdapterReport, AcddError> {
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let default_path = canonical_root.join(ACDD_CONFIG_FILE);
     let default_path = default_path.exists().then_some(default_path);
     let selected = adapter_path.or(default_path.as_deref());
     let (raw, explicit_adapter_path, raw_yaml) =
-        parse_adapter_config_file(&canonical_root, adapter_path, selected, checkout_only)?;
+        parse_adapter_config_file(&canonical_root, adapter_path, selected, checkout_only, mode)?;
     let adapter_version = raw.adapter_version.as_ref().map(|v| match v {
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.clone(),

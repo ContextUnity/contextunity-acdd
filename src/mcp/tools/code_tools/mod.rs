@@ -1,7 +1,7 @@
-use super::super::{
-    response,
-    server::{ReadKey, Server},
-};
+mod read;
+mod search;
+
+use super::super::{response, server::Server};
 use super::inputs::{
     Analyze, Ast, Explain, GetDoc, Guide, Impact, Inspect, Lint, OverviewInput, PageUriOptions,
     Query, SearchSymbols, Snippet,
@@ -17,18 +17,10 @@ use acdd_index::{
     db::{reader, symbols, traversal},
     scanner,
 };
+use read::{execute_acdd_read, readonly_snapshot};
 use rmcp::model::CallToolResult;
+use search::{ensure_search_scope_enabled, execute_acdd_search_read};
 use serde_json::Value;
-
-/// Strict read-only snapshot of the request worktree's code-map, resolved by the
-/// `state_bridge` owner (worktree first, primary checkout fallback).
-fn readonly_snapshot(server: &Server) -> Option<acdd_index::db::LockedCodeMapSession> {
-    state_bridge::open_strict_readonly_code_snapshot(
-        server.request_workspace_root().unwrap_or(&server.root),
-        &server.root,
-        Some(&server.db),
-    )
-}
 
 fn resolve_symbol_view_options(
     page_input: &super::inputs::PageInput,
@@ -228,7 +220,7 @@ pub(super) async fn code_map_inspect(server: &Server, p: Inspect) -> CallToolRes
     .await
 }
 
-pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult {
+pub(super) async fn acdd_read(server: &Server, p: Snippet) -> CallToolResult {
     let format = p.page.output_format();
     let uri_options = p.page.uri_options(None);
     responding_blocking(
@@ -241,87 +233,7 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             explain: None,
             discovery: None,
         },
-        move |server, adapter, policy| {
-            p.normalize(&server.root)?;
-            let page = p.page.resolve(policy, None)?;
-            let source = p
-                .source_input
-                .resolve_with(policy, p.page.generation.as_deref(), None)?;
-            // allow-discard: read works without active node context
-            let node_ctx = crate::state_bridge::active_node_context(
-                &server.root,
-                adapter,
-                server.state_db(),
-                Some(&server.db),
-            )
-            .ok()
-            .flatten();
-            let lint = server.lint(adapter)?;
-            let read = |reader: Option<&acdd_index::db::CodeMapReader>| {
-                acdd_index::reader::acdd_read_tool_with_digest(
-                    &server.root,
-                    acdd_index::reader::ReadConfig {
-                        adapter,
-                        lint: &lint,
-                    },
-                    &p.read,
-                    &page,
-                    &source,
-                    reader,
-                    node_ctx.as_ref(),
-                )
-            };
-            let mode = p.read.resolved_mode();
-            let mut result = if mode == acdd_core::contracts::model::ReadMode::Delta {
-                let locked = readonly_snapshot(server);
-                read(locked.as_ref().map(|s| s.reader()))?
-            } else {
-                let structural = p.read.requires_index(adapter)?;
-                if structural {
-                    server.read_with_adapter(adapter, |conn| read(Some(conn)))?
-                } else if server.db.is_file()
-                    && (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
-                        || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
-                {
-                    server
-                        .read_with_adapter(adapter, |conn| read(Some(conn)))
-                        .or_else(|_| read(None))?
-                } else {
-                    read(None)?
-                }
-            };
-            if let Ok(mut dedup) = server.read_dedup.lock() {
-                let req_key = format!(
-                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-                    mode,
-                    p.read.selector,
-                    p.read.pattern,
-                    p.read.regex,
-                    p.read.start_line,
-                    p.read.line_count,
-                    p.read.context,
-                    p.read.baseline,
-                    p.page.generation,
-                    source,
-                    page.detail,
-                    page.limit,
-                    page.offset,
-                    format,
-                    p.read.include_hints,
-                );
-                dedup.apply(
-                    ReadKey {
-                        workspace_root: &server.root,
-                        req_key: &req_key,
-                        mode,
-                        start_line: p.read.start_line,
-                        line_count: p.read.line_count,
-                    },
-                    &mut result,
-                );
-            }
-            Ok(result)
-        },
+        move |server, adapter, policy| execute_acdd_read(server, adapter, policy, format, p),
     )
     .await
 }
@@ -356,151 +268,6 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
         },
     )
     .await
-}
-
-fn execute_acdd_search_read(
-    root: &std::path::Path,
-    c: &acdd_index::db::CodeMapReader,
-    p: &SearchSymbols,
-    page: &acdd_core::response::QueryOptions,
-    adapter: &acdd_index::scanner::Adapter,
-    lint: &acdd_index::lint_config::LintConfig,
-    format: OutputFormat,
-) -> anyhow::Result<Value> {
-    let pattern = p.pattern()?;
-    let code_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
-    let docs_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
-
-    let path = p.path()?;
-    let scope = p.resolve_scope()?;
-    let doc_sections = || -> anyhow::Result<Value> {
-        let docs = c.search_docs_with_options(
-            pattern,
-            &reader::DocSearchOptions {
-                doc_type: p.doc_type.as_deref(),
-                component: path.filter(|s| !s.is_empty()),
-                include_excerpt: p.include_excerpt,
-                page,
-            },
-        )?;
-        Ok(docs.get("sections").cloned().unwrap_or_default())
-    };
-    let search_opts = symbols::SearchOptions {
-        kind: p.kind.as_deref(),
-        classification: p.classification,
-        path: path.filter(|path| !path.is_empty()),
-        include_docs: p.include_docs,
-        exact: p.exact,
-        page,
-    };
-    let federated = |scope| {
-        c.search_federated(
-            root,
-            pattern,
-            &search_opts,
-            &symbols::FederatedSearch {
-                scope,
-                include_preview: p.include_preview,
-                include_pulse: p.include_pulse.unwrap_or(true),
-                lint: state_bridge::lint_if_enabled(adapter, lint),
-            },
-        )
-    };
-    let mut res = if scope == symbols::SearchScope::Docs
-        || (scope == symbols::SearchScope::All && !code_ok && docs_ok)
-    {
-        let sections = doc_sections()?;
-        serde_json::json!({
-            "pattern": pattern,
-            "scope": scope.as_str(),
-            "docs": sections,
-            "sections": sections,
-        })
-    } else if scope == symbols::SearchScope::All
-        && code_ok
-        && (!docs_ok || p.doc_type.is_some() || p.include_excerpt)
-    {
-        let mut combined = federated(symbols::SearchScope::Code)?;
-        for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
-            let key = extra.as_str();
-            if let Some(bucket) = federated(extra)?.get(key).cloned() {
-                combined[key] = bucket;
-            }
-        }
-        if docs_ok {
-            let sections = doc_sections()?;
-            combined["docs"] = sections.clone();
-            combined["sections"] = sections;
-        }
-        combined["scope"] = serde_json::json!("all");
-        combined
-    } else {
-        federated(scope)?
-    };
-    if p.group_by_file {
-        group_search_nodes_by_file(&mut res);
-    }
-    if format == OutputFormat::Markdown {
-        res["request_scope"] = serde_json::json!({
-            "workspace_root": root.display().to_string(),
-            "pattern": pattern,
-            "scope": scope.as_str(),
-            "kind": p.kind,
-            "classification": p.classification.map(acdd_core::response::SymbolClassification::as_str),
-            "path": path,
-            "exact": p.exact,
-            "include_docs": p.include_docs,
-        });
-    }
-    Ok(res)
-}
-
-fn ensure_search_scope_enabled(
-    scope: symbols::SearchScope,
-    code_ok: bool,
-    docs_ok: bool,
-) -> anyhow::Result<()> {
-    match scope {
-        symbols::SearchScope::Code | symbols::SearchScope::Rules | symbols::SearchScope::Config
-            if !code_ok =>
-        {
-            anyhow::bail!(
-                "FEATURE_DISABLED: acdd_search scope '{}' requires enabled 'code' subsystem",
-                scope.as_str()
-            );
-        }
-        symbols::SearchScope::Docs if !docs_ok => {
-            anyhow::bail!(
-                "FEATURE_DISABLED: acdd_search scope 'docs' requires enabled 'docs' subsystem"
-            );
-        }
-        symbols::SearchScope::All if !code_ok && !docs_ok => {
-            anyhow::bail!(
-                "FEATURE_DISABLED: acdd_search requires enabled 'code' or 'docs' subsystem"
-            );
-        }
-        _ => Ok(()),
-    }
-}
-
-fn group_search_nodes_by_file(res: &mut Value) {
-    let Some(items) = res
-        .get_mut("nodes")
-        .and_then(|nodes| nodes.get_mut("items"))
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    let mut grouped: std::collections::BTreeMap<String, Vec<Value>> =
-        std::collections::BTreeMap::new();
-    for mut item in items.drain(..) {
-        let path = item["path"].as_str().unwrap_or("").to_string();
-        if let Some(object) = item.as_object_mut() {
-            object.remove("path");
-        }
-        grouped.entry(path).or_default().push(item);
-    }
-    res["nodes"]["grouped_by_file"] = serde_json::to_value(grouped).unwrap_or_default();
 }
 
 pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResult {
@@ -708,10 +475,12 @@ fn run_lint_tool(
 ) -> anyhow::Result<Value> {
     let page = p.page.resolve(policy, None)?;
     let lint = server.lint(adapter)?;
+    let rule_ids = p.rules.as_deref().unwrap_or_default();
+    let categories = acdd_lint::LintCategory::with_rule_owners(p.categories.as_deref(), rule_ids);
     let command = CodeCommand::Lint(state_bridge::CodeLint {
         target: p.target()?.map(str::trim).filter(|s| !s.is_empty()),
-        categories: p.categories.as_deref(),
-        rule_ids: p.rules.as_deref().unwrap_or_default(),
+        categories: categories.as_deref(),
+        rule_ids,
         severity: p.severity,
         action: if p.list_rules {
             state_bridge::LintAction::ListRules

@@ -37,7 +37,7 @@ pub struct LintArgs {
     /// Filter diagnostics to exact rule IDs (the rule's `invariant:` field is not matched).
     #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
     pub rule: Option<Vec<String>>,
-    /// Minimum diagnostic severity (`warn` or `error`).
+    /// Minimum diagnostic severity (`warn`, alias `warning`, or `error`).
     #[arg(long)]
     pub severity: Option<String>,
     /// Maximum violations per page (1..=100).
@@ -129,7 +129,10 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     if args.live_edit.is_some() {
         return live_edit(ctx, args);
     }
-    let categories = parse_categories(args.categories.clone())?;
+    let categories = LintCategory::with_rule_owners(
+        parse_categories(args.categories.clone())?.as_deref(),
+        args.rule.as_deref().unwrap_or_default(),
+    );
     let severity = args
         .severity
         .as_deref()

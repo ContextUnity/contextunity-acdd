@@ -277,7 +277,7 @@ pub(super) fn delta_inner(
             before_publish,
         );
     }
-    validate_code_map_target(root, db)?;
+    validate_code_map_target(root, db, selected_adapter)?;
     let started = Instant::now();
 
     let admission = match admit_delta_generation(root, db, modified, selected_adapter)? {

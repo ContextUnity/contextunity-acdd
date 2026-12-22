@@ -429,6 +429,13 @@ impl ReloadSignal {
 }
 
 impl Server {
+    /// Collapses a repeated read into its unchanged marker; a poisoned cache skips dedup.
+    pub(crate) fn dedup_read(&self, key: ReadKey<'_>, result: &mut serde_json::Value) {
+        if let Ok(mut cache) = self.read_dedup.lock() {
+            cache.apply(key, result);
+        }
+    }
+
     /// Returns this server slot's active registry entry count.
     #[cfg(any(test, feature = "test-support"))]
     pub fn reader_registration_count(&self) -> Result<usize> {

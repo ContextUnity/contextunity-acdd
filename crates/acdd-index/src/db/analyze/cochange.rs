@@ -183,7 +183,7 @@ pub fn collect_untouched_cochange_siblings(
     if changed_paths.is_empty() || max_items == 0 {
         return Ok(Vec::new());
     }
-    let adapter = config::load_adapter(root, None)?;
+    let adapter = config::load_adapter_index_only(root, None)?;
     let exposure = PathExposureFilter::new(root, &adapter, policy)?;
     let snapshot = git::collect_bounded_log_name_status(
         root,
@@ -259,7 +259,7 @@ pub(super) fn analyze_cochange(
         .to_owned();
     let scope = if scope == "." { String::new() } else { scope };
 
-    let adapter = config::load_adapter(root, None)?;
+    let adapter = config::load_adapter_index_only(root, None)?;
     let exposure = PathExposureFilter::new(root, &adapter, policy)?;
     let snapshot = git::collect_bounded_log_name_status(
         root,

@@ -83,7 +83,8 @@ impl<'a> CodeMapStore<'a> {
 
     /// Validate that `db` is safely confined inside `worktree`.
     pub fn validate_target(&self) -> Result<(), crate::db::IndexError> {
-        validate_code_map_target(self.worktree, self.db).map_err(crate::db::IndexError::from_anyhow)
+        validate_code_map_target(self.worktree, self.db, None)
+            .map_err(crate::db::IndexError::from_anyhow)
     }
 
     /// Run a full cold build into `db`, optionally using `adapter_path` (`_cache_dir` is retired and ignored).
