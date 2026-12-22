@@ -1,0 +1,2 @@
+# Node.js standard-library I/O the `perf.no_io_in_loop` lint follows.
+io_sinks = ["fs.readFileSync", "fs.writeFileSync", "fs.readdirSync", "fs.promises.readFile", "fs.promises.writeFile", "child_process.execSync", "child_process.spawnSync", "child_process.exec", "child_process.spawn", "fetch"]

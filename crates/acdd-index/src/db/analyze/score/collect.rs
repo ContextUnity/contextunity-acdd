@@ -196,7 +196,7 @@ pub(super) fn collect_signals(
     }
     let perf_evaluated = report.evaluated_axes.contains(&ScoreAxisId::Performance);
     if !perf_evaluated {
-        let note = "no PERF-* rules evaluated".to_owned();
+        let note = "no Performance rules evaluated".to_owned();
         partial_reasons.push(note.clone());
         collector.buckets[ScoreAxisId::Performance.index()].set_unavailable(note);
     }

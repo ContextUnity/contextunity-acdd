@@ -574,17 +574,29 @@ impl DependencyRegistry {
 
     /// Collects enabled `test_context_paths` across bundled and local framework manifests of every discovered workspace.
     pub(crate) fn test_context_paths(&self) -> Vec<String> {
-        let mut paths = Vec::new();
-        for pattern in std::iter::once("")
+        self.distinct_manifest_values(|manifest| &manifest.test_context_paths)
+    }
+
+    /// Collects enabled `io_sinks` across bundled and local framework manifests of every discovered workspace.
+    pub(crate) fn io_sinks(&self) -> Vec<String> {
+        self.distinct_manifest_values(|manifest| &manifest.io_sinks)
+    }
+
+    fn distinct_manifest_values(
+        &self,
+        field: impl Fn(&FrameworkManifest) -> &Vec<String>,
+    ) -> Vec<String> {
+        let mut values = Vec::new();
+        for value in std::iter::once("")
             .chain(self.workspaces.iter().map(String::as_str))
             .flat_map(|workspace| self.enabled_framework_manifests(workspace))
-            .flat_map(|manifest| &manifest.test_context_paths)
+            .flat_map(field)
         {
-            if !paths.contains(pattern) {
-                paths.push(pattern.clone());
+            if !values.contains(value) {
+                values.push(value.clone());
             }
         }
-        paths
+        values
     }
 
     /// Loads the built-in framework rules without requiring dependency manifests.

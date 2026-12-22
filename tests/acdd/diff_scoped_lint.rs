@@ -315,6 +315,13 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             false,
         ),
         (
+            "nested_helper",
+            "tests/unit_test.rs",
+            WEAKENED_BASELINE,
+            "fn inner() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\nfn outer() {\n    inner();\n}\n#[test]\nfn a() {\n    outer();\n}\n#[test]\nfn b() {\n    outer();\n}\n",
+            false,
+        ),
+        (
             "python_skip",
             "tests/test_py.py",
             "def test_a():\n    assert 1 == 1\n",
@@ -340,7 +347,7 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             "tests/unit_test.rs",
             "#[test]\nfn a() {\n    assert_eq!(name(), \"alpha\");\n}\n",
             "#[test]\nfn a() {\n    assert_eq!(name(), \"beta\");\n}\n",
-            true,
+            false,
         ),
         (
             "assertion_gained_with_production_change",
@@ -350,13 +357,13 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             false,
         ),
         (
-            "weakened_without_production_change",
+            "weakened_test_only_diff",
             "tests/unit_test.rs",
             WEAKENED_BASELINE,
             "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n",
-            false,
+            true,
         ),
-        ("staged_ignores_unstaged_production", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", false),
+        ("staged_weakened_unstaged_production", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
         ("unresolvable_base", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {}\n", false),
         ("signature_only_production_change", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
         ("renamed_test_same_facts", "tests/unit_test.rs", "#[test]\nfn a() {\n    assert_eq!(1, 1);\n}\n", "#[test]\nfn renamed() {\n    assert_eq!(1, 1);\n}\n", false),
@@ -370,7 +377,7 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
         ("suppress_comment_lookalike", "src/other.py", "def g():\n    pass\n", "def g():\n    pass  # noqa_extra\n", false),
         ("suppress_unreadable_baseline", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code)]\npub fn g() {}\n", false),
         ("staged_ignores_unstaged_edit", "tests/unit_test.rs", WEAKENED_BASELINE, "// staged\n#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n    assert_eq!(2 + 2, 4);\n}\n", false),
-        ("staged_ignores_unstaged_deletion", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", false),
+        ("staged_weakened_unstaged_deletion", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
         ("staged_weakened_staged_prod", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
         ("staged_weakened_staged_deletion", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", true),
         ("staged_unreadable_staged_prod", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", false),
@@ -454,7 +461,7 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             git_cmd(ws.root(), &["add", rel_path]);
         }
         let production = match name {
-            "weakened_without_production_change" | "staged_weakened_staged_deletion" => None,
+            "weakened_test_only_diff" | "staged_weakened_staged_deletion" => None,
             "signature_only_production_change" => Some("pub fn f() -> u64 {\n    1\n}\n"),
             _ => Some("pub fn f() -> u32 {\n    2\n}\n"),
         };
@@ -473,7 +480,7 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
             "staged_weakened_staged_deletion" => {
                 git_cmd(ws.root(), &["rm", "src/lib.rs"]);
             }
-            "staged_ignores_unstaged_deletion" => {
+            "staged_weakened_unstaged_deletion" => {
                 std::fs::remove_file(ws.root().join("src/lib.rs")).unwrap()
             }
             _ => {}

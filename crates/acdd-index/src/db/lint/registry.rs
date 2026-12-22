@@ -8,7 +8,7 @@ use super::docs_lint::{self, DocIntegrityFinding};
 use super::hygiene::baseline_source::BaselineSource;
 use super::types::LintDiffContext;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
-use super::{design_depth, duplicates, hygiene, syntax};
+use super::{arch as arch_rules, design_depth, duplicates, hygiene, syntax};
 use crate::db::commitments::{read_metadata, MetadataKey};
 use crate::db::reader::open::open_raw_confined_readonly;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
@@ -36,6 +36,8 @@ pub(super) struct Cx<'a> {
     pub(super) docs: DocInputs<'a>,
     /// Diff-scope reuse hints collected by the duplicates evaluator.
     pub(super) reuse_hints: Vec<String>,
+    /// Rules that ran with partial coverage (reported as skipped rules with the reason).
+    pub(super) partial: Vec<super::SkippedRule>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,6 +61,7 @@ pub(super) enum Evaluator {
     TestOnlyParam,
     ExtractedStateCarrier,
     UnresolvedImports,
+    PerfNoIoInLoop,
     ParallelHelpers,
     SignatureHomonym,
     Duplicates,
@@ -93,6 +96,7 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::DesignDepthTestOnlyParam => E::TestOnlyParam,
         R::DesignDepthExtractedStateCarrier => E::ExtractedStateCarrier,
         R::UnresolvedImport => E::UnresolvedImports,
+        R::PerfNoIoInLoop => E::PerfNoIoInLoop,
         R::DuplicatesParallelHelper => E::ParallelHelpers,
         R::DuplicatesSignatureHomonym => E::SignatureHomonym,
         R::DuplicatesExact | R::DuplicatesBlock | R::DuplicatesSimilar | R::DuplicatesReuseHint => {
@@ -114,6 +118,24 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
 }
 
 impl Cx<'_> {
+    /// Runs the loop-I/O evaluator, recording its unknown-loop-context call sites as partial coverage.
+    fn collect_perf_io(&mut self, out: &mut Vec<LintViolation>) -> Result<()> {
+        let at = (self.arch, self.sources.root());
+        let unresolved = arch_rules::collect_perf_io_violations(self.conn, self.index, at, out)?;
+        if unresolved > 0 {
+            self.partial.push(super::SkippedRule {
+                rule_id: BuiltinRuleId::PerfNoIoInLoop.as_str().parse()?,
+                reason: format!("partial coverage: {unresolved} call sites that reach an I/O sink have an unknown loop context"),
+            });
+        }
+        Ok(())
+    }
+
+    /// The partial-coverage notes recorded so far, leaving none behind.
+    fn take_partial(&mut self) -> Vec<super::SkippedRule> {
+        std::mem::take(&mut self.partial)
+    }
+
     /// Runs the duplicates evaluator (only reuse hints when no clone rule runs), keeping the diff-scope reuse hints
     /// it reports when `duplicates.reuse_hint` runs.
     fn collect_duplicates(
@@ -275,6 +297,7 @@ impl Evaluator {
                 }
                 Ok(())
             }
+            Self::PerfNoIoInLoop => cx.collect_perf_io(out),
             Self::UnresolvedImports => {
                 let root = cx.sources.root();
                 hygiene::unresolved_imports::collect_unresolved_import_violations(
@@ -403,6 +426,7 @@ pub(super) fn preload_dependency_registry(cx: &Cx<'_>, passes: &[Pass]) {
                 | Evaluator::Duplicates
                 | Evaluator::UnresolvedImports
                 | Evaluator::PassThrough
+                | Evaluator::PerfNoIoInLoop
         )
     }) {
         cx.index.dependency_registry(cx.conn, cx.sources.root());
@@ -415,10 +439,14 @@ pub(super) fn preload_dependency_registry(cx: &Cx<'_>, passes: &[Pass]) {
 const WORKER_LANES: [Lane; 3] = [Lane::Index, Lane::DeadTails, Lane::Graph];
 
 /// The findings of a lane's passes by plan position, and its duplicates reuse hints.
-type LaneOutput = (Vec<(usize, Vec<LintViolation>)>, Vec<String>);
+type LaneOutput = (
+    Vec<(usize, Vec<LintViolation>)>,
+    Vec<String>,
+    Vec<super::SkippedRule>,
+);
 
 /// Every pass's findings in plan order, and the worker lanes' reuse hints.
-pub(super) type LaneOutputs = (Vec<LintViolation>, Vec<String>);
+pub(super) type LaneOutputs = (Vec<LintViolation>, Vec<String>, Vec<super::SkippedRule>);
 
 /// Worker lanes running on scoped threads; `None` output means the lane did not run.
 pub(super) type Workers<'scope> = Vec<ScopedJoinHandle<'scope, Result<Option<LaneOutput>>>>;
@@ -451,6 +479,7 @@ impl<'a> LaneInputs<'a> {
             baseline: self.baseline,
             docs,
             reuse_hints: Vec::new(),
+            partial: Vec::new(),
         }
     }
 }
@@ -489,15 +518,17 @@ pub(super) fn finish(
 ) -> Result<LaneOutputs> {
     let mut by_pass: Vec<Option<Vec<LintViolation>>> = passes.iter().map(|_| None).collect();
     let mut reuse_hints = Vec::new();
+    let mut partial = Vec::new();
     for worker in workers {
         let joined = worker
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        if let Some((found, hints)) = joined? {
+        if let Some((found, hints, skipped)) = joined? {
             for (at, violations) in found {
                 by_pass[at] = Some(violations);
             }
             reuse_hints.extend(hints);
+            partial.extend(skipped);
         }
     }
     for (slot, pass) in by_pass.iter_mut().zip(passes) {
@@ -505,9 +536,11 @@ pub(super) fn finish(
             *slot = Some(pass.run(cx)?);
         }
     }
+    partial.extend(cx.take_partial());
     Ok((
         by_pass.into_iter().flatten().flatten().collect(),
         reuse_hints,
+        partial,
     ))
 }
 
@@ -533,7 +566,8 @@ fn run_lane(
     for &(at, pass) in passes {
         found.push((at, pass.run(&mut cx)?));
     }
-    Ok(Some((found, cx.reuse_hints)))
+    let partial = cx.take_partial();
+    Ok(Some((found, cx.reuse_hints, partial)))
 }
 
 /// A read-only connection holding one read transaction on `db` at `generation`.
@@ -569,4 +603,12 @@ pub(super) fn skipped_rules(
         })
     })
     .collect()
+}
+
+/// Score axes of the enabled built-in rules of `passes`.
+pub(super) fn axes(passes: &[Pass]) -> impl Iterator<Item = acdd_lint::ScoreAxisId> + '_ {
+    passes
+        .iter()
+        .flat_map(|p| &p.family)
+        .map(|id| id.metadata().axis)
 }

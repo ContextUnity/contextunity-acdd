@@ -328,6 +328,7 @@ fn eval_single_fixture(
                     rule_loading: &rule_loading,
                 },
                 reuse_hints: Vec::new(),
+                partial: Vec::new(),
             };
             registry::run(&mut run, [id], &mut violations)?;
         }

@@ -55,7 +55,7 @@ settings:
     severity: error
     max_test_function_lines: 500
   syntax.weakened_assertion:
-    severity: warn
+    severity: error
   syntax.suppression_growth:
     severity: error
   syntax.test_without_production_path:
@@ -70,6 +70,8 @@ settings:
   duplicates.similar:
     severity: error
   duplicates.reuse_hint:
+    severity: error
+  perf.no_io_in_loop:
     severity: error
   arch.unresolved_import:
     severity: error

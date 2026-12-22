@@ -547,7 +547,12 @@ fn evaluate_dependency_and_owner_rules(
                     .is_some()
             })
         });
-    if dep_rules.is_empty() && !check_stub {
+    let check_perf = arch
+        .settings
+        .rule(acdd_lint::BuiltinRuleId::PerfNoIoInLoop)
+        .enabled()
+        && !live_code.is_empty();
+    if dep_rules.is_empty() && !check_stub && !check_perf {
         return Ok(());
     }
 
@@ -595,20 +600,39 @@ fn evaluate_dependency_and_owner_rules(
             out,
         );
     }
+    if check_stub || check_perf {
+        let (at, built) = ((arch, root), (&catalog, &graph));
+        evaluate_live_index_rules(at, built, (owners, registry), (check_stub, check_perf), out)?;
+    }
+    Ok(())
+}
+
+/// The live link graph of `catalog` loaded into an in-memory index, evaluated by the index-backed built-in rules named
+/// by `checks` (`syntax.reachable_stub`, `perf.no_io_in_loop`).
+fn evaluate_live_index_rules(
+    (arch, root): (&ArchitectureConfig, &Path),
+    (catalog, graph): (
+        &BTreeMap<String, TypedFacts>,
+        &crate::models::compact_graph::CompactGraph,
+    ),
+    (owners, registry): (BTreeSet<String>, DependencyRegistry),
+    (check_stub, check_perf): (bool, bool),
+    out: &mut Vec<EditPulseFinding>,
+) -> Result<()> {
+    let files: Vec<(String, String, bool)> = catalog
+        .iter()
+        .map(|(p, tf)| {
+            let lang = tf.facts.nodes.first().map_or("", |n| n.language.as_str());
+            (p.clone(), lang.to_owned(), false)
+        })
+        .collect();
+    let mut eval_conn = Connection::open_in_memory()?;
+    let eval_catalog = with_text_only_neighbor_annotations(catalog, &owners);
+    super::super::eval::populate_eval_db(&mut eval_conn, &files, &eval_catalog, graph)?;
+    let scope_paths: Vec<String> = owners.into_iter().collect();
+    let scope = super::super::types::LintScope::from_request(&eval_conn, None, Some(&scope_paths))?;
+    let mut violations = Vec::new();
     if check_stub {
-        let files: Vec<(String, String, bool)> = catalog
-            .iter()
-            .map(|(p, tf)| {
-                let lang = tf.facts.nodes.first().map_or("", |n| n.language.as_str());
-                (p.clone(), lang.to_owned(), false)
-            })
-            .collect();
-        let mut eval_conn = Connection::open_in_memory()?;
-        super::super::eval::populate_eval_db(&mut eval_conn, &files, &catalog, &graph)?;
-        let scope_paths: Vec<String> = owners.into_iter().collect();
-        let scope =
-            super::super::types::LintScope::from_request(&eval_conn, None, Some(&scope_paths))?;
-        let mut violations = Vec::new();
         super::super::hygiene::stub_and_equality::collect_stub_and_equality_violations(
             &eval_conn,
             &scope,
@@ -616,16 +640,63 @@ fn evaluate_dependency_and_owner_rules(
             &[acdd_lint::BuiltinRuleId::SyntaxReachableStub],
             &mut violations,
         )?;
-        let priority = severity_priority(stub_rule.severity(), PRIORITY_WARN_RULE);
-        for v in violations {
-            out.push(EditPulseFinding::new(
-                priority,
-                "rule",
-                v.path,
-                v.line.unwrap_or(1),
-                format!("[{}] {}", v.rule_id, v.message),
-            ));
-        }
+    }
+    if check_perf {
+        let mut index = super::super::types::LintIndexData::load_base(&eval_conn, scope)?;
+        index.preset_dependency_registry(registry);
+        let live_io = (arch, Some(root));
+        super::super::arch::collect_perf_io_violations(
+            &eval_conn,
+            &mut index,
+            live_io,
+            &mut violations,
+        )?;
+    }
+    for v in violations {
+        let rule = (v.rule_id.as_str().parse()).map_or(
+            arch.settings
+                .rule(acdd_lint::BuiltinRuleId::SyntaxReachableStub),
+            |id| arch.settings.rule(id),
+        );
+        out.push(EditPulseFinding::new(
+            severity_priority(rule.severity(), PRIORITY_WARN_RULE),
+            "rule",
+            v.path,
+            v.line.unwrap_or(1),
+            format!("[{}] {}", v.rule_id, v.message),
+        ));
     }
     Ok(())
+}
+
+/// `catalog` with the type annotations of persisted neighbor nodes (outside `owners`) removed: the persisted
+/// `nodes.details` keeps them as text only, which the strict `local_facts` decoder of the eval index rejects.
+fn with_text_only_neighbor_annotations(
+    catalog: &BTreeMap<String, TypedFacts>,
+    owners: &BTreeSet<String>,
+) -> BTreeMap<String, TypedFacts> {
+    use acdd_core::contracts::facts::NodeDetailKey as Key;
+    let mut out = catalog.clone();
+    for typed in out
+        .iter_mut()
+        .filter_map(|(p, t)| (!owners.contains(p)).then_some(t))
+    {
+        for map in typed
+            .facts
+            .nodes
+            .iter_mut()
+            .filter_map(|n| n.details.as_object_mut())
+        {
+            for key in [
+                Key::RECEIVER_TYPE,
+                Key::IMPL_TRAIT,
+                "field_type",
+                Key::RETURN_TYPE,
+                Key::PARAM_TYPES,
+            ] {
+                map.remove(key);
+            }
+        }
+    }
+    out
 }

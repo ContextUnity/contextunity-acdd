@@ -1312,3 +1312,84 @@ fn live_edit_pulse_external_findings_keep_import_modules_and_skip_workspace_abse
     assert!(fired("NO-REQUESTS"), "{:?}", report.findings);
     assert!(!fired("NO-RUN"), "{:?}", report.findings);
 }
+
+#[test]
+fn live_edit_pulse_perf_no_io_in_loop_matches_persisted_lint_per_language() {
+    let rows: [(&str, &str, &str, bool, bool); 10] = [
+        ("rust_direct", "src/lib.rs", "pub fn bad(ps: &[&str]) {\n    for p in ps {\n        let _ = std::fs::read_to_string(p);\n    }\n}\n", true, false),
+        ("rust_transitive", "src/lib.rs", "fn one(p: &str) -> String {\n    std::fs::read_to_string(p).unwrap_or_default()\n}\nfn two(p: &str) -> String {\n    one(p)\n}\npub fn bad(ps: &[&str]) {\n    for p in ps {\n        let _ = two(p);\n    }\n}\n", true, false),
+        ("rust_beyond_hop_limit", "src/lib.rs", "fn h1(p: &str) -> String {\n    std::fs::read_to_string(p).unwrap_or_default()\n}\nfn h2(p: &str) -> String {\n    h1(p)\n}\nfn h3(p: &str) -> String {\n    h2(p)\n}\npub fn good(ps: &[&str]) {\n    for p in ps {\n        let _ = h3(p);\n    }\n}\n", false, false),
+        ("rust_outside_loop", "src/lib.rs", "pub fn good(p: &str) {\n    let _ = std::fs::read_to_string(p);\n}\n", false, false),
+        ("python_subprocess", "app/loader.py", "import subprocess\n\ndef bad(cmds):\n    out = []\n    for c in cmds:\n        out.append(subprocess.run(c))\n    return out\n", true, false),
+        ("ts_fs", "app/loader.ts", "import fs from \"fs\";\nexport function bad(ps: string[]): string[] {\n    const out: string[] = [];\n    for (const p of ps) {\n        out.push(fs.readFileSync(p, \"utf8\"));\n    }\n    return out;\n}\n", true, false),
+        ("rust_fs_write", "src/lib.rs", "pub fn bad(ps: &[&str]) {\n    for p in ps {\n        let _ = std::fs::write(p, \"x\");\n    }\n}\n", true, false),
+        ("rust_open_options", "src/lib.rs", "use std::fs::OpenOptions;\npub fn bad(ps: &[&str], opts: &OpenOptions) {\n    for p in ps {\n        let _ = OpenOptions::open(&opts, p);\n    }\n}\n", true, false),
+        ("rust_command_new_imported", "src/lib.rs", "use std::process::Command;\npub fn bad(cmds: &[&str]) {\n    for c in cmds {\n        let _ = Command::new(c);\n    }\n}\n", true, false),
+        ("rust_unknown_site_partial", "src/lib.rs", "pub fn unknown(a: &str, b: &str) {\n    for _ in 0..2 {\n        let _ = (std::fs::write(a, \"x\"), std::fs::write(b, \"y\"));\n    }\n}\n", false, true),
+    ];
+    let policy = WorkspacePathPolicy::default();
+    for (name, path, code, flagged, partial) in rows {
+        let ws = Workspace::with_files(&[(path, "")]);
+        ws.write(path, code);
+        ws.seed_git().unwrap();
+        ws.build();
+        let session =
+            LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+        let live = evaluate_edit_pulse(
+            Some(session.reader()),
+            &EditPulseRequest {
+                workspace_root: ws.root(),
+                paths: &[path.into()],
+                architecture: None,
+                policy: &policy,
+                git_baseline: None,
+                adapter: None,
+                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            },
+        )
+        .unwrap();
+        let live_lines: Vec<usize> = (live.findings.iter())
+            .filter(|f| f.kind == "rule" && f.message.contains("perf.no_io_in_loop"))
+            .map(|f| f.line)
+            .collect();
+        let page =
+            QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
+        let persisted = session
+            .reader()
+            .run_lint_with_diff(
+                &LintRequest {
+                    target: None,
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: Some(&["perf.no_io_in_loop".to_owned()]),
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: None,
+                    workspace_root: Some(ws.root()),
+                    page: &page,
+                },
+                None,
+            )
+            .unwrap();
+        let persisted_lines: Vec<usize> = persisted["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| usize::try_from(i["line"].as_u64()?).ok())
+            .collect();
+        assert_eq!(
+            live_lines.is_empty(),
+            !flagged,
+            "{name}: live {:?}",
+            live.findings
+        );
+        assert_eq!(
+            persisted.to_string().contains("partial coverage"),
+            partial,
+            "{name}: persisted lint partial-coverage note: {persisted}"
+        );
+        assert_eq!(
+            live_lines, persisted_lines,
+            "{name}: live pulse must match persisted lint"
+        );
+    }
+}

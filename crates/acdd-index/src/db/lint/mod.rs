@@ -203,44 +203,48 @@ fn evaluate_lint_uncached(
     };
     registry::preload_dependency_registry(&inputs.cx(conn, &mut index, no_docs), &passes);
     // Worker lanes run their passes while the arch rules run here; the main lane needs the docs those rules cover.
-    let diff_reuse_hints = std::thread::scope(|scope| -> Result<Vec<String>> {
-        let workers = registry::spawn(scope, conn, &index, inputs, &passes, &generation);
-        let doc_integrity_covered = if categories.contains(&LintCategory::Arch) {
-            arch::evaluate_arch_rules(
-                conn,
-                &mut index,
-                arch_cfg.as_ref(),
-                &active_rules,
-                &scoped_doc_findings,
-                inputs.sources,
-                &mut violations,
-            )?
-        } else {
-            HashSet::new()
-        };
-        let docs = registry::DocInputs {
-            findings: &scoped_doc_findings,
-            covered: &doc_integrity_covered,
-            rule_loading: &rule_loading,
-        };
-        let mut cx = inputs.cx(conn, &mut index, docs);
-        let (found, lane_hints) = registry::finish(workers, &mut cx, &passes)?;
-        violations.extend(found);
-        Ok([cx.reuse_hints, lane_hints].concat())
-    })?;
+    let (diff_reuse_hints, partial) =
+        std::thread::scope(|scope| -> Result<(Vec<String>, Vec<SkippedRule>)> {
+            let workers = registry::spawn(scope, conn, &index, inputs, &passes, &generation);
+            let doc_integrity_covered = if categories.contains(&LintCategory::Arch) {
+                arch::evaluate_arch_rules(
+                    conn,
+                    &mut index,
+                    arch_cfg.as_ref(),
+                    &active_rules,
+                    &scoped_doc_findings,
+                    inputs.sources,
+                    &mut violations,
+                )?
+            } else {
+                HashSet::new()
+            };
+            let docs = registry::DocInputs {
+                findings: &scoped_doc_findings,
+                covered: &doc_integrity_covered,
+                rule_loading: &rule_loading,
+            };
+            let mut cx = inputs.cx(conn, &mut index, docs);
+            let (found, lane_hints, partial) = registry::finish(workers, &mut cx, &passes)?;
+            violations.extend(found);
+            Ok(([cx.reuse_hints, lane_hints].concat(), partial))
+        })?;
 
     filter_and_sort_violations(&mut violations, &index.scope, request, minimum_severity);
     allow::enrich(conn, &mut index, &loaded_rules, &mut violations)?;
     Ok(LintReport {
         categories,
         rules_evaluated: active_rules.len(),
-        evaluated_axes: active_rules
-            .iter()
-            .map(|r| r.spec.metadata().axis)
+        evaluated_axes: (active_rules.iter().map(|r| r.spec.metadata().axis))
+            .chain(registry::axes(&passes))
             .collect(),
         violations,
         reuse_hints: diff_reuse_hints,
-        skipped_rules: registry::skipped_rules(&passes, &inputs.baseline, diff),
+        skipped_rules: [
+            registry::skipped_rules(&passes, &inputs.baseline, diff),
+            partial,
+        ]
+        .concat(),
         generation,
     })
 }

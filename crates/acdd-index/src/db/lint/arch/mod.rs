@@ -4,9 +4,11 @@ mod contracts;
 mod cycles;
 mod edges;
 pub(in crate::db::lint) mod membership;
+mod perf_io;
 mod predicates;
 mod type_contract;
 
+pub(in crate::db::lint) use perf_io::collect_perf_io_violations;
 pub(in crate::db::lint) use predicates::{
     check_dependency_edge_violation, check_external_rule_violation,
     check_single_owner_edge_violation, external_source_matches_selector,
