@@ -265,8 +265,7 @@ impl EnvMatchers {
                 entry.page.complete && !entry.page.work_limited,
                 "incomplete special_case env-read evaluation for '{path}'"
             );
-            for (found, m) in entry.page.ast_matches.iter().zip(entry.page.items.iter()) {
-                let sp = &found.span;
+            for (sp, m) in entry.page.iter_matches() {
                 let Some(node) = f
                     .tree
                     .root_node()

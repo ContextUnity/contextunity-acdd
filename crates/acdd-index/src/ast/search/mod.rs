@@ -7,6 +7,7 @@ use pattern::{prepare_search_pattern, PatternMode, PatternSearchDiagnostic, Prep
 use super::syntax::text;
 use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
 use crate::languages::{self, AstSearchCapabilities, LanguageProfile};
+#[cfg(feature = "lint")]
 use acdd_lint::AstMatch;
 pub(crate) use anchors::source_may_decode_literal;
 pub(crate) use anchors::source_satisfies_anchors as matchers_satisfy_anchors;
@@ -197,7 +198,10 @@ fn structural_match(
 pub struct SearchPage {
     /// Match records returned for this page.
     pub items: Vec<serde_json::Value>,
+    /// Byte spans of each item, in the same order.
+    pub spans: Vec<std::ops::Range<usize>>,
     /// Span, parent span, and `$VAR` bindings of each item, in the same order.
+    #[cfg(feature = "lint")]
     pub ast_matches: Vec<AstMatch>,
     /// Number of matching syntax nodes observed while producing the page.
     pub matched: usize,
@@ -210,13 +214,16 @@ pub struct SearchPage {
 impl SearchPage {
     fn new(
         items: Vec<serde_json::Value>,
-        ast_matches: Vec<AstMatch>,
+        spans: Vec<std::ops::Range<usize>>,
+        #[cfg(feature = "lint")] ast_matches: Vec<AstMatch>,
         matched: usize,
         complete: bool,
         work_limited: bool,
     ) -> Self {
         Self {
             items,
+            spans,
+            #[cfg(feature = "lint")]
             ast_matches,
             matched,
             complete,
@@ -224,12 +231,25 @@ impl SearchPage {
         }
     }
 
+    /// Iterates `(byte_span, item)` pairs in match order.
+    pub fn iter_matches(
+        &self,
+    ) -> impl Iterator<Item = (&std::ops::Range<usize>, &serde_json::Value)> {
+        self.spans.iter().zip(self.items.iter())
+    }
+
     fn limited() -> Self {
-        Self::new(Vec::new(), Vec::new(), 0, false, true)
+        #[cfg(feature = "lint")]
+        return Self::new(Vec::new(), Vec::new(), Vec::new(), 0, false, true);
+        #[cfg(not(feature = "lint"))]
+        return Self::new(Vec::new(), Vec::new(), 0, false, true);
     }
 
     fn empty() -> Self {
-        Self::new(Vec::new(), Vec::new(), 0, true, false)
+        #[cfg(feature = "lint")]
+        return Self::new(Vec::new(), Vec::new(), Vec::new(), 0, true, false);
+        #[cfg(not(feature = "lint"))]
+        return Self::new(Vec::new(), Vec::new(), 0, true, false);
     }
 }
 
@@ -319,34 +339,6 @@ struct TreeMatchTarget<'a> {
     limit: usize,
 }
 
-fn record_tree_match(
-    node: Syntax<'_>,
-    target: &TreeMatchTarget<'_>,
-    captures: serde_json::Map<String, serde_json::Value>,
-    bounded: bool,
-    matched_count: &mut usize,
-    matches: &mut Vec<serde_json::Value>,
-    ast_matches: &mut Vec<AstMatch>,
-) -> bool {
-    *matched_count += 1;
-    if *matched_count <= target.offset {
-        return false;
-    }
-    if matches.len() == target.limit {
-        return true;
-    }
-    let bindings = (captures.iter())
-        .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
-        .collect();
-    ast_matches.push(AstMatch {
-        span: node.byte_range(),
-        parent_span: node.parent().map(|parent| parent.byte_range()),
-        bindings,
-    });
-    matches.push(json!({"path":target.path,"line":node.start_position().row+1,"end_line":node.end_position().row+1,"text":text(node,target.source),"captures":captures}));
-    !bounded && matches.len() >= target.limit
-}
-
 /// One matcher's state in a shared tree walk: its pattern, its own budget, and the page collected so far.
 struct TreeWalk<'v> {
     variant: &'v PreparedVariant,
@@ -355,6 +347,8 @@ struct TreeWalk<'v> {
     syntax: Option<Arc<CompiledSyntaxGrammar>>,
     budget: SearchBudget,
     matches: Vec<serde_json::Value>,
+    spans: Vec<std::ops::Range<usize>>,
+    #[cfg(feature = "lint")]
     ast_matches: Vec<AstMatch>,
     matched_count: usize,
     page: Option<SearchPage>,
@@ -377,10 +371,43 @@ impl<'v> TreeWalk<'v> {
             syntax,
             budget,
             matches: Vec::new(),
+            spans: Vec::new(),
+            #[cfg(feature = "lint")]
             ast_matches: Vec::new(),
             matched_count: 0,
             page: None,
         })
+    }
+
+    fn record_match(
+        &mut self,
+        node: Syntax<'_>,
+        target: &TreeMatchTarget<'_>,
+        captures: serde_json::Map<String, serde_json::Value>,
+        bounded: bool,
+    ) -> bool {
+        self.matched_count += 1;
+        if self.matched_count <= target.offset {
+            return false;
+        }
+        if self.matches.len() == target.limit {
+            return true;
+        }
+        let span = node.byte_range();
+        self.spans.push(span.clone());
+        #[cfg(feature = "lint")]
+        {
+            let bindings = (captures.iter())
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect();
+            self.ast_matches.push(AstMatch {
+                span,
+                parent_span: node.parent().map(|parent| parent.byte_range()),
+                bindings,
+            });
+        }
+        self.matches.push(json!({"path":target.path,"line":node.start_position().row+1,"end_line":node.end_position().row+1,"text":text(node,target.source),"captures":captures}));
+        !bounded && self.matches.len() >= target.limit
     }
 
     /// Matches `node`, the `visited`-th node of the walk; `false` once this walk's page is final.
@@ -407,22 +434,25 @@ impl<'v> TreeWalk<'v> {
         if self.budget.exhausted {
             return self.finish(false, true);
         }
-        let (count, matches, spans) = (
-            &mut self.matched_count,
-            &mut self.matches,
-            &mut self.ast_matches,
-        );
-        if matched && record_tree_match(node, target, captures, bounded, count, matches, spans) {
+        if matched && self.record_match(node, target, captures, bounded) {
             return self.finish(false, false);
         }
         true
     }
 
     fn finish(&mut self, complete: bool, work_limited: bool) -> bool {
-        let (items, spans) = (
-            std::mem::take(&mut self.matches),
+        let items = std::mem::take(&mut self.matches);
+        let spans = std::mem::take(&mut self.spans);
+        #[cfg(feature = "lint")]
+        let page = SearchPage::new(
+            items,
+            spans,
             std::mem::take(&mut self.ast_matches),
+            self.matched_count,
+            complete,
+            work_limited,
         );
+        #[cfg(not(feature = "lint"))]
         let page = SearchPage::new(items, spans, self.matched_count, complete, work_limited);
         self.page = Some(page);
         false
